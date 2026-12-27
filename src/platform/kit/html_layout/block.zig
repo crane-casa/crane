@@ -630,7 +630,6 @@ fn alignedBeside(tree: *const Tree, box: *const Box, free: f64) ?f64 {
 
 /// How block-level `box` is aligned in the room beside it: by its `justify-self`, and where that is `auto` by the `justify-items` of the box that it is in (CSS Align 3 6.1,
 /// 6.1.1). An inline box has none for it - Safari 27.3 takes that of the block container around then -, and "anonymous block boxes always behave as normal".
-/// (TODO: of a block container whose lines are vertical, GitHub #1431: that is down the page there.)
 fn asksAcross(tree: *const Tree, box: *const Box) platform.LayoutAlign {
     const own = box.style.justify_self;
     if (own.position == .normal) return .{};
@@ -641,7 +640,6 @@ fn asksAcross(tree: *const Tree, box: *const Box) platform.LayoutAlign {
 noinline fn askedAcross(tree: *const Tree, box: *const Box) platform.LayoutAlign {
     const part = box.part();
     if (part != .none and part != .table) return .{};
-    if (containerOf(tree, box)) |around| if (around.style.writing_mode != .horizontal_tb) return .{};
     const own = box.style.justify_self;
     if (own.position != .auto) return own;
     const around = tree.get(box.parent);
@@ -3460,15 +3458,22 @@ const Alignment = struct {
     }
 };
 
-const Axis = enum { across, down };
+pub const Axis = enum { across, down };
 
 /// Whether the lines of a box go along `axis`.
 fn isAlongLines(mode: LayoutStyle.WritingMode, axis: Axis) bool {
     return Turn.of(mode).crosses == (axis == .down);
 }
 
+/// Where a box that has no baseline stands on a line of the items of `container`, or of what is on it: at its lower edge, or in its middle where the lines go
+/// by that (CSS Align 3 9.1, "synthesize baselines"; `LayoutStyle.letters`). `height` is that of the box.
+pub fn edgeBaseline(tree: *const Tree, container: Index, height: f64) f64 {
+    if (tree.get(container).style.letters != .along_lines) return height / 2;
+    return if (tree.has_turned and tree.spaceOf(container).overIsLast()) 0 else height;
+}
+
 /// Whether a box begins at its right edge, or at its bottom one (CSS Writing Modes 4 6.4).
-fn beginsLast(mode: LayoutStyle.WritingMode, direction: LayoutStyle.Direction, axis: Axis) bool {
+pub fn beginsLast(mode: LayoutStyle.WritingMode, direction: LayoutStyle.Direction, axis: Axis) bool {
     const turn: Turn = .of(mode);
     const is_far = if (axis == .across) turn.from_right else turn.from_below;
     return if (isAlongLines(mode, axis)) (direction == .rtl) != is_far else is_far;
