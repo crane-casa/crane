@@ -231,6 +231,29 @@ test "runDump: a page that cannot be loaded, and a string that is no URL, are na
     }
 }
 
+test "runDump: a page that goes for a document which never comes is dumped as it stands: the server had none (204), or its script stopped the load" {
+    const site = try Site.start(testing.allocator, &.{
+        .{ .path = "/nothing", .status = 204 },
+        .{ .path = "/slow", .hang = true },
+        .{ .path = "/one", .body = "<!doctype html><h1>One</h1><script>onload = () => { location = '/nothing'; };</script>" },
+        .{ .path = "/two", .body = "<!doctype html><h1>Two</h1><script>onload = () => { location = '/slow'; setTimeout(() => stop(), 20); };</script>" },
+    });
+    defer site.stop();
+    const one = try site.url(testing.allocator, "/one");
+    defer testing.allocator.free(one);
+    const two = try site.url(testing.allocator, "/two");
+    defer testing.allocator.free(two);
+    for (both_ways) |processes| for ([_][]const u8{ "--html-dump=markdown", "--dump-dom" }) |format| {
+        // (The status is asked for in one of the two alone.)
+        var run = try runDump(processes, if (std.mem.eql(u8, format, "--dump-dom")) &.{ format, "--timeout=60000", one, two } else &.{ format, "--timeout=60000", "--fail-on-http-error", one, two });
+        defer run.deinit();
+        try testing.expectEqualStrings("", run.err.written());
+        try testing.expectEqual(@as(u8, 0), run.code);
+        for ([_][]const u8{ "One", "Two" }) |title| try testing.expect(std.mem.indexOf(u8, run.out.written(), title) != null);
+        try testing.expect(site.count("/nothing") != 0 and site.count("/slow") != 0);
+    };
+}
+
 const page_dcl =
     \\<!doctype html><html><body><main><h1>Waiting</h1><p id="state">parsing</p></main>
     \\<img src="/slow" alt="pic">
