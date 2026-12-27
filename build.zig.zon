@@ -87,7 +87,14 @@
         },
         // libcurl - HTTP client library for Fetch network requests. Crane's
         // fork, crane-casa/curl branch
-        // crane/8.18.0-boringssl1-net2-h2-spin1-dns1-done1-want1 (its 15853ffd
+        // crane/8.18.0-boringssl1-net2-h2-spin1-dns1-done1-want1-again1 (what
+        // becomes of a request whose connection ends: its a6820c3a does not
+        // take an HTTP/2 connection that the server has closed for a live one,
+        // 7bbf8755 marks the request and not the connection as sent again, and
+        // 0bbb264b asks before that, CURLOPT_RESENDFUNCTION: GitHub #1669; its
+        // 7349d13d backports curl 8.23.0's repair of an upload that is
+        // answered early, 11df32bc8e2d, curl#22987: GitHub #1670; its 4ca80070
+        // lets a full connection's thread sleep: GitHub #1694; its 15853ffd
         // lets an upload go on beside a request that waits on its connection:
         // GitHub #1633; its 033241cd takes a failed lookup in the DNS cache
         // for the failure it is, as curl 8.20.0 does: GitHub #479; its
@@ -112,8 +119,8 @@
         // CURLOPT_HTTP1_CONNECTION_IN_PLACE; queue 248-H2). Drafted for
         // upstream curl (THIRD_PARTY_NOTICES.md).
         .curl = .{
-            .url = "git+https://github.com/crane-casa/curl#15853ffdb35c6c47f6e0be5e22c7e9a7e48942ba",
-            .hash = "curl-8.18.0-mFDAWKtuYABQdF5arR3NHsDngN8N4n-yKpd_yV2CRXlo",
+            .url = "git+https://github.com/crane-casa/curl#4ca800708b1d57b0a4ec0bf766f617eb927cdbd2",
+            .hash = "curl-8.18.0-mFDAWFl8YAD-A-hQ6LzPdLggSoRDUbXJMuEfZJ268WA8",
             .lazy = true, // Only fetch when fetch module is used
         },
         // mbedTLS - TLS for libcurl, and WebCrypto's PSA/RSA/NIST-KW: the

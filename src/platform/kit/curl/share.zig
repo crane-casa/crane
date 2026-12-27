@@ -32,6 +32,9 @@ pub const options = @import("options.zig");
 /// curl's multi interface for a Browser's network thread (multi.zig).
 pub const multi = @import("multi.zig");
 
+/// What the other end of a connection has acknowledged (send_queue.zig).
+pub const send_queue = @import("send_queue.zig");
+
 /// The certificates TLS connections verify against: the platform's trust
 /// store with a Browser's extra anchors, less what the platform denies,
 /// parsed once per Browser (trust.zig).
