@@ -899,7 +899,10 @@ root build.zig hands the answer, unnamed, to the kit's build
   shared libc++ (dynamic) - exactly what v8_wrapper.cpp compiles and links
   with, and what Chromium compiles BoringSSL against in Chrome
   (build/config/c++/BUILD.gn, `use_custom_libcxx`). Zig's own libc++ is never
-  linked.
+  linked. The C++ ABI library under it is Chromium's, in the same archive, on
+  Linux. The archive for a Mac has none, and Crane compiles one there from the
+  toolchain's sources of `libc++abi` (engines/v8/build/cxx_abi.zig), which is
+  linked wherever the libc++ is.
 - **JavaScriptCore (iOS, and macOS should a build choose it):** the SDK's
   libc++ - JavaScriptCore is the system's and links the SDK's `libc++.tbd`, so
   other C++ compiles against the SDK's own headers (`usr/include/c++/v1` under

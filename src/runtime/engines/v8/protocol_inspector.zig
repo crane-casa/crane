@@ -351,6 +351,10 @@ pub const Session = struct {
     }
 };
 
+/// In V8's answer to a command whose script was ended, as `inspector_json` writes
+/// it. Its quotes are in no string that a page made.
+const cut_off = "\"error\":{\"code\":-32000,\"message\":\"Execution was terminated\"";
+
 fn sessionOf(session: *engine.InspectorSession) *Session {
     return @ptrCast(@alignCast(session));
 }
@@ -361,10 +365,15 @@ fn sessionOf(session: *engine.InspectorSession) *Session {
 /// running "Execution was terminated", where the renderer of a browser is gone
 /// and answers nothing. The host has the command still, for the tab's crash.
 /// Nobody has a worker's, which are answered until its end, as Chrome answers
-/// what a worker was sent before it was terminated (GitHub #1587).
+/// what a worker was sent before it was terminated (GitHub #1587) - but for the
+/// one whose script its end cut off. That one has no answer in Chrome 160, in
+/// any of the ways that a worker can end (wpt-results/lanes/cmds1/evidence/hunt/
+/// workergone.txt): its client hears that the worker is detached, and the error
+/// before that told it of a page that navigated (GitHub #1958).
 fn onSend(host: ?*anyopaque, bytes: [*]const u8, length: usize) callconv(.c) void {
     const session: *Session = @ptrCast(@alignCast(host orelse return));
-    if (protocol_agents.memoryLimitExceeded(session.inspector.isolate) and session.inspector.hasWindows()) return;
+    const is_ended = protocol_agents.memoryLimitExceeded(session.inspector.isolate);
+    if (is_ended and session.inspector.hasWindows()) return;
     const allocator = session.inspector.allocator;
     var json: std.ArrayList(u8) = .empty;
     defer json.deinit(allocator);
@@ -372,6 +381,7 @@ fn onSend(host: ?*anyopaque, bytes: [*]const u8, length: usize) callconv(.c) voi
         log.err("a message of the inspector is lost: {t}", .{err});
         return;
     };
+    if (is_ended and std.mem.indexOf(u8, json.items, cut_off) != null) return;
     if (session.changing) |command| command.hear(allocator, json.items);
     session.channel.send(session.channel.context, json.items);
 }

@@ -21,7 +21,11 @@ const params_reader = @import("../params.zig");
 const frames = @import("../frames.zig");
 const E = protocol.Emulation;
 
+const log = std.log.scoped(.devtools);
+
 const host_overrides = @import("html").window.host_overrides;
+const runtime = @import("runtime");
+const engine = @import("engine");
 const emulated_region = @import("html").emulated_region;
 const user_agent = @import("fetch").internal.user_agent;
 
@@ -184,6 +188,7 @@ pub fn setDeviceMetricsOverride(session: *PageSession, params: E.setDeviceMetric
     };
     if (!browser_mod.viewport.setDevice(browser.scope, session.tab, size, params.mobile)) return session.fail("Target is not a page");
     session.states.Emulation.viewport_set = size != null or params.mobile;
+    emulationChanged(session, bc);
     var screen: host_overrides.Screen = .{ .orientation = orientation };
     if (params.deviceScaleFactor > 0) screen.device_pixel_ratio = params.deviceScaleFactor;
     if (screen_width > 0 and screen_height > 0) {
@@ -338,8 +343,23 @@ pub fn setTouchEmulationEnabled(session: *PageSession, params: E.setTouchEmulati
     } else if (bc.host_overrides.touch_owner == owner(session)) {
         bc.host_overrides.setMaxTouchPoints(0, null);
     } else return .{};
+    emulationChanged(session, bc);
     mediaChanged(bc);
     return .{};
+}
+
+/// Touch or a phone is emulated from now on, and a page has the names that go
+/// with it from its next document on (runtime.Emulates). A tab that waits for
+/// its client (`Target.setAutoAttach` waitForDebuggerOnStart) has its first
+/// Window already, which no script has come to: window.open() returns once the
+/// client lets the tab go. That one has them now, as in Chrome, whose empty
+/// document gets its script context when the first script does (GitHub #1898).
+fn emulationChanged(session: *PageSession, bc: *frames.BrowsingContext) void {
+    const browser = session.browser orelse return;
+    if (!browser.isTabHeld(session.tab)) return;
+    const window: *runtime.Instance = @ptrCast(@alignCast(bc.getActiveWindow() orelse return));
+    engine.windowEmulationChanged(window, .{ .touch = bc.emulatesTouch(), .phone = bc.emulatesPhone() }) catch |err|
+        log.warn("a new tab has no names for what it emulates: {t}", .{err});
 }
 
 /// The tab's user agent: navigator.userAgent, navigator.platform and its

@@ -421,3 +421,84 @@ test "a microtask a terminated worker's agent never ran is freed with the worker
     }
     try testing.expect(counted.deinit() == .ok);
 }
+
+/// A worker that does not start: at its first step it reads what its thread is called, and then the thread is at its end.
+const NamedHost = struct {
+    buffer: [std.Thread.max_name_len:0]u8 = @splat(0),
+    name: []const u8 = "",
+
+    fn host(self: *NamedHost) WorkerThread.Host {
+        return .{ .data = self, .start = start, .end_realm = endRealm, .free = free };
+    }
+
+    fn start(data: ?*anyopaque, _: *WorkerThread) bool {
+        const self: *NamedHost = @ptrCast(@alignCast(data.?));
+        const own: std.Thread = .{ .impl = .{ .handle = std.c.pthread_self() } };
+        self.name = (own.getName(&self.buffer) catch null) orelse "";
+        return false;
+    }
+
+    fn endRealm(_: ?*anyopaque, _: *WorkerThread) void {}
+
+    fn free(_: ?*anyopaque) void {}
+};
+
+/// An owner on a thread of its own that starts such workers, one after the other, and counts what they were called.
+const NamingOwner = struct {
+    const workers = 100;
+
+    ended: u32 = 0,
+    named: u32 = 0,
+    failure: ?anyerror = null,
+
+    fn run(self: *NamingOwner) void {
+        for (0..workers) |_| self.one() catch |err| {
+            self.failure = err;
+            return;
+        };
+    }
+
+    fn one(self: *NamingOwner) !void {
+        const owner_sink = try TaskSink.create(allocator);
+        defer owner_sink.release();
+        const link = try WorkerLink.create(allocator, owner_sink);
+        defer link.release();
+        var host: NamedHost = .{};
+        var owner: TestOwner = .{};
+        try WorkerThread.spawn(allocator, link, host.host(), owner.owner(), null);
+        // The thread writes into `host` and `owner` until its end is here.
+        if (!spinUntil(owner_sink, &owner.ended)) @panic("a worker that did not start has not ended");
+        self.ended += 1;
+        if (std.mem.eql(u8, host.name, "crane-worker")) self.named += 1;
+    }
+};
+
+// What a crash report says of the thread that crashed is read from its name (tools/crash_handler.zig `roleOfThreadName`). The thread that starts a worker used to
+// give the name afterwards, and that is too late: macOS lets a thread name itself only, and on Linux a worker whose start fails can have ended by then. A debug
+// build then printed the call stack of the failed naming, on the page's thread; under the thread checker that took most of a minute, in which the page heard
+// nothing of its worker (GitHub #1899).
+test "a worker's thread has its name at its first step, however soon it ends" {
+    startProcess();
+    defer runtime.deinitializeRuntime();
+    // Many at once: whoever starts a thread is then now and then behind it.
+    var owners: [16]NamingOwner = @splat(.{});
+    var threads: [owners.len]std.Thread = undefined;
+    var started: usize = 0;
+    defer for (threads[0..started]) |thread| thread.join();
+    for (&threads, &owners) |*thread, *owner| {
+        thread.* = try std.Thread.spawn(.{}, NamingOwner.run, .{owner});
+        started += 1;
+    }
+    for (threads[0..started]) |thread| thread.join();
+    started = 0;
+
+    var ended: u32 = 0;
+    var named: u32 = 0;
+    for (&owners) |owner| {
+        if (owner.failure) |err| return err;
+        ended += owner.ended;
+        named += owner.named;
+    }
+    try testing.expectEqual(@as(u32, owners.len * NamingOwner.workers), ended);
+    try testing.expectEqual(ended, named);
+}

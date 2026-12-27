@@ -2399,6 +2399,7 @@ const Pass = struct {
                 .quirk_height = if (std.math.isNan(cache.quirk_height)) null else cache.quirk_height,
                 .floats = if (bfc) null else &floats,
                 .baseline = box.more.asked,
+                .trims = tree.trimsOf(x),
             };
             const heights_read = tree.heights_read;
             box.flags.needs_layout = true;

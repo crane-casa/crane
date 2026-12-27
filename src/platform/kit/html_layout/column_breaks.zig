@@ -15,6 +15,7 @@ const invariant = @import("invariant");
 const platform = @import("platform");
 const units_mod = @import("column_units.zig");
 const columns = @import("columns.zig");
+const box_tree = @import("box_tree.zig");
 const fragments = @import("fragments.zig");
 const style_mod = @import("style.zig");
 
@@ -61,6 +62,8 @@ pub const Runner = struct {
     /// What is in the containers in its columns (`List.inner`).
     inner: []columns.Filling = &.{},
     row: u32 = 0,
+    /// Whether the columns of the row begin with a line that is trimmed, and end with one: not those below a box across, or above one (Firefox 162).
+    trims: box_tree.Trims = .{},
     measuring: bool = false,
     /// The highest of what is not to be parted.
     tallest: f64 = 0,
@@ -222,6 +225,8 @@ pub const Runner = struct {
         self.steps = 0;
         self.most_steps = 4096 + 32 * self.list.units.items.len;
         self.list.flows.items[0].breaks.shrinkRetainingCapacity(count);
+        const main = &self.list.flows.items[0];
+        self.trims = if (self.list.trimmed.count() == 0) .{} else .{ .start = first == main.first, .end = last == main.last };
         return self.walk(0, first, last, .{ .row = row }, from);
     }
 
@@ -531,6 +536,13 @@ pub const Runner = struct {
         return margin[top] + unit.size() + margin[bottom];
     }
 
+    /// How much less high unit `i`, a line, is where a column begins with it, and where one ends with it.
+    fn trimmedOf(self: *const Runner, i: u32) [2]f64 {
+        if (!self.trims.any()) return .{ 0, 0 };
+        const own = self.list.trimmed.get(i) orelse return .{ 0, 0 };
+        return .{ if (self.trims.start) own[0] else 0, if (self.trims.end) own[1] else 0 };
+    }
+
     /// How much of its height the box that unit `i` begins has had at `place`, which is in it: in each column as far as that goes, or as what sticks out of it.
     fn takenOf(self: *const Runner, i: u32, place: Place) f64 {
         const begins = self.ends[i];
@@ -747,7 +759,8 @@ pub const Runner = struct {
         const units = self.list.units.items;
         switch (units[i].kind) {
             .end => return here.y + units[i].size() - height,
-            .line, .solid, .frame => return @min(here.y, height) + units[i].size() - height,
+            .line => return @min(here.y, height) + units[i].size() - self.trimmedOf(i)[1] - height,
+            .solid, .frame => return @min(here.y, height) + units[i].size() - height,
             else => {},
         }
         // For a box that nothing of is in it: the first thing in that which no break is in, or the
@@ -771,7 +784,8 @@ pub const Runner = struct {
             .beside => for (self.list.flows.items[unit.link..][0..unit.count]) |*flow| {
                 if (self.lackIn(flow.first, flow.last, inside)) |found| return found;
             },
-            .line, .solid, .frame => return @min(inside.box_y + inside.own, inside.height) + unit.size() - inside.height,
+            .line => return @min(inside.box_y + inside.own, inside.height) + unit.size() - self.trimmedOf(@intCast(i))[1] - inside.height,
+            .solid, .frame => return @min(inside.box_y + inside.own, inside.height) + unit.size() - inside.height,
             // (Its own border and padding above are not counted.)
             .rest => return unit.size() + self.frameBelow(@intCast(i)),
             .end => return if (inside.own + unit.size() > 0) @min(inside.box_y, inside.height) + inside.own + unit.size() - inside.height else null,
@@ -802,6 +816,8 @@ const Walk = struct {
     /// The first unit of this column, where nothing has a height yet (`is_empty`). `pushed`: the unit that the column before had no room for.
     fresh: u32,
     is_empty: bool = false,
+    /// The column began behind a break, and nothing has a height in it yet, whichever break that was.
+    is_new: bool = false,
     pushed: u32 = no_unit,
     /// The unit that a break was asked for before, and how many floats there were then: its margin is above it in the column that it begins.
     asked: u32 = no_unit,
@@ -870,6 +886,7 @@ const Walk = struct {
         self.asked = self.i;
         self.asked_floats = runner.floats.items.len;
         self.is_empty = false;
+        self.is_new = true;
         self.early.appeal = .none;
     }
 
@@ -937,6 +954,7 @@ const Walk = struct {
         self.fresh = chosen;
         self.pushed = chosen;
         self.is_empty = true;
+        self.is_new = true;
         self.early.appeal = .none;
     }
 
@@ -983,6 +1001,7 @@ const Walk = struct {
         }
         // (The margins in a formatting context of its own are at no break above it.)
         if (end.y > here.y or (unit.kind == .begin and unit.holds)) self.is_empty = false;
+        if (end.y > here.y) self.is_new = false;
         if (end.y > runner.heightAt(end) + tiny) switch (unit.kind) {
             .line, .solid, .frame => if (runner.is_placing) {
                 try runner.tally(end, end.y - runner.heightAt(end), .last_resort);
@@ -1020,6 +1039,10 @@ const Walk = struct {
         const box = runner.list.tree.get(unit.box);
         const size = unit.size();
         var here = from;
+        // CSS Inline 3 6.2: `text-box-trim` is of the first line and the last one "of every column in the multi-column container".
+        const is_trimmed = runner.trims.any() and unit.kind == .line and self.id == 0;
+        const trimmed = if (is_trimmed) runner.trimmedOf(self.i) else .{ 0, 0 };
+        if (is_trimmed and self.is_new and here.y <= tiny) here.y -= trimmed[0];
         // (The spacing below the last row ends with the column, as a margin does: the table's own frame is right above that then.)
         if (here.y > self.at.y and here.y + size > height and runner.isBelowRows(unit)) here.y = @max(self.at.y, height - size);
         var end = here.down(size);
@@ -1039,7 +1062,7 @@ const Walk = struct {
                 here.y = @max(self.at.y, height);
                 end = here;
             }
-        } else if (end.y > height + tiny) {
+        } else if (end.y - trimmed[1] > height + tiny) {
             if (unit.kind == .end and box.part() == .cell) {
                 // A cell is not parted for its border and its padding below: it sticks out with them, and its row goes to the next column if that may be. So a
                 // row of two lines stays one. (Chrome 160 and Firefox 162 the same; Safari 27.3 parts it there.)
@@ -1051,6 +1074,8 @@ const Walk = struct {
                 if (choice) |own| return self.endColumn(.{ .here = here, .choice = own, .lack = runner.lackOf(self.i, here, height) });
             }
         }
+        // (The column ends with a line that has room for its letters alone.)
+        if (is_trimmed and trimmed[1] > 0 and end.y > height) end.y = @max(height, end.y - trimmed[1]);
         return self.keep(unit, here, end);
     }
 
@@ -1087,6 +1112,7 @@ const Walk = struct {
         try runner.fill(self.at);
         self.fresh = i;
         self.is_empty = false;
+        self.is_new = false;
         self.early.appeal = .none;
         self.i += 1;
     }
@@ -1124,6 +1150,7 @@ const Walk = struct {
             self.early.appeal = .none;
         }
         self.is_empty = false;
+        self.is_new = false;
         self.i += 1;
     }
 
@@ -1228,6 +1255,7 @@ const Walk = struct {
             self.at = all.end;
             self.y = unit.bottom;
             self.is_empty = false;
+            self.is_new = false;
         }
         self.i += 1;
     }

@@ -285,13 +285,12 @@ test "the 2026-11-27 macOS nightly's /usr/lib/libsqlite3.dylib fails the check" 
     try testing.expect(std.mem.indexOf(u8, p.text, "loads /usr/lib/libsqlite3.dylib") != null);
 }
 
-test "a Mac's own C++ runtime passes, which stock V8 takes its ABI library from, and on Linux none does" {
-    try testing.expect(linkage.isSystemLibrary(.macho, "/usr/lib/libc++.1.dylib"));
-    for ([_][]const u8{ "/usr/lib/libc++abi.dylib", "/opt/homebrew/lib/libc++.1.dylib", "@rpath/libc++.1.dylib", "libc++.1.dylib" }) |name| try testing.expect(!linkage.isSystemLibrary(.macho, name));
-    for ([_][]const u8{ "/usr/lib/libc++.1.dylib", "libc++.so.1", "libc++abi.so.1", "libstdc++.so.6", "libgcc_s.so.1" }) |name| try testing.expect(!linkage.isSystemLibrary(.elf, name));
+test "no program loads a C++ library of the system's: each has its own inside, on a Mac too, where V8's archive has no ABI library" {
+    for ([_][]const u8{ "/usr/lib/libc++.1.dylib", "/usr/lib/libc++abi.dylib", "/opt/homebrew/lib/libc++.1.dylib", "@rpath/libc++.1.dylib" }) |name| try testing.expect(!linkage.isSystemLibrary(.macho, name));
+    for ([_][]const u8{ "libc++.so.1", "libc++abi.so.1", "libstdc++.so.6", "libgcc_s.so.1" }) |name| try testing.expect(!linkage.isSystemLibrary(.elf, name));
 }
 
-test "on macOS only libSystem, libobjc, the system's C++ runtime and the system frameworks pass" {
+test "on macOS only libSystem, libobjc and the system frameworks pass" {
     try testing.expect(linkage.isSystemLibrary(.macho, "/System/Library/Frameworks/SystemConfiguration.framework/Versions/A/SystemConfiguration"));
     for ([_][]const u8{
         "/usr/lib/libsqlite3.dylib",

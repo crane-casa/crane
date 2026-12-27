@@ -180,6 +180,28 @@ pub const Font = struct {
         return rounded(length * 4096) / 4096;
     }
 
+    /// How far over the baseline `edge` is (CSS Inline 3 5.1). No font that Crane reads says where an ideograph ends: "in CJK fonts the ascent and descent
+    /// typically match the ideographic-over and ideographic-under baselines, so can be used as a fallback" (A.2), and its ink a tenth of the two
+    /// together within them, as in Firefox. (Chrome 160 knows neither keyword, and Safari 27.3 takes the ink for the whole.)
+    pub fn over(self: Font, edge: platform.TextEdge) f64 {
+        return switch (edge) {
+            .text, .ideographic => self.ascent(),
+            .cap => self.face.cap_height * self.size / units_per_em,
+            .ex => self.xHeight(),
+            .alphabetic => 0,
+            .ideographic_ink => self.ascent() - (self.ascent() + self.descent()) / 10,
+        };
+    }
+
+    /// The same of how far below it.
+    pub fn under(self: Font, edge: platform.TextEdge) f64 {
+        return switch (edge) {
+            .text, .ideographic, .cap, .ex => self.descent(),
+            .alphabetic => 0,
+            .ideographic_ink => self.descent() - (self.ascent() + self.descent()) / 10,
+        };
+    }
+
     /// The two in whole px, each by itself: as high as a line of the letters alone, without the gap that the font wants between two lines.
     pub fn wholeAscent(self: Font) f64 {
         return rounded(self.face.ascent * self.size / units_per_em);
