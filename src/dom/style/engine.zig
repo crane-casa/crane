@@ -11842,7 +11842,7 @@ pub fn slotAssignmentChanged(slot: *NodeBase, old: []const slot_helpers.NodeRef,
     };
     if (engine.resourceState()) |resources| {
         resources.slotChanged(slot);
-        for ([_][]const slot_helpers.NodeRef{ old, new }) |list| for (list) |ref| resources.slottedMoved(ref.get() orelse continue);
+        for ([_][]const slot_helpers.NodeRef{ old, new }) |list| for (list) |ref| resources.placed(ref.get() orelse continue);
     }
     // The nodes whose slot changed, and the slot (invalidation.
     // slotAssignmentChanged): Blink's SlotAssignment::RecalcAssignment marks
@@ -11886,7 +11886,7 @@ pub const SlotChange = struct {
 
     pub fn moved(self: *SlotChange, node: *NodeBase) void {
         designations.slotMoved(self.document, self.slot, node);
-        if (self.engine.resourceState()) |resources| resources.slottedMoved(node);
+        if (self.engine.resourceState()) |resources| resources.placed(node);
         if (!self.whole and !invalidation.slottedMoved(node, self.document)) self.whole = true;
     }
 

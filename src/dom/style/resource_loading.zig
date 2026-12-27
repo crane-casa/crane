@@ -648,14 +648,16 @@ pub const State = struct {
         self.touched.append(self.allocator, .{ .element = element, .generation = runtime.SlabAllocator.generationOf(element), .below = below }) catch self.touchAll();
     }
 
-    /// `slot` is given other nodes, or `node` came to a slot or went from one: what is in it may be shown now and was not, with the
-    /// style that it had, as in a details that is closed. Of a slot, the texts that are assigned to it, and its own children, which
-    /// stand in where nothing is.
+    /// `slot` is given other nodes: the texts that are assigned to it are others, and its own children, which stand in where nothing
+    /// is, may be shown now and were not.
     pub fn slotChanged(self: *State, slot: *NodeBase) void {
         self.touch(slot.registeredInstance() orelse return, slot.firstChild() != null);
         self.invalidate();
     }
-    pub fn slottedMoved(self: *State, node: *NodeBase) void {
+
+    /// `node` may be shown now and was not, with the style that it had, and so all that is in it: it came to a slot or went from
+    /// one, or is the summary that a closed details shows.
+    pub fn placed(self: *State, node: *NodeBase) void {
         if (!self.interested() or node.node_type != NodeBase.ELEMENT_NODE) return;
         self.touch(node.registeredInstance() orelse return, true);
     }
