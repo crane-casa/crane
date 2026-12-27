@@ -3,9 +3,10 @@
 
 const std = @import("std");
 const testing = std.testing;
-const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
-const Tab = @import("cmds1_tabs.zig").Tab;
+const tabs = @import("cmds1_tabs.zig");
+const Tab = tabs.Tab;
+const Client = tabs.Client;
 
 const pages = [_]events.Page{
     .{ "/page", "<!doctype html><title>page</title><body style='height: 500px'><input><p>text</p>", "" },
@@ -58,54 +59,6 @@ const cases = [_]Case{
 };
 
 const End = enum { detaches, connection_ends, another_closes_its_tab, another_closes_the_page };
-
-/// A client of its own, with one session on `target`.
-const Client = struct {
-    socket: *cdp.Client,
-    session: []const u8,
-    arena: std.mem.Allocator,
-
-    fn start(fx: *events.Fixture, target: []const u8) !Client {
-        const arena = fx.arena_state.allocator();
-        const socket = try cdp.Client.openWebSocket(fx.gpa.allocator(), fx.server.port, try std.fmt.allocPrint(arena, "/devtools/browser/{s}", .{fx.server.browser_id.slice()}), null);
-        errdefer socket.close();
-        var self: Client = .{ .socket = socket, .session = "", .arena = arena };
-        self.session = try self.get("Target.attachToTarget", try std.fmt.allocPrint(arena, "{{\"targetId\":\"{s}\",\"flatten\":true}}", .{target}), "result.sessionId");
-        return self;
-    }
-
-    /// The member at `path` of `method`'s answer, as text.
-    fn get(self: *Client, method: []const u8, params: []const u8, path: []const u8) ![]const u8 {
-        return self.getOf(self.session, method, params, path);
-    }
-
-    /// `get` on the session `session`, or on the connection's own.
-    fn getOf(self: *Client, session: []const u8, method: []const u8, params: []const u8, path: []const u8) ![]const u8 {
-        const answer = try self.socket.call(method, params, session);
-        defer answer.deinit();
-        const value = cdp.at(answer.value, path) orelse {
-            std.debug.print("{s} {s}: {f}\n", .{ method, params, std.json.fmt(answer.value, .{}) });
-            return error.NoSuchAnswer;
-        };
-        return if (value == .string) self.arena.dupe(u8, value.string) else std.json.Stringify.valueAlloc(self.arena, value, .{});
-    }
-
-    fn node(self: *Client, root: []const u8, selector: []const u8) ![]const u8 {
-        return self.get("DOM.querySelector", try std.fmt.allocPrint(self.arena, "{{\"nodeId\":{s},\"selector\":\"{s}\"}}", .{ root, selector }), "result.nodeId");
-    }
-
-    /// Its session goes, and its connection stays.
-    fn detach(self: *Client) !void {
-        _ = try self.getOf("", "Target.detachFromTarget", try std.fmt.allocPrint(self.arena, "{{\"sessionId\":\"{s}\"}}", .{self.session}), "result");
-    }
-
-    /// Send a command and go on.
-    fn tell(self: *Client, method: []const u8, params: []const u8) !void {
-        const id = self.socket.next_id;
-        self.socket.next_id += 1;
-        try self.socket.sendText(try std.fmt.allocPrint(self.arena, "{{\"id\":{d},\"method\":\"{s}\",\"params\":{s},\"sessionId\":\"{s}\"}}", .{ id, method, params, self.session }));
-    }
-};
 
 fn replaced(arena: std.mem.Allocator, text: []const u8, what: []const u8, by: []const u8) ![]const u8 {
     return std.mem.replaceOwned(u8, arena, text, what, by);

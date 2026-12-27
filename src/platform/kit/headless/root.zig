@@ -1009,6 +1009,11 @@ pub fn devtoolsWrite(stream: platform.DevtoolsStream, bytes: Bytes) Error!void {
     return error.NotSupported;
 }
 
+pub fn devtoolsWriteOrWake(stream: platform.DevtoolsStream, bytes: Bytes, wake: platform.DevtoolsWake) Error!bool {
+    _ = .{ stream, bytes, wake };
+    return error.NotSupported;
+}
+
 pub fn devtoolsShutdown(stream: platform.DevtoolsStream) void {
     _ = stream;
 }
