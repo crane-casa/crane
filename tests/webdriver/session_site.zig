@@ -67,7 +67,7 @@ pub const Client = struct {
         errdefer self.sessions.deinit();
         try self.site.start(pages);
         errdefer self.site.stop();
-        self.id = (try self.sessions.createSession()).id;
+        self.id = try self.arena.allocator().dupe(u8, (try self.sessions.createSession()).id);
         try self.expect("null", .POST, "/timeouts", try self.format("{{\"pageLoad\":{d},\"script\":{d}}}", .{ give_up.default_ms, give_up.default_ms }));
     }
 

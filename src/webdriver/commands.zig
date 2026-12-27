@@ -323,10 +323,7 @@ fn handleNavigate(ctx: CommandContext, session: *Session) !CommandResult {
     defer parsed.deinit();
     const req = parsed.value;
 
-    session.navigate(req.url) catch |err| {
-        std.log.err("Navigation failed: {}", .{err});
-        return refusal(ctx.allocator, err);
-    };
+    session.navigate(req.url) catch |err| return refusal(ctx.allocator, err);
 
     return .{
         .status = .ok,

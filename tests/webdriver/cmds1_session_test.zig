@@ -5,6 +5,7 @@ const std = @import("std");
 const testing = std.testing;
 const Client = @import("session_site.zig").Client;
 const Page = @import("session_site.zig").Page;
+const give_up = @import("give_up");
 
 const pages = [_]Page{
     .{ "/one", "<!doctype html><title>one</title><h1>one</h1><script>onpageshow = e => window.shown = e.persisted</script><a id=blank target=_blank href=/two>two</a>", "" },
@@ -99,7 +100,16 @@ test "the windows of a session: those that it opens and those that its pages do"
     try testing.expectEqual(4, (try client.handles()).len);
     try client.switchTo((try client.handles())[3]);
     try client.expectRun("null", "window.close()");
-    try testing.expectEqual(3, (try client.handles()).len);
+    // (HTML closes it in a task of its own.)
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the window to close")) if ((try client.handles()).len == 3) return;
+    return error.StillOpen;
+}
+
+fn untilPrompted(client: *Client) !void {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("a prompt")) if (!std.mem.eql(u8, "no such alert", try client.say(.GET, "/alert/text", ""))) return;
+    return error.NotPrompted;
 }
 
 test "a prompt that a script opens waits for the client, and one that nobody handles is dismissed" {
@@ -127,7 +137,7 @@ test "a prompt that a script opens waits for the client, and one that nobody han
     try client.expectRun("\"null\"", "return window.name");
     // One that comes between two commands.
     try client.expectRun("null", "setTimeout(() => window.name = String(confirm('later')))");
-    while (std.mem.eql(u8, "no such alert", try client.say(.GET, "/alert/text", ""))) std.Thread.yield() catch {};
+    try untilPrompted(&client);
     try client.expect("\"later\"", .GET, "/alert/text", "");
     try client.expect("null", .POST, "/alert/accept", "");
     try client.expectRun("\"true\"", "return window.name");
@@ -138,7 +148,7 @@ test "a prompt that a script opens waits for the client, and one that nobody han
     try client.expectRun("true", "return answer");
     // A popup's own first one is the session's too.
     try client.expectRun("null", "window.popup = open('/alerts', 'asks')");
-    while (std.mem.eql(u8, "no such alert", try client.say(.GET, "/alert/text", ""))) std.Thread.yield() catch {};
+    try untilPrompted(&client);
     try client.expect("null", .POST, "/alert/accept", "");
     try client.expectRun("true", "return new Promise(there => { const look = () => 'answer' in popup ? there(popup.answer) : setTimeout(look, 1); look() })");
 }
