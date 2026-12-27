@@ -3567,7 +3567,8 @@ const Fuzz = struct {
     /// a change is one: the others change all of a style, and what one property does alone is
     /// hidden by the rest; 47: 45, with fieldsets, legends and pictures among them; 50: 46, and
     /// half of the elements are selects, most of which show their options in rows, options,
-    /// groups of these and legends, with labels and numbers of rows that change).
+    /// groups of these and legends, with labels and numbers of rows that change; 51: 45, and the
+    /// first and the last line of many boxes end with their letters).
     version: u8 = 2,
     /// `Model.subgrids`.
     subgrids: bool = false,
@@ -3613,7 +3614,7 @@ const Fuzz = struct {
 
     /// Whether most of the styles differ from the element's own in a few properties.
     fn isCalm(self: *const Fuzz) bool {
-        return self.version >= 46 and self.version != 47;
+        return self.version >= 46 and self.version != 47 and self.version != 51;
     }
 
     /// Whether the version has details elements and contents that are skipped.
@@ -3676,6 +3677,16 @@ const Fuzz = struct {
             4, 5 => {
                 s.* = test_tree.inlineBox();
                 s.font_size = @floatFromInt(4 + r.uintLessThan(u32, 50));
+                return;
+            },
+            // Blocks around those whose lines begin and end with their letters, with something between now and then.
+            6 => {
+                s.* = test_tree.block();
+                s.text_box_trim_start = r.uintLessThan(u8, 3) != 0;
+                s.text_box_trim_end = r.uintLessThan(u8, 3) != 0;
+                s.text_box_over = r.enumValue(platform.TextEdge);
+                s.text_box_under = r.enumValue(platform.TextEdge);
+                if (r.uintLessThan(u8, 6) == 0) s.padding[r.uintLessThan(usize, 4)] = LayoutLength.fixed(3);
                 return;
             },
             else => return,
@@ -3928,7 +3939,16 @@ const Fuzz = struct {
         self.asGrid(&s) catch @panic("a grid of the fuzz is none");
         if (self.version < 44) return s;
         self.asColumns(&s);
+        if (self.version == 51) self.asTrimmed(&s);
         return s;
+    }
+
+    /// A third of the boxes have their first line end with its letters, and a third the last one, at any of their edges (CSS Inline 3 6).
+    fn asTrimmed(self: *Fuzz, s: *LayoutStyle) void {
+        s.text_box_trim_start = self.rand.uintLessThan(u8, 3) == 0;
+        s.text_box_trim_end = self.rand.uintLessThan(u8, 3) == 0;
+        s.text_box_over = self.rand.enumValue(platform.TextEdge);
+        s.text_box_under = self.rand.enumValue(platform.TextEdge);
     }
 
     /// A third of the block containers have what is in them in columns, and some boxes say
@@ -6284,6 +6304,11 @@ test "a fuzz round that once differed (version 33): what a moved box with no wid
 test "fuzz (version 4, with lines beside floats): what stands on them reaches down to floats further down, or no more: every box is where the whole layout has it (GitHub #1866)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1866);
     for (0..90) |n| try fuzzRoundWith(prng.random().int(u64), 4, .{ .lines = true, .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
+test "fuzz (version 51): boxes whose first or last line ends with its letters, in one another, in columns, beside floats and across: every box is where the whole layout has it (GitHub #1495)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1495);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 51, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
 test "fuzz (version 34): fieldsets and legends in one another and in anything else: every box is where the whole layout has it (GitHub #1432)" {

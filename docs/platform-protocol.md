@@ -791,6 +791,12 @@ is in the style of every box (`break_before`, `break_after`, `avoids_break`, `or
 that is in several columns has a rectangle in each (`clientRects`); its offset box is the smallest one around them, and
 its content box and its client box are as high as its pieces are together.
 
+**The edges of text** (CSS Inline 3 6; GitHub #1495). Whether the first line of a box begins with its letters and its last
+one ends with them (`text_box_trim_start`, `text_box_trim_end`), and at which edges of its font (`text_box_over`,
+`text_box_under`; `auto` is said as `text`), is in the style of every box. Which lines those are the renderer finds: they may be
+a child's, whose own edges they go by then. An inline box that is trimmed reaches from the one edge to the other, and the line
+that it is on stays as it is. How high the letters of a font are the renderer asks its fonts.
+
 **The top layer** (CSS Position 4 3; GitHub #1048). A popover that shows, a modal dialog and a fullscreen element have
 their box where the element is in the tree, with `LayoutStyle.top_layer`, and so does their `::backdrop`, a node of its
 own (`LayoutNodeKind.backdrop`) that `children` lists first. Such a box is in the viewport or the initial containing
