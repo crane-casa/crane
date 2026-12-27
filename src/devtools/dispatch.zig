@@ -231,9 +231,12 @@ fn invoke(comptime C: type, comptime handler: anytype, session: anytype, arena: 
     const params = params_reader.read(C.Params, arena, command.params) catch |err| {
         return sendError(session.link, command.id, @backingInt(Code.invalid_params), "Invalid parameters", @errorName(err));
     };
+    // A command that comes while another one's script stands at a breakpoint
+    // leaves that one its arena (GitHub #1867).
+    const outer = if (comptime @hasField(@TypeOf(session.*), "arena")) session.arena else {};
     if (comptime @hasField(@TypeOf(session.*), "arena")) session.arena = arena;
     defer if (comptime @hasField(@TypeOf(session.*), "arena")) {
-        session.arena = null;
+        session.arena = outer;
     };
     const info = @typeInfo(@TypeOf(handler)).@"fn";
     switch (info.param_types.len) {
