@@ -70,6 +70,93 @@ test "a service worker that one page registers is every page's of the site, and 
     try testing.expectEqualStrings("none", try one.evaluate(known));
 }
 
+/// It answers a message by the port that came with it, says what it hears to every page of the site, and tells of its clients.
+const speaker =
+    \\oninstall = () => skipWaiting();
+    \\onactivate = (e) => e.waitUntil(clients.claim());
+    \\let heard = 0;
+    \\onmessage = (e) => e.waitUntil((async () => {
+    \\  heard++;
+    \\  const all = await clients.matchAll({ includeUncontrolled: true });
+    \\  const from = await clients.get(e.source.id);
+    \\  e.ports[0]?.postMessage([e.data, heard, e.source.type, new URL(e.source.url).pathname, from.id === e.source.id, all.map((c) => new URL(c.url).pathname).sort()].join(' '));
+    \\  if (e.data === 'all') for (const client of all) client.postMessage(new Uint8Array([1, 2, 3]).buffer);
+    \\})());
+;
+
+test "messages go from a page to its service worker and back, with their ports, and the worker knows the pages of every process" {
+    if (!ends.supported) return error.SkipZigTest;
+    var two: ends.Two = .{};
+    try two.startWith(&.{.{ "/speaker.js", speaker, script }});
+    defer two.stop();
+    const one = &two.mine;
+    const other = &two.other;
+    const say = "globalThis.say = (what) => new Promise((done) => { const channel = new MessageChannel(); channel.port1.onmessage = (e) => done(e.data); navigator.serviceWorker.ready.then((r) => r.active.postMessage(what, [channel.port2])); }); globalThis.got = []; navigator.serviceWorker.onmessage = (e) => got.push(e.data.byteLength + ' ' + (e.source === navigator.serviceWorker.controller)); ";
+    _ = try other.evaluate(say ++ "navigator.serviceWorker.getRegistrations().then(() => 'known')");
+    _ = try one.evaluate(say ++ "navigator.serviceWorker.register('/speaker.js').then(" ++ activated ++ ").then(() => 'activated')");
+    try testing.expectEqualStrings("hello 1 window /plain true /counting,/plain", try one.evaluate("say('hello')"));
+    try testing.expectEqualStrings("all 2 window /counting true /counting,/plain", try other.evaluate("say('all')"));
+    for ([_]*Page{ one, other }) |page| try testing.expectEqualStrings("3 true", try page.evaluate("new Promise((done) => { const look = () => got.length ? done(got.join()) : setTimeout(look, 1); look(); })"));
+
+    // Its process goes: the next message has a worker in a new one, which has heard nothing yet.
+    const process = (try home(&two)).?;
+    platform.killPageProcess(process);
+    try untilHomeIsNot(&two, process);
+    try testing.expectEqualStrings("again 1 window /plain true /counting,/plain", try one.evaluate("say('again')"));
+    try testing.expect((try home(&two)).? != process);
+
+    // And a page: it is a client no more.
+    const from = one.rec.log.items.len;
+    platform.killPageProcess(try two.processOf(one.target));
+    _ = try one.untilEnded(from);
+    try testing.expectEqualStrings("alone 2 window /counting true /counting", try other.evaluate("say('alone')"));
+}
+
+/// It answers what its pages fetch: from what it has, from the network, with what the request brought, or with nothing.
+const answers =
+    \\oninstall = () => skipWaiting();
+    \\onactivate = (e) => e.waitUntil(clients.claim());
+    \\onfetch = (e) => {
+    \\  const path = new URL(e.request.url).pathname;
+    \\  if (path === '/made') e.respondWith(new Response('made for ' + new URL(e.request.referrer).pathname, { status: 201, statusText: 'Made', headers: { 'X-By': 'worker' } }));
+    \\  if (path === '/echo') e.respondWith(e.request.text().then((text) => new Response(e.request.method + ' ' + text.length + ' ' + text.slice(-3))));
+    \\  if (path === '/long') e.respondWith(new Response(new ReadableStream({ start(c) { this.left = 64; }, pull(c) { c.enqueue(new Uint8Array(100000).fill(65)); if (--this.left === 0) c.close(); } })));
+    \\  if (path === '/passed') e.respondWith(fetch('/next'));
+    \\  if (path === '/none') e.respondWith(Response.error());
+    \\  if (path === '/frame') e.respondWith(clients.matchAll().then((all) => new Response('<title>' + e.request.mode + ' ' + all.length + '</title>', { headers: { 'Content-Type': 'text/html' } })));
+    \\};
+;
+
+test "a service worker answers what the pages of every process fetch" {
+    if (!ends.supported) return error.SkipZigTest;
+    var two: ends.Two = .{};
+    try two.startWith(&.{.{ "/answers.js", answers, script }});
+    defer two.stop();
+    _ = try two.other.evaluate("navigator.serviceWorker.getRegistrations().then(() => 'known')");
+    _ = try two.mine.evaluate("navigator.serviceWorker.register('/answers.js').then(" ++ activated ++ ").then(() => 'activated')");
+    for ([_]*Page{ &two.other, &two.mine }, [_][]const u8{ "/counting", "/plain" }) |page, path| {
+        try testing.expectEqualStrings(try two.format("201 Made worker basic made for {s}", .{path}), try page.evaluate("fetch('/made').then(async (r) => [r.status, r.statusText, r.headers.get('X-By'), r.type, await r.text()].join(' '))"));
+        try testing.expectEqualStrings("POST 5 llo", try page.evaluate("fetch('/echo', { method: 'POST', body: 'hello' }).then((r) => r.text())"));
+        // Longer than a message, and than what may be under way.
+        try testing.expectEqualStrings("PUT 5000003 end", try page.evaluate("fetch('/echo', { method: 'PUT', body: 'x'.repeat(5000000) + 'end' }).then((r) => r.text())"));
+        try testing.expectEqualStrings("6400000 true", try page.evaluate("fetch('/long').then((r) => r.text()).then((t) => t.length + ' ' + /^A*$/.test(t))"));
+        try testing.expectEqualStrings("next", try page.evaluate("fetch('/passed').then((r) => r.text()).then((t) => new DOMParser().parseFromString(t, 'text/html').title)"));
+        // Not answered: the network's.
+        try testing.expectEqualStrings("next", try page.evaluate("fetch('/next').then((r) => r.text()).then((t) => new DOMParser().parseFromString(t, 'text/html').title)"));
+        try testing.expectEqualStrings("TypeError", try page.evaluate("fetch('/none').then(() => 'answered', (e) => e.name)"));
+        try testing.expectEqualStrings("A", try page.evaluate("(async () => { const reader = (await fetch('/long')).body.getReader(); const first = await reader.read(); await reader.cancel(); return String.fromCharCode(first.value[0]); })()"));
+    }
+    // A frame's navigation: its document is a client from its beginning.
+    try testing.expectEqualStrings("navigate 2 /answers.js", try two.mine.evaluate("new Promise((done) => { const frame = document.createElement('iframe'); frame.src = '/frame'; frame.onload = () => done(frame.contentDocument.title + ' ' + new URL(frame.contentWindow.navigator.serviceWorker.controller.scriptURL).pathname); document.body.append(frame); })"));
+
+    // The worker's process goes with an answer under way: the fetch fails, and the next one is answered.
+    const process = (try home(&two)).?;
+    try testing.expectEqualStrings("reading", try two.mine.evaluate("fetch('/long').then((r) => { globalThis.reader = r.body.getReader(); return reader.read(); }).then(() => 'reading')"));
+    platform.killPageProcess(process);
+    try testing.expectEqualStrings("TypeError", try two.mine.evaluate("(async () => { try { while (!(await reader.read()).done); return 'whole'; } catch (e) { return e.name; } })()"));
+    try testing.expectEqualStrings("made for /plain", try two.mine.evaluate("fetch('/made').then((r) => r.text())"));
+}
+
 test "a page that registered a service worker goes, and the site has it still" {
     if (!ends.supported) return error.SkipZigTest;
     var two: ends.Two = .{};

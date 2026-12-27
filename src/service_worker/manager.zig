@@ -2282,7 +2282,7 @@ pub const Manager = struct {
     /// Dispatch begins on the job thread with requestForServiceWorker, and
     /// the call its answer comes on goes back to fetch.
     pub fn handleFetch(self: *Manager, request: *const InternalRequest, client: u64) Allocator.Error!service_worker_fetch.Route.Start {
-        if (self.away) |away| return away.handleFetch(self, request, client);
+        if (self.away) |away| return away.fetches.handle(self, request, client);
         var facts = switch (try self.decideFetch(request, client)) {
             .network => return .network,
             .cached => |call| return .{ .call = call },
