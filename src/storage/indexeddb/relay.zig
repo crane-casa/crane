@@ -984,7 +984,9 @@ pub const DatabaseRelay = struct {
         transaction.reads = null;
         const server_id = transaction.id.?;
         transaction.id = null;
-        server.finishTransaction(record, server_id, version);
+        // The page hears of the end first, and then what starts for it: its events come in that order.
+        var others = server.unschedule(record, server_id, version);
         self.answerer.answer(id, .done);
+        server.deliver(&others);
     }
 };

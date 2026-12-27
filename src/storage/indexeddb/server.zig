@@ -216,6 +216,12 @@ const QueueEntry = struct {
     pending_acks: u32 = 0,
     /// The entry waits for those acknowledgements: the last one advances it.
     awaiting_acks: bool = false,
+    /// Some connections it tells itself, on its own thread (`Start.local`).
+    has_local: bool = false,
+    /// Connections were open once the last of the events had been fired, on
+    /// another thread or in another process (5.1 step 10.4): it is blocked,
+    /// though they may have closed by the time that it asks.
+    was_blocked: bool = false,
     /// The entry waits for every connection to close (5.1 step 10.5, 5.3
     /// step 6): the last close advances it.
     awaiting_closes: bool = false,
@@ -369,7 +375,7 @@ const Delivery = struct {
     ack_entry: Id = 0,
 };
 
-const Deliveries = struct {
+pub const Deliveries = struct {
     local: std.ArrayListUnmanaged(Delivery) = .empty,
     /// Posted tasks, made under the lock and posted after it, each with a
     /// reference to its sink: the record they go to may be gone by then, and
@@ -900,7 +906,11 @@ pub const IDBServer = struct {
         errdefer local.deinit(allocator);
         self.lock();
         defer self.unlock();
-        if (database.findEntry(id)) |entry| entry.cleared = false;
+        if (database.findEntry(id)) |entry| {
+            entry.cleared = false;
+            entry.has_local = false;
+            entry.was_blocked = false;
+        }
         const old_version = database.version();
         const new_version: ?u64 = if (deletion) null else requested orelse if (old_version == 0) 1 else old_version;
         if (new_version) |target| if (target < old_version) return .{ .version_error = old_version };
@@ -911,6 +921,7 @@ pub const IDBServer = struct {
                 if (connection.close_pending) continue;
                 if (connection.endpoint.isHere() and !connection.client.acknowledges) {
                     try local.append(allocator, connection.id);
+                    if (entry) |owner| owner.has_local = true;
                     continue;
                 }
                 const note: Note = .{ .versionchange = .{ .old_version = old_version, .new_version = new_version, .posted = true, .entry = id } };
@@ -955,6 +966,9 @@ pub const IDBServer = struct {
             const entry = database.findEntry(id) orelse return;
             invariant.assert(entry.pending_acks > 0, @src());
             entry.pending_acks -= 1;
+            // (Where it has some of its own to tell, the last event is one of
+            // those until it waits for this.)
+            if (entry.pending_acks == 0 and (entry.awaiting_acks or !entry.has_local)) entry.was_blocked = database.connections.items.len != 0;
             if (entry.pending_acks == 0 and entry.awaiting_acks and !entry.abandoned) {
                 entry.awaiting_acks = false;
                 self.noteLocked(&deliveries, database, .entry, entry.id, entry.endpoint, .advance, 0);
@@ -963,13 +977,14 @@ pub const IDBServer = struct {
         self.deliver(&deliveries);
     }
 
-    /// ED 5.1 step 10.4 / 5.3 step 6, every event fired: whether any
-    /// connection is not yet closed (a close-pending one counts until its
-    /// transactions finish), so that request `id` is blocked.
+    /// ED 5.1 step 10.4 / 5.3 step 6: whether any connection was not yet
+    /// closed once every event had been fired (a close-pending one counts
+    /// until its transactions finish), so that request `id` is blocked.
     pub fn isBlocked(self: *IDBServer, database: *UniqueIDBDatabase, id: Id) bool {
         if (self.away) |away| return away.isBlocked(id);
         self.lock();
         defer self.unlock();
+        if (database.findEntry(id)) |entry| if (entry.was_blocked) return true;
         return database.connections.items.len != 0;
     }
 
@@ -1512,6 +1527,13 @@ pub const IDBServer = struct {
     /// close-pending connection left with no transaction is closed; an
     /// upgrade's abandoned request leaves the queue's head.
     pub fn finishTransaction(self: *IDBServer, database: *UniqueIDBDatabase, id: Id, publish: ?u64) void {
+        var deliveries = self.unschedule(database, id, publish);
+        self.deliver(&deliveries);
+    }
+
+    /// `finishTransaction`, for who has something to say before those that
+    /// may start now hear so: `deliver` tells them.
+    pub fn unschedule(self: *IDBServer, database: *UniqueIDBDatabase, id: Id, publish: ?u64) Deliveries {
         var deliveries: Deliveries = .{};
         var finished: ?*TransactionRecord = null;
         {
@@ -1522,7 +1544,7 @@ pub const IDBServer = struct {
                 finished = database.transactions.orderedRemove(index);
                 break;
             }
-            const record = finished orelse return;
+            const record = finished orelse return deliveries;
             if (publish) |committed| if (database.durable) |durable| {
                 durable.version = committed;
             };
@@ -1542,7 +1564,7 @@ pub const IDBServer = struct {
             };
         }
         self.destroyTransaction(finished.?);
-        self.deliver(&deliveries);
+        return deliveries;
     }
 
     // ------------------------------------------------- a process for each page
@@ -1732,7 +1754,7 @@ pub const IDBServer = struct {
 
     /// After the lock: post what goes to other threads, then tell this
     /// thread's records, each looked up again by id.
-    fn deliver(self: *IDBServer, deliveries: *Deliveries) void {
+    pub fn deliver(self: *IDBServer, deliveries: *Deliveries) void {
         for (deliveries.releases.items) |*endpoint| endpoint.release();
         deliveries.releases.deinit(self.allocator);
         for (deliveries.remote.items) |*remote| {
