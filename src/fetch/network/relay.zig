@@ -188,6 +188,10 @@ pub const NetworkRelay = struct {
         if (watcher) |w| w.release(w.context);
     }
 
+    /// The page's process has gone, and its channel runs no more. A transfer that still runs
+    /// has the relay until it has ended.
+    pub const destroy = release;
+
     fn letGo(context: *anyopaque) void {
         const self: *NetworkRelay = @ptrCast(@alignCast(context));
         self.release();

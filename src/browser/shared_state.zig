@@ -90,9 +90,7 @@ fn letGo(comptime Ends: type, ends: Ends, made: usize) void {
     inline while (i > 0) {
         i -= 1;
         if (i < made) {
-            const end = @field(ends, Parts(Ends).names[i]);
-            // (The network's is counted: a transfer that still runs has it too.)
-            if (@hasDecl(Parts(Ends).types[i], "destroy")) end.destroy() else end.release();
+            @field(ends, Parts(Ends).names[i]).destroy();
         }
     }
 }
