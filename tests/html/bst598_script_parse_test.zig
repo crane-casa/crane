@@ -482,6 +482,53 @@ test "a script that is preloaded once the page has been parsed is not parsed bef
     try testing.expect(std.mem.endsWith(u8, said, "preloaded\nlarge /large.js complete"));
 }
 
+/// A frame whose script `text`, in windows-1252, another thread parses: once its element has come, or `ahead` of that, while the parser waits for a script before it.
+fn loadInWindows1252(text: []const u8, ahead: bool) !void {
+    const routes = [_]http.Route{
+        .{ .path = "/first.js", .body = "ran('first');", .held = true },
+        .{ .path = "/large.js", .body = text, .content_type = "text/javascript; charset=windows-1252" },
+        .{ .path = "/ahead.html", .body = "<!doctype html><script>globalThis.ran = (what) => parent.seen.push(what);</script><script src='/first.js'></script><script src='/large.js'></script>", .content_type = "text/html" },
+        .{ .path = "/after.html", .body = "<!doctype html><script>globalThis.ran = (what) => parent.seen.push(what);</script><script src='/large.js' async></script>", .content_type = "text/html" },
+    };
+    const page = try Page.open(testing.allocator, &routes, listening);
+    defer page.close();
+    try loop_settle.settle(page.browser);
+    var gate: Gate = .{};
+    gate.close(page.browser);
+    defer crane_test_hold_script_streams(page.browser.getAgent().?, null);
+    defer gate.open();
+    const waiting: Waiting = .{ .page = page, .gate = &gate };
+    try page.browser.current_context.?.runScript(if (ahead) "const f = document.createElement('iframe'); f.src = '/ahead.html'; document.body.append(f);" else "const f = document.createElement('iframe'); f.src = '/after.html'; document.body.append(f);");
+    try waiting.turnUntilHandedOver(1);
+    try waiting.turnUntilEnded();
+    try waiting.goOn();
+    const said = try page.said();
+    defer testing.allocator.free(said);
+    try testing.expect(std.mem.indexOf(u8, said, "large \u{e9}") != null);
+    try testing.expectEqual(@as(u32, 1), gate.reached.load(.acquire));
+}
+
+fn decodeWindows1252(text: []const u8) !void {
+    const encoding_sniffing = @import("html_core").parser.encoding_sniffing;
+    testing.allocator.free(try encoding_sniffing.decode(testing.allocator, text, encoding_sniffing.windows_1252));
+}
+
+test "a script that is parsed ahead of its element is decoded once" {
+    const size = 1 << 20;
+    const text = try testing.allocator.alloc(u8, size);
+    defer testing.allocator.free(text);
+    @memset(text, 0xe9);
+    text[0..2].* = "/*".*;
+    const end = "*/ran('large \xe9');";
+    @memcpy(text[size - end.len ..], end);
+
+    const decode = try instruction_count.ofThisThread(decodeWindows1252, .{text});
+    const at_its_element = try instruction_count.ofThisThread(loadInWindows1252, .{ text, false });
+    const ahead = try instruction_count.ofThisThread(loadInWindows1252, .{ text, true });
+    std.debug.print("a page with 1 MB of script in windows-1252: {d} K instructions of its thread when it is parsed once its element has come, {d} K when before; to decode it takes {d} K\n", .{ at_its_element / 1000, ahead / 1000, decode / 1000 });
+    try testing.expect(ahead < at_its_element + decode / 2);
+}
+
 test "of more scripts than may be parsed at a time each has its turn, before the parser comes to it" {
     const script = try libraryThen(60_000, "ran('large');");
     defer testing.allocator.free(script);
