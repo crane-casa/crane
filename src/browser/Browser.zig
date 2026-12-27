@@ -875,7 +875,10 @@ pub const Browser = struct {
         // Profile's when the Browser shares one, configured at the start
         // (`init`, lane conc1 B5b).
         const network = try scope.of(@import("fetch").network.NetworkContext);
-        if (config.away) |away| network.channel = away.network;
+        if (config.away) |away| {
+            network.channel = away.network;
+            away.cache_storage.serve(try scope.of(@import("service_worker").cache.store.Storage));
+        }
         if (config.profile == null) try network.configure(networkOptions(config, if (scope.existing(@import("html").platform_state.PlatformState)) |state| state.browser else null));
         // What a response's Clear-Site-Data header clears: this Browser's
         // state, never another's (src/browser/clear_site_data.zig) - or,
@@ -900,6 +903,7 @@ pub const Browser = struct {
                 // store platform, which Profile.create attached (lane conc1
                 // B3).
                 if (config.profile == null) try @import("profile_stores.zig").attachPlatform(scope, browser_platform);
+                if (config.away) |away| away.indexed_db.serve(try scope.of(@import("storage").indexeddb.IDBServer));
                 if (config.profile == null) if (config.profile_dir) |profile_dir| try @import("profile_stores.zig").attach(scope, browser_platform, event_loop, profile_dir);
             }
         }

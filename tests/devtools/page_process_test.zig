@@ -399,6 +399,100 @@ test "a client's word for a permission is every page's, in whichever process, an
     try tabs[1].expect(fixture.client, "new Promise((r) => { const look = () => Notification.permission === 'denied' ? r('denied') : setTimeout(look, 1); look(); })", "denied");
 }
 
+test "pages in two processes have one Cache Storage, and what one holds goes with it" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{.{ "/page", "<!doctype html><title>page</title>", "" }});
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const one = try Tab.open(fixture.client, allocator);
+    defer one.deinit();
+    const other = try Tab.open(fixture.client, allocator);
+    defer other.deinit();
+    try testing.expect(try processOf(fixture.server, one.target) != try processOf(fixture.server, other.target));
+    try one.navigateIn(fixture.client, site, "/page");
+    try other.navigateIn(fixture.client, site, "/page");
+
+    try one.expect(fixture.client, "caches.open('v1').then((c) => { globalThis.mine = c; return c.put('/a', new Response('from one', { headers: { 'X-Kept': 'yes' } })) }).then(() => caches.keys()).then(String)", "v1");
+    try other.expect(fixture.client, "caches.match('/a').then(async (r) => `${await r.text()} ${r.headers.get('X-Kept')} ${r.status}`)", "from one yes 200");
+    // Deleted, it is there for the page that has it, and for nobody else.
+    try other.expect(fixture.client, "caches.delete('v1').then(async (d) => `${d} ${await caches.has('v1')}`)", "true false");
+    try one.expect(fixture.client, "mine.match('/a').then((r) => r.text()).then(async (t) => `${t} ${await caches.match('/a')}`)", "from one undefined");
+    // The answers come in the order of the questions, a long one before the short one behind it.
+    try one.expect(fixture.client, "caches.open('v2').then(async (c) => { await c.put('/long', new Response(new Uint8Array(9e6))); await c.put('/b', new Response('b')); const order = [];" ++
+        " await Promise.all([c.match('/long').then((r) => r.arrayBuffer()).then((b) => order.push(b.byteLength)), c.match('/none').then((r) => order.push(String(r)))].reverse()); return order.sort().join() })", "9000000,undefined");
+}
+
+/// `db(name, version, upgrade)` opens a database, and `done(request)` waits for a request or a transaction.
+const database_helpers = "globalThis.done = (r) => new Promise((ok, no) => { r.onsuccess = r.oncomplete = () => ok(r.result); r.onerror = r.onabort = () => no(r.error) });" ++
+    " globalThis.db = (name, version, upgrade) => { const r = indexedDB.open(name, version); r.onupgradeneeded = () => upgrade(r.result, r.transaction); return done(r) }; 'ready'";
+
+test "pages in two processes have one IndexedDB: records, key generators, and an upgrade that waits for the other page's connection" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{.{ "/page", "<!doctype html><title>page</title>", "" }});
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    const one = try Tab.open(client, allocator);
+    defer one.deinit();
+    const other = try Tab.open(client, allocator);
+    defer other.deinit();
+    for ([_]Tab{ one, other }) |tab| {
+        try tab.navigateIn(client, site, "/page");
+        try tab.expect(client, database_helpers, "ready");
+    }
+
+    try one.expect(client, "db('books', 1, (d) => d.createObjectStore('s', { autoIncrement: true }).createIndex('by', 'n')).then(async (d) => {" ++
+        " globalThis.mine = d; const t = d.transaction('s', 'readwrite'); for (let n = 0; n < 200; n++) t.objectStore('s').put({ n: 200 - n }); await done(t); return String(d.version) })", "1");
+    // The other page finds them, by key and by index, forwards and backwards, and its own come after them.
+    try other.expect(client, "db('books').then(async (d) => { globalThis.mine = d; const s = d.transaction('s', 'readwrite').objectStore('s');" ++
+        " const all = await done(s.getAll()); const by = await done(s.index('by').getAllKeys(IDBKeyRange.bound(1, 3))); const last = await done(s.openCursor(null, 'prev'));" ++
+        " return [all.length, all[0].n, by.join('-'), last.key, await done(s.add({ n: 0 }))].join() })", "200,200,200-199-198,200,201");
+    try one.expect(client, "done(mine.transaction('s', 'readwrite').objectStore('s').add({ n: -1 })).then(async (k) => `${k} ${await done(mine.transaction('s').objectStore('s').count())}`)", "202 202");
+    // An upgrade tells the other page's connection, and waits until that is closed.
+    try other.expect(client, "globalThis.told = []; mine.onversionchange = (e) => { told.push(`${e.oldVersion}-${e.newVersion}`); }; 'listens'", "listens");
+    try one.expect(client, "globalThis.up = []; mine.onversionchange = () => { up.push('mine'); mine.close() }; const r = indexedDB.open('books', 2); r.onblocked = () => up.push('blocked');" ++
+        " r.onupgradeneeded = () => { up.push('upgrade'); r.result.createObjectStore('t') }; r.onsuccess = () => { up.push('open'); globalThis.mine = r.result };" ++
+        " new Promise((ok) => { const look = () => up.includes('blocked') ? ok(up.join()) : setTimeout(look, 1); look() })", "mine,blocked");
+    try other.expect(client, "told.push(mine.version), mine.close(), told.join()", "1-2,1");
+    try one.expect(client, "new Promise((ok) => { const look = () => up.includes('open') ? ok(up.join()) : setTimeout(look, 1); look() })", "mine,blocked,upgrade,open");
+    try other.expect(client, "db('books').then(async (d) => { globalThis.mine = d; return [d.version, ...d.objectStoreNames, (await indexedDB.databases()).map((i) => i.name + i.version)].join() })", "2,s,t,books2");
+    // Deleted from here, it is gone there.
+    try one.expect(client, "mine.close(), 'closed'", "closed");
+    try other.expect(client, "mine.close(), done(indexedDB.deleteDatabase('books')).then(() => 'deleted')", "deleted");
+    try one.expect(client, "indexedDB.databases().then((all) => String(all.length))", "0");
+}
+
+test "a page's process that is killed inside a transaction leaves nothing of it, and the next page's goes on" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{.{ "/page", "<!doctype html><title>page</title>", "" }});
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    const one = try Tab.open(client, allocator);
+    defer one.deinit();
+    const other = try Tab.open(client, allocator);
+    defer other.deinit();
+    for ([_]Tab{ one, other }) |tab| {
+        try tab.navigateIn(client, site, "/page");
+        try tab.expect(client, database_helpers, "ready");
+    }
+    // Its transaction has written, and never ends: each request asks for the next.
+    try one.expect(client, "db('d', 1, (d) => d.createObjectStore('s')).then(async (d) => { await done(d.transaction('s', 'readwrite').objectStore('s').put('before', 'k'));" ++
+        " const s = d.transaction('s', 'readwrite').objectStore('s'); await done(s.put('half', 'k')); const again = () => { s.get('k').onsuccess = again }; again(); return 'runs' })", "runs");
+    try other.expect(client, "db('d').then((d) => { const s = d.transaction('s', 'readwrite').objectStore('s'); globalThis.found = []; s.get('k').onsuccess = (e) => found.push(e.target.result); return 'asked' })", "asked");
+    // An upgrade waits behind both.
+    try other.expect(client, "globalThis.gone = []; indexedDB.deleteDatabase('d').onsuccess = () => gone.push('deleted'); String(found.length)", "0");
+    try other.expect(client, "new Promise((r) => setTimeout(r)).then(() => String(found.length))", "0");
+    platform.killPageProcess(try processOf(fixture.server, one.target));
+    try other.expect(client, "new Promise((ok) => { const look = () => found.length ? ok(found.join()) : setTimeout(look, 1); look() })", "before");
+}
+
 test "a worker of a page in a process of its own is a target: it waits for its client, answers it, and goes" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const fixture = try Fixture.start(testing.allocator);

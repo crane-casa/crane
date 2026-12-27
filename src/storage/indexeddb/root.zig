@@ -84,6 +84,10 @@ pub const server = @import("server.zig");
 /// demand, written in batches (lane prof1, D6 step 4).
 pub const backing_store = @import("backing_store.zig");
 pub const IDBServer = server.IDBServer;
+/// The databases of a page's process are the browser's (GitHub #691).
+pub const away = @import("away.zig");
+pub const DatabaseChannel = away.DatabaseChannel;
+pub const DatabaseRelay = @import("relay.zig").DatabaseRelay;
 
 pub const factory = @import("factory.zig");
 pub const IDBFactory = factory.IDBFactory;

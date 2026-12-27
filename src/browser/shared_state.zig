@@ -10,6 +10,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const ipc = @import("ipc");
+const platform = @import("platform");
 const Profile = @import("Profile.zig").Profile;
 
 /// The asking ends, in a page's process.
@@ -23,6 +24,8 @@ pub const Away = struct {
     downloads: *@import("html").downloads.DownloadChannel,
     ports: *@import("dom").port_links.PortLink,
     shared_workers: *@import("html").shared_workers_away.SharedWorkerChannel,
+    cache_storage: *@import("service_worker").cache.CacheChannel,
+    indexed_db: *@import("storage").indexeddb.DatabaseChannel,
     network: *@import("fetch").network.NetworkChannel,
 
     /// Before `channel` runs, and before there is a Browser.
@@ -58,6 +61,8 @@ pub const Relays = struct {
     downloads: *@import("html").downloads.DownloadRelay,
     ports: *@import("dom").port_links.PortLink,
     shared_workers: *@import("html").shared_workers_away.SharedWorkerRelay,
+    cache_storage: *@import("service_worker").cache.CacheRelay,
+    indexed_db: *@import("storage").indexeddb.DatabaseRelay,
     network: *@import("fetch").network.NetworkRelay,
 
     /// Before `channel` runs. What they answer from is `profile`'s, which outlives them, and
@@ -71,6 +76,8 @@ pub const Relays = struct {
             inline for (0..given.len) |i| given[i] = switch (@TypeOf(given[i])) {
                 Allocator => allocator,
                 *ipc.Channel => channel,
+                // (A Profile has its stores from its making on: Profile.create.)
+                *platform.BrowserPlatform => profile.scope.existing(@import("html").platform_state.PlatformState).?.browser.?,
                 else => |Other| if (comptime partOf(Relays, made, Other)) |part|
                     @field(self, part)
                 else

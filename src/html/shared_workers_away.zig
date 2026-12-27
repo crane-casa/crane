@@ -151,8 +151,9 @@ pub const SharedWorkerRelay = struct {
     pub fn beHome(self: *SharedWorkerRelay, home: *WorkerProcesses.Home) void {
         self.home = home;
         home.relay = self;
+        const allocator = self.processes.allocator;
         for (home.waiting.items) |its| {
-            defer self.allocator.free(its.bytes);
+            defer allocator.free(its.bytes);
             var arena: std.heap.ArenaAllocator = .init(self.allocator);
             defer arena.deinit();
             const said = ipc.wire.decode(its.bytes, arena.allocator(), ToProcess) catch {
@@ -162,7 +163,7 @@ pub const SharedWorkerRelay = struct {
             };
             self.tell(said, its.end);
         }
-        home.waiting.clearAndFree(self.allocator);
+        home.waiting.clearAndFree(allocator);
     }
 
     /// The list's lock held: the SharedWorker `number` of this page's process waits for a worker that will not be.
