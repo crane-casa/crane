@@ -2170,7 +2170,7 @@ pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Optio
             try err_out.print("{s}: {s}: HTTP status {d}\n", .{ program, page.requested, status });
         }
         if (options.screenshot) |path| if (page == &pages[0]) {
-            writePicture(allocator, browser, tab, path) catch |err| {
+            browser_mod.page_picture.writeTraversable(browser, tab, path, allocator, .{ .mime_type = pictureType(path) }) catch |err| {
                 try err_out.print("{s}: --screenshot={s}: {t}\n", .{ program, path, err });
                 code = 1;
             };
@@ -2199,13 +2199,6 @@ pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Optio
     try out.flush();
     try err_out.flush();
     return code;
-}
-
-/// What `tab` shows, as the PNG file `path`.
-fn writePicture(allocator: std.mem.Allocator, browser: *Browser, tab: u64, path: []const u8) !void {
-    const file = try browser_mod.page_picture.ofTraversable(browser, tab, allocator, .{ .mime_type = pictureType(path) });
-    defer allocator.free(file);
-    try platform.writeFileAtomic(.from(path), .from(file));
 }
 
 /// The type of a picture that goes to `path`, by its name.

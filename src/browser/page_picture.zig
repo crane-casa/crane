@@ -36,3 +36,10 @@ pub fn ofTraversable(browser: *Browser, id: u64, allocator: Allocator, request: 
     }, request.quality);
     return file.slice();
 }
+
+/// `ofTraversable` into the file `path`.
+pub fn writeTraversable(browser: *Browser, id: u64, path: []const u8, allocator: Allocator, request: Request) anyerror!void {
+    const file = try ofTraversable(browser, id, allocator, request);
+    defer allocator.free(file);
+    try platform.writeFileAtomic(.from(path), .from(file));
+}
