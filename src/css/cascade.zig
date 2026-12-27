@@ -75,9 +75,13 @@ pub const Origin = enum(u4) {
     /// (Web Animations 1 5.4.5).
     animation = 5,
     /// Cascade 5 6.2 "Transition Origin": above every other declaration,
-    /// important ones included (CSS Transitions 1). Web Animations also
-    /// computes keyframe values here, so no !important hides them (5.3.2).
+    /// important ones included (CSS Transitions 1), but for the user agent's
+    /// (`priority`).
     transition = 6,
+    /// Where Web Animations computes the value of a keyframe: above every
+    /// other declaration, so no !important hides it (5.3.2). No style of an
+    /// element has one of these.
+    keyframe = 7,
 
     /// "For the purpose of the revert keyword (but not for the revert-layer
     /// keyword) [presentational hints are] considered part of the author
@@ -86,7 +90,7 @@ pub const Origin = enum(u4) {
     /// the transition origin, whose only revert is a keyframe's.
     fn revertClass(self: Origin) u4 {
         return switch (self) {
-            .presentational_hint, .author, .animation, .transition => 4,
+            .presentational_hint, .author, .animation, .transition, .keyframe => 4,
             else => @backingInt(self),
         };
     }
@@ -436,12 +440,20 @@ pub fn numericOperand(allocator: Allocator, text: []const u8, context: @import("
 /// Cascade 5 6.1's priority of a declaration from `source`.
 fn priority(source: Source, important: bool) u128 {
     // H-R3-CASCADE-ORIGIN. Origin and importance: normal UA < user < hints < author < animation
-    // < important author < important hints < important user < important UA
-    // < transition (Cascade 5 6.1, 6.3: "Important declarations from all
+    // < important author < important hints < important user < transition
+    // < important UA (Cascade 5 6.1, 6.3: "Important declarations from all
     // origins take precedence over animations").
+    // 6.1 has the transitions above the important UA declarations as well. The
+    // CSS Working Group has resolved that they are below them, for every level
+    // (w3c/csswg-drafts#14697, whose text is not in the drafts yet), and Chrome,
+    // Firefox and Safari have it: a script may give a running transition the
+    // keyframes of another property, and would undo what the browser relies on,
+    // `display: none` of a hidden input (GitHub #1775; docs/deviations.md).
     const origin: u128 = switch (source.origin) {
         .animation => 5,
-        .transition => 16,
+        .transition => 15,
+        .keyframe => 17,
+        .user_agent => if (important) 16 else 1,
         else => if (important) 16 - @as(u128, @backingInt(source.origin)) else @backingInt(source.origin),
     };
     // "When comparing two declarations that are sourced from different
@@ -633,14 +645,22 @@ fn appliesTo(pseudo: ?[]const u8) ?*const LonghandSet {
 /// stylesheet: `* { overlay: none !important; }`" - so "the overlay property
 /// cannot be set by authors or users", and the UA sets `overlay: auto` "via
 /// another UA-!important rule" while an element is in the top layer. Only
-/// that origin's important declarations, and the transition origin above
-/// every important one (Cascade 5 §6.2), can beat the universal rule: any
+/// that origin's important declarations, and a transition of `overlay` itself
+/// ("authors do have the ability to affect when overlay changes its value, by
+/// setting a transition on the property"; the effect stack lets no other through,
+/// css_transitions.zig `isOwnTransitionOf`), can beat the universal rule: any
 /// other declaration of overlay is never a candidate, which is exactly that
 /// rule's effect without a declaration every element would match. (Blink
 /// dropped its universal rule too, OverlayGlobalRuleRemoval: html.css
 /// `dialog:modal, [popover]:popover-open { overlay: auto !important }`.)
-fn overlaySettable(origin: Origin, important: bool) bool {
-    return (origin == .user_agent and important) or origin == .transition;
+///
+/// Of the two the transition stands first, unlike one of any other property
+/// (`priority`): a popover that opens is on top when its transition says so.
+fn overlaySettable(matched: []const Matched, origin: Origin, important: bool) bool {
+    if (origin == .transition or origin == .keyframe) return true;
+    if (origin != .user_agent or !important) return false;
+    for (matched) |*m| if (m.source.origin == .transition and m.block.indexOf(.overlay) != null) return false;
+    return true;
 }
 
 /// The caller finishes appending matched batches before this call, and
@@ -689,7 +709,7 @@ pub fn collectCandidates(allocator: Allocator, matched: []const Matched, applies
             const d = if (entries[at] == .typed) &entries[at].typed else continue;
             if (d.important != level.important) continue;
             if (applies) |set| if (!set.contains(d.longhand)) continue;
-            if (d.longhand == .overlay and !overlaySettable(m.source.origin, d.important)) continue;
+            if (d.longhand == .overlay and !overlaySettable(matched, m.source.origin, d.important)) continue;
             candidates.appendAssumeCapacity(.{ .decl = d, .source = &m.source });
         }
     }
