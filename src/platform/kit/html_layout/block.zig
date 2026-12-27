@@ -937,6 +937,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
 /// A Debug build fills what is declared `undefined`, so that a test finds what nobody has said.
 const fills_undefined = builtin.mode == .debug;
 
+// inline: a Debug build has a frame for each call, and this one stands on the stack once for every box around (depth_test.zig).
 inline fn layoutWith(level: *Midway, ctx: *Context, index: Index, available: Available, mode: WidthMode) Allocator.Error!Result {
     if (try isCurrent(ctx, index, &available, mode)) return ctx.tree.get(index).result();
     try level.begin(ctx, index, &available, mode);
@@ -2102,6 +2103,7 @@ fn layoutBlockChildren(ctx: *Context, index: Index, available: *Available, top_s
     return layoutChildrenWith(&children, ctx, index, available, top_separated, parent_top);
 }
 
+// inline: a Debug build has a frame for each call, and this one stands on the stack once for every box around (depth_test.zig).
 inline fn layoutChildrenWith(children: *Children, ctx: *Context, index: Index, available: *Available, top_separated: bool, parent_top: *Strut) Allocator.Error!FlowResult {
     children.begin(ctx, index, available, top_separated);
     defer children.trailing_through.deinit(ctx.allocator);
