@@ -3,7 +3,6 @@
 //!
 //! Chrome 160 shows a sign of its own there, Safari 27.3 a question mark where there is no text, and Firefox 162 one beside no text.
 
-const std = @import("std");
 const dl = @import("display_list");
 const root = @import("root.zig");
 const shapes = @import("shapes.zig");
