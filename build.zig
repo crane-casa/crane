@@ -420,9 +420,15 @@ const TestLaunch = struct {
     /// pattern matches its whole name, `*` any run of characters;
     /// tools/test_launcher/filter.zig). It changes no compile: every test
     /// executable is the one the build's cache already holds, and a suite
-    /// that has no matching test runs nothing and passes.
+    /// that has no matching test runs nothing and passes. A step in which no
+    /// suite has one fails (`checkTestFilters`).
     filters: []const []const u8 = &.{},
+    /// Under -Dtest-filter, what each suite's run says that the patterns took
+    /// there.
+    filter_notes: *std.ArrayList(FilterNote),
 };
+
+const FilterNote = struct { run: *std.Build.Step.Run, suite: []const u8, note: std.Build.LazyPath };
 
 /// `zig build test-verify` (the approved test plan, section 6: Gecko's
 /// test-verify, Chromium's 20x, WebKit's 10x): every test of each named
@@ -643,6 +649,11 @@ fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
     // -Dtest-filter: run-time selection, so the executable stays the cached
     // one.
     for (launch.filters) |pattern| run.addArg(b.fmt("--filter={s}", .{pattern}));
+    if (launch.filters.len != 0) launch.filter_notes.append(b.allocator, .{
+        .run = run,
+        .suite = name,
+        .note = run.addPrefixedOutputFileArg("--filter-note=", "filter-note.txt"),
+    }) catch @panic("OOM");
     // Relative to the repository root, where tests open their fixtures. A
     // variant's results, and a filtered run's, beside the suite's own, never
     // over them:
@@ -1825,6 +1836,71 @@ fn suiteOf(b: *std.Build, step: *std.Build.Step, program: *std.Build.Step.Compil
         else => null,
     } else null;
     return .{ .name = std.mem.cutPrefix(u8, step.name, "test ") orelse step.name, .root = root };
+}
+
+/// Under -Dtest-filter, each step that runs suites ends with an error when no
+/// test of any of them matches (tools/test_launcher/filter_check.zig; GitHub
+/// #1796): it ran nothing, which a green run does not say.
+fn checkTestFilters(b: *std.Build, launch: *const TestLaunch) void {
+    if (launch.filters.len == 0) return;
+    const checker = b.addExecutable(.{
+        .name = "test_filter_check",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/test_launcher/filter_check.zig"),
+            // Build-time tool: runs on the host, as codegen does.
+            .target = b.graph.host,
+            .optimize = .Debug,
+        }),
+    });
+    // The suites below each step, and of each suite a step that has it.
+    const notes = launch.filter_notes.items;
+    const tops = b.top_level_steps.values();
+    const below = b.allocator.alloc([]bool, tops.len) catch @panic("OOM");
+    const step_of = b.allocator.alloc(?[]const u8, notes.len) catch @panic("OOM");
+    @memset(step_of, null);
+    for (tops, below) |top, *has| {
+        has.* = b.allocator.alloc(bool, notes.len) catch @panic("OOM");
+        @memset(has.*, false);
+        var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+        var stack: std.ArrayList(*std.Build.Step) = .empty;
+        stack.append(b.allocator, &top.step) catch @panic("OOM");
+        while (stack.pop()) |step| {
+            if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+            if (step.cast(std.Build.Step.Run)) |run| if (run.producer == launch.launcher) for (notes, 0..) |note, i| if (note.run == run) {
+                has.*[i] = true;
+                if (step_of[i] == null) step_of[i] = top.step.name;
+            };
+            for (step.dependencies.items) |dep| stack.append(b.allocator, dep) catch @panic("OOM");
+        }
+    }
+    // One step may have another one's suites below it, as test-browser has those of test-c-abi, and the patterns mean its own alone: it takes what
+    // that one runs, and not what that one says of the patterns.
+    for (tops, below) |top, has| if (std.mem.indexOfScalar(bool, has, true) != null) {
+        const steps = &top.step.dependencies;
+        var i: usize = 0;
+        while (i < steps.items.len) {
+            const inner = for (tops, below) |other, its| {
+                if (&other.step == steps.items[i] and std.mem.indexOfScalar(bool, its, true) != null) break &other.step;
+            } else {
+                i += 1;
+                continue;
+            };
+            _ = steps.orderedRemove(i);
+            steps.appendSlice(b.allocator, inner.dependencies.items) catch @panic("OOM");
+        }
+    };
+    for (tops, below) |top, has| {
+        if (std.mem.indexOfScalar(bool, has, true) == null) continue;
+        const check = b.addRunArtifact(checker);
+        check.setName(b.fmt("some test of {s} matches -Dtest-filter", .{top.step.name}));
+        check.addArg(b.fmt("--step={s}", .{top.step.name}));
+        for (launch.filters) |pattern| check.addArg(b.fmt("--filter={s}", .{pattern}));
+        for (notes, has, step_of) |note, is_below, other| if (is_below) check.addFileArg(note.note) else if (other) |step| check.addArg(b.fmt("--elsewhere={s}={s}", .{ note.suite, step }));
+        // It looks for the files that the patterns may mean.
+        check.setCwd(b.path("."));
+        check.has_side_effects = true;
+        top.step.dependOn(&check.step);
+    }
 }
 
 /// The impls' shared helpers, each a module of its own beside the impls
@@ -3988,6 +4064,11 @@ pub fn build(b: *std.Build) void {
                 const list = b.allocator.create(std.ArrayList(*std.Build.Step.Run)) catch @panic("OOM");
                 list.* = .empty;
                 break :test_runs list;
+            },
+            .filter_notes = filter_notes: {
+                const list = b.allocator.create(std.ArrayList(FilterNote)) catch @panic("OOM");
+                list.* = .empty;
+                break :filter_notes list;
             },
             .verify = testVerifySelection(b, build_probe),
             .inputs = inputs: {
@@ -9192,6 +9273,7 @@ pub fn build(b: *std.Build) void {
     if (test_file_holder == null) failUnheldTestFile(b, test_selection, spec_filter, &.{ launch.step, launch.check_tests });
     if (launch.sanitize_thread) instrumentForThreadSanitizer(b, launch);
     finishTestVerify(b, launch);
+    checkTestFilters(b, launch);
 
     // Every C library each build links is compiled in the mode and with the
     // C sanitizer that build's modes say (build_mode.zig checkCLibraries),
