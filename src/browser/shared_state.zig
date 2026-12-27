@@ -15,6 +15,7 @@ const storage = @import("storage");
 const permissions = @import("permissions");
 const broadcast_channels = @import("dom").broadcast_channels;
 const broadcast_away = @import("dom").broadcast_away;
+const web_locks = @import("html").web_locks;
 const Profile = @import("Profile.zig").Profile;
 
 /// The asking ends, in a page's process.
@@ -24,6 +25,7 @@ pub const Away = struct {
     local_storage: *storage.LocalStorageChannel,
     permissions: *permissions.PermissionChannel,
     broadcast_channels: *broadcast_away.BroadcastLink,
+    web_locks: *web_locks.LockChannel,
 
     /// Before `channel` runs, and before there is a Browser.
     pub fn create(allocator: Allocator, channel: *ipc.Channel) Allocator.Error!Away {
@@ -35,11 +37,14 @@ pub const Away = struct {
         errdefer asked.destroy();
         const broadcast: *broadcast_away.BroadcastLink = try .create(allocator, channel);
         errdefer broadcast.destroy();
-        return .{ .cookies = cookies, .network = try .create(allocator, channel), .local_storage = local_storage, .permissions = asked, .broadcast_channels = broadcast };
+        const locks: *web_locks.LockChannel = try .create(allocator, channel);
+        errdefer locks.destroy();
+        return .{ .web_locks = locks, .cookies = cookies, .network = try .create(allocator, channel), .local_storage = local_storage, .permissions = asked, .broadcast_channels = broadcast };
     }
 
     /// Once `channel` runs no more, and the Browser has ended.
     pub fn destroy(self: Away) void {
+        self.web_locks.destroy();
         self.broadcast_channels.destroy();
         self.permissions.destroy();
         self.network.destroy();
@@ -55,6 +60,7 @@ pub const Relays = struct {
     local_storage: *storage.LocalStorageRelay,
     permissions: *permissions.PermissionRelay,
     broadcast_channels: *broadcast_away.BroadcastRelay,
+    web_locks: *web_locks.LockRelay,
 
     /// Before `channel` runs. What they answer from is `profile`'s, which outlives them.
     pub fn create(allocator: Allocator, profile: *Profile, channel: *ipc.Channel) !Relays {
@@ -67,11 +73,14 @@ pub const Relays = struct {
         errdefer asked.destroy();
         const broadcast: *broadcast_away.BroadcastRelay = try .create(allocator, try profile.scope.of(broadcast_channels.Registry), channel);
         errdefer broadcast.destroy();
-        return .{ .broadcast_channels = broadcast, .permissions = asked, .cookies = cookies, .network = try .create(try profile.scope.of(network.NetworkContext), jar, channel), .local_storage = local_storage };
+        const locks: *web_locks.LockRelay = try .create(allocator, try profile.scope.of(web_locks.Registry), channel);
+        errdefer locks.destroy();
+        return .{ .web_locks = locks, .broadcast_channels = broadcast, .permissions = asked, .cookies = cookies, .network = try .create(try profile.scope.of(network.NetworkContext), jar, channel), .local_storage = local_storage };
     }
 
     /// Once `channel` runs no more: the page's process has gone, and what it held here is let go.
     pub fn destroy(self: Relays) void {
+        self.web_locks.destroy();
         self.broadcast_channels.destroy();
         self.permissions.destroy();
         self.network.release();

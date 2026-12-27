@@ -575,20 +575,20 @@ const Target = struct {
     /// again: dom.bfcache.doomRealms) and asks for its eviction from a task
     /// of the window loop, which ends the environment (reason
     /// "weblocks-contention", Chrome's RenderFrameHostImpl::
-    /// OnLockContention, kWebLocksContention); true, so the registry breaks
-    /// the lock at once. A worker's asks its pages
+    /// OnLockContention, kWebLocksContention); `breaks`, so the registry
+    /// breaks the lock at once. A worker's asks its pages
     /// (html.worker_host.evictForLockContention).
-    fn contention(ctx: *anyopaque) bool {
+    fn contention(ctx: *anyopaque, _: []const u8) web_locks.Contention {
         const self: *Target = @ptrCast(@alignCast(ctx));
-        const scope = self.scope orelse return false;
-        if (self.worker) |link| return html.worker_host.evictForLockContention(self.worker_registry.?, scope, link);
-        const realm = self.window_realm orelse return false;
+        const scope = self.scope orelse return .stays;
+        if (self.worker) |link| return if (html.worker_host.evictForLockContention(self.worker_registry.?, scope, link)) .breaks else .stays;
+        const realm = self.window_realm orelse return .stays;
         const realms = [_]*const anyopaque{realm};
-        if (!dom.bfcache.doomRealms(scope, &realms, .weblocks_contention)) return false;
+        if (!dom.bfcache.doomRealms(scope, &realms, .weblocks_contention)) return .stays;
         // The window loop's sink: the task names no document, so it runs
         // at once, not with the cached page.
         if (self.sink) |sink| dom.bfcache.queueRealmEvictions(scope, sink, &realms, .weblocks_contention);
-        return true;
+        return .breaks;
     }
 
     /// Any thread, the registry's lock held: post the event's task.

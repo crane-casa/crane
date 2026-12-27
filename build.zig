@@ -5062,6 +5062,8 @@ pub fn build(b: *std.Build) void {
             .{ .name = "file", .module = testing_graph.file },
             .{ .name = "cookiestore", .module = testing_graph.cookiestore },
             .{ .name = "permissions", .module = testing_graph.permissions },
+            // tests/html/web_locks_away_test.zig: two processes' lock managers.
+            .{ .name = "ipc", .module = testing_graph.ipc },
             .{ .name = "xhr", .module = testing_graph.xhr },
         };
         addTestFilesFromDir(b, test_step, "tests/html", target, &html_imports, true, test_selection) catch |err| {
@@ -12203,6 +12205,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // html's DocumentParser. The edge adds no cycle: dom already reached
     // html through impls.
     dom_mod.addImport("html", html_mod);
+    html_mod.addImport("ipc", ipc_mod);
 
     // Add html to impls for script execution algorithms
     // Note: This creates html ↔ impls mutual dependency. Zig handles this because

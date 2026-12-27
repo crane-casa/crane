@@ -864,6 +864,7 @@ pub const Browser = struct {
         if (config.away) |away| {
             away.permissions.serve(try scope.of(@import("permissions").BrowserStore));
             try away.broadcast_channels.serve(try scope.of(@import("dom").broadcast_channels.Registry));
+            away.web_locks.serve(try scope.of(@import("html").web_locks.Registry));
         }
         // The Browser's network: its connections, its TLS options, its
         // WebSocket gate - every request of its realms carries it. A
