@@ -2042,6 +2042,22 @@ test "site: /performance/ is perf_bench's: a regeneration leaves it alone and ne
     try testing.expectEqualStrings(":(exclude)" ++ performance_dir, stage_argv[stage_argv.len - 1]);
 }
 
+test "site: /pictures/ is made by hand: a regeneration leaves it alone and never stages it" {
+    // The pages of pictures that Crane draws (GitHub #717) are committed to the same gh-pages tree, and their addresses are given to people.
+    const gpa = testing.allocator;
+    var f = try Fixture.init(fixture_stream);
+    defer f.deinit();
+    _ = try runFixture(gpa, &f, "out", fixture_worklist);
+    try f.tmp.dir.createDirPath(testing.io, "out/pictures/2026-12-27");
+    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "out/pictures/2026-12-27/index.html", .data = "<!doctype html>pictures" });
+    const s = try runFixture(gpa, &f, "out", fixture_worklist);
+    try testing.expectEqual(@as(usize, 0), s.removed);
+    try testing.expect(exists(&f, "out/pictures/2026-12-27/index.html"));
+    var excluded = false;
+    for (stage_argv) |arg| excluded = excluded or std.mem.eql(u8, arg, ":(exclude)pictures");
+    try testing.expect(excluded);
+}
+
 test "site: /frameworks/ is fw_matrix's: a regeneration leaves it alone and never stages it" {
     // tools/fw_matrix's report (the JS framework compatibility matrix) is
     // published into the same gh-pages tree as /frameworks/, as
