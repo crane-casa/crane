@@ -121,8 +121,27 @@ pub fn outline(asked: *const Asked) Error!void {
     const own = try shapes.Shapes.of(asked);
     // "Negative values must cause the outline to shrink into the border box", as far as there is one.
     const least = -@as(f64, @min(own.border.rect.width, own.border.rect.height)) / 2;
+    if (style == .auto) return ring(asked, shapes.around(own.border, @max(offset, least)), asked.style.get(.outline_color));
     const is_cut = try asked.box.cut(asked.to);
     try paint(asked.to, shapes.around(shapes.around(own.border, @max(offset, least)), width), &@splat(side));
+    if (is_cut) try asked.to.pop();
+}
+
+/// `outline-style: auto`, which is the browser's to draw (UI 4 3.3): two lines that are seen on any ground, a dark one of 2 px in the edge `edge` and a light one of 1 px around it, or
+/// the other way round on a dark page. A colour that the page gives is the first one's. (Chrome 160's is such; Firefox 162's is one line of 1 px in the accent colour with a light one
+/// around it, and Safari 27.3's one of 3 px that lets the ground through.)
+fn ring(asked: *const Asked, edge: dl.RoundRect, given: css.style_values.Value) Error!void {
+    const is_dark = asked.style.flags.used_color_scheme == .dark;
+    var inner: dl.Color = if (is_dark) .white else .hex(0x101010);
+    if (given != .color or given.color != .current) inner = colors.used(asked.style, .outline_color);
+    const outer: dl.Color = if (is_dark) .hex(0x101010) else .white;
+    var shape = edge;
+    // (A corner is never sharp.)
+    const least: f32 = @min(3, @min(edge.rect.width, edge.rect.height) / 2);
+    for (&shape.radii) |*radius| radius.* = .{ .x = @max(radius.x, least), .y = @max(radius.y, least) };
+    const is_cut = try asked.box.cut(asked.to);
+    try paint(asked.to, shapes.around(shape, 1), &@splat(.{ .width = 1, .style = .solid, .color = outer }));
+    try paint(asked.to, shape, &@splat(.{ .width = 2, .style = .solid, .color = inner }));
     if (is_cut) try asked.to.pop();
 }
 

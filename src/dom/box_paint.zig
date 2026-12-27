@@ -16,7 +16,6 @@ const control_paint = @import("control_paint.zig");
 const element_data = @import("element_data.zig");
 const html_pseudo_classes = @import("html_pseudo_classes.zig");
 const image_sources = @import("image_sources.zig");
-const media_elements = @import("media_elements.zig");
 const node_holds = @import("node_holds.zig");
 const layout_source = @import("layout_source.zig");
 const generated_pictures = @import("style/generated_pictures.zig");
@@ -66,7 +65,7 @@ pub const Picturing = struct {
     }
 
     /// `file`, a drawing, read for a page of `owner`'s; null where it is none.
-    fn drawingFile(self: *Picturing, file: *const available_images.Encoded, owner: *Instance) error{ OutOfMemory, TooLarge }!?*const DrawingFile {
+    pub fn drawingFile(self: *Picturing, file: *const available_images.Encoded, owner: *Instance) error{ OutOfMemory, TooLarge }!?*const DrawingFile {
         const entry = try self.drawings.getOrPut(self.keep, file);
         if (!entry.found_existing) {
             errdefer _ = self.drawings.pop();
@@ -99,7 +98,7 @@ pub const Picturing = struct {
         return (entry.value_ptr.* orelse return "").textOf(id);
     }
 
-    const DrawingFile = struct {
+    pub const DrawingFile = struct {
         file: *const available_images.Encoded,
         owner: *Instance,
         is_read: bool = false,
@@ -122,8 +121,25 @@ pub const Picturing = struct {
         return entry.value_ptr.*;
     }
 
+    /// `file` where `at` is, as large as that, its letters by `writer`.
+    pub fn drawFile(self: *Picturing, file: *const DrawingFile, allocator: Allocator, scratch: Allocator, writer: ?*const platform.LetterWriter, to: *dl.Builder, at: dl.Rect) box_picture.Error!void {
+        const document = file.document.get() orelse return;
+        const root = (bridge.getNodeBase(document) orelse return).firstElementChild() orelse return;
+        const data = element_data.ofNode(root) orelse return;
+        if (!data.name.is(.svg, "svg")) return;
+        const its = (svg_geometry.Drawing.beginFile(allocator, root, .{ at.width, at.height }, self.drawing_host) catch return error.OutOfMemory) orelse return;
+        defer its.end();
+        try to.add(.clip_rect, .{ .shape = .{ .rect = at } });
+        try to.add(.transform, .translation(at.x, at.y));
+        // (A picture in a file is not looked for: such a file loads nothing, SVG 2 2.6.4.)
+        var painter: svg_picture.Painter = .{ .drawing = its, .to = to, .scratch = scratch, .writer = writer };
+        painter.paint() catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
+        try to.pop();
+        try to.pop();
+    }
+
     /// The image of a file, decoded.
-    fn decoded(self: *Picturing, file: *const available_images.Encoded, to: *dl.Builder) error{ OutOfMemory, TooLarge }!?u32 {
+    pub fn decoded(self: *Picturing, file: *const available_images.Encoded, to: *dl.Builder) error{ OutOfMemory, TooLarge }!?u32 {
         const entry = try self.images.getOrPut(self.keep, file);
         if (entry.found_existing) return entry.value_ptr.*;
         entry.value_ptr.* = null;
@@ -174,11 +190,7 @@ pub const Asked = struct {
         box.whole = rectOf(what.whole);
         box.is_cut = if (what.on_lines) .{ false, !what.ends, false, !what.begins } else .{ !what.begins, false, !what.ends, false };
         box.window = rectOf(what.viewport);
-        return .{ .style = style, .box = box, .to = self.to, .scratch = self.scratch, .gap = rectOf(what.gap), .has_edges = what.has_edges, .pictures = self.pictures() };
-    }
-
-    pub fn pictures(self: *const Asked) box_picture.Pictures {
-        return .{ .context = @constCast(self), .find = findPicture, .draw = drawPicture };
+        return .{ .style = style, .box = box, .to = self.to, .scratch = self.scratch, .gap = rectOf(what.gap), .has_edges = what.has_edges, .pictures = .{ .context = @constCast(self), .find = findPicture, .draw = drawPicture } };
     }
 
     fn findPicture(context: ?*anyopaque, url: *const css.style_values.ResourceUrl, to: *dl.Builder) box_picture.Error!?box_picture.Picture {
@@ -202,19 +214,7 @@ pub const Asked = struct {
     /// A drawing as an image, as large as `at` (SVG 2 2.6.4): a page of its own, which shows nothing beyond that.
     fn drawPicture(context: ?*anyopaque, of: *const anyopaque, to: *dl.Builder, at: dl.Rect) box_picture.Error!void {
         const self: *const Asked = @ptrCast(@alignCast(context.?));
-        const file: *const Picturing.DrawingFile = @ptrCast(@alignCast(of));
-        const document = file.document.get() orelse return;
-        const root = (bridge.getNodeBase(document) orelse return).firstElementChild() orelse return;
-        const data = element_data.ofNode(root) orelse return;
-        if (!data.name.is(.svg, "svg")) return;
-        const its = (svg_geometry.Drawing.beginFile(self.source.allocator, root, .{ at.width, at.height }, self.picturing.drawing_host) catch return error.OutOfMemory) orelse return;
-        defer its.end();
-        try to.add(.clip_rect, .{ .shape = .{ .rect = at } });
-        try to.add(.transform, .translation(at.x, at.y));
-        var painter: svg_picture.Painter = .{ .drawing = its, .to = to, .scratch = self.scratch, .writer = self.what.letters, .asked = self };
-        painter.paint() catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
-        try to.pop();
-        try to.pop();
+        return self.picturing.drawFile(@ptrCast(@alignCast(of)), self.source.allocator, self.scratch, self.what.letters, to, at);
     }
 };
 
@@ -336,17 +336,9 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
     const data = element_data.of(asked.node) orelse return;
     if (data.name.is(.svg, "svg")) return drawing(asked);
     if (data.name.is(.html, "iframe") or data.name.is(.html, "frame") or data.name.is(.html, "object") or data.name.is(.html, "embed")) if (asked.picturing.documentIn(asked.node)) |document| return page(asked, style, document);
-    if (data.name.is(.html, "video")) {
-        // HTML 15.4.1: "expected to be treated as a replaced element" that shows its poster frame, or the frame of the video that is due. (No frame of a video is kept anywhere yet.)
-        const video = media_elements.videoSize(asked.node);
-        if (video.width != 0 and video.height != 0 and !video.under_poster) return;
-        return loaded(asked, style, image_sources.poster(asked.node) orelse return);
-    }
-    if (data.name.is(.html, "input")) {
-        return if (image_sources.buttonPicture(asked.node)) |image| loaded(asked, style, image) else missing(asked, style, image_sources.buttonInstead(asked.node));
-    }
+    if (data.name.is(.html, "video")) return filePicture(asked, style, image_sources.posterOf(asked.node) orelse return);
+    if (data.name.is(.html, "input")) return filePicture(asked, style, image_sources.buttonPicture(asked.node) orelse return missing(asked, style, image_sources.buttonInstead(asked.node)));
     const is_image = data.name.is(.html, "img");
-    if (is_image and image_sources.imageSize(asked.node) == null) return missing(asked, style, image_sources.imageInstead(asked.node));
     if (is_image) if (image_sources.imageDrawing(asked.node)) |encoded| {
         const natural = (image_sources.imageSize(asked.node) orelse return).natural();
         const file = try asked.picturing.drawingFile(encoded, documentOf(asked.node) orelse return) orelse return;
@@ -359,7 +351,7 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
         } });
     };
     const usability: image_sources.Usability = if (is_image) image_sources.imageUsability(asked.node) else if (data.name.is(.html, "canvas")) image_sources.canvasUsability(asked.node) else return;
-    if (usability != .good) return;
+    if (usability != .good) return if (is_image) missing(asked, style, image_sources.imageInstead(asked.node));
     const image = try asked.picturing.image(asked.node, &usability.good, asked.to) orelse return;
     const natural: box_picture.Natural = if (is_image) natural: {
         const own = (image_sources.imageSize(asked.node) orelse return).natural();
@@ -369,39 +361,31 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
     return it.object(.{ .picture = .{ .width = natural.width, .height = natural.height, .ratio = natural.ratio, .what = .{ .pixels = .{ .image = image, .width = usability.good.width, .height = usability.good.height } } } });
 }
 
-/// The picture that an element fetched for itself, in its content box.
-fn loaded(asked: *const Asked, style: *const ComputedStyle, its: *available_images.Image) Error!void {
+/// A picture that is kept as its file alone: the poster of a video, and what an image button shows.
+fn filePicture(asked: *const Asked, style: *const ComputedStyle, image: *const available_images.Image) Error!void {
+    const encoded = image.encoded orelse return;
+    const natural = image_sources.Picture.of(image).natural();
     var it = asked.styled(style);
-    return it.object(try pictureOf(asked, its) orelse return);
-}
-
-/// `its` as it is drawn: its pixels, or its file where that is a drawing. Null while nothing can be drawn of it.
-pub fn pictureOf(asked: *const Asked, its: *available_images.Image) Error!?box_picture.Image {
-    const natural = image_sources.Picture.of(its).natural();
-    var picture: box_picture.Picture = .{
+    return it.object(.{ .picture = .{
         .width = if (natural.has_width) natural.width else null,
         .height = if (natural.has_height) natural.height else null,
         .ratio = if (natural.ratio > 0) natural.ratio else null,
-        .what = undefined,
-    };
-    if (its.vector) {
-        picture.what = .{ .drawing = try asked.picturing.drawingFile(its.encoded orelse return null, documentOf(asked.node) orelse return null) orelse return null };
-        return .{ .picture = picture };
-    }
-    if (!its.decodeNow(runtime.BrowserScope.ofInstance(asked.node))) return null;
-    const source: image_sources.ImageSource = .{ .width = its.width, .height = its.height, .pixels = its.pixels, .alpha = .straight, .origin_clean = true };
-    picture.what = .{ .pixels = .{ .image = try asked.picturing.image(its, &source, asked.to) orelse return null, .width = its.width, .height = its.height } };
-    return .{ .picture = picture };
+        .what = if (image.vector)
+            .{ .drawing = try asked.picturing.drawingFile(encoded, documentOf(asked.node) orelse return) orelse return }
+        else
+            .{ .pixels = .{ .image = try asked.picturing.decoded(encoded, asked.to) orelse return, .width = image.width, .height = image.height } },
+    } });
 }
 
 /// What stands where an element's picture is not (HTML 15.4.2).
 fn missing(asked: *const Asked, style: *const ComputedStyle, instead: image_sources.Instead) Error!void {
     const it = asked.styled(style);
+    const is_rtl = style.keyword(.direction) == .rtl;
     switch (instead) {
         .nothing => {},
         // (The layout has the text, and beside it a box for the sign, which is asked for here.)
-        .text => try box_picture.missing.sign(&it, it.box.border),
-        .sign => try box_picture.missing.box(&it),
+        .text => try box_picture.missing.sign(&it, is_rtl),
+        .sign => try box_picture.missing.box(&it, is_rtl),
     }
 }
 
@@ -487,7 +471,7 @@ fn drawing(asked: *const Asked) Error!void {
     defer its.end();
     const snap = onPixels(place);
     if (snap) |matrix| try asked.to.add(.transform, matrix);
-    var painter: svg_picture.Painter = .{ .drawing = its, .to = asked.to, .scratch = asked.scratch, .writer = asked.what.letters, .asked = asked };
+    var painter: svg_picture.Painter = .{ .drawing = its, .to = asked.to, .scratch = asked.scratch, .writer = asked.what.letters, .picturing = asked.picturing };
     try painter.paint();
     if (snap != null) try asked.to.pop();
 }
@@ -664,7 +648,8 @@ fn emphasisOf(value: css.style_values.Value) u21 {
     var shape: css.style_values.Keyword = .circle;
     switch (value) {
         .text => |text| {
-            var letters = std.unicode.Utf8View.initUnchecked(std.mem.trim(u8, text.bytes, "\"")).iterator(); // utf-8: a token of a style sheet
+            // utf-8: a token of a style sheet
+            var letters = std.unicode.Utf8View.initUnchecked(std.mem.trim(u8, text.bytes, "\"")).iterator();
             return letters.nextCodepoint() orelse 0;
         },
         .keyword => |keyword| if (keyword == .none) return 0 else if (keyword == .open) {

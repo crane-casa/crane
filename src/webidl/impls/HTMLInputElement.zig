@@ -1032,8 +1032,8 @@ fn pictureChanged(instance: *runtime.Instance) void {
     @import("html").layout_reads.invalidate(instance);
 }
 
-/// The picture of an image button (dom.image_sources), once there is one.
-fn pictureOf(instance: *runtime.Instance) ?*dom.style.engine.available_images.Image {
+/// How large the picture of an image button is (dom.image_sources), once there is one.
+fn pictureOf(instance: *runtime.Instance) ?*const dom.style.engine.available_images.Image {
     if (typeOf(instance) != .image) return null;
     return (loaderOf(instance) orelse return null).image;
 }
@@ -2460,8 +2460,8 @@ fn imageDimension(instance: *runtime.Instance, comptime side: enum { width, heig
     // 2. Its attribute, parsed "using the rules for parsing non-negative integers".
     if (borrowedAttribute(instance, @tagName(side))) |text| if (reflection.parseNonNegativeInteger(text)) |parsed| return @intCast(@min(parsed, std.math.maxInt(u32)));
     // 3 and 4. Its natural size, and 0 with no image.
-    const picture = dom.image_sources.buttonPictureSize(instance) orelse return 0;
-    return @intFromFloat(@field(picture, @tagName(side)));
+    const picture = pictureOf(instance) orelse return 0;
+    return @field(picture, @tagName(side));
 }
 
 /// Getter for list

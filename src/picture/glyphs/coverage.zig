@@ -5,6 +5,7 @@
 //! the parts are added, so that a letter made of two that overlap is full there and not empty (nonzero), and a hole that runs the other way is one.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const list = @import("display_list");
 const outlines = @import("outline.zig");
 const Allocator = std.mem.Allocator;
@@ -87,7 +88,7 @@ pub fn cover(allocator: Allocator, outline: *const outlines.Outline, rule: list.
     return .{ .left = @intFromFloat(least_x), .top = @intFromFloat(least_y), .width = @intCast(width), .height = @intCast(height), .coverage = coverage };
 }
 
-inline fn inside(sum: f32, rule: list.FillRule) f32 {
+fn inside(sum: f32, rule: list.FillRule) callconv(hot) f32 {
     const size = @abs(sum);
     if (rule != .evenodd) return @min(size, 1);
     // (Up to 1 and down again: how far it is from the nearest even number.)

@@ -42,8 +42,8 @@ pub const Painter = struct {
     corner: [2]f64 = .{ 0, 0 },
     /// Who has the fonts.
     writer: ?*const platform.LetterWriter = null,
-    /// Whose box shows the drawing, which has the pictures of the page.
-    asked: ?*const box_paint.Asked = null,
+    /// Who has the pictures.
+    picturing: ?*box_paint.Picturing = null,
 
     /// One element that others are in.
     const Around = struct { level: Drawing.Level, opened: u32 };
@@ -156,7 +156,7 @@ pub const Painter = struct {
     fn shape(self: *Painter, node: *NodeBase, kind: svg_geometry.Kind, style: *const ComputedStyle) Error!void {
         const drawing = self.drawing;
         if (kind == .text) return self.letters(node);
-        if (kind == .image) return self.image(node, style);
+        if (kind == .image) return self.picture(node, style);
         // (What is in a foreignObject are boxes of the layout's.)
         if (!kind.isShape()) return;
         var room: canvas_path.Path = .{};
@@ -173,19 +173,28 @@ pub const Painter = struct {
         if (!stroke_first) try self.stroke(node, style, commands);
     }
 
-    /// A picture in a drawing (12.3): as large as `preserveAspectRatio` has it in the place that the element has, and nothing beyond that.
-    fn image(self: *Painter, node: *NodeBase, style: *const ComputedStyle) Error!void {
-        const asked = self.asked orelse return;
-        const its = image_sources.svgPicture(node.instance()) orelse return;
-        const place = (try self.drawing.rectOf(node, .image, style)) orelse return;
-        const picture = try box_paint.pictureOf(asked, its) orelse return;
-        const natural = image_sources.Picture.of(its);
-        const fit = svg_geometry.fitted(svg_reflection.preserveAspectRatio(node.instance(), .animated), .{ .x = 0, .y = 0, .width = natural.width, .height = natural.height }, place.width, place.height);
-        const at: dl.Rect = .of(number(place.x + fit.e), number(place.y + fit.f), number(natural.width * fit.a), number(natural.height * fit.d));
-        const is_cut = style.keyword(.overflow_x) != .visible and (fit.e < 0 or fit.f < 0 or at.width > number(place.width) or at.height > number(place.height));
-        if (is_cut) try self.to.add(.clip_rect, .{ .shape = .{ .rect = listed(place) } });
-        const it: box_picture.Asked = .{ .style = style, .box = .of(.{}), .to = self.to, .scratch = self.scratch, .pictures = asked.pictures() };
-        try picture.draw(&it, at);
+    /// An `image` element (12.3): its picture in the rectangle that it has, as its `preserveAspectRatio` says.
+    fn picture(self: *Painter, node: *NodeBase, style: *const ComputedStyle) Error!void {
+        const picturing = self.picturing orelse return;
+        const element = node.instance();
+        const image = image_sources.svgPicture(element) orelse return;
+        const encoded = image.encoded orelse return;
+        const around = (try self.drawing.bounds(node, .identity, .{ .fill = true })) orelse return;
+        const box: Rect = .{ .x = around.left, .y = around.top, .width = around.right - around.left, .height = around.bottom - around.top };
+        const width: f64 = @floatFromInt(image.width);
+        const height: f64 = @floatFromInt(image.height);
+        if (!(box.width > 0 and box.height > 0 and width > 0 and height > 0)) return;
+        const ratio = svg_reflection.preserveAspectRatio(element, .animated);
+        const by = Drawing.fitted(ratio, .{ .x = 0, .y = 0, .width = width, .height = height }, box.width, box.height);
+        const at: dl.Rect = .{ .x = number(box.x + by.e), .y = number(box.y + by.f), .width = number(width * by.a), .height = number(height * by.d) };
+        const is_cut = ratio.meet_or_slice == .slice and ratio.@"align" != .none and style.keyword(.overflow_x) != .visible;
+        if (is_cut) try self.to.add(.clip_rect, .{ .shape = .{ .rect = listed(box) } });
+        if (image.vector) {
+            const document = node.documentInstance() orelse return;
+            if (try picturing.drawingFile(encoded, document)) |file| try picturing.drawFile(file, self.drawing.allocator, self.scratch, self.writer, self.to, at);
+        } else if (try picturing.decoded(encoded, self.to)) |index| {
+            try self.to.add(.image, .{ .image = index, .source = .of(0, 0, @floatCast(width), @floatCast(height)), .target = at, .sampling = box_picture.images.samplingOf(style) });
+        }
         if (is_cut) try self.to.pop();
     }
 

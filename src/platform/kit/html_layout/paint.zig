@@ -193,8 +193,8 @@ pub const Painter = struct {
         try self.open(try self.under(index));
         if (box.style.visibility != .visible) return;
         if (box.kind == .text) return self.letters(index);
-        // (An anonymous box is no element: nothing is seen of it, but for a picture in what is generated.)
-        if (box.node.id == 0) return if (box.replaced == .image) self.generatedPicture(index) else if (box.kind == .block) self.missingPicture(index);
+        // (An anonymous box is no element: nothing is seen of it, but for a picture in what is generated, and the sign for one that is not there.)
+        if (box.node.id == 0) return if (box.replaced == .image) self.generatedPicture(index) else if (box.out_of_flow.isFloat()) self.sign(index);
         try self.decorate(index, .box);
         if (box.style.display.list_item) try self.marker(index);
         if (self.tree.columns.getPtr(index)) |kept| {
@@ -461,6 +461,14 @@ pub const Painter = struct {
         return self.to.add(.clip_rect, clip);
     }
 
+    /// Box `index` keeps the room of the sign for a picture beside the text that stands in for it (box_tree.zig `signIn`).
+    fn sign(self: *Painter, index: Index) Error!void {
+        const node = self.tree.get(self.tree.get(index).parent).node;
+        if (node.id == 0) return;
+        const place = try self.placeOf(index);
+        _ = try self.askOf(node, .{ .part = .contents, .box = place, .whole = place, .viewport = self.window() });
+    }
+
     /// A picture in the `content` of a pseudo-element, or its marker's (box_tree.zig `write`).
     fn generatedPicture(self: *Painter, index: Index) Error!void {
         const parent = self.tree.get(index).parent;
@@ -474,14 +482,6 @@ pub const Painter = struct {
         }
         const place = try self.placeOf(index);
         _ = try self.askOf(node, .{ .part = .contents, .box = place, .whole = place, .viewport = self.window(), .picture = which });
-    }
-
-    /// The sign beside the text of a picture that is not there (box_tree.zig `signIn`).
-    fn missingPicture(self: *Painter, index: Index) Error!void {
-        const parent = self.tree.get(index).parent;
-        if (parent == box_tree.none or self.tree.get(parent).html_role != .alternative) return;
-        const place = try self.placeOf(index);
-        _ = try self.askOf(self.tree.get(parent).node, .{ .part = .contents, .box = place, .whole = place, .viewport = self.window() });
     }
 
     // What stands beside a list item, and in a control.
@@ -590,13 +590,13 @@ pub const Painter = struct {
         try self.cutText(index, &text);
         // (Behind that, which asks for the look of the block.)
         var look: platform.TextLook = .{};
-        const node = self.nodeAround(index);
+        const node = self.whoSays(index);
         if (self.reader.source.textLook) |ask_look| if (!ask_look(self.reader.source.context, node, &look)) return;
         return self.write(&text, &font, box.style, &look);
     }
 
-    /// Whose style is that of box `index`: the element's or the pseudo-element's that it is of, or is in.
-    fn nodeAround(self: *const Painter, index: Index) platform.LayoutNode {
+    /// Whose style the letters of text box `index` have: a Text's, or the element's or the pseudo-element's that they were generated for.
+    fn whoSays(self: *const Painter, index: Index) platform.LayoutNode {
         var at = index;
         while (at != box_tree.none) : (at = self.tree.get(at).parent) if (self.tree.get(at).node.id != 0) return self.tree.get(at).node;
         return .none;
@@ -612,7 +612,7 @@ pub const Painter = struct {
             const cuts_off = tree.get(own).style.overflow_x != .visible;
             if (cuts_off or tree.suppressed.count() != 0) {
                 var look: platform.TextLook = .{};
-                const node = self.nodeAround(own);
+                const node = self.whoSays(own);
                 if (self.reader.source.textLook) |ask_look| _ = ask_look(self.reader.source.context, node, &look);
                 const place = try self.placeOf(block);
                 const box = tree.get(block);

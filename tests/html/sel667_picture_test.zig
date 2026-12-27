@@ -56,6 +56,8 @@ const pages = [_]struct { []const u8, []const Pixel }{
     // A drawing, a control, the symbol of a list item.
     .{ "<svg style='display: block' width=60 height=60 viewBox='0 0 6 6'><g transform='translate(1 1)'><rect width=2 height=2 fill='#008000' /></g></svg>", &.{ .{ 5, 5, 0xFFFFFF }, .{ 15, 15, 0x008000 }, .{ 35, 15, 0xFFFFFF } } },
     .{ "<input type=checkbox checked style='display: block; margin: 0; width: 40px; height: 40px'>", &.{ .{ 5, 35, 0x0075FF }, .{ 50, 20, 0xFFFFFF } } },
+    // The letters that a pseudo-element has are its own.
+    .{ "<style>p { margin: 0; color: #ff0000; font: 40px/50px sans-serif } p::before { content: '\u{2588}'; color: #008000 } p::after { content: '\u{2588}' }</style><p></p>", &.{ .{ 12, 25, 0x008000 }, .{ 42, 25, 0xFF0000 } } },
     .{ "<ul style='margin: 0; padding-left: 40px; font: 40px/50px sans-serif'><li>&nbsp;</ul>", &.{ .{ 8, 25, 0xFFFFFF }, .{ 18, 27, 0x000000 }, .{ 35, 25, 0xFFFFFF } } },
 };
 

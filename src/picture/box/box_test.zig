@@ -423,8 +423,8 @@ test "the sign for a picture that is not there, and the frame of its box" {
     var to: dl.Builder = .init(allocator);
     defer to.deinit();
     // Beside a text; in a box that says no size, in one with room for a frame, in one with none for the sign, and in one that is nothing but a line.
-    try root.missing.sign(&.{ .style = style, .box = .of(.{}), .to = &to, .scratch = arena.allocator() }, .of(0, 0, 16, 16));
-    for ([_]dl.Rect{ .of(20, 0, 16, 16), .of(40, 0, 30, 30), .of(75, 0, 10, 30), .of(88, 0, 10, 2) }) |at| try root.missing.box(&.{ .style = style, .box = .of(at), .to = &to, .scratch = arena.allocator() });
+    try root.missing.sign(&.{ .style = style, .box = .of(.of(0, 0, 16, 16)), .to = &to, .scratch = arena.allocator() }, false);
+    for ([_]dl.Rect{ .of(20, 0, 16, 16), .of(40, 0, 30, 30), .of(75, 0, 10, 30), .of(88, 0, 10, 2) }) |at| try root.missing.box(&.{ .style = style, .box = .of(at), .to = &to, .scratch = arena.allocator() }, false);
     var list = try to.finish(.{ .x = 100, .y = 30 });
     defer list.deinit();
     const seen: Shown = .{ .pixels = try plain.draw(allocator, &list.list, 100, 30, .{ .background = .hex(0x000080) }), .list = undefined };
@@ -432,8 +432,7 @@ test "the sign for a picture that is not there, and the frame of its box" {
     for ([_]u32{ 0, 20, 44 }, [_]u32{ 0, 0, 4 }) |x, y| {
         try seen.expect(x + 1, y + 6, 0x8A8F98);
         try seen.expect(x + 3, y + 5, white);
-        try seen.expect(x + 12, y + 12, 0x7FA98B);
-        try seen.expectNear(x + 8, y + 7, 0xC5483F, 30);
+        try seen.expect(x + 5, y + 11, 0x6B9E78);
     }
     try seen.expect(40, 15, 0xC4C7CC);
     try seen.expect(69, 15, 0xC4C7CC);

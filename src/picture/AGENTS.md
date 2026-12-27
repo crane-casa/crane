@@ -12,8 +12,12 @@ this file says what is particular here.
   zig test --dep display_list --dep glyphs -Mroot=src/picture/plain/root.zig --dep invariant -Mdisplay_list=src/picture/display_list/root.zig --dep invariant -Mglyphs=src/picture/glyphs/root.zig -Minvariant=src/base/invariant.zig
   ```
 
+- **Who writes the list**: the renderer walks the boxes (`src/platform/kit/html_layout/paint.zig`), and what is seen of each box comes from `src/dom/box_paint.zig`, which reads the styles and has `box/` make the
+  commands. `box/` knows CSS values and nothing of a document, so its tests make a style from a line of CSS: `zig build picture-test-box -j2`. It is no part of `picture_parts`, for it needs the module `css`.
+- **Who draws it**: `raster/`, for everything that a person or an agent gets (`src/html/page_picture.zig` `pixels`).
 - **The list is the contract** (`display_list/root.zig`). A change of it is a change for everybody: ask first, raise `file.version`, and let the plain drawer, the lines of text and a sample say it too.
 - **The plain drawer is what is right** (`plain/`): slow, short, written as the specifications say. A part that draws is held to it, on the ten samples and on random lists. Where the two differ, find out which is wrong before you change either.
 - **A list may come from a stranger.** `check` stands between a file and everybody else; who reads a checked list asks nothing twice. A font's bytes and a picture's are a stranger's always.
 - **The judge says whether a change is better**: `zig build picture-judge`, then `picture_judge score --references=<folder>` (`tools/picture_judge/main.zig` has the rest). A number that got worse is a reason to stop.
+- **The list of a real page**: `crane --screenshot=<file>.cdl <address>` in a Debug build writes it, and `picture_judge draw` reads it.
 - `CRANE_PICTURES=<folder>` before the plain drawer's tests has them write the ten samples as pictures. Look at them.

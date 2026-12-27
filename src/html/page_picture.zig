@@ -5,8 +5,9 @@
 
 const std = @import("std");
 const dom = @import("dom");
+const invariant = @import("invariant");
 const platform = @import("platform");
-const plain = @import("plain");
+const raster = @import("raster");
 const runtime = @import("runtime");
 const focus = @import("focus.zig");
 const layout_reads = @import("layout_reads.zig");
@@ -28,13 +29,12 @@ pub const Picture = struct {
 /// What is seen of `document` in `area`, a part of its page in the coordinates of its viewport; null where no window shows it, or no renderer draws it.
 pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator) (Allocator.Error || platform.Error)!?Picture {
     if (platform.capabilities.layout == .unsupported) return null;
+    if (!isShown(document)) return null;
     const browser = layout_reads.shownDocument(document, .place) orelse return null;
     const source = platform_state.layoutSourceOf(document.ctx) orelse return null;
     // (A page in a page's picture is the outer one's: its own element asks for it.)
     if (source.picturing != null) return null;
     const id = dom.layout_source.nodeId(document);
-    // The layout first, whose styles have a reader of their own; and then one reader for the looks of all boxes.
-    _ = platform.boxSize(browser, id, id);
     var keep: std.heap.ArenaAllocator = .init(allocator);
     errdefer keep.deinit();
     var picturing: dom.box_paint.Picturing = .{ .keep = keep.allocator(), .drawing_host = &layout_reads.drawing_host, .documentIn = &focus.contentDocumentOf };
@@ -60,13 +60,60 @@ pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator
     return .{ .list = list, .keep = keep };
 }
 
+/// Whether a window shows `document` and a renderer lays it out, which it has done then, with the styles of all its boxes: they have a reader of their own, and those of a picture
+/// another.
+pub fn isShown(document: *runtime.Instance) bool {
+    if (platform.capabilities.layout == .unsupported) return false;
+    const browser = layout_reads.shownDocument(document, .place) orelse return false;
+    const id = dom.layout_source.nodeId(document);
+    _ = platform.boxSize(browser, id, id);
+    return true;
+}
+
 /// `picture` of `area` as pixels, `scale` of them to a CSS pixel: red, green, blue and alpha of each, not multiplied with it, rows from the top. OWNED.
 /// `background` is under all of it.
 pub fn pixels(picture: *const Picture, area: platform.Rect, scale: f64, background: platform.display_list.Color, allocator: Allocator) (Allocator.Error || error{TooLarge})![]u8 {
     if (@as(u64, widthOf(area.width, scale)) * widthOf(area.height, scale) > most_pixels) return error.TooLarge;
-    // (The plain drawer until the raster is there: right, and slow.)
-    return plain.draw(allocator, &picture.list.list, widthOf(area.width, scale), widthOf(area.height, scale), .{ .scale = @floatCast(scale), .x = @floatCast(area.x), .y = @floatCast(area.y), .background = background });
+    return raster.draw(allocator, &picture.list.list, .{ .width = widthOf(area.width, scale), .height = widthOf(area.height, scale), .scale = scale, .x = area.x, .y = area.y, .background = background });
 }
+
+/// `pixels` as they are asked for, from the top (platform.RowSource): of a long page there is no more at once than of one window.
+pub const Rows = struct {
+    bands: raster.Bands,
+    width: u32,
+    height: u32,
+    is_opaque: bool,
+
+    /// How many bytes of them are made at a time.
+    const at_once = 4 << 20;
+
+    /// `picture` and the memory for its pixels are as `pixels` has them.
+    pub fn init(picture: *const Picture, area: platform.Rect, scale: f64, background: platform.display_list.Color, allocator: Allocator) (Allocator.Error || error{TooLarge})!Rows {
+        const width = widthOf(area.width, scale);
+        const height = widthOf(area.height, scale);
+        if (@as(u64, width) * height > most_pixels) return error.TooLarge;
+        return .{
+            .bands = try .init(allocator, &picture.list.list, .{ .width = width, .height = height, .scale = scale, .x = area.x, .y = area.y, .background = background }, @max(1, at_once / 4 / width)),
+            .width = width,
+            .height = height,
+            .is_opaque = background.alpha == 1,
+        };
+    }
+
+    pub fn deinit(self: *Rows) void {
+        self.bands.deinit();
+    }
+
+    pub fn source(self: *Rows) platform.RowSource {
+        return .{ .context = self, .rowsFrom = rowsFrom, .is_opaque = self.is_opaque };
+    }
+
+    fn rowsFrom(context: *anyopaque, y: u32) callconv(.c) platform.Bytes {
+        const self: *Rows = @ptrCast(@alignCast(context));
+        invariant.assert(y == self.bands.made, @src());
+        return .from(self.bands.next() catch return .empty);
+    }
+};
 
 /// How many pixels a picture may have: a gigabyte of them, as large as Chrome's largest (16,384 by 16,384), whatever its sides are.
 pub const most_pixels = 1 << 28;

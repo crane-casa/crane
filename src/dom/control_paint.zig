@@ -148,8 +148,7 @@ pub fn label(element: *Instance, allocator: Allocator, out: *std.ArrayList(u8)) 
                 defer name.deinit(file.ctx.allocator);
                 try out.appendSlice(allocator, name.asSlice());
             } else {
-                var number: [20]u8 = undefined;
-                try out.appendSlice(allocator, std.fmt.bufPrint(&number, "{d}", .{count}) catch unreachable);
+                try out.print(allocator, "{d}", .{count});
                 try out.appendSlice(allocator, control_labels.multiple_files_suffix);
             }
         },

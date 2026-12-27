@@ -62,31 +62,6 @@ pub const Matrix = canvas_path.Transform;
 
 pub const Rect = struct { x: f64 = 0, y: f64 = 0, width: f64 = 0, height: f64 = 0 };
 
-/// Where `box`, a `viewBox` or a picture, stands in a viewport of `width` and `height` that begins at 0, 0, as `ratio` says (8.2). The identity where one of the two has no size.
-pub fn fitted(ratio: svg_reflection.PreserveAspectRatio, box: Rect, width: f64, height: f64) Matrix {
-    if (!(box.width > 0 and box.height > 0 and width > 0 and height > 0)) return .identity;
-    var across = width / box.width;
-    var down = height / box.height;
-    const alignment = @tagName(ratio.@"align");
-    if (ratio.@"align" != .none) {
-        across = if (ratio.meet_or_slice == .slice) @max(across, down) else @min(across, down);
-        down = across;
-    }
-    // xMidYMin: what the box leaves of the viewport goes to both sides, or to the far one with Max.
-    const share: [2]f64 = if (ratio.@"align" == .none or ratio.@"align" == .unknown) .{ 0, 0 } else .{ shareOf(alignment[1..4]), shareOf(alignment[5..8]) };
-    return Matrix.identity
-        .translate((width - box.width * across) * share[0], (height - box.height * down) * share[1])
-        .scale(across, down)
-        .translate(-box.x, -box.y);
-}
-
-fn shareOf(part: []const u8) f64 {
-    return switch (part[1]) {
-        'i' => if (part[2] == 'd') 0.5 else 0,
-        else => 1,
-    };
-}
-
 /// What a bounding box is of (SVGBoundingBoxOptions).
 pub const Parts = struct {
     fill: bool = true,
@@ -1528,7 +1503,32 @@ pub const Drawing = struct {
         _ = self;
         const element = node.instance();
         const box = svg_reflection.viewBox(element, .animated);
+        if (!(box.width > 0 and box.height > 0 and width > 0 and height > 0)) return .identity;
         return fitted(svg_reflection.preserveAspectRatio(element, .animated), .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height }, width, height);
+    }
+
+    /// What puts `box` into a viewport of `width` and `height` as `ratio` says (8.6): none of the four sizes is 0.
+    pub fn fitted(ratio: svg_values.PreserveAspectRatio, box: Rect, width: f64, height: f64) Matrix {
+        var across = width / box.width;
+        var down = height / box.height;
+        const alignment = @tagName(ratio.@"align");
+        if (ratio.@"align" != .none) {
+            across = if (ratio.meet_or_slice == .slice) @max(across, down) else @min(across, down);
+            down = across;
+        }
+        // xMidYMin: what the box leaves of the viewport goes to both sides, or to the far one with Max.
+        const share: [2]f64 = if (ratio.@"align" == .none or ratio.@"align" == .unknown) .{ 0, 0 } else .{ shareOf(alignment[1..4]), shareOf(alignment[5..8]) };
+        return Matrix.identity
+            .translate((width - box.width * across) * share[0], (height - box.height * down) * share[1])
+            .scale(across, down)
+            .translate(-box.x, -box.y);
+    }
+
+    fn shareOf(part: []const u8) f64 {
+        return switch (part[1]) {
+            'i' => if (part[2] == 'd') 0.5 else 0,
+            else => 1,
+        };
     }
 
     /// The width and the height that a percentage in `node` is of: its viewport's, in the units of its `viewBox` where that has one (8.9).
@@ -1732,17 +1732,6 @@ pub const Drawing = struct {
             else => return false,
         }
         return path.hasSubpaths();
-    }
-
-    /// Where the image element `node` is, in its own coordinates; null where it has no room.
-    pub fn rectOf(self: *Drawing, node: *NodeBase, kind: Kind, style: ?*const ComputedStyle) Error!?Rect {
-        var room: Path = .{};
-        defer room.deinit(self.allocator);
-        const commands = (try self.commandsOf(node, kind, style, &room)) orelse return null;
-        // (Its outline is a rectangle: a corner, the next one, and the one across.)
-        const from = commands[0].move;
-        const to = commands[2].line;
-        return .{ .x = from.x, .y = from.y, .width = to.x - from.x, .height = to.y - from.y };
     }
 
     /// `auto` for the width or the height of the image element `node` (7.8): as large as its picture, or as that says for the side that is

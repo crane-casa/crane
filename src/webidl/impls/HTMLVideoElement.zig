@@ -49,7 +49,7 @@ pub fn installHooks() void {
     // video's poster lazy load resumption steps (the media element's own
     // steps, 1-5, are HTMLMediaElement's).
     dom.attribute_change_steps.installForAttribute("http://www.w3.org/1999/xhtml", "loading", .{ .change = &loadingChangeSteps });
-    dom.image_sources.installVideoElement(&posterFrame);
+    dom.image_sources.installVideoElement(&posterOf);
     dom.orphan_states.installRegistrySweep(Registry);
     dom.document_fetches.install(.{ .discard = discardRealm, .prepare_abort = prepareAbort, .abort = abortDocument });
 }
@@ -176,7 +176,7 @@ fn posterChanged(instance: *runtime.Instance) void {
 }
 
 /// The poster frame (dom.image_sources), once there is one.
-fn posterFrame(instance: *runtime.Instance) ?*images.Image {
+fn posterOf(instance: *runtime.Instance) ?*const images.Image {
     const internal = Registry.get(instance) orelse return null;
     return (internal.poster orelse return null).image;
 }

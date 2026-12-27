@@ -105,6 +105,9 @@ const groups = [_]Group{
         .{ "inside", "outline: 3px solid #00c; outline-offset: -15px" },
         .{ "dashed", "outline: 4px dashed #000" },
         .{ "round", "outline: 4px solid #090; border-radius: 30px" },
+        .{ "auto", "outline: auto" },
+        .{ "auto-color", "outline: auto #c00; border-radius: 20px" },
+        .{ "auto-offset", "outline: auto; outline-offset: 5px; border: 1px solid #888" },
     } },
     .{ .name = "shadow", .style = box ++ " #t { background: #fff }", .cases = &.{
         .{ "sharp", "box-shadow: 10px 10px #0008" },
@@ -313,6 +316,18 @@ const others = [_][2][]const u8{
     .{ "drawing-box", "<svg width=200 height=100 viewBox='0 0 40 40' style='background: #eee'><rect width=40 height=40 fill=#8cf /><line x1=0 y1=0 x2=40 y2=40 stroke=#000 /></svg>" },
     .{ "drawing-gradient", "<svg width=200 height=100><linearGradient id=g><stop stop-color=red /><stop offset=1 stop-color=blue /></linearGradient><rect width=200 height=100 fill='url(#g)' /></svg>" },
     .{ "drawing-text", "<svg width=300 height=60><text x=10 y=40 font-family=sans font-size=30>A drawing</text></svg>" },
+    .{ "drawing-picture", "<svg width=420 height=130><image href=picture.png x=10 y=10 width=100 height=100 /><image href=picture.png x=120 y=10 width=80 height=100 preserveAspectRatio='xMaxYMin slice' /><image href=picture.png x=230 y=10 width=60 height=100 preserveAspectRatio=none /><image href=picture.png x=320 y=0 width=90 height=60 transform='rotate(15 320 0)' opacity=.6 /></svg>" },
+    .{ "picture-poster", "<video poster=picture.png width=200 height=100 style='background: #eee'></video> <video poster=picture.png width=100 height=100 style='object-fit: cover'></video>" },
+    .{ "picture-button", "<input type=image src=picture.png width=120 height=80> <input type=image src=picture.png>" },
+    .{ "picture-object", "<object data=picture.png></object> <object data=picture.png width=120 height=80></object> <embed src=picture.png width=90 height=90>" },
+    .{ "picture-drawn", "<img src=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><circle cx='5' cy='5' r='4' fill='red'/></svg>\" width=80> <img src=picture.png style='width: 80px; height: 80px; object-fit: contain; background: #eee'> <img src=picture.png style='border-radius: 50%; width: 80px; height: 80px; object-fit: cover'>" },
+    .{ "dialog", "<p>what is behind it</p><dialog id=d style='border: 2px solid #333; padding: 20px'>In front</dialog><script>d.showModal()</script>" },
+    .{ "popover", "<p>what is behind it</p><div popover id=d style='padding: 20px'>In front</div><script>d.showPopover()</script>" },
+    .{ "focus-field", "<input value=field autofocus> <input value=other>" },
+    .{ "focus-button", "<button id=b>Press me</button> <a href=#>a link</a><script>b.focus({ focusVisible: true })</script>" },
+    .{ "ruby", "<p style='font-size: 24px'><ruby>base<rt>above</rt></ruby> and <sup>up</sup> <sub>down</sub> <mark>marked</mark> <kbd>key</kbd> <s>struck</s> <u>under</u></p>" },
+    .{ "table-plain", "<table border=1 cellpadding=5><caption>A caption</caption><tr><th>Head<th>Two<tr><td>one<td>two<tr><td colspan=2 bgcolor=#ffc>both</table>" },
+    .{ "list-definitions", "<dl><dt>Term<dd>What it is<dt>Another<dd>And that</dl><menu><li>a<li>b</menu>" },
     .{ "page-color", "<body style='background: #123; color: #fff'>light on dark" },
     .{ "page-picture", "<body style='background: url(picture.png) center fixed'>" },
     .{ "long", "<body style='background: linear-gradient(#fff, #09c)'><div style='height: 2000px; border-left: 10px dotted'></div>" },
@@ -363,7 +378,7 @@ pub fn picture(arena: Allocator) ![]const u8 {
         const color: [4]u8 = if (edge) .{ 40, 40, 40, 255 } else if (hole) .{ 0, 0, 0, 0 } else if (y < 20) (if (x < 30) .{ 230, 60, 60, 255 } else .{ 60, 180, 80, 255 }) else (if (x < 30) .{ 60, 100, 220, 255 } else .{ 240, 200, 60, 255 });
         pixels[(y * width + x) * 4 ..][0..4].* = color;
     };
-    return png.encode(arena, width, height, pixels);
+    return png.encode(arena, width, height, &.{ .whole = pixels });
 }
 
 test "every page has a name of its own, which is that of a file" {

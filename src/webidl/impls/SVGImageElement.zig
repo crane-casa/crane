@@ -74,7 +74,7 @@ pub fn installHooks() void {
 }
 
 /// The element's picture: `width` and `height` are of it where they are `auto`.
-fn pictureOf(instance: *runtime.Instance) ?*images.Image {
+fn pictureOf(instance: *runtime.Instance) ?*const dom.style.engine.available_images.Image {
     const internal = Registry.get(instance) orelse return null;
     return (internal.loader orelse return null).image;
 }

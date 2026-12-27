@@ -3558,11 +3558,12 @@ fn importInEveryModule(b: *std.Build, roots: []const *std.Build.Module, name: []
 /// The parts of a page's picture (GitHub #717): each a module that compiles and tests without the browser, the engine or the bindings, from `std` and the parts that it names.
 /// `zig build picture-test` runs the tests of all of them, and `picture-test-<name>` those of one.
 const picture_parts = [_]struct { name: []const u8, root: []const u8, imports: []const []const u8 = &.{} }{
+    .{ .name = "sorting", .root = "src/base/sorting.zig" },
     .{ .name = "display_list", .root = "src/picture/display_list/root.zig" },
     .{ .name = "glyphs", .root = "src/picture/glyphs/root.zig", .imports = &.{"display_list"} },
-    .{ .name = "plain", .root = "src/picture/plain/root.zig", .imports = &.{ "display_list", "glyphs" } },
-    .{ .name = "raster", .root = "src/picture/raster/root.zig", .imports = &.{ "display_list", "glyphs", "plain" } },
-    .{ .name = "png_writer", .root = "src/platform/kit/image_encoding/png.zig" },
+    .{ .name = "plain", .root = "src/picture/plain/root.zig", .imports = &.{ "sorting", "display_list", "glyphs" } },
+    .{ .name = "raster", .root = "src/picture/raster/root.zig", .imports = &.{ "sorting", "display_list", "glyphs", "plain" } },
+    .{ .name = "png_writer", .root = "src/platform/kit/image_encoding/png.zig", .imports = &.{"sorting"} },
     .{ .name = "font_advances", .root = "src/platform/kit/html_layout/font_advances.zig" },
     .{ .name = "built_in_faces", .root = "tools/fonts/make_built_in_faces.zig", .imports = &.{ "glyphs", "font_advances" } },
     .{ .name = "picture_judge", .root = "tools/picture_judge/main.zig", .imports = &.{ "display_list", "plain", "png_writer" } },
@@ -3594,8 +3595,8 @@ fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
                 }
                 continue;
             }
-            // (kit/image_encoding's own tests are the platform's: kit_build.zig `tested_parts`; and a table has none.)
-            if (std.mem.eql(u8, part.name, "png_writer") or std.mem.eql(u8, part.name, "font_advances")) continue;
+            // (kit/image_encoding's own tests are the platform's: kit_build.zig `tested_parts`; those of src/base/sorting.zig are the base's; and a table has none.)
+            if (std.mem.eql(u8, part.name, "sorting") or std.mem.eql(u8, part.name, "png_writer") or std.mem.eql(u8, part.name, "font_advances")) continue;
             const run = addSuiteRun(b, launch, b.addTest(.{ .root_module = module }), b.fmt("{s}-{s}", .{ if (std.mem.startsWith(u8, part.root, "tools/")) "tools" else "src", part.name }), null);
             test_step.dependOn(&run.step);
             all.dependOn(&run.step);
@@ -3611,7 +3612,7 @@ fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
 
 /// Give every module reachable from `roots` the parts of a page's picture (`picture_parts`), which `of` has in fields of their names.
 fn importPicture(b: *std.Build, roots: []const *std.Build.Module, of: anytype) void {
-    inline for (.{ "display_list", "glyphs", "plain" }) |name| importInEveryModule(b, roots, name, @field(of, name));
+    inline for (.{ "display_list", "glyphs", "plain", "raster" }) |name| importInEveryModule(b, roots, name, @field(of, name));
 }
 
 /// tools/release/steps.zig: a release's steps in their order, which take from tools/docs_paths.zig what a document is.
@@ -10387,6 +10388,7 @@ const CraneModules = struct {
     display_list: *std.Build.Module,
     glyphs: *std.Build.Module,
     plain: *std.Build.Module,
+    raster: *std.Build.Module,
     box_picture: *std.Build.Module,
     sorting: *std.Build.Module,
     /// src/base/calculation.zig: the functions of CSS's calculations, which its
@@ -11043,6 +11045,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     const display_list_mod = graphModule(b, public, "display_list", .{ .root_source_file = b.path("src/picture/display_list/root.zig"), .target = target });
     const glyphs_mod = graphModule(b, public, "glyphs", .{ .root_source_file = b.path("src/picture/glyphs/root.zig"), .target = target });
     const plain_mod = graphModule(b, public, "plain", .{ .root_source_file = b.path("src/picture/plain/root.zig"), .target = target });
+    const raster_mod = graphModule(b, public, "raster", .{ .root_source_file = b.path("src/picture/raster/root.zig"), .target = target });
     // (What is seen of a box, from its computed style: Crane's own side of it, and so none of the platform's modules has it.)
     const box_picture_mod = graphModule(b, public, "box_picture", .{ .root_source_file = b.path("src/picture/box/root.zig"), .target = target });
 
@@ -12483,7 +12486,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // before the impls share their imports, so each impl has them too.
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "sorting", sorting_mod);
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "calculation", calculation_mod);
-    importPicture(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, &.{ .display_list = display_list_mod, .glyphs = glyphs_mod, .plain = plain_mod });
+    importPicture(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, &.{ .display_list = display_list_mod, .glyphs = glyphs_mod, .plain = plain_mod, .raster = raster_mod });
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "invariant", invariant_mod);
 
     // Last: every import the impls share is known, so each impl becomes a
@@ -12502,6 +12505,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .display_list = display_list_mod,
         .glyphs = glyphs_mod,
         .plain = plain_mod,
+        .raster = raster_mod,
         .box_picture = box_picture_mod,
         .infra = infra_mod,
         .webidl = webidl_mod,
