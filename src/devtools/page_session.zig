@@ -43,6 +43,9 @@ pub const PageSession = struct {
     /// result may be allocated from it (it lives until the answer is sent;
     /// an async handler copies what it keeps).
     arena: ?Allocator = null,
+    /// What its half in a page's process is known by (GitHub #691; RemoteRenderer
+    /// .attach): this one is the browser's then, and never attached. 0: none.
+    line: u64 = 0,
     /// The Browser's devtools record (null until attached).
     side: ?*BrowserSide = null,
     /// The Browser this session's page lives in (null until attached).
@@ -188,6 +191,7 @@ pub const PageSession = struct {
         self.link.end();
         self.link.release();
         self.link = link.retain();
+        self.line = 0;
         self.side = null;
         self.browser = null;
         self.failure = .{};

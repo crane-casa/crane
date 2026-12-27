@@ -25,29 +25,29 @@ Three paths are supported:
 
 ## Option A — Prebuilt V8 Tarballs (Fastest)
 
-Download the tarball matching your target (`macos-arm64`, `macos-x86_64`, `linux-x86_64`, or `linux-arm64`) and link mode (`static` or `dynamic`) from the [`v8-prebuilt-16.0.141.32-2`](https://github.com/crane-casa/crane/releases/tag/v8-prebuilt-16.0.141.32-2) GitHub pre-release, unpack it, verify its checksums, and pass `-Dv8-dir` when building Crane:
+Download the tarball matching your target (`macos-arm64`, `macos-x86_64`, `linux-x86_64`, or `linux-arm64`) and link mode (`static` or `dynamic`) from the [`v8-prebuilt-16.0.141.32-1`](https://github.com/crane-casa/crane/releases/tag/v8-prebuilt-16.0.141.32-1) GitHub pre-release, unpack it, verify its checksums, and pass `-Dv8-dir` when building Crane:
 
 ```bash
-# Static example (unpack anywhere or into jsengines/v8/16.0.141.32-2)
-tar -xzf v8-16.0.141.32-2-<target>-static.tar.gz -C /path/to/
+# Static example (unpack anywhere or into jsengines/v8/16.0.141.32-1)
+tar -xzf v8-16.0.141.32-1-<target>-static.tar.gz -C /path/to/
 
 # Verify archive integrity
 # Linux:
-(cd /path/to/v8-16.0.141.32-2-<target>-static && sha256sum -c SHA256SUMS)
+(cd /path/to/v8-16.0.141.32-1-<target>-static && sha256sum -c SHA256SUMS)
 # macOS:
-(cd /path/to/v8-16.0.141.32-2-<target>-static && shasum -a 256 -c SHA256SUMS)
+(cd /path/to/v8-16.0.141.32-1-<target>-static && shasum -a 256 -c SHA256SUMS)
 
-# Build Crane (omit -Dv8-dir if installed at jsengines/v8/16.0.141.32-2)
-zig build crane-release -j2 -Dv8-dir=/path/to/v8-16.0.141.32-2-<target>-static
+# Build Crane (omit -Dv8-dir if installed at jsengines/v8/16.0.141.32-1)
+zig build crane-release -j2 -Dv8-dir=/path/to/v8-16.0.141.32-1-<target>-static
 ```
 
-For prebuilt dynamic tarballs (`v8-16.0.141.32-2-<target>-dynamic.tar.gz`), verify `out/dynamic/SHA256SUMS` and pass `-Dv8-link=dynamic -Dv8-dir=/path/to/v8-16.0.141.32-2-<target>-dynamic`.
+For prebuilt dynamic tarballs (`v8-16.0.141.32-1-<target>-dynamic.tar.gz`), verify `out/dynamic/SHA256SUMS` and pass `-Dv8-link=dynamic -Dv8-dir=/path/to/v8-16.0.141.32-1-<target>-dynamic`.
 
 ---
 
 ## Option B — Statically Compiling V8 from Source (Default)
 
-[`scripts/build-v8.sh`](../scripts/build-v8.sh) checks out V8 `16.0.141.32` (`--nohooks`, telemetry disabled), applies [Crane's patches](#cranes-patches), compiles the static monolith with V8's own pinned clang and Rust toolchains, extracts Temporal's Rust objects and system library flags from `d8`'s link recipe, smoke-tests linking with Zig's own linker, and installs atomically with `SHA256SUMS`.
+[`scripts/build-v8.sh`](../scripts/build-v8.sh) checks out V8 `16.0.141.32` (`--nohooks`, telemetry disabled), asks that nothing in it differs from the pinned commits ([Stock V8](#stock-v8)), compiles the static monolith with V8's own pinned clang and Rust toolchains, extracts Temporal's Rust objects and system library flags from `d8`'s link recipe, smoke-tests linking with Zig's own linker, and installs atomically with `SHA256SUMS`.
 
 ### Running the Build Script
 
@@ -64,16 +64,14 @@ Steps can also be run individually (`deps`, `checkout`, `profile`, `build`, `rus
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
 | `V8_ROOT` | `~/v8-16.0.141.32` | gclient checkout and build root |
-| `CRANE_V8` | `~/projects/crane/jsengines/v8` | Install parent directory (installs into `$CRANE_V8/16.0.141.32-2/`) |
+| `CRANE_V8` | `~/projects/crane/jsengines/v8` | Install parent directory (installs into `$CRANE_V8/16.0.141.32-1/`) |
 | `ZIG` | `~/crane-toolchains/zig-0.17.1/bin/zig` | Pinned Zig used for the `smoke` step |
 | `JOBS` | host CPU count | Parallelism passed to `ninja -j` and to the ThinLTO link |
 | `DEVELOPER_DIR` | `/Applications/Xcode.app/Contents/Developer` | macOS Xcode developer directory |
 
-### Crane's Patches
+### Stock V8
 
-Five small changes of V8's sources are in [`scripts/v8-patches`](../scripts/v8-patches). Each file says at its top what it repairs, where it comes from, what tests it and with which V8 it goes. Four are for scripts without end, which have to end when they are told to (GitHub #1613). Three of them keep the check for interrupts in loops that V8's optimizing compiler took it out of by mistake, and two of those are V8's own commits, of a later version. One has a loop of V8's other compilers and its interpreter look for interrupts soon enough. The fifth compiles the C++ ABI library in on a Mac too ([below](#1-chromiums-hardened-libc-use_custom_libcxx--true)).
-
-The `checkout` step puts the files that they change back to V8's own and applies them in their order, so a patch that no longer fits ends the build. The archive has them in `patches/`, and `PROVENANCE` names each with its SHA-256. When V8's version changes, a patch whose repair the new version has is deleted. A patch is the last way out, for what neither a flag, a build argument nor the adapter can do, and it is another build of V8: the next `V8_BUILD`.
+What is compiled is V8's pinned commit and the commits that its `DEPS` names, with nothing changed in them. Crane has no patch of V8 and puts no file of its own in the place of one of V8's. The `checkout` and `build` steps ask this of each of those checkouts and end, with the file's name, where one differs. What V8 does not do is answered with a flag, with a build argument, in the adapter, or not at all.
 
 ### With a Profile
 
@@ -101,7 +99,7 @@ On x86-64 Linux what ships stands at 0.976 and 0.959, no row of 240 above 1.003.
 ### Building Crane Against Static V8
 
 ```bash
-zig build crane-release -j2 -Dv8-link=static -Dv8-dir=jsengines/v8/16.0.141.32-2
+zig build crane-release -j2 -Dv8-link=static -Dv8-dir=jsengines/v8/16.0.141.32-1
 ```
 
 ### Static GN Arguments
@@ -180,21 +178,21 @@ All ABI-critical flags (`use_custom_libcxx = true`, `v8_enable_sandbox = true`, 
 
 ### Building and Running Crane Against Dynamic V8
 
-`scripts/build-v8.sh --dynamic` installs into `jsengines/v8/16.0.141.32-2/out/dynamic/` without touching `out/static/`:
+`scripts/build-v8.sh --dynamic` installs into `jsengines/v8/16.0.141.32-1/out/dynamic/` without touching `out/static/`:
 
 ```bash
-zig build crane -j2 -Dv8-link=dynamic -Dv8-dir=jsengines/v8/16.0.141.32-2
+zig build crane -j2 -Dv8-link=dynamic -Dv8-dir=jsengines/v8/16.0.141.32-1
 ```
 
 Because V8's shared libraries are loaded at runtime:
 
 - **macOS:** Set `DYLD_LIBRARY_PATH` to the installed dynamic output directory (or embed an rpath):
   ```bash
-  DYLD_LIBRARY_PATH=jsengines/v8/16.0.141.32-2/out/dynamic ./zig-out/bin/crane
+  DYLD_LIBRARY_PATH=jsengines/v8/16.0.141.32-1/out/dynamic ./zig-out/bin/crane
   ```
 - **Linux:** Set `LD_LIBRARY_PATH` to the installed dynamic output directory (or embed an rpath):
   ```bash
-  LD_LIBRARY_PATH=jsengines/v8/16.0.141.32-2/out/dynamic ./zig-out/bin/crane
+  LD_LIBRARY_PATH=jsengines/v8/16.0.141.32-1/out/dynamic ./zig-out/bin/crane
   ```
 
 ---
@@ -207,7 +205,7 @@ V8's sandbox requires `libc++` hardening (`BUILD.gn`: `assert(!v8_enable_sandbox
 
 Because `v8_wrapper.cpp` passes `std::unique_ptr` and `std::shared_ptr` across V8's C++ API, Crane compiles `v8_wrapper.cpp` with `-nostdinc++` against the installed `libcxx/` headers and consumer flags (`libcxx/flags.txt`, extracted directly from Ninja's compile commands) and links `libc++_chromium.a` instead of Zig's `libc++`. The `verify` step fails if any `std::__1`, `std::__cxx11`, or `__gnu_cxx` symbol appears in any archive.
 
-Below it is Chromium's own `libc++abi`, in the same archive. Chromium's own builds take the system's on a Mac since V8 16.0, so that types, casts and exceptions are one with the system's frameworks. A program linked that way loads `/usr/lib/libc++.1.dylib`, and a release of Crane loads no C++ library of the system's ([`tools/release/linkage.zig`](../tools/release/linkage.zig); `zig build crane-smoke` asks the same). So one of [Crane's patches](#cranes-patches) compiles it in on a Mac as on Linux, and as V8 15.7's archives had it. Crane has no use for a runtime shared with the frameworks: V8 is compiled without exceptions, and Crane calls the frameworks through C.
+Below it is Chromium's own `libc++abi`, in the same archive on Linux. On a Mac V8 takes the system's since 16.0, so that types, casts and exceptions are one with the system's frameworks. A program linked that way loads `/usr/lib/libc++.1.dylib`, which is a part of macOS and in every process. It is the one C++ library that a release of Crane may load, and on a Mac alone ([`tools/release/linkage.zig`](../tools/release/linkage.zig); `zig build crane-smoke` asks the same). Crane has no use for a runtime of its own there: V8 is compiled without exceptions, and Crane calls the frameworks through C. A C program that links `libcrane.a` names the system's `libc++abi` too: it is in the release's `lib/crane-link.txt`, for the one function that `libc++.1` does not pass on.
 
 ### 2. Linked-in ICU (`v8_enable_i18n_support = true`, `icu_use_data_file = false`)
 
@@ -267,13 +265,13 @@ It runs each in a realm of its own of a page of the release crane, in sloppy and
 ## Installed Directory Layout (Static)
 
 ```text
-jsengines/v8/16.0.141.32-2/
+jsengines/v8/16.0.141.32-1/
 ├── include/                      # V8 & cppgc headers + the generated v8-gn.h and inspector/*.h
 ├── out/static/obj/
 │   ├── libv8_monolith.a          # V8 + embedded ICU code & data
 │   ├── libv8_libplatform_fat.a   # Regular archive of v8_libplatform
 │   ├── libv8_libbase_fat.a       # Regular archive of v8_libbase
-│   ├── libc++_chromium.a         # Chromium hardened libc++ & libc++abi
+│   ├── libc++_chromium.a         # Chromium hardened libc++ (and, on Linux, libc++abi)
 │   └── librust_v8.a              # Temporal Rust + std objects; on an arm64 Mac clang's routines for Arm's streaming mode too
 ├── libcxx/
 │   ├── config/                   # __config_site, __assertion_handler
@@ -286,7 +284,6 @@ jsengines/v8/16.0.141.32-2/
 ├── system-libs.txt               # -framework / -l flags read from d8's link
 ├── checks.tsv                    # Where each check of V8's ends the process (static, with a profile)
 ├── LICENSES.txt                  # What the archives bundle, with every license text
-├── patches/                      # Crane's changes of V8's sources, as applied
 ├── args.gn                       # Exact GN arguments used
 ├── PROVENANCE                    # Commit, clang/rustc/ICU/SDK versions
 └── SHA256SUMS                    # Checksums for every installed file

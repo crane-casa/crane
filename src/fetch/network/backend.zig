@@ -119,13 +119,16 @@ pub const connect_cap_ms: u32 = 4 * std.time.ms_per_min;
 /// only the connect cap (tests/fetch/load119_connect_caps_test.zig pins it).
 pub const tls_handshake_cap_ms: u32 = 30 * std.time.ms_per_s;
 
-/// Network request configuration.
 /// RFC 9218's urgency (0 most urgent, 7 least) and incremental flag.
 pub const StreamPriority = struct {
     urgency: u3 = 3,
     incremental: bool = false,
 };
 
+/// What a page says of a request: what is asked, of whom, how much it hurries
+/// and what it may reach. Plain data, with nothing of the browser's in it: a
+/// page's own process makes one and sends it (GitHub #691). By which way it
+/// goes is the browser's to say (`Route`).
 pub const NetworkRequest = struct {
     /// Request URL
     url: []const u8,
@@ -149,14 +152,6 @@ pub const NetworkRequest = struct {
     follow_redirects: bool = false,
     /// Maximum number of redirects to follow
     max_redirects: u32 = 20,
-    /// Proxy configuration (null = no proxy)
-    proxy: ?ProxyConfig = null,
-    /// Certificate verification options
-    cert_options: CertVerifyOptions = .{},
-    /// The network context of the Browser the request is made for: the
-    /// connection share its transfer joins. Null: a transfer of its own (a
-    /// unit test's). BORROWED: the Browser outlives its requests.
-    network: ?*@import("network_context.zig").NetworkContext = null,
     /// What, with the URL's origin, identifies the connections the request
     /// may go out on (Fetch 2.6 "obtain a connection" steps 1.2-1.3): its
     /// network partition key and includeCredentials
@@ -190,6 +185,9 @@ pub const NetworkRequest = struct {
     /// past its destination's six and waits ahead of the destination's
     /// other transfers (network_context.SlotClass.urgent; GH #523).
     urgent_start: bool = false,
+    /// Its client may go before it is answered (Fetch: its request's
+    /// keepalive), and it goes on: a beacon, a ping, a report.
+    keepalive: bool = false,
     /// HTTP-network fetch step 5's forceNewConnection: "obtain a connection"
     /// with new = "yes" - a new connection, never one from the pool - for
     /// HTTP-network-or-cache fetch step 17's retry of a 421 (Misdirected
@@ -211,10 +209,77 @@ pub const NetworkRequest = struct {
     /// HTTP-network-or-cache fetch appends. `http_fetch.freeNetworkRequest`
     /// frees each, and the list.
     owned_values: []const []const u8 = &.{},
+    /// By what the browser's process adds the request's cookies, and keeps those of
+    /// its response, where the page's has none (algorithms/cookies.zig `Facts`):
+    /// the value of the header `Cookie` in `headers`, which says where it goes, is
+    /// empty then. Null: in one process, where they are in `headers`; and for a
+    /// request without cookies. BORROWED.
+    cookies: ?@import("../algorithms/cookies.zig").Facts = null,
     /// Its `Cookie` header is a client's - that held it, or that gives one to
     /// every request of its page - and not the cookie jar's
     /// (FetchJob.overrideNetworkRequest).
     cookie_given: bool = false,
+    /// It is emulated to have no network (CDP): the HTTP cache of the browser's process
+    /// may still answer it. In one process no such request is made.
+    offline: bool = false,
+    /// What the HTTP cache of the browser's process is asked for it, where the page's has
+    /// none. Null: in one process, whose Fetch asks its own before there is any such
+    /// request; and for one without a cache. BORROWED.
+    cache: ?CacheAsk = null,
+    /// Where the page's process has no passwords but those that it was given itself: what the
+    /// browser's does with the header `Authorization` of `headers` (relay_passwords.zig).
+    /// Null: nothing. BORROWED.
+    password_ask: ?PasswordAsk = null,
+    /// `Proxy-Authorization` in `headers` has the one that the page's process has just been
+    /// given for the proxy, and that the browser's is to remember.
+    proxy_password_given: bool = false,
+    /// It is a CORS preflight, and what one allows is remembered in the browser's process
+    /// (relayed.zig). Null in one process. BORROWED.
+    preflight: ?PreflightAsk = null,
+    /// A DevTools session of the browser's process hears of it as it goes out and as its
+    /// answer comes (NetworkRelay.Watcher). Null: none does; and in one process, where the
+    /// fetch's observer hears that.
+    watched: ?Watched = null,
+
+    /// Whose it is, for whoever watches: numbers that nothing between here and there reads.
+    pub const Watched = struct { request: u64, tab: u64, worker: u64 };
+
+    pub const PasswordAsk = struct {
+        /// The network partition key.
+        partition: []const u8,
+        /// The header has a password that this realm's challenge was answered with, which is
+        /// to be remembered. Null: it is empty, and says where a remembered one goes.
+        realm: ?[]const u8,
+    };
+
+    /// What CORS-preflight fetch reads of the request that it is for.
+    pub const PreflightAsk = struct {
+        /// The network partition key.
+        partition: []const u8,
+        /// Serialized.
+        origin: []const u8,
+        method: []const u8,
+        headers: []const Header,
+        includes_credentials: bool,
+        /// The use-CORS-preflight flag.
+        is_always_needed: bool,
+    };
+
+    /// What HTTP-network-or-cache fetch has decided of a request's use of the HTTP cache
+    /// (relay_cache.zig; GitHub #691).
+    pub const CacheAsk = struct {
+        /// The network partition key.
+        partition: []const u8,
+        /// After its step 8.16.
+        mode: @import("../internal/request.zig").CacheMode,
+        /// includeCredentials.
+        credentialed: bool,
+        /// It may wait for a response of its key that is on its way.
+        may_wait: bool,
+        /// HTTP fetch may yet block its response, which is not stored before the page's
+        /// process has said (`NetworkResponse.held_store`).
+        hold: bool,
+    };
 
     pub const Header = struct {
         name: []const u8,
@@ -230,6 +295,21 @@ pub const NetworkRequest = struct {
             std.mem.eql(u8, self.method, "HEAD") or
             std.mem.eql(u8, self.method, "OPTIONS");
     }
+};
+
+/// What the browser adds to a request (`NetworkRequest`), and a page neither
+/// knows nor chooses: by which way it goes, what vouches for the server, and
+/// whose connections it goes out on. A Browser's own requests have the one
+/// that its network context names (`NetworkContext.routeFor`).
+pub const Route = struct {
+    /// The proxy. Null: what the system says.
+    proxy: ?ProxyConfig = null,
+    /// How the server's certificate is looked at, and by whose roots.
+    cert_options: CertVerifyOptions = .{},
+    /// The network context of the Browser the request is made for: the
+    /// connection share its transfer joins. Null: a transfer of its own (a
+    /// unit test's). BORROWED: the Browser outlives its requests.
+    network: ?*@import("network_context.zig").NetworkContext = null,
 };
 
 /// Network response from backend.
@@ -277,6 +357,12 @@ pub const NetworkResponse = struct {
     /// The IP address space of the server's address. Null through a proxy:
     /// what is behind it only the proxy knows.
     address_space: ?address_space.AddressSpace = null,
+    /// It is a stored response, or one that the server said is as it was stored: said by
+    /// the browser's process, whose HTTP cache a page's asks (relay_cache.zig).
+    cache_state: @import("../internal/response.zig").CacheState = .empty,
+    /// The transfer whose response that process stores once it hears that HTTP fetch has
+    /// let it through (NetworkChannel.decideStore). 0: none.
+    held_store: u64 = 0,
 
     // === Resource Timing API fields ===
     // All times are in milliseconds after the transfer started, with their
@@ -429,7 +515,7 @@ pub const NetworkError = error{
 /// const backend = MockBackend.init(allocator);
 /// defer backend.deinit();
 ///
-/// const response = try backend.send(&request);
+/// const response = try backend.send(allocator, &request, &.{});
 /// defer response.deinit();
 /// ```
 pub const NetworkBackend = struct {
@@ -443,7 +529,7 @@ pub const NetworkBackend = struct {
 
     pub const VTable = struct {
         /// Send a network request and return the response.
-        send: *const fn (ptr: *anyopaque, allocator: Allocator, request: *const NetworkRequest) NetworkError!NetworkResponse,
+        send: *const fn (ptr: *anyopaque, allocator: Allocator, request: *const NetworkRequest, route: *const Route) NetworkError!NetworkResponse,
 
         /// Abort an in-flight request (if supported).
         abort: *const fn (ptr: *anyopaque) void,
@@ -459,8 +545,8 @@ pub const NetworkBackend = struct {
     };
 
     /// Send a network request.
-    pub fn send(self: NetworkBackend, allocator: Allocator, request: *const NetworkRequest) NetworkError!NetworkResponse {
-        return self.vtable.send(self.ptr, allocator, request);
+    pub fn send(self: NetworkBackend, allocator: Allocator, request: *const NetworkRequest, route: *const Route) NetworkError!NetworkResponse {
+        return self.vtable.send(self.ptr, allocator, request, route);
     }
 
     /// Abort an in-flight request.
@@ -628,7 +714,7 @@ pub const MockBackend = struct {
         .deinit = deinitImpl,
     };
 
-    fn sendImpl(ptr: *anyopaque, allocator: Allocator, request: *const NetworkRequest) NetworkError!NetworkResponse {
+    fn sendImpl(ptr: *anyopaque, allocator: Allocator, request: *const NetworkRequest, _: *const Route) NetworkError!NetworkResponse {
         const self: *Self = @ptrCast(@alignCast(ptr));
 
         // Check if aborted
@@ -770,7 +856,7 @@ test "MockBackend - basic request/response" {
         .body = null,
     };
 
-    var response = try backend_iface.send(allocator, &request);
+    var response = try backend_iface.send(allocator, &request, &.{});
     defer response.deinit();
 
     try std.testing.expectEqual(@as(u16, 200), response.status);
@@ -796,7 +882,7 @@ test "MockBackend - request history" {
         .headers = &.{},
         .body = null,
     };
-    var response1 = try backend_iface.send(allocator, &request1);
+    var response1 = try backend_iface.send(allocator, &request1, &.{});
     defer response1.deinit();
 
     const request2 = NetworkRequest{
@@ -805,7 +891,7 @@ test "MockBackend - request history" {
         .headers = &.{.{ .name = "Content-Type", .value = "text/plain" }},
         .body = "hello",
     };
-    var response2 = try backend_iface.send(allocator, &request2);
+    var response2 = try backend_iface.send(allocator, &request2, &.{});
     defer response2.deinit();
 
     // Check history
@@ -835,7 +921,7 @@ test "MockBackend - forced error" {
         .body = null,
     };
 
-    const result = backend_iface.send(allocator, &request);
+    const result = backend_iface.send(allocator, &request, &.{});
     try std.testing.expectError(NetworkError.ConnectionRefused, result);
 }
 
@@ -859,7 +945,7 @@ test "MockBackend - abort" {
         .body = null,
     };
 
-    const result = backend_iface.send(allocator, &request);
+    const result = backend_iface.send(allocator, &request, &.{});
     try std.testing.expectError(NetworkError.Aborted, result);
 }
 
@@ -878,7 +964,7 @@ test "MockBackend - default 404 response" {
         .body = null,
     };
 
-    var response = try backend_iface.send(allocator, &request);
+    var response = try backend_iface.send(allocator, &request, &.{});
     defer response.deinit();
 
     try std.testing.expectEqual(@as(u16, 404), response.status);
@@ -926,6 +1012,26 @@ test "HttpVersion - toString" {
     try std.testing.expectEqualStrings("HTTP/1.1", HttpVersion.http_1_1.toString());
     try std.testing.expectEqualStrings("HTTP/2", HttpVersion.http_2.toString());
     try std.testing.expectEqualStrings("HTTP/3", HttpVersion.http_3.toString());
+}
+
+test "what a page says of a request is plain data, and what the browser adds is not in it" {
+    try std.testing.expect(comptime isPlain(NetworkRequest));
+    try std.testing.expect(!comptime isPlain(Route));
+}
+
+/// Whether a value of `T` is numbers, names and bytes, however many: nothing
+/// that means something in one process alone.
+fn isPlain(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .bool, .int, .float, .@"enum" => true,
+        .optional => |o| isPlain(o.child),
+        .array => |a| isPlain(a.child),
+        .pointer => |p| p.size == .slice and isPlain(p.child),
+        .@"struct" => |s| for (s.field_types) |F| {
+            if (!isPlain(F)) break false;
+        } else true,
+        else => false,
+    };
 }
 
 test "CertVerifyOptions - the default trust store is the system one" {

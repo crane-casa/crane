@@ -371,11 +371,11 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
 /// cdpworker1).
 pub const DevtoolsThread = struct {
     const targets = @import("../targets.zig");
-    const host_bridge = @import("../host_bridge.zig");
 
     pub fn terminateExecution(session: *targets.Session, _: R.terminateExecution.Params) !R.terminateExecution.Result {
         const target = session.target orelse return .{};
-        host_bridge.abortTabScript(target.context.side.host, target.tab);
+        const server: *@import("../server.zig").Server = @ptrCast(@alignCast(session.server));
+        server.abortScript(target.context, target.tab);
         return .{};
     }
 };

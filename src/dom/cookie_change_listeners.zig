@@ -147,6 +147,9 @@ pub const CookieChangeListeners = struct {
             .sink = sink,
             .deliver = deliver,
         });
+        // (The browser's process, which may be told so, never waits for this one: the lock
+        // may be held across it.)
+        if (self.entries.items.len == 1) if (self.jar) |jar| jar.wantsChanges(true);
     }
 
     /// `listener` hears nothing more; a delivery already posted finds it
@@ -154,6 +157,7 @@ pub const CookieChangeListeners = struct {
     pub fn unlisten(self: *CookieChangeListeners, listener: *runtime.Instance) void {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        if (self.entries.items.len == 0) return;
         var i: usize = 0;
         while (i < self.entries.items.len) {
             const entry = self.entries.items[i];
@@ -164,7 +168,9 @@ pub const CookieChangeListeners = struct {
                 i += 1;
             }
         }
-        if (self.entries.items.len == 0) self.entries.clearAndFree(self.allocator);
+        if (self.entries.items.len != 0) return;
+        self.entries.clearAndFree(self.allocator);
+        if (self.jar) |jar| jar.wantsChanges(false);
     }
 
     /// Whether `listener`, as it was at `generation`, still hears changes.

@@ -17,6 +17,8 @@ const ids = @import("ids.zig");
 const targets = @import("targets.zig");
 const host_bridge = @import("host_bridge.zig");
 const browser_side = @import("browser_side.zig");
+const messages = @import("renderer_messages.zig");
+const RemoteRenderer = @import("remote_renderer.zig").RemoteRenderer;
 const server_mod = @import("server.zig");
 const Server = server_mod.Server;
 const Session = targets.Session;
@@ -176,7 +178,7 @@ pub const BrowserDomain = struct {
 
 /// Browser thread: a Browser.* window command for a tab - its bounds read,
 /// or changed - answered from there.
-const WindowTask = struct {
+pub const WindowTask = struct {
     side: *browser_side.BrowserSide,
     tab: host_bridge.TabId,
     window_id: i64,
@@ -185,7 +187,7 @@ const WindowTask = struct {
 
     const viewport = @import("browser").viewport;
 
-    const Answer = union(enum) {
+    pub const Answer = union(enum) {
         get_for_target: Reply(B.getWindowForTarget),
         get_bounds: Reply(B.getWindowBounds),
         set: Reply(B.setWindowBounds),
@@ -200,8 +202,34 @@ const WindowTask = struct {
 
     fn post(target: *targets.Target, reply: Answer, change: viewport.WindowChange) !void {
         const side = target.context.side;
+        if (side.remote) |remote| return ask(remote, target, reply, change);
+        return postTo(side, target.tab, target.window_id, reply, change);
+    }
+
+    /// The page's process reads or changes the window, and answers.
+    fn ask(remote: *RemoteRenderer, target: *targets.Target, reply: Answer, change: viewport.WindowChange) void {
+        switch (reply) {
+            .set_contents => |c| askWith(remote, target, c.reply, .{ .set_contents = .{ .width = c.width, .height = c.height } }),
+            .set => |r| askWith(remote, target, r, .{ .set = change }),
+            .get_for_target => |r| askWith(remote, target, r, .get_for_target),
+            .get_bounds => |r| askWith(remote, target, r, .get_bounds),
+        }
+    }
+
+    fn askWith(remote: *RemoteRenderer, target: *targets.Target, reply: anytype, what: messages.ToPage.Window) void {
+        const answer = remote.answerFor(reply) catch return reply.fail(.internal_error, "Out of memory");
+        remote.tell(.{ .window = .{ .answer = answer, .tab = target.tab, .window_id = target.window_id, .what = what } }) catch {
+            remote.forgetAnswer(answer);
+            return reply.fail(.server_error, "Browser window not found");
+        };
+        reply.drop();
+    }
+
+    /// In the process that has the Browser: on its thread, the window is read or changed and the
+    /// command answered.
+    pub fn postTo(side: *browser_side.BrowserSide, tab: host_bridge.TabId, window_id: i64, reply: Answer, change: viewport.WindowChange) !void {
         const task = try side.allocator.create(WindowTask);
-        task.* = .{ .side = side.retain(), .tab = target.tab, .window_id = target.window_id, .change = change, .reply = reply };
+        task.* = .{ .side = side.retain(), .tab = tab, .window_id = window_id, .change = change, .reply = reply };
         // A Browser that is gone - a crashed tab's (GH #420) - drops the
         // task, which answers and frees it: nothing more to answer or undo
         // here (an errdefer freed it a second time, and the dispatcher
@@ -507,10 +535,10 @@ pub const TargetDomain = struct {
         const side = target.context.side;
         server.markClosing(target.context, target.tab);
         server.releaseBlockingHolds(target.context, target.tab);
-        _ = host_bridge.answerUserPrompt(side.host, target.tab, false, "");
+        if (side.remote) |remote| remote.tell(.{ .answer_dialog = .{ .tab = target.tab, .accept = false, .text = "" } }) catch {} else _ = host_bridge.answerUserPrompt(side.host, target.tab, false, "");
         browser_side.TabClosesTask.post(side, target.tab);
         CloseTabTask.postAt(side, target.tab, .task_boundary, false);
-        host_bridge.abortTabScript(side.host, target.tab);
+        server.abortScript(target.context, target.tab);
         server.watchAbort(target.context, target.tab);
         return .{ .success = true };
     }
@@ -595,14 +623,15 @@ pub const TargetDomain = struct {
         // (Server.retireIfUnused, GH #196), as Chrome keeps an off-the-record
         // context's state in its BrowserContext, never in a renderer. The
         // server's reference, let go with the context.
-        const limit = host_bridge.RendererPool.limitOf(server.options.renderer_limit);
+        const limit = server.rendererLimit();
         // Its testing APIs are the console's (GitHub #601): the Profile's
         // workers serve the context's Browsers, made from the same config.
         const profile: ?*host_bridge.Profile = try host_bridge.Profile.create(server.allocator, .{ .enable_test_utils = config.enable_test_utils });
         var profile_kept = false;
         defer if (!profile_kept) if (profile) |p| p.release();
         config.profile = profile;
-        const host = host_bridge.BrowserHost.start(server.allocator, config) catch |err| {
+        const remote = server.options.page_processes != null;
+        const host = if (remote) undefined else host_bridge.BrowserHost.start(server.allocator, config) catch |err| {
             log.warn("devtools: a browser context could not start: {t}", .{err});
             return session.fail("Failed to create browser context");
         };
@@ -620,8 +649,12 @@ pub const TargetDomain = struct {
                 b.closeTab(first, .{}) catch |err| log.warn("devtools: a new context's first page did not close: {t}", .{err});
             }
         };
-        host.call(null, CloseFirstPage.run) catch {};
-        const context = server.addContext(host, true) catch |err| {
+        if (!remote) host.call(null, CloseFirstPage.run) catch {};
+        // A page's process starts with no page.
+        const context = if (remote) server.addRemoteContext(null, config) catch |err| {
+            log.warn("devtools: a browser context's process could not start: {t}", .{err});
+            return session.fail("Failed to create browser context");
+        } else server.addContext(host, true) catch |err| {
             host.stop();
             return err;
         };
@@ -758,6 +791,11 @@ const CreateTabTask = struct {
     fn post(server: *Server, context: *targets.Context, url: []const u8, background: bool, hold: bool, tab: host_bridge.TabId, history: ?host_bridge.Browser.SavedHistory, current: host_bridge.Browser.RestoreCurrent) error{ OutOfMemory, BrowserGone }!void {
         const side = context.side;
         var owned_history = history;
+        if (side.remote) |remote| {
+            // TODO(#691, the end of a page): the crashed tab's history goes with it.
+            if (owned_history) |*h| h.deinit(side.allocator);
+            return remote.tell(.{ .create_tab = .{ .tab = tab, .url = url, .background = background, .hold = hold } });
+        }
         const task = side.allocator.create(CreateTabTask) catch |err| {
             if (owned_history) |*h| h.deinit(side.allocator);
             return err;
@@ -824,7 +862,7 @@ const CreateTabTask = struct {
 /// (Server.addTab). Cancelled meanwhile (closeTarget), the tab goes
 /// unreported: closeTarget's close follows its making. Not made, its
 /// pending target goes.
-const CreatedTab = struct {
+pub const CreatedTab = struct {
     side: *browser_side.BrowserSide,
     tab: host_bridge.TabId,
     made: ?host_bridge.TabId,
@@ -865,7 +903,8 @@ pub const CloseTabTask = struct {
     /// Whether its documents are asked first (beforeunload).
     prompt_unload: bool = false,
 
-    fn post(side: *browser_side.BrowserSide, tab: host_bridge.TabId) void {
+    pub fn post(side: *browser_side.BrowserSide, tab: host_bridge.TabId) void {
+        if (side.remote) |remote| return remote.tell(.{ .close_tab = .{ .tab = tab, .prompt_unload = false, .at = .in_order } }) catch {};
         const task = side.allocator.create(CloseTabTask) catch return;
         task.* = .{ .side = side.retain(), .tab = tab };
         _ = side.host.post(task, run, drop);
@@ -883,6 +922,10 @@ pub const CloseTabTask = struct {
     /// `post` for a tab that is made: a tab not made yet is closed behind its
     /// making, in order (`post`).
     pub fn postAt(side: *browser_side.BrowserSide, tab: host_bridge.TabId, at: At, prompt_unload: bool) void {
+        if (side.remote) |remote| return remote.tell(.{ .close_tab = .{ .tab = tab, .prompt_unload = prompt_unload, .at = switch (at) {
+            .task_boundary => .task_boundary,
+            .session_message => .session_message,
+        } } }) catch {};
         const task = side.allocator.create(CloseTabTask) catch return;
         task.* = .{ .side = side.retain(), .tab = tab, .prompt_unload = prompt_unload };
         _ = switch (at) {
@@ -925,11 +968,12 @@ pub const CloseTabTask = struct {
     }
 };
 
-const ActivateTabTask = struct {
+pub const ActivateTabTask = struct {
     side: *browser_side.BrowserSide,
     tab: host_bridge.TabId,
 
-    fn post(side: *browser_side.BrowserSide, tab: host_bridge.TabId) void {
+    pub fn post(side: *browser_side.BrowserSide, tab: host_bridge.TabId) void {
+        if (side.remote) |remote| return remote.tell(.{ .activate_tab = tab }) catch {};
         const task = side.allocator.create(ActivateTabTask) catch return;
         task.* = .{ .side = side.retain(), .tab = tab };
         _ = side.host.post(task, run, drop);

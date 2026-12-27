@@ -193,6 +193,7 @@ pub fn observerFor(relay: *WorkerRelay) observer.Observer {
         .will_send_request = willSendRequest,
         .redirect_received = redirectReceived,
         .served_from_cache = servedFromCache,
+        .watches = watches,
         .request_sent = requestSent,
         .response_head_received = responseHeadReceived,
         .response_received = responseReceived,
@@ -632,9 +633,21 @@ fn servedFromCache(context: *anyopaque, request: *const InternalRequest) void {
     }
 }
 
+/// fetch_observer's `watches`, for whom `extraInfo` tells: a worker's main script is named by
+/// its target (`networkIdOf`), which a request of 0 says.
+fn watches(context: *anyopaque, request: *const InternalRequest) ?fetch.network.NetworkRequest.Watched {
+    const relay = relayOf(context);
+    const main = isMainScript(relay, request);
+    const its_own = relay.kind == .service and !main;
+    // A nested worker's reach no page, and a shared worker's page is not known here.
+    if (!its_own and (relay.kind == .shared or relay.parent != 0)) return null;
+    return .{ .request = if (main) 0 else request.request_id, .tab = if (its_own) 0 else relay.tab, .worker = relay.id };
+}
+
 /// Network.requestWillBeSentExtraInfo: the headers as they went over the
 /// network (fetch_observer's requestSent, the same event).
 fn requestSent(context: *anyopaque, request: *const InternalRequest, network_request: *const fetch.network.NetworkRequest) void {
+    if (fetch_observer.isToldElsewhere(request)) return;
     const relay = relayOf(context);
     const main = isMainScript(relay, request);
     if (relay.kind == .shared and !main) return;
@@ -660,6 +673,7 @@ fn responseHeadReceived(context: *anyopaque, request: *const InternalRequest, ne
     const main = isMainScript(relay, request);
     if (relay.kind == .shared and !main) return;
     if (relay.net.requests.getPtr(request.request_id)) |info| info.extra_info = true;
+    if (fetch_observer.isToldElsewhere(request)) return;
     var arena_state = std.heap.ArenaAllocator.init(relay.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();

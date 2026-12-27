@@ -2760,6 +2760,19 @@ fn modulesOfTests(b: *std.Build, launch: *const TestLaunch) std.array_hash_map.A
     return found;
 }
 
+/// tests/support/page_network_rig.zig: a page's process and the browser's as far as their network goes, for the directories whose tests want one (GitHub #691).
+fn pageNetworkRig(b: *std.Build, target: std.Build.ResolvedTarget, graph: CraneModules) *std.Build.Module {
+    return b.createModule(.{
+        .root_source_file = b.path("tests/support/page_network_rig.zig"),
+        .target = target,
+        .imports = &.{
+            .{ .name = "ipc", .module = graph.ipc },
+            .{ .name = "platform", .module = graph.platform },
+            .{ .name = "fetch", .module = graph.fetch },
+        },
+    });
+}
+
 /// Add the `*_test.zig` files under `dir_path` (recursively) to `step`, as ONE
 /// test executable per directory.
 ///
@@ -5201,6 +5214,9 @@ pub fn build(b: *std.Build) void {
             // What the platform was built with: its HTTP/2 parts' tests run
             // only where it has HTTP/2 (`http2`), as the platform's code does.
             .{ .name = "platform_options", .module = testing_graph.platform_options },
+            // The network of a page's process, over a channel between two threads.
+            .{ .name = "ipc", .module = testing_graph.ipc },
+            .{ .name = "page_network_rig", .module = pageNetworkRig(b, target, testing_graph) },
         };
         addTestFilesFromDir(b, test_step, "tests/fetch", target, &fetch_imports, false, test_selection) catch |err| {
             std.debug.print("Warning: Failed to add fetch test files: {}\n", .{err});
@@ -5268,6 +5284,9 @@ pub fn build(b: *std.Build) void {
             .{ .name = "fetch", .module = testing_graph.fetch },
             .{ .name = "browser", .module = testing_graph.browser },
             .{ .name = "engine", .module = testing_graph.engine },
+            // WebSockets of a page's process, whose connections the browser's has.
+            .{ .name = "ipc", .module = testing_graph.ipc },
+            .{ .name = "page_network_rig", .module = pageNetworkRig(b, target, testing_graph) },
         };
         addTestFilesFromDir(b, test_step, "tests/websocket", target, &websocket_imports, true, test_selection) catch |err| {
             std.debug.print("Warning: Failed to add websocket test files: {}\n", .{err});
@@ -5377,6 +5396,8 @@ pub fn build(b: *std.Build) void {
             .{ .name = "clock", .module = testing_graph.clock },
             .{ .name = "cookiestore", .module = testing_graph.cookiestore },
             .{ .name = "public_suffix", .module = testing_graph.cookiestore.import_table.get("public_suffix").? },
+            .{ .name = "ipc", .module = testing_graph.cookiestore.import_table.get("ipc").? },
+            .{ .name = "platform", .module = testing_graph.platform },
             .{ .name = "interfaces", .module = testing_graph.interfaces },
             .{ .name = "runtime", .module = testing_graph.runtime },
         };
@@ -12014,6 +12035,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     });
     ipc_mod.addImport("platform", platform_mod);
     fetch_mod.addImport("ipc", ipc_mod);
+    cookiestore_mod.addImport("ipc", ipc_mod);
     compression_mod.addImport("platform", platform_mod);
     fetch_mod.addImport("platform", platform_mod);
     // A profile directory's HTTP cache commits on storage's commit timer

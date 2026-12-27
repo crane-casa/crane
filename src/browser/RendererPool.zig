@@ -72,6 +72,14 @@ pub fn limitOf(requested: ?u32) u32 {
     return std.math.clamp(value, 1, max_limit);
 }
 
+/// `limitOf` where each renderer is a process of its own (GitHub #691): a tab that
+/// shares its process is lost with it, so with none given they share as late as in Chrome,
+/// whatever number of processors there is.
+pub fn processLimitOf(requested: ?u32) u32 {
+    const value = requested orelse return chromeCap(platform.deviceMemoryGiB());
+    return std.math.clamp(value, 1, max_limit);
+}
+
 /// Chrome's own figure for a machine with `memory_gib` of physical memory:
 /// MiB / 2 / 85, at least 3, at most `max_limit`.
 pub fn chromeCap(memory_gib: f64) u32 {
@@ -104,6 +112,13 @@ test "place: an idle renderer first, then a new one under the limit, then the fe
     try std.testing.expectEqual(Choice{ .renderer = 0 }, place(&.{ 1, 1 }, 2));
     try std.testing.expectEqual(Choice{ .renderer = 1 }, place(&.{ 2, 1 }, 2));
     try std.testing.expectEqual(Choice{ .renderer = 2 }, place(&.{ 3, 2, 1, 2 }, 4));
+}
+
+test "processLimitOf: Chrome's figure for this machine's memory when none is given" {
+    try std.testing.expectEqual(chromeCap(platform.deviceMemoryGiB()), processLimitOf(null));
+    try std.testing.expect(processLimitOf(null) >= limitOf(null));
+    try std.testing.expectEqual(@as(u32, 1), processLimitOf(0));
+    try std.testing.expectEqual(max_limit, processLimitOf(1000));
 }
 
 test "limitOf: this machine's defaultCap when none is given, else the value kept between 1 and Chrome's maximum" {

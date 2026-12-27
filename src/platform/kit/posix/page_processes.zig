@@ -50,7 +50,11 @@ const socket_buffer_bytes: c_int = 512 * 1024;
 const darwin_so_nosigpipe: u32 = 0x1022;
 /// Linux: no SIGPIPE when the other end has gone (macOS: the socket's option).
 const no_signal: u32 = if (is_linux) c.MSG.NOSIGNAL else 0;
-const no_wait: u32 = c.MSG.DONTWAIT;
+/// Linux: this write takes what there is room for. macOS looks at no such flag as it
+/// writes, only at the descriptor's own (XNU bsd/kern/uipc_socket.c, sosendcheck:
+/// SS_NBIO). So there neither end waits by itself, and who is to wait does it in
+/// `waitUntil`.
+const no_wait: u32 = if (is_darwin) 0 else c.MSG.DONTWAIT;
 
 fn lastError() c.E {
     return @fromBackingInt(@intCast(c._errno().*));
@@ -102,6 +106,12 @@ pub fn newPageChannelPair() Error![2]PageChannel {
         if (is_darwin) {
             const one: c_int = 1;
             _ = c.setsockopt(fd.*, c.SOL.SOCKET, darwin_so_nosigpipe, &one, @sizeOf(c_int));
+            const nonblocking: u32 = @bitCast(c.O{ .NONBLOCK = true });
+            if (c.fcntl(fd.*, c.F.SETFL, @as(c_int, @bitCast(nonblocking))) < 0) {
+                const err = lastError();
+                for (pair) |each| _ = c.close(each);
+                return mapError(err);
+            }
         }
     }
     return .{ .{ .handle = pair[0] }, .{ .handle = pair[1] } };
@@ -250,12 +260,19 @@ pub fn killPageProcess(id: i64) void {
     _ = c.kill(@intCast(id), .KILL);
 }
 
+/// Stand until `fd` can be read or written, or the other end has gone.
+fn waitUntil(fd: c.fd_t, events: i16) void {
+    var one = [_]c.pollfd{.{ .fd = fd, .events = events, .revents = 0 }};
+    _ = c.poll(&one, one.len, -1);
+}
+
 pub fn pageChannelRead(channel: PageChannel, buffer: []u8) Error!usize {
     while (true) {
         const got = c.recv(fdOf(channel), buffer.ptr, buffer.len, 0);
         if (got >= 0) return @intCast(got);
         switch (lastError()) {
             .INTR => continue,
+            .AGAIN => waitUntil(fdOf(channel), c.POLL.IN),
             // The other process ended with something unread.
             .CONNRESET, .PIPE, .NOTCONN => return 0,
             else => |err| return mapError(err),
@@ -289,10 +306,8 @@ pub fn pageChannelWrite(channel: PageChannel, head: platform.Bytes, body: platfo
         }
         switch (lastError()) {
             .INTR => continue,
-            .AGAIN => return written,
-            // macOS answers so while the other end's buffer is full, on a socket
-            // pair whose messages it copies.
-            .NOBUFS => if (!waits) return written else continue,
+            // (NOBUFS: macOS, while it has no memory for the copy.)
+            .AGAIN, .NOBUFS => if (waits) waitUntil(fdOf(channel), c.POLL.OUT) else return written,
             else => return error.Io,
         }
     }

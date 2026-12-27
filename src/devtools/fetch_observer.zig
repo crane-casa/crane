@@ -197,6 +197,7 @@ pub fn observerFor(side: *BrowserSide) observer.Observer {
         .will_send_request = willSendRequest,
         .redirect_received = redirectReceived,
         .served_from_cache = servedFromCache,
+        .watches = watches,
         .request_sent = requestSent,
         .response_head_received = responseHeadReceived,
         .response_received = responseReceived,
@@ -555,6 +556,22 @@ fn servedFromCache(context: *anyopaque, request: *const InternalRequest) void {
     }
 }
 
+/// In a page's process the browser's says the two ExtraInfo events, which has the cookies
+/// (remote_renderer.zig `NetworkTold`): for whom, and of which request.
+fn watches(context: *anyopaque, request: *const InternalRequest) ?fetch.network.NetworkRequest.Watched {
+    const side = sideOf(context) orelse return null;
+    const who = attributed(side, request) orelse return null;
+    var buffer: [16]*PageSession = undefined;
+    if (sessionsWith(side, who.tab, "Network", &buffer).len == 0) return null;
+    return .{ .request = request.request_id, .tab = who.tab, .worker = 0 };
+}
+
+/// Whether the browser's process says what goes over the network (`watches`).
+pub fn isToldElsewhere(request: *const InternalRequest) bool {
+    const network = request.network orelse return false;
+    return network.channel != null;
+}
+
 /// Network.requestWillBeSentExtraInfo: the headers as they go over the
 /// network - what HTTP-network-or-cache fetch added (User-Agent,
 /// Accept-Encoding, Accept-Language, Referer, Origin, Sec-Fetch-*, Cookie)
@@ -562,6 +579,7 @@ fn servedFromCache(context: *anyopaque, request: *const InternalRequest) void {
 /// them (DevToolsObserver::OnRawRequest; associatedCookies empty: the
 /// Cookie header carries them).
 fn requestSent(context: *anyopaque, request: *const InternalRequest, network_request: *const fetch.network.NetworkRequest) void {
+    if (isToldElsewhere(request)) return;
     const side = sideOf(context) orelse return;
     const who = attributed(side, request) orelse return;
     var buffer: [16]*PageSession = undefined;
@@ -591,6 +609,7 @@ fn responseHeadReceived(context: *anyopaque, request: *const InternalRequest, ne
     const side = sideOf(context) orelse return;
     const who = attributed(side, request) orelse return;
     if (requestInfo(side, request.request_id)) |info| info.extra_info = true;
+    if (isToldElsewhere(request)) return;
     var buffer: [16]*PageSession = undefined;
     const sessions = sessionsWith(side, who.tab, "Network", &buffer);
     if (sessions.len == 0) return;

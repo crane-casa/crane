@@ -1,0 +1,259 @@
+//! What the browser's process and a page's say to each other about the page: its
+//! start (service `.process`) and the remote end's two halves (service `.devtools`;
+//! GitHub #691, docs/research/a-process-for-each-page.md).
+//!
+//! Each of these messages is what the devtools thread posts to a Browser's thread
+//! when both are in one process, and what that thread posts back
+//! (browser_side.zig's tasks, its TargetEvents): the same steps, said instead of
+//! posted. RemoteRenderer (remote_renderer.zig) says and hears them in the browser's
+//! process, renderer_process.zig in the page's.
+//!
+//! A session is named by a number that the browser gives (`Line`): the page's process
+//! never learns whose connection it answers.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const browser = @import("browser");
+const host_bridge = @import("host_bridge.zig");
+const fetch = @import("fetch");
+const NetworkContext = fetch.network.NetworkContext;
+
+pub const TabId = host_bridge.TabId;
+const WorkerDoor = @import("worker_relay.zig").WorkerDoor;
+const WorkerKind = @import("html").worker_inspection.Kind;
+
+/// A session's number between the two processes, or that of one command whose
+/// answer the browser waits for (`Answer`).
+pub const Line = u64;
+
+/// The first ids of what a page's process makes by itself - frames, popups - so that
+/// none is the id of a tab that the browser names before it is made.
+pub const first_own_id: u64 = 1 << 40;
+
+/// The first message: all that a page's process is given.
+pub const Start = struct {
+    /// The program that says it: the same one that hears it, or neither knows what
+    /// the other means (`build_id`).
+    build: []const u8,
+    /// Its half of every frame id (ids.zig), and the browser context it is of.
+    token: u64,
+    context_id: [32]u8,
+    /// Whether the browser writes what its pages log (`ToBrowser.log`).
+    tells_log: bool,
+    settings: Settings,
+};
+
+/// Which program this is, in the first message.
+pub const build_id = @import("build_options").crane_version ++ "+" ++ @import("build_options").crane_git_sha;
+
+/// A BrowserConfig as it crosses: what a page may see of how its browser was
+/// started. What is the browser's own stays there: the profile directory, how the
+/// network is reached - the proxy, the certificates that are trusted - and its cache.
+pub const Settings = struct {
+    user_agent: ?[]const u8 = null,
+    local_network: NetworkContext.LocalNetworkPolicy = .permission,
+    address_space_overrides: []const u8 = "",
+    focus: browser.BrowserConfig.FocusModel = .every_tab,
+    back_forward_cache_size: usize,
+    back_forward_cache_ttl_seconds: u64,
+    preferences: @import("platform").UserPreferences,
+    js_memory_limit: ?usize = null,
+    enable_test_utils: bool = false,
+    enable_automation: bool = false,
+    downloads: ?Downloads = null,
+
+    pub const Downloads = struct { folder: ?[]const u8, max_files: u32, max_bytes: u64 };
+
+    /// BORROWS from `given`.
+    pub fn of(given: *const browser.BrowserConfig) Settings {
+        return .{
+            .user_agent = given.user_agent,
+            .local_network = given.local_network,
+            .address_space_overrides = given.address_space_overrides,
+            .focus = given.focus,
+            .back_forward_cache_size = given.back_forward_cache_size,
+            .back_forward_cache_ttl_seconds = given.back_forward_cache_ttl_seconds,
+            .preferences = given.preferences,
+            .js_memory_limit = given.js_memory_limit,
+            .enable_test_utils = given.enable_test_utils,
+            .enable_automation = given.enable_automation,
+            .downloads = if (given.downloads) |d| .{ .folder = d.folder, .max_files = d.max_files, .max_bytes = d.max_bytes } else null,
+        };
+    }
+
+    /// The configuration of the one Browser of a page's process. It BORROWS from `self`.
+    pub fn config(self: *const Settings) browser.BrowserConfig {
+        return .{
+            // Its tabs are made one by one, as the browser asks for them.
+            .first_page = false,
+            // What its context shares stands in the browser's process: a Profile
+            // of its own here would share it with nobody.
+            .own_profile = false,
+            .user_agent = self.user_agent,
+            // The browser's process asks the network for it (fetch.network.NetworkChannel).
+            .proxy = .direct,
+            .local_network = self.local_network,
+            .address_space_overrides = self.address_space_overrides,
+            .focus = self.focus,
+            .back_forward_cache_size = self.back_forward_cache_size,
+            .back_forward_cache_ttl_seconds = self.back_forward_cache_ttl_seconds,
+            .preferences = self.preferences,
+            .js_memory_limit = self.js_memory_limit,
+            .enable_test_utils = self.enable_test_utils,
+            .enable_automation = self.enable_automation,
+            .downloads = if (self.downloads) |d| .{ .folder = d.folder, .max_files = d.max_files, .max_bytes = d.max_bytes } else null,
+        };
+    }
+};
+
+/// Who a command's answer goes to, when the page's process gives it.
+pub const Answer = struct {
+    line: Line,
+    /// The command's own id, and its session's (empty: none is named).
+    command: i64,
+    session_id: []const u8,
+
+    pub fn wireCheck(self: *const Answer) bool {
+        return self.session_id.len <= 32;
+    }
+};
+
+/// What the browser says about a page's tabs and sessions.
+pub const ToPage = union(enum) {
+    /// Make tab `tab` - the browser has named it already - and go to `url`.
+    create_tab: struct { tab: TabId, url: []const u8, background: bool, hold: bool },
+    close_tab: struct { tab: TabId, prompt_unload: bool, at: enum(u8) { in_order, task_boundary, session_message } },
+    /// The tab closes once its script has ended: what that may stand in ends
+    /// (browser_side.TabClosesTask).
+    tab_closes: TabId,
+    activate_tab: TabId,
+    /// A held tab's first navigation goes on.
+    release_tab: struct { tab: TabId, page_opened_it: bool },
+    /// Whether tabs that its pages open start held.
+    hold_popups: bool,
+
+    attach: struct { line: Line, session_id: []const u8, tab: TabId, target_id: [32]u8, is_local: bool },
+    /// A client's message for a session, as it came.
+    message: struct { line: Line, order: Order, raw: []const u8 },
+    /// The session's tab closes: what it said and did not run is dropped.
+    closing: Line,
+    detach: Line,
+    /// The tab stands in for one whose process went, and Page.reload, the session's `command`,
+    /// asked for it: it goes on, reloaded if it took over the other's history
+    /// (browser_side.ReviveReloadTask). A line of 0: the session has gone.
+    revive: struct { tab: TabId, line: Line, command: i64, reloads: bool },
+
+    /// A worker's session, as `attach` is a page's. The page's process has given the worker its
+    /// number.
+    attach_worker: struct { line: Line, session_id: []const u8, worker: u64, is_local: bool },
+    /// `at_once`: a request that the session held is decided, on the thread that reads.
+    worker_message: struct { line: Line, at_once: bool, raw: []const u8 },
+    detach_worker: Line,
+    /// No client keeps the worker from its script any more.
+    release_worker: u64,
+    /// A client ended it (Target.closeTarget).
+    close_worker: u64,
+    /// How many sessions will wait for a new worker (WorkerDoor.setWaiters).
+    worker_waiters: struct { tabs: []const WorkerDoor.TabWaiters, shared: u32, service: u32, origins: []const []const u8 },
+
+    /// Say when the page's thread comes to this (`ToBrowser.passed`), ahead of what
+    /// its page has queued.
+    marker: u64,
+    /// Stop the script that the tab runs now; and ask again, while that is undecided
+    /// (BrowserHost.renewTabAbort).
+    abort_script: TabId,
+    renew_abort: TabId,
+    /// The tab's open dialog is answered.
+    answer_dialog: struct { tab: TabId, accept: bool, text: []const u8 },
+
+    window: struct { answer: Answer, tab: TabId, window_id: i64, what: Window },
+    /// The same change with nobody who waits for its answer: the first window's size.
+    resize: struct { tab: TabId, change: browser.viewport.WindowChange },
+    memory_pressure: MemoryPressure,
+
+    pub const Order = enum(u8) {
+        /// Behind all that was said before it.
+        in_order,
+        /// An open dialog does not hold it up.
+        beside_dialogs,
+        /// It starts a navigation: ahead of what the page has queued.
+        navigation,
+        /// It is about what the page's thread may stand in: the thread that reads answers it
+        /// (Server.handleMessage says which these are).
+        at_once,
+        /// `in_order`, and the requests that the session holds and a thread stands in go on
+        /// at once.
+        lets_go,
+    };
+
+    pub const Window = union(enum) {
+        get_for_target,
+        get_bounds,
+        set: browser.viewport.WindowChange,
+        set_contents: struct { width: ?i64, height: ?i64 },
+    };
+
+    pub const MemoryPressure = @import("platform").MemoryPressureLevel;
+};
+
+/// What a page's process says of its tabs, and what its sessions say to their clients.
+pub const ToBrowser = union(enum) {
+    /// A session's answer or event, whole, for its client; or the answer that an
+    /// `Answer` was given for.
+    said: struct { line: Line, message: []const u8 },
+    /// Network.getCookies, `line`'s command `command`, is for these URLs, of a page of that
+    /// one: the browser answers it.
+    cookies_of: struct { line: Line, command: i64, urls: []const []const u8, top_level_url: ?[]const u8 },
+    /// `line`'s Network domain is enabled, or no more: the browser says the two events of what goes over
+    /// the network, whose headers the page's process has not whole.
+    hears_network: struct { line: Line, hears: bool },
+    /// The page's thread came to that `marker`.
+    passed: u64,
+    /// `create_tab` was carried out: which tab it made (null: none).
+    tab_made: struct { tab: TabId, made: ?TabId },
+
+    tab_created: struct { tab: TabId, opened_by: ?host_bridge.OpenedBy, has_opener: bool, held: bool },
+    tab_destroyed: TabId,
+    navigated: struct { navigable: u64, url: []const u8, cross_document: bool },
+    title_changed: struct { tab: TabId, title: []const u8 },
+    run_if_waiting: struct { tab: TabId, session_id: [32]u8 },
+    dialog_opening: TabId,
+    dialog_closed: TabId,
+
+    /// Lines for the browser's own log: a console message, a navigation. Of a page of `tab`.
+    log: struct { tab: TabId, text: []const u8 },
+
+    /// Its workers (worker_relay.WorkerEvent), each by a number that it has from here on.
+    worker_created: struct { worker: u64, kind: WorkerKind, tab: TabId, frame: u64, parent: u64, url: []const u8, target_id: [32]u8 },
+    worker_started: struct { worker: u64, url: []const u8, held: bool },
+    worker_runs_if_waiting: struct { worker: u64, session_id: [32]u8 },
+    worker_destroyed: u64,
+};
+
+test "a configuration crosses whole" {
+    const ipc = @import("ipc");
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const given: browser.BrowserConfig = .{
+        .user_agent = "Somebody/1.0",
+        .proxy = .{ .manual = .{ .http = "http://somebody:secret@p.test:1" } },
+        .address_space_overrides = "127.0.0.1:80=public",
+        .focus = .active_tab,
+        .js_memory_limit = 123456789,
+        .enable_automation = true,
+    };
+    const start: Start = .{ .build = build_id, .token = 7, .context_id = @splat('A'), .tells_log = false, .settings = .of(&given) };
+    const bytes = try ipc.wire.encode(arena, Start, start);
+    const heard = try ipc.wire.decode(bytes, arena, Start);
+    const config = heard.settings.config();
+    try std.testing.expectEqualStrings("Somebody/1.0", config.user_agent.?);
+    try std.testing.expectEqualStrings("127.0.0.1:80=public", config.address_space_overrides);
+    try std.testing.expect(config.enable_automation and !config.first_page);
+    // What a page has no business to know is not in it.
+    try std.testing.expect(std.mem.indexOf(u8, bytes, "secret") == null);
+    try std.testing.expectEqual(.active_tab, config.focus);
+    try std.testing.expectEqual(123456789, config.js_memory_limit);
+    try std.testing.expectEqual(given.back_forward_cache_size, config.back_forward_cache_size);
+    try std.testing.expectEqual(null, config.profile_dir);
+}

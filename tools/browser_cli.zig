@@ -23,6 +23,10 @@ const BrowserConfig = browser_mod.BrowserConfig;
 const devtools = @import("devtools");
 pub const orderly_end = @import("orderly_end.zig");
 
+/// Whether this build can give a page a process of its own (GitHub #691): the platform
+/// starts processes, and the remote end, which speaks with them, is in it.
+pub const page_processes_built_in = devtools.enabled and @import("platform").capabilities.page_processes != .unsupported;
+
 pub const default_cdp_port: u16 = 9222;
 pub const default_mcp_port: u16 = 9223;
 /// How long a dump waits for its pages (`--timeout`).
@@ -110,6 +114,12 @@ pub const Options = struct {
     /// (content_navigation_policy.cc IsBackForwardCacheDisabledByCommandLine);
     /// Playwright launches Chrome with it.
     disable_back_forward_cache: bool = false,
+    /// Chrome's `--process-per-tab` (content_switches.cc kProcessPerTab, "each set of
+    /// script-connected tabs ... in its own renderer process"; GitHub #691): every tab,
+    /// with the popups that can reach it, runs in a process of its own, and what ends
+    /// that process ends no other tab. Not the default yet: what those tabs share is
+    /// their cookies alone (docs/research/a-process-for-each-page.md).
+    process_per_tab: bool = false,
     /// `--enable-test-utils` (GitHub #601): every Browser the command line
     /// makes exposes the testing APIs - the TestUtils Standard's TestUtils
     /// namespace, TestUtils.gc() - which a shipping configuration must not
@@ -1119,6 +1129,9 @@ pub fn parse(args: []const []const u8, bad: *[]const u8) OptionsError!Options {
             // A switch Chrome reads by its presence (base::CommandLine
             // HasSwitch), whatever value it is given.
             options.disable_back_forward_cache = true;
+        } else if (std.mem.eql(u8, arg, "--process-per-tab")) {
+            if (comptime !page_processes_built_in) return error.RefusedOption;
+            options.process_per_tab = true;
         } else if (std.mem.eql(u8, arg, "--enable-test-utils")) {
             options.enable_test_utils = true;
         } else if (std.mem.eql(u8, arg, "--enable-automation") or valueOf(arg, "--enable-automation") != null) {
@@ -1494,10 +1507,21 @@ pub fn crashLogPath(allocator: std.mem.Allocator, names: @import("platform").Dat
 /// pending (its reporter could not start, or could not reach the server),
 /// start the reporter now, detached: the start's only part in sending.
 pub fn setUpCrashLog(allocator: std.mem.Allocator, names: @import("platform").DataDirectoryName, reports: CrashReports) void {
+    return setUpCrashLogOf(.browser, allocator, names, reports);
+}
+
+/// `setUpCrashLog` for one of crane's processes. A page's (GitHub #691) finds what the
+/// browser's has set up: it writes its own entry into the same log, and starts the
+/// reporter for that alone.
+pub fn setUpCrashLogOf(whose: enum { browser, page }, allocator: std.mem.Allocator, names: @import("platform").DataDirectoryName, reports: CrashReports) void {
     const platform = @import("platform");
     const path = (crashLogPath(allocator, names) catch return) orelse return;
     defer allocator.free(path);
     const dir = std.fs.path.dirname(path) orelse return;
+    if (whose == .page) {
+        if (crash_handler.setCrashLog(path)) _ = crash_report.armForOwn(allocator, dir, reports);
+        return;
+    }
     platform.makeDirectoryPath(platform.Str.from(dir)) catch |err| {
         crash_log.warn("no crash log: {s}: {t}", .{ dir, err });
         return;
@@ -1735,7 +1759,7 @@ pub fn browserConfigWith(options: Options, rules: ?*ProxyRules, profile: ?*brows
 /// context. OWNED by the caller, who lets it go (`release`) after the
 /// Browser and the server that use it have stopped.
 pub fn defaultProfile(allocator: std.mem.Allocator, options: Options) !?*browser_mod.Profile {
-    if (browser_mod.RendererPool.limitOf(options.renderer_process_limit) <= 1) return null;
+    if (!options.process_per_tab and browser_mod.RendererPool.limitOf(options.renderer_process_limit) <= 1) return null;
     const profile_dir = if (options.isolated) null else options.user_data_dir;
     return try browser_mod.Profile.create(allocator, .{ .profile_dir = profile_dir, .enable_test_utils = options.enable_test_utils });
 }
@@ -2040,6 +2064,7 @@ const DumpRun = struct {
 /// `--fail-on-http-error`, any page's status is 400 or above (it is still
 /// dumped, #465).
 pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Options, out: *std.Io.Writer, err_out: *std.Io.Writer) !u8 {
+    if (comptime page_processes_built_in) if (options.process_per_tab) return runDumpOfProcesses(allocator, program, options, out, err_out);
     var proxy_rules = try chromeProxyRules(allocator, options);
     defer if (proxy_rules) |*rules| rules.deinit();
     const default_profile = defaultProfile(allocator, options) catch |err| return couldNotStart(allocator, program, options, err, err_out);
@@ -2175,6 +2200,36 @@ pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Optio
     try out.flush();
     try err_out.flush();
     return code;
+}
+
+/// The first window that the devtools server opens where every page has a process of its own.
+pub fn firstWindow(options: *const Options) devtools.ServerOptions.Window {
+    return .{ .url = options.url, .size = if (options.viewport) |v| .{ .width = v.width, .height = v.height } else null };
+}
+
+/// `runDump` where every page has a process of its own (`--process-per-tab`): this process
+/// has no page, and is a DevTools client of its own pages (dump_client.zig).
+fn runDumpOfProcesses(allocator: std.mem.Allocator, program: []const u8, options: Options, out: *std.Io.Writer, err_out: *std.Io.Writer) !u8 {
+    const dump_client = @import("dump_client.zig");
+    if (dump_client.missing(&options)) |name| {
+        try err_out.print("{s}: {s}: not with --process-per-tab yet\n", .{ program, name });
+        try err_out.flush();
+        return 2;
+    }
+    var proxy_rules = try chromeProxyRules(allocator, options);
+    defer if (proxy_rules) |*rules| rules.deinit();
+    const default_profile = defaultProfile(allocator, options) catch |err| return couldNotStart(allocator, program, options, err, err_out);
+    defer if (default_profile) |p| options.ending.ofProfile(p);
+    const server = devtools.Server.start(allocator, .{
+        .page_processes = .{},
+        .context_config = browserConfigWith(options, if (proxy_rules) |*rules| rules else null, default_profile),
+        .default_profile = default_profile,
+        .renderer_limit = options.renderer_process_limit,
+        // Each page is asked for once it is heard.
+        .first_window = .{ .size = firstWindow(&options).size },
+    }) catch |err| return couldNotStart(allocator, program, options, err, err_out);
+    defer server.stop();
+    return dump_client.run(allocator, program, &options, server, out, err_out);
 }
 
 /// Whether `mime_type` (a Content-Type value) is text/markdown: its
@@ -2446,15 +2501,19 @@ pub fn serveMcpStdio(allocator: std.mem.Allocator, program: []const u8, options:
     const default_profile = defaultProfile(allocator, options) catch |err| return couldNotStart(allocator, program, options, err, err_out);
     defer if (default_profile) |p| options.ending.ofProfile(p);
     const config = browserConfigWith(options, if (proxy_rules) |*rules| rules else null, default_profile);
-    const host = browser_mod.BrowserHost.start(allocator, config) catch |err| return couldNotStart(allocator, program, options, err, err_out);
-    defer host.stop();
+    // Every page in a process of its own: this one runs none, and the server opens the first.
+    const processes = options.process_per_tab;
+    const own_host: ?*browser_mod.BrowserHost = if (processes) null else browser_mod.BrowserHost.start(allocator, config) catch |err| return couldNotStart(allocator, program, options, err, err_out);
+    defer if (own_host) |host| host.stop();
     crash_handler.setEntry(.mcp);
-    countTabsOf(host);
-    openFirstWindow(host, options) catch {
-        try err_out.print("{s}: the first page could not open\n", .{program});
-        try err_out.flush();
-        return 1;
-    };
+    if (own_host) |host| {
+        countTabsOf(host);
+        openFirstWindow(host, options) catch {
+            try err_out.print("{s}: the first page could not open\n", .{program});
+            try err_out.flush();
+            return 1;
+        };
+    }
     // stdin and stdout as the remote end reads --remote-debugging-pipe: a
     // reader thread waiting on stdin and a wake, so a shutdown ends a read
     // blocked on a client that keeps stdin open (devtools.mcp.server.Stdio;
@@ -2477,7 +2536,9 @@ pub fn serveMcpStdio(allocator: std.mem.Allocator, program: []const u8, options:
         .allowed_origins = allowedOrigins(options, &origins_buffer),
         .user_data_dir = options.user_data_dir,
         .user_agent = options.user_agent orelse "",
-        .default_host = host,
+        .default_host = own_host,
+        .page_processes = if (processes) .{ .keeps_one_ready = true } else null,
+        .first_window = firstWindow(&options),
         .context_config = config,
         .default_profile = default_profile,
         .renderer_limit = options.renderer_process_limit,
@@ -2491,16 +2552,16 @@ pub fn serveMcpStdio(allocator: std.mem.Allocator, program: []const u8, options:
     // The end, whichever way: as the daemon's (crane.stopServing).
     const Pages = struct {
         ending: Ending,
-        host: *browser_mod.BrowserHost,
+        host: ?*browser_mod.BrowserHost,
         server: *devtools.Server,
         stdio: *devtools.mcp.server.Stdio,
 
         fn endAll(self: *const @This()) void {
             if (self.ending == .with_the_process) {
-                self.host.endsWithProcess();
+                if (self.host) |host| host.endsWithProcess();
                 self.server.endsWithProcess();
             }
-            self.host.endPages();
+            if (self.host) |host| host.endPages();
             self.server.endPages();
         }
 
@@ -2511,7 +2572,7 @@ pub fn serveMcpStdio(allocator: std.mem.Allocator, program: []const u8, options:
             self.endAll();
         }
     };
-    var pages: Pages = .{ .ending = options.ending, .host = host, .server = server, .stdio = stdio };
+    var pages: Pages = .{ .ending = options.ending, .host = own_host, .server = server, .stdio = stdio };
     defer if (options.ending == .with_the_process) pages.endAll();
     end.onSignal(.{ .context = &pages, .run = Pages.asked });
     defer {

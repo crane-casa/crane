@@ -20,6 +20,7 @@ const ChangeType = @import("change_observer.zig").ChangeType;
 const platform = @import("platform");
 const storage = @import("storage");
 const CookiePersistence = @import("storage_integration.zig").CookiePersistence;
+const CookieChannel = @import("away.zig").CookieChannel;
 const persistence_log = std.log.scoped(.cookie_persistence);
 
 fn nowMillis() i64 {
@@ -163,6 +164,11 @@ pub const CookieJar = struct {
     /// `cookies` is recorded there. Null: the jar is in memory alone.
     persistence: ?*CookiePersistence = null,
 
+    /// The jar of a page's process (GitHub #691): it holds no cookie, and the entry points
+    /// in http_integration.zig and algorithms.zig ask the browser's process here
+    /// (away.zig). Null: the cookies are here. Set before anything reads or writes the jar.
+    away: ?*CookieChannel = null,
+
     const PendingChange = struct {
         change_type: ChangeType,
         cookie: Cookie,
@@ -281,6 +287,18 @@ pub const CookieJar = struct {
             hearer.hook.callback(hearer.hook.context, change_type, cookie);
             _ = hearer.calls.fetchSub(1, .acq_rel);
         }
+    }
+
+    /// Whether anybody behind the hearers listens at all: in a page's process, whether the
+    /// browser's is to say what changes (`away`). Nothing where the cookies are here.
+    pub fn wantsChanges(self: *Self, wanted: bool) void {
+        if (self.away) |away| away.hear(wanted);
+    }
+
+    /// The browser's process says that a cookie changed there (`away`): the hearers here are
+    /// told, on the calling thread.
+    pub fn tellOf(self: *Self, change_type: ChangeType, cookie: *const Cookie) void {
+        self.tell(change_type, cookie);
     }
 
     fn notify(self: *Self, change_type: ChangeType, cookie: *const Cookie) void {

@@ -48,6 +48,10 @@ pub const css_source = @import("css_source.zig");
 /// What the browser holds of a tab whose page has a process of its own (GitHub #691).
 pub const held_tab = @import("held_tab.zig");
 
+/// A renderer that is a process of its own (GitHub #691): the browser's half, and the
+/// page's process itself.
+pub const remote_renderer = @import("remote_renderer.zig");
+pub const renderer_process = @import("renderer_process.zig");
 /// The remote end's server: the devtools thread, its listener, pipe and
 /// connections (server.zig).
 pub const Server = @import("server.zig").Server;

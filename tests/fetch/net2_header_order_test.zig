@@ -217,10 +217,8 @@ fn sendStylesheet(protocols: h2.Protocols, buffer: []u8) ![]const u8 {
     var url_buf: [128]u8 = undefined;
     var wire = started.request.*;
     wire.url = try server.url(&url_buf, "/r/style.css");
-    wire.network = &context;
-    wire.cert_options = context.certOptions();
     var outcome: Outcome = .{};
-    _ = try scheduler.start(testing.allocator, &wire, Outcome.record, &outcome);
+    _ = try scheduler.start(testing.allocator, &wire, &.{ .network = &context, .cert_options = context.certOptions() }, Outcome.record, &outcome);
     try testing.expect(pumpUntilDone(&scheduler, &outcome));
     try testing.expectEqual(@as(u16, 200), outcome.status);
     const arrived = server.firstRequestNames();

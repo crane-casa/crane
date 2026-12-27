@@ -175,7 +175,7 @@ pub const MapLoader = struct {
             .follow_redirects = true,
             .max_redirects = 20,
         };
-        var response = self.backend.getBackend().send(self.allocator, &request) catch return;
+        var response = self.backend.getBackend().send(self.allocator, &request, &.{}) catch return;
         defer response.deinit();
         if (response.status < 200 or response.status >= 300) return;
         const body = response.body orelse return;
@@ -206,7 +206,7 @@ pub const MapLoader = struct {
                 .follow_redirects = false,
                 .max_redirects = 0,
             };
-            var response = self.backend.getBackend().send(self.allocator, &request) catch return;
+            var response = self.backend.getBackend().send(self.allocator, &request, &.{}) catch return;
             defer response.deinit();
             switch (response.status) {
                 301, 302, 303, 307, 308 => {
