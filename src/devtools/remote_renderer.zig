@@ -210,6 +210,11 @@ pub const RemoteRenderer = struct {
         relayed.network.watcher = .{ .context = self, .sent = NetworkTold.sent, .answered = NetworkTold.answered, .release = NetworkTold.release };
         errdefer relayed.network.watcher = null;
         channel.listen(.devtools, .{ .context = self, .heard = heard });
+        // Whoever listens hears that a channel is over, one that has never run too.
+        errdefer {
+            platform.killPageProcess(process.id);
+            channel.run();
+        }
         // It is there before the process looks: the channel holds it.
         if (!channel.tell(.process, messages.Start, .{
             .build = messages.build_id,

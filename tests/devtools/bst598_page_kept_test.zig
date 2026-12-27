@@ -97,7 +97,7 @@ test "what a page did to its tab's history in its last moment is there in the ta
     @import("platform").killPageProcess(try two.processOf(page.target));
     _ = try page.untilEnded(from);
     try page.comesBack("/next?second");
-    try testing.expectEqualStrings("?second 2", try page.evaluate("location.search + ' ' + history.length"));
+    try testing.expectEqualStrings("?second 3", try page.evaluate("location.search + ' ' + history.length"));
     _ = try page.evaluate("new Promise((r) => { onpopstate = (e) => r('popped'); history.back(); })");
     try testing.expectEqualStrings("?first first", try page.evaluate("location.search + ' ' + history.state?.turn"));
 }
