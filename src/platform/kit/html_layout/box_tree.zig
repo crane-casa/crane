@@ -2745,10 +2745,32 @@ pub const Builder = struct {
     /// Whether `local` names an HTML element whose box its attributes
     /// decide (a replaced element or a form control): an attribute change
     /// generates it again (incremental.zig).
-    fn readsAttributes(local: []const u8) bool {
-        const names = [_][]const u8{ "img", "video", "canvas", "iframe", "embed", "object", "audio", "textarea", "select", "meter", "progress", "svg", "input", "frameset", "legend" };
-        for (names) |name| if (std.mem.eql(u8, local, name)) return true;
-        return false;
+    fn readsAttributes(named: ?Named) bool {
+        return switch (named orelse return false) {
+            .img, .video, .canvas, .iframe, .embed, .object, .audio, .textarea, .select, .meter, .progress, .svg, .input, .frameset, .legend => true,
+            else => false,
+        };
+    }
+
+    /// The HTML elements whose box is not that of their style alone. (Looked up once for each box
+    /// that is made, for most are of none of these: `std.meta.stringToEnum` compares the names that
+    /// are as long.)
+    const Named = enum { br, wbr, body, table, td, th, col, colgroup, button, frameset, fieldset, legend, img, video, canvas, iframe, embed, object, audio, textarea, select, meter, progress, svg, input };
+
+    /// What an element that is not the root is by its name.
+    fn roleNamed(named: ?Named) HtmlRole {
+        return switch (named orelse return .other) {
+            .body => .body,
+            .table => .table,
+            .td, .th => .cell,
+            .col, .colgroup => .column,
+            .button => .button,
+            .wbr => .word_break,
+            .frameset => .frameset,
+            .fieldset => .fieldset,
+            .legend => .legend,
+            else => .other,
+        };
     }
 
     /// The box of element (or pseudo-element box) `node` with `style` (a
@@ -2785,21 +2807,21 @@ pub const Builder = struct {
         // (Nothing else has a box there: `foreignIn`.)
         const is_foreign = parent != none and self.tree.get(parent).isDrawing();
         if (node_kind == .element) {
-            const named = self.reader.name(node);
-            local = named[0];
-            html = named[1] == .html and !is_foreign;
+            const name = self.reader.name(node);
+            local = name[0];
+            html = name[1] == .html and !is_foreign;
         }
         // `local` is borrowed until the next read: what it decides, first.
-        const is_br = html and std.mem.eql(u8, local, "br");
-        const is_input = html and std.mem.eql(u8, local, "input");
-        const is_image = html and std.mem.eql(u8, local, "img");
-        const is_select = html and std.mem.eql(u8, local, "select");
+        const named: ?Named = if (html) std.meta.stringToEnum(Named, local) else null;
+        const is_input = named == .input;
+        const is_image = named == .img;
+        const is_select = named == .select;
         const in_list: HtmlRole = if (html and self.tree.list_boxes != 0) self.roleInList(parent, local) else .other;
-        var role: HtmlRole = if (!html) .other else if (parent == none) .root else if (std.mem.eql(u8, local, "body")) .body else if (std.mem.eql(u8, local, "table")) .table else if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) .cell else if (std.mem.eql(u8, local, "col") or std.mem.eql(u8, local, "colgroup")) .column else if (std.mem.eql(u8, local, "button")) .button else if (std.mem.eql(u8, local, "wbr")) .word_break else if (std.mem.eql(u8, local, "frameset")) .frameset else if (std.mem.eql(u8, local, "fieldset")) .fieldset else if (std.mem.eql(u8, local, "legend")) .legend else .other;
+        var role: HtmlRole = if (html and parent == none) .root else roleNamed(named);
         const svg = !html and node_kind == .element and std.mem.eql(u8, local, "svg");
         const foreign_svg = svg and parent != none;
         if (svg and parent == none) role = .drawing;
-        const reads_attributes = (html and readsAttributes(local)) or foreign_svg or role == .cell or role == .column or in_list != .other;
+        const reads_attributes = readsAttributes(named) or foreign_svg or role == .cell or role == .column or in_list != .other;
         // (Everything in a set that has a box is one, or a set itself: `isFramed`. A frame that is in none shows nothing, HTML 15.6.)
         const framed = role != .frameset and parent != none and self.tree.get(parent).html_role == .frameset;
         // How many rows a list box shows (HTML 15.5.16), which lays out its children, as a
@@ -2807,7 +2829,7 @@ pub const Builder = struct {
         const rows: f64 = if (is_select) try self.rowsOf(node) else 0;
         if (rows != 0) role = .list_box else if (in_list != .other) role = in_list;
         const base_select = is_select and style.base_select and rows == 0;
-        var replaced: Replaced = if (base_select or rows != 0) .no else if (framed) .frame else if (is_select) .select else if (html) try self.replacedKind(node, local) else if (foreign_svg) .svg else .no;
+        var replaced: Replaced = if (base_select or rows != 0) .no else if (framed) .frame else if (is_select) .select else if (html) try self.replacedKind(node, named) else if (foreign_svg) .svg else .no;
         // (In quirks mode a picture that is not there and has both of its sizes is a box of them, HTML 15.4.2.)
         if (is_image and replaced == .no and self.quirks == .quirks and style.width.kind != .auto and style.height.kind != .auto) replaced = .image;
         if (replaced == .no and role == .other) {
@@ -2819,7 +2841,7 @@ pub const Builder = struct {
             self.tree.has_foreign = true;
         }
         const floats = parent == none or !self.tree.get(parent).isItemContainer();
-        const kind, var out_of_flow = kindOf(style, replaced, if (is_br) .line_break else if (role == .word_break) .word_break else if (role.isButton() or role == .alternative) .button else if (role == .legend and self.isRendered(parent, style)) .legend else .other, floats);
+        const kind, var out_of_flow = kindOf(style, replaced, if (named == .br) .line_break else if (role == .word_break) .word_break else if (role.isButton() or role == .alternative) .button else if (role == .legend and self.isRendered(parent, style)) .legend else .other, floats);
         if (style.top_layer) self.tree.has_top_layer = true;
         if (style.clip_path) self.tree.has_clip_paths = true;
         if (style.transformed) self.tree.any_moved = true;
@@ -3421,10 +3443,11 @@ pub const Builder = struct {
 
     /// Whether element `node` is replaced, a button or a line break: what a table's part is by its `display` is an inline box then (`kindOf`).
     pub fn isNoPart(self: *Builder, node: LayoutNode) Allocator.Error!bool {
-        const named = self.reader.name(node);
-        if (named[1] != .html) return std.mem.eql(u8, named[0], "svg");
-        for ([_][]const u8{ "button", "input", "br", "wbr" }) |name| if (std.mem.eql(u8, named[0], name)) return true;
-        return try self.replacedKind(node, named[0]) != .no;
+        const local, const space = self.reader.name(node);
+        if (space != .html) return std.mem.eql(u8, local, "svg");
+        const named = std.meta.stringToEnum(Named, local) orelse return false;
+        if (named == .button or named == .input or named == .br or named == .wbr) return true;
+        return try self.replacedKind(node, named) != .no;
     }
 
     /// `node` is no `display: contents` element, whatever it was (`Tree.contents`).
@@ -3433,41 +3456,43 @@ pub const Builder = struct {
     }
 
     /// HTML 15.4 and 15.5: which elements are replaced, and as what.
-    fn replacedKind(self: *Builder, node: LayoutNode, local: []const u8) Allocator.Error!Replaced {
-        const eql = std.mem.eql;
-        // HTML 15.4.2, and an object is replaced as an img is (15.4.1), unless
-        // what is in its place, its text or its nested content, lays out as an
-        // ordinary element's.
-        if (eql(u8, local, "img")) return if (self.reader.naturalSize(node).nested_content) .no else .image;
-        if (eql(u8, local, "video")) return .video;
-        if (eql(u8, local, "canvas")) return .canvas;
-        if (eql(u8, local, "iframe")) return .iframe;
-        if (eql(u8, local, "embed")) return .embed;
-        if (eql(u8, local, "object")) return if (self.reader.naturalSize(node).nested_content) .no else .object;
-        if (eql(u8, local, "audio")) return .audio;
-        if (eql(u8, local, "textarea")) return .textarea;
-        // (A list box is none: `elementAlone`.)
-        if (eql(u8, local, "select")) return .select;
-        if (eql(u8, local, "meter")) return .meter;
-        if (eql(u8, local, "progress")) return .progress;
-        if (eql(u8, local, "svg")) return .svg;
-        // The attribute read below ends `local`'s borrow.
-        if (eql(u8, local, "input")) {
-            const type_value = (try self.reader.attribute(node, "type")) orelse "text";
-            if (date_fields.indexOf(type_value) != null) return .date_input;
-            const Entry = struct { []const u8, Replaced };
-            const types = [_]Entry{
-                .{ "checkbox", .checkbox }, .{ "radio", .radio }, .{ "range", .range },
-                .{ "color", .color },       .{ "file", .file },   .{ "image", .image_input },
-                .{ "submit", .no },         .{ "reset", .no },    .{ "button", .no },
-            };
-            for (types) |entry| {
-                if (!std.ascii.eqlIgnoreCase(type_value, entry[0])) continue;
-                return if (entry[1] == .image_input and self.reader.naturalSize(node).nested_content) .no else entry[1];
-            }
-            return .text_input;
+    fn replacedKind(self: *Builder, node: LayoutNode, named: ?Named) Allocator.Error!Replaced {
+        return switch (named orelse return .no) {
+            // HTML 15.4.2, and an object is replaced as an img is (15.4.1), unless
+            // what is in its place, its text or its nested content, lays out as an
+            // ordinary element's.
+            .img => if (self.reader.naturalSize(node).nested_content) .no else .image,
+            .object => if (self.reader.naturalSize(node).nested_content) .no else .object,
+            .video => .video,
+            .canvas => .canvas,
+            .iframe => .iframe,
+            .embed => .embed,
+            .audio => .audio,
+            .textarea => .textarea,
+            // (A list box is none: `elementAlone`.)
+            .select => .select,
+            .meter => .meter,
+            .progress => .progress,
+            .svg => .svg,
+            .input => try self.replacedInput(node),
+            else => .no,
+        };
+    }
+
+    fn replacedInput(self: *Builder, node: LayoutNode) Allocator.Error!Replaced {
+        const type_value = (try self.reader.attribute(node, "type")) orelse "text";
+        if (date_fields.indexOf(type_value) != null) return .date_input;
+        const Entry = struct { []const u8, Replaced };
+        const types = [_]Entry{
+            .{ "checkbox", .checkbox }, .{ "radio", .radio }, .{ "range", .range },
+            .{ "color", .color },       .{ "file", .file },   .{ "image", .image_input },
+            .{ "submit", .no },         .{ "reset", .no },    .{ "button", .no },
+        };
+        for (types) |entry| {
+            if (!std.ascii.eqlIgnoreCase(type_value, entry[0])) continue;
+            return if (entry[1] == .image_input and self.reader.naturalSize(node).nested_content) .no else entry[1];
         }
-        return .no;
+        return .text_input;
     }
 
     /// The natural size a replaced element's layout starts from.
