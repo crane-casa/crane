@@ -12,6 +12,8 @@ const Allocator = std.mem.Allocator;
 const ipc = @import("ipc");
 const platform = @import("platform");
 const Profile = @import("Profile.zig").Profile;
+/// A Profile's list of the processes of shared workers, for whoever starts them.
+pub const WorkerProcesses = @import("html").worker_processes.WorkerProcesses;
 
 /// The asking ends, in a page's process.
 pub const Away = struct {

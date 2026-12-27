@@ -291,12 +291,12 @@ pub const SharedWorkerChannel = struct {
     sink: std.atomic.Value(?*runtime.TaskSink) = .init(null),
     timers: ?runtime.TimerInterface = null,
 
-    // -- What pages of this process have asked for ----------------------------
-    /// The Documents that have asked, by their realms, compared alone.
+    // -- What pages of this process have asked for: under `mutex`, any thread -
+    mutex: std.Io.Mutex = .init,
+    /// The Documents that have asked, by their realms, compared alone. (Every realm's end looks here, a worker's on its own thread.)
     owners: std.AutoArrayHashMapUnmanaged(*const anyopaque, u64) = .empty,
     last_owner: u64 = 0,
-    /// Any thread, under `mutex`: the SharedWorkers that wait to hear how their worker's start ends. Each holds its loop's inbox.
-    mutex: std.Io.Mutex = .init,
+    /// The SharedWorkers that wait to hear how their worker's start ends. Each holds its loop's inbox.
     asked: std.AutoArrayHashMapUnmanaged(u64, OwnerWorker) = .empty,
     last_number: u64 = 0,
 
@@ -365,18 +365,19 @@ pub const SharedWorkerChannel = struct {
             else => outside.storage_key,
         };
         if (site.len > longest_site) return false;
-        const owner = try self.owners.getOrPut(self.allocator, ask.owner.realm);
-        if (!owner.found_existing) {
-            self.last_owner += 1;
-            owner.value_ptr.* = self.last_owner;
-        }
-        const number = number: {
+        const owner, const number = numbers: {
             self.lock();
             defer self.unlock();
+            try self.asked.ensureUnusedCapacity(self.allocator, 1);
+            const owner = try self.owners.getOrPut(self.allocator, ask.owner.realm);
+            if (!owner.found_existing) {
+                self.last_owner += 1;
+                owner.value_ptr.* = self.last_owner;
+            }
             self.last_number += 1;
-            try self.asked.put(self.allocator, self.last_number, ask.owner_worker);
+            self.asked.putAssumeCapacityNoClobber(self.last_number, ask.owner_worker);
             if (ask.owner_worker.sink) |sink| _ = sink.retain();
-            break :number self.last_number;
+            break :numbers .{ owner.value_ptr.*, self.last_number };
         };
         var parcel = self.ports.parcel();
         defer parcel.close();
@@ -386,7 +387,7 @@ pub const SharedWorkerChannel = struct {
         };
         // Nobody hears it: the browser has gone, and this process ends.
         _ = self.channel.tell(.workers, FromProcess, .{ .connect = .{ .site = site, .number = number, .what = .{
-            .owner = owner.value_ptr.*,
+            .owner = owner,
             .port = port,
             .url = ask.url,
             .name = ask.name,
@@ -403,9 +404,14 @@ pub const SharedWorkerChannel = struct {
     /// (`SharedWorkerManager.Away.owner`.)
     fn ownerIs(context: *anyopaque, realm: *const anyopaque, state: SharedWorkerManager.OwnerState) void {
         const self: *SharedWorkerChannel = @ptrCast(@alignCast(context));
-        const owner = self.owners.get(realm) orelse return;
-        // Its realm's place may be another's soon.
-        if (state == .gone) _ = self.owners.swapRemove(realm);
+        const owner = owner: {
+            self.lock();
+            defer self.unlock();
+            const known = self.owners.get(realm) orelse return;
+            // Its realm's place may be another's soon.
+            if (state == .gone) _ = self.owners.swapRemove(realm);
+            break :owner known;
+        };
         _ = self.channel.tell(.workers, FromProcess, .{ .owner = .{ .owner = owner, .state = state } });
     }
 
@@ -552,12 +558,15 @@ pub const SharedWorkerChannel = struct {
 
     /// The page of a Document of this process has a worker elsewhere that is given up with it.
     fn evictHere(self: *SharedWorkerChannel, owner: u64, reason: dom.bfcache.Reason) void {
-        for (self.owners.keys(), self.owners.values()) |realm, number| if (number == owner) {
-            const realms = [_]*const anyopaque{realm};
-            // (False: it is shown again.)
-            if (dom.bfcache.doomRealms(self.scope.?, &realms, reason)) dom.bfcache.queueRealmEvictions(self.scope.?, self.sink.load(.acquire).?, &realms, reason);
+        const realm = realm: {
+            self.lock();
+            defer self.unlock();
+            for (self.owners.keys(), self.owners.values()) |realm, number| if (number == owner) break :realm realm;
             return;
         };
+        const realms = [_]*const anyopaque{realm};
+        // (False: it is shown again.)
+        if (dom.bfcache.doomRealms(self.scope.?, &realms, reason)) dom.bfcache.queueRealmEvictions(self.scope.?, self.sink.load(.acquire).?, &realms, reason);
     }
 
     /// (`SharedWorkerManager.owners_elsewhere`: any thread.)

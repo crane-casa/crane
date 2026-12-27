@@ -3279,6 +3279,12 @@ pub const SharedAsk = struct {
         defer if (start.csp_relay) |relay| relay.destroy();
         var fetched: ?workers.FetchedScript = null;
         defer if (fetched) |*script| script.deinit();
+        // A creator elsewhere hears of every violation through the relay, that
+        // of a script which is here already too.
+        if (self.realm() == null) {
+            start.csp_relay = CspRelay.create(allocator, manager.home.?.sink, self.owner_worker) catch return false;
+            fetch_options.csp_violation_reporter = start.csp_relay.?.reporter();
+        }
         if (workers.script_fetch.fetchesFromNetwork(self.url)) {
             // The request is made now, from the outside settings; the
             // worker's thread fetches it, and the violations it finds come
@@ -3287,9 +3293,11 @@ pub const SharedAsk = struct {
             // creator's timeline (resource-timing/shared-worker-rt-entry.html,
             // "Shared workers should not generate Resource Timing Entries"),
             // as none did when this thread fetched it.
-            const sink = if (self.realm()) |its| its.task_sink orelse return false else manager.home.?.sink;
-            start.csp_relay = CspRelay.create(allocator, sink, self.owner_worker) catch return false;
-            fetch_options.csp_violation_reporter = start.csp_relay.?.reporter();
+            if (self.realm()) |its| {
+                const sink = its.task_sink orelse return false;
+                start.csp_relay = CspRelay.create(allocator, sink, self.owner_worker) catch return false;
+                fetch_options.csp_violation_reporter = start.csp_relay.?.reporter();
+            }
             start.request = workers.script_fetch.workerScriptRequest(allocator, self.url, fetch_options) catch |err| {
                 log.debug("the shared worker's script request could not be made: {}", .{err});
                 return false;

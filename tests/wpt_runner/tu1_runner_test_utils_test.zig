@@ -16,6 +16,7 @@ const std = @import("std");
 const testing = std.testing;
 
 const WptBrowser = @import("wpt_browser.zig").WptBrowser;
+const give_up = @import("give_up");
 
 const wpt_root = "tests/wpt";
 
@@ -66,4 +67,15 @@ test "--process-per-tab: the page has no Profile, and asks the other end for wha
     const title = try page.evaluateScriptToString("document.title", testing.allocator);
     defer testing.allocator.free(title);
     try testing.expectEqualStrings("asks", title);
+    // A shared worker of it is in a Browser of its own, at the end of another channel.
+    try wb.browser.navigate("data:text/html,<script>w = new SharedWorker('data:text/javascript,onconnect = (e) => e.ports[0].postMessage(6 * 7)'); w.port.onmessage = (e) => { document.title = e.data; }; w.onerror = () => { document.title = 'error'; }</script>", .window);
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("a shared worker's word")) {
+        const asking = wb.browser.current_context orelse return error.NoPage;
+        const said = try asking.evaluateScriptToString("document.title", testing.allocator);
+        defer testing.allocator.free(said);
+        if (said.len != 0) return testing.expectEqualStrings("42", said);
+        _ = try wb.browser.runEventLoopBlocking(10);
+    }
+    return error.NoWord;
 }

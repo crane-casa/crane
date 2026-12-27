@@ -977,6 +977,8 @@ pub const Server = struct {
         // (At the start there is none, and this is it.)
         const is_default = first == self.default_context;
         context.side.remote = try self.startRemote(context.side, program, config, is_default);
+        // It is told now which of its workers wait for their clients (`addContextWith` had nobody to tell).
+        self.updateWorkerHolds();
         return context;
     }
 

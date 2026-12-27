@@ -39,6 +39,7 @@ const Browser = browser_mod.Browser;
 const Context = browser_mod.Context;
 
 const BrowserSideEnd = @import("browser_side_end.zig").BrowserSideEnd;
+const WorkerHomes = @import("browser_side_end.zig").WorkerHomes;
 const test_harness = @import("test_harness.zig");
 const testdriver_client = @import("testdriver_client.zig");
 const test_parser = @import("test_parser.zig");
@@ -104,6 +105,8 @@ pub const WptBrowser = struct {
     profile: *browser_mod.Profile,
     /// Where the Browser asks for what is in `profile`; null: it has it.
     side_end: ?*BrowserSideEnd = null,
+    /// And where its shared workers are then.
+    worker_homes: ?*WorkerHomes = null,
     /// WPT root directory for loading scripts
     wpt_root: []const u8,
     /// wptrunner's executors/test-wait.js with its class name filled in
@@ -191,14 +194,9 @@ pub const WptBrowser = struct {
         };
         const side_end: ?*BrowserSideEnd = if (make.process_per_tab) try .start(allocator, profile, browser_config) else null;
         errdefer if (side_end) |end| end.stop();
-        if (side_end) |end| {
-            // As the one Browser of a page's process (devtools/renderer_messages.zig Settings.config).
-            browser_config.profile = null;
-            browser_config.own_profile = false;
-            browser_config.ca_bundle_path = null;
-            browser_config.proxy = .direct;
-            browser_config.away = end.away;
-        }
+        const worker_homes: ?*WorkerHomes = if (make.process_per_tab) try .start(allocator, profile, browser_config) else null;
+        errdefer if (worker_homes) |homes| homes.stop();
+        if (side_end) |end| browser_config = end.configOf(browser_config);
         const browser_instance = try Browser.init(allocator, browser_config);
         errdefer browser_instance.deinit();
         // The production configuration only: the Browser's general memory is
@@ -216,6 +214,7 @@ pub const WptBrowser = struct {
             .browser = browser_instance,
             .profile = profile,
             .side_end = side_end,
+            .worker_homes = worker_homes,
             .wpt_root = try allocator.dupe(u8, wpt_root),
             .tests_run = 0,
             .client = client,
@@ -402,6 +401,7 @@ pub const WptBrowser = struct {
         self.allocator.free(self.wpt_root);
         const downloads: ?[]u8 = if (self.profile.scope.existing(html.downloads.Store)) |store| if (store.temporary) |folder| self.allocator.dupe(u8, folder) catch null else null else null;
         self.browser.deinit();
+        if (self.worker_homes) |homes| homes.stop();
         if (self.side_end) |end| end.stop();
         self.profile.release();
         if (downloads) |folder| {

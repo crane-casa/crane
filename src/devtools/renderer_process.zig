@@ -76,7 +76,7 @@ pub const LogSink = struct {
 pub fn main(allocator: Allocator, hooks: Hooks) !noreturn {
     const stream = try platform.inheritedPageChannel();
     // The engine and the hooks, before anybody has said which page it will be.
-    _ = try browser.Process.init(.{});
+    _ = try browser.Process.init(.{ .has_network = false });
     try live(allocator, stream, true, hooks);
     platform.endProcess(0);
 }
