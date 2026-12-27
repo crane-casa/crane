@@ -225,12 +225,18 @@ pub fn setPermission(remote: *RemoteEnd, parameters: std.json.Value, completion:
     // origin keys the Browser's store.
     const context = remote.currentBrowsingContext() orelse return remote_end.failWith(completion, no_such_window);
     const window_instance: *Instance = @ptrCast(@alignCast(context.getActiveWindow() orelse return remote_end.failWith(completion, no_such_window)));
-    const scope = window_instance.ctx.browser_scope orelse return remote_end.failWith(completion, no_such_window);
-    const store = scope.of(permissions.BrowserStore) catch return remote_end.failWith(completion, out_of_memory);
     const key = permissionKeyForWindow(window_instance, descriptor) catch return remote_end.failWith(completion, out_of_memory);
     defer if (key) |owned| window_instance.ctx.allocator.free(owned);
     const permission_key = key orelse return remote_end.failWith(completion, invalid("the current browsing context has no permission key"));
-    const batch = store.set(permission_key, descriptor, state) catch return remote_end.failWith(completion, out_of_memory);
+    setPermissionOf(remote, permission_key, descriptor, state, completion);
+}
+
+/// The permission of `key` is `state` for `remote`'s browser, and `completion` hears of it once
+/// the page has.
+pub fn setPermissionOf(remote: *RemoteEnd, key: []const u8, descriptor: permissions.PermissionDescriptor, state: permissions.PermissionState, completion: Completion) void {
+    const its_store = remote.browser.scope.of(permissions.BrowserStore) catch return remote_end.failWith(completion, out_of_memory);
+    const batch = (remote.permissions orelse its_store).set(key, descriptor, state) catch return remote_end.failWith(completion, out_of_memory);
+    if (its_store.away) |away| away.catchUp(key);
     PermissionWait.start(remote, batch, completion);
 }
 

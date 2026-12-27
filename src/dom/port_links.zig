@@ -170,6 +170,10 @@ pub const PortLink = struct {
         self.allocator.destroy(self);
     }
 
+    /// The other process has gone, and its channel runs no more. A port whose other end was
+    /// there has the link until it goes too.
+    pub const destroy = release;
+
     fn retainFar(link: *anyopaque) void {
         const self: *PortLink = @ptrCast(@alignCast(link));
         _ = self.refs.fetchAdd(1, .monotonic);

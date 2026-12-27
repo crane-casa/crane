@@ -789,6 +789,7 @@ const holding_steps: engine.PromiseReactionSteps = .{
 /// 2. Resolve lock's released promise with lock's waiting promise."
 fn waitingSettled(data: ?*anyopaque, _: runtime.JSValue) void {
     const record: *Record = @ptrCast(@alignCast(data orelse return));
+    if (record.owner) |owner| if (runtime.SlabAllocator.generationOf(owner) == record.owner_generation) dom.storage_checkpoint.flushBeforeTelling(owner.ctx);
     record.registry.release(record.id);
     if (record.waiting) |waiting| engine.resolvePromise(&record.promise, waiting.promiseValue().?) catch {};
     record.destroy();

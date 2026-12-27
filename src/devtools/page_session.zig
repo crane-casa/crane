@@ -215,6 +215,7 @@ pub const PageSession = struct {
         self.side = side;
         self.browser = browser;
         self.attached = true;
+        self.link.speakFor(browser.scope);
         inline for (@typeInfo(page_domains.Handlers).@"struct".decl_names) |name| {
             const H = @field(page_domains.Handlers, name);
             if (comptime @hasDecl(H, "sessionStarted")) H.sessionStarted(self);
@@ -294,6 +295,7 @@ pub const PageSession = struct {
                 };
             }
             self.attached = false;
+            self.link.speakFor(null);
         }
         // What it held is dropped, unanswered, as Chrome drops a closed
         // session's pending messages; its release, if posted, finds no
