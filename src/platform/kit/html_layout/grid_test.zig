@@ -1531,6 +1531,13 @@ test "an item that stands by its first line is on one with what does so in the f
             .browser = "g=0,0,400,17 | a=0,0,10,10 | b=10,0,10,17 | c=10,7,10,10",
         },
         .{
+            .what = "one in a row of the subgrid goes down with what is beside the subgrid (worked out from the text)",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:auto auto;justify-content:start;align-items:baseline"><div t=a style="padding-top:9px">X</div><div t=b style="display:grid;grid-template-rows:subgrid;align-items:baseline;grid-row:1/3;grid-column:2"><div t=c>X</div><div t=d>X</div></div><div t=e style="padding-top:5px">X</div></div>
+            ,
+            .browser = "g=0,0,400,34 | a=0,0,10,19 | b=10,0,10,34 | c=10,9,10,10 | d=10,24,10,10 | e=0,19,10,15",
+        },
+        .{
             .what = "a subgrid in a subgrid",
             .page =
             \\<div t=g style="display:grid;grid-template-columns:auto auto;justify-content:start;"><div t=a style="align-self:baseline">X</div><div t=b style="display:grid;grid-template-rows:subgrid;padding-top:7px"><div t=c style="display:grid;grid-template-rows:subgrid;padding-top:4px"><div t=d style="align-self:baseline">X</div></div></div></div>

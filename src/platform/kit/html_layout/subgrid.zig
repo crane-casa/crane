@@ -16,7 +16,14 @@ const Allocator = std.mem.Allocator;
 const Box = box_tree.Box;
 
 /// What an item of the subgrid takes, with the edges of the subgrid that are beside it: from which of its tracks to which.
-pub const Told = struct { first: u32, last: u32, takes: grid.Takes };
+pub const Told = struct {
+    first: u32,
+    last: u32,
+    takes: grid.Takes,
+    /// Of one that stands by its baseline (11.6): with which of the others in its row, how far that is from the edge of the row, and `takes` is without what it is moved by for them.
+    by: enum { nothing, first, last } = .nothing,
+    line: f64 = 0,
+};
 
 pub const Handed = struct {
     /// The tracks are those of the grid around on this side.
@@ -28,6 +35,8 @@ pub const Handed = struct {
     gap: f64 = 0,
     /// Where each is, from the start of the content box, once they have their sizes.
     places: [][2]f64 = &.{},
+    /// How far the baselines of each are from its two edges, those that all in it share: less than nothing where none is there.
+    lines: [][2]f64 = &.{},
     known: bool = false,
     told: []Told = &.{},
     /// Numbers for the first three, and for where they are: what was asked with others is asked again.
@@ -38,6 +47,7 @@ pub const Handed = struct {
         allocator.free(self.tracks);
         allocator.free(self.names);
         allocator.free(self.places);
+        allocator.free(self.lines);
         allocator.free(self.told);
         self.* = .{};
     }

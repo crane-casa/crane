@@ -405,6 +405,8 @@ pub const Item = struct {
     /// How far the baseline that it is aligned by, with others of its row, is from the start of
     /// its area, or from the end where it is their last one.
     line: f64 = 0,
+    /// ... and how far its own is.
+    from: f64 = 0,
     /// What it takes of the columns by itself, without what the baseline moves it by (`shimColumns`).
     own: Takes = .{},
     /// Of an item in lanes (lanes.zig): whether it goes where there is room, over how many tracks, and how wide it said that it is, with its margins.
@@ -568,6 +570,8 @@ pub const Grid = struct {
     lanes: ?Lanes = null,
     /// Some item is a subgrid.
     has_subgrids: bool = false,
+    /// What those of each row share of their first baselines, and of their last ones (`shareBaselines`), as they were measured.
+    shared: [2][]f64 = .{ &.{}, &.{} },
     /// `Context.measuring` as it was before the item is measured, and how wide it is made.
     measuring: bool = false,
     measured_width: f64 = nan,
@@ -790,6 +794,8 @@ pub const Grid = struct {
         };
         // "The gutters of the subgrid are centered on those of its parent": the tracks beside them are so much smaller, or larger.
         const half = (gap - it.gap) / 2;
+        const lines: [][2]f64 = if (s == 1) try self.ctx.allocator.alloc([2]f64, count) else &.{};
+        errdefer self.ctx.allocator.free(lines);
         const places = try self.ctx.allocator.alloc([2]f64, count);
         errdefer comptime unreachable;
         const is_turned = self.isTurned(box, s);
@@ -801,7 +807,15 @@ pub const Grid = struct {
         }
         self.ctx.allocator.free(it.places);
         it.places = places;
-        it.placed = std.hash.Wyhash.hash(s + 1, std.mem.sliceAsBytes(places));
+        if (s == 1) {
+            for (lines, 0..) |*line, i| line.* = .{
+                if (self.shared[0].len == 0) -inf else self.shared[0][item.first[1] + i] - if (i == 0) edges[0] else half,
+                if (self.shared[1].len == 0) -inf else self.shared[1][item.first[1] + i] - if (i + 1 == count) edges[1] else half,
+            };
+            self.ctx.allocator.free(it.lines);
+            it.lines = lines;
+        }
+        it.placed = std.hash.Wyhash.hash(s + 1, std.mem.sliceAsBytes(places)) ^ std.hash.Wyhash.hash(3, std.mem.sliceAsBytes(it.lines));
         it.known = true;
     }
 
@@ -817,7 +831,15 @@ pub const Grid = struct {
             if (!self.isAsked(item, s)) continue;
             const more = (if (item.first[s] == 0) edges[0] else half) + (if (item.last[s] == count) edges[1] else half);
             const takes = &item.takes[s];
-            try told.append(self.allocator, .{ .first = item.first[s], .last = item.last[s], .takes = .{ .least = takes.least + more, .min = takes.min + more, .max = takes.max + more } });
+            const by_line = s == 1 and isByBaseline(item);
+            const shim = if (by_line) item.line - item.from else 0;
+            try told.append(self.allocator, .{
+                .first = item.first[s],
+                .last = item.last[s],
+                .takes = .{ .least = takes.least - shim + more, .min = takes.min - shim + more, .max = takes.max - shim + more },
+                .by = if (!by_line) .nothing else if (item.place[1] == .first_baseline) .first else .last,
+                .line = if (!by_line) 0 else item.from + if (item.place[1] == .first_baseline) (if (item.first[1] == 0) edges[0] else half) else if (item.last[1] == count) edges[1] else half,
+            });
         }
         // "(If the subgrid has no items there) its margin, border and padding at each edge are taken into account all the same."
         for ([2]u32{ 0, count - 1 }, edges, 0..) |at, edge, k| {
@@ -850,6 +872,12 @@ pub const Grid = struct {
                 one.first[s] = item.first[s] + if (is_turned) count - told.last else told.first;
                 one.last[s] = item.first[s] + if (is_turned) count - told.first else told.last;
                 one.takes[s] = told.takes;
+                if (told.by != .nothing and self.shared[@intFromBool(told.by == .last)].len != 0) {
+                    one.place[1] = if (told.by == .first) .first_baseline else .last_baseline;
+                    one.from = told.line;
+                    one.line = self.shared[@intFromBool(told.by == .last)][if (told.by == .first) one.first[1] else one.last[1] - 1];
+                    inline for (.{ "least", "min", "max" }) |name| @field(one.takes[1], name) += one.line - one.from;
+                }
                 try out.append(self.allocator, one);
             }
         }
@@ -2189,12 +2217,31 @@ pub const Grid = struct {
             }
             const shared = &most[group][if (group == 0) item.first[1] else item.last[1] - 1];
             shared.* = @max(shared.*, own);
+            item.from = own;
         }
+        // (9: "the grid items of the subgrid participate" in it, with those of the grid around.)
+        if (self.has_subgrids) for (self.items) |*item| {
+            if (!subgrid.isOn(tree, tree.get(item.box), 1)) continue;
+            const its = tree.subgrids.getPtr(item.box) orelse continue;
+            for (its.sides[1].told) |*told| if (told.by != .nothing and told.last <= item.span(1)) try self.share(&most, @intFromBool(told.by == .last), item.first[1] + if (told.by == .first) told.first else told.last - 1, told.line);
+        };
+        if (self.sides[1].given) if (self.handed(1)) |it| if (it.known and it.lines.len == rows) for (it.lines, 0..) |line, row| for (line, 0..) |from, group| {
+            if (from > -inf) try self.share(&most, group, row, from);
+        };
+        if (!placed) self.shared = most;
         for (self.items) |*item| switch (item.place[1]) {
             .first_baseline => item.line = most[0][item.first[1]],
             .last_baseline => item.line = most[1][item.last[1] - 1],
             else => {},
         };
+    }
+
+    fn share(self: *Grid, most: *[2][]f64, group: usize, row: usize, from: f64) Allocator.Error!void {
+        if (most[group].len == 0) {
+            most[group] = try self.allocator.alloc(f64, self.sides[1].tracks.len);
+            @memset(most[group], -inf);
+        }
+        if (row < most[group].len) most[group][row] = @max(most[group][row], from);
     }
 
     /// Every item that has to be is measured: the rows are sized, and the container is as
