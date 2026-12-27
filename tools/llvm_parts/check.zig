@@ -1144,9 +1144,12 @@ fn textsOf(arena: Allocator, record: Items.Record) !?[]const []const u8 {
     return if (rest.len < 4 and std.mem.allEqual(u8, rest, 0)) texts else null;
 }
 
-/// Whether a part may have `is` for the name `was`.
-fn mayBe(was: []const u8, is: []const u8, private: bool) bool {
-    if (!private) return std.mem.eql(u8, was, is);
+/// Whether the parts may have `name_in_parts` for `name`.
+fn mayBe(name: []const u8, name_in_parts: []const u8, private: bool) bool {
+    if (!private) return std.mem.eql(u8, name, name_in_parts);
+    // Where several have one name, the compiler counts them: `.2` is at the end of the second.
+    const was = withoutCount(name);
+    const is = withoutCount(name_in_parts);
     var i: usize = 0;
     var j: usize = 0;
     while (i < was.len and j < is.len) {
@@ -1161,6 +1164,12 @@ fn mayBe(was: []const u8, is: []const u8, private: bool) bool {
         j += 1;
     }
     return i == was.len and j == is.len;
+}
+
+fn withoutCount(name: []const u8) []const u8 {
+    var end = name.len;
+    while (end > 0 and std.ascii.isDigit(name[end - 1])) end -= 1;
+    return if (end > 0 and end < name.len and name[end - 1] == '.') name[0 .. end - 1] else name;
 }
 
 /// Whether what follows `before` is a number of the compiler's own: a word stands between

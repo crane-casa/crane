@@ -14,7 +14,7 @@
 //!   copy by its name and type alone, so that a change of one does not change the names of
 //!   those that call it. The line and the column that `@src()` gives are not in the sum: one
 //!   line more in a file moves all that follow it there, and is no other code;
-//! - of a constant: of its value, with all that is in it.
+//! - of a constant, and of the table of a `switch`: of its value, with all that is in it.
 //!
 //! Where two functions have the same name, the compiler ends the second with `.2`, and so on.
 //! They are counted here in the order of their code, and only those that the program uses.
@@ -238,12 +238,16 @@ const Namer = struct {
         return self.table[@intCast(place.at)..][0..@intCast(place.len)];
     }
 
+    /// So a table of the places that a `switch` jumps to is called, and then the number of the
+    /// instruction in its function, and `.2` where another function's has the same.
+    const jumps = "__jmptab_";
+
     /// What a value is to the names.
     const Class = enum { named, copy, constant };
     fn classOf(self: *const Namer, value: usize) Error!Class {
         const n = self.splitter.named.items[value];
         const name = try self.nameOf(value);
-        if (n.kind == .variable and n.part != split.nowhere and (name.len == 0 or (n.private and std.mem.startsWith(u8, name, "__anon_")))) return .constant;
+        if (n.kind == .variable and n.part != split.nowhere and (name.len == 0 or (n.private and (std.mem.startsWith(u8, name, "__anon_") or std.mem.startsWith(u8, name, jumps))))) return .constant;
         return if (n.private and n.kind == .function and ownNumber(name) != null) .copy else .named;
     }
 
@@ -265,6 +269,7 @@ const Namer = struct {
         for (s.named.items, 0..) |n, value| if (n.private and s.lives(value)) {
             const name = try self.nameOf(value);
             const digits = digitsOf(name);
+            if (std.mem.startsWith(u8, name, jumps)) continue;
             if (digits.len == 0 or digits.len + 1 >= name.len or name[name.len - digits.len - 1] != '.') continue;
             const others = try self.namesakes.getOrPutValue(self.memory, name[0 .. name.len - digits.len - 1], .{});
             try others.value_ptr.values.append(self.memory, @intCast(value));
@@ -934,7 +939,11 @@ const Namer = struct {
             const was = try self.nameOf(value);
             const start = text.items.len;
             var from: usize = 0;
-            if (n.private) while (Number.next(was, from)) |number| {
+            if (n.private and std.mem.startsWith(u8, was, jumps)) {
+                try text.appendSlice(arena, jumps);
+                writeDigits(try text.addManyAsSlice(arena, digits_of_number), self.numbers[value]);
+                from = was.len;
+            } else if (n.private) while (Number.next(was, from)) |number| {
                 try text.appendSlice(arena, was[from..number.from]);
                 const run = number.run(was);
                 if (number.kind != .structure) {
