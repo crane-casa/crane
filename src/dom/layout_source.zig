@@ -1140,6 +1140,20 @@ fn generatedText(source: *Source, id: LayoutNode, resolved: Resolved) style_engi
     }
 }
 
+/// Whether something is written or drawn for a ::marker of the style `computed`, but for a picture.
+fn saysSomething(computed: *const ComputedStyle) bool {
+    const value = (Read{ .style = computed }).get(.content);
+    if (value != .content) return switch (generated_text.Marker.of(computed)) {
+        .nothing => false,
+        .bullet, .disclosure, .number => true,
+        .string => |string| string.len > 2,
+    };
+    if (generated_text.isCounted(value)) return true;
+    const content = value.content;
+    for (if (content.alternate) |alternate| content.items[0..alternate] else content.items) |item| if (item.kind == .text and item.text.len != 0) return true;
+    return false;
+}
+
 /// The pictures among what is written in the box of the pseudo-element `id`, whose style is `computed`, go to `source.pictures` (LayoutStyle.pictures): those of its
 /// `content` (CSS Content 3 2), or in a ::marker without one of its own the `list-style-image` of its item (CSS Lists 3 3.3).
 fn picturesIn(source: *Source, id: LayoutNode, resolved: Resolved, computed: *const ComputedStyle) style_engine.Error!void {
@@ -1420,6 +1434,8 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
             out.list_style_position = .inside;
         };
         markerRoom(held.style, source.pictures.items.len != 0, out);
+        // Of a marker it says that there is none to be seen: its letters take part in the height of the line that it stands beside.
+        out.list_style_none = source.pictures.items.len == 0 and !saysSomething(held.style);
     }
     if (resolved.pseudo == .none) {
         const now = source.stateOf(id, resolved.node, held.style);

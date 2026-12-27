@@ -24,7 +24,7 @@
 //!   nobody's between two texts (`Builder.write`). ::marker boxes of inside
 //!   markers join the inline content; an outside marker takes no room beside
 //!   the text and has no box, but makes the first line of its item as high as
-//!   its pictures are (`Tree.markers`).
+//!   it is (`Tree.markers`).
 //! - HTML's rendering section (HTML 15.4, 15.5): replaced elements
 //!   (img, video, canvas, iframe, embed, object, input, textarea, select,
 //!   svg, audio with controls, meter, progress) are atomic and their
@@ -894,19 +894,19 @@ pub const Answers = struct {
     }
 };
 
-/// How far the pictures of the marker that stands beside a list item, and its letters where it has pictures, go above and below the baseline of
-/// the item's first line, whose height has them: "the size or contents of the marker box may affect [...] the height of its first line box,
-/// and in some cases may cause the creation of a new line box" (CSS Lists 3 3.5). A list with a small sign beside each item is as high as it
-/// was without.
+/// How far the letters and the pictures of the marker that stands beside a list item go above and below the baseline of the item's first line, whose
+/// height has them: "the size or contents of the marker box may affect [...] the height of its first line box, and in some cases may cause the
+/// creation of a new line box" (CSS Lists 3 3.5). A list with a small sign beside each item is as high as it was without. (Firefox 162 and Safari 27.3
+/// take both. Chrome 160 leaves out what is below the baseline, so its line cuts through a large marker.)
 pub const Marker = struct {
     above: f64,
     below: f64,
 
-    /// Of a ::marker of `style`, which stands outside of its item; null for one without a picture. (APPROXIMATION: letters of another size than
-    /// the item's make its line higher too.)
+    /// Of a ::marker of `style`, which stands outside of its item; null for one that shows nothing. (A marker that no rule is for has the item's own
+    /// letters, and is not among what the source lists.)
     pub fn of(style: *const LayoutStyle) ?Marker {
         const pictures = style_mod.picturesOf(style);
-        if (pictures.len == 0) return null;
+        if (style.list_style_none and pictures.len == 0) return null;
         const font: text_metrics.Font = .of(style);
         const line = style_mod.lineHeight(style, font);
         const above = font.ascent() + style_mod.leadingAbove(line - (font.ascent() + font.descent()));
@@ -1103,7 +1103,7 @@ pub const Tree = struct {
     stretches_down: bool = false,
     /// Every box of a sticky element (sticky.zig).
     sticky: std.AutoArrayHashMapUnmanaged(Index, void) = .empty,
-    /// What the marker beside each list item adds to its first line, by the item's box: few have pictures.
+    /// What the marker beside each list item adds to its first line, by the item's box: few have rules of their own.
     markers: std.AutoArrayHashMapUnmanaged(Index, Marker) = .empty,
     /// What the attributes say of each cell and column that is over more than one, or `nowrap` (`spanOf`).
     spans: std.AutoArrayHashMapUnmanaged(Index, Span) = .empty,
