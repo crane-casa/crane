@@ -7,7 +7,7 @@
 
 const std = @import("std");
 const dl = @import("display_list");
-const letters = @import("letters.zig");
+const glyphs = @import("glyphs");
 const modes = @import("modes.zig");
 const Allocator = std.mem.Allocator;
 const List = dl.List;
@@ -409,6 +409,34 @@ const Painter = struct {
         }
     };
 
+    /// A letter's outline, from the font's units to where it stands.
+    const Letter = struct {
+        to: *Outline,
+        scale: f64,
+        slant: f64,
+        x: f64,
+        y: f64,
+
+        fn at(self: *const Letter, x: f64, y: f64) P {
+            return .{ .x = self.x + (x + self.slant * y) * self.scale, .y = self.y - y * self.scale };
+        }
+        pub fn move(self: *Letter, x: f64, y: f64) Allocator.Error!void {
+            return self.to.move(self.at(x, y));
+        }
+        pub fn line(self: *Letter, x: f64, y: f64) Allocator.Error!void {
+            return self.to.line(self.at(x, y));
+        }
+        pub fn quad(self: *Letter, cx: f64, cy: f64, x: f64, y: f64) Allocator.Error!void {
+            return self.to.quad(self.at(cx, cy), self.at(x, y));
+        }
+        pub fn cubic(self: *Letter, ax: f64, ay: f64, bx: f64, by: f64, x: f64, y: f64) Allocator.Error!void {
+            return self.to.cubic(self.at(ax, ay), self.at(bx, by), self.at(x, y));
+        }
+        pub fn close(self: *Letter) Allocator.Error!void {
+            return self.to.close();
+        }
+    };
+
     fn fillShape(self: *Painter, now: *const State, shape: Shape, rule: dl.FillRule, with: *const dl.Paint) Allocator.Error!void {
         const covered = try shape.coverage(self.arena, self.width, self.height, rule);
         return self.paint(now, covered, with);
@@ -550,11 +578,12 @@ const Painter = struct {
     fn drawGlyphs(self: *Painter, now: *const State, run: *const dl.GlyphRun) Allocator.Error!void {
         const t = &self.list.tables;
         const font = &self.list.fonts[run.font];
-        const face = letters.Face.of(font.data) orelse return;
+        const face = glyphs.Face.open(font.data, font.face) catch return;
         const scale = @as(f64, run.size) / face.units_per_em;
         for (dl.some(t.glyph_ids, run.glyphs), dl.some(t.glyph_places, run.glyphs)) |id, place| {
             var outline: Outline = .{ .arena = self.arena };
-            try face.outline(id, .{ .scale = scale, .x = place.x, .y = place.y, .slant = run.slant }, &outline, 0);
+            var letter: Letter = .{ .to = &outline, .scale = scale, .slant = run.slant, .x = place.x, .y = place.y };
+            try face.outline(id, &letter);
             try outline.end(true);
             var shape: Shape = .{};
             const wide: f64 = if (run.outline > 0) run.outline else 2 * @as(f64, run.embolden) * run.size;
@@ -867,7 +896,6 @@ fn blurred(arena: Allocator, sheet: []Rgba, width: u32, height: u32, across: f64
 }
 
 test {
-    _ = letters;
     _ = modes;
 }
 

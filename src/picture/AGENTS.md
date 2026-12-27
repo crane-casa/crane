@@ -9,7 +9,7 @@ this file says what is particular here.
 - **Quicker still**, on the machine where you compile, from the repository's root (one part, with its imports by hand):
 
   ```
-  zig test --dep display_list -Mroot=src/picture/plain/root.zig --dep invariant -Mdisplay_list=src/picture/display_list/root.zig -Minvariant=src/base/invariant.zig
+  zig test --dep display_list --dep glyphs -Mroot=src/picture/plain/root.zig --dep invariant -Mdisplay_list=src/picture/display_list/root.zig --dep invariant -Mglyphs=src/picture/glyphs/root.zig -Minvariant=src/base/invariant.zig
   ```
 
 - **The list is the contract** (`display_list/root.zig`). A change of it is a change for everybody: ask first, raise `file.version`, and let the plain drawer, the lines of text and a sample say it too.

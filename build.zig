@@ -3559,7 +3559,9 @@ fn importInEveryModule(b: *std.Build, roots: []const *std.Build.Module, name: []
 /// `zig build picture-test` runs the tests of all of them, and `picture-test-<name>` those of one.
 const picture_parts = [_]struct { name: []const u8, root: []const u8, imports: []const []const u8 = &.{} }{
     .{ .name = "display_list", .root = "src/picture/display_list/root.zig" },
-    .{ .name = "plain", .root = "src/picture/plain/root.zig", .imports = &.{"display_list"} },
+    .{ .name = "glyphs", .root = "src/picture/glyphs/root.zig" },
+    .{ .name = "plain", .root = "src/picture/plain/root.zig", .imports = &.{ "display_list", "glyphs" } },
+    .{ .name = "raster", .root = "src/picture/raster/root.zig", .imports = &.{ "display_list", "glyphs", "plain" } },
     .{ .name = "png_writer", .root = "src/platform/kit/image_encoding/png.zig" },
     .{ .name = "picture_judge", .root = "tools/picture_judge/main.zig", .imports = &.{ "display_list", "plain", "png_writer" } },
 };

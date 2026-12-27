@@ -1,21 +1,15 @@
-//! The outlines of a TrueType font's letters, for the tests of display lists: `glyf` alone, with its composites. (What a page's fonts are read with is src/picture/glyphs.)
+//! The outlines of a TrueType font's letters: `glyf`, with its composites. A beginning: it believes what the file says, so a damaged one can end the process, and it moves nothing
+//! by a variable font's settings.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
-pub const How = struct {
-    scale: f64,
-    /// Where the letter's origin is.
-    x: f64,
-    y: f64,
-    slant: f64 = 0,
-    /// Within the letter, in the font's units: a composite's part.
-    part: [6]f64 = .{ 1, 0, 0, 1, 0, 0 },
+/// Within a letter: where a composite has one of its parts.
+const Part = struct {
+    m: [6]f64 = .{ 1, 0, 0, 1, 0, 0 },
 
-    fn at(self: *const How, x: f64, y: f64) struct { f64, f64 } {
-        const px = self.part[0] * x + self.part[2] * y + self.part[4];
-        const py = self.part[1] * x + self.part[3] * y + self.part[5];
-        return .{ self.x + (px + self.slant * py) * self.scale, self.y - py * self.scale };
+    fn at(self: *const Part, x: f64, y: f64) struct { f64, f64 } {
+        return .{ self.m[0] * x + self.m[2] * y + self.m[4], self.m[1] * x + self.m[3] * y + self.m[5] };
     }
 };
 
@@ -60,8 +54,13 @@ pub const Face = struct {
         return numberAt(data, at) / 16384;
     }
 
-    /// The letter `id` drawn on `to`: `move`, `line`, `quad` and `close`.
-    pub fn outline(self: *const Face, id: u16, how: How, to: anytype, depth: u32) Allocator.Error!void {
+    /// The letter `id` told to `to`, in the font's units, y going up: `to.move(x, y)`, `to.line(x, y)`, `to.quad(cx, cy, x, y)` and `to.close()`, each of which may fail for
+    /// lack of memory.
+    pub fn outline(self: *const Face, id: u16, to: anytype) Allocator.Error!void {
+        return self.part(id, .{}, to, 0);
+    }
+
+    fn part(self: *const Face, id: u16, how: Part, to: anytype, depth: u32) Allocator.Error!void {
         if (id >= self.glyphs or depth > 8) return;
         const starts = .{
             if (self.long) u32At(self.data, self.loca + 4 * @as(usize, id)) else 2 * @as(usize, u16At(self.data, self.loca + 2 * @as(usize, id))),
@@ -126,7 +125,7 @@ pub const Face = struct {
             if (halfway) begin = 0;
             const start = if (halfway) .{ (xs[first] + xs[last]) / 2, (ys[first] + ys[last]) / 2 } else .{ xs[first + begin], ys[first + begin] };
             const s = how.at(start[0], start[1]);
-            try to.move(.{ .x = s[0], .y = s[1] });
+            try to.move(s[0], s[1]);
             var control: ?[2]f64 = null;
             for (if (halfway) 0 else 1..n + @intFromBool(!halfway)) |k| {
                 const j = first + (begin + k) % n;
@@ -135,62 +134,60 @@ pub const Face = struct {
                     const e = how.at(p[0], p[1]);
                     if (control) |bend| {
                         const q = how.at(bend[0], bend[1]);
-                        try to.quad(.{ .x = q[0], .y = q[1] }, .{ .x = e[0], .y = e[1] });
-                    } else try to.line(.{ .x = e[0], .y = e[1] });
+                        try to.quad(q[0], q[1], e[0], e[1]);
+                    } else try to.line(e[0], e[1]);
                     control = null;
                 } else {
                     if (control) |bend| {
                         const q = how.at(bend[0], bend[1]);
                         const e = how.at((bend[0] + p[0]) / 2, (bend[1] + p[1]) / 2);
-                        try to.quad(.{ .x = q[0], .y = q[1] }, .{ .x = e[0], .y = e[1] });
+                        try to.quad(q[0], q[1], e[0], e[1]);
                     }
                     control = p;
                 }
             }
             if (control) |bend| {
                 const q = how.at(bend[0], bend[1]);
-                try to.quad(.{ .x = q[0], .y = q[1] }, .{ .x = s[0], .y = s[1] });
+                try to.quad(q[0], q[1], s[0], s[1]);
             }
             try to.close();
         }
     }
 
-    fn composite(self: *const Face, own: []const u8, how: How, to: anytype, depth: u32) Allocator.Error!void {
+    fn composite(self: *const Face, own: []const u8, how: Part, to: anytype, depth: u32) Allocator.Error!void {
         var at: usize = 10;
         while (true) {
             const flags = u16At(own, at);
             const id = u16At(own, at + 2);
             at += 4;
-            var part = [6]f64{ 1, 0, 0, 1, 0, 0 };
+            var m = [6]f64{ 1, 0, 0, 1, 0, 0 };
             if (flags & 1 != 0) {
-                part[4] = numberAt(own, at);
-                part[5] = numberAt(own, at + 2);
+                m[4] = numberAt(own, at);
+                m[5] = numberAt(own, at + 2);
                 at += 4;
             } else {
-                part[4] = @floatFromInt(@as(i8, @bitCast(own[at])));
-                part[5] = @floatFromInt(@as(i8, @bitCast(own[at + 1])));
+                m[4] = @floatFromInt(@as(i8, @bitCast(own[at])));
+                m[5] = @floatFromInt(@as(i8, @bitCast(own[at + 1])));
                 at += 2;
             }
             if (flags & 0x08 != 0) {
-                part[0] = scaleAt(own, at);
-                part[3] = part[0];
+                m[0] = scaleAt(own, at);
+                m[3] = m[0];
                 at += 2;
             } else if (flags & 0x40 != 0) {
-                part[0] = scaleAt(own, at);
-                part[3] = scaleAt(own, at + 2);
+                m[0] = scaleAt(own, at);
+                m[3] = scaleAt(own, at + 2);
                 at += 4;
             } else if (flags & 0x80 != 0) {
-                for (part[0..4], 0..) |*n, i| n.* = scaleAt(own, at + 2 * i);
+                for (m[0..4], 0..) |*n, i| n.* = scaleAt(own, at + 2 * i);
                 at += 8;
             }
-            var inner = how;
-            const o = how.part;
-            inner.part = .{
-                o[0] * part[0] + o[2] * part[1],        o[1] * part[0] + o[3] * part[1],
-                o[0] * part[2] + o[2] * part[3],        o[1] * part[2] + o[3] * part[3],
-                o[0] * part[4] + o[2] * part[5] + o[4], o[1] * part[4] + o[3] * part[5] + o[5],
-            };
-            try self.outline(id, inner, to, depth + 1);
+            const o = how.m;
+            try self.part(id, .{ .m = .{
+                o[0] * m[0] + o[2] * m[1],        o[1] * m[0] + o[3] * m[1],
+                o[0] * m[2] + o[2] * m[3],        o[1] * m[2] + o[3] * m[3],
+                o[0] * m[4] + o[2] * m[5] + o[4], o[1] * m[4] + o[3] * m[5] + o[5],
+            } }, to, depth + 1);
             if (flags & 0x20 == 0) return;
         }
     }
