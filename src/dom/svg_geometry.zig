@@ -2540,33 +2540,72 @@ pub const Drawing = struct {
 
     /// The boxes of the markers at the vertices of `node`, in the coordinates that `matrix` takes its own to.
     fn markerBounds(self: *Drawing, box: *Bounds, node: *NodeBase, kind: Kind, style: *const ComputedStyle, matrix: Matrix, parts: Parts) Error!void {
+        const markers = try self.markersOf(node, kind, style);
+        defer self.allocator.free(markers);
+        for (markers) |*marker| {
+            const placed = matrix.multiply(marker.placed);
+            const inner = placed.multiply(marker.view);
+            var of_marker: Bounds = .{};
+            var child = marker.element.firstChild();
+            while (child) |one| : (child = one.next_sibling) {
+                const child_kind = self.kindOf(one);
+                if (!try self.isDrawn(one, child_kind)) continue;
+                // "true for fill, stroke and markers": a marker's own markers are none (13.7.1).
+                of_marker.add(try self.bounds(one, inner.multiply(try self.own(one, child_kind)), .{ .stroke = true, .clipped = parts.clipped }));
+            }
+            const drawn = of_marker.box orelse continue;
+            if (!try self.clipsItself(marker.element)) {
+                box.add(drawn);
+                continue;
+            }
+            var tile: Bounds = .{};
+            tile.mapped(.{ .left = 0, .top = 0, .right = marker.size[0], .bottom = marker.size[1] }, placed);
+            box.add(drawn.within(tile.box orelse continue));
+        }
+    }
+
+    /// A marker at one vertex.
+    pub const PlacedMarker = struct {
+        element: *NodeBase,
+        /// What takes the coordinates of its tile, which begins at 0, 0, to those of the element that has it.
+        placed: Matrix,
+        /// ... and those of its contents to the tile's.
+        view: Matrix,
+        size: [2]f64,
+    };
+
+    /// The markers at the vertices of `node`, in the order in which they are drawn. The caller's to free.
+    pub fn markersOf(self: *Drawing, node: *NodeBase, kind: Kind, style: *const ComputedStyle) Error![]const PlacedMarker {
         switch (kind) {
             .line, .path, .polygon, .polyline => {},
-            else => return,
+            else => return &.{},
         }
         const markers: [3]?*NodeBase = .{
             referenced(node, style.get(.marker_start), .marker),
             referenced(node, style.get(.marker_mid), .marker),
             referenced(node, style.get(.marker_end), .marker),
         };
-        if (markers[0] == null and markers[1] == null and markers[2] == null) return;
+        if (markers[0] == null and markers[1] == null and markers[2] == null) return &.{};
         var path: Path = .{};
         defer path.deinit(self.allocator);
-        if (!try self.outline(node, kind, style, &path)) return;
+        if (!try self.outline(node, kind, style, &path)) return &.{};
         const vertices = try canvas_path.verticesOf(self.allocator, path.commands.items);
         defer self.allocator.free(vertices);
         var around: Around = .{ .drawing = self, .node = node };
         const width = try self.strokeLength(style.get(.stroke_width), .{ .diagonal = &around });
+        var out: std.ArrayList(PlacedMarker) = .empty;
+        errdefer out.deinit(self.allocator);
         for (vertices, 0..) |vertex, i| {
             const marker = (if (i == 0) markers[0] else if (i + 1 == vertices.len) markers[2] else markers[1]) orelse continue;
-            try self.oneMarker(box, marker, vertex, width, i == 0, matrix, parts);
+            if (try self.placeMarker(marker, vertex, width, i == 0)) |placed| try out.append(self.allocator, placed);
         }
+        return out.toOwnedSlice(self.allocator);
     }
 
-    fn oneMarker(self: *Drawing, box: *Bounds, marker: *NodeBase, vertex: canvas_path.Corner, stroke_width: f64, is_start: bool, matrix: Matrix, parts: Parts) Error!void {
+    fn placeMarker(self: *Drawing, marker: *NodeBase, vertex: canvas_path.Corner, stroke_width: f64, is_start: bool) Error!?PlacedMarker {
         const element = marker.instance();
         const size: [2]f64 = .{ try self.attribute(marker, "markerWidth", .{ .length = self.place.width }) orelse 3, try self.attribute(marker, "markerHeight", .{ .length = self.place.height }) orelse 3 };
-        if (!(size[0] > 0 and size[1] > 0)) return;
+        if (!(size[0] > 0 and size[1] > 0)) return null;
         const orient = std.mem.trim(u8, svg_reflection.text(element, "orient", .animated) orelse "0", " \t\n\r\x0c");
         var angle = vertex.angle;
         if (std.mem.eql(u8, orient, "auto-start-reverse")) {
@@ -2574,26 +2613,12 @@ pub const Drawing = struct {
         } else if (!std.mem.eql(u8, orient, "auto")) {
             angle = if (svg_values.parseAngle(orient)) |given| std.math.degreesToRadians(@as(f64, given.inDegrees())) else 0;
         }
-        var placed = matrix.translate(vertex.point.x, vertex.point.y).rotate(angle);
+        var placed = Matrix.identity.translate(vertex.point.x, vertex.point.y).rotate(angle);
         const units = svg_reflection.text(element, "markerUnits", .animated) orelse "strokeWidth";
         if (!std.mem.eql(u8, units, "userSpaceOnUse")) placed = placed.scale(stroke_width, stroke_width);
         const view = self.viewBoxOf(marker, size[0], size[1]);
         const reference = view.apply(.{ .x = try self.attribute(marker, "refX", .{ .length = size[0] }) orelse 0, .y = try self.attribute(marker, "refY", .{ .length = size[1] }) orelse 0 });
-        placed = placed.translate(-reference.x, -reference.y);
-        const inner = placed.multiply(view);
-        var of_marker: Bounds = .{};
-        var child = marker.firstChild();
-        while (child) |one| : (child = one.next_sibling) {
-            const kind = self.kindOf(one);
-            if (!try self.isDrawn(one, kind)) continue;
-            // "true for fill, stroke and markers": a marker's own markers are none (13.7.1).
-            of_marker.add(try self.bounds(one, inner.multiply(try self.own(one, kind)), .{ .stroke = true, .clipped = parts.clipped }));
-        }
-        const drawn = of_marker.box orelse return;
-        if (!try self.clipsItself(marker)) return box.add(drawn);
-        var tile: Bounds = .{};
-        tile.mapped(.{ .left = 0, .top = 0, .right = size[0], .bottom = size[1] }, placed);
-        box.add(drawn.within(tile.box orelse return));
+        return .{ .element = marker, .placed = placed.translate(-reference.x, -reference.y), .view = view, .size = size };
     }
 };
 

@@ -44,8 +44,10 @@ pub const Painter = struct {
     writer: ?*const platform.LetterWriter = null,
     /// Who has the pictures.
     picturing: ?*box_paint.Picturing = null,
-    /// How many patterns the walk is in.
+    /// How many patterns and masks the walk is in.
     patterns: u32 = 0,
+    /// It is in a marker, whose own markers are none.
+    in_marker: bool = false,
 
     /// One element that others are in.
     const Around = struct { level: Drawing.Level, opened: u32, mask: ?*NodeBase = null };
@@ -224,6 +226,26 @@ pub const Painter = struct {
             try self.to.add(.fill_path, .{ .path = path, .rule = if (style.keyword(.fill_rule) == .evenodd) .evenodd else .nonzero, .paint = with });
         };
         if (!stroke_first) try self.stroke(node, style, commands);
+        if (!self.in_marker) try self.markers(node, kind, style);
+    }
+
+    /// The markers of a shape (13.7), over its stroke.
+    fn markers(self: *Painter, node: *NodeBase, kind: svg_geometry.Kind, style: *const ComputedStyle) Error!void {
+        const drawing = self.drawing;
+        const all = try drawing.markersOf(node, kind, style);
+        defer drawing.allocator.free(all);
+        self.in_marker = true;
+        defer self.in_marker = false;
+        for (all) |*marker| {
+            try self.move(marker.placed);
+            const clips = try drawing.clipsItself(marker.element);
+            if (clips) try self.to.add(.clip_rect, .{ .shape = .{ .rect = .of(0, 0, number(marker.size[0]), number(marker.size[1])) } });
+            try self.move(marker.view);
+            try self.inside(marker.element, .container);
+            try self.to.pop();
+            if (clips) try self.to.pop();
+            try self.to.pop();
+        }
     }
 
     /// An `image` element (12.3): its picture in the rectangle that it has, as its `preserveAspectRatio` says.
