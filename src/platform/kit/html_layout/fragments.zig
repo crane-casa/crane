@@ -2,6 +2,7 @@
 //! rects, and its offset, client and scroll metrics with its offsetParent.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
@@ -362,7 +363,7 @@ pub fn contentBox(tree: *const Tree, index: Index) Rect {
 
 /// Whether the box stands for the window where it is asked how large that is and what there is to
 /// scroll in it (CSSOM View 6): the root, or the body in quirks mode.
-inline fn standsForWindow(tree: *const Tree, frame: Frame, index: Index) bool {
+fn standsForWindow(tree: *const Tree, frame: Frame, index: Index) callconv(hot) bool {
     return if (frame.quirks == .quirks) tree.get(index).html_role == .body else index == tree.root;
 }
 
@@ -377,7 +378,7 @@ inline fn standsForWindow(tree: *const Tree, frame: Frame, index: Index) bool {
 ///
 /// That of a fieldset that scrolls begins below its legend, which is no part of what it scrolls (`paddingTop`; Firefox 162 and Safari 27.3. In Chrome 160 it begins at the
 /// border and is as much too high: with less than that to scroll, `scrollHeight` is less than `clientHeight`).
-inline fn clientBox(tree: *const Tree, index: Index) Rect {
+fn clientBox(tree: *const Tree, index: Index) callconv(hot) Rect {
     const box = tree.get(index);
     if (isInline(box)) return .{};
     const size = tree.sizeOf(index);
@@ -394,7 +395,7 @@ inline fn clientBox(tree: *const Tree, index: Index) Rect {
 
 /// Where the padding box of what `index`'s box, `box`, scrolls begins, whose top border is `border` high: below that, and below the legend of a fieldset.
 /// (A read of `scrollHeight` asks twice, of any box: one that is no fieldset answers with one test.)
-inline fn paddingTop(tree: *const Tree, index: Index, box: *const Box, border: f64) f64 {
+fn paddingTop(tree: *const Tree, index: Index, box: *const Box, border: f64) callconv(hot) f64 {
     if (box.html_role != .fieldset) return border;
     const room = tree.legendRoom(index);
     return if (room != 0 and isScrollContainer(tree, index)) border + room else border;

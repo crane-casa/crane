@@ -68,6 +68,7 @@ const builtin = @import("builtin");
 const runtime = @import("runtime");
 const infra = @import("infra");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const attribute_names = @import("attribute_names.zig");
 const element_name = @import("element_name.zig");
 const PlaceTable = @import("place_table.zig").PlaceTable;
@@ -135,7 +136,7 @@ pub const ValueId = enum(u32) {
     }
 
     /// The value is one token: its classes are itself.
-    pub inline fn isOneToken(self: ValueId) bool {
+    pub fn isOneToken(self: ValueId) callconv(hot) bool {
         return @backingInt(self) & one_token_bit != 0;
     }
 
@@ -243,7 +244,7 @@ pub const Value = extern struct {
     }
 
     /// Its length in bytes.
-    pub inline fn len(self: *const Value) u32 {
+    pub fn len(self: *const Value) callconv(hot) u32 {
         return self.len_and_flags & ~ValueId.flag_bits;
     }
 
@@ -959,7 +960,7 @@ pub const Table = struct {
     // ------------------------------------------------------------------
 
     /// `slot`'s ClassNames, if a class read made them.
-    inline fn classNamesAt(self: *const Table, slot: u32) ?*ClassNames {
+    fn classNamesAt(self: *const Table, slot: u32) callconv(hot) ?*ClassNames {
         if (debug_checks) @constCast(self).class_names_reads += 1;
         if (slot >= self.class_names.items.len) return null;
         return self.class_names.items[slot];
@@ -990,7 +991,7 @@ pub const Table = struct {
     /// SpaceSplitStringData::create - the value split once, whatever reads it
     /// after. In line: a class test of a value of several tokens reads its
     /// list on every element (lane sel667 round 5, GitHub #689).
-    pub inline fn classNames(self: *Table, id: ValueId) error{OutOfMemory}!*const ClassNames {
+    pub fn classNames(self: *Table, id: ValueId) callconv(hot) error{OutOfMemory}!*const ClassNames {
         if (self.classNamesAt(id.slot())) |names| return names;
         return self.makeClassNames(id);
     }

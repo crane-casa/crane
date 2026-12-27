@@ -35,6 +35,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const sorting = @import("sorting");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const Allocator = std.mem.Allocator;
 const tokenizer_mod = @import("tokenizer.zig");
 const value_text = @import("value_text.zig");
@@ -608,7 +609,7 @@ pub const Longhand = enum(u16) {
     }
 
     /// Inline, as the two below it, for the places that name a longhand: what is asked of one is known when they are compiled.
-    pub inline fn info(self: Longhand) *const Info {
+    pub fn info(self: Longhand) callconv(hot) *const Info {
         return &infos[@backingInt(self)];
     }
 
@@ -618,7 +619,7 @@ pub const Longhand = enum(u16) {
 
     /// The physical group and side a logical longhand maps onto (CSS
     /// Logical 1), or null for a physical one.
-    pub inline fn logical(self: Longhand) ?Logical {
+    pub fn logical(self: Longhand) callconv(hot) ?Logical {
         return self.info().logical;
     }
 };

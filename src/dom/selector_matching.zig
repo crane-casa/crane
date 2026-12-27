@@ -54,6 +54,7 @@ const margin_quirks = @import("style/margin_quirks.zig");
 const Mentions = @import("style/match_sharing.zig").Mentions;
 const document_internals = @import("document_internals.zig");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 
 const SelectorList = selector.SelectorList;
 const SelectorQueryCache = selector.SelectorQueryCache;
@@ -1285,7 +1286,7 @@ inline fn closestFromWith(operands: *AttributeOperands, call: DomCall, scope: *N
 /// must name its record still: a walk reads it once and holds no reference,
 /// so outside Debug a freed one could equal another class's id. Debug builds
 /// check it at every comparison.
-inline fn hasOperand(table: *attribute_values.Table, id: attribute_values.ValueId, operand: attribute_values.ValueId) error{OutOfMemory}!bool {
+fn hasOperand(table: *attribute_values.Table, id: attribute_values.ValueId, operand: attribute_values.ValueId) callconv(hot) error{OutOfMemory}!bool {
     if (debug_checks and !table.isCurrent(operand)) invariant.fail(@src(), "a walk compared a class id whose record was freed");
     if (id == operand) return true;
     if (id.isOneToken() or id == .empty) return false;

@@ -36,6 +36,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const runtime = @import("runtime");
 const NodeBase = @import("node_base.zig").NodeBase;
 
@@ -52,7 +53,7 @@ var enabled_agents: std.atomic.Value(u32) = .init(0);
 
 /// Whether any DOM agent is enabled in the process: the one check at every
 /// probe site (Blink's HasAgentsGlobal(kInspectorDOMAgent)).
-pub inline fn active() bool {
+pub fn active() callconv(hot) bool {
     return enabled_agents.load(.acquire) != 0;
 }
 

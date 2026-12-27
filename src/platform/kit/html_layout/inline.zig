@@ -31,6 +31,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const sorting = @import("sorting");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const platform = @import("platform");
 const bidi = @import("bidi.zig");
 const box_tree = @import("box_tree.zig");
@@ -501,7 +502,7 @@ pub const Collector = struct {
     }
 
     /// The word that `it` has begun in `data` ends before `to`; `hyphen` is `Piece.hyphen`.
-    inline fn wordEnds(self: *Collector, it: *Passage, data: []const u8, to: usize, break_after: bool, hyphen: f32) Allocator.Error!void {
+    fn wordEnds(self: *Collector, it: *Passage, data: []const u8, to: usize, break_after: bool, hyphen: f32) callconv(hot) Allocator.Error!void {
         const from = it.start.?;
         const width = it.font.widthAsOne(data[from..to]) orelse it.word.width(it.font);
         try self.append(.{ .kind = .word, .box = it.index, .width = width, .break_after = break_after, .hyphen = hyphen, .from = @intCast(from), .len = @intCast(to - from) });

@@ -48,6 +48,7 @@
 const std = @import("std");
 const log = std.log.scoped(.v8_context);
 const v8 = @import("ffi.zig");
+const external_references = @import("external_references.zig");
 const runtime = @import("runtime");
 const invariant = @import("invariant");
 const isolate_templates = @import("isolate_templates.zig");
@@ -1282,6 +1283,7 @@ pub fn windowIndexedPropertyGetter(
     index: u32,
     info: *const v8.PropertyCallbackInfo,
 ) callconv(.c) v8.Intercepted {
+    if (comptime external_references.names_only) external_references.called(@src());
     const interfaces = @import("interfaces");
     const conv = @import("conversions.zig");
 
@@ -1375,6 +1377,7 @@ pub fn windowIndexedPropertyQuery(
     index: u32,
     info: *const v8.PropertyCallbackInfo,
 ) callconv(.c) v8.Intercepted {
+    if (comptime external_references.names_only) external_references.called(@src());
     // THE Window-receiver rule, as the getter's.
     const this_obj = info.getHolder() orelse return .kNo;
     defer v8.v8_Object_Dispose(this_obj);
@@ -1415,6 +1418,7 @@ pub fn windowIndexedPropertyDeleter(
     index: u32,
     info: *const v8.PropertyCallbackInfo,
 ) callconv(.c) v8.Intercepted {
+    if (comptime external_references.names_only) external_references.called(@src());
     // THE Window-receiver rule, as the getter's.
     const this_obj = info.getHolder() orelse return .kNo;
     defer v8.v8_Object_Dispose(this_obj);
@@ -1446,6 +1450,7 @@ pub fn windowIndexedPropertyDefiner(
     desc: *const v8.PropertyDescriptor,
     info: *const v8.PropertyCallbackInfoBoolean,
 ) callconv(.c) v8.Intercepted {
+    if (comptime external_references.names_only) external_references.called(@src());
     _ = index;
     _ = desc;
     // THE Window-receiver rule, as the getter's.
@@ -1474,6 +1479,7 @@ pub fn windowIndexedPropertySetter(
     value: *v8.Value,
     info: *const v8.PropertyCallbackInfo,
 ) callconv(.c) v8.Intercepted {
+    if (comptime external_references.names_only) external_references.called(@src());
     _ = index;
     _ = value;
     // THE Window-receiver rule, as the getter's.
@@ -1489,6 +1495,7 @@ pub fn windowIndexedPropertySetter(
 pub fn windowIndexedPropertyEnumerator(
     info: *const v8.PropertyCallbackInfo,
 ) callconv(.c) void {
+    if (comptime external_references.names_only) external_references.called(@src());
     const isolate = info.getIsolate();
 
     // Every handle below is this callback's: SetReturnValue and Array::Set
@@ -1826,20 +1833,17 @@ pub fn markInstanceCleanedUp(instance: *runtime.Instance) void {
 // External Reference Registration for V8 Snapshots
 // ============================================================================
 
-/// Register Window indexed property callbacks as external references
-///
-/// This MUST be called before creating or loading a V8 snapshot.
-/// Indexed property callbacks must be registered so V8 can resolve them at load time.
+/// The indexed property callbacks of a Window's global, by name, for the table
+/// that V8 reads the snapshot by (external_references.zig).
 pub fn registerExternalReferences() void {
-    const ext_refs = @import("external_references.zig");
-
-    // Register indexed property handler callbacks for Window global objects
-    ext_refs.registerPointer(@intFromPtr(&windowIndexedPropertyGetter));
-    ext_refs.registerPointer(@intFromPtr(&windowIndexedPropertyQuery));
-    ext_refs.registerPointer(@intFromPtr(&windowIndexedPropertyDeleter));
-    ext_refs.registerPointer(@intFromPtr(&windowIndexedPropertyEnumerator));
-    ext_refs.registerPointer(@intFromPtr(&windowIndexedPropertySetter));
-    ext_refs.registerPointer(@intFromPtr(&windowIndexedPropertyDefiner));
+    inline for (.{
+        "windowIndexedPropertyGetter",
+        "windowIndexedPropertyQuery",
+        "windowIndexedPropertyDeleter",
+        "windowIndexedPropertyEnumerator",
+        "windowIndexedPropertySetter",
+        "windowIndexedPropertyDefiner",
+    }) |name| external_references.register("context_manager." ++ name, @intFromPtr(&@field(@This(), name)));
     // No named handler on the global: a Window's named properties are its
     // WindowProperties object's (window_properties.zig, HTML 7.3.3). The
     // global named getter and query that were registered here were installed

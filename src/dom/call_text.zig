@@ -6,6 +6,7 @@
 //! same each time too, or nearly, so it is kept with the text, once asked. Blink's String is a StringImpl, which keeps its is-lower-ASCII flag and whether it
 //! is the one AtomicString of its text in its header (platform/wtf/text/string_impl.h, hash_and_flags_).
 const std = @import("std");
+const hot = @import("invariant").hot;
 const runtime = @import("runtime");
 const names = @import("names.zig");
 const SelectorQueryCache = @import("selector").SelectorQueryCache;
@@ -174,7 +175,7 @@ pub const CallText = extern struct {
         };
     }
 
-    pub inline fn bytes(self: *const CallText) []const u8 {
+    pub fn bytes(self: *const CallText) callconv(hot) []const u8 {
         const start: [*]const u8 = @ptrCast(self);
         return (start + @sizeOf(CallText))[0..self.len];
     }

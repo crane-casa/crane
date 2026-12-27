@@ -47,6 +47,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const builtin = @import("builtin");
 const v8 = @import("ffi.zig");
 const runtime = @import("runtime");
@@ -1161,7 +1162,7 @@ pub fn recordBeside(beside: *const Cell, instance: *const runtime.Instance) ?*Ce
 /// The main world's record of `instance`'s wrapper, or null: the word its
 /// object keeps for the engine. A node has none (its wrapper is in its own
 /// slot: node_wrappers.zig).
-pub inline fn mainRecordOf(instance: *const runtime.Instance) ?*Cell {
+pub fn mainRecordOf(instance: *const runtime.Instance) callconv(hot) ?*Cell {
     if (instance.vtable.counted != null) return null;
     const entry: *Cell = @ptrCast(@alignCast(instance.engineWord().* orelse return null));
     return if (entry.bits.collected) leftAtLast(entry) else entry;

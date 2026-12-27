@@ -16,8 +16,10 @@
 /// other letters.
 pub const Class = enum(u8) { Other, CR, LF, Newline, Extend, ZWJ, Regional_Indicator, Format, Katakana, Hebrew_Letter, ALetter, Hangul_Syllable, Han, Hiragana, Single_Quote, Double_Quote, MidNumLet, MidLetter, MidNum, Numeric, ExtendNumLet, WSegSpace };
 
+const hot = @import("invariant").hot;
+
 /// The class of `cp`: of three steps, none of them a search.
-pub inline fn of(cp: u21) Class {
+pub fn of(cp: u21) callconv(hot) Class {
     if (cp >= 0x20000) return beyond(cp);
     return blocks[middle[first[cp >> 7]][cp >> 4 & 7]][cp & 15];
 }

@@ -59,6 +59,7 @@
 //! from the source when laid out, never copied.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const platform = @import("platform");
 const source_mod = @import("source.zig");
 const replaced_mod = @import("replaced.zig");
@@ -1451,7 +1452,7 @@ pub const Tree = struct {
 
     /// How large box `index` is: one that is in several columns as high as its pieces together
     /// (columns.zig).
-    pub inline fn sizeOf(self: *const Tree, index: Index) platform.Size {
+    pub fn sizeOf(self: *const Tree, index: Index) callconv(hot) platform.Size {
         if (self.pieces.count() != 0) if (self.pieces.getPtr(index)) |pieces| return .{ .width = pieces.width, .height = pieces.height };
         const box = self.get(index);
         return .{ .width = box.width, .height = box.height };
@@ -1459,7 +1460,7 @@ pub const Tree = struct {
 
     /// Where the pieces of box `index` are that is in several columns, from its corner; null for
     /// any other box.
-    pub inline fn piecesOf(self: *const Tree, index: Index) ?[]const platform.Rect {
+    pub fn piecesOf(self: *const Tree, index: Index) callconv(hot) ?[]const platform.Rect {
         if (self.pieces.count() == 0) return null;
         const pieces = self.pieces.getPtr(index) orelse return null;
         return if (pieces.rects.len != 0) pieces.rects else null;
@@ -2156,7 +2157,7 @@ pub const Tree = struct {
 
     /// How much room `index`'s legend takes below its border; 0 for a box that is no fieldset,
     /// for which that is one test wherever it is asked.
-    pub inline fn legendRoom(self: *const Tree, index: Index) f64 {
+    pub fn legendRoom(self: *const Tree, index: Index) callconv(hot) f64 {
         return if (self.get(index).html_role == .fieldset) self.fieldsetRoom(index) else 0;
     }
 

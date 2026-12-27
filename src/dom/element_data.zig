@@ -70,6 +70,7 @@
 //! lint-impls: hook for Element
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const builtin = @import("builtin");
 
 const infra = @import("infra");
@@ -488,7 +489,7 @@ pub const AttributeList = extern struct {
 
     /// The value id of the attribute `index` finds, or .empty: no table read
     /// at all, but past the positions (`valueIdPast`).
-    inline fn valueIdAt(self: *const AttributeList, view: View, index: u8, comptime static: NameId) ValueId {
+    fn valueIdAt(self: *const AttributeList, view: View, index: u8, comptime static: NameId) callconv(hot) ValueId {
         if (index == no_index) return .empty;
         if (index < saturated_index) return self.items()[index].value;
         return self.valueIdPast(view, index, static);
@@ -1400,7 +1401,7 @@ pub const View = struct {
     /// value's token list from (attribute_values.Table.hasToken / classNames;
     /// lane nd2 batch 3). No table load - the id itself says whether the value
     /// is one token.
-    pub inline fn classId(self: View) ValueId {
+    pub fn classId(self: View) callconv(hot) ValueId {
         const list = self.data.attrs orelse return .empty;
         return list.valueIdAt(self, list.class_index, class_name);
     }
@@ -1880,7 +1881,7 @@ pub inline fn ofNode(node: *const NodeBase) ?View {
 /// `ofNode` of a node its caller KNOWS is an element: a direct member's receiver, whose interface elements alone
 /// implement (engines/v8 direct_members.zig). No type to test again, and no optional to build, which put the view in
 /// memory and read it back (`NodeReader.viewOf`): 53 instructions of `el.id` (lane bind621, GitHub #621).
-pub inline fn ofElement(node: *const NodeBase) View {
+pub fn ofElement(node: *const NodeBase) callconv(hot) View {
     if (debug_checks) invariant.assert(node.node_type == NodeBase.ELEMENT_NODE, @src());
     const instance = node.instance();
     const layout = &implementation.read().*.?;
@@ -1939,7 +1940,7 @@ pub const NodeReader = struct {
     /// number of them is aligned as its type says, and nothing is asked of it:
     /// an address made of a number was tested for null and for its alignment
     /// at each element a walk visits, four instructions of the eight here.
-    inline fn dataAt(self: NodeReader, node: *const NodeBase) *const ElementData {
+    fn dataAt(self: NodeReader, node: *const NodeBase) callconv(hot) *const ElementData {
         const words: [*]const usize = @ptrCast(node);
         return @ptrCast(words + self.delta);
     }
@@ -1957,7 +1958,7 @@ pub const NodeReader = struct {
     /// its stores to reach the cache, and a querySelectorAll spent 45% more
     /// cycles on 6% fewer instructions (lane sel667; the cost pair's
     /// tripwire caught it).
-    pub inline fn viewOf(self: NodeReader, node: *const NodeBase) View {
+    pub fn viewOf(self: NodeReader, node: *const NodeBase) callconv(hot) View {
         if (debug_checks) invariant.assert(node.node_type == NodeBase.ELEMENT_NODE, @src());
         const data = self.dataAt(node);
         const read: View = .{ .data = data, .name = data.name, .scope = self.scope };

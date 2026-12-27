@@ -28,6 +28,7 @@
 //! (`relativeOffset`): its position stays the flow's (Tree.offsets).
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const builtin = @import("builtin");
 const sorting = @import("sorting");
 const platform = @import("platform");
@@ -2245,7 +2246,7 @@ pub fn placeChild(ctx: *Context, child: Index, available: *Available, parent_top
 /// reaches down to, or below them. The room goes from the widest to the narrowest at one place and then further down, and never back, as in Blink
 /// (BlockLayoutAlgorithm::LayoutNewFormattingContext, over the layout opportunities) and in Gecko (nsBlockFrame::ReflowBlockFrame): so it ends, also where the box is
 /// lower in less room. (WebKit looks at the wider room again for such a one: floats_test.zig.)
-inline fn reachesLower(ctx: *Context, child: Index, available: *const Available, offer: *Offer) Allocator.Error!bool {
+fn reachesLower(ctx: *Context, child: Index, available: *const Available, offer: *Offer) callconv(hot) Allocator.Error!bool {
     return !std.math.isNan(offer.reach) and try offeredLess(ctx, child, available, offer);
 }
 

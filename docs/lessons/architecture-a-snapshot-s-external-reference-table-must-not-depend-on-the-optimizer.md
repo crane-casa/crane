@@ -1,5 +1,7 @@
 # Architecture: A snapshot's external reference table must not depend on the optimizer
 
+**Status** (2026-12-26): the table has the 40 callbacks that the snapshot names, not every interface's, and each is registered by its name (GitHub #1816). What this lesson says of repeated addresses holds as before.
+
 **Date**: 2026-10-02
 **Lesson**: V8 names each callback in a snapshot by its index in the embedder's
 external reference table, so generation and load must register the same

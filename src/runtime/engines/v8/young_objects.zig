@@ -76,6 +76,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const runtime = @import("runtime");
 const adapter_options = @import("adapter_options");
 const ffi = @import("ffi.zig");
@@ -108,7 +109,7 @@ pub const compared = enabled and layout.compared;
 pub fn fieldsFor(comptime Interface: type) u8 {
     if (!enabled) return 0;
     // hasdecl: codegen writes the vtable pub into every interface; a test's own probe has none (tests/v8)
-    return if (@hasDecl(Interface, "vtable") and Interface.vtable.counted == null) 1 else 0;
+    return if (@hasDecl(Interface, "vtable") and runtime.lifetime.countedOf(Interface.State) == null) 1 else 0;
 }
 
 /// v8_wrapper.cpp's CraneYoungHooks, field for field.
@@ -229,7 +230,7 @@ pub const Names = struct {
 
     /// Whether the wrapper that `record`, one of `cache`'s, was taken for may be young: the next young collection asks about it, and the
     /// record can be named. It may collect.
-    inline fn ready(self: *Names, cache: *WrapperCache, record: *Cell) bool {
+    fn ready(self: *Names, cache: *WrapperCache, record: *Cell) callconv(hot) bool {
         if (!self.shared.armed.*) if (!self.arm(cache, record.instance)) return false;
         const chunk = Chunk.of(record);
         return chunk.number != 0 or self.give(chunk);
@@ -274,7 +275,7 @@ pub fn uninstall(isolate: *ffi.Isolate) void {
 
 /// The object V8 made for the construct call `info` is the wrapper of the object `record` was taken for (`WrapperCache.takeCell`), and
 /// young. False with nothing done: it needs all that stands beside a wrapper.
-pub inline fn takeReceiver(cache: *WrapperCache, info: *const ffi.FunctionCallbackInfo, record: *Cell, made: u32, bits: u32, held: u32) bool {
+pub fn takeReceiver(cache: *WrapperCache, info: *const ffi.FunctionCallbackInfo, record: *Cell, made: u32, bits: u32, held: u32) callconv(hot) bool {
     const names = cache.names orelse return false;
     if (!names.ready(cache, record)) return false;
     // (Read now: `ready` may have collected.)
@@ -284,7 +285,7 @@ pub inline fn takeReceiver(cache: *WrapperCache, info: *const ffi.FunctionCallba
 
 /// A copy of `prepared`, its realm's prepared object of its interface, is the wrapper of the object `record` was taken for, and young. False
 /// as `takeReceiver` says.
-pub inline fn takeCopy(cache: *WrapperCache, prepared: *const ffi.Object, record: *Cell, bits: u32, held: u32) bool {
+pub fn takeCopy(cache: *WrapperCache, prepared: *const ffi.Object, record: *Cell, bits: u32, held: u32) callconv(hot) bool {
     const names = cache.names orelse return false;
     if (!names.ready(cache, record)) return false;
     // (The second may collect too, and has the next collection ask about the copy.)
@@ -354,7 +355,7 @@ pub inline fn recordAsked(isolate: *ffi.Isolate, object: layout.Tagged) ?*const 
 
 /// What the object that was asked last is known by, when it is `object`; null for any other, and for one whose turn it is to get its
 /// anchor.
-pub inline fn askedLast(isolate: *ffi.Isolate, object: layout.Tagged) ?usize {
+pub fn askedLast(isolate: *ffi.Isolate, object: layout.Tagged) callconv(hot) ?usize {
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
     const last = &storage.young.asked[0];
     if (last.object != object) return null;

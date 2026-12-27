@@ -11,6 +11,7 @@
 //! as ICU tailors it, as far as a letter with a case goes by it.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const unicode_case = @import("unicode_case.zig");
 const wtf8 = @import("wtf8.zig");
 
@@ -64,7 +65,7 @@ pub const WordState = struct {
 
     /// `step` over each code point of `bytes` (WTF-8), read from its end: the last letter or number decides, or what ends a word behind it. One code
     /// point for nearly every text.
-    pub inline fn advance(self: *WordState, bytes: []const u8) void {
+    pub fn advance(self: *WordState, bytes: []const u8) callconv(hot) void {
         if (bytes.len == 0) return;
         const byte = bytes[bytes.len - 1];
         // (A word that is one "i" is found by going over it.)

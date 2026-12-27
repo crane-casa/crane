@@ -30,6 +30,7 @@
 //! measured it in the harness's baseline.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const platform = @import("platform");
 const font_advances = @import("font_advances.zig");
 const font_ink = @import("font_ink.zig");
@@ -224,7 +225,7 @@ pub const Font = struct {
     }
 
     /// The width of `word` where its font shows it as one glyph (page_fonts.zig `unitsOfWord`); null for any other.
-    pub inline fn widthAsOne(self: Font, word: []const u8) ?f64 {
+    pub fn widthAsOne(self: Font, word: []const u8) callconv(hot) ?f64 {
         const page = self.face.page orelse return null;
         if (!page.has_words) return null;
         return @as(f64, @floatFromInt(page.unitsOfWord(word) orelse return null)) * self.size / units_per_em + self.letter_spacing;
@@ -529,7 +530,7 @@ test "a place in what is shown leads back to its letter, and a letter to what is
     try std.testing.expectEqual(@as(usize, 7), longer.ownOffset(8));
 }
 
-pub inline fn unitsOf(face: *const Face, cp: u21) u16 {
+pub fn unitsOf(face: *const Face, cp: u21) callconv(hot) u16 {
     return if (cp >= 0x20 and cp <= 0xFF) face.advances[cp - 0x20] else unitsPast(face, cp);
 }
 

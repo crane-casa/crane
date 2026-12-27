@@ -25,6 +25,7 @@
 //! lint-impls: hook for EventTarget, Element
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
@@ -178,7 +179,7 @@ pub fn eventTypeOf(name: []const u8) []const u8 {
 /// The event handler IDL attribute getter steps, for the attribute `name`
 /// ("onload") read on `this`: the handler's value (BORROWED from the map), or
 /// null.
-pub inline fn value(comptime Handler: type, this: *runtime.Instance, comptime name: []const u8) Handler {
+pub fn value(comptime Handler: type, this: *runtime.Instance, comptime name: []const u8) callconv(hot) Handler {
     // 1. Let eventTarget be the result of determining the target of an event
     //    handler given this object and name.
     // 2. If eventTarget is null, then return null.
@@ -191,7 +192,7 @@ pub inline fn value(comptime Handler: type, this: *runtime.Instance, comptime na
 
 /// The event handler IDL attribute setter steps, for the attribute `name` set
 /// on `this` to `handler` (BORROWED for the call).
-pub inline fn setValue(comptime Handler: type, this: *runtime.Instance, comptime name: []const u8, handler: Handler) !void {
+pub fn setValue(comptime Handler: type, this: *runtime.Instance, comptime name: []const u8, handler: Handler) callconv(hot) !void {
     // 1. Let eventTarget be the result of determining the target of an event
     //    handler given this object and name.
     // 2. If eventTarget is null, then return.
@@ -240,7 +241,7 @@ fn eventType(comptime name: []const u8) []const u8 {
 /// order is not observable - and it is decided at compile time: a handler
 /// that is neither a WindowEventHandlers member nor in the Window-reflecting
 /// set is always its own object's, for any receiver.
-inline fn targetOf(this: *runtime.Instance, comptime name: []const u8) ?*runtime.Instance {
+fn targetOf(this: *runtime.Instance, comptime name: []const u8) callconv(hot) ?*runtime.Instance {
     if (comptime !isWindowReflecting(name)) return this;
     return determineTarget(this, name);
 }
@@ -334,14 +335,14 @@ fn isBodyOrFrameset(this: *runtime.Instance) bool {
 }
 
 /// Borrow the handler: the map's own hold, or null.
-pub inline fn get(comptime Handler: type, target: *runtime.Instance, event_type: []const u8) Handler {
+pub fn get(comptime Handler: type, target: *runtime.Instance, event_type: []const u8) callconv(hot) Handler {
     comptime std.debug.assert(Handler == HandlerValue);
     return (implementation.get() orelse return null).get(target, event_type);
 }
 
 /// Give the binding's handler value to EventTarget, which keeps a hold of
 /// its own, or deactivate it.
-pub inline fn set(comptime Handler: type, target: *runtime.Instance, event_type: []const u8, handler: Handler) !void {
+pub fn set(comptime Handler: type, target: *runtime.Instance, event_type: []const u8, handler: Handler) callconv(hot) !void {
     comptime std.debug.assert(Handler == HandlerValue);
     const steps = implementation.get() orelse return error.NotSupported;
     return steps.set(target, event_type, handler);

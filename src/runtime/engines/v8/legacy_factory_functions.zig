@@ -59,14 +59,6 @@ const factories = [_]Factory{
     .{ .name = "Option", .interface = "HTMLOptionElement", .kind = .option },
 };
 
-/// Every callback a snapshot may hold must be an external reference.
-pub fn registerExternalReferences() void {
-    const ext_refs = @import("external_references.zig");
-    inline for (factories) |factory| {
-        ext_refs.registerPointer(@intFromPtr(&Callback(factory).callback));
-    }
-}
-
 /// Define each factory on `context`'s global, eagerly - in a realm that
 /// exposes its interface (a worker's global has no HTMLImageElement, so no
 /// Image). A Window realm has them as lazy constructs instead
