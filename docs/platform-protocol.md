@@ -315,7 +315,7 @@ system state (defaults allowed), console output.
 | `file_urls` | native on macOS, unsupported on iOS (sandbox) | native | native | Fetch 4.3 scheme fetch "file": network error |
 | `system_trust_store` | native on macOS: the trust settings domains' anchors and denials through Security.framework, read as Chrome and Firefox read them (not SecTrust: [ruling tls1-5], 6.7); unsupported on iOS, which has no trust settings API (decision 6 open there) | emulated (the distribution's CA bundle, which carries update-ca-certificates' and update-ca-trust's local roots: no revocation, no NSS database) | emulated (the host's bundle, or a test's fake trust settings per Browser: `platform.adapter.setTrustStore`) | only `extra_trust_anchors_pem` trusted |
 | `http2` / `http3` | native when built with nghttp2 / unsupported | same | same | HTTP-network fetch step 8.3: an HTTP/2-only request is a network error / HTTP/1.1 and 2 only |
-| `brotli` | native (vendored Google Brotli) | native (same) | native (same) | CompressionStream/DecompressionStream reject "brotli"; the static HTTP backend does not advertise or decode br |
+| `brotli` | native (kit/brotli) | native (same) | native (same) | CompressionStream/DecompressionStream reject "brotli"; the static HTTP backend does not advertise or decode br |
 | `deflate_decoding` | native (the zlib build.zig.zon pins, linked by the bundled libcurl); unsupported with -Dsystem-curl | same | same | Fetch's gzip and deflate content codings decode with Zig's std.compress.flate (slower: 1.317x the instructions on a 1 MB body) |
 | `thread_qos` | native | unsupported | as its host OS | default priority |
 | `resident_memory` | native | native | native | diagnostics report nothing |
@@ -549,8 +549,9 @@ Crane's Compression Streams layer applies the format's trailing-data policy.
 The caller owns the context until `destroyBrotliDecoder` or
 `destroyBrotliEncoder`. Calls on one context must not overlap; independent
 contexts are safe on different threads. The supplied allocator owns all C
-allocations too. The built-ins use the hash-pinned MIT Google Brotli v1.2.1
-codec in `kit/brotli`, for matching semantics and no OS-version dependency.
+allocations too. The built-ins use `kit/brotli`, for matching semantics and no
+OS-version dependency: a decoder of Crane's own, and the encoder of the
+hash-pinned MIT Google Brotli v1.2.1.
 `-Dplatform-without=brotli` removes it; `-Dplatform-static=brotli` is already the
 default. Fetch's "br" content coding uses the same decoder
 (src/fetch/content_coding/brotli.zig); libcurl decodes no content coding.
@@ -1418,7 +1419,7 @@ line, `-- --update` is refused, and so is `tools/build_neutral_baseline.txt` if 
 | HTTP client | /usr/lib/libcurl.4.dylib, 8.7.1 (macOS SDK's curlver.h) | macOS only (no libcurl in the iOS SDK) | no - macOS's build has no WebSockets (`curl -V` lists no ws/wss), uses the deprecated SecureTransport/LibreSSL 3.3.6, and is pinned old | kit/curl | static |
 | HTTP/2 framing | nghttp2 (inside macOS's libcurl only; no libnghttp2 in either SDK) | - | no public library | static nghttp2 (build.zig `enable_http2`) | static |
 | zlib (Content-Encoding gzip/deflate, Compression Streams) | libz.tbd, zlib 1.2.12 (zlib.h in both SDKs) | both | yes - stable API; Apple's security backports to 1.2.12 UNVERIFIED | static zlib (today's) | dynamic |
-| Brotli (Content-Encoding br and Compression Streams) | Compression framework `COMPRESSION_BROTLI` (compression.h: macOS 12, iOS 15; Apple's encoder is level 2 only) | both | future alternative after validating the streaming and allocator contract (6.7.1) | pinned Google Brotli v1.2.0 | static |
+| Brotli (Content-Encoding br and Compression Streams) | Compression framework `COMPRESSION_BROTLI` (compression.h: macOS 12, iOS 15; Apple's encoder is level 2 only) | both | future alternative after validating the streaming and allocator contract (6.7.1) | kit/brotli: a decoder of Crane's own, and Google Brotli v1.2.1's encoder | static |
 | storage engine | libsqlite3.tbd, SQLite 3.54.0 (sqlite3.h in both SDKs) | both | yes - the ordered key-value contract (6.6) needs nothing version-specific | kit/sqlite over the system library; no LevelDB (the user's ruling 2026-11-21; the Homebrew LevelDB link went with build.zig's configureStorageBackends, lane prof1 D6 step 6) | dynamic |
 | SHA-1/256/384/512 | CommonCrypto `CC_SHA*` (CommonDigest.h) | both | yes | kit/crypto | dynamic |
 | HMAC | CommonCrypto `CCHmac` (SHA-1, -224, -256, -384, -512) | both | yes | kit/crypto | dynamic |
