@@ -1,27 +1,35 @@
 //! One file of LLVM's bitcode, as Zig's compiler writes it before any of LLVM's
 //! passes, in several files that LLVM can compile apart from each other (GitHub
-//! #1818).
+//! #1818, #1453).
 //!
-//! Every part has all of the file's tables - types, constants, metadata, names, and a
-//! record for each variable and function in its place - so every number in it means
-//! what it meant. The body of a function goes, bit for bit, to exactly one part; the
-//! others have a declaration in its record's place. So does a variable's definition.
+//! The body of a function goes to exactly one part. A part has the tables of its own
+//! bodies and variables and no more: the types, the constants, the attributes that they
+//! need, and a record for each function and variable that they name, a declaration where
+//! another part defines it. So each number of an entry in a table is another one in the
+//! part, in the bodies too (records.zig has which numbers those are), and everything else
+//! is what it was. Only the metadata are whole in every part: they are the source's names
+//! and lines, and a program without them has a few.
+//!
 //! What was private to the file and is defined in one part gets a hidden name that
 //! the link can see: LLVM makes the same code for a call of it, and it is in no table
 //! that another program reads. Such a name has a `#` for each `@`: to a linker of ELF
 //! files `@@` ends the name and begins a version, so that "no @@iterator is false" and
 //! "no @@iterator is false.check" were one function to it, and a test called itself.
-//! And its numbers are others: the compiler counts what it makes, `eql__func_21207`,
-//! some of it by the thread that made it, so that a changed comment could change a name
-//! that every part has, and LLVM made every part again. Here the functions of one name
-//! are counted, each name by itself. The parts have a table of the names of their own.
+//! And its numbers are others than the compiler's (names.zig).
+//!
+//! A part has the same bytes as the time before when nothing of its own changed, so
+//! LLVM's work for it need not be done again: all numbers in it are its own, a function's
+//! place follows from its name, and the names say nothing of the rest of the program.
 //!
 //! What the splitter does not know it refuses: a file that it accepts and splits
 //! wrongly would be a program that is wrong. check.zig compares the parts with the
-//! file again, and shares nothing with this one.
+//! file again, and shares nothing with this one but the form in which it gets them.
 
 const std = @import("std");
 const bitstream = @import("bitstream.zig");
+const records = @import("records.zig");
+const naming = @import("names.zig");
+const check = @import("check.zig");
 const Reader = bitstream.Reader;
 const Writer = bitstream.Writer;
 const Allocator = std.mem.Allocator;
@@ -30,17 +38,33 @@ pub const magic = "BC\xC0\xDE";
 
 /// Block and record numbers of LLVM's bitcode (llvm/Bitcode/LLVMBitCodes.h; std/zig/llvm/ir.zig).
 pub const block = struct {
+    /// Abbreviations for other blocks.
+    pub const abbreviations = 0;
     pub const module = 8;
+    /// The sets of attributes of functions, and those of one parameter each that they are
+    /// made of.
+    pub const lists = 9;
+    pub const groups = 10;
     pub const constants = 11;
     pub const function = 12;
+    pub const names_in_body = 14;
+    pub const metadata = 15;
+    pub const metadata_of_instructions = 16;
+    pub const types = 17;
+    /// The names of what a call can be told, of the kinds of metadata, and of the scopes of
+    /// what is atomic: they name nothing of another table.
+    pub const told = 21;
+    pub const metadata_kinds = 22;
     /// The names, one after the other in one blob.
     pub const names = 23;
+    pub const scopes = 26;
 };
 pub const module_code = struct {
     pub const version = 1;
     pub const triple = 2;
     pub const data_layout = 3;
     pub const assembly = 4;
+    pub const section = 5;
     pub const variable = 7;
     pub const function = 8;
     /// COMDAT, which has a name in the table too.
@@ -48,7 +72,10 @@ pub const module_code = struct {
     /// Where in the file a table of the functions' places begins.
     pub const function_places = 13;
     pub const alias = 14;
+    pub const source = 16;
 };
+/// In the names of a body, one of a block.
+const name_of_block = 2;
 /// As Zig writes them (std/zig/llvm/Builder.zig `Linkage`): LLVM has other numbers for
 /// four of them too.
 pub const linkage = struct {
@@ -64,18 +91,19 @@ pub const linkage = struct {
 pub const hidden = 1;
 pub const dso_local = 1;
 
-/// Where a value of a record stands after its code.
+/// Where a value of a record stands after its code. The place and the length of its name are
+/// the first two of each.
+pub const type_field = 2;
 pub const function_field = struct {
-    pub const name_length = 1;
     pub const calling_convention = 3;
     pub const is_declaration = 4;
     pub const linkage = 5;
+    pub const attributes = 6;
     pub const visibility = 9;
     pub const preemption = 17;
     pub const count = 19;
 };
 pub const variable_field = struct {
-    pub const name_length = 1;
     pub const constant = 3;
     /// The initial value's number and one more; 0 in a declaration.
     pub const value = 4;
@@ -101,104 +129,129 @@ pub const Error = error{
     CopyWouldDiffer,
     /// An alias of anything but a variable or a function.
     UnknownAlias,
-    /// A table that says where in the file something stands, or the names before the module.
+    /// A table that says where in the file something stands, one that is there twice, or one
+    /// in another place than Zig has it.
     UnknownTable,
     /// A name with `#` for `@` is another one's.
     NameTaken,
     TooManyParts,
-} || Allocator.Error;
+} || records.Error || Allocator.Error;
 
 /// What a value number of the module's own records is: the first of all value
 /// numbers, in the records' order.
 const Named = struct {
-    kind: enum { variable, function },
-    /// Which part defines it: `everywhere`, `nowhere` (a declaration in the file) or its number.
+    kind: enum { variable, function, alias },
+    /// Where its record begins.
+    at: usize,
+    /// Which part defines it: `everywhere` (each that needs it), `nowhere` (a declaration in
+    /// the file) or its number.
     part: u32,
+    /// A variable's initial value, what an alias is another name of, and which body a function
+    /// has.
+    of: u64 = 0,
     calling_convention: u64 = 0,
+    /// Where the record begins that says which metadata it has; 0 without one.
+    attachment: usize = 0,
     /// Its name in the file's table of the names, and once that was read in the parts'.
     name: Place = .{},
-    /// Private to the file, which defines it.
+    /// The file defines it, and nothing else knows it.
     private: bool = false,
+    /// A constant whose address means nothing.
+    constant: bool = false,
 };
 /// Where some bytes are.
 const Place = struct { at: u64 = 0, len: u64 = 0 };
 const everywhere = std.math.maxInt(u32);
-const nowhere = everywhere - 1;
+pub const nowhere = everywhere - 1;
 
+/// What the parts that were made have in them.
 pub const Counts = struct {
     functions: usize = 0,
     variables: usize = 0,
-    /// Constants without a name: every part has its own.
-    copied: usize = 0,
-    made_visible: usize = 0,
-    /// Of those, the ones with an `@` or a number of the compiler's in their names.
-    renamed: usize = 0,
     aliases: usize = 0,
+    /// Constants without a name: every part that needs one has its own.
+    copied: usize = 0,
+    /// Those that were private and are defined where the link sees them.
+    made_visible: usize = 0,
 };
 
 /// What a private name that the link sees has for an `@`.
 pub const in_place_of_at = '#';
 
-/// The bytes of each part.
-pub const Parts = struct { texts: [][]const u8, counts: Counts };
+/// Each part, and the name in them of each of the file's variables, functions and aliases.
+pub const Parts = struct { parts: []check.Part, names: []const []const u8, counts: Counts };
 
 /// Splits `text` into `parts` parts, all at once.
 pub fn split(arena: Allocator, text: []const u8, parts: u32) Error!Parts {
     var self: Splitter = try .init(arena, try bitstream.padded(arena, text), parts);
-    const texts = try arena.alloc([]const u8, parts);
-    for (texts, 0..) |*t, number| {
-        self.out = .{ .gpa = arena };
-        t.* = try self.part(@intCast(number));
+    const all = try arena.alloc(check.Part, parts);
+    for (all, 0..) |*p, number| {
+        const made = try self.part(@intCast(number));
+        inline for (@typeInfo(check.Part).@"struct".field_names) |field| @field(p, field) = try arena.dupe(@typeInfo(@FieldType(check.Part, field)).pointer.child, @field(made, field));
     }
-    return .{ .texts = texts, .counts = self.counts };
+    return .{ .parts = all, .names = try self.namesOfAll(), .counts = self.counts };
 }
 
 /// A file for the same machine as `text` with nothing in it: what a program gets in the
 /// place of a part that it is too small for.
 pub fn nothing(arena: Allocator, text: []const u8) Error![]const u8 {
     if (!std.mem.startsWith(u8, text, magic) or text.len % 4 != 0) return error.Malformed;
-    var self: Splitter = .{ .arena = arena, .reader = .{ .bytes = try bitstream.padded(arena, text) }, .parts = 1, .out = .{ .gpa = arena } };
-    const w = &self.out;
+    var reader: Reader = .{ .bytes = try bitstream.padded(arena, text), .at = 32 };
+    var w: Writer = .{ .gpa = arena };
+    var fields: std.ArrayList(u64) = .empty;
     try w.raw(magic);
-    self.reader.at = 32;
-    while (self.reader.at + 64 <= self.reader.end()) {
-        const start = self.reader.at;
-        if (self.reader.bits(2) != 1) return error.Malformed;
-        const in = try self.enter();
-        if (in.block != block.module) {
-            if (in.block == block.names) try writeNames(w, "") else try w.raw(self.reader.slice(start, in.end));
-            self.reader.at = in.end;
-            continue;
-        }
-        const head = try enterBlock(w, block.module, in.width);
-        var abbreviations: bitstream.Abbreviations = .{ .arena = arena };
-        while (true) {
-            if (self.reader.at >= in.end) return error.Malformed;
-            const id = self.reader.bits(in.width);
-            switch (id) {
-                0 => break,
-                1 => self.reader.at = (try self.enter()).end,
-                2 => try abbreviations.define(&self.reader),
-                else => {
-                    try abbreviations.read(&self.reader, id, arena, &self.fields);
-                    switch (self.fields.items[0]) {
-                        module_code.version, module_code.triple, module_code.data_layout => try Splitter.record(w, in.width, self.fields.items[0], self.fields.items[1..]),
-                        else => {},
-                    }
-                },
+    while (reader.at + 64 <= reader.end()) {
+        if (reader.bits(2) != 1) return error.Malformed;
+        const in = try enter(&reader);
+        if (in.block == block.names) {
+            try writeNames(&w, "");
+        } else if (in.block != block.module) {
+            try copyBlock(&w, &reader, 2, in);
+        } else {
+            const head = try enterBlock(&w, 2, in.block, in.width);
+            var abbreviations: bitstream.Abbreviations = .{ .arena = arena };
+            while (true) {
+                if (reader.at >= in.end) return error.Malformed;
+                const id = reader.bits(in.width);
+                switch (id) {
+                    0 => break,
+                    1 => reader.at = (try enter(&reader)).end,
+                    2 => try abbreviations.define(&reader),
+                    else => {
+                        try abbreviations.read(&reader, id, arena, &fields);
+                        switch (fields.items[0]) {
+                            module_code.version, module_code.triple, module_code.data_layout => try record(&w, in.width, fields.items),
+                            else => {},
+                        }
+                    },
+                }
             }
+            try leaveBlock(&w, in.width, head);
         }
-        try leaveBlock(w, in.width, head);
-        self.reader.at = in.end;
+        reader.at = in.end;
     }
     return w.bytes.items;
 }
 
-const Entered = struct { block: u64, width: u7, end: usize };
+/// A block whose head was read: its number, how many bits the numbers in it have, and where
+/// its first and the first after it are.
+const Entered = struct { block: u64, width: u7, at: usize, end: usize };
 
-/// Begins a block of the file's own level in a part. Where its length goes, once it is known.
-fn enterBlock(w: *Writer, id: u64, width: u7) Allocator.Error!usize {
-    try w.bits(1, 2);
+/// Reads the head of a block, whose number (1) was read.
+pub fn enter(reader: *Reader) Error!Entered {
+    const id = try reader.vbr(8);
+    const width = try reader.vbr(4);
+    reader.alignWord();
+    const words = reader.bits(32);
+    const end = reader.at + @as(usize, @intCast(words)) * 32;
+    if (end > reader.end() or width < 2 or width > 32) return error.Malformed;
+    return .{ .block = id, .width = @intCast(width), .at = reader.at, .end = end };
+}
+
+/// Begins a block in one whose numbers have `outer` bits. Where its length goes, once it is
+/// known.
+fn enterBlock(w: *Writer, outer: u7, id: u64, width: u7) Allocator.Error!usize {
+    try w.bits(1, outer);
     try w.vbr(id, 8);
     try w.vbr(width, 4);
     try w.alignWord();
@@ -215,10 +268,25 @@ fn leaveBlock(w: *Writer, width: u7, head: usize) Allocator.Error!void {
     w.patchWord(head, @intCast((w.bytes.items.len - head - 4) / 4));
 }
 
+/// Writes a block as it is.
+fn copyBlock(w: *Writer, reader: *const Reader, outer: u7, in: Entered) Allocator.Error!void {
+    const head = try enterBlock(w, outer, in.block, in.width);
+    try w.raw(reader.slice(in.at, in.end));
+    w.patchWord(head, @intCast((in.end - in.at) / 32));
+}
+
+/// Writes a record without an abbreviation, its code first.
+fn record(w: *Writer, width: u7, fields: []const u64) Allocator.Error!void {
+    try w.bits(3, width);
+    try w.vbr(fields[0], 6);
+    try w.vbr(fields.len - 1, 6);
+    for (fields[1..]) |value| try w.vbr(value, 6);
+}
+
 /// Writes the block of the names, one record with a blob.
 fn writeNames(w: *Writer, names: []const u8) Allocator.Error!void {
     const width = 3;
-    const head = try enterBlock(w, block.names, width);
+    const head = try enterBlock(w, 2, block.names, width);
     // An abbreviation of two operands: the record's code, which is written nowhere else,
     // and the blob.
     try w.bits(2, width);
@@ -236,21 +304,72 @@ fn writeNames(w: *Writer, names: []const u8) Allocator.Error!void {
 }
 const blob_code = 1;
 
-/// Where the next number of the compiler's own is in `name`, from `from` on: it follows a
-/// word after `__`, as in `mem.eql__func_21207` and `main.f__struct_7.g`.
-fn nextNumber(name: []const u8, from: usize) ?struct { from: usize, to: usize } {
-    var i = from;
-    while (std.mem.indexOfPos(u8, name, i, "__")) |at| {
-        i = at + 2;
-        while (i < name.len and std.ascii.isLower(name[i])) i += 1;
-        if (i == at + 2 or i + 1 >= name.len or name[i] != '_' or !std.ascii.isDigit(name[i + 1])) continue;
-        i += 1;
-        const first = i;
-        while (i < name.len and std.ascii.isDigit(name[i])) i += 1;
-        return .{ .from = first, .to = i };
+/// Which entries of a table the part has, and their numbers there.
+const Numbers = struct {
+    /// The part's number of each of the file's; `none` where the part has it not.
+    of: []u32 = &.{},
+    /// The file's number of each of the part's.
+    taken: std.ArrayList(u32) = .empty,
+
+    const none = std.math.maxInt(u32);
+
+    fn init(self: *Numbers, arena: Allocator, entries: usize) Error!void {
+        if (entries >= none) return error.Malformed;
+        self.of = try arena.alloc(u32, entries);
+        @memset(self.of, none);
     }
-    return null;
-}
+
+    fn get(self: *const Numbers, id: u64) error{Malformed}!?u32 {
+        if (id >= self.of.len) return error.Malformed;
+        const number = self.of[@intCast(id)];
+        return if (number == none) null else number;
+    }
+
+    fn take(self: *Numbers, arena: Allocator, id: u64) Allocator.Error!void {
+        self.of[@intCast(id)] = self.count();
+        try self.taken.append(arena, @intCast(id));
+    }
+
+    fn forget(self: *Numbers) void {
+        for (self.taken.items) |id| self.of[id] = none;
+        self.taken.clearRetainingCapacity();
+    }
+
+    fn count(self: *const Numbers) u32 {
+        return @intCast(self.taken.items.len);
+    }
+};
+
+/// A block of the file with a record for each entry of a table.
+const Table = struct {
+    /// Where the record of each entry begins; of a type with a name, the name's.
+    at: std.ArrayList(usize) = .empty,
+    in: ?Entered = null,
+    abbreviations: bitstream.Abbreviations,
+};
+
+/// What is asked of a type when something of it is called.
+const Type = struct {
+    kind: enum { other, nothing, metadata, function } = .other,
+    /// Whether a call makes a value, how many arguments it has, and which of them are
+    /// metadata; null when none is.
+    makes_value: bool = false,
+    arguments: u32 = 0,
+    metadata: ?[]const bool = null,
+};
+
+/// The body of a function, whose value number it has, and the part that it is in.
+const Body = struct { in: Entered, of: u32 = 0, part: u32 = 0 };
+
+/// What stands in the module, in its order.
+const Piece = struct {
+    what: enum { record, block, types, groups, lists, globals, constants, metadata, bodies },
+    /// Where a record or a block begins that names nothing of another table.
+    at: usize = 0,
+};
+
+/// An entry of a table, by the file's number.
+const Reference = struct { kind: enum { type, group, list, value, metadata }, id: u64 };
 
 /// One file, and each of its parts in turn: a file is some hundred megabytes, and only
 /// one part is in memory beside it.
@@ -261,25 +380,81 @@ pub const Splitter = struct {
     /// The part that is written, and its number. The next one takes its memory.
     out: Writer,
     number: u32 = 0,
-    fields: std.ArrayList(u64) = .empty,
-    /// The module's variables, functions and aliases, by value number.
+    counts: Counts = .{},
+
+    // The file.
+    module: Entered = undefined,
+    pieces: std.ArrayList(Piece) = .empty,
+    /// The names of sections, by which the variables and functions count them.
+    sections: std.ArrayList(usize) = .empty,
+    types: Table,
+    groups: Table,
+    lists: Table,
+    constants: Table,
+    /// The metadata but for the texts among them, whose numbers come first.
+    metadata: Table,
+    texts: std.ArrayList(Place) = .empty,
+    /// The abbreviation of the texts' record, and where the lists of metadata are that have a
+    /// name, each after its name.
+    texts_abbreviation: u64 = 0,
+    named_metadata: std.ArrayList(usize) = .empty,
+    /// The tuple of all variables of the unit, and for the metadata of a variable which it is.
+    variables: ?u64 = null,
+    variable_of: std.AutoHashMapUnmanaged(u64, u32) = .empty,
+    /// The abbreviations of the module's own records, of those of the bodies, and of the
+    /// names, the metadata and what has which of them in the bodies.
+    abbreviations: bitstream.Abbreviations,
+    of_bodies: bitstream.Abbreviations,
+    of_names: bitstream.Abbreviations,
+    of_metadata: bitstream.Abbreviations,
+    of_attachments: bitstream.Abbreviations,
+    kinds: std.ArrayList(Type) = .empty,
+    /// The type of each constant.
+    typed: std.ArrayList(u32) = .empty,
+    /// The module's variables, functions and aliases, by value number. The constants have
+    /// the numbers after them.
     named: std.ArrayList(Named) = .empty,
-    /// Their names, as every part has them.
-    names: ?[]const u8 = null,
-    renamed: usize = 0,
-    /// For each function that the file defines, in order, the part of its body.
-    bodies: std.ArrayList(u32) = .empty,
-    /// How many bits each body has.
-    sizes: std.ArrayList(usize) = .empty,
+    /// Their names, as the parts have them, and the texts of the program that say other numbers.
+    names: ?naming.Names = null,
+    bodies: std.ArrayList(Body) = .empty,
     /// A constant that is, or is made of, the address of a block of a function: that
     /// function's number. Such a constant is right only where the function's body is.
     block_of: std.AutoHashMapUnmanaged(u64, u64) = .empty,
-    counts: Counts = .{},
+
+    // The part.
+    mine: struct { types: Numbers = .{}, groups: Numbers = .{}, lists: Numbers = .{}, globals: Numbers = .{}, constants: Numbers = .{}, texts: Numbers = .{}, metadata: Numbers = .{} } = .{},
+    /// Its names, and the texts of its metadata.
+    text: std.ArrayList(u8) = .empty,
+    together: std.ArrayList(u8) = .empty,
+    /// The constants without a name that it has, whose values were not looked at yet.
+    waiting: std.ArrayList(u32) = .empty,
+    stack: std.ArrayList(Reference) = .empty,
+
+    /// A record of the module or of a body, and one of a table that it names.
+    fields: std.ArrayList(u64) = .empty,
+    entry: std.ArrayList(u64) = .empty,
 
     /// `text`: the file and `bitstream.padding` zeros after it.
     pub fn init(arena: Allocator, text: []const u8, parts: u32) Error!Splitter {
         if (parts == 0 or parts > 64) return error.TooManyParts;
-        var self: Splitter = .{ .arena = arena, .reader = .{ .bytes = text }, .parts = parts, .out = .{ .gpa = arena } };
+        const none: bitstream.Abbreviations = .{ .arena = arena };
+        const table: Table = .{ .abbreviations = none };
+        var self: Splitter = .{
+            .arena = arena,
+            .reader = .{ .bytes = text },
+            .parts = parts,
+            .out = .{ .gpa = arena },
+            .types = table,
+            .groups = table,
+            .lists = table,
+            .constants = table,
+            .metadata = table,
+            .abbreviations = none,
+            .of_bodies = none,
+            .of_names = none,
+            .of_metadata = none,
+            .of_attachments = none,
+        };
         const length = text.len - bitstream.padding;
         if (!std.mem.startsWith(u8, text[0..length], magic) or length % 4 != 0) return error.Malformed;
         self.reader.at = 32;
@@ -287,224 +462,289 @@ pub const Splitter = struct {
         // The file's own level: the module, and after it the table of the names.
         while (self.reader.at + 64 <= self.reader.end()) {
             if (self.reader.bits(2) != 1) return error.Malformed;
-            const inner = try self.enter();
+            const inner = try enter(&self.reader);
             if (inner.block == block.module) {
                 if (met) return error.UnknownTable;
                 met = true;
-                try self.learn(inner);
+                self.module = inner;
+                try self.learn();
             } else if (inner.block == block.names) {
                 if (!met or self.names != null) return error.UnknownTable;
                 const blob = try self.tableOfNames(inner);
-                try self.rename(text[blob.from..blob.to]);
+                try self.pair();
+                self.names = try naming.make(&self, text[blob.from..blob.to]);
             }
             self.reader.at = inner.end;
         }
-        if (self.reader.at != self.reader.end()) return error.Malformed;
-        if (met and self.names == null) return error.UnknownTable;
+        if (self.reader.at != self.reader.end() or !met) return error.Malformed;
+        if (self.names == null) return error.UnknownTable;
+        try self.deal();
+        try self.mine.types.init(arena, self.types.at.items.len);
+        try self.mine.groups.init(arena, self.groups.at.items.len);
+        try self.mine.lists.init(arena, self.lists.at.items.len);
+        try self.mine.globals.init(arena, self.named.items.len);
+        try self.mine.constants.init(arena, self.constants.at.items.len);
+        try self.mine.texts.init(arena, self.texts.items.len);
+        try self.mine.metadata.init(arena, self.metadata.at.items.len);
         return self;
     }
 
-    /// The bytes of part `number`, until the next one is made. They are made in their order.
-    pub fn part(self: *Splitter, number: u32) Error![]const u8 {
-        const w = &self.out;
+    /// Part `number`, until the next one is made.
+    pub fn part(self: *Splitter, number: u32) Error!check.Part {
         self.number = number;
-        self.counts = .{ .renamed = self.renamed };
+        inline for (@typeInfo(@TypeOf(self.mine)).@"struct".field_names) |table| @field(self.mine, table).forget();
+        self.text.clearRetainingCapacity();
+        try self.gather();
+        const w = &self.out;
         w.bytes.clearRetainingCapacity();
-        // The file without the bodies of the others. The records grow a little.
-        const most = (self.reader.end() - self.others(number)) / 8;
-        try w.bytes.ensureTotalCapacityPrecise(w.gpa, most + most / 16);
         try w.raw(magic);
         self.reader.at = 32;
         while (self.reader.at + 64 <= self.reader.end()) {
             const start = self.reader.at;
             self.reader.at += 2;
-            const inner = try self.enter();
+            const inner = try enter(&self.reader);
             switch (inner.block) {
-                block.module => try self.moduleAgain(inner),
-                block.names => try writeNames(w, self.names.?),
+                block.module => try self.writeModule(),
+                block.names => try writeNames(w, self.text.items),
                 else => try w.raw(self.reader.slice(start, inner.end)),
             }
             self.reader.at = inner.end;
         }
-        return w.bytes.items;
-    }
-
-    /// Reads the head of a block, whose number (1) was read.
-    fn enter(self: *Splitter) Error!Entered {
-        const id = try self.reader.vbr(8);
-        const width = try self.reader.vbr(4);
-        self.reader.alignWord();
-        const words = self.reader.bits(32);
-        const end = self.reader.at + @as(usize, @intCast(words)) * 32;
-        if (end > self.reader.end() or width < 2 or width > 32) return error.Malformed;
-        return .{ .block = id, .width = @intCast(width), .end = end };
-    }
-
-    /// How many bits the bodies have that part `number` has not.
-    fn others(self: *const Splitter, number: u32) usize {
-        var sum: usize = 0;
-        for (self.bodies.items, self.sizes.items) |of, size| if (of != number) {
-            sum += size;
+        return .{
+            .text = w.bytes.items,
+            .types = self.mine.types.taken.items,
+            .groups = self.mine.groups.taken.items,
+            .lists = self.mine.lists.taken.items,
+            .globals = self.mine.globals.taken.items,
+            .constants = self.mine.constants.taken.items,
+            .texts = self.mine.texts.taken.items,
+            .metadata = self.mine.metadata.taken.items,
         };
-        return sum;
     }
 
-    /// The first walk over the module: which part each function, variable and alias
-    /// belongs to. The bodies are dealt out by their size, in the file's order: each
-    /// part gets as many bits as the next.
-    fn learn(self: *Splitter, in: Entered) Error!void {
-        const Kind = enum { variable, function, alias };
-        const Seen = struct { kind: Kind, defined: bool, of: u64 = 0, name: Place, link: u64, calling_convention: u64 = 0 };
-        var records: std.ArrayList(Seen) = .empty;
-        var abbreviations: bitstream.Abbreviations = .{ .arena = self.arena };
+    /// The names of the file's variables, functions and aliases in the parts.
+    pub fn namesOfAll(self: *const Splitter) Allocator.Error![]const []const u8 {
+        const all = try self.arena.alloc([]const u8, self.named.items.len);
+        for (all, 0..) |*name, value| name.* = self.nameOf(value);
+        return all;
+    }
+
+    fn nameOf(self: *const Splitter, value: usize) []const u8 {
+        const name = self.named.items[value].name;
+        return self.names.?.text[@intCast(name.at)..][0..@intCast(name.len)];
+    }
+
+    // ---- What the file has ----
+
+    /// The walk over the module: where the entries of its tables are. The bodies are only
+    /// counted.
+    fn learn(self: *Splitter) Error!void {
+        const in = self.module;
         while (true) {
             if (self.reader.at >= in.end) return error.Malformed;
+            const start = self.reader.at;
             const id = self.reader.bits(in.width);
             switch (id) {
-                0 => break,
+                0 => return,
                 1 => {
-                    const inner = try self.enter();
-                    if (inner.block == block.function) try self.sizes.append(self.arena, inner.end - self.reader.at);
-                    if (inner.block == block.constants) try self.constants(inner, records.items.len);
+                    const inner = try enter(&self.reader);
+                    // A table is read before the first body that uses it.
+                    if (inner.block != block.function and self.bodies.items.len > 0) return error.UnknownTable;
+                    switch (inner.block) {
+                        block.types => try self.learnTypes(inner),
+                        block.groups => try self.learnGroups(inner),
+                        block.lists => {
+                            try self.begin(&self.lists, inner, .lists);
+                            while (try self.nextOf(&self.lists)) |next| try self.lists.at.append(self.arena, next[0]);
+                        },
+                        block.constants => try self.learnConstants(inner),
+                        block.metadata => try self.learnMetadata(inner),
+                        block.abbreviations, block.told, block.metadata_kinds, block.scopes => {
+                            if (inner.block == block.abbreviations) try self.learnAbbreviations(inner);
+                            try self.pieces.append(self.arena, .{ .what = .block, .at = start });
+                        },
+                        block.function => {
+                            if (self.bodies.items.len == 0) try self.pieces.append(self.arena, .{ .what = .bodies });
+                            try self.bodies.append(self.arena, .{ .in = inner });
+                        },
+                        else => return error.UnknownTable,
+                    }
                     self.reader.at = inner.end;
                 },
-                2 => try abbreviations.define(&self.reader),
+                2 => try self.abbreviations.define(&self.reader),
                 else => {
-                    try abbreviations.read(&self.reader, id, self.arena, &self.fields);
-                    const values = self.fields.items[1..];
+                    try self.abbreviations.read(&self.reader, id, self.arena, &self.fields);
                     switch (self.fields.items[0]) {
-                        module_code.function => {
-                            if (values.len != function_field.count) return error.Malformed;
-                            try records.append(self.arena, .{
-                                .kind = .function,
-                                .defined = values[function_field.is_declaration] == 0,
-                                .name = .{ .at = values[0], .len = values[1] },
-                                .link = values[function_field.linkage],
-                                .calling_convention = values[function_field.calling_convention],
-                            });
+                        module_code.function, module_code.variable, module_code.alias => try self.learnNamed(start),
+                        module_code.section => try self.sections.append(self.arena, start),
+                        module_code.version, module_code.triple, module_code.data_layout, module_code.source, module_code.assembly => {
+                            try self.pieces.append(self.arena, .{ .what = .record, .at = start });
                         },
-                        module_code.variable => {
-                            if (values.len != variable_field.count) return error.Malformed;
-                            const value = values[variable_field.value];
-                            try records.append(self.arena, .{
-                                .kind = .variable,
-                                .defined = value != 0,
-                                .of = value -| 1,
-                                .name = .{ .at = values[0], .len = values[1] },
-                                .link = values[variable_field.linkage],
-                            });
-                        },
-                        module_code.alias => {
-                            if (values.len != alias_field.count) return error.Malformed;
-                            try records.append(self.arena, .{
-                                .kind = .alias,
-                                .defined = true,
-                                .of = values[alias_field.named],
-                                .name = .{ .at = values[0], .len = values[1] },
-                                .link = values[alias_field.linkage],
-                            });
-                        },
-                        module_code.function_places, module_code.sections_to_keep_one_of => return error.UnknownTable,
-                        else => {},
+                        else => return error.UnknownTable,
                     }
                 },
             }
         }
-
-        var all: u64 = 0;
-        for (self.sizes.items) |size| all += size;
-        try self.bodies.ensureTotalCapacityPrecise(self.arena, self.sizes.items.len);
-        var before: u64 = 0;
-        for (self.sizes.items) |size| {
-            self.bodies.appendAssumeCapacity(@intCast(@min(self.parts - 1, @as(u128, before) * self.parts / @max(1, all))));
-            before += size;
-        }
-        try self.named.ensureTotalCapacityPrecise(self.arena, records.items.len);
-        var function: usize = 0;
-        for (records.items) |r| {
-            const private = r.defined and r.kind != .alias and (r.link == linkage.internal or r.link == linkage.private);
-            if (r.kind != .function) {
-                self.named.appendAssumeCapacity(.{ .kind = .variable, .part = nowhere, .name = r.name, .private = private });
-                continue;
-            }
-            self.named.appendAssumeCapacity(.{ .kind = .function, .part = nowhere, .calling_convention = r.calling_convention, .name = r.name, .private = private });
-            if (!r.defined) continue;
-            if (function >= self.bodies.items.len) return error.Malformed;
-            self.named.items[self.named.items.len - 1].part = self.bodies.items[function];
-            function += 1;
-        }
-        if (function != self.bodies.items.len) return error.Malformed;
-        // The variables, now that a function's part is known.
-        var next: u32 = 0;
-        for (records.items, self.named.items) |r, *n| if (r.kind == .variable and r.defined) {
-            if (self.block_of.get(r.of)) |owner| {
-                if (owner >= self.named.items.len or self.named.items[@intCast(owner)].kind != .function) return error.Malformed;
-                n.part = self.named.items[@intCast(owner)].part;
-                if (n.part == nowhere) return error.Malformed;
-            } else if (r.name.len == 0) {
-                n.part = everywhere;
-            } else {
-                n.part = next;
-                next = (next + 1) % self.parts;
-            }
-        };
-        // An alias is where what it names is; it may name one that follows it.
-        for (records.items, self.named.items) |r, *n| if (r.kind == .alias) {
-            if (r.of >= records.items.len or records.items[@intCast(r.of)].kind == .alias) return error.UnknownAlias;
-            n.* = self.named.items[@intCast(r.of)];
-            n.name = r.name;
-            n.private = false;
-            if (n.part == everywhere or n.part == nowhere) return error.UnknownAlias;
-        };
     }
 
-    /// Finds the constants that name a block of a function. `first`: the value number
-    /// of the first of them.
-    fn constants(self: *Splitter, in: Entered, first: usize) Error!void {
-        const code = struct {
-            const set_type = 1;
-            const aggregate = 7;
-            const cast = 11;
-            const block_address = 21;
+    /// The record in `fields`, of a function, a variable or an alias.
+    fn learnNamed(self: *Splitter, start: usize) Error!void {
+        // Their numbers come before those of the constants.
+        if (self.constants.in != null) return error.UnknownTable;
+        if (self.named.items.len == 0) try self.pieces.append(self.arena, .{ .what = .globals });
+        const values = self.fields.items[1..];
+        const count: usize, const link: usize, const kind: @FieldType(Named, "kind") = switch (self.fields.items[0]) {
+            module_code.function => .{ function_field.count, function_field.linkage, .function },
+            module_code.variable => .{ variable_field.count, variable_field.linkage, .variable },
+            else => .{ alias_field.count, alias_field.linkage, .alias },
         };
-        const Made = struct { value: u64, of: []const u64 };
-        var made: std.ArrayList(Made) = .empty;
-        var abbreviations: bitstream.Abbreviations = .{ .arena = self.arena };
-        var value: u64 = first;
-        const known = self.block_of.count();
+        if (values.len != count) return error.Malformed;
+        const defined = switch (kind) {
+            .function => values[function_field.is_declaration] == 0,
+            .variable => values[variable_field.value] != 0,
+            .alias => true,
+        };
+        try self.named.append(self.arena, .{
+            .kind = kind,
+            .at = start,
+            // Which one, once all of them are known.
+            .part = if (defined) everywhere else nowhere,
+            .of = switch (kind) {
+                .function => 0,
+                .variable => values[variable_field.value] -| 1,
+                .alias => values[alias_field.named],
+            },
+            .calling_convention = if (kind == .function) values[function_field.calling_convention] else 0,
+            .name = .{ .at = values[0], .len = values[1] },
+            .private = defined and kind != .alias and (values[link] == linkage.internal or values[link] == linkage.private),
+            .constant = kind == .variable and values[variable_field.constant] & 1 == 1 and values[variable_field.unnamed_address] != 0,
+        });
+    }
+
+    /// Begins to read the block of a table, which the file has once.
+    fn begin(self: *Splitter, table: *Table, in: Entered, what: @FieldType(Piece, "what")) Error!void {
+        if (table.in != null) return error.UnknownTable;
+        table.in = in;
+        try self.pieces.append(self.arena, .{ .what = what });
+    }
+
+    /// Passes over the next record of `table`. Where it begins, and its code; null at the end.
+    fn nextOf(self: *Splitter, table: *Table) Error!?struct { usize, u64 } {
+        const in = table.in.?;
         while (true) {
             if (self.reader.at >= in.end) return error.Malformed;
+            const start = self.reader.at;
             const id = self.reader.bits(in.width);
             switch (id) {
-                0 => break,
-                1 => return error.Malformed,
-                2 => try abbreviations.define(&self.reader),
-                else => {
-                    try abbreviations.read(&self.reader, id, self.arena, &self.fields);
-                    const values = self.fields.items[1..];
-                    switch (self.fields.items[0]) {
-                        code.set_type => continue,
-                        code.block_address => {
-                            if (values.len < 2) return error.Malformed;
-                            try self.block_of.put(self.arena, value, values[1]);
-                        },
-                        code.aggregate => try made.append(self.arena, .{ .value = value, .of = try self.arena.dupe(u64, values) }),
-                        code.cast => if (values.len >= 3) try made.append(self.arena, .{ .value = value, .of = try self.arena.dupe(u64, values[2..3]) }),
-                        else => {},
-                    }
-                    value += 1;
-                },
+                0 => return null,
+                1 => return error.UnknownTable,
+                2 => try table.abbreviations.define(&self.reader),
+                else => return .{ start, try table.abbreviations.pass(&self.reader, id) },
             }
         }
-        if (self.block_of.count() == known) return;
+    }
+
+    /// The record at `at` of a table that is being learnt.
+    pub fn again(self: *Splitter, table: *Table, at: usize) Error![]u64 {
+        const here = self.reader.at;
+        defer self.reader.at = here;
+        self.reader.at = at;
+        try table.abbreviations.read(&self.reader, self.reader.bits(table.in.?.width), self.arena, &self.entry);
+        return self.entry.items;
+    }
+
+    fn learnTypes(self: *Splitter, in: Entered) Error!void {
+        const code = records.type_code;
+        try self.begin(&self.types, in, .types);
+        var name: ?usize = null;
+        while (try self.nextOf(&self.types)) |next| {
+            const at, const of = next;
+            if (of == code.count) continue;
+            if (of == code.structure_name) {
+                if (name != null) return error.Malformed;
+                name = at;
+                continue;
+            }
+            try self.types.at.append(self.arena, name orelse at);
+            name = null;
+            try self.kinds.append(self.arena, switch (of) {
+                code.nothing => .{ .kind = .nothing },
+                code.metadata => .{ .kind = .metadata },
+                code.function => try self.learnFunctionType(try self.again(&self.types, at)),
+                else => .{},
+            });
+        }
+        if (name != null) return error.Malformed;
+    }
+
+    fn learnFunctionType(self: *Splitter, values: []const u64) Error!Type {
+        if (values.len < 3) return error.Malformed;
+        const result = values[2];
+        const arguments = values[3..];
+        // What it is made of stands before it.
+        const known = self.kinds.items;
+        if (result >= known.len) return error.UnknownTable;
+        var metadata: ?[]bool = null;
+        for (arguments, 0..) |of, i| {
+            if (of >= known.len) return error.UnknownTable;
+            if (known[@intCast(of)].kind != .metadata) continue;
+            if (metadata == null) {
+                metadata = try self.arena.alloc(bool, arguments.len);
+                @memset(metadata.?, false);
+            }
+            metadata.?[i] = true;
+        }
+        return .{ .kind = .function, .makes_value = known[@intCast(result)].kind != .nothing, .arguments = @intCast(arguments.len), .metadata = metadata };
+    }
+
+    fn learnGroups(self: *Splitter, in: Entered) Error!void {
+        try self.begin(&self.groups, in, .groups);
+        while (try self.nextOf(&self.groups)) |next| {
+            // A set is named by the number in its record: Zig counts them.
+            const values = try self.again(&self.groups, next[0]);
+            if (values.len < 2 or values[1] != self.groups.at.items.len) return error.UnknownTable;
+            try self.groups.at.append(self.arena, next[0]);
+        }
+    }
+
+    fn learnConstants(self: *Splitter, in: Entered) Error!void {
+        const code = records.constant_code;
+        try self.begin(&self.constants, in, .constants);
+        const first = self.named.items.len;
+        var type_of: ?u32 = null;
+        var made: std.ArrayList(u32) = .empty;
+        while (try self.nextOf(&self.constants)) |next| {
+            const at, const of = next;
+            const index: u32 = @intCast(self.constants.at.items.len);
+            switch (of) {
+                code.set_type => {
+                    const values = try self.again(&self.constants, at);
+                    if (values.len != 2 or values[1] >= self.kinds.items.len) return error.Malformed;
+                    type_of = @intCast(values[1]);
+                    continue;
+                },
+                code.block_address => {
+                    const values = try self.again(&self.constants, at);
+                    if (values.len < 3) return error.Malformed;
+                    try self.block_of.put(self.arena, first + index, values[2]);
+                },
+                code.aggregate, code.cast => try made.append(self.arena, index),
+                else => {},
+            }
+            try self.constants.at.append(self.arena, at);
+            try self.typed.append(self.arena, type_of orelse return error.Malformed);
+        }
         // What is made of such a constant names the block too, until nothing changes.
-        var changed = true;
+        var changed = self.block_of.count() > 0;
         while (changed) {
             changed = false;
-            for (made.items) |m| {
-                if (self.block_of.contains(m.value)) continue;
-                for (m.of) |of| if (self.block_of.get(of)) |function| {
-                    try self.block_of.put(self.arena, m.value, function);
+            for (made.items) |index| {
+                if (self.block_of.contains(first + index)) continue;
+                try self.read(&self.constants, index);
+                const values = self.entry.items;
+                const names = if (values[0] == code.aggregate) values[1..] else if (values.len > 3) values[3..4] else return error.Malformed;
+                for (names) |value| if (self.block_of.get(value)) |function| {
+                    try self.block_of.put(self.arena, first + index, function);
                     changed = true;
                     break;
                 };
@@ -512,110 +752,629 @@ pub const Splitter = struct {
         }
     }
 
-    /// The second walk: the module again, into the part.
-    fn moduleAgain(self: *Splitter, in: Entered) Error!void {
-        const w = &self.out;
-        const head = try enterBlock(w, block.module, in.width);
-        var abbreviations: bitstream.Abbreviations = .{ .arena = self.arena };
-        var body: usize = 0;
-        var value: usize = 0;
+    fn learnMetadata(self: *Splitter, in: Entered) Error!void {
+        const code = records.metadata_code;
+        try self.begin(&self.metadata, in, .metadata);
+        var unit: ?u64 = null;
+        while (try self.nextOf(&self.metadata)) |next| {
+            const at, const of = next;
+            switch (of) {
+                code.strings => {
+                    if (self.texts.items.len > 0 or self.metadata.at.items.len > 0) return error.UnknownTable;
+                    var reader: Reader = .{ .bytes = self.reader.bytes, .at = at };
+                    self.texts_abbreviation = reader.bits(in.width);
+                    try self.learnTexts(try self.again(&self.metadata, at), self.metadata.abbreviations.blob);
+                },
+                code.name, code.named => try self.named_metadata.append(self.arena, at),
+                code.of_global => {
+                    const values = try self.again(&self.metadata, at);
+                    if (values.len < 2 or values[1] >= self.named.items.len) return error.Malformed;
+                    self.named.items[@intCast(values[1])].attachment = at;
+                    // Zig gives each one thing: what is known of it for a debugger.
+                    if (values.len != 4) return error.UnknownTable;
+                    try self.variable_of.put(self.arena, values[3], @intCast(values[1]));
+                },
+                else => {
+                    if (of == code.unit) {
+                        const values = try self.again(&self.metadata, at);
+                        if (unit != null or values.len <= records.unit_field.variables) return error.UnknownTable;
+                        unit = values[records.unit_field.variables];
+                    }
+                    try self.metadata.at.append(self.arena, at);
+                },
+            }
+        }
+        if (unit) |list| self.variables = std.math.sub(u64, list, 1) catch null;
+    }
+
+    /// Where each of the texts in the metadata is: in `blob` their lengths come first, in pieces
+    /// of six bits.
+    fn learnTexts(self: *Splitter, values: []const u64, blob: @FieldType(bitstream.Abbreviations, "blob")) Error!void {
+        if (values.len != 3 or values[2] > blob.to - blob.from) return error.Malformed;
+        var lengths: Reader = .{ .bytes = self.reader.bytes, .at = blob.from * 8 };
+        var at = blob.from + @as(usize, @intCast(values[2]));
+        while (self.texts.items.len < values[1]) {
+            const length = try lengths.vbr(6);
+            if (length > blob.to - at or lengths.at > blob.to * 8) return error.Malformed;
+            try self.texts.append(self.arena, .{ .at = at, .len = length });
+            at += @intCast(length);
+        }
+    }
+
+    /// The block with the abbreviations of the blocks inside a body.
+    fn learnAbbreviations(self: *Splitter, in: Entered) Error!void {
+        var of: ?u64 = null;
+        var others: bitstream.Abbreviations = .{ .arena = self.arena };
         while (true) {
-            const start = self.reader.at;
-            const id = self.reader.bits(in.width);
+            if (self.reader.at >= in.end) return error.Malformed;
+            switch (self.reader.bits(in.width)) {
+                0 => return,
+                2 => try (switch (of orelse return error.Malformed) {
+                    block.function => &self.of_bodies,
+                    block.names_in_body => &self.of_names,
+                    block.metadata => &self.of_metadata,
+                    block.metadata_of_instructions => &self.of_attachments,
+                    else => &others,
+                }).define(&self.reader),
+                // Which block those after it are for.
+                3 => {
+                    if (try self.reader.vbr(6) != 1 or try self.reader.vbr(6) != 1) return error.UnknownTable;
+                    of = try self.reader.vbr(6);
+                },
+                else => return error.UnknownTable,
+            }
+        }
+    }
+
+    /// The bodies stand in the order of the functions that are defined.
+    fn pair(self: *Splitter) Error!void {
+        var body: usize = 0;
+        for (self.named.items, 0..) |*n, value| if (n.kind == .function and n.part != nowhere) {
+            if (body >= self.bodies.items.len) return error.Malformed;
+            self.bodies.items[body].of = @intCast(value);
+            n.of = body;
+            body += 1;
+        };
+        if (body != self.bodies.items.len) return error.Malformed;
+    }
+
+    /// Which part each function, variable and alias belongs to: a function by the name of what
+    /// it is in, so that those which call each other are often together, and a variable by its
+    /// own. Nothing else of the program has a say in it.
+    fn deal(self: *Splitter) Error!void {
+        const named = self.named.items;
+        for (self.bodies.items) |*b| {
+            b.part = self.partOf(outerOf(self.nameOf(b.of)));
+            named[b.of].part = b.part;
+        }
+        for (named, 0..) |*n, value| if (n.kind == .variable and n.part != nowhere) {
+            if (self.block_of.get(n.of)) |owner| {
+                if (owner >= named.len or named[@intCast(owner)].kind != .function) return error.Malformed;
+                n.part = named[@intCast(owner)].part;
+                if (n.part == nowhere) return error.Malformed;
+            } else if (n.name.len == 0) {
+                // A constant, and nobody asks whether two of them are one.
+                if (!n.constant) return error.CopyWouldDiffer;
+            } else n.part = self.partOf(self.nameOf(value));
+        };
+        // An alias is where what it names is; it may name one that follows it.
+        for (named) |*n| if (n.kind == .alias) {
+            if (n.of >= named.len or named[@intCast(n.of)].kind == .alias) return error.UnknownAlias;
+            n.part = named[@intCast(n.of)].part;
+            if (n.part == everywhere or n.part == nowhere) return error.UnknownAlias;
+        };
+    }
+
+    fn partOf(self: *const Splitter, name: []const u8) u32 {
+        return @intCast(std.hash.Wyhash.hash(0, name) % self.parts);
+    }
+
+    /// The name of what a function is in: up to the last `.` that is not between brackets.
+    fn outerOf(name: []const u8) []const u8 {
+        var open: usize = 0;
+        var i = name.len;
+        while (i > 0) {
+            i -= 1;
+            switch (name[i]) {
+                ')' => open += 1,
+                '(' => open -|= 1,
+                '.' => if (open == 0) return name[0..i],
+                else => {},
+            }
+        }
+        return name;
+    }
+
+    // ---- What the part needs ----
+
+    /// Takes all that the part defines, and all that it names.
+    fn gather(self: *Splitter) Error!void {
+        // The functions first, in the order of the bodies.
+        for (self.bodies.items) |b| if (b.part == self.number) try self.use(.{ .kind = .value, .id = b.of }, 0);
+        for (self.named.items, 0..) |n, value| if (n.kind != .function and n.part == self.number) {
+            try self.use(.{ .kind = .value, .id = value }, 0);
+            try self.use(.{ .kind = .value, .id = n.of }, 0);
+        };
+        for (self.bodies.items) |b| if (b.part == self.number) try self.walk(b, false);
+        for (self.named_metadata.items) |at| {
+            _ = try self.readMetadata(at);
+            try records.ofMetadata(self.entry.items, self);
+            try self.useAll(0, 0);
+        }
+        // What was taken may name more: the values of the constants without a name, and the
+        // metadata.
+        var next: usize = 0;
+        while (true) if (self.waiting.pop()) |value| {
+            try self.use(.{ .kind = .value, .id = self.named.items[value].of }, 0);
+        } else if (next < self.mine.metadata.taken.items.len) {
+            _ = try self.readNode(self.mine.metadata.taken.items[next]);
+            try records.ofMetadata(self.entry.items, self);
+            try self.useAll(0, 0);
+            next += 1;
+        } else break;
+    }
+
+    /// Takes what is in the stack from `first` on.
+    fn useAll(self: *Splitter, first: usize, depth: u32) Error!void {
+        const last = self.stack.items.len;
+        for (first..last) |i| try self.use(self.stack.items[i], depth);
+        self.stack.shrinkRetainingCapacity(first);
+    }
+
+    /// Takes an entry of a table, after all that its record names. What is in a function or
+    /// a variable is not looked at here: they may name each other in a circle.
+    fn use(self: *Splitter, r: Reference, depth: u32) Error!void {
+        if (r.kind == .metadata) return self.useMetadata(r.id);
+        const numbers, const id = switch (r.kind) {
+            .type => .{ &self.mine.types, r.id },
+            .group => .{ &self.mine.groups, r.id },
+            .list => .{ &self.mine.lists, r.id },
+            .value => if (r.id < self.named.items.len) .{ &self.mine.globals, r.id } else .{ &self.mine.constants, r.id - self.named.items.len },
+            .metadata => unreachable,
+        };
+        if (try numbers.get(id) != null) return;
+        if (depth > deepest) return error.Malformed;
+        const first = self.stack.items.len;
+        errdefer self.stack.shrinkRetainingCapacity(first);
+        switch (r.kind) {
+            .type => {
+                try self.readType(id);
+                try records.ofType(self.entry.items, self);
+            },
+            .group => {
+                try self.read(&self.groups, id);
+                try records.ofGroup(self.entry.items, self);
+            },
+            .list => {
+                try self.read(&self.lists, id);
+                try records.ofList(self.entry.items, self);
+            },
+            .value => if (numbers == &self.mine.constants) {
+                try self.stack.append(self.arena, .{ .kind = .type, .id = self.typed.items[@intCast(id)] });
+                self.reader.at = self.constants.at.items[@intCast(id)];
+                if (records.isOfOthers(try self.constants.abbreviations.code(self.reader, self.constants.in.?.width))) {
+                    try self.read(&self.constants, id);
+                    try records.ofConstant(self.entry.items, self);
+                }
+            } else {
+                const n = self.named.items[@intCast(id)];
+                if (n.part == everywhere) try self.waiting.append(self.arena, @intCast(id));
+                self.reader.at = n.at;
+                try self.abbreviations.read(&self.reader, self.reader.bits(self.module.width), self.arena, &self.entry);
+                const values = self.entry.items[1..];
+                try self.one(.type, &values[type_field]);
+                if (n.kind == .function) try self.one(.attributes, &values[function_field.attributes]);
+                if (self.hasAttachment(n)) {
+                    _ = try self.readMetadata(n.attachment);
+                    try self.one(.metadata, &self.entry.items[3]);
+                }
+            },
+            .metadata => unreachable,
+        }
+        try self.useAll(first, depth + 1);
+        try numbers.take(self.arena, id);
+    }
+
+    /// Takes one of the metadata. What it names is taken later: they name each other in circles.
+    fn useMetadata(self: *Splitter, id: u64) Error!void {
+        const texts = self.texts.items.len;
+        const numbers, const index = if (id < texts) .{ &self.mine.texts, id } else .{ &self.mine.metadata, id - texts };
+        if (try numbers.get(index) == null) try numbers.take(self.arena, index);
+    }
+
+    /// Whether the part says which metadata `n` has: where it is defined, or nowhere.
+    fn hasAttachment(self: *const Splitter, n: Named) bool {
+        return n.attachment != 0 and (n.part == self.number or n.part == nowhere or n.part == everywhere);
+    }
+
+    /// For records.zig, in a table: what an entry names is taken once its record was read.
+    pub fn one(self: *Splitter, kind: records.Kind, number: *u64) Error!void {
+        if (try reference(kind, number.*)) |r| try self.stack.append(self.arena, r);
+    }
+
+    /// Reads entry `id` of a table into `entry`.
+    fn read(self: *Splitter, table: *Table, id: u64) Error!void {
+        if (id >= table.at.items.len) return error.Malformed;
+        self.reader.at = table.at.items[@intCast(id)];
+        try table.abbreviations.read(&self.reader, self.reader.bits(table.in.?.width), self.arena, &self.entry);
+    }
+
+    /// The same for a type. A name of its own stands before it.
+    pub fn readType(self: *Splitter, id: u64) Error!void {
+        try self.read(&self.types, id);
+        if (self.entry.items[0] == records.type_code.structure_name) try self.types.abbreviations.read(&self.reader, self.reader.bits(self.types.in.?.width), self.arena, &self.entry);
+    }
+
+    /// Reads a record of the metadata's block into `entry`. Its abbreviation.
+    fn readMetadata(self: *Splitter, at: usize) Error!u64 {
+        self.reader.at = at;
+        const abbreviation = self.reader.bits(self.metadata.in.?.width);
+        try self.metadata.abbreviations.read(&self.reader, abbreviation, self.arena, &self.entry);
+        return abbreviation;
+    }
+
+    /// The same for one of the metadata, without what other parts say of the program: its
+    /// enumerations are in the first part, and a variable where it is defined.
+    fn readNode(self: *Splitter, node: u32) Error!u64 {
+        const abbreviation = try self.readMetadata(self.metadata.at.items[node]);
+        const values = self.entry.items;
+        if (values[0] == records.metadata_code.unit and self.number != 0) values[records.unit_field.enumerations] = 0;
+        if (self.variables == @as(u64, node) + self.texts.items.len) {
+            if (values[0] != records.metadata_code.tuple) return error.UnknownTable;
+            var kept: usize = 1;
+            for (values[1..]) |one_more| {
+                const part_of_it = if (self.variable_of.get(one_more -| 1)) |variable| self.named.items[variable].part else nowhere;
+                if (part_of_it != self.number and (part_of_it < self.parts or self.number != 0)) continue;
+                values[kept] = one_more;
+                kept += 1;
+            }
+            self.entry.shrinkRetainingCapacity(kept);
+        }
+        return abbreviation;
+    }
+
+    // ---- The bodies ----
+
+    /// Walks over a body, to take what it names or to write it with the part's numbers.
+    fn walk(self: *Splitter, b: Body, writes: bool) Error!void {
+        const w = &self.out;
+        // The body's own values have the numbers after all of the module's, its arguments first.
+        const kind = try self.typeOfFunction(b.of);
+        const first = self.firstOfBody();
+        var visitor: InBody = .{ .splitter = self, .writes = writes, .first = first, .part_first = self.mine.globals.count() + self.mine.constants.count(), .next = first + kind.arguments };
+
+        const head = if (writes) try enterBlock(w, self.module.width, block.function, b.in.width) else 0;
+        self.reader.at = b.in.at;
+        while (true) {
+            if (self.reader.at >= b.in.end) return error.Malformed;
+            const id = self.reader.bits(b.in.width);
             switch (id) {
                 0 => break,
                 1 => {
-                    const inner = try self.enter();
-                    // The bits of the block's head may stand elsewhere in a word, its
-                    // body is on one.
-                    const words = (inner.end - self.reader.at) / 32;
-                    const text = self.reader.slice(self.reader.at, inner.end);
-                    if (inner.block != block.function or self.bodies.items[body] == self.number) try enterCopy(w, in.width, inner, words, text);
-                    if (inner.block == block.function) body += 1;
+                    const inner = try enter(&self.reader);
+                    switch (inner.block) {
+                        block.metadata => try self.walkMetadata(b.in.width, inner, &self.of_metadata, &visitor),
+                        block.metadata_of_instructions => try self.walkMetadata(b.in.width, inner, &self.of_attachments, &visitor),
+                        // Blocks have the same numbers everywhere.
+                        block.names_in_body => if (writes) {
+                            try copyBlock(w, &self.reader, b.in.width, inner);
+                        } else try self.onlyBlocksHaveNames(inner),
+                        else => return error.UnknownTable,
+                    }
                     self.reader.at = inner.end;
                 },
-                2 => {
-                    try abbreviations.define(&self.reader);
-                    try w.copy(&self.reader, start, self.reader.at);
-                },
+                2 => return error.UnknownTable,
                 else => {
-                    try abbreviations.read(&self.reader, id, self.arena, &self.fields);
-                    const code = self.fields.items[0];
-                    const values = self.fields.items[1..];
-                    switch (code) {
-                        module_code.function, module_code.variable, module_code.alias => {
-                            const named = self.named.items[value];
-                            value += 1;
-                            values[0] = named.name.at;
-                            values[1] = named.name.len;
-                            switch (code) {
-                                module_code.function => try self.functionRecord(in.width, values, named),
-                                module_code.variable => try self.variableRecord(in.width, values, named),
-                                else => try self.aliasRecord(in.width, values, named),
-                            }
-                        },
-                        // Assembly of the file's own is in the program once.
-                        module_code.assembly => if (self.number == 0) try w.copy(&self.reader, start, self.reader.at),
-                        else => try w.copy(&self.reader, start, self.reader.at),
-                    }
+                    try self.of_bodies.read(&self.reader, id, self.arena, &self.fields);
+                    const here = self.reader.at;
+                    const values = self.fields.items;
+                    const made = try self.madeBy(values);
+                    try records.ofBody(values, made.metadata, &visitor);
+                    if (writes) try self.of_bodies.write(w, b.in.width, id, values);
+                    visitor.next += @intFromBool(made.a_value);
+                    self.reader.at = here;
                 },
+            }
+        }
+        if (writes) try leaveBlock(w, b.in.width, head);
+    }
+
+    /// The values that a body's metadata are about, or which metadata its instructions have.
+    fn walkMetadata(self: *Splitter, outer: u7, in: Entered, abbreviations: *bitstream.Abbreviations, visitor: *InBody) Error!void {
+        const w = &self.out;
+        const head = if (visitor.writes) try enterBlock(w, outer, in.block, in.width) else 0;
+        while (true) {
+            if (self.reader.at >= in.end) return error.Malformed;
+            const id = self.reader.bits(in.width);
+            if (id == 0) break;
+            if (id < 3) return error.UnknownTable;
+            try abbreviations.read(&self.reader, id, self.arena, &self.fields);
+            const here = self.reader.at;
+            const code = self.fields.items[0];
+            if (code != @as(u64, if (in.block == block.metadata) records.metadata_code.value else records.metadata_code.attachment)) return error.UnknownTable;
+            try records.ofMetadata(self.fields.items, visitor);
+            if (visitor.writes) try abbreviations.write(w, in.width, id, self.fields.items);
+            self.reader.at = here;
+        }
+        if (visitor.writes) try leaveBlock(w, in.width, head);
+    }
+
+    /// Refuses names of a body's values: they would need the part's numbers.
+    fn onlyBlocksHaveNames(self: *Splitter, in: Entered) Error!void {
+        while (true) {
+            if (self.reader.at >= in.end) return error.Malformed;
+            const id = self.reader.bits(in.width);
+            if (id == 0) return;
+            if (id < 3) return error.UnknownTable;
+            try self.of_names.read(&self.reader, id, self.arena, &self.fields);
+            if (self.fields.items[0] != name_of_block) return error.UnknownTable;
+        }
+    }
+
+    /// The number of the first value that a body has for itself.
+    pub fn firstOfBody(self: *const Splitter) u32 {
+        return @intCast(self.named.items.len + self.constants.at.items.len);
+    }
+
+    pub fn typeOfFunction(self: *Splitter, value: usize) Error!Type {
+        try self.readAt(self.named.items[value].at);
+        return self.functionType(self.fields.items[1 + type_field]);
+    }
+
+    /// Whether an instruction makes a value, and which arguments of a call are metadata.
+    pub fn madeBy(self: *const Splitter, values: []const u64) Error!struct { a_value: bool, metadata: ?[]const bool = null } {
+        if (values[0] != records.body_code.call) return .{ .a_value = records.makesValue(values[0]) };
+        const called = try self.functionType(values[try records.calledType(values)]);
+        return .{ .a_value = called.makes_value, .metadata = called.metadata };
+    }
+
+    fn functionType(self: *const Splitter, id: u64) Error!Type {
+        if (id >= self.kinds.items.len or self.kinds.items[@intCast(id)].kind != .function) return error.Malformed;
+        return self.kinds.items[@intCast(id)];
+    }
+
+    // ---- What is written ----
+
+    fn writeModule(self: *Splitter) Error!void {
+        const w = &self.out;
+        const width = self.module.width;
+        const head = try enterBlock(w, 2, block.module, width);
+        for (self.pieces.items) |piece| switch (piece.what) {
+            .record => {
+                try self.readAt(piece.at);
+                // Assembly of the file's own is in the program once.
+                if (self.fields.items[0] != module_code.assembly or self.number == 0) try record(w, width, self.fields.items);
+            },
+            .block => {
+                self.reader.at = piece.at + width;
+                const inner = try enter(&self.reader);
+                try copyBlock(w, &self.reader, width, inner);
+            },
+            .types => try self.writeTypes(),
+            .groups => {
+                const in = self.groups.in.?;
+                const inner_head = try enterBlock(w, width, in.block, in.width);
+                for (self.mine.groups.taken.items, 0..) |id, i| {
+                    try self.read(&self.groups, id);
+                    self.entry.items[1] = i;
+                    try records.ofGroup(self.entry.items, InTable{ .splitter = self });
+                    try record(w, in.width, self.entry.items);
+                }
+                try leaveBlock(w, in.width, inner_head);
+            },
+            .lists => {
+                const in = self.lists.in.?;
+                const inner_head = try enterBlock(w, width, in.block, in.width);
+                for (self.mine.lists.taken.items) |id| {
+                    try self.read(&self.lists, id);
+                    try records.ofList(self.entry.items, InTable{ .splitter = self });
+                    try record(w, in.width, self.entry.items);
+                }
+                try leaveBlock(w, in.width, inner_head);
+            },
+            .globals => {
+                for (self.sections.items) |at| {
+                    try self.readAt(at);
+                    try record(w, width, self.fields.items);
+                }
+                for (self.mine.globals.taken.items) |id| try self.writeNamed(id);
+            },
+            .constants => try self.writeConstants(),
+            .metadata => try self.writeMetadata(),
+            .bodies => for (self.bodies.items) |b| if (b.part == self.number) try self.walk(b, true),
+        };
+        try leaveBlock(w, width, head);
+    }
+
+    /// Reads a record of the module's own into `fields`.
+    pub fn readAt(self: *Splitter, at: usize) Error!void {
+        self.reader.at = at;
+        try self.abbreviations.read(&self.reader, self.reader.bits(self.module.width), self.arena, &self.fields);
+    }
+
+    fn writeTypes(self: *Splitter) Error!void {
+        const w = &self.out;
+        const in = self.types.in.?;
+        const head = try enterBlock(w, self.module.width, in.block, in.width);
+        try record(w, in.width, &.{ records.type_code.count, self.mine.types.count() });
+        for (self.mine.types.taken.items) |id| {
+            // Without its name, which says nothing to LLVM and has the compiler's numbers in it.
+            try self.readType(id);
+            try records.ofType(self.entry.items, InTable{ .splitter = self });
+            try record(w, in.width, self.entry.items);
+        }
+        try leaveBlock(w, in.width, head);
+    }
+
+    /// In the file's abbreviations: a program's texts are among them.
+    fn writeConstants(self: *Splitter) Error!void {
+        const w = &self.out;
+        const in = self.constants.in.?;
+        const head = try enterBlock(w, self.module.width, in.block, in.width);
+        try self.constants.abbreviations.writeDefinitions(w, in.width);
+        var type_of: ?u32 = null;
+        for (self.mine.constants.taken.items) |id| {
+            const of = self.typed.items[id];
+            if (type_of != of) {
+                var fields = [_]u64{ records.constant_code.set_type, of };
+                try records.ofConstant(&fields, InTable{ .splitter = self });
+                try record(w, in.width, &fields);
+                type_of = of;
+            }
+            const at = self.constants.at.items[id];
+            self.reader.at = at;
+            const code = try self.constants.abbreviations.code(self.reader, in.width);
+            const new_text = if (records.isText(code)) self.names.?.texts.get(id) else null;
+            const abbreviation = self.reader.bits(in.width);
+            if (records.isOfOthers(code) or new_text != null) {
+                try self.constants.abbreviations.read(&self.reader, abbreviation, self.arena, &self.entry);
+                if (new_text) |letters| {
+                    for (self.entry.items[1..], letters) |*letter, c| letter.* = c;
+                } else try records.ofConstant(self.entry.items, InTable{ .splitter = self });
+                try self.constants.abbreviations.write(w, in.width, abbreviation, self.entry.items);
+            } else {
+                _ = try self.constants.abbreviations.pass(&self.reader, abbreviation);
+                try w.copy(&self.reader, at, self.reader.at);
             }
         }
         try leaveBlock(w, in.width, head);
     }
 
-    fn enterCopy(w: *Writer, width: u7, inner: Entered, words: usize, text: []const u8) !void {
-        try w.bits(1, width);
-        try w.vbr(inner.block, 8);
-        try w.vbr(inner.width, 4);
-        try w.alignWord();
-        try w.bits(words, 32);
-        try w.alignWord();
-        try w.raw(text);
+    fn writeMetadata(self: *Splitter) Error!void {
+        const w = &self.out;
+        const in = self.metadata.in.?;
+        const abbreviations = &self.metadata.abbreviations;
+        const to: InTable = .{ .splitter = self };
+        const head = try enterBlock(w, self.module.width, in.block, in.width);
+        try abbreviations.writeDefinitions(w, in.width);
+        if (self.mine.texts.count() > 0) try self.writeTexts(in.width);
+        for (self.mine.metadata.taken.items) |node| {
+            const abbreviation = try self.readNode(node);
+            try records.ofMetadata(self.entry.items, to);
+            try abbreviations.write(w, in.width, abbreviation, self.entry.items);
+        }
+        for (self.named_metadata.items) |at| {
+            const abbreviation = try self.readMetadata(at);
+            try records.ofMetadata(self.entry.items, to);
+            try abbreviations.write(w, in.width, abbreviation, self.entry.items);
+        }
+        for (self.mine.globals.taken.items) |id| if (self.hasAttachment(self.named.items[id])) {
+            const abbreviation = try self.readMetadata(self.named.items[id].attachment);
+            try records.ofMetadata(self.entry.items, to);
+            try abbreviations.write(w, in.width, abbreviation, self.entry.items);
+        };
+        try leaveBlock(w, in.width, head);
     }
 
-    fn functionRecord(self: *Splitter, width: u7, values: []u64, named: Named) Error!void {
-        if (named.part != nowhere) {
-            self.counts.functions += 1;
-            try self.shared(values, function_field.name_length, function_field.linkage, function_field.visibility, function_field.preemption);
+    /// The texts of the metadata: how many, where the first begins, and in one piece their
+    /// lengths and then they.
+    fn writeTexts(self: *Splitter, width: u7) Error!void {
+        var bytes: Writer = .{ .gpa = self.arena, .bytes = self.together };
+        bytes.bytes.clearRetainingCapacity();
+        for (self.mine.texts.taken.items) |i| try bytes.vbr(self.texts.items[i].len, 6);
+        try bytes.alignWord();
+        const first = bytes.bytes.items.len;
+        for (self.mine.texts.taken.items) |i| {
+            const text = self.texts.items[i];
+            try bytes.raw(self.reader.bytes[@intCast(text.at)..][0..@intCast(text.len)]);
         }
-        if (named.part != self.number and named.part != nowhere) {
-            values[function_field.is_declaration] = 1;
-            values[function_field.linkage] = linkage.external;
-        }
-        try record(&self.out, width, module_code.function, values);
+        self.together = bytes.bytes;
+        try self.metadata.abbreviations.writeWithBlob(&self.out, width, self.texts_abbreviation, &.{ records.metadata_code.strings, self.mine.texts.count(), first }, self.together.items);
     }
 
-    fn variableRecord(self: *Splitter, width: u7, values: []u64, named: Named) Error!void {
-        if (named.part == everywhere) {
-            // A constant, and nobody asks whether two of them are one.
-            if (values[variable_field.constant] & 1 == 0 or values[variable_field.unnamed_address] == 0) return error.CopyWouldDiffer;
-            self.counts.copied += 1;
-        } else if (named.part != nowhere) {
-            self.counts.variables += 1;
-            try self.shared(values, variable_field.name_length, variable_field.linkage, variable_field.visibility, variable_field.preemption);
+    /// The record of a function, a variable or an alias, a declaration where another part
+    /// defines it.
+    fn writeNamed(self: *Splitter, id: u32) Error!void {
+        const n = self.named.items[id];
+        const w = &self.out;
+        const width = self.module.width;
+        const to: InTable = .{ .splitter = self };
+        try self.readAt(n.at);
+        const values = self.fields.items[1..];
+        const name = self.nameOf(id);
+        values[0] = self.text.items.len;
+        values[1] = name.len;
+        try self.text.appendSlice(self.arena, name);
+        try to.one(.type, &values[type_field]);
+        if (n.part == self.number and n.private) self.counts.made_visible += 1;
+        switch (n.kind) {
+            .function => {
+                try to.one(.attributes, &values[function_field.attributes]);
+                if (n.part != nowhere) try shared(values, function_field.linkage, function_field.visibility, function_field.preemption);
+                if (n.part == self.number) {
+                    self.counts.functions += 1;
+                } else if (n.part != nowhere) {
+                    values[function_field.is_declaration] = 1;
+                    values[function_field.linkage] = linkage.external;
+                }
+            },
+            .variable => {
+                if (n.part == everywhere) {
+                    self.counts.copied += 1;
+                } else if (n.part != nowhere) {
+                    try shared(values, variable_field.linkage, variable_field.visibility, variable_field.preemption);
+                }
+                if (n.part == self.number or n.part == everywhere) {
+                    if (n.part == self.number) self.counts.variables += 1;
+                    values[variable_field.value] = 1 + try self.valueOf(n.of);
+                } else if (n.part != nowhere) {
+                    values[variable_field.value] = 0;
+                    values[variable_field.linkage] = linkage.external;
+                }
+            },
+            .alias => {
+                const link = values[alias_field.linkage];
+                if (link != linkage.external and link != linkage.weak and link != linkage.weak_odr) return error.UnknownLinkage;
+                if (n.part == self.number) {
+                    self.counts.aliases += 1;
+                    try to.one(.value, &values[alias_field.named]);
+                } else {
+                    // Its fields: name, type, address space, the aliased, linkage, visibility,
+                    // DLL storage, thread-local, unnamed address, preemption.
+                    const of = self.named.items[@intCast(n.of)];
+                    const declared = [_]u64{ values[0], values[1], values[2] };
+                    return if (of.kind == .function) record(w, width, &([_]u64{module_code.function} ++ declared ++ .{
+                        of.calling_convention, 1, linkage.external, 0, 0, 0, values[6], 0, values[9], 0, values[7], 0, 0, 0, values[10], values[3],
+                    })) else record(w, width, &([_]u64{module_code.variable} ++ declared ++ .{
+                        (values[3] << 2) | 2, 0, linkage.external, 0, 0, values[6], values[8], values[9], 0, values[7], 0, 0, values[10],
+                    }));
+                }
+            },
         }
-        if (named.part != self.number and named.part != nowhere and named.part != everywhere) {
-            values[variable_field.value] = 0;
-            values[variable_field.linkage] = linkage.external;
-        }
-        try record(&self.out, width, module_code.variable, values);
+        try record(w, width, self.fields.items);
+    }
+
+    /// The part's number of a value of the module's.
+    fn valueOf(self: *const Splitter, id: u64) Error!u64 {
+        const globals = self.named.items.len;
+        if (id < globals) return try self.mine.globals.get(id) orelse return error.Malformed;
+        return self.mine.globals.count() + (try self.mine.constants.get(id - globals) orelse return error.Malformed);
+    }
+
+    /// The part's number of one of the metadata. The texts are first, and after them all
+    /// those of a body's own.
+    fn metadataOf(self: *const Splitter, id: u64) Error!u64 {
+        const texts = self.texts.items.len;
+        if (id < texts) return try self.mine.texts.get(id) orelse return error.Malformed;
+        const node = id - texts;
+        const nodes = self.metadata.at.items.len;
+        if (node >= nodes) return node - nodes + self.mine.texts.count() + self.mine.metadata.count();
+        return self.mine.texts.count() + (try self.mine.metadata.get(node) orelse return error.Malformed);
     }
 
     /// The record of one that is defined in one part and used in others: what was
     /// private to the file is hidden, and what may be left out where nobody uses it is
     /// kept, because its users are elsewhere.
-    fn shared(self: *Splitter, values: []u64, name: usize, link: usize, visibility: usize, preemption: usize) Error!void {
+    fn shared(values: []u64, link: usize, visibility: usize, preemption: usize) Error!void {
         switch (values[link]) {
             linkage.external, linkage.weak, linkage.weak_odr => {},
             linkage.linkonce => values[link] = linkage.weak,
             linkage.linkonce_odr => values[link] = linkage.weak_odr,
             linkage.internal, linkage.private => {
-                if (values[name] == 0) return error.PrivateWithoutName;
+                if (values[1] == 0) return error.PrivateWithoutName;
                 values[link] = linkage.external;
                 values[visibility] = hidden;
                 values[preemption] = dso_local;
-                self.counts.made_visible += 1;
             },
             else => return error.UnknownLinkage,
         }
@@ -641,75 +1400,92 @@ pub const Splitter = struct {
         }
         return if (found) abbreviations.blob else error.Malformed;
     }
+};
 
-    /// Makes the parts' table of the names from the file's: in the order of the values, and
-    /// what was private under a name that does not change with what else is in the program.
-    /// No two names may be one after it.
-    fn rename(self: *Splitter, table: []const u8) Error!void {
-        // How many names there were that are the same but for their numbers, by a hash:
-        // two of one hash have the count together, and still no number twice.
-        var met: std.AutoHashMapUnmanaged(u64, usize) = .empty;
-        var out: std.ArrayList(u8) = .empty;
-        try out.ensureTotalCapacity(self.arena, table.len + 4);
-        for (self.named.items) |*n| {
-            if (n.name.at > table.len or n.name.len > table.len - n.name.at) return error.Malformed;
-            const was = table[@intCast(n.name.at)..][0..@intCast(n.name.len)];
-            const start = out.items.len;
-            const first = if (n.private) nextNumber(was, 0) else null;
-            if (first == null) {
-                try out.appendSlice(self.arena, was);
-            } else {
-                var hash: std.hash.Wyhash = .init(0);
-                var from: usize = 0;
-                while (nextNumber(was, from)) |number| : (from = number.to) hash.update(was[from..number.from]);
-                hash.update(was[from..]);
-                const count = try met.getOrPut(self.arena, hash.final());
-                if (!count.found_existing) count.value_ptr.* = 0;
-                from = 0;
-                while (nextNumber(was, from)) |number| : (from = number.to) try out.print(self.arena, "{s}{d}", .{ was[from..number.from], count.value_ptr.* });
-                try out.appendSlice(self.arena, was[from..]);
-                count.value_ptr.* += 1;
-            }
-            n.name = .{ .at = start, .len = out.items.len - start };
-            const is = out.items[start..];
-            const at_sign = n.private and std.mem.indexOfScalar(u8, is, '@') != null;
-            if (at_sign) std.mem.replaceScalar(u8, is, '@', in_place_of_at);
-            if (at_sign or first != null) self.renamed += 1;
-        }
-        self.names = out.items;
-        var taken: std.StringHashMapUnmanaged(void) = .empty;
-        try taken.ensureTotalCapacity(self.arena, @intCast(self.named.items.len));
-        for (self.named.items) |n| if (n.name.len > 0) {
-            if (taken.getOrPutAssumeCapacity(out.items[@intCast(n.name.at)..][0..@intCast(n.name.len)]).found_existing) return error.NameTaken;
+/// How deep the entries of the tables may be in each other. A program's are not a tenth of
+/// that; those of a damaged file may be in themselves.
+pub const deepest = 1000;
+
+/// What a number in a record is a number of, when it is not none.
+fn reference(kind: records.Kind, number: u64) Error!?Reference {
+    return switch (kind) {
+        .type => .{ .kind = .type, .id = number },
+        .group => .{ .kind = .group, .id = number },
+        .value => .{ .kind = .value, .id = number },
+        .attributes => if (number == 0) null else .{ .kind = .list, .id = number - 1 },
+        .metadata => .{ .kind = .metadata, .id = number },
+        .metadata_or_none => if (number == 0) null else .{ .kind = .metadata, .id = number - 1 },
+        .back, .back_signed, .metadata_back => error.UnknownRecord,
+    };
+}
+
+/// For records.zig, in a table: puts the part's numbers in the place of the file's.
+const InTable = struct {
+    splitter: *const Splitter,
+
+    pub fn one(self: InTable, kind: records.Kind, number: *u64) Error!void {
+        const r = try reference(kind, number.*) orelse return;
+        const mine = &self.splitter.mine;
+        number.* = switch (r.kind) {
+            .type => try mine.types.get(r.id) orelse return error.Malformed,
+            .group => try mine.groups.get(r.id) orelse return error.Malformed,
+            .list => 1 + (try mine.lists.get(r.id) orelse return error.Malformed),
+            .value => try self.splitter.valueOf(r.id),
+            .metadata => try self.splitter.metadataOf(r.id) + @intFromBool(kind == .metadata_or_none),
         };
     }
+};
 
-    /// An alias is where what it names is defined; elsewhere a declaration of the same
-    /// kind has its place among the value numbers.
-    fn aliasRecord(self: *Splitter, width: u7, values: []const u64, named: Named) Error!void {
-        self.counts.aliases += 1;
-        const link = values[alias_field.linkage];
-        if (link != linkage.external and link != linkage.weak and link != linkage.weak_odr) return error.UnknownLinkage;
-        const w = &self.out;
-        if (named.part == self.number) return record(w, width, module_code.alias, values);
-        // The alias's fields: name, type, address space, the aliased, linkage,
-        // visibility, DLL storage, thread-local, unnamed address, preemption.
-        switch (named.kind) {
-            .function => try record(w, width, module_code.function, &.{
-                values[0], values[1], values[2], named.calling_convention, 1, linkage.external, 0, 0,          0,         values[6],
-                0,         values[9], 0,         values[7],                0, 0,                0, values[10], values[3],
-            }),
-            .variable => try record(w, width, module_code.variable, &.{
-                values[0], values[1], values[2], (values[3] << 2) | 2, 0, linkage.external, 0, 0, values[6], values[8],
-                values[9], 0,         values[7], 0,                    0, values[10],
-            }),
+/// For records.zig, in a body: takes what the numbers are of, or puts the part's in their
+/// place.
+const InBody = struct {
+    splitter: *Splitter,
+    writes: bool,
+    /// The number of the body's first value, in the file and in the part.
+    first: u32,
+    part_first: u32,
+    /// The number in the file that the next value has.
+    next: u32,
+
+    pub fn one(self: *InBody, kind: records.Kind, number: *u64) Error!void {
+        switch (kind) {
+            .value => if (number.* >= self.first) {
+                number.* = number.* - self.first + self.part_first;
+            } else {
+                number.* = try self.ofModule(number.*);
+            },
+            // Numbers of 32 bits: the distance to a value that follows goes through zero.
+            .back => {
+                const id = self.next -% (std.math.cast(u32, number.*) orelse return error.Malformed);
+                if (id < self.first) number.* = self.here() - try self.ofModule(id);
+            },
+            .back_signed => {
+                // With the lowest bit it is one that follows, or the value itself.
+                if (number.* & 1 != 0) return;
+                const id = self.next -% (std.math.cast(u32, number.* >> 1) orelse return error.Malformed);
+                if (id < self.first) number.* = (self.here() - try self.ofModule(id)) << 1;
+            },
+            .metadata_back => {
+                const id = self.next -% (std.math.cast(u32, number.*) orelse return error.Malformed);
+                if (self.writes) {
+                    number.* = self.here() -% (std.math.cast(u32, try self.splitter.metadataOf(id)) orelse return error.Malformed);
+                } else if (id < self.splitter.texts.items.len + self.splitter.metadata.at.items.len) try self.splitter.useMetadata(id);
+            },
+            .type, .group, .attributes, .metadata, .metadata_or_none => if (self.writes) {
+                try (InTable{ .splitter = self.splitter }).one(kind, number);
+            } else if (try reference(kind, number.*)) |r| try self.splitter.use(r, 0),
         }
     }
 
-    fn record(w: *Writer, width: u7, code: u64, values: []const u64) !void {
-        try w.bits(3, width);
-        try w.vbr(code, 6);
-        try w.vbr(values.len, 6);
-        for (values) |v| try w.vbr(v, 6);
+    /// The number in the part of the value that has `next` in the file.
+    fn here(self: *const InBody) u32 {
+        return self.next - self.first + self.part_first;
+    }
+
+    fn ofModule(self: *InBody, id: u64) Error!u64 {
+        if (self.writes) return self.splitter.valueOf(id);
+        try self.splitter.use(.{ .kind = .value, .id = id }, 0);
+        // Nothing is written of it.
+        return 0;
     }
 };

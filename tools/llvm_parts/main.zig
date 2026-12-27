@@ -133,11 +133,11 @@ pub fn main(init: std.process.Init) !void {
         var splitter = split.Splitter.init(arena, padded, worth) catch |err| fail(refused, .{err});
         // Each part takes the memory of the one before.
         splitter.out.gpa = std.heap.smp_allocator;
-        var checker: check.Checker = .init(std.heap.smp_allocator, text);
+        var checker: check.Checker = .init(std.heap.smp_allocator, padded, try splitter.namesOfAll());
         for (parts.items[0..worth], 0..) |path, number| {
             const part = splitter.part(@intCast(number)) catch |err| fail(refused, .{err});
             if (try checker.next(part)) |fault| fail(no_part, .{ fault.part, fault.what, fault.at });
-            try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = part });
+            try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = part.text });
         }
         if (checker.end()) |fault| fail(no_part, .{ fault.part, fault.what, fault.at });
     } else {
@@ -395,8 +395,10 @@ fn rule(arena: Allocator, inputs: []const []const u8) ![]const u8 {
 
 test {
     _ = @import("parts_test.zig");
+    _ = @import("names_test.zig");
     _ = program;
-    _ = @import("bitstream.zig");
+    _ = bitstream;
+    _ = @import("records.zig");
     _ = split;
     _ = check;
     _ = linked;
