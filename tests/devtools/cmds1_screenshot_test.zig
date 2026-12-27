@@ -200,7 +200,7 @@ test "an agent's take_screenshot is of the window, of the whole page or of an el
     const uid = snapshot.text[std.mem.lastIndexOf(u8, snapshot.text[0..at], "uid=").? + 4 .. at];
     const arena = h.arena.allocator();
     {
-        const button = try taken(&h, try std.fmt.allocPrint(arena, "{{\"pageId\":1,\"uid\":\"{s}\"}}", .{uid}), try std.fmt.allocPrint(arena, "Took a screenshot of node with uid \\\"{s}\\\".", .{uid}));
+        const button = try taken(&h, try std.fmt.allocPrint(arena, "{{\"pageId\":1,\"uid\":\"{s}\"}}", .{uid}), try std.fmt.allocPrint(arena, "Took a screenshot of node with uid \"{s}\".", .{uid}));
         defer button.deinit();
         try button.expect(80, 30, .{ .{ 0, 0, red }, .{ 79, 29, red } });
         const both = try h.tool("take_screenshot", try std.fmt.allocPrint(arena, "{{\"pageId\":1,\"uid\":\"{s}\",\"fullPage\":true}}", .{uid}));
