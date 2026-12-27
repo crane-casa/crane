@@ -12,6 +12,49 @@ pub fn check(list: *const List) Bad!void {
     if (faultOf(list) != null) return error.BadList;
 }
 
+fn stepsFault(list: *const List, filter: *const root.Filter) ?[]const u8 {
+    const t = &list.tables;
+    if (!isIn(filter.steps, t.steps.len) or filter.steps.len == 0) return "a filter without its steps";
+    for (root.some(t.steps, filter.steps), 0..) |*step, i| {
+        for ([_]i32{ step.in, step.in2 }) |in| if (in < root.FilterStep.from_nothing or in >= @as(i64, @intCast(i))) return "a step of a filter that takes what is not there yet";
+        if (!isRect(&step.region) or !isIn(step.more, t.numbers.len)) return "a step of a filter without its numbers";
+        const n = &step.numbers;
+        const more = root.some(t.numbers, step.more);
+        switch (step.op) {
+            .blur, .morphology => if (n[0] < 0 or n[1] < 0) return "a negative blur",
+            .transfer => {
+                var at: usize = 0;
+                for (0..4) |_| {
+                    if (at + 2 > more.len or !(more[at] >= 0 and more[at] <= 4) or !(more[at + 1] >= 0 and more[at + 1] <= 4096)) return "a transfer function that is none";
+                    const count: usize = @intFromFloat(more[at + 1]);
+                    const least: usize = switch (@as(u8, @intFromFloat(more[at]))) {
+                        3 => 2,
+                        4 => 3,
+                        else => 0,
+                    };
+                    at += 2 + count;
+                    if (at > more.len or count < least) return "a transfer function that is none";
+                }
+            },
+            .turbulence => if (n[0] < 0 or n[1] < 0 or !(n[2] >= 0 and n[2] <= 64)) return "a noise that is none",
+            .displacement => if (!isChannel(n[1]) or !isChannel(n[2])) return "a channel that is none",
+            .convolve => {
+                if (!(n[0] >= 1 and n[0] <= 1024 and n[1] >= 1 and n[1] <= 1024) or @floor(n[0]) != n[0] or @floor(n[1]) != n[1]) return "a kernel of no size";
+                if (@as(usize, @intFromFloat(n[0])) * @as(usize, @intFromFloat(n[1])) != more.len or n[4] == 0) return "a kernel of another size";
+                if (!(n[2] >= 0 and n[2] < n[0] and n[3] >= 0 and n[3] < n[1])) return "a kernel without a middle";
+            },
+            .image => if (!(n[0] >= 0 and n[0] < @as(f32, @floatFromInt(list.images.len))) or n[3] < 0 or n[4] < 0) return "a picture that is not there",
+            .tile => if (n[2] < 0 or n[3] < 0) return "a tile that is none",
+            else => {},
+        }
+    }
+    return null;
+}
+
+fn isChannel(n: f32) bool {
+    return n == 0 or n == 1 or n == 2 or n == 3;
+}
+
 /// What is wrong with `list`, if anything is.
 pub fn faultOf(list: *const List) ?[]const u8 {
     const t = &list.tables;
@@ -43,6 +86,7 @@ pub fn faultOf(list: *const List) ?[]const u8 {
     for (t.filters) |*filter| switch (filter.kind) {
         .blur => if (filter.numbers[0] < 0 or filter.numbers[1] < 0) return "a negative blur",
         .drop_shadow => if (filter.numbers[2] < 0) return "a negative blur",
+        .steps => if (stepsFault(list, filter)) |fault| return fault,
         else => {},
     };
     for (t.fill_rect) |*fill| if (!isRect(&fill.rect) or !isPaint(list, &fill.paint)) return "a rectangle, or its paint, that is none";

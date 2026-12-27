@@ -74,6 +74,7 @@ pub const Builder = struct {
         stops: std.ArrayList(root.Stop) = .empty,
         patterns: std.ArrayList(root.Pattern) = .empty,
         filters: std.ArrayList(root.Filter) = .empty,
+        steps: std.ArrayList(root.FilterStep) = .empty,
         numbers: std.ArrayList(f32) = .empty,
         axes: std.ArrayList(root.Axis) = .empty,
         places: std.ArrayList(root.Place) = .empty,
@@ -293,6 +294,10 @@ pub const Builder = struct {
 
     pub fn filtersOf(self: *Builder, filters: []const root.Filter) Error!root.Range {
         return self.putAll("filters", filters);
+    }
+
+    pub fn stepsOf(self: *Builder, steps: []const root.FilterStep) Error!root.Range {
+        return self.putAll("steps", steps);
     }
 
     pub fn place(self: *Builder, name: []const u8, at: root.Point) Error!void {

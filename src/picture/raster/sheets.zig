@@ -6,6 +6,7 @@ const geometry = @import("geometry.zig");
 const pixels = @import("pixels.zig");
 const modes = @import("modes.zig");
 const blurs = @import("blur.zig");
+const steps = @import("steps.zig");
 const Allocator = std.mem.Allocator;
 const Box = geometry.Box;
 const Matrix = geometry.Matrix;
@@ -33,6 +34,8 @@ pub const How = struct {
     mode: dl.Mode = .normal,
     filters: []const dl.Filter = &.{},
     backdrop: []const dl.Filter = &.{},
+    /// Of which the steps of the filters are, if they have any.
+    list: ?*const dl.List = null,
 };
 
 /// A sheet that is being drawn on.
@@ -58,17 +61,17 @@ fn offsetOf(one: *const dl.Filter, matrix: *const Matrix) [2]i32 {
 }
 
 /// Which pixels of a sheet are asked for, so that `filters` make what is in `out` of them.
-pub fn neededFor(filters: []const dl.Filter, matrix: *const Matrix, out: Box) Box {
+pub fn neededFor(list: ?*const dl.List, filters: []const dl.Filter, matrix: *const Matrix, out: Box) Box {
     var box = out;
     var i = filters.len;
     while (i > 0) {
         i -= 1;
-        box = neededForOne(&filters[i], matrix, box);
+        box = neededForOne(list, &filters[i], matrix, box);
     }
     return box;
 }
 
-fn neededForOne(one: *const dl.Filter, matrix: *const Matrix, out: Box) Box {
+fn neededForOne(list: ?*const dl.List, one: *const dl.Filter, matrix: *const Matrix, out: Box) Box {
     const scales = matrix.scales();
     const n = &one.numbers;
     return switch (one.kind) {
@@ -77,16 +80,17 @@ fn neededForOne(one: *const dl.Filter, matrix: *const Matrix, out: Box) Box {
             const by = offsetOf(one, matrix);
             break :blk out.with(out.moved(-by[0], -by[1]).wider(blurs.reachOf(sigmaOf(n[2], scales.x)), blurs.reachOf(sigmaOf(n[2], scales.y))));
         },
+        .steps => steps.neededFor(list orelse return out, one, matrix, out),
         else => out,
     };
 }
 
 /// Pixels as the filters count with them.
-const Plane = struct {
+pub const Plane = struct {
     box: Box,
     data: []Exact,
 
-    fn init(allocator: Allocator, box: Box) Allocator.Error!Plane {
+    pub fn init(allocator: Allocator, box: Box) Allocator.Error!Plane {
         const data = try allocator.alloc(Exact, box.width() * box.height());
         @memset(data, @splat(0));
         return .{ .box = box, .data = data };
@@ -98,7 +102,7 @@ const Plane = struct {
     }
 
     /// Those of its pixels that are in `box`, and nothing around them.
-    fn on(self: *const Plane, allocator: Allocator, box: Box) Allocator.Error!Plane {
+    pub fn on(self: *const Plane, allocator: Allocator, box: Box) Allocator.Error!Plane {
         const out: Plane = try .init(allocator, box);
         const both = box.within(self.box);
         var y = both.top;
@@ -108,12 +112,12 @@ const Plane = struct {
 };
 
 /// What `filters`, one after the other, make of a sheet: those pixels in `out` that they put something on. They are the caller's.
-pub fn filtered(allocator: Allocator, sheet: *const Sheet, filters: []const dl.Filter, matrix: *const Matrix, out: Box) Allocator.Error!Sheet {
+pub fn filtered(allocator: Allocator, list: ?*const dl.List, sheet: *const Sheet, filters: []const dl.Filter, matrix: *const Matrix, out: Box) Allocator.Error!Sheet {
     var arena: std.heap.ArenaAllocator = .init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
     const scales = matrix.scales();
-    var now: Plane = try .init(scratch, usedOf(sheet).within(neededFor(filters, matrix, out)));
+    var now: Plane = try .init(scratch, usedOf(sheet).within(neededFor(list, filters, matrix, out)));
     {
         var y = now.box.top;
         while (y < now.box.bottom) : (y += 1) for (now.row(y, now.box.left, now.box.right), sheet.row(y, now.box.left, now.box.right)) |*to, pixel| {
@@ -122,7 +126,7 @@ pub fn filtered(allocator: Allocator, sheet: *const Sheet, filters: []const dl.F
     }
     for (filters, 1..) |*one, next| {
         // What those that come after it need of what this one makes.
-        const needed = neededFor(filters[next..], matrix, out);
+        const needed = neededFor(list, filters[next..], matrix, out);
         const n = &one.numbers;
         switch (one.kind) {
             .blur => {
@@ -163,6 +167,7 @@ pub fn filtered(allocator: Allocator, sheet: *const Sheet, filters: []const dl.F
                     for (now.row(y, seen.left, seen.right), own) |*to, amount| to.* += dark * @as(Exact, @splat(amount * (1 - to.*[3])));
                 }
             },
+            .steps => now = try steps.run(scratch, list orelse continue, one, matrix, &now, needed),
             _ => {},
         }
     }
@@ -208,8 +213,8 @@ fn usedOf(sheet: *const Sheet) Box {
 }
 
 /// What is under a sheet, as its backdrop filters make it, in `box`.
-pub fn behind(allocator: Allocator, under: *const Sheet, filters: []const dl.Filter, matrix: *const Matrix, box: Box) Allocator.Error!Sheet {
-    const made = try filtered(allocator, under, filters, matrix, box);
+pub fn behind(allocator: Allocator, list: ?*const dl.List, under: *const Sheet, filters: []const dl.Filter, matrix: *const Matrix, box: Box) Allocator.Error!Sheet {
+    const made = try filtered(allocator, list, under, filters, matrix, box);
     defer allocator.free(made.pixels);
     const out: Sheet = .{ .box = box, .pixels = try pixels.alloc(allocator, box.width() * box.height()) };
     pixels.set(out.pixels, 0);

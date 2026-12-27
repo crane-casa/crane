@@ -741,6 +741,8 @@ const Painter = struct {
                 try blurred(self.arena, under, self.width, self.height, n[2] * across, n[2] * down);
                 for (sheet, under) |*to, u| to.* = modes.put(.normal, u, to.*);
             },
+            // (The raster alone makes those: its own tests say what of each.)
+            .steps => {},
             _ => {},
         };
     }

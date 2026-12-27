@@ -33,6 +33,13 @@ pub fn write(list: *const List, out: *Writer) Writer.Error!void {
         try out.writeByte('\n');
         try commands(list, pattern.commands, 1, out);
     }
+    for (list.tables.steps, 0..) |*step, i| {
+        try out.print("step {d}: {s} of {d}, {d} {s}", .{ i, @tagName(step.op), step.in, step.in2, @tagName(step.mode) });
+        try numbers(out, step.region);
+        for (step.numbers) |n| try out.print(" {d}", .{n});
+        for (root.some(list.tables.numbers, step.more)) |n| try out.print(" {d}", .{n});
+        try out.writeByte('\n');
+    }
     try commands(list, list.main, 0, out);
 }
 
@@ -239,6 +246,7 @@ fn color(out: *Writer, c: root.Color) Writer.Error!void {
 }
 
 fn filterOf(out: *Writer, filter: *const root.Filter) Writer.Error!void {
+    if (filter.kind == .steps) return out.print(" steps {d} from {d}", .{ filter.steps.len, filter.steps.start });
     try out.print(" {s}", .{@tagName(filter.kind)});
     const used: usize = switch (filter.kind) {
         .blur => 2,

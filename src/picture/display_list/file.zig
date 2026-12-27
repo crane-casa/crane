@@ -12,7 +12,7 @@ const Allocator = std.mem.Allocator;
 const List = root.List;
 
 /// A number to raise with every change of root.zig's tables.
-pub const version = 1;
+pub const version = 2;
 
 const magic = [8]u8{ 'C', 'r', 'a', 'n', 'e', 'D', 'L', version };
 

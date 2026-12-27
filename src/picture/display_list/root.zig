@@ -262,10 +262,74 @@ pub const FilterKind = enum(u32) {
     color_matrix,
     /// numbers: how far right, how far down, the standard deviation, 0, and the colour. The sheet stays over its shadow.
     drop_shadow,
+    /// `steps`, a drawing's `filter` element (Filter Effects 1 9): what the last of them makes. numbers: the rectangle that there is of it.
+    steps,
     _,
 };
 
-pub const Filter = extern struct { kind: FilterKind, numbers: [20]f32 = @splat(0) };
+pub const Filter = extern struct {
+    kind: FilterKind,
+    numbers: [20]f32 = @splat(0),
+    /// Of `steps`.
+    steps: Range = .{},
+};
+
+/// One primitive of a `filter` element. Its lengths and its rectangle are in the coordinates that the layer is in.
+pub const FilterStep = extern struct {
+    op: StepOp,
+    /// What it takes: one of the filter's steps before it, by its place among them, or one of the three.
+    in: i32 = from_source,
+    in2: i32 = from_source,
+    /// Nothing of it is outside.
+    region: Rect,
+    numbers: [20]f32 = @splat(0),
+    /// How a `blend` puts `in` on `in2`; of a `composite` one of those that are named for that.
+    mode: Mode = .normal,
+    /// It counts with linear light, and not with sRGB's numbers (`color-interpolation-filters`).
+    light: Light = .srgb,
+    /// Of `numbers`: more than there is room for above.
+    more: Range = .{},
+
+    pub const from_source: i32 = -1;
+    /// Its alpha, on black.
+    pub const from_alpha: i32 = -2;
+    pub const from_nothing: i32 = -3;
+};
+
+pub const Light = enum(u32) { srgb, linear, _ };
+
+pub const StepOp = enum(u32) {
+    /// numbers: the standard deviation across, and down.
+    blur,
+    /// numbers: how far right, and how far down.
+    offset,
+    /// numbers: as FilterKind.color_matrix.
+    color_matrix,
+    /// numbers: the colour.
+    flood,
+    /// `in` on `in2`, by `mode`.
+    blend,
+    /// numbers: the four of `arithmetic`: k1 * in * in2 + k2 * in + k3 * in2 + k4.
+    arithmetic,
+    /// more: for red, green, blue and alpha, each: a kind (0: as it is, 1: a table, 2: a step function, 3: slope, intercept, 4: amplitude, exponent, offset), how many numbers follow, and those.
+    transfer,
+    /// numbers: how far across, how far down, 0 for `erode` or 1 for `dilate`.
+    morphology,
+    /// `in`, over and over: numbers: the rectangle of it that is repeated.
+    tile,
+    /// numbers: the base frequency across and down, how many octaves, the seed, 1 for `fractalNoise`, 1 for `stitch`.
+    turbulence,
+    /// `in` moved by `in2`. numbers: the scale, which channel is for x and which for y (0 to 3).
+    displacement,
+    /// numbers: columns, rows, the target's column and row, the divisor, the bias, 1 to keep alpha, what is beyond the edge (0 the edge's, 1 the other side's, 2 nothing). more: the kernel.
+    convolve,
+    /// numbers: 1 for specular light and 0 for diffuse, the surface's scale, the constant, the exponent, the kind of light (0 distant, 1 a point, 2 a spot), its x, y, z, where it points to x,
+    /// y, z, the spot's exponent, the cosine of its cone or -2, and the colour. (The azimuth and the elevation of a distant one are x, y, z of its direction here.)
+    lighting,
+    /// Picture `numbers[0]` of the list, all of it in the rectangle of the next four numbers.
+    image,
+    _,
+};
 
 pub const FillRect = extern struct { rect: Rect, paint: Paint, edges: Edges = .snapped };
 pub const FillRoundRect = extern struct { shape: RoundRect, paint: Paint };
@@ -484,6 +548,7 @@ pub const Tables = struct {
     stops: []const Stop = &.{},
     patterns: []const Pattern = &.{},
     filters: []const Filter = &.{},
+    steps: []const FilterStep = &.{},
     numbers: []const f32 = &.{},
     axes: []const Axis = &.{},
     places: []const Place = &.{},

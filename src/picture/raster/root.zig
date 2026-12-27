@@ -130,8 +130,8 @@ pub const Bands = struct {
 };
 
 /// How many pixels around one of theirs `filters` look at.
-fn around(filters: []const dl.Filter, matrix: *const Matrix) i32 {
-    const needed = sheets.neededFor(filters, matrix, .{ .right = 1, .bottom = 1 });
+fn around(list: *const dl.List, filters: []const dl.Filter, matrix: *const Matrix) i32 {
+    const needed = sheets.neededFor(list, filters, matrix, .{ .right = 1, .bottom = 1 });
     return @max(-needed.left, -needed.top, needed.right - 1, needed.bottom - 1);
 }
 
@@ -152,8 +152,8 @@ fn reachOf(allocator: Allocator, list: *const dl.List, scale: f64) Allocator.Err
             .transform => |m| now = now.multiply(&.of(m.*)),
             .projection => |p| now = now.multiply(&.projection(p)),
             .layer => |layer| {
-                behind = @max(behind, around(dl.some(t.filters, layer.backdrop_filters), &now));
-                its_own = @max(its_own, around(dl.some(t.filters, layer.filters), &now));
+                behind = @max(behind, around(list, dl.some(t.filters, layer.backdrop_filters), &now));
+                its_own = @max(its_own, around(list, dl.some(t.filters, layer.filters), &now));
             },
             .pop => now = outer.pop().?,
             else => {},
@@ -169,6 +169,7 @@ test {
     _ = @import("shapes.zig");
     _ = @import("blur.zig");
     _ = @import("modes.zig");
+    _ = @import("steps.zig");
     _ = @import("pictures.zig");
     _ = @import("raster_test.zig");
 }

@@ -323,7 +323,7 @@ pub const Canvas = struct {
         const matrix = &self.now.matrix;
         const bounds = Box.ofRect(&how.bounds, matrix).wider(1, 1);
         // What of it is seen, and what of the rest its filters bring in there.
-        var box = sheets.neededFor(how.filters, matrix, clip.box).wider(self.margin, self.margin).within(bounds);
+        var box = sheets.neededFor(how.list, how.filters, matrix, clip.box).wider(self.margin, self.margin).within(bounds);
         // (A shadow that falls so far that all between it and what throws it is larger than any page has nothing to fall from.)
         if (box.width() * box.height() > most_of_sheet) box = clip.box.within(bounds);
         if (how.backdrop.len != 0) try self.filterUnder(how);
@@ -342,7 +342,7 @@ pub const Canvas = struct {
     fn filterUnder(self: *Canvas, how: *const sheets.How) Allocator.Error!void {
         const box = self.seen(&how.bounds);
         if (box.isEmpty()) return;
-        const other = try sheets.behind(self.allocator, &self.now.sheet, how.backdrop, &self.now.matrix, box);
+        const other = try sheets.behind(self.allocator, how.list, &self.now.sheet, how.backdrop, &self.now.matrix, box);
         defer self.allocator.free(other.pixels);
         const tiles: Tiles = .{ .pixels = other.pixels, .box = other.box, .repeats = false };
         self.scan.begin(box);
@@ -357,7 +357,7 @@ pub const Canvas = struct {
         const clip = &layer.clip;
         if (clip.box.isEmpty()) return;
         var sheet = self.now.sheet;
-        if (how.filters.len != 0) sheet = try sheets.filtered(self.allocator, &sheet, how.filters, &layer.matrix, clip.box);
+        if (how.filters.len != 0) sheet = try sheets.filtered(self.allocator, how.list, &sheet, how.filters, &layer.matrix, clip.box);
         defer if (how.filters.len != 0) self.allocator.free(sheet.pixels);
         const own = sheet.box.within(clip.box);
         const opacity: u16 = @intFromFloat(@round(std.math.clamp(how.opacity, 0, 1) * 65535));

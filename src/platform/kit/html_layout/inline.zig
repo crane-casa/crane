@@ -1316,7 +1316,7 @@ const Breaker = struct {
         self.available.clamp = null;
         self.most = count + 1;
         const from, const narrow = switch (how) {
-            .auto => unreachable,
+            .auto => invariant.fail(@src(), "a line of `auto` is broken where it is full"),
             .balance => .{ 0, if (count <= most_balanced) try self.balanced(pieces, widths, &start, count) else 0 },
             .pretty => try self.pretty(pieces, widths, &start, count),
         };
