@@ -3569,7 +3569,9 @@ const Fuzz = struct {
     /// a change is one: the others change all of a style, and what one property does alone is
     /// hidden by the rest; 47: 45, with fieldsets, legends and pictures among them; 50: 46, and
     /// half of the elements are selects, most of which show their options in rows, options,
-    /// groups of these and legends, with labels and numbers of rows that change).
+    /// groups of these and legends, with labels and numbers of rows that change; 51: 47, and 52:
+    /// 46, in which the lines of a quarter of the elements run in any of the five ways, and those
+    /// of the page now and then in another than before).
     version: u8 = 2,
     /// `Model.subgrids`.
     subgrids: bool = false,
@@ -3604,16 +3606,25 @@ const Fuzz = struct {
     }
 
     fn hasLegends(self: *const Fuzz) bool {
-        return self.version >= 34 and self.version < 44 or self.version == 47;
+        return self.version >= 34 and self.version < 44 or self.version == 47 or self.version == 51;
     }
 
     fn hasPictures(self: *const Fuzz) bool {
-        return self.version >= 37 and self.version < 44 or self.version == 47;
+        return self.version >= 37 and self.version < 44 or self.version == 47 or self.version == 51;
     }
 
     /// Whether most of the styles differ from the element's own in a few properties.
     fn isCalm(self: *const Fuzz) bool {
-        return self.version >= 46 and self.version != 47;
+        return self.version >= 46 and self.version != 47 and self.version != 51;
+    }
+
+    /// Whether lines run in more ways than one all over the page.
+    fn hasTurns(self: *const Fuzz) bool {
+        return self.version == 51 or self.version == 52;
+    }
+
+    fn chooseLines(self: *Fuzz) LayoutStyle.WritingMode {
+        return ([_]LayoutStyle.WritingMode{ .horizontal_tb, .vertical_rl, .vertical_lr, .sideways_rl, .sideways_lr })[self.rand.uintLessThan(usize, 5)];
     }
 
     /// Whether the version has details elements and contents that are skipped.
@@ -3623,7 +3634,9 @@ const Fuzz = struct {
 
     /// A style for an element called `local`.
     fn styleOf(self: *Fuzz, local: []const u8) LayoutStyle {
-        return if (self.isCalm()) self.calmStyleOf(local) else self.wildStyleOf(local);
+        var s = if (self.isCalm()) self.calmStyleOf(local) else self.wildStyleOf(local);
+        if (self.hasTurns() and self.rand.uintLessThan(u8, 4) == 0) s.writing_mode = self.chooseLines();
+        return s;
     }
 
     /// Version 36: that of a block, or of an inline box, but for a few properties, as most elements of a page have it.
@@ -4357,6 +4370,7 @@ const Fuzz = struct {
     }
 
     fn build(self: *Fuzz, count: usize) !void {
+        if (self.hasTurns() and self.rand.uintLessThan(u8, 3) == 0) self.f.tree.at(if (self.rand.boolean()) self.body else self.f.tree.at(self.body).parent).style.writing_mode = self.chooseLines();
         if (self.isCalm()) try self.buildColumns();
         for (0..count) |_| {
             const parent = self.container();
@@ -4447,6 +4461,11 @@ const Fuzz = struct {
             if (f.tree.at(element).foreign == null) return;
             self.draw(element);
             return f.mutated(element, .attribute);
+        }
+        if (self.hasTurns() and r.uintLessThan(u8, 40) == 0) {
+            const element = if (r.boolean()) self.body else f.tree.at(self.body).parent;
+            f.tree.at(element).style.writing_mode = self.chooseLines();
+            return f.restyled(element);
         }
         if (self.version == 50 and self.elements.items.len != 0 and r.uintLessThan(u8, 5) == 0) {
             // Crane tells of the attribute, and of the style that it decides.
@@ -6240,6 +6259,11 @@ test "fuzz (version 47): fieldsets and legends in columns and around them, and p
 test "fuzz (version 45): tables and grids in columns: every box has its pieces where the whole layout has them, and is hit there (GitHub #512, #1372)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x51372);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 45, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
+test "fuzz (versions 51 and 52): lines that run in any way in one another, in all that boxes can be, and a page whose lines turn: every box is where the whole layout has it (GitHub #1431)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1431_0051);
+    for (0..80) |n| try fuzzRoundWith(prng.random().int(u64), if (n % 4 < 2) 51 else 52, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
 test "a fuzz round that once differed (version 34): the cells of a table in a grid were asked how wide they are with the height of the table around them, and the grid read what they had said last (GitHub #512)" {
