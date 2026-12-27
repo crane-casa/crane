@@ -270,6 +270,12 @@ pub const URLSearchParams = struct {
     pub const direct_get = URLSearchParamsImpl.direct_get;
     pub const direct_has = URLSearchParamsImpl.direct_has;
 
+    /// Operations whose result is an array or an object that the browser makes
+    /// (by itself or in a promise): an isolated world gets one of its own.
+    pub const made_results = .{
+        .{ "call_getAll", .sequence },
+    };
+
     /// Stringifier delegate - toString() implementation
     /// Per WebIDL spec: https://webidl.spec.whatwg.org/#es-stringifier
     pub fn serialize(instance: *runtime.Instance) anyerror!runtime.USVString {
