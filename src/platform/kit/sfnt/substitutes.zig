@@ -43,6 +43,28 @@ pub fn read(arena: Allocator, gpa: Allocator, face: sfnt.Face, num_glyphs: u16, 
     return if (any) all else null;
 }
 
+/// Whether the font has something for each feature of `asked` that is one of small capitals, and any was asked for.
+pub fn hasSmallCapitals(gpa: Allocator, face: sfnt.Face, asked: []const Feature) error{OutOfMemory}!bool {
+    const table = face.find(tag("GSUB")) orelse return false;
+    var own: std.ArrayList(u16) = .empty;
+    defer own.deinit(gpa);
+    var any = false;
+    for (asked) |feature| {
+        const is_one = for ([_]u32{ tag("smcp"), tag("c2sc"), tag("pcap"), tag("c2pc"), tag("unic") }) |name| {
+            if (feature.tag == name) break feature.value != 0;
+        } else false;
+        if (!is_one) continue;
+        own.clearRetainingCapacity();
+        lookups.ofFeature(gpa, table, tag("latn"), feature.tag, &own) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Corrupt => return false,
+        };
+        if (own.items.len == 0) return false;
+        any = true;
+    }
+    return any;
+}
+
 const Asked = struct { lookup: u16, value: u32 };
 
 fn apply(gpa: Allocator, table: []const u8, all: []u16, features: []const Feature) (bytes.Error || error{OutOfMemory})!bool {

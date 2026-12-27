@@ -2269,6 +2269,11 @@ pub const LayoutStyle = extern struct {
     /// a `<div>`, a row or a cell; the browsers' `-webkit-center` and its like): one in the flow with no automatic margin stands so in the room beside it.
     aligns_blocks: bool = false,
     text_transform: TextTransform = .none,
+    /// `font-variant-caps`: which letters are shown as small capitals where a font has none of its own (`LayoutFace.has_small_capitals`), which are its capitals in a smaller size then (CSS Fonts 4
+    /// 6.6). `font-synthesis-small-caps: none` says that they stay as they are.
+    capitals: Capitals = .as_written,
+    /// `font-kerning: none`: nothing stands between two letters of an installed font beside their advances. (Of a font of the page's own its `FontAdvances` say that already.)
+    without_kerning: bool = false,
     white_space_collapse: WhiteSpaceCollapse = .collapse,
     text_wrap_mode: TextWrapMode = .wrap,
     text_wrap_style: TextWrapStyle = .auto,
@@ -2560,6 +2565,8 @@ pub const LayoutStyle = extern struct {
     pub const Overflow = enum(u8) { visible = 0, hidden = 1, clip = 2, scroll = 3, auto = 4 };
     pub const BoxVisibility = enum(u8) { visible = 0, hidden = 1, collapse = 2 };
     pub const Letters = enum(u8) { along_lines = 0, mixed = 1, upright = 2 };
+    /// `small` are the small letters (`small-caps`, `petite-caps`), `all` those and the capitals (`all-small-caps`, `all-petite-caps`), `large` the capitals alone (`unicase`).
+    pub const Capitals = enum(u8) { as_written = 0, small = 1, all = 2, large = 3 };
     pub const TextAlign = enum(u8) { start = 0, end = 1, left = 2, right = 3, center = 4, justify = 5, match_parent = 6 };
     /// `auto`: as `text_align` has the others, and at the start where that is `justify`.
     pub const TextAlignLast = enum(u8) { auto = 0, start = 1, end = 2, left = 3, right = 4, center = 5, justify = 6, match_parent = 7 };
@@ -2829,6 +2836,8 @@ pub const LayoutFace = struct {
     features: []const FontFeature = &.{},
     wants_bold: bool = false,
     wants_lean: f32 = 0,
+    /// The font has the small capitals that the style asks for, and `advances` are of those.
+    has_small_capitals: bool = false,
 
     pub const Range = struct {
         first: u21,
@@ -2846,7 +2855,7 @@ pub const LayoutFace = struct {
 
     /// Whether a text is as wide in the two, and its lines as high.
     pub fn eql(a: *const LayoutFace, b: *const LayoutFace) bool {
-        if (a.advances != b.advances or a.behind != b.behind or a.ligatures != b.ligatures or a.wants_bold != b.wants_bold or a.wants_lean != b.wants_lean or a.ranges.len != b.ranges.len) return false;
+        if (a.advances != b.advances or a.behind != b.behind or a.ligatures != b.ligatures or a.wants_bold != b.wants_bold or a.wants_lean != b.wants_lean or a.has_small_capitals != b.has_small_capitals or a.ranges.len != b.ranges.len) return false;
         inline for (.{ "scale", "ascent", "descent", "line_gap", "x_height", "cap_height" }) |length| if (@field(a, length) != @field(b, length)) return false;
         for (a.ranges, b.ranges) |range, other| if (range.first != other.first or range.last != other.last) return false;
         return true;
@@ -4604,6 +4613,8 @@ pub const FontLetters = struct {
     /// It has an axis of the optical size (`opsz`): its advances go by the font
     /// size too.
     has_sizes: bool = false,
+    /// It has letters of its own for each of the features of small capitals that were asked for (`smcp`, `c2sc`, `pcap`, `c2pc`, `unic`).
+    has_small_capitals: bool = false,
 
     pub const Functions = struct {
         at: *const fn (context: *anyopaque, axes: FontAxes) error{OutOfMemory}!*const FontAdvances,

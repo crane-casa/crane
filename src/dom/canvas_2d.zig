@@ -688,6 +688,8 @@ const TextStyle = struct {
     style: platform.LayoutStyle,
     /// The computed style that it was made of: the fonts of the page's own are looked for with it, each time that a text is measured.
     computed: *ComputedStyle,
+    /// What the font says of small capitals, which `fontVariantCaps` may say something else of.
+    capitals: platform.LayoutStyle.Capitals = .as_written,
     said: Said,
 
     const properties = [_][]const u8{ "font", "letter-spacing", "word-spacing" };
@@ -724,8 +726,8 @@ const TextStyle = struct {
 /// (platform.textInk): the current font with the letter spacing and the word spacing, "and with all other properties set to their initial values". BORROWED,
 /// until one of the three is another.
 ///
-/// It is made once for a font: a page measures many texts in one. Of the other six text styles the layout has nothing yet, so `fontKerning`, `fontStretch`,
-/// `fontVariantCaps` and `textRendering` change no width.
+/// It is made once for a font: a page measures many texts in one. Of the other text styles `fontKerning` and `fontVariantCaps` are said to the layout; `fontStretch` and `textRendering` change no
+/// width yet, nor does `fontVariantCaps` choose the small capitals that a font of the page's own has.
 ///
 /// `document`: whose fonts count beside the installed ones, as they are now (HTML 4.12.5.1.4: a font that is not loaded yet is "treated as if it was an unknown font"
 /// when it is used); null for a worker's, which has none here.
@@ -741,10 +743,15 @@ pub fn textStyle(context: *Context2D, document: ?*NodeBase) Allocator.Error!*con
         if (context.text_style) |known| known.destroy(context.allocator);
         context.text_style = made;
         made.style = layout_source.textStyle(document, made.computed);
+        made.capitals = made.style.capitals;
     } else if (document) |of| if (context.text_style.?.style.fonts != null or layout_fonts.areThere(of)) {
         context.text_style.?.style = layout_source.textStyle(document, context.text_style.?.computed);
     };
-    return &context.text_style.?.style;
+    const style = &context.text_style.?.style;
+    // ("small-caps" may be said by the font as well, whose `font-variant` it is.)
+    style.capitals = if (drawing.font_variant_caps == ._normal_) context.text_style.?.capitals else layout_source.capitalsOf(@TypeOf(drawing.font_variant_caps).idl_values[@backingInt(drawing.font_variant_caps)]);
+    style.without_kerning = drawing.font_kerning == ._none_;
+    return style;
 }
 
 /// The letterSpacing and wordSpacing setters' parsing: `text` as a CSS

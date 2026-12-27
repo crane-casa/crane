@@ -35,6 +35,7 @@ const platform = @import("platform");
 const font_advances = @import("font_advances.zig");
 const font_ink = @import("font_ink.zig");
 const font_kerning = @import("font_kerning.zig");
+const capitals = @import("capitals.zig");
 const line_breaks = @import("line_breaks.zig");
 const PageFonts = @import("page_fonts.zig").PageFonts;
 
@@ -71,8 +72,42 @@ pub const Face = struct {
     letters: [256]u16 = @splat(0),
     /// It is of several fonts, some of them the page's own: whose the characters past U+00FF are, that says.
     page: ?*PageFonts = null,
-    /// Of one whose letters stand upright on a line that goes down (`text-orientation: upright`): the face that they are of (`standing`).
-    lying: ?*const Face = null,
+    /// Of one whose letters are shown in another way than the font has them (`shown`): the face that they are of, and how.
+    base: ?*const Face = null,
+    how: How = .as_it_is,
+
+    pub const How = enum {
+        as_it_is,
+        /// Upright on a line that goes down (`text-orientation: upright`): each takes an em of it, as the "0" does that `ch` is of there (CSS Values 4 6.1.2, "1em tall"; Firefox 162. Chrome 160
+        /// takes what the lines of the font are high, and so has a "0" that is no `ch`), and nothing is between two beside that. (APPROXIMATION: what a font says of it itself, `vmtx`, is not read.)
+        upright,
+        /// Some of them are small capitals (capitals.zig, `LayoutStyle.Capitals`). (APPROXIMATION: what the face has between two capitals is not between those.)
+        small_capitals,
+        all_small_capitals,
+        large_as_small,
+        /// Nothing is between two of them beside their advances (`font-kerning: none`).
+        apart,
+
+        /// How the letters of a text in `style` are, whose font is one of the page's own or not.
+        fn of(style: *const platform.LayoutStyle, is_of_page: bool) How {
+            if (style.letters == .upright) return .upright;
+            return switch (style.capitals) {
+                .as_written => if (style.without_kerning and !is_of_page) .apart else .as_it_is,
+                .small => .small_capitals,
+                .all => .all_small_capitals,
+                .large => .large_as_small,
+            };
+        }
+
+        pub fn capitals(self: How) platform.LayoutStyle.Capitals {
+            return switch (self) {
+                .as_it_is, .upright, .apart => .as_written,
+                .small_capitals => .small,
+                .all_small_capitals => .all,
+                .large_as_small => .large,
+            };
+        }
+    };
 
     fn of(comptime face: Face) Face {
         var whole = face;
@@ -82,39 +117,49 @@ pub const Face = struct {
         return whole;
     }
 
-    /// `of_it` for a line that goes down on which its letters stand upright: each takes an em of it, as the "0" does that `ch` is of there (CSS Values 4 6.1.2, "1em tall"; Firefox 162. Chrome 160
-    /// takes what the lines of the font are high, and so has a "0" that is no `ch`), and nothing is between two beside that. (APPROXIMATION: what a font says of it itself, `vmtx`, is not read.)
-    pub fn standing(of_it: *const Face) Face {
-        var out = of_it.*;
-        out.lying = of_it;
+    /// `base` with its letters shown so.
+    pub fn shown(base: *const Face, how: How) Face {
+        var out = base.*;
+        out.base = base;
+        out.how = how;
         out.kerning = &.{};
-        for (&out.advances) |*own| own.* = standingUnits(own.*);
-        for (&out.letters) |*own| own.* = standingUnits(own.*);
+        for (&out.advances, 0x20..) |*own, character| own.* = unitsShown(base, how, @intCast(character));
+        for (&out.letters, 0..) |*own, byte| if (own.* != 0) {
+            own.* = out.advances[byte - 0x20];
+        };
         return out;
     }
 
-    fn standingUnits(across: u16) u16 {
-        return if (across == 0) 0 else 2048;
+    /// The advance of `character` of `base` where it is shown so.
+    fn unitsShown(base: *const Face, how: How, character: u21) u16 {
+        const own = unitsOf(base, character);
+        if (how == .upright) return if (own == 0) 0 else 2048;
+        const capital = capitals.shownAs(how.capitals(), character) orelse return own;
+        if (base.page) |page| if (page.hasSmallCapitals(character)) return own;
+        return @intFromFloat(@round(capitals.scale * @as(f64, @floatFromInt(unitsOf(base, capital)))));
     }
 };
 
-/// Every installed face, and what it is on a line that goes down with its letters upright.
-const upright_faces = faces: {
+/// Every installed face as it is shown in each other way.
+const shown_faces = faces: {
     const all = [_]*const Face{
         &ahem,            &liberation_serif,     &liberation_serif_bold,  &liberation_serif_italic,     &liberation_serif_bold_italic,
         &liberation_sans, &liberation_sans_bold, &liberation_sans_italic, &liberation_sans_bold_italic, &liberation_mono,
         &dejavu_serif,    &dejavu_serif_bold,    &dejavu_sans,            &dejavu_sans_bold,            &dejavu_sans_mono,
     };
-    @setEvalBranchQuota(20_000);
-    var out: [all.len]Face = undefined;
-    for (all, &out) |face, *upright| upright.* = .standing(face);
+    @setEvalBranchQuota(4_000_000);
+    const ways = std.enums.values(Face.How)[1..];
+    var out: [ways.len][all.len]Face = undefined;
+    for (ways, &out) |how, *faces| for (all, faces) |face, *own| {
+        own.* = .shown(face, how);
+    };
     break :faces out;
 };
 
-/// `face` with its letters upright. (Few pages have a line with such letters.)
-noinline fn uprightOf(face: *const Face) *const Face {
-    if (face.page) |page| return page.upright() catch face;
-    for (&upright_faces) |*upright| if (upright.lying == face) return upright;
+/// `face` with its letters shown so. (Few pages have a text with such letters.)
+noinline fn faceShown(face: *const Face, how: Face.How) *const Face {
+    if (face.page) |page| return page.shown(how) catch face;
+    for (&shown_faces[@backingInt(how) - 1]) |*own| if (own.base == face) return own;
     return face;
 }
 
@@ -200,7 +245,8 @@ pub const Font = struct {
         const settled: ?u8 = if (style.fonts == null and families.len > 0 and families.len <= 2 and families[0] -% 1 < names.len) families[0] - 1 else null;
         const of_page = if (style.fonts) |fonts| PageFonts.faceOf(fonts, style) else null;
         const found = of_page orelse if (settled) |number| names[number].face(cut) else faceFor(families, style.font_generic, cut);
-        const face = if (style.letters == .upright) uprightOf(found) else found;
+        const how: Face.How = .of(style, of_page != null);
+        const face = if (how == .as_it_is) found else faceShown(found, how);
         return .{
             .face = face,
             .size = if (style.font_size_adjust < 0) style.font_size else adjusted(style, face),
@@ -351,7 +397,7 @@ pub const Font = struct {
     /// The width of `word` where its font shows it as one glyph (page_fonts.zig `unitsOfWord`); null for any other.
     pub fn widthAsOne(self: Font, word: []const u8) callconv(hot) ?f64 {
         const page = self.face.page orelse return null;
-        if (!page.has_words or self.face.lying != null) return null;
+        if (!page.has_words or self.face.base != null) return null;
         return @as(f64, @floatFromInt(page.unitsOfWord(word) orelse return null)) * self.size / units_per_em + self.letter_spacing;
     }
 
@@ -510,6 +556,38 @@ noinline fn decodedSlow(text: []const u8, at: *usize) u21 {
     if (at.* + said > text.len) return 0xFFFD;
     len = said;
     return std.unicode.utf8Decode(text[at.*..][0..len]) catch 0xFFFD;
+}
+
+test "small capitals are the capitals in seven tenths of the size, and a text without kerning is as wide as its letters" {
+    var style: platform.LayoutStyle = .{ .font_size = 2048 };
+    const width = struct {
+        fn width(of: *const platform.LayoutStyle, text: []const u8) f64 {
+            return Font.of(of).width(text);
+        }
+    }.width;
+    // Liberation Serif: A is 1479, B 1366 and b 1024, a digit 1024; É 1251.
+    try testing.expectEqual(1479 + 1024 + 1024, width(&style, "Ab1"));
+    style.capitals = .small;
+    try testing.expectEqual(1479 + 956 + 1024, width(&style, "Ab1"));
+    try testing.expectEqual(876, width(&style, "\u{e9}"));
+    // (Past the tables too, and what has no capital is as it was.)
+    try testing.expectEqual(@round(0.7 * width(&.{ .font_size = 2048 }, "\u{42f}")), width(&style, "\u{44f}"));
+    try testing.expectEqual(2048, width(&style, "\u{4e00}"));
+    style.capitals = .all;
+    try testing.expectEqual(1035 + 956 + 1024, width(&style, "Ab1"));
+    style.capitals = .large;
+    try testing.expectEqual(1035 + 1024 + 1024, width(&style, "Ab1"));
+    // An "A" and a "V" stand 264 nearer to one another than they are wide.
+    style.capitals = .as_written;
+    const pair = width(&style, "AV");
+    style.without_kerning = true;
+    try testing.expectEqual(1479 + 1479, width(&style, "AV"));
+    try testing.expect(pair < 1479 + 1479);
+    // As a line has them, so do they stand under ink: the "a" is an "A".
+    style = .{ .font_size = 2048, .capitals = .small };
+    const ink = coveredBy(Font.of(&style).face, 'a').?;
+    const whole = coveredBy(Font.of(&.{ .font_size = 2048 }).face, 'A').?;
+    for (ink, whole) |own, large| try testing.expectApproxEqAbs(large * 0.7, own, 1e-9);
 }
 
 test "a character is the one that std decodes, and as long" {
@@ -726,7 +804,7 @@ pub fn hasCharacter(face: *const Face, cp: u21) bool {
 }
 
 noinline fn unitsPast(face: *const Face, cp: u21) u16 {
-    if (face.lying) |lying| return Face.standingUnits(unitsOf(lying, cp));
+    if (face.base) |base| return Face.unitsShown(base, face.how, cp);
     if (face.page) |page| return page.unitsOf(cp);
     // Ideographs, kana and the syllables of Korean: no table has one, and each is an em wide.
     if (cp >= 0x2E80 and cp <= 0xA4CF or cp >= 0xAC00 and cp <= 0xD7A3) return 2048;
@@ -766,6 +844,11 @@ pub fn isIgnorable(cp: u21) bool {
 /// (font_ink.zig). Null for a space. A character past the tables is as wide as its advance and as high as a capital, and an ideograph, a kana or a syllable of
 /// Korean fills nine tenths of its em, as most do (APPROXIMATION).
 pub fn coveredBy(face: *const Face, cp: u21) ?[4]f64 {
+    if (face.base) |base| if (capitals.shownAs(face.how.capitals(), cp)) |capital| if (base.page == null or !base.page.?.hasSmallCapitals(cp)) {
+        var own = coveredBy(base, capital) orelse return null;
+        for (&own) |*edge| edge.* *= capitals.scale;
+        return own;
+    };
     switch (cp) {
         ' ', 0xA0, 0x1680, 0x2000...0x200A, 0x202F, 0x205F, 0x3000 => return null,
         else => {},

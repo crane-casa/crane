@@ -321,6 +321,7 @@ fn make(set: *Set, asked: Asked, entry: *Known.Entry) Allocator.Error!?*Record {
             try faces.append(arena, try layoutFace(arena, face, font, advances, described.faces[place].ranges, behind));
             const own = &faces.items[faces.items.len - 1];
             own.ligatures = asked.ligatures;
+            own.has_small_capitals = letters.has_small_capitals;
             own.features = if (features.ptr == asked.features.ptr) try arena.dupe(platform.FontFeature, features) else features;
             axes.settings = try arena.dupe(platform.FontAxes.Setting, axes.settings);
             own.axes = axes;

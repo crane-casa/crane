@@ -3003,6 +3003,9 @@ fn fillFont(computed: Read, out: *LayoutStyle) void {
         .italic, .oblique => true,
         else => computed.get(.font_style) == .font_oblique,
     };
+    const caps = computed.get(.font_variant_caps);
+    if (caps == .text and computed.keyword(.font_synthesis_small_caps) != .none) out.capitals = capitalsOf(caps.text.bytes);
+    out.without_kerning = computed.keyword(.font_kerning) == .none;
     out.letter_spacing = spacingOf(computed.get(.letter_spacing), out.font_size);
     out.word_spacing = spacingOf(computed.get(.word_spacing), out.font_size);
     const transform = computed.textTransform();
@@ -3012,6 +3015,15 @@ fn fillFont(computed: Read, out: *LayoutStyle) void {
         .capitalize => .capitalize,
         .none => .none,
     };
+}
+
+/// What `font-variant-caps: word` asks of a font without the letters for it (CSS Fonts 4 6.6: `petite-caps` is `small-caps` then, and `unicase` the capitals in their size; `titling-caps` has nothing
+/// that stands for it).
+pub fn capitalsOf(word: []const u8) LayoutStyle.Capitals {
+    const eql = std.mem.eql;
+    if (eql(u8, word, "small-caps") or eql(u8, word, "petite-caps")) return .small;
+    if (eql(u8, word, "all-small-caps") or eql(u8, word, "all-petite-caps")) return .all;
+    return if (eql(u8, word, "unicase")) .large else .as_written;
 }
 
 /// How many lines `max-lines` has a line-clamp container show (CSS Overflow 4 5.2). `auto`, by itself or beside a number, would end it by its height

@@ -10,6 +10,7 @@ const sorting = @import("sorting");
 const page_text = @import("page_text.zig");
 const text_metrics = @import("text_metrics.zig");
 const upright = @import("upright.zig");
+const capitals = @import("capitals.zig");
 const TextLine = @import("inline.zig").TextLine;
 
 const dl = platform.display_list;
@@ -251,13 +252,21 @@ pub const Writer = struct {
         while (i < row.len) {
             const first = &row[i];
             i += 1;
-            const owner: Owner = .of(font.face, first.character);
+            // A small capital that the font has none for is a capital in a smaller size (capitals.zig).
+            var owner: Owner = .of(font.face, first.character);
+            var character = first.character;
+            var size = font.size;
+            if (font.face.base != null) if (capitals.shownAs(font.face.how.capitals(), character)) |capital| if (owner != .page or !owner.page.has_small_capitals) {
+                character = capital;
+                owner = .of(font.face, capital);
+                size *= capitals.scale;
+            };
             if (owner == .installed and owner.installed.square) {
                 try all.append(self.scratch, .{ .font = null, .size = font.size, .x = first.x, .y = first.y, .character = first.character, .shown = first.shown, .line = line, .along = first.x, .level = first.y });
                 if (middle) |own| own.turn(&all.items[all.items.len - 1]);
                 continue;
             }
-            const its, var glyph = try self.glyphOf(owner, style, look, first.character) orelse continue;
+            const its, var glyph = try self.glyphOf(owner, style, look, character) orelse continue;
             var x = first.x;
             var shown = first.shown;
             const stands: Stands = .of(first.character);
@@ -268,7 +277,7 @@ pub const Writer = struct {
                 if (other != glyph and upright.mayStand(first.character)) is_upright = true;
                 if (is_upright) glyph = other;
             }
-            if (owner == .page and !is_upright) if (joinedOf(owner.page, its, row[i - 1 ..], font.face, glyph)) |joined| {
+            if (owner == .page and !is_upright and size == font.size) if (joinedOf(owner.page, its, row[i - 1 ..], font.face, glyph)) |joined| {
                 glyph = joined.glyph;
                 // (Where the line runs to the left, the last one is where they begin.)
                 for (row[i..][0 .. joined.count - 1]) |*other| {
@@ -278,7 +287,7 @@ pub const Writer = struct {
                 i += joined.count - 1;
             };
             const scale: f64 = if (owner == .page) owner.page.scale else 1;
-            var placed: Placed = .{ .font = its.font, .drawing = its.drawing, .id = glyph, .size = font.size * scale, .x = x, .y = first.y, .character = first.character, .shown = shown, .line = line, .along = x, .level = first.y };
+            var placed: Placed = .{ .font = its.font, .drawing = its.drawing, .id = glyph, .size = size * scale, .x = x, .y = first.y, .character = first.character, .shown = shown, .line = line, .along = x, .level = first.y };
             if (middle) |own| if (is_upright) own.stand(&placed, its.font.file.advanceOf(glyph) * placed.size, font.advance(first.character)) else own.turn(&placed);
             if (stands == .no) {
                 base = null;
@@ -537,7 +546,7 @@ pub const Writer = struct {
         installed: *const text_metrics.Face,
 
         fn of(face: *const text_metrics.Face, character: u21) Owner {
-            const fonts = face.page orelse return .{ .installed = face.lying orelse face };
+            const fonts = face.page orelse return .{ .installed = face.base orelse face };
             return switch (fonts.fontOf(character)) {
                 .page => |own| .{ .page = own },
                 .installed => |installed| .{ .installed = installed },

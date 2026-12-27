@@ -4358,6 +4358,8 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.text_align_last = parent.text_align_last;
     style.aligns_blocks = parent.aligns_blocks;
     style.text_transform = parent.text_transform;
+    style.capitals = parent.capitals;
+    style.without_kerning = parent.without_kerning;
     style.white_space_collapse = parent.white_space_collapse;
     style.text_wrap_mode = parent.text_wrap_mode;
     style.text_wrap_style = parent.text_wrap_style;
