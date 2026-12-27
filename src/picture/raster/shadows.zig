@@ -70,7 +70,9 @@ pub const Dark = union(enum) {
 };
 
 const Picture = struct {
+    /// Of a small one that is read between its pixels; of one as large as it is they are `bytes`.
     amounts: []const f32,
+    bytes: []const u8 = &.{},
     width: usize,
     height: usize,
     /// Where its corner is, and how many pixels one of its own is wide and high.
@@ -148,7 +150,12 @@ const Picture = struct {
         const t: f64 = @floatFromInt(times);
         const rest = if (times == 1) sigma else @sqrt(sigma * sigma / (t * t) - 1.0 / 12.0 - 1.0 / 6.0);
         try blurs.blur(f32, canvas.allocator, amounts, width, height, rest, rest);
-        return .{ .amounts = amounts, .width = width, .height = height, .left = area.left, .top = area.top, .times = times };
+        var bytes: []u8 = &.{};
+        if (times == 1) {
+            bytes = try scratch.alloc(u8, amounts.len);
+            for (bytes, amounts) |*to, amount| to.* = byteOf(amount);
+        }
+        return .{ .amounts = amounts, .bytes = bytes, .width = width, .height = height, .left = area.left, .top = area.top, .times = times };
     }
 
     const Sink = struct {
@@ -170,11 +177,15 @@ const Picture = struct {
         const line = self.line.of(y - self.top);
         if (self.times == 1) {
             if (line < 0 or line >= self.height) return @memset(out, 0);
-            const own = self.amounts[@as(usize, @intCast(line)) * self.width ..][0..self.width];
-            for (out, 0..) |*to, i| {
-                const at = self.column.of(x + @as(i32, @intCast(i)) - self.left);
-                to.* = if (at < 0 or at >= self.width) 0 else byteOf(own[@intCast(at)]);
-            }
+            const own = self.bytes[@as(usize, @intCast(line)) * self.width ..][0..self.width];
+            // What is left of its middle, the middle again and again, and what is right of that.
+            const first = x - self.left;
+            const count: i32 = @intCast(out.len);
+            const middle = @max(0, @min(count, self.column.at -| first));
+            const right = @max(middle, @min(count, self.column.at +| self.column.more -| first));
+            copy(out[0..@intCast(middle)], own, first);
+            if (right > middle) @memset(out[@intCast(middle)..@intCast(right)], own[@intCast(self.column.at)]);
+            copy(out[@intCast(right)..], own, first + right - self.column.more);
             return;
         }
         const t: f32 = @floatFromInt(self.times);
@@ -190,6 +201,16 @@ const Picture = struct {
             const two = self.pick(k, j + 1) + (self.pick(k + 1, j + 1) - self.pick(k, j + 1)) * (across - before);
             to.* = byteOf(one + (two - one) * (down - above));
         }
+    }
+
+    /// The amounts from `from` on, which may be before the first one or past the last: there is nothing there.
+    fn copy(out: []u8, own: []const u8, from: i32) void {
+        const count: i32 = @intCast(out.len);
+        const first = @max(0, @min(count, -from));
+        const last = @max(first, @min(count, @as(i32, @intCast(own.len)) - from));
+        @memset(out[0..@intCast(first)], 0);
+        if (last > first) @memcpy(out[@intCast(first)..@intCast(last)], own[@intCast(from + first)..@intCast(from + last)]);
+        @memset(out[@intCast(last)..], 0);
     }
 
     fn pick(self: *const Picture, x: i32, y: i32) f32 {

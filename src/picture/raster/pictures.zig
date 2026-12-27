@@ -145,15 +145,35 @@ pub const Straight = struct {
         const to = &self.lines[self.older];
         self.older ^= 1;
         to.row = at;
-        const taps = &self.across;
-        if (taps.is_nearest) {
-            for (to.parts, taps.first) |*parts, x| parts.* = self.source.at(x, at);
-        } else for (to.parts, taps.first, taps.starts[0 .. taps.starts.len - 1], taps.starts[1..]) |*parts, first, begin, end| {
-            var sum: Exact = @splat(0);
-            for (taps.weights[begin..end], 0..) |weight, i| sum += self.source.at(first + @as(i32, @intCast(i)), at) * @as(Exact, @splat(weight));
-            parts.* = sum;
-        }
+        const source = &self.source;
+        const long = @as(usize, source.width) * 4;
+        const bytes = source.bytes[@as(usize, @intCast(at)) * long ..][0..long];
+        if (source.is_opaque or source.is_multiplied) summed(true, &self.across, bytes, to.parts) else summed(false, &self.across, bytes, to.parts);
         return to.parts;
+    }
+
+    fn summed(comptime as_it_is: bool, taps: *const Taps, bytes: []const u8, out: []Exact) void {
+        const part = struct {
+            inline fn part(own: [4]u8) Exact {
+                const parts: Exact = @floatFromInt(@as(@Vector(4, u8), own));
+                if (as_it_is) return parts;
+                const alpha = parts[3] * (1.0 / 255.0);
+                return parts * Exact{ alpha, alpha, alpha, 1 };
+            }
+        }.part;
+        if (taps.is_nearest) {
+            for (out, taps.first) |*to, x| to.* = part(bytes[@as(usize, @intCast(x)) * 4 ..][0..4].*);
+            return;
+        }
+        var begin: usize = 0;
+        for (out, taps.first, taps.starts[1..]) |*to, first, end| {
+            const weights = taps.weights[begin..end];
+            const own = bytes[@as(usize, @intCast(first)) * 4 ..][0 .. weights.len * 4];
+            var sum: Exact = @splat(0);
+            for (weights, 0..) |weight, i| sum += part(own[i * 4 ..][0..4].*) * @as(Exact, @splat(weight));
+            to.* = sum;
+            begin = end;
+        }
     }
 };
 
