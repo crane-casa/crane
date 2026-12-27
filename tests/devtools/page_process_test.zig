@@ -34,7 +34,8 @@ const Fixture = struct {
     fn startWith(allocator: std.mem.Allocator, program: devtools.remote_renderer.Program) !*Fixture {
         const self = try allocator.create(Fixture);
         errdefer allocator.destroy(self);
-        const profile = try browser.Profile.create(allocator, .{});
+        // (A host that is short of memory for a moment takes no process away from a test.)
+        const profile = try browser.Profile.create(allocator, .{ .watches_memory = false });
         errdefer profile.release();
         const server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = program, .default_profile = profile, .renderer_limit = 8 });
         errdefer server.stop();
