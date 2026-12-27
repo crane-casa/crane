@@ -7,6 +7,11 @@
 //! young one and with the start of V8's marking at every place where the adapter asks V8 for memory (every_allocation.zig, `everyPlace`): in a
 //! page that has wrapped nothing since the last collection, in one that has anchors ready, in one that keeps its nodes and has none, and while
 //! V8 marks already.
+//!
+//! An object that is no node has nothing beside its wrapper at first, and gets all of it at once when anything takes hold of it, which may be in
+//! the middle of any call (young_objects.zig `settle`). Nothing collects between the two halves of that: V8's C++ heap is told to wait, and V8's
+//! own is asked for nothing. So no test's collection may come there either, or it finds what no page can meet; and a collection at every other
+//! place of such a call leaves the object as it should be.
 
 const std = @import("std");
 const testing = std.testing;
@@ -41,8 +46,10 @@ const ways = [_]Way{
     .{ .call = "((e) => { e.mine = made; document.documentElement.append(e); return document.documentElement.lastChild; })(document.createElement('i'))", .right = "(got.remove(), got.mine === made)" },
 };
 
+const Before = struct { says: []const u8, script: []const u8 };
+
 /// What comes right before each call.
-const befores = [_]struct { says: []const u8, script: []const u8 }{
+const befores = [_]Before{
     .{ .says = "after a full collection", .script = "whole()" },
     .{ .says = "after nodes that were dropped", .script = "((() => { for (let i = 0; i < 40; i++) document.createElement('div'); })(), young(), document.createElement('div'))" },
     .{ .says = "in a page that keeps its nodes", .script = "keep.push(document.createElement('div'))" },
@@ -50,7 +57,25 @@ const befores = [_]struct { says: []const u8, script: []const u8 }{
     .{ .says = "while V8 marks, after nodes that were dropped", .script = "((() => { for (let i = 0; i < 40; i++) document.createElement('div'); })(), young(), document.createElement('div'), marks())" },
 };
 
-test "node650 every place: a node whose wrapper is made while a collection comes is what it should be, and stays so" {
+/// ... of an object that is no node, and what takes hold of it in the same call: the attribute that gives the same one each time, a listener,
+/// what goes by another object, and a loop that asks it again and again.
+const taken = [_]Way{
+    .{ .call = "document.createElement('div').attributeStyleMap", .right = "got instanceof StylePropertyMap && got.size === 0" },
+    .{ .call = "document.createElement('div').classList", .right = "got instanceof DOMTokenList && got.length === 0" },
+    .{ .make = "((heard) => ({ heard, listen: () => { heard.count = (heard.count ?? 0) + 1; } }))({})", .call = "((t) => { t.addEventListener('x', made.listen); t.dispatchEvent(new Event('x')); return t; })(new EventTarget())", .right = "(got.dispatchEvent(new Event('x')), made.heard.count === 2)" },
+    .{ .call = "new AbortController().signal", .right = "got instanceof AbortSignal && !got.aborted" },
+    .{ .call = "((p) => { for (let i = 0; i < 600; i++) p.size; return p; })(new URLSearchParams('a=1'))", .right = "got.get('a') === '1'" },
+};
+
+/// What comes right before each of these.
+const befores_taken = [_]Before{
+    .{ .says = "after a full collection", .script = "whole()" },
+    .{ .says = "after objects that were dropped", .script = "((() => { for (let i = 0; i < 40; i++) new EventTarget().addEventListener('x', whole); })(), young())" },
+    .{ .says = "while V8 marks", .script = "whole(), marks()" },
+};
+
+/// A page in which each of `all` is gone through in each of `states` with a collection of each kind in `whats` at every place.
+fn goThrough(all: []const Way, states: []const Before, whats: []const []const u8) !void {
     var page = try Page.make();
     defer page.end();
     try every_allocation.install(page.realm);
@@ -63,10 +88,10 @@ test "node650 every place: a node whose wrapper is made while a collection comes
         \\globalThis.young = () => { collectAt(1, false); comes(); };
         \\globalThis.marks = () => { markAt(1); comes(); };
         // It is the same object, with what the page puts on it, behind a young collection and a full one.
-        \\globalThis.stays = (got) => { const node = Array.isArray(got) ? got[0] : got; node.mark = keep; const hold = [node]; young(); whole(); return hold[0].mark === keep; };
+        \\globalThis.stays = (got) => { const one = Array.isArray(got) ? got[0] : got; one.mark = keep; const hold = [one]; young(); whole(); return hold[0].mark === keep; };
         \\'ok'
     );
-    for (ways) |way| for (befores) |before| for ([_][]const u8{ "full: true", "full: false", "marks: true" }) |what| {
+    for (all) |way| for (states) |before| for (whats) |what| {
         var buffer: [2048]u8 = undefined;
         fixture.ok(page.realm, try std.fmt.bufPrint(&buffer,
             \\everyPlace({{ {s}, make: () => ({s}), before: () => {{ {s}; }}, call: (made) => {s}, right: (made, got) => ({s}) && stays(got), least: 0 }})
@@ -75,6 +100,14 @@ test "node650 every place: a node whose wrapper is made while a collection comes
             return err;
         };
     };
+}
+
+test "node650 every place: a node whose wrapper is made while a collection comes is what it should be, and stays so" {
+    try goThrough(&ways, &befores, &.{ "full: true", "full: false", "marks: true" });
+}
+
+test "node650 every place: an object that is no node, and is taken hold of while a collection comes, is what it should be, and stays so" {
+    try goThrough(&taken, &befores_taken, &.{ "full: false", "full: true", "marks: true" });
 }
 
 test "node650 every place: the walk of places comes to the calls that make a node's wrapper" {
