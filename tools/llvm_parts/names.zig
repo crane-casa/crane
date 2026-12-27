@@ -1,5 +1,5 @@
-//! What the private functions and variables of a program are called in its parts
-//! (GitHub #1818, #1453).
+//! What the private functions and variables of a program are called in its parts, and
+//! which of them are one there (GitHub #1818, #1453, #1892).
 //!
 //! The compiler counts what has no name of its own: `mem.eql__func_21207` is one of the
 //! copies of a generic function, `main.f__struct_7.g` a function of a structure that is
@@ -16,6 +16,12 @@
 //!
 //! Where two of one name have the same sum, what they name is looked at one step further,
 //! twice, and then they are counted.
+//!
+//! Two that nothing at all tells apart, however far one looks, are one in the parts where
+//! LLVM may have one for them: it says of each function and constant whether its address
+//! means something. Crane asks for more: a function is one with another only where nothing
+//! but calls names it, so that no test of a Debug build compares two addresses that are
+//! different in the program that ships.
 //!
 //! A program has such names in its texts too: `@typeName`, `@src().fn_name`, what a check
 //! says that was made while compiling. There the number is that of the function or the

@@ -23,7 +23,7 @@ December 26, 2026, for [#1453](https://github.com/crane-casa/crane/issues/1453).
 | 4 | **Zig's analysis and LLVM in two processes,** one after the other. | The larger of the two counts, no longer their sum | made with step 5 |
 | 5 | **LLVM's work in four parts,** each a process of its own. | A Debug `crane` on arm64 Linux 11.0 to 4.9 GB, all processes together, and its largest process 2.8 GB; with debug information on macOS 12.2 to 6.5 GB (measured); a thread-checked test program on x86-64 Linux 14 to 8.7 GB (measured) | made for every Debug program with the browser in it |
 | 6 | **The code between V8 and Crane as tables** in place of a copy for each member ([#960](https://github.com/crane-casa/crane/issues/960)). | 15 to 25 % of every build on every system (estimated) | to do |
-| 7 | **Unchanged parts are not compiled again,** if the measurements after step 5 ask for it. | One changed line on arm64 Linux 152 to about 85 seconds (estimated) | later |
+| 7 | **Unchanged parts are not compiled again:** 64 parts, each with tables of its own. | A Debug `crane` after one changed function on arm64 Linux 79 to 57 seconds (measured) | made |
 | 8 | **The release's last optimization over the parts,** each a process of its own. | The release from 33 to 56 GB down to under 12 (estimated) | later, only at equal speed |
 
 **What it reaches.**
@@ -58,7 +58,7 @@ On x86-64 Linux a Debug build keeps its debug information by default, and the co
  Zig sources ──► analysis of one program (Zig, 2.6 GB)
                    │  one file of raw LLVM code
                    ▼
-                 splitter ──► 4 parts ──► LLVM, one process for each, under the budget
+                 splitter ──► 64 parts ─► LLVM, one process for each, under the budget
                    │                         │ Debug: object files
                  checker (shares no code     │ release: code for the thin link, with the counted profile
                  with the splitter)          ▼
@@ -69,8 +69,8 @@ On x86-64 Linux a Debug build keeps its debug information by default, and the co
 
 - **One analysis for each program.** Its edges stay those that the project has: the engine and platform protocols, and each impl behind its own generated file. Nothing about them changes.
 - **The raw file.** The published compiler writes it with `-fllvm -fno-libllvm -fno-emit-bin --verbose-llvm-bc=<file>`. It holds the whole program before any of LLVM's passes.
-- **A part** holds all of the file's tables unchanged and the bodies of its own functions, bit for bit. What other parts call is given a hidden name that no library has. The bodies are dealt out in the file's order, so that each part gets as many bytes of them as the next. The plan had been a table that says which namespace goes to which part. It would have to be looked after, and would save something only if a changed line left the other parts' bytes alone, which the shared tables do not allow (step 7).
-- **The checker** reads the file and the parts with the reader of Zig's own library and compares them: every table the same, every body in exactly one part, every body the one of that function. LLVM checks each part again, and the linker each name.
+- **A part** has the bodies of its own functions and tables of its own, with the entries that these need (step 7). What other parts call is given a hidden name that no library has. A function goes to the part that a hash of its surroundings' name says, so nothing has to be looked after, and one function more moves no other.
+- **The checker** shares no code with the splitter but the reader of single records. It puts the file's numbers in the place of each part's own and compares record for record: every entry of a table the one that it is said to be, every body in exactly one part, every body the one of that function. LLVM checks each part again, and the linker each name.
 - **The snapshot's callbacks** are the 40 that its templates name, registered by name. The snapshot's stamp has a digest of the names in their order, so a program refuses a snapshot that was made against others.
 - **x86-64 Linux Debug** with its debug information has no LLVM in it: Zig's own back end makes the code, and only steps 0, 2, 3 and 6 reach it. Without debug information LLVM makes it in four parts there too, because in such a program that back end can take the wrong branch after a comparison of two floats ([#1861](https://github.com/crane-casa/crane/issues/1861)). It is dearer than that back end: from nothing 1.4 times the work for a `crane`, and 2.2 times for the tests of `html` after one changed function.
 
@@ -152,7 +152,7 @@ Each is an issue of its own under [#1453](https://github.com/crane-casa/crane/is
   | the link | 27 billion | 1.5 GB | 2 |
   | after a change that leaves the program as it was | 466 billion | 2.7 GB | 62 |
 
-- **Why four and not eight:** each part carries the tables of the whole file. Eight parts are 17 % more of LLVM's work and four are 9, and with four LLVM already holds no more than the analysis does.
+- **Why four and not eight, then:** each part carried the tables of the whole file. Eight parts were 17 % more of LLVM's work and four 9, and with four LLVM already held no more than the analysis does. With step 7 there are 64.
 - **An object is kept** under a name made of its part's bytes, the arguments and the compiler, for a week. A change that leaves the program as it was - a comment, a test, a function that this program does not have - costs its analysis alone. A change inside one function that needs nothing new of the tables leaves three of the four objects as they were.
 - **For that the names must not change with every build.** The compiler puts a number of its own into the names of generic functions, types and constants, and some of those numbers depend on which of its threads was first. Private names have a count of their own in the parts: the third `mem.eql` is the third whatever else the program has.
 - **Risk:** a function that is lost or there twice, which the linker names; a call that goes to a wrong function of the same type, which only the checker sees. The tests plant such faults, and what the splitter does not know it refuses.
@@ -170,9 +170,23 @@ Each is an issue of its own under [#1453](https://github.com/crane-casa/crane/is
 
 ### 7. Unchanged parts are not compiled again
 
-- **When:** only if the measurements after step 5 say that it pays. Today one changed line would touch the tables of every part.
-- **What:** smaller tables, names that do not depend on the order of analysis, a cache by the parts' exact bytes, and a checker that follows every operand back to the original.
-- **Size:** 3,000 to 8,000.
+- **What** ([#1892](https://github.com/crane-casa/crane/issues/1892)): 64 parts in place of four, each with tables of its own. LLVM's work does not grow with their number any more: 687 billion instructions for the tests of `html` in four parts, 692 in 32 (arm64 Linux). The largest process of LLVM's holds 0.7 GB in place of 3.3.
+- **A part says nothing of the rest of the program,** so its bytes are the same as long as nothing of its own changes:
+  - its numbers count its own entries, in the order in which its functions ask for them;
+  - a number that the compiler put into a name is made of what it stands for: of a function's code, of a constant's value, of the place of a structure among those of its name;
+  - a field that the compiler makes as wide as the file's table is long is written as wide as its number;
+  - the path of V8's startup data, which has a hash of the data in it, is no constant of a test program any more. The link says it (`src/runtime/engine_startup_of_tests.zig`).
+- **What LLVM would get twice it gets once:** of the 271,662 functions of the tests of `html` 21,382 are the code of another one, made for another type of the same form, and 24,000 of its 265,000 variables are constants that say the same. The compiler says of each whether its address means something, and a function is one with another only where nothing but calls names it.
+- **Measured,** arm64 Linux, without debug information, `-j2`:
+
+  | | four parts | 64 parts |
+  |---|---|---|
+  | `crane` after one changed function | 611 billion, 2.7 GB, 79 seconds | 527 billion, 2.7 GB, 57 seconds |
+  | `crane` from nothing | 2,453 billion, 5.0 GB, 188 seconds | 2,468 billion, 3.2 GB, 162 seconds |
+
+  Of the 527 billion the compiler's own work is 359, and LLVM's is 6.
+- **What it does not do:** the 17 test programs with the browser in them have most of its code in common, function by function (62 % of the tests of `html` and 74 % of those of `dom`, by weight), but not part by part. LLVM still makes it 17 times. Two things stand in the way beside the parts: which functions a program has follows from what its tests ask for, and the compiler numbers the errors of each program anew.
+- **Size:** 2,500 lines, two fifths of them tests.
 
 ### 8. The release over the parts
 

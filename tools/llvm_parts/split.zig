@@ -1,14 +1,17 @@
 //! One file of LLVM's bitcode, as Zig's compiler writes it before any of LLVM's
 //! passes, in several files that LLVM can compile apart from each other (GitHub
-//! #1818, #1453).
+//! #1818, #1453, #1892).
 //!
 //! The body of a function goes to exactly one part. A part has the tables of its own
-//! bodies and variables and no more: the types, the constants, the attributes that they
-//! need, and a record for each function and variable that they name, a declaration where
-//! another part defines it. So each number of an entry in a table is another one in the
-//! part, in the bodies too (records.zig has which numbers those are), and everything else
-//! is what it was. Only the metadata are whole in every part: they are the source's names
-//! and lines, and a program without them has a few.
+//! bodies and variables and no more: the types, the constants, the attributes and the
+//! metadata that they need, and a record for each function and variable that they name, a
+//! declaration where another part defines it. So each number of an entry in a table is
+//! another one in the part, in the bodies too (records.zig has which numbers those are),
+//! and everything else is what it was.
+//!
+//! What says the same twice is there once: a type without its name, a constant whose
+//! address means nothing, a function that is only called and has the code of another
+//! (names.zig `findAlike`). LLVM would make its machine code twice.
 //!
 //! What was private to the file and is defined in one part gets a hidden name that
 //! the link can see: LLVM makes the same code for a call of it, and it is in no table
@@ -19,7 +22,8 @@
 //!
 //! A part has the same bytes as the time before when nothing of its own changed, so
 //! LLVM's work for it need not be done again: all numbers in it are its own, a function's
-//! place follows from its name, and the names say nothing of the rest of the program.
+//! place follows from its name, and neither the names nor the widths of the fields say
+//! anything of the rest of the program (bitstream.zig `written`).
 //!
 //! What the splitter does not know it refuses: a file that it accepts and splits
 //! wrongly would be a program that is wrong. check.zig compares the parts with the
