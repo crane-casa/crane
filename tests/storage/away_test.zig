@@ -28,6 +28,8 @@ const Page = struct {
     /// Under `mutex`: what it was told and its window has not come to yet.
     told: std.ArrayList(Told) = .empty,
     events: std.ArrayList(u8) = .empty,
+    /// The last of its own writes that is back.
+    back: u64 = 0,
 
     const Told = struct {
         arena: std.heap.ArenaAllocator,
@@ -94,13 +96,14 @@ const Page = struct {
             try self.areas.hear(&self.storage, &one.change);
             const its = one.change;
             if (its.written == 0 and !its.reload) try self.events.print(allocator, "{s}:{s}>{s} by {s};", .{ its.key orelse "*", its.old_value orelse "-", its.new_value orelse "-", its.url });
+            if (its.written != 0) self.back = its.written;
             return its.written;
         }
     }
 
     /// Its tasks, until its last write is back.
     fn settle(self: *Page) !void {
-        while (try self.runTask() != self.channel.last) {}
+        while (self.back != self.channel.last) _ = try self.runTask();
     }
 
     fn set(self: *Page, area: *storage.CachedArea, name: []const u8, value: []const u8) !void {
@@ -200,7 +203,8 @@ test "two pages that write one name at the same time end with one value, the bro
             }
         };
     }
-    // Each hears its own last word, and then all that the other one's last was.
+    // What each has written is in the area, before either says its last word: then each hears its own, and all that the other one's was.
+    for ([_]*Page{ &its.one, &its.two }) |page| try page.settle();
     for ([_]*Page{ &its.one, &its.two }, [_]*storage.CachedArea{ one, two }, [_][]const u8{ "one", "two" }) |page, area, name| {
         try page.set(area, name, "end");
         page.areas.checkpointAll();
