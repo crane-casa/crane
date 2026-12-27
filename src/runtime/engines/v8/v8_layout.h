@@ -36,6 +36,10 @@ CRANE_V8_PROPERTY(property_return_value_index, 6, kReturnValueIndex)
 CRANE_V8_LAYOUT(isolate_embedder_data_offset, 0x2b0, internal::Internals::kIsolateEmbedderDataOffset)
 CRANE_V8_LAYOUT(isolate_embedder_data_slots, 4, internal::Internals::kNumIsolateDataSlots)
 CRANE_V8_LAYOUT(isolate_catch_scope_slot, 3, kBindingCatchScopeSlot)
+// What is left of the block that V8 makes its young objects in: three words, the block's start, where the next object goes, and
+// the end (V8's src/heap/linear-allocation-area.h, which no public header repeats). Compiled code makes an object by moving the
+// second. Every build with Debug modules compares each object made so with the API's own words about it (young_nodes.zig).
+CRANE_V8_LAYOUT(isolate_young_area_offset, 0xc8, internal::Internals::kNewAllocationInfoOffset)
 CRANE_V8_LAYOUT(isolate_cpp_heap_pointer_table_offset, 0x2f8, internal::Internals::kIsolateCppHeapPointerTableOffset + internal::Internals::kExternalEntityTableBasePointerOffset)
 CRANE_V8_LAYOUT(isolate_roots_offset, 0x3a0, internal::Internals::kIsolateRootsOffset)
 
@@ -128,6 +132,8 @@ CRANE_V8_LAYOUT(observable_array_field_count, 8, kObservableArrayFieldCount)
 // v8_wrapper.cpp's own: a node wrapper's anchor (NodeAnchor), the tag it is wrapped with, and its slot field.
 CRANE_V8_LAYOUT(node_anchor_tag, 2, crane_tags::kNodeAnchor)
 CRANE_V8_LAYOUT(node_anchor_slot_offset, 8, kNodeAnchorSlotOffset)
+CRANE_V8_LAYOUT(node_anchor_object_offset, 16, kNodeAnchorObjectOffset)
+CRANE_V8_LAYOUT(node_anchor_entry_bit, 1, NodeAnchor::kEntryBit)
 
 // v8_wrapper.cpp's own: any other platform object's wrapper's anchor (PlatformAnchor) - the tags it is wrapped with and its
 // link, and the link's bit that says it is the wrapper cache's record of the wrapper

@@ -196,18 +196,31 @@ const RetireLaterFace = struct {
     parent: runtime.Context,
     foreign: runtime.Context,
     calls: usize = 0,
-    retired: bool = false,
+    /// The foreign realm's context, which the collector has taken.
+    taken: ?*anyopaque = null,
     parent_live: bool = false,
 
     fn steps(data: ?*anyopaque, _: []const runtime.JSValue) runtime.EngineError!runtime.JSValue {
         const self: *@This() = @ptrCast(@alignCast(data.?));
         self.calls += 1;
-        // Q50: the iframe was removed and its detach task already ran.
-        // This ends only the later face's realm during the earlier resolve.
-        engine.destroyWindowRealm(self.foreign, .navigable_destroyed);
-        self.retired = !self.foreign.hasEngine();
+        // Q50: the iframe was removed and its detach task already ran. The
+        // collector takes only the later face's realm, during the earlier
+        // resolve: it alone can below a script (engine.destroyWindowRealm).
+        // The realm reads as ended from there, and the rest of its end is a
+        // task's (`end`).
+        self.taken = self.foreign.engine_ctx;
+        self.foreign.engine_ctx = null;
+        self.foreign.engine_gone = true;
         self.parent_live = self.parent.hasEngine();
         return .undefined;
+    }
+
+    fn end(self: *@This()) void {
+        const taken = self.taken orelse return;
+        self.taken = null;
+        self.foreign.engine_ctx = taken;
+        self.foreign.engine_gone = false;
+        engine.destroyWindowRealm(self.foreign, .navigable_destroyed);
     }
 };
 
@@ -257,6 +270,7 @@ fn retiredLaterFace() !void {
     _ = try interfaces.FontFaceSet.call_add(set, third);
     try std.testing.expectEqual(._unloaded_, try interfaces.FontFace.get_status(third));
     var probe: RetireLaterFace = .{ .parent = realm, .foreign = foreign };
+    defer probe.end();
     const callback: engine.BuiltinFunction = .{ .steps = RetireLaterFace.steps, .data = &probe };
     try engine.defineBuiltinFunction(realm, "fm1RetireLaterFace", 0, &callback);
     try expectScript(browser,
@@ -271,9 +285,11 @@ fn retiredLaterFace() !void {
         \\})()
     , "started");
     try std.testing.expectEqual(@as(usize, 1), probe.calls);
-    try std.testing.expect(probe.retired and probe.parent_live);
+    try std.testing.expect(probe.taken != null and probe.parent_live and !foreign.hasEngine());
     try std.testing.expectEqual(._loading_, try interfaces.FontFace.get_status(third));
     try std.testing.expectEqual(@as(usize, 0), state.pending_loads.items.len);
+    probe.end();
+    try std.testing.expect(!foreign.hasEngine());
     const third_promise = try third_state.loadedPromise();
     defer third_promise.release();
     if (comptime engine.capabilities.promise_rejection_tracking != .unsupported)

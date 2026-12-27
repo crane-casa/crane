@@ -505,6 +505,9 @@ pub const AgentRecord = struct {
     /// frames' own stacks, innermost first. Read and written on the agent's
     /// own thread only, its end included. It was a `threadlocal`.
     ending_window_realms: ?*const protocol_realms.EndingRealm = null,
+    /// A Window realm was given up below a script, and its end is owed
+    /// (protocol_realms.endOwed).
+    realms_owe: bool = false,
     /// The agent's isolated worlds (protocol_worlds.zig): its world realms,
     /// by realm and by main realm, the worlds' options, the WindowProxies a
     /// navigation kept for them, and the host's observer. Read and written on
@@ -1592,6 +1595,8 @@ pub fn endAgent(agent: *Agent) void {
     {
         const entered_for_wrappers = EnteredIsolate.of(agent);
         defer entered_for_wrappers.leave();
+        // (First the realms that were given up below its last script.)
+        protocol_realms.endOwed(isolate);
         @import("node_wrappers.zig").releaseNodeWrappers(isolate);
         if (deferred_teardown) |queue| queue.drainAll();
     }
@@ -1787,7 +1792,9 @@ pub fn performMicrotaskCheckpoint(agent: *Agent) void {
     // told how the agent's DOM memory moved - not inside a DOM algorithm,
     // whose own binding exit tells it (external_memory.zig).
     const in_algorithm = if (deferredTeardownOf(entered.isolate)) |queue| queue.inAlgorithm() else false;
-    if (!in_algorithm) @import("external_memory.zig").reportIfMovedOn(entered.isolate);
+    if (in_algorithm) return;
+    @import("external_memory.zig").reportIfMovedOn(entered.isolate);
+    if (callbackRecordOf(entered.isolate)) |record| if (record.realms_owe) protocol_realms.endOwed(entered.isolate);
 }
 
 /// 24 records to a block: under 4 KB, one block of which an agent that queues
@@ -2786,6 +2793,8 @@ pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
             if (!teardownsHeld(entered.isolate)) {
                 if (deferredTeardownOf(entered.isolate)) |queue| queue.drainAll();
             }
+            // Its lists are written, and their room is the page's no more (node_wrappers.zig `giveRoomBack`).
+            if (@import("node_wrappers.zig").registryOf(entered.isolate)) |registry| registry.giveRoomBack();
         },
         .moderate => ffi.v8_Isolate_MemoryPressureNotification(entered.isolate, .moderate),
     }

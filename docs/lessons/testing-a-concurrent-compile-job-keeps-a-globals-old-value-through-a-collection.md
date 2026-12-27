@@ -1,6 +1,7 @@
 # Testing: A concurrent compile job keeps a global's old value through a collection
 
 **Date**: 2026-11-09
+**Status** (2026-12-26): a collection that somebody asks for (engine.requestGarbageCollection, TestUtils.gc()) ends the compiles and waits for them (GitHub #1698), after one more test met this: a document that a hot loop had read was dropped and found alive, once in a whole run on a loaded Mac and never in 900 runs alone. A test needs no detour for it now; only V8's own collections run beside a compile.
 **Lesson**: A test that fills a global in a hot loop, clears the global and then asks for collections can see the old value survive. The loop's concurrent optimizing compile job holds what it read in its own persistent handles, and V8 does not wait for a running job before it collects.
 
 **Why**: A loop that runs long enough (here `xs.push(...)` 1,000 times at top level) gets compiled concurrently: on-stack replacement, Maglev or TurboFan. The compiler's broker canonicalizes the objects it reads into the job's PersistentHandles, and that includes a const-tracked global property's value. Those handles are GC roots until the job is disposed on the main thread. `Heap::CollectAllAvailableGarbage`, which LowMemoryNotification runs, calls `AbortConcurrentOptimization(BlockingBehavior::kDontBlock)`. That flushes the queued and finished jobs, but a job still running on a worker keeps its handles through every collection that starts before it finishes (13.1 src/execution/isolate.cc, src/compiler-dispatcher/optimizing-compile-dispatcher.cc).

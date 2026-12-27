@@ -112,6 +112,13 @@ test "V8 makes the objects of compiled code on the agent's thread alone, at gene
     }
 }
 
+test "V8 posts the task of a young collection at the start of each round, at generation and at run time" {
+    // GitHub #1382 (snapshot_loader.zig RUNTIME_V8_FLAGS has the reasons): the adapter keeps the task and says when it runs. That it does:
+    // tests/v8/node650_young_rounds_test.zig.
+    try std.testing.expect(std.mem.indexOf(u8, loader.RUNTIME_V8_FLAGS, "--minor-gc-task-trigger=0") != null);
+    try std.testing.expect(std.mem.indexOf(u8, loader.SNAPSHOT_V8_FLAGS, "--minor-gc-task-trigger=0") != null);
+}
+
 test "a default build starts V8 with the product's flags only; -Dv8-extra-flags is the measurement route" {
     // Lane v8up b5: measuring V8's collector (young-generation size,
     // --trace-gc cadence) needs V8 flags in a console and a gc_bench, and V8
@@ -138,7 +145,7 @@ test "a default build starts V8 with the product's flags only; -Dv8-extra-flags 
     // fails here by name.
     var it = std.mem.tokenizeScalar(u8, loader.RUNTIME_V8_FLAGS, ' ');
     while (it.next()) |flag| {
-        const known = for ([_][]const u8{ "--harmony-shadow-realm", "--no-handle-weak-ref-weakly-in-minor-gc", "--no-parallel-reclaim-unmodified-wrappers", "--max-valid-polymorphic-map-count=10", "--no-maglev-build-code-on-background", "--no-maglev-deopt-data-on-background", "--no-concurrent-sparkplug", "--sqrt-allocation-limits-max-growing-factor=2.00", "--scavenger-fast-growth", "--jitless" }) |product| {
+        const known = for ([_][]const u8{ "--harmony-shadow-realm", "--no-handle-weak-ref-weakly-in-minor-gc", "--no-parallel-reclaim-unmodified-wrappers", "--max-valid-polymorphic-map-count=10", "--no-maglev-build-code-on-background", "--no-maglev-deopt-data-on-background", "--no-concurrent-sparkplug", "--sqrt-allocation-limits-max-growing-factor=2.00", "--scavenger-fast-growth", "--minor-gc-task-trigger=0", "--jitless" }) |product| {
             if (std.mem.eql(u8, flag, product)) break true;
         } else false;
         if (!known) {

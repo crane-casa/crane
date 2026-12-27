@@ -18,4 +18,6 @@ objdump -d --no-show-raw-insn --start-address=0x... --stop-address=0x... crane  
 
 A function's share times the instructions of one turn of the loop (counted by `perf stat` over two lengths of it) is how many instructions it runs. `cnt_ctl=0` samples cycles instead. `-N` keeps perf from copying the binary into `~/.debug`, which had grown to 35 GB on one host. A counting console has no symbols (`.strip`): build it once with them for a profile.
 
+**Without `-g`** (added 2026-12-26, GitHub #1417): with a call graph `perf script` prints the chain in place of the sample's address, and the kernel takes the chain where the interrupt came in, not where the tagged operation was. The first line of each chain is the old profile of stalls again. In one page `v8::Object::Wrap` was 2.2 per cent by the sample's own address, at five periods from 99,968 to 1,000,000, and 7 to 11 by the first line of the chain: it has a locked instruction. Ask twice: with `-g` for whose work it is, and without it for which function.
+
 **Takeaway**: **A profile by `instructions:u` shows where the processor waits. For where it works, sample dispatched operations, and read cycles beside them as a second question.**
