@@ -3893,7 +3893,20 @@ fn moveTextControlByWord(target: *Instance, forward: bool, extend: bool) void {
     var value = getValue(target) orelse return;
     defer value.deinit(target.ctx.allocator);
     const caret = if (selection.backward) selection.start else selection.end;
-    moveCaretTo(target, selection, .{ .offset = @import("word_navigation.zig").move(value.asSlice(), caret, forward) }, extend);
+    moveCaretTo(target, selection, .{ .offset = wordFrom(target, value.asSlice(), caret, forward) }, extend);
+}
+
+/// Where the key of a word takes the caret of `field` from `offset`. The whole of a password is one word: nobody sees where the spaces are in it, and the caret would
+/// tell who looks on (Chrome 160, Firefox 162 and WebKit 27.2; GitHub #1720).
+fn wordFrom(field: *Instance, value: []const u8, offset: u32, forward: bool) u32 {
+    if (isPassword(field)) return if (forward) form_associated.utf16Length(value) else 0;
+    return @import("word_navigation.zig").move(value, offset, forward);
+}
+
+fn isPassword(field: *Instance) bool {
+    if (!form_associated.isInput(field)) return false;
+    var buffer: [16]u8 = undefined;
+    return std.mem.eql(u8, form_associated.inputType(field, &buffer), "password");
 }
 
 /// setRangeText's optional selectMode argument type, as the interface's own
@@ -4382,28 +4395,19 @@ fn signNotAfterE(text: []const u8) bool {
 
 const DeleteDirection = enum { backward, forward, word_backward, word_forward, cut };
 
-/// The UTF-16 length of what a deletion takes away from the caret at `offset` of
-/// `value`: the code point that ends (backward) or starts (forward) there, or the
-/// word.
-fn deletedUnits(value: []const u8, offset: u32, direction: DeleteDirection) u32 {
+/// The UTF-16 length of the code point that starts (`forward`), or ends, at
+/// `offset` of `value`.
+fn unitsAt(value: []const u8, offset: u32, forward: bool) u32 {
     const byte = form_associated.byteOffsetOfUtf16(value, offset);
-    switch (direction) {
-        .forward => {
-            if (byte >= value.len) return 0;
-            const len = std.unicode.utf8ByteSequenceLength(value[byte]) catch return 1;
-            return if (len == 4) 2 else 1;
-        },
-        .backward => {
-            if (byte == 0) return 0;
-            var start = byte - 1;
-            while (start > 0 and value[start] & 0xC0 == 0x80) start -= 1;
-            return if (byte - start == 4) 2 else 1;
-        },
-        // As far as the word keys take the caret.
-        .word_backward => return offset - @import("word_navigation.zig").move(value, offset, false),
-        .word_forward => return @import("word_navigation.zig").move(value, offset, true) - offset,
-        .cut => return 0,
+    if (forward) {
+        if (byte >= value.len) return 0;
+        const len = std.unicode.utf8ByteSequenceLength(value[byte]) catch return 1;
+        return if (len == 4) 2 else 1;
     }
+    if (byte == 0) return 0;
+    var start = byte - 1;
+    while (start > 0 and value[start] & 0xC0 == 0x80) start -= 1;
+    return if (byte - start == 4) 2 else 1;
 }
 
 /// Backspace (backward) or Delete (forward): the selection, or the code
@@ -4422,10 +4426,15 @@ fn deleteContent(target: *Instance, kind: TextControl, direction: DeleteDirectio
     const length = form_associated.utf16Length(current);
     var range: [2]u32 = selectionOf(target) orelse .{ length, length };
     if (range[0] == range[1]) {
-        if (direction == .cut) return;
-        const units = deletedUnits(current, range[0], direction);
-        if (units == 0) return;
-        if (direction == .backward or direction == .word_backward) range[0] -= units else range[1] += units;
+        switch (direction) {
+            .cut => {},
+            .backward => range[0] -= unitsAt(current, range[0], false),
+            .forward => range[1] += unitsAt(current, range[1], true),
+            // As far as the key of a word takes the caret.
+            .word_backward => range[0] = wordFrom(target, current, range[0], false),
+            .word_forward => range[1] = wordFrom(target, current, range[1], true),
+        }
+        if (range[0] == range[1]) return;
     }
     if (by == .user) {
         if (!fireInputEvent(target, "beforeinput", input_type, null)) return;
@@ -4473,18 +4482,13 @@ test "button bits follow UI Events' buttons" {
 }
 
 test "the code point before or after a caret, in UTF-16 units" {
-    try std.testing.expectEqual(@as(u32, 1), deletedUnits("ab", 2, .backward));
-    try std.testing.expectEqual(@as(u32, 0), deletedUnits("ab", 0, .backward));
-    try std.testing.expectEqual(@as(u32, 1), deletedUnits("ab", 0, .forward));
-    try std.testing.expectEqual(@as(u32, 0), deletedUnits("ab", 2, .forward));
+    try std.testing.expectEqual(@as(u32, 1), unitsAt("ab", 2, false));
+    try std.testing.expectEqual(@as(u32, 0), unitsAt("ab", 0, false));
+    try std.testing.expectEqual(@as(u32, 1), unitsAt("ab", 0, true));
+    try std.testing.expectEqual(@as(u32, 0), unitsAt("ab", 2, true));
     // U+1F600 is two UTF-16 code units.
-    try std.testing.expectEqual(@as(u32, 2), deletedUnits("a\u{1F600}", 3, .backward));
-    try std.testing.expectEqual(@as(u32, 2), deletedUnits("\u{1F600}b", 0, .forward));
-    // By the word: as far as the caret goes.
-    try std.testing.expectEqual(@as(u32, 5), deletedUnits("hello world", 11, .word_backward));
-    try std.testing.expectEqual(@as(u32, 6), deletedUnits("hello world", 0, .word_forward));
-    try std.testing.expectEqual(@as(u32, 0), deletedUnits("hello", 0, .word_backward));
-    try std.testing.expectEqual(@as(u32, 0), deletedUnits("hello", 5, .word_forward));
+    try std.testing.expectEqual(@as(u32, 2), unitsAt("a\u{1F600}", 3, false));
+    try std.testing.expectEqual(@as(u32, 2), unitsAt("\u{1F600}b", 0, true));
 }
 
 test {
