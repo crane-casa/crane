@@ -506,55 +506,63 @@ pub const Table = struct {
     /// that waits is never counted: an intern that finds it takes it out.
     const Parking = struct {
         /// The records' slots, each linked to the next older and the next
-        /// younger one. A record knows its place here (`Value.references`), so
-        /// one that comes back is taken out from between two others, whichever
-        /// it is, and an attribute that goes round 256 values pays what one
-        /// with two of them does (GitHub #1125).
-        entries: [max_records]Entry = undefined,
-        oldest: At = 0,
-        youngest: At = 0,
-        /// The first of the places that were left, linked by `younger`.
-        left: At = 0,
-        /// The places that were ever taken.
-        taken: usize = 0,
+        /// younger one, in a ring that the first entry closes: it is of no
+        /// record, and stands between the youngest and the oldest. So one that
+        /// comes or goes is linked in and out with no question where it stands,
+        /// which an `el.id = 'x' / 'y'` toggle does at every write (GitHub #1834).
+        /// A record knows its place here (`Value.references`), and an attribute
+        /// that goes round 256 values pays what one with two of them does: one is
+        /// the attribute's, and the others wait (GitHub #1125).
+        entries: [1 + max_records]Entry = first,
+        /// The first of the places that are free, linked by `younger`.
+        left: At = 1,
         len: usize = 0,
         /// The parked records' bytes, headers included.
         bytes: usize = 0,
 
-        pub const max_records = 256;
+        pub const max_records = 255;
         pub const max_bytes = 16 * 1024;
         pub const max_record_bytes = 256;
 
         const Entry = struct { slot: u32, older: At, younger: At };
 
-        /// An index into `entries`.
+        /// An index into `entries`, which each is.
         const At = u8;
 
         comptime {
-            std.debug.assert(max_records == std.math.maxInt(At) + 1);
+            std.debug.assert(1 + max_records == std.math.maxInt(At) + 1);
+        }
+
+        /// An empty ring, and every place free.
+        const first: [1 + max_records]Entry = blk: {
+            var out: [1 + max_records]Entry = undefined;
+            for (&out, 0..) |*entry, i| entry.* = .{ .slot = 0, .older = 0, .younger = if (i == 0) 0 else @truncate(i + 1) };
+            break :blk out;
+        };
+
+        fn oldest(self: *const Parking) At {
+            return self.entries[0].younger;
         }
 
         /// The youngest from here on. The place it has.
-        fn append(self: *Parking, slot: u32) At {
+        inline fn append(self: *Parking, slot: u32) At {
             if (self.len >= max_records) @panic("the parked attribute values have no room");
-            var at = self.left;
-            if (self.len == self.taken) {
-                at = @intCast(self.taken);
-                self.taken += 1;
-            } else self.left = self.entries[at].younger;
-            self.entries[at] = .{ .slot = slot, .older = self.youngest, .younger = at };
-            if (self.len == 0) self.oldest = at else self.entries[self.youngest].younger = at;
-            self.youngest = at;
+            const at = self.left;
+            const youngest = self.entries[0].older;
+            self.left = self.entries[at].younger;
+            self.entries[at] = .{ .slot = slot, .older = youngest, .younger = 0 };
+            self.entries[youngest].younger = at;
+            self.entries[0].older = at;
             self.len += 1;
             return at;
         }
 
         /// The record at `at` leaves; the others stay where they are. Its slot.
-        fn remove(self: *Parking, at: At) u32 {
+        inline fn remove(self: *Parking, at: At) u32 {
             if (self.len == 0) @panic("a parked attribute value where none is");
             const entry = self.entries[at];
-            if (at == self.oldest) self.oldest = entry.younger else self.entries[entry.older].younger = entry.younger;
-            if (at == self.youngest) self.youngest = entry.older else self.entries[entry.younger].older = entry.older;
+            self.entries[entry.older].younger = entry.younger;
+            self.entries[entry.younger].older = entry.older;
             self.entries[at].younger = self.left;
             self.left = at;
             self.len -= 1;
@@ -903,7 +911,7 @@ pub const Table = struct {
         // A freed record's list releases its tokens, which can park (and
         // evict) in turn: the loop asks again each time round.
         while (self.parked.len == Parking.max_records or self.parked.bytes + size > Parking.max_bytes) {
-            const oldest = self.parked.remove(self.parked.oldest);
+            const oldest = self.parked.remove(self.parked.oldest());
             const evicted: *Value = self.recordAt(oldest);
             self.parked.bytes -= self.parkedSize(oldest, evicted);
             evicted.references = 0;
@@ -1329,17 +1337,17 @@ pub const Hold = struct {
 fn expectParkingSound(table: *const Table) !void {
     const parked = &table.parked;
     var bytes: usize = 0;
-    var at = parked.oldest;
-    for (0..parked.len) |index| {
+    var at = parked.oldest();
+    try std.testing.expectEqual(@as(Table.Parking.At, 0), parked.entries[at].older);
+    for (0..parked.len) |_| {
         const entry = parked.entries[at];
         const value = table.ids.get(entry.slot);
         try std.testing.expectEqual(Value.parked_bit | @as(u32, at), value.references);
-        if (index + 1 == parked.len) {
-            try std.testing.expectEqual(parked.youngest, at);
-        } else try std.testing.expectEqual(at, parked.entries[entry.younger].older);
+        try std.testing.expectEqual(at, parked.entries[entry.younger].older);
         bytes += table.parkedSize(entry.slot, value);
         at = entry.younger;
     }
+    try std.testing.expectEqual(@as(Table.Parking.At, 0), at);
     try std.testing.expectEqual(bytes, table.parkedBytes());
     try std.testing.expect(table.parkedRecords() <= Table.Parking.max_records);
     try std.testing.expect(table.parkedBytes() <= Table.Parking.max_bytes);
@@ -1478,7 +1486,7 @@ test "a parked record leaves from anywhere, and the rest keep their order" {
         fullest = @max(fullest, order.items.len);
         try std.testing.expectEqual(order.items.len, parked.len);
         if (step % 16 != 0) continue;
-        var at = parked.oldest;
+        var at = parked.oldest();
         for (order.items) |expected| {
             try std.testing.expectEqual(expected.slot, parked.entries[at].slot);
             at = parked.entries[at].younger;
