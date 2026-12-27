@@ -163,7 +163,7 @@ pub const Painter = struct {
                 place.y += down;
                 place.height = @max(0, place.height - down);
             }
-            return self.end(index, try self.ask(index, part, place, .{ .whole = place, .gap = gap }));
+            return self.cutOut(index, try self.ask(index, part, place, .{ .whole = place, .gap = gap }));
         }
         const on_lines = box.kind == .inline_box;
         const pieces = try fragments.placesOf(self.tree, self.frame, index, self.scratch());
@@ -181,12 +181,12 @@ pub const Painter = struct {
             if (i >= shown) continue;
             const is_first = i == 0;
             const is_last = i + 1 == pieces.len;
-            try self.end(index, try self.ask(index, part, piece, .{ .whole = whole, .begins = if (is_turned) is_last else is_first, .ends = if (is_turned) is_first else is_last, .on_lines = on_lines }));
+            try self.cutOut(index, try self.ask(index, part, piece, .{ .whole = whole, .begins = if (is_turned) is_last else is_first, .ends = if (is_turned) is_first else is_last, .on_lines = on_lines }));
         }
     }
 
     /// Closes what the source left open: the letters of the box cut out what it painted there (`background-clip: text`).
-    fn end(self: *Painter, index: Index, opened: u32) Error!void {
+    fn cutOut(self: *Painter, index: Index, opened: u32) Error!void {
         if (opened == 0) return;
         const tree = self.tree;
         const asked: page_text.Asked = .{ .tree = tree, .frame = self.frame, .reader = self.reader };
