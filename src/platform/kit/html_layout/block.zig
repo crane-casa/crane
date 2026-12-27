@@ -3041,6 +3041,8 @@ noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allo
     if (!style_mod.holdsWidth(style)) return false;
     const width = if (style.contain_intrinsic_width < 0) list_box.beside(box) else style.contain_intrinsic_width;
     out.* = .{ .min = width, .max = width };
+    // (The columns of an empty one are as many and as wide all the same.)
+    if (style.contain_intrinsic_width < 0 and columns.asksFor(style)) columns.widen(ctx.tree, index, out);
     return true;
 }
 
