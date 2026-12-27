@@ -227,3 +227,17 @@ test "an agent's take_screenshot is of the window, of the whole page or of an el
     const file = try tmp.dir.readFileAlloc(testing.io, "shot.webp", arena, .unlimited);
     try testing.expect(std.mem.startsWith(u8, file, "RIFF"));
 }
+
+test "an agent's picture right after its click has what a short transition comes to, and a long one as it stands" {
+    if (comptime platform.capabilities.layout == .unsupported or platform.capabilities.image_encoding == .unsupported) return error.SkipZigTest;
+    var h: Harness = .{};
+    try h.start();
+    defer h.stop();
+    _ = try h.tool("resize_page", "{\"pageId\":1,\"width\":300,\"height\":200}");
+    const page = "{\"pageId\":1,\"function\":\"() => { document.write(`<!doctype html><style>div { position: absolute; top: 0; width: 20px; height: 20px; background: #f00 } .on div { background: #00f }</style><body><div style='left: 0; transition: background 0.3s linear'></div><div style='left: 20px; transition: background 1000s linear'></div>`); document.close(); return getComputedStyle(document.querySelector('div')).backgroundColor }\"}";
+    try testing.expect(!(try h.tool("evaluate_script", page)).is_error);
+    try testing.expect(!(try h.tool("evaluate_script", "{\"pageId\":1,\"function\":\"() => { document.body.className = 'on' }\"}")).is_error);
+    const picture = try taken(&h, "{\"pageId\":1}", "viewport");
+    defer picture.deinit();
+    try picture.expect(300, 200, .{ .{ 10, 10, blue }, .{ 30, 10, red } });
+}
