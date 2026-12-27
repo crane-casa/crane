@@ -175,7 +175,7 @@ fn sheetIds(session: *PageSession) ?*StyleSheetIds {
 }
 
 fn token(session: *PageSession) u64 {
-    return if (session.side) |side| side.token else 0;
+    return if (session.side) |side| side.own_token else 0;
 }
 
 // ============================================================================

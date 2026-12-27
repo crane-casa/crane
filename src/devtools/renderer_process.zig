@@ -193,12 +193,13 @@ const RendererProcess = struct {
     }
 
     fn begin(self: *RendererProcess, start: *const messages.Start) !void {
-        @import("html").window.browsing_context.startContextIdsAt(messages.first_own_id);
+        @import("html").window.browsing_context.startContextIdsAt(start.first_id);
         var config = start.settings.config();
         config.away = self.away;
         const host = try host_bridge.BrowserHost.start(self.allocator, config);
         self.host = host;
         const side = try BrowserSide.create(self.allocator, host, start.token, start.context_id, .{ .context = self, .post = postEvent });
+        side.own_token = start.own_token;
         self.side = side;
         self.fetches = try .create(self.allocator, start.token);
         self.door = try .create(self.allocator, .{ .context = self, .post = postWorkerEvent }, start.token, self.fetches.?);

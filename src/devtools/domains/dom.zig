@@ -732,7 +732,7 @@ pub fn performSearch(session: *PageSession, params: D.performSearch.Params) !D.p
     }
     errdefer releaseHolds(session, holds);
     s.last_search += 1;
-    const token: u64 = if (session.side) |side| side.token % 100000 else 0;
+    const token: u64 = if (session.side) |side| side.own_token % 100000 else 0;
     const id = try std.fmt.allocPrint(session.allocator, "{d}.{d}", .{ token, s.last_search });
     errdefer session.allocator.free(id);
     try s.searches.put(session.allocator, id, holds);
@@ -1343,7 +1343,7 @@ fn adoptedStyleSheetsInvalidated(session: *PageSession) void {
 fn adoptedSheetIds(session: *PageSession, arena: Allocator, owner: *runtime.Instance) error{OutOfMemory}![]const []const u8 {
     const browser = session.browser orelse return &.{};
     const registry = try browser.scope.of(StyleSheetIds);
-    const token: u64 = if (session.side) |side| side.token else 0;
+    const token: u64 = if (session.side) |side| side.own_token else 0;
     var sheets: std.ArrayList(*runtime.Instance) = .empty;
     // The array unreadable (its realm going): no sheets to name.
     dom.style.adopted.sheetsOf(owner, arena, &sheets) catch |err| switch (err) {

@@ -29,9 +29,16 @@ const joint_history = @import("html").navigation.joint_history;
 /// answer the browser waits for (`Answer`).
 pub const Line = u64;
 
-/// The first ids of what a page's process makes by itself - frames, popups - so that
-/// none is the id of a tab that the browser names before it is made.
-pub const first_own_id: u64 = 1 << 40;
+/// How many ids there are for what one process makes by itself - frames, popups. The first of them all
+/// are the browser's, which names a tab before it is made, and each page's process has its own
+/// (`Start.first_id`): the frames of the page that comes after a crash are not the last one's.
+pub const own_ids: u64 = 1 << 32;
+
+/// Where the ids of the page's process number `n` begin, which is counted from 0. They come again after
+/// some thirty thousand: an id has 48 bits (Browser.inspectorGroup).
+pub fn firstIdOf(n: u64) u64 {
+    return own_ids * (1 + n % ((1 << 15) - 1));
+}
 
 /// The first message: all that a page's process is given.
 pub const Start = struct {
@@ -41,6 +48,9 @@ pub const Start = struct {
     /// Its half of every frame id (ids.zig), and the browser context it is of.
     token: u64,
     context_id: [32]u8,
+    /// Its half of what else its pages name (BrowserSide.own_token), and its first id (`firstIdOf`).
+    own_token: u64,
+    first_id: u64,
     /// Whether the browser writes what its pages log (`ToBrowser.log`).
     tells_log: bool,
     settings: Settings,
@@ -266,7 +276,7 @@ test "a configuration crosses whole" {
         .js_memory_limit = 123456789,
         .enable_automation = true,
     };
-    const start: Start = .{ .build = build_id, .token = 7, .context_id = @splat('A'), .tells_log = false, .settings = .of(&given) };
+    const start: Start = .{ .build = build_id, .token = 7, .context_id = @splat('A'), .own_token = 8, .first_id = own_ids, .tells_log = false, .settings = .of(&given) };
     const bytes = try ipc.wire.encode(arena, Start, start);
     const heard = try ipc.wire.decode(bytes, arena, Start);
     const config = heard.settings.config();

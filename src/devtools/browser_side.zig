@@ -289,8 +289,13 @@ pub const BrowserSide = struct {
     /// #691): the tasks below are said to it. A reference. Set by the server before
     /// anything is posted.
     remote: ?*RemoteRenderer = null,
-    /// This Browser's half of every frame id (ids.zig).
+    /// This Browser's half of every frame id (ids.zig), which one that takes its place has too: a tab
+    /// keeps its id (Server.reviveRenderer).
     token: u64,
+    /// Its half of what else its pages name - documents, requests, style sheets - which none has that
+    /// takes its place: its client had the last page's, and would take the next one's for the same.
+    /// Set before anything is posted.
+    own_token: u64,
     /// The browser context id CDP names this Browser by.
     context_id: [32]u8,
     sink: TargetSink,
@@ -372,7 +377,7 @@ pub const BrowserSide = struct {
 
     pub fn create(allocator: Allocator, host: *host_bridge.BrowserHost, token: u64, context_id: [32]u8, sink: TargetSink) Allocator.Error!*BrowserSide {
         const self = try allocator.create(BrowserSide);
-        self.* = .{ .allocator = allocator, .host = host, .token = token, .context_id = context_id, .sink = sink };
+        self.* = .{ .allocator = allocator, .host = host, .token = token, .own_token = token, .context_id = context_id, .sink = sink };
         return self;
     }
 

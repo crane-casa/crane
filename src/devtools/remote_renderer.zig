@@ -184,7 +184,7 @@ pub const RemoteRenderer = struct {
     /// `process` (Program.startProcess) is `side`'s from here on, of `profile`'s browser context,
     /// with `settings`; where this fails it has been ended. The two references are the
     /// caller's: the record's, and one for who joins its thread (`join`).
-    pub fn start(allocator: Allocator, side: *BrowserSide, profile: *browser.Profile, process: platform.PageProcess, tells_log: bool, settings: messages.Settings) !*RemoteRenderer {
+    pub fn start(allocator: Allocator, side: *BrowserSide, profile: *browser.Profile, process: platform.PageProcess, first_id: u64, tells_log: bool, settings: messages.Settings) !*RemoteRenderer {
         const self = allocator.create(RemoteRenderer) catch |err| {
             Program.endProcess(process);
             return err;
@@ -203,7 +203,7 @@ pub const RemoteRenderer = struct {
         errdefer relayed.destroy();
         profile.retain();
         errdefer profile.release();
-        self.* = .{ .allocator = allocator, .side = side.retain(), .token = side.token, .process = process.id, .channel = channel, .profile = profile, .relayed = relayed };
+        self.* = .{ .allocator = allocator, .side = side.retain(), .token = side.own_token, .process = process.id, .channel = channel, .profile = profile, .relayed = relayed };
         errdefer side.release();
         // (Its reference is made with the thread, below.)
         relayed.network.watcher = .{ .context = self, .sent = NetworkTold.sent, .answered = NetworkTold.answered, .release = NetworkTold.release };
@@ -219,6 +219,8 @@ pub const RemoteRenderer = struct {
         _ = channel.tell(.process, messages.Start, .{
             .build = messages.build_id,
             .token = side.token,
+            .own_token = side.own_token,
+            .first_id = first_id,
             .context_id = side.context_id,
             .tells_log = tells_log,
             .settings = settings,

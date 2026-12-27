@@ -322,6 +322,9 @@ pub const Server = struct {
     /// The process that waits for the next renderer (Program.keeps_one_ready). As
     /// `renderers`.
     ready_process: ?platform.PageProcess = null,
+    /// How many page's processes have been given to renderers: no two have the same ids
+    /// (`messages.firstIdOf`).
+    processes_started: u64 = 0,
 
     /// Start the server: its listener and/or pipe, the devtools thread, and
     /// the default browser context's record on its Browser. OWNED by the
@@ -1007,7 +1010,9 @@ pub const Server = struct {
         try profile.configureNetwork(config);
         const process = self.ready_process orelse try program.startProcess();
         self.ready_process = null;
-        const remote: *RemoteRenderer = try .start(self.allocator, side, profile, process, tells_log, .of(&config));
+        const first_id = messages.firstIdOf(self.processes_started);
+        self.processes_started += 1;
+        const remote: *RemoteRenderer = try .start(self.allocator, side, profile, process, first_id, tells_log, .of(&config));
         self.renderers.appendAssumeCapacity(remote);
         return remote;
     }
@@ -3288,6 +3293,7 @@ pub const Server = struct {
             return err;
         };
         side.worker_door = context.door.retain();
+        side.own_token = self.freshToken().low() ^ self.token_high;
         if (program) |p| side.remote = self.startRemote(side, p, config, group == self.default_context) catch |err| {
             side.release();
             host.stop();
