@@ -13,8 +13,9 @@
 //! A profile names functions, never addresses, and with each the shape of the
 //! function that was counted (LLVM's hash of its flow graph). A function whose
 //! shape is another one today is compiled as without a profile, and one that no
-//! page ran is too: what the profile does not know costs speed and nothing
-//! else. It never changes what a program computes, and no check goes with it.
+//! page ran is too: what the profile does not know costs speed, and where too
+//! much is unknown the build takes more memory and time (GitHub #1841). It never
+//! changes what a program computes, and no check goes with it.
 //!
 //!   counted_profile optimize [--profile=<file> --indexed=<out> --report=<out> --least=<percent> | --record=<out>]
 //!                            [--code=<LLVM code>...] [--library=<file>...] [--taken=<out>] [--format=elf|macho]
@@ -1012,7 +1013,7 @@ fn addDirectory(arena: Allocator, io: Io, path: []const u8, program: Program, ta
 fn reportText(arena: Allocator, profile: Profile, kept: Fit, least: f64) Allocator.Error![]const u8 {
     var text: std.ArrayList(u8) = .empty;
     try text.print(arena, "{d:.1} percent of the counts are of functions that this program has as they were counted: {d} of {d} functions, counted on {s} at {s}\n", .{ kept.percent(), kept.functions_kept, kept.functions, profile.target, profile.commit });
-    if (kept.percent() < least) try text.print(arena, "TOO OLD: less than {d} percent. Too much of Crane has changed since the profile was recorded, which costs speed and nothing else: record it again (docs/releasing.md, \"The counted profile\").\n", .{least});
+    if (kept.percent() < least) try text.print(arena, "TOO OLD: less than {d} percent. Too much of Crane has changed since the profile was recorded. The program is slower for it, and its build can take more: with 78 percent one took 42 GB of memory and 13 minutes at the link in place of 28 GB and 8 (GitHub #1841). Record it again (docs/releasing.md, \"The counted profile\").\n", .{least});
     if (kept.gone.len > 0) try text.print(arena, "the most of the others, in percent of all counts:\n", .{});
     for (kept.gone) |counted| try text.print(arena, "{d:>6.2}  {s}\n", .{ 100.0 * @as(f64, @floatFromInt(counted.total())) / @as(f64, @floatFromInt(kept.counts)), counted.bare[0..@min(counted.bare.len, 150)] });
     return text.items;
