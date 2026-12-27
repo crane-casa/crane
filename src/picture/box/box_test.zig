@@ -329,6 +329,31 @@ test "an image for a border: its corners, its edges, and its middle where it say
     try filled.expect(30, 30, 0x00FF00);
 }
 
+test "a mask leaves of a group what is on it" {
+    const allocator = testing.allocator;
+    var block = css.declarations.DeclarationBlock.init(allocator);
+    defer block.deinit();
+    try testing.expect(try block.setProperty(.{ .allocator = allocator }, "mask", "linear-gradient(90deg, black 50%, transparent 0)", ""));
+    const style = try css.cascade.cascade(.{ .allocator = allocator, .parent = null }, &.{.{ .block = &block, .source = .{ .origin = .author } }});
+    defer style.destroy();
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    var to: dl.Builder = .init(allocator);
+    defer to.deinit();
+    const asked: root.Asked = .{ .style = style, .box = .of(.of(0, 0, 100, 60)), .to = &to, .scratch = arena.allocator() };
+    const opened = try asked.group();
+    try testing.expectEqual(1, opened);
+    try to.add(.fill_rect, .{ .rect = .of(0, 0, 100, 60), .paint = .of(.hex(0xFF0000)) });
+    try asked.endGroup();
+    try to.pop();
+    var list = try to.finish(.{ .x = 100, .y = 60 });
+    defer list.deinit();
+    const seen: Shown = .{ .pixels = try plain.draw(allocator, &list.list, 100, 60, .{ .background = .white }), .list = undefined };
+    defer allocator.free(seen.pixels);
+    try seen.expect(49, 30, 0xFF0000);
+    try seen.expect(50, 30, white);
+}
+
 test "a piece of a box on several lines has the borders that are its own" {
     var box: root.Box = .of(.of(10, 10, 40, 20));
     box.borders = @splat(5);

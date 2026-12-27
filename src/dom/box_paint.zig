@@ -16,6 +16,7 @@ const element_data = @import("element_data.zig");
 const html_pseudo_classes = @import("html_pseudo_classes.zig");
 const image_sources = @import("image_sources.zig");
 const layout_source = @import("layout_source.zig");
+const generated_pictures = @import("style/generated_pictures.zig");
 const available_images = @import("style/available_images.zig");
 const resource_loading = @import("style/resource_loading.zig");
 const style_engine = @import("style/engine.zig");
@@ -110,13 +111,12 @@ pub const Asked = struct {
         box.whole = rectOf(what.whole);
         box.is_cut = if (what.on_lines) .{ false, !what.ends, false, !what.begins } else .{ !what.begins, false, !what.ends, false };
         box.window = rectOf(what.viewport);
-        return .{ .style = style, .box = box, .to = self.to, .scratch = self.scratch, .pictures = .{ .context = @constCast(self), .find = findPicture, .draw = drawPicture } };
+        return .{ .style = style, .box = box, .to = self.to, .scratch = self.scratch, .gap = rectOf(what.gap), .pictures = .{ .context = @constCast(self), .find = findPicture, .draw = drawPicture } };
     }
 
     fn findPicture(context: ?*anyopaque, url: *const css.style_values.ResourceUrl, to: *dl.Builder) box_picture.Error!?box_picture.Picture {
         const self: *const Asked = @ptrCast(@alignCast(context.?));
-        const node = bridge.getNodeBase(self.node) orelse return null;
-        const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return null;
+        const document = documentOf(self.node) orelse return null;
         const its = resource_loading.pictureOf(document, url.*) orelse return null;
         // (A drawing is to come.)
         if (its.size.vector) return null;
@@ -146,6 +146,8 @@ pub fn paint(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
             if (isChosenRow(asked)) try asked.to.add(.fill_rect, .{ .rect = it.box.border, .paint = .of(.hex(if (style.flags.used_color_scheme == .dark) 0x545454 else 0xCECECE)) });
             // (One that is written, or a picture, the layout has in the box.)
             if (is_marker) try control_paint.marker(&it, asked.node, true);
+            // (Two sheets: the box's letters go on the second.)
+            if (try it.throughLetters()) return 2;
         },
         .outline => try it.outline(),
         .contents => if (control) |kind| try control_paint.contents(&it, asked.node, kind) else try contents(asked, style),
@@ -154,7 +156,7 @@ pub fn paint(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
             const cut = try clip(asked, style);
             return cut + try it.group();
         },
-        .group_end => {},
+        .group_end => try it.endGroup(),
     }
     return 0;
 }
@@ -239,7 +241,7 @@ fn isContained(style: *const ComputedStyle) bool {
 // What is in a replaced element.
 
 fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
-    if (asked.pseudo != null) return;
+    if (asked.pseudo != null) return generated(asked, style);
     const data = element_data.of(asked.node) orelse return;
     if (data.name.is(.svg, "svg")) return drawing(asked);
     if (data.name.is(.html, "iframe") or data.name.is(.html, "frame") or data.name.is(.html, "object") or data.name.is(.html, "embed")) if (asked.picturing.documentIn(asked.node)) |document| return page(asked, style, document);
@@ -253,6 +255,41 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
     } else .{ .width = @floatFromInt(usability.good.width), .height = @floatFromInt(usability.good.height) };
     var it = asked.styled(style);
     return it.object(.{ .picture = .{ .width = natural.width, .height = natural.height, .ratio = natural.ratio, .what = .{ .pixels = .{ .image = image, .width = usability.good.width, .height = usability.good.height } } } });
+}
+
+/// One of the pictures in what a pseudo-element's `content` has, or a marker's (dom.layout_source `picturesIn`, which counts them so).
+fn generated(asked: *const Asked, style: *const ComputedStyle) Error!void {
+    const it = asked.styled(style);
+    const value = style.get(.content);
+    if (value != .content) {
+        const picture = style.get(.list_style_image);
+        if (picture == .keyword) return;
+        const image = try box_picture.Image.of(&it, picture) orelse return;
+        return image.draw(&it, it.box.border);
+    }
+    const document = documentOf(asked.node) orelse return;
+    const content = value.content;
+    var which: u32 = 0;
+    for (if (content.alternate) |alternate| content.items[0..alternate] else content.items) |*item| {
+        if (item.kind != .image) continue;
+        if (try generated_pictures.ofContent(document, item, layout_source.idOf(asked.node, if (std.mem.eql(u8, asked.pseudo.?, "before")) .before else if (std.mem.eql(u8, asked.pseudo.?, "after")) .after else .marker).id) == null) continue;
+        defer which += 1;
+        if (which != asked.what.picture) continue;
+        if (item.image) |own| {
+            const image = try box_picture.Image.of(&it, own) orelse return;
+            return image.draw(&it, it.box.border);
+        }
+        for (item.resource_urls) |*url| if (try Asked.findPicture(@constCast(asked), url, asked.to)) |picture| {
+            const image: box_picture.Image = .{ .picture = picture };
+            return image.draw(&it, it.box.border);
+        };
+        return;
+    }
+}
+
+fn documentOf(element: *Instance) ?*Instance {
+    const node = bridge.getNodeBase(element) orelse return null;
+    return if (node.documentIsLive()) node.documentInstance() else null;
 }
 
 /// The page that a frame shows, in its content box: a list of its own in this one's place, by the same renderer.
@@ -296,6 +333,20 @@ fn drawing(asked: *const Asked) Error!void {
 
 /// `clip-path` (CSS Masking 1 5): how many commands it opened.
 fn clip(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
+    const by_path = try clipByPath(asked, style);
+    // `clip` (Masking 1 Appendix A), of an absolutely positioned box alone: how far each side of what is seen is from the box's left or its upper edge.
+    const value = style.get(.clip);
+    if (value != .text_values or value.text_values.items.len != 4) return by_path;
+    const position = style.keyword(.position);
+    if (position != .absolute and position != .fixed) return by_path;
+    const box = asked.what.box;
+    var sides: [4]f64 = .{ 0, box.width, box.height, 0 };
+    for (&sides, value.text_values.items) |*side, given| side.* = try box_picture.lengths.of(asked.scratch, given, 0) orelse side.*;
+    try asked.to.add(.clip_rect, .{ .shape = .{ .rect = rectOf(.{ .x = box.x + sides[3], .y = box.y + sides[0], .width = sides[1] - sides[3], .height = sides[2] - sides[0] }) } });
+    return by_path + 1;
+}
+
+fn clipByPath(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
     const value = style.get(.clip_path);
     if (value == .keyword) return 0;
     const what = asked.what;
