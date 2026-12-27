@@ -1504,7 +1504,11 @@ pub const Drawing = struct {
         const element = node.instance();
         const box = svg_reflection.viewBox(element, .animated);
         if (!(box.width > 0 and box.height > 0 and width > 0 and height > 0)) return .identity;
-        const ratio = svg_reflection.preserveAspectRatio(element, .animated);
+        return fitted(svg_reflection.preserveAspectRatio(element, .animated), .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height }, width, height);
+    }
+
+    /// What puts `box` into a viewport of `width` and `height` as `ratio` says (8.6): none of the four sizes is 0.
+    pub fn fitted(ratio: svg_values.PreserveAspectRatio, box: Rect, width: f64, height: f64) Matrix {
         var across = width / box.width;
         var down = height / box.height;
         const alignment = @tagName(ratio.@"align");

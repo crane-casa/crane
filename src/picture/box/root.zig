@@ -13,7 +13,7 @@ const shapes = @import("shapes.zig");
 const borders = @import("borders.zig");
 const backgrounds = @import("backgrounds.zig");
 const gradients = @import("gradients.zig");
-const images = @import("images.zig");
+pub const images = @import("images.zig");
 const effects = @import("effects.zig");
 const shadows = @import("shadows.zig");
 

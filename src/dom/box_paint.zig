@@ -65,7 +65,7 @@ pub const Picturing = struct {
     }
 
     /// `file`, a drawing, read for a page of `owner`'s; null where it is none.
-    fn drawingFile(self: *Picturing, file: *const available_images.Encoded, owner: *Instance) error{ OutOfMemory, TooLarge }!?*const DrawingFile {
+    pub fn drawingFile(self: *Picturing, file: *const available_images.Encoded, owner: *Instance) error{ OutOfMemory, TooLarge }!?*const DrawingFile {
         const entry = try self.drawings.getOrPut(self.keep, file);
         if (!entry.found_existing) {
             errdefer _ = self.drawings.pop();
@@ -98,7 +98,7 @@ pub const Picturing = struct {
         return (entry.value_ptr.* orelse return "").textOf(id);
     }
 
-    const DrawingFile = struct {
+    pub const DrawingFile = struct {
         file: *const available_images.Encoded,
         owner: *Instance,
         is_read: bool = false,
@@ -121,8 +121,25 @@ pub const Picturing = struct {
         return entry.value_ptr.*;
     }
 
+    /// `file` where `at` is, as large as that.
+    pub fn drawFile(self: *Picturing, file: *const DrawingFile, allocator: Allocator, scratch: Allocator, to: *dl.Builder, at: dl.Rect) box_picture.Error!void {
+        const document = file.document.get() orelse return;
+        const root = (bridge.getNodeBase(document) orelse return).firstElementChild() orelse return;
+        const data = element_data.ofNode(root) orelse return;
+        if (!data.name.is(.svg, "svg")) return;
+        const its = (svg_geometry.Drawing.beginFile(allocator, root, .{ at.width, at.height }, self.drawing_host) catch return error.OutOfMemory) orelse return;
+        defer its.end();
+        try to.add(.clip_rect, .{ .shape = .{ .rect = at } });
+        try to.add(.transform, .translation(at.x, at.y));
+        // (A picture in a file is not looked for: such a file loads nothing, SVG 2 2.6.4.)
+        var painter: svg_picture.Painter = .{ .drawing = its, .to = to, .scratch = scratch };
+        painter.paint() catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
+        try to.pop();
+        try to.pop();
+    }
+
     /// The image of a file, decoded.
-    fn decoded(self: *Picturing, file: *const available_images.Encoded, to: *dl.Builder) error{ OutOfMemory, TooLarge }!?u32 {
+    pub fn decoded(self: *Picturing, file: *const available_images.Encoded, to: *dl.Builder) error{ OutOfMemory, TooLarge }!?u32 {
         const entry = try self.images.getOrPut(self.keep, file);
         if (entry.found_existing) return entry.value_ptr.*;
         entry.value_ptr.* = null;
@@ -197,19 +214,7 @@ pub const Asked = struct {
     /// A drawing as an image, as large as `at` (SVG 2 2.6.4): a page of its own, which shows nothing beyond that.
     fn drawPicture(context: ?*anyopaque, of: *const anyopaque, to: *dl.Builder, at: dl.Rect) box_picture.Error!void {
         const self: *const Asked = @ptrCast(@alignCast(context.?));
-        const file: *const Picturing.DrawingFile = @ptrCast(@alignCast(of));
-        const document = file.document.get() orelse return;
-        const root = (bridge.getNodeBase(document) orelse return).firstElementChild() orelse return;
-        const data = element_data.ofNode(root) orelse return;
-        if (!data.name.is(.svg, "svg")) return;
-        const its = (svg_geometry.Drawing.beginFile(self.source.allocator, root, .{ at.width, at.height }, self.picturing.drawing_host) catch return error.OutOfMemory) orelse return;
-        defer its.end();
-        try to.add(.clip_rect, .{ .shape = .{ .rect = at } });
-        try to.add(.transform, .translation(at.x, at.y));
-        var painter: svg_picture.Painter = .{ .drawing = its, .to = to, .scratch = self.scratch };
-        painter.paint() catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
-        try to.pop();
-        try to.pop();
+        return self.picturing.drawFile(@ptrCast(@alignCast(of)), self.source.allocator, self.scratch, to, at);
     }
 };
 
@@ -460,7 +465,7 @@ fn drawing(asked: *const Asked) Error!void {
     defer its.end();
     const snap = onPixels(place);
     if (snap) |matrix| try asked.to.add(.transform, matrix);
-    var painter: svg_picture.Painter = .{ .drawing = its, .to = asked.to, .scratch = asked.scratch, .writer = asked.what.letters };
+    var painter: svg_picture.Painter = .{ .drawing = its, .to = asked.to, .scratch = asked.scratch, .writer = asked.what.letters, .picturing = asked.picturing };
     try painter.paint();
     if (snap != null) try asked.to.pop();
 }

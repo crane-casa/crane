@@ -130,7 +130,7 @@ pub const Implementation = struct {
     /// HTMLImageElement: its dimension attribute source, where that is not the element itself.
     dimension_source: ?*const fn (image: *runtime.Instance) ?*runtime.Instance = null,
     /// SVGImageElement: the width and the height of its picture, once that is there.
-    svg_picture_size: ?*const fn (image: *runtime.Instance) ?[2]u32 = null,
+    svg_picture: ?*const fn (image: *runtime.Instance) ?*const available_images.Image = null,
     /// HTMLInputElement: the same of an image button (HTML 4.10.5.1.19).
     button_picture: ?*const fn (input: *runtime.Instance) ?*const available_images.Image = null,
     button_instead: ?*const fn (input: *runtime.Instance) Instead = null,
@@ -231,14 +231,20 @@ pub fn dimensionSource(image: *runtime.Instance) ?*runtime.Instance {
 }
 
 /// SVGImageElement's installHooks.
-pub fn installSvgImageElement(picture_size: *const fn (*runtime.Instance) ?[2]u32) void {
-    implementation.installField("svg_picture_size", picture_size);
+pub fn installSvgImageElement(picture: *const fn (*runtime.Instance) ?*const available_images.Image) void {
+    implementation.installField("svg_picture", picture);
 }
 
-/// The size of the picture of `image`, an SVG image element (dom.svg_geometry); null while it has none.
-pub fn svgPictureSize(image: *runtime.Instance) ?[2]u32 {
-    const step = implementation.read().svg_picture_size orelse return null;
+/// The picture of `image`, an SVG image element, BORROWED; null while it has none.
+pub fn svgPicture(image: *runtime.Instance) ?*const available_images.Image {
+    const step = implementation.read().svg_picture orelse return null;
     return step(image);
+}
+
+/// The size of that (dom.svg_geometry), from its header.
+pub fn svgPictureSize(image: *runtime.Instance) ?[2]u32 {
+    const picture = svgPicture(image) orelse return null;
+    return .{ picture.width, picture.height };
 }
 
 /// HTMLInputElement's installHooks.

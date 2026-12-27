@@ -10,6 +10,7 @@ const box_picture = @import("box_picture");
 const canvas_path = @import("canvas_path.zig");
 const character_data = @import("character_data.zig");
 const element_data = @import("element_data.zig");
+const image_sources = @import("image_sources.zig");
 const layout_source = @import("layout_source.zig");
 const path_length = @import("path_length.zig");
 const selector_matching = @import("selector_matching.zig");
@@ -41,6 +42,8 @@ pub const Painter = struct {
     corner: [2]f64 = .{ 0, 0 },
     /// Who has the fonts.
     writer: ?*const platform.LetterWriter = null,
+    /// Who has the pictures.
+    picturing: ?*box_paint.Picturing = null,
 
     /// One element that others are in.
     const Around = struct { level: Drawing.Level, opened: u32 };
@@ -153,6 +156,7 @@ pub const Painter = struct {
     fn shape(self: *Painter, node: *NodeBase, kind: svg_geometry.Kind, style: *const ComputedStyle) Error!void {
         const drawing = self.drawing;
         if (kind == .text) return self.letters(node);
+        if (kind == .image) return self.picture(node, style);
         // (What is in a foreignObject are boxes of the layout's.)
         if (!kind.isShape()) return;
         var room: canvas_path.Path = .{};
@@ -167,6 +171,31 @@ pub const Painter = struct {
             try self.to.add(.fill_path, .{ .path = path, .rule = if (style.keyword(.fill_rule) == .evenodd) .evenodd else .nonzero, .paint = with });
         };
         if (!stroke_first) try self.stroke(node, style, commands);
+    }
+
+    /// An `image` element (12.3): its picture in the rectangle that it has, as its `preserveAspectRatio` says.
+    fn picture(self: *Painter, node: *NodeBase, style: *const ComputedStyle) Error!void {
+        const picturing = self.picturing orelse return;
+        const element = node.instance();
+        const image = image_sources.svgPicture(element) orelse return;
+        const encoded = image.encoded orelse return;
+        const around = (try self.drawing.bounds(node, .identity, .{ .fill = true })) orelse return;
+        const box: Rect = .{ .x = around.left, .y = around.top, .width = around.right - around.left, .height = around.bottom - around.top };
+        const width: f64 = @floatFromInt(image.width);
+        const height: f64 = @floatFromInt(image.height);
+        if (!(box.width > 0 and box.height > 0 and width > 0 and height > 0)) return;
+        const ratio = svg_reflection.preserveAspectRatio(element, .animated);
+        const by = Drawing.fitted(ratio, .{ .x = 0, .y = 0, .width = width, .height = height }, box.width, box.height);
+        const at: dl.Rect = .{ .x = number(box.x + by.e), .y = number(box.y + by.f), .width = number(width * by.a), .height = number(height * by.d) };
+        const is_cut = ratio.meet_or_slice == .slice and ratio.@"align" != .none and style.keyword(.overflow_x) != .visible;
+        if (is_cut) try self.to.add(.clip_rect, .{ .shape = .{ .rect = listed(box) } });
+        if (image.vector) {
+            const document = node.documentInstance() orelse return;
+            if (try picturing.drawingFile(encoded, document)) |file| try picturing.drawFile(file, self.drawing.allocator, self.scratch, self.to, at);
+        } else if (try picturing.decoded(encoded, self.to)) |index| {
+            try self.to.add(.image, .{ .image = index, .source = .of(0, 0, @floatCast(width), @floatCast(height)), .target = at, .sampling = box_picture.images.samplingOf(style) });
+        }
+        if (is_cut) try self.to.pop();
     }
 
     /// A text (11.2): each letter where svg_text.zig has it, in the font and with the paint of the element that it is in.
