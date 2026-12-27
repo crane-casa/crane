@@ -3353,10 +3353,7 @@ pub fn parseAhead(document: *runtime.Instance, entry: *fetch.internal.document_r
     const bytes: []const u8 = if (response.body) |body| body.getBytes() else return;
     const allocator = document.ctx.allocator;
     const encoding = responseEncoding(allocator, &response.header_list, fallback) catch return;
-    const text = script_encodings.decode(allocator, bytes, encoding) catch return;
-    // The parse has its own copy of it.
-    defer allocator.free(text);
-    ScriptAhead.begin(document, entry, encoding, text);
+    ScriptAhead.begin(document, entry, encoding, script_encodings.textOf(allocator, bytes, encoding) catch return);
 }
 
 /// HTML "fetch a classic script" for `element`, synchronously: Crane's
@@ -3651,9 +3648,10 @@ fn fetchDone(context: *anyopaque, outcome: fetch.algorithms.FetchError!fetch.alg
         if (response.response_type != .@"error" and response.status >= 200 and response.status < 300) {
             const bytes: []const u8 = if (response.body) |b| b.getBytes() else "";
             if (responseEncoding(self.allocator, &response.header_list, self.encoding)) |encoding| {
-                self.body = script_encodings.decode(self.allocator, bytes, encoding) catch null;
                 // It was parsed by the attributes that the speculative parser read.
                 if (self.ahead) |ahead| if (!ahead.isOf(bytes, encoding)) ahead.drop();
+                // (All realms of an agent have its allocator.)
+                self.body = (if (self.ahead) |ahead| ahead.takeText() else null) orelse (script_encodings.decode(self.allocator, bytes, encoding) catch null);
             } else |_| {}
             // Step 5.5: muted errors for a CORS-cross-origin response.
             self.muted = response.response_type == .@"opaque" or response.response_type == .opaqueredirect;

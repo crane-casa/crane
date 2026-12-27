@@ -6,6 +6,7 @@ const std = @import("std");
 const invariant = @import("invariant");
 const streaming = @import("streaming.zig");
 const simd_validation = @import("utf8/simd_validation.zig");
+const ascii = @import("utf8/ascii.zig");
 const builtin = @import("builtin");
 const utf8 = @import("utf8.zig");
 const utf16 = @import("utf16.zig");
@@ -123,6 +124,15 @@ pub const Encoding = struct {
     max_utf8_length_fn: ?MaxUtf8LengthFn = null,
     /// Index for single-byte encodings (null for multi-byte encodings like UTF-8)
     single_byte_index: ?index_gen.Index = null,
+    /// What an ASCII byte is that comes where no sequence has begun.
+    ascii: enum {
+        /// Its own code point: so say the handlers of all of them but four.
+        itself,
+        /// That too, and `decode_to_utf8_fn` makes use of it.
+        itself_seen_to,
+        /// Half of a code unit, a part of an escape or of a pair, or nothing.
+        something_else,
+    } = .itself,
 
     pub fn newDecoder(self: *const Encoding) Decoder {
         // Initialize state based on encoding type
@@ -349,13 +359,66 @@ pub const Decoder = struct {
         output: []u8,
         is_last: bool,
     ) streaming.DecodeToUtf8Result {
-        // Use optimized direct path if available
-        if (self.encoding.decode_to_utf8_fn) |decode_to_utf8_fn| {
-            return decode_to_utf8_fn(self, input, output, is_last);
-        }
+        // Use optimized direct path if available; if not, decode to UTF-16,
+        // then convert to UTF-8.
+        const steps = self.encoding.decode_to_utf8_fn orelse &decodeToUtf8Fallback;
+        if (self.encoding.ascii == .itself) return self.decodeByRuns(steps, input, output, is_last);
+        return steps(self, input, output, is_last);
+    }
 
-        // Fallback: decode to UTF-16 then convert to UTF-8
-        return decodeToUtf8Fallback(self, input, output, is_last);
+    /// `steps`, the encoding's handler, for what is not ASCII: a run of ASCII
+    /// is the same in UTF-8, and is copied. Most of a text in any encoding is
+    /// that, markup and scripts above all. (Gecko's encoding_rs copies ASCII
+    /// by the vector in all of them, handles.rs copy_ascii_from_check_space_bmp
+    /// and _astral. Blink does by the machine word in windows-1252,
+    /// text_codec_latin1.cc, and goes byte by byte in the others, as WebKit
+    /// does: TextCodecSingleByte.cpp has a FIXME for it.)
+    fn decodeByRuns(self: *Decoder, steps: DecodeToUtf8Fn, input: []const u8, output: []u8, is_last: bool) streaming.DecodeToUtf8Result {
+        var in_pos: usize = 0;
+        var out_pos: usize = 0;
+        while (true) {
+            if (self.isBetweenSequences()) {
+                const most = @min(input.len - in_pos, output.len - out_pos);
+                const run = ascii.countAsciiPrefix(input[in_pos..][0..most]);
+                @memcpy(output[out_pos..][0..run], input[in_pos..][0..run]);
+                in_pos += run;
+                out_pos += run;
+                // No sequence is unfinished: the end of the queue adds nothing.
+                if (in_pos == input.len) return .{ .status = .input_empty, .bytes_consumed = in_pos, .bytes_written = out_pos };
+            }
+            const rest = input[in_pos..];
+            const piece = rest[0..untilAscii(rest)];
+            const result = steps(self, piece, output[out_pos..], is_last and piece.len == rest.len);
+            in_pos += result.bytes_consumed;
+            out_pos += result.bytes_written;
+            if (result.status != .input_empty or in_pos == input.len)
+                return .{ .status = result.status, .bytes_consumed = in_pos, .bytes_written = out_pos, .error_length = result.error_length };
+        }
+    }
+
+    /// How much of `bytes`, whose first is not ASCII or belongs to a sequence
+    /// before it, comes before the next sixteen that are ASCII alone. All of
+    /// it, if there are none.
+    fn untilAscii(bytes: []const u8) usize {
+        var i: usize = 16;
+        while (bytes.len >= i + 16) : (i += 16) {
+            if (ascii.allAscii(bytes[i..][0..16].*)) return i;
+        }
+        return bytes.len;
+    }
+
+    /// Whether the handler has nothing of a sequence, nor of its output.
+    fn isBetweenSequences(self: *const Decoder) bool {
+        return switch (self.state) {
+            .neutral, .single_byte, .x_user_defined => true,
+            .utf8 => |state| state.bytes_needed == 0,
+            .gb18030 => |state| state.gb18030_first == 0 and state.pending_ascii == null,
+            .euc_kr => |state| state.euc_kr_lead == 0,
+            .shift_jis => |state| state.shift_jis_lead == 0,
+            .euc_jp => |state| state.euc_jp_lead == 0,
+            .big5 => |state| state.big5_lead == 0 and state.pending_code_point == null,
+            .iso_2022_jp, .replacement, .utf16be, .utf16le => false,
+        };
     }
 
     /// Fallback implementation: decode scalar values through a UTF-16 buffer.
@@ -447,7 +510,7 @@ pub const Encoder = struct {
 /// the Encoding spec's UTF-8 decoder (§8.1.1, through decodeToUtf8Fallback's
 /// UTF-16 units) runs only where it can differ - a sequence in progress at
 /// the start, an incomplete one at the end, or input with an invalid
-/// sequence anywhere, which it decodes whole. The decoder's steps are
+/// sequence anywhere, of which it copies the runs of ASCII. The decoder's steps are
 /// byte-by-byte, so splitting the input where a run ends changes nothing
 /// it emits. On espn.com a 300 KB style sheet's decode took about 100 ms of
 /// the main thread before DOMContentLoaded through the units alone.
@@ -456,20 +519,20 @@ fn utf8DecodeToUtf8(self: *Decoder, input: []const u8, output: []u8, is_last: bo
     // (decodeToUtf8Fallback reserves a BMP scalar's three bytes first): the
     // same answer here.
     if (output.len < 3) return self.decodeToUtf8Fallback(input, output, is_last);
-    if (!utf8Idle(self)) {
+    if (!self.isBetweenSequences()) {
         // A sequence split across chunks: at most three more bytes finish
         // or fail it.
         const take = @min(input.len, 3);
         const first = self.decodeToUtf8Fallback(input[0..take], output, is_last and take == input.len);
         if (first.status != .input_empty or take == input.len) return first;
-        const rest = if (utf8Idle(self))
+        const rest = if (self.isBetweenSequences())
             utf8DecodeToUtf8(self, input[take..], output[first.bytes_written..], is_last)
         else
             self.decodeToUtf8Fallback(input[take..], output[first.bytes_written..], is_last);
         return .{ .status = rest.status, .bytes_consumed = take + rest.bytes_consumed, .bytes_written = first.bytes_written + rest.bytes_written, .error_length = rest.error_length };
     }
     const end = completeSequencesEnd(input);
-    if (end == 0 or !simd_validation.utf8ValidateSlice(input[0..end])) return self.decodeToUtf8Fallback(input, output, is_last);
+    if (end == 0 or !simd_validation.utf8ValidateSlice(input[0..end])) return self.decodeByRuns(&Decoder.decodeToUtf8Fallback, input, output, is_last);
     const copied = scalarBoundary(input, @min(end, output.len));
     @memcpy(output[0..copied], input[0..copied]);
     if (builtin.is_test) self.fast_bytes += copied;
@@ -477,15 +540,6 @@ fn utf8DecodeToUtf8(self: *Decoder, input: []const u8, output: []u8, is_last: bo
     if (end == input.len) return .{ .status = .input_empty, .bytes_consumed = copied, .bytes_written = copied };
     const tail = self.decodeToUtf8Fallback(input[end..], output[copied..], is_last);
     return .{ .status = tail.status, .bytes_consumed = copied + tail.bytes_consumed, .bytes_written = copied + tail.bytes_written, .error_length = tail.error_length };
-}
-
-/// Whether a UTF-8 decoder holds no sequence in progress.
-fn utf8Idle(self: *const Decoder) bool {
-    return switch (self.state) {
-        .neutral => true,
-        .utf8 => |state| state.bytes_needed == 0,
-        else => false,
-    };
 }
 
 /// The end of `input`'s last whole sequence: an incomplete one at the end
@@ -601,6 +655,7 @@ pub const UTF_8: Encoding = .{
     .encode_fn = utf8.encode,
     .max_utf8_length_fn = MaxUtf8Length.utf8,
     .decode_to_utf8_fn = utf8DecodeToUtf8,
+    .ascii = .itself_seen_to,
 };
 
 // Single-byte encoding instances
@@ -939,6 +994,7 @@ pub const ISO_2022_JP: Encoding = .{
     .encode_fn = japanese.iso_2022_jp_streaming.encode,
     .decode_to_utf8_fn = japanese.iso_2022_jp_streaming.decodeToUtf8,
     .max_utf8_length_fn = MaxUtf8Length.iso2022jp,
+    .ascii = .something_else,
 };
 
 pub const X_USER_DEFINED: Encoding = .{
@@ -964,6 +1020,7 @@ pub const REPLACEMENT: Encoding = .{
     .decode_fn = miscellaneous.replacement_streaming.decode,
     .encode_fn = null, // replacement has NO encoder per WHATWG spec
     .max_utf8_length_fn = MaxUtf8Length.replacement,
+    .ascii = .something_else,
 };
 
 pub const UTF_16BE: Encoding = .{
@@ -972,6 +1029,7 @@ pub const UTF_16BE: Encoding = .{
     .max_utf8_length_fn = MaxUtf8Length.utf16,
     .decode_fn = utf16.utf16be_streaming.decode,
     .encode_fn = null, // UTF-16BE has NO encoder per WHATWG spec
+    .ascii = .something_else,
 };
 
 pub const UTF_16LE: Encoding = .{
@@ -980,6 +1038,7 @@ pub const UTF_16LE: Encoding = .{
     .decode_fn = utf16.utf16le_streaming.decode,
     .encode_fn = null, // UTF-16LE has NO encoder per WHATWG spec
     .max_utf8_length_fn = MaxUtf8Length.utf16,
+    .ascii = .something_else,
 };
 
 // ALL_ENCODINGS array
