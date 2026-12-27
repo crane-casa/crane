@@ -1458,7 +1458,9 @@ pub const Contents = struct {
         /// A rule may give a pseudo-element beside ::before and ::after a
         /// picture (`Contents.pictured`).
         pictured: bool = false,
-        _: u31 = 0,
+        /// A rule may give a ::marker another text than its item's, or letters of another size (`declaresLetters`).
+        marker_letters: bool = false,
+        _: u30 = 0,
 
         pub fn both(a: Facts, b: Facts) Facts {
             return @bitCast(@as(u64, @bitCast(a)) | @as(u64, @bitCast(b)));
@@ -1482,6 +1484,7 @@ pub const Contents = struct {
             .of_slotted = self.generatedBy(self.buckets.slotted.items, .any),
             .of_part = self.generatedBy(self.buckets.part.items, .any),
             .pictured = self.pictured().count() != 0,
+            .marker_letters = self.givesMarkersLetters(),
         };
         self.known_facts = known;
         return known;
@@ -1511,6 +1514,17 @@ pub const Contents = struct {
             if (resource_loading.mayBePictured(rule.declarations(self) catch return .full)) out.insert(which);
         };
         return out;
+    }
+
+    fn givesMarkersLetters(self: *const Contents) bool {
+        const b = &self.buckets;
+        for ([_][]const u32{ b.pseudo.items, b.slotted.items, b.part.items }) |indices| for (indices) |index| {
+            const rule = &self.rules.items[index];
+            if (!std.ascii.eqlIgnoreCase(rule.pseudo orelse continue, "marker")) continue;
+            // (Where there is no memory to read them, it may.)
+            if (declaresLetters(rule.declarations(self) catch return true)) return true;
+        };
+        return false;
     }
 
     /// The pseudo-elements that the rules `indices` make a box for, of those that may match a shadow host, or of all.
@@ -2633,6 +2647,16 @@ pub fn declaresContent(block: *const css.declarations.DeclarationBlock) bool {
     for (block.entries.items) |*entry| switch (entry.*) {
         .typed => |d| if (d.longhand == .content) return true,
         .unparsed => |u| if (std.mem.eql(u8, u.name, "content") or std.mem.eql(u8, u.name, "all")) return true,
+        .custom => {},
+    };
+    return false;
+}
+
+/// Whether `block`, a rule's for a ::marker, says more of it than its color, which most of those rules are for.
+fn declaresLetters(block: *const css.declarations.DeclarationBlock) bool {
+    for (block.entries.items) |*entry| switch (entry.*) {
+        .typed => |d| if (d.longhand != .color) return true,
+        .unparsed => |u| if (!std.mem.eql(u8, u.name, "color")) return true,
         .custom => {},
     };
     return false;

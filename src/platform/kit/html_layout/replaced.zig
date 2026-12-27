@@ -327,7 +327,9 @@ fn uncontained(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize
         // With nothing to show it has no natural size, and the default one has no ratio (csswg-drafts#12053; Chrome 160, but not Firefox 162).
         .video => if (natural.has_width and natural.has_height) natural else .{},
         .canvas => natural,
-        .iframe, .embed, .object => sized(300, 150),
+        .iframe => sized(300, 150),
+        // One that shows a picture is as large as that (HTML 15.4.1).
+        .embed, .object => if (natural.has_width or natural.has_height or natural.ratio > 0) natural else sized(300, 150),
         // Its set says how large it is (frames.zig).
         .frame => sized(0, 0),
         .audio => sized(300, 54),

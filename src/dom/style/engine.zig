@@ -2309,6 +2309,14 @@ pub const StyleEngine = struct {
         return out;
     }
 
+    /// Whether a rule of the document's sheets may give a ::marker another text or other letters than its item has.
+    fn givesMarkersLetters(self: *const StyleEngine) bool {
+        const active = if (self.active) |*a| a else return false;
+        for (active.sheets.items) |*s| if (s.facts.marker_letters) return true;
+        for (active.scopes.values()) |*scope| for (scope.sheets.items) |*s| if (s.facts.marker_letters) return true;
+        return false;
+    }
+
     /// The images and fonts that the styles name may be others, whichever style:
     /// a sheet's @font-face rules came or went too.
     fn resourcesChanged(self: *StyleEngine) void {
@@ -8213,19 +8221,20 @@ fn generatedPseudosOf(element: *runtime.Instance, style: *const ComputedStyle, o
     // a flow-root, HTML 15.3.12.)
     if (cached.generated.before) out.before = pseudoGenerates(element, "before", true, reader, failed);
     if (cached.generated.after) out.after = pseudoGenerates(element, "after", true, reader, failed);
-    if (display.list_item and (outside_markers or generated_text.isInside(style) or mayBePictured(element, style, &cached)) and !@import("rendered_legend.zig").isFieldset(element)) out.marker = pseudoGenerates(element, "marker", false, reader, failed);
+    if (display.list_item and (outside_markers or generated_text.isInside(style) or mayMoveLine(element, style, &cached)) and !@import("rendered_legend.zig").isFieldset(element)) out.marker = pseudoGenerates(element, "marker", false, reader, failed);
     if (inTopLayerOf(element) and style.keyword(.overlay) == .auto) out.backdrop = pseudoGenerates(element, "backdrop", false, reader, failed);
     return out;
 }
 
-/// Whether the marker of the list item `element`, whose style is `style`, may be a picture: its `list-style-image`, or one in the `content` that a rule gives it.
-fn mayBePictured(element: *runtime.Instance, style: *const ComputedStyle, cached: *const element_style.Cached) bool {
+/// Whether the marker beside the list item `element`, whose style is `style`, may be higher than the item's own letters are: a picture - its `list-style-image`,
+/// or one in the `content` that a rule gives it - or letters of its own.
+fn mayMoveLine(element: *runtime.Instance, style: *const ComputedStyle, cached: *const element_style.Cached) bool {
     if (generated_text.hasMarkerImage(style)) return true;
     if (!cached.generated.marker) return false;
     // (Most of those rules are for its color.)
     const node = instance_bridge.getNodeBase(element) orelse return true;
     const engine = invalidation.engineOfNode(node.getNodeDocument() orelse return true) orelse return true;
-    return engine.picturedPseudos().contains(.marker);
+    return engine.picturedPseudos().contains(.marker) or engine.givesMarkersLetters();
 }
 
 /// The pseudo-element `name` of `element` has a box: its display is not

@@ -3506,7 +3506,7 @@ pub const Builder = struct {
     /// The natural size a replaced element's layout starts from.
     fn naturalOf(self: *Builder, node: LayoutNode, replaced: Replaced) Allocator.Error!platform.NaturalSize {
         return switch (replaced) {
-            .image, .video, .image_input, .svg => self.reader.naturalSize(node),
+            .image, .video, .image_input, .svg, .embed, .object => self.reader.naturalSize(node),
             .canvas => .{
                 .has_width = true,
                 .has_height = true,
