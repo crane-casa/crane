@@ -61,13 +61,11 @@ const left = style_mod.left;
 const nan = std.math.nan(f64);
 const inf = std.math.inf(f64);
 
-/// How a container's two axes lie on the page (CSS Flexbox 1 2, 5; CSS Writing
-/// Modes 4 6.4).
+/// How a container's two axes lie in the space that it is in, where its lines are
+/// horizontal whichever way they go on the page (turn.zig; CSS Flexbox 1 2, 5).
 const Axes = struct {
-    /// The main axis goes across the page, the cross axis down.
+    /// The main axis goes across, along the container's lines, and the cross axis down.
     across: bool,
-    /// The main axis is the inline axis of the container.
-    row: bool,
     /// Each begins at its far side: the right one, or the bottom.
     main_far: bool,
     cross_far: bool,
@@ -76,16 +74,12 @@ const Axes = struct {
     cross_start_far: bool,
 
     fn of(style: *const LayoutStyle) Axes {
-        const horizontal = style.writing_mode == .horizontal_tb;
         const row = style.flex_direction == .row or style.flex_direction == .row_reverse;
-        const inline_far = inlineStartFar(style);
-        const block_far = style.writing_mode == .vertical_rl or style.writing_mode == .sideways_rl;
-        const main_start_far = if (row) inline_far else block_far;
-        const cross_start_far = if (row) block_far else inline_far;
+        const main_start_far = row and style.direction == .rtl;
+        const cross_start_far = !row and style.direction == .rtl;
         const reversed = style.flex_direction == .row_reverse or style.flex_direction == .column_reverse;
         return .{
-            .across = horizontal == row,
-            .row = row,
+            .across = row,
             .main_far = main_start_far != reversed,
             .cross_far = cross_start_far != (style.flex_wrap == .wrap_reverse),
             .main_start_far = main_start_far,
@@ -113,12 +107,6 @@ const Axes = struct {
 
 fn opposite(side: usize) usize {
     return side ^ 2;
-}
-
-/// Whether the inline axis of a box of `style` begins at its far side: the right
-/// one of horizontal lines, the bottom of vertical ones.
-pub fn inlineStartFar(style: *const LayoutStyle) bool {
-    return (style.direction == .rtl) != (style.writing_mode == .sideways_lr);
 }
 
 /// Where something stands in a room, from the start of the axis: `flex-start` is
@@ -588,8 +576,8 @@ const Flex = struct {
             .lines = .empty,
             .width = width,
             .height = height,
-            .gap = if (axes.row) column_gap else row_gap,
-            .line_gap = if (axes.row) row_gap else column_gap,
+            .gap = if (axes.across) column_gap else row_gap,
+            .line_gap = if (axes.across) row_gap else column_gap,
             .asked = asked,
             .known_before = ctx.known,
             .offer = .{ .width = width orelse 0, .height = height, .quirk_height = quirkHeight(axes.across, height) },
@@ -819,8 +807,7 @@ const Flex = struct {
             .end, .right => if (from_start) .end else .start,
             .self_start, .self_end => own_side: {
                 // The side is of the item's own writing mode.
-                const vertical = style.writing_mode != .horizontal_tb;
-                const far = if (axes.across == vertical) inlineStartFar(style) else vertical and style.writing_mode != .vertical_lr and style.writing_mode != .sideways_lr;
+                const far = block.beginsLast(style.writing_mode, style.direction, if (axes.across) .down else .across);
                 break :own_side if ((far == axes.cross_far) == (own.position == .self_start)) .start else .end;
             },
         };
@@ -1567,13 +1554,12 @@ const Flex = struct {
     fn baselineOf(self: *const Flex, item: *const Item) f64 {
         const axes = self.axes;
         const start = item.margin[axes.crossStart()];
-        if (!axes.across) return start + if (if (axes.row) axes.cross_far != axes.cross_start_far else axes.cross_far) item.cross else 0;
+        if (!axes.across) return start + if (axes.cross_far) item.cross else 0;
         const tree = self.ctx.tree;
         const measured = &tree.itemOf(item.box).?.measured;
         // (The lines of a container that is written down go by their middles, CSS Writing
         // Modes 4 4.2.)
-        const is_horizontal = tree.get(self.index).style.writing_mode == .horizontal_tb;
-        const own = alongLine(tree.get(item.box).style, measured.baseline, if (is_horizontal) measured.height else measured.height / 2);
+        const own = alongLine(tree.get(item.box).style, measured.baseline, block.edgeBaseline(tree, self.index, measured.height));
         return start + if (axes.cross_far) measured.height - own else own;
     }
 
@@ -1607,15 +1593,17 @@ const Flex = struct {
 
     /// `justify-content` with `left` and `right` said as sides of the main axis:
     /// they are of the lines' two ends in a row, of the page's in a column that goes
-    /// across, and `start` in one that goes down (CSS Align 3 4.1).
+    /// across there (its lines go down), and `start` in one that goes down (CSS Align 3
+    /// 4.1).
     fn justification(self: *const Flex) platform.LayoutAlign {
-        const style = self.ctx.tree.get(self.index).style;
+        const tree = self.ctx.tree;
+        const style = tree.get(self.index).style;
         var own = style.justify_content;
         if (own.position != .left and own.position != .right) return own;
         const is_left = own.position == .left;
-        own.position = if (self.axes.row)
+        own.position = if (self.axes.across)
             (if (is_left == (style.direction == .ltr)) .start else .end)
-        else if (!self.axes.across) .start else if (is_left != self.axes.main_far) .flex_start else .flex_end;
+        else if (!tree.has_turned or !tree.spaceOf(self.index).crosses) .start else if (is_left != (tree.spaceOf(self.index).from_right != self.axes.main_far)) .flex_start else .flex_end;
         return own;
     }
 
@@ -1743,7 +1731,7 @@ const Flex = struct {
         }
         const item = &self.items[line.first + if (first == (axes.main_far == axes.main_start_far)) 0 else line.count - 1];
         const box = self.ctx.tree.get(item.box);
-        return box.y + alongLine(box.style, box.baseline, box.height);
+        return box.y + alongLine(box.style, box.baseline, block.edgeBaseline(self.ctx.tree, self.index, box.height));
     }
 
     /// 4.1: "the static-position rectangle of an absolutely-positioned child" is the
