@@ -42,6 +42,8 @@ const flex = @import("flex.zig");
 const table = @import("table.zig");
 const frames = @import("frames.zig");
 const foreign = @import("foreign.zig");
+const turned = @import("turned.zig");
+const Turn = @import("turn.zig").Turn;
 const grid = @import("grid.zig");
 const text_metrics = @import("text_metrics.zig");
 const columns = @import("columns.zig");
@@ -301,7 +303,7 @@ pub const Clamp = struct {
 
 /// What the container of an item has decided of its size (flex.zig); nothing for any
 /// other box.
-fn givenTo(tree: *const Tree, index: Index) box_tree.Item.Given {
+pub fn givenTo(tree: *const Tree, index: Index) box_tree.Item.Given {
     return if (tree.itemOf(index)) |item| item.offered else .{};
 }
 
@@ -803,7 +805,10 @@ pub fn layoutRoot(ctx: *Context) Allocator.Error!void {
     // One that is absolutely positioned is placed as any such box is (`layoutPositioned`), in the
     // same containing block (CSS 2 10.1): by its insets, else as wide as what it holds.
     if (tree.get(root).out_of_flow.isPositioned()) return recordStatic(ctx, root, .{ .origin_box = box_tree.none, .x = 0, .y = 0 });
-    const available: Available = .{ .width = ctx.viewport.width, .height = ctx.viewport.height, .quirk_height = ctx.viewport.height };
+    // (What the page begins in, as its lines see it.)
+    ctx.tree.window = ctx.viewport;
+    const window = ctx.tree.page.size(ctx.viewport);
+    const available: Available = .{ .width = window.width, .height = window.height, .quirk_height = window.height };
     _ = try layoutBlockLevel(ctx, root, available, .normal);
     const box = tree.get(root);
     // The root's margins do not collapse (8.3.1).
@@ -940,7 +945,7 @@ fn sameOptional(stored: f64, offered: ?f64) bool {
     return !std.math.isNan(stored) and stored == value;
 }
 
-fn optional(value: ?f64) f64 {
+pub fn optional(value: ?f64) f64 {
     return value orelse std.math.nan(f64);
 }
 
@@ -1011,6 +1016,7 @@ noinline fn layoutInside(ctx: *Context, index: Index, level: *Midway, available:
             level.content_height = height;
             try frames.layout(ctx, index, width, height);
         },
+        .turned => try turned.layout(ctx, index, level, available),
         .none, .inline_level, .blocks => {},
     }
 }
@@ -1054,8 +1060,8 @@ noinline fn takesHeight(ctx: *Context, index: Index, available: *const Available
     const offered = item.offered;
     if (std.math.isNan(offered.height)) return false;
     if (item.reads_height or box.replaced != .no or box.html_role.isButton() or box.html_role == .frameset or ctx.quirks == .quirks) return false;
-    // (Its width may be of its height. Or where its contents are is.)
-    if (box.style.aspect_ratio > 0 or alignsContents(box.style)) return false;
+    // (Its width may be of its height. Or where its contents are is, or how long their lines are.)
+    if (box.style.aspect_ratio > 0 or alignsContents(box.style) or box.style.writing_mode != .horizontal_tb) return false;
     if (box.style.display.inner != .flow and box.style.display.inner != .flow_root) return false;
     // The baseline of a scroll container is held to its height (`onItself`): where that
     // did so, only a layout says where its line is.
@@ -1203,7 +1209,7 @@ pub const Midway = struct {
     /// (CSS 2 9.4.1), the rest share their context's.
     own_floats: FloatContext,
     result: Result,
-    contents: enum { none, inline_level, blocks, items, table, frames, foreign },
+    contents: enum { none, inline_level, blocks, items, table, frames, foreign, turned },
     /// What its block-level children left (`.blocks`), or its items (`.items`: how
     /// high their lines are, and its baseline), or a table's parts.
     flow: FlowResult,
@@ -1348,7 +1354,7 @@ pub const Midway = struct {
             // of a flex or a grid container whose lines are vertical: it is how high the lines,
             // or the rows, make it, its "block size" (CSS Writing Modes 4 7.3); and of what is aligned
             // in the room beside it.
-            const of_contents = isOfContents(across) or box.html_role.isButton() or box.html_role == .list_box or (box.isItemContainer() and style.writing_mode != .horizontal_tb);
+            const of_contents = isOfContents(across) or box.html_role.isButton() or box.html_role == .list_box or (style.writing_mode != .horizontal_tb and Turn.of(style.writing_mode).crosses and (box.isItemContainer() or tree.turnedIn(index) != box_tree.none));
             const width_mode: WidthMode = if (part == .table) .shrink else if (stretched != null) .normal else if (of_contents) .shrink else mode;
             // From its content: a change inside it may change its width
             // (incremental.zig lays it out again).
@@ -1357,7 +1363,8 @@ pub const Midway = struct {
             if (style.width.kind != .stretch) content_width = heldByRatio(style, content_width, true, height_basis, extra_h, extra_v);
             content_width = within(style, content_width, cb_width, extra_h, sizes, fill);
         }
-        if (sizes != null) box.flags.shrink = true;
+        // (The lines of a turned box are as long as the box around it says, which asks what is in it: turned.zig.)
+        if (sizes != null or box.html_role == .turned) box.flags.shrink = true;
         level.grid_width = content_width;
         if (part == .table) content_width = try table.shownWidth(ctx, index, content_width, &known);
         var legend_room: f64 = 0;
@@ -1452,7 +1459,7 @@ pub const Midway = struct {
         const may_collapse_through = !top_separated and zero_height and frame_v == 0;
         box.baseline = std.math.nan(f64);
 
-        level.contents = if (box.isDrawing()) (if (box.first_child == box_tree.none) .none else .foreign) else if (box.replaced != .no) .none else if (box.isItemContainer()) .items else if (part == .table) .table else if (box.html_role == .frameset) .frames else if (hasOnlyInlineChildren(tree, index)) .inline_level else .blocks;
+        level.contents = if (tree.turnedIn(index) != box_tree.none) .turned else if (box.isDrawing()) (if (box.first_child == box_tree.none) .none else .foreign) else if (box.replaced != .no) .none else if (box.isItemContainer()) .items else if (part == .table) .table else if (box.html_role == .frameset) .frames else if (hasOnlyInlineChildren(tree, index)) .inline_level else .blocks;
         level.content_height = replaced_height orelse 0;
         if (box.replaced != .no) box.baseline = replaced.baseline(box, replaced_height.?) orelse std.math.nan(f64);
         level.lines_end = null;
@@ -2051,7 +2058,7 @@ fn rootFill(ctx: *const Context, box: *const Box) ?f64 {
     // Nor one that is absolutely positioned (Chrome 160).
     if (box.style.height.kind != .auto or box.style.writing_mode != .horizontal_tb or box.out_of_flow.isPositioned()) return null;
     const frame = frameDown(box);
-    return frame + heldInside(box, ctx.viewport.height - box.margin[top] - box.margin[bottom] - frame, ctx.viewport.height);
+    return frame + heldInside(box, ctx.tree.page.size(ctx.viewport).height - box.margin[top] - box.margin[bottom] - frame, ctx.tree.page.size(ctx.viewport).height);
 }
 
 /// What the end of the blocks in a box gives it: how high its content is, and
@@ -2911,6 +2918,7 @@ noinline fn heightOf(ctx: *const Context, index: Index, passes: bool) ?f64 {
     var at = index;
     var height: ?f64 = while (at != box_tree.none) : (at = tree.get(at).parent) {
         if (tree.itemOf(at)) |item| item.widths_by_height = true;
+        if (tree.get(at).html_role == .turned) break if (tree.itemOf(at)) |item| (if (item.offered.definite) numberOrNull(item.offered.height) else null) else null;
         if (at == ctx.known.box) break if ((passes or count != 0) and ctx.quirks == .quirks) ctx.known.quirk_height else ctx.known.height;
         const box = tree.get(at);
         const style = box.style;
@@ -2941,7 +2949,7 @@ noinline fn heightOf(ctx: *const Context, index: Index, passes: bool) ?f64 {
         inside[count] = at;
         count += 1;
         if (box.out_of_flow.isPositioned()) break roomOf(tree, ctx.viewport, at).height;
-    } else ctx.viewport.height;
+    } else tree.page.size(ctx.viewport).height;
     while (count > 0) {
         count -= 1;
         const box = tree.get(inside[count]);
@@ -2997,7 +3005,9 @@ pub fn intrinsicContent(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
     if (try intrinsicOfItself(ctx, index, &out)) return try remembered(ctx, index, out);
     const across = ctx.across;
     if (columns.asksFor(ctx.tree.get(index).style)) ctx.across = .{};
-    if (ctx.tree.get(index).isFlexContainer()) {
+    if (ctx.tree.turnedIn(index) != box_tree.none) {
+        out = try turned.widths(ctx, index);
+    } else if (ctx.tree.get(index).isFlexContainer()) {
         out = try flex.intrinsic(ctx, index);
     } else if (ctx.tree.get(index).part() == .table) {
         out = try table.intrinsic(ctx, index);
@@ -3328,25 +3338,50 @@ pub fn roomOf(tree: *const Tree, viewport: platform.Size, index: Index) Room {
         while (at != box_tree.none) : (at = tree.get(at).parent) {
             const a = tree.get(at);
             if (!holds(a, placed_as)) continue;
-            if (a.kind == .inline_box) return roomOfInline(tree, at);
-            const corner = tree.cornerOf(at);
-            var edges = a.edges();
-            // (Of a fieldset it is the box of its contents, which begins below the legend.)
-            edges[top] += tree.legendRoom(at);
-            var room: Room = .{
-                .x = corner.x + edges[left],
-                .y = corner.y + edges[top],
-                .width = a.width - edges[left] - edges[right],
-                .height = a.height - edges[top] - edges[bottom],
-                .direction = a.style.direction,
-                .writing_mode = a.style.writing_mode,
-            };
-            if (a.isGridContainer()) grid.narrow(tree, at, index, &room);
+            var room = if (a.kind == .inline_box) roomOfInline(tree, at) else roomOfFrame(tree, at);
+            if (tree.has_turned) return roomSeen(tree, at, index, &room);
+            if (a.isGridContainer()) grid.narrow(tree, at, index, &a.padding, &room);
             return room;
         }
     }
     const root = tree.get(tree.root).style;
-    return .{ .x = 0, .y = 0, .width = viewport.width, .height = viewport.height, .direction = root.direction, .writing_mode = root.writing_mode };
+    const room: Room = .{ .x = 0, .y = 0, .width = viewport.width, .height = viewport.height, .direction = root.direction, .writing_mode = root.writing_mode };
+    return if (tree.has_turned) roomTurned(&room, .{}, tree.page, tree.spaceOf(index)) else room;
+}
+
+/// The padding box of `at`.
+fn roomOfFrame(tree: *const Tree, at: Index) Room {
+    const a = tree.get(at);
+    const corner = tree.cornerOf(at);
+    var edges = a.edges();
+    // (Of a fieldset it is the box of its contents, which begins below the legend.)
+    edges[top] += tree.legendRoom(at);
+    return .{
+        .x = corner.x + edges[left],
+        .y = corner.y + edges[top],
+        .width = a.width - edges[left] - edges[right],
+        .height = a.height - edges[top] - edges[bottom],
+        .direction = a.style.direction,
+        .writing_mode = a.style.writing_mode,
+    };
+}
+
+/// `room`, that box `at` is of positioned box `index`, as the space sees it that this one is in: each place is said as it is seen from there, and whose lines
+/// run how is too.
+noinline fn roomSeen(tree: *const Tree, at: Index, index: Index, room: *const Room) Room {
+    const inside = tree.insideOf(at);
+    const own = tree.spaceOf(at);
+    const from = tree.spaceOf(index);
+    var out = roomTurned(room, own, tree.spaceOf(inside), from);
+    // (The tracks are those of the turned box, which has all that is in the container but for its paddings.)
+    if (tree.get(inside).isGridContainer()) grid.narrow(tree, inside, index, &from.sidesIn(f64, own.sidesOut(f64, tree.get(at).padding)), &out);
+    return out;
+}
+
+/// `room`, in a space that lies as `own` on the page, whose lines run as `lines` there, as the space `from` sees it.
+fn roomTurned(room: *const Room, own: Turn, lines: Turn, from: Turn) Room {
+    const seen = from.back().rect(own.rect(.{ .x = room.x, .y = room.y, .width = room.width, .height = room.height }));
+    return .{ .x = seen.x, .y = seen.y, .width = seen.width, .height = seen.height, .direction = room.direction, .writing_mode = lines.within(from.back()).mode() };
 }
 
 /// The containing block that inline box `index` is: "the bounding box around the
@@ -3475,18 +3510,14 @@ const Axis = enum { across, down };
 
 /// Whether the lines of a box go along `axis`.
 fn isAlongLines(mode: LayoutStyle.WritingMode, axis: Axis) bool {
-    return (mode == .horizontal_tb) == (axis == .across);
+    return Turn.of(mode).crosses == (axis == .down);
 }
 
 /// Whether a box begins at its right edge, or at its bottom one (CSS Writing Modes 4 6.4).
 fn beginsLast(mode: LayoutStyle.WritingMode, direction: LayoutStyle.Direction, axis: Axis) bool {
-    const rtl = direction == .rtl;
-    return switch (mode) {
-        .horizontal_tb => axis == .across and rtl,
-        .vertical_rl, .sideways_rl => axis == .across or rtl,
-        .vertical_lr => axis == .down and rtl,
-        .sideways_lr => axis == .down and !rtl,
-    };
+    const turn: Turn = .of(mode);
+    const is_far = if (axis == .across) turn.from_right else turn.from_below;
+    return if (isAlongLines(mode, axis)) (direction == .rtl) != is_far else is_far;
 }
 
 /// Whether the insets of absolutely positioned box `index`, both of them given, make its height where that is automatic.
@@ -3510,8 +3541,11 @@ fn standsIn(tree: *const Tree, index: Index, static: box_tree.Static) box_tree.S
         // that grid container also establishes the box's actual containing block, then the grid area specified by the grid-placement properties" (3.5.3):
         // its padding box, where those say nothing (CSS Grid 1 9).
         const border = container.border();
-        const is_held = holderOf(tree, index) == static.origin_box;
-        const pad: [4]f64 = if (is_held) tree.ownPaddings(static.origin_box) else @splat(0);
+        const is_turned = container.html_role == .turned;
+        const its_box = if (is_turned) container.parent else static.origin_box;
+        const is_held = holderOf(tree, index) == its_box;
+        const own_pad: [4]f64 = if (is_held) tree.ownPaddings(its_box) else @splat(0);
+        const pad = if (is_turned) tree.turnOf(static.origin_box).sidesIn(f64, own_pad) else own_pad;
         room = .{
             .x = -pad[left],
             .y = -pad[top],
@@ -3520,7 +3554,7 @@ fn standsIn(tree: *const Tree, index: Index, static: box_tree.Static) box_tree.S
             .direction = style.direction,
             .writing_mode = style.writing_mode,
         };
-        if (is_held) grid.narrow(tree, static.origin_box, index, &room);
+        if (is_held) grid.narrow(tree, static.origin_box, index, if (is_turned) &pad else &container.padding, &room);
         if (down.position == .auto) down = style.align_items;
     }
     var across = box.style.justify_self;
@@ -3555,10 +3589,10 @@ fn holderOf(tree: *const Tree, index: Index) Index {
 
 /// How far what is in the containing block `holder` can be scrolled to on `axis`, from its padding box's left or top edge, before it and after it: its own
 /// edges, but that a scroll container goes on to the side that it is scrolled to (CSS Align 3 4.4.1.2, "extended to infinity").
-fn scrollableTo(tree: *const Tree, holder: Index, axis: Axis, length: f64) [2]f64 {
+fn scrollableTo(tree: *const Tree, holder: Index, from: Turn, axis: Axis, length: f64) [2]f64 {
     const endless = std.math.inf(f64);
     if (holder == box_tree.none or !fragments.isScrollContainer(tree, holder)) return .{ 0, length };
-    const back = fragments.scrollsTo(if (axis == .across) .left else .up, tree, holder);
+    const back = if (tree.has_turned) fragments.beginsAtEnd(tree, holder, from)[if (axis == .across) 0 else 1] else fragments.scrollsTo(if (axis == .across) .left else .up, tree, holder);
     return if (back) .{ -endless, length } else .{ 0, endless };
 }
 
@@ -3678,7 +3712,7 @@ pub fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     // Between two insets its alignment says where it is, unless its margins took what was left.
     const holder = holderOf(tree, index);
     const x = if (across)
-        cb.x + placed.margin[left] + on_x.beginsAt(inset_left.?, inset_right.?, cb.width, placed.margin[left] + placed.width + placed.margin[right], margins[left] != null and margins[right] != null, scrollableTo(tree, holder, .across, cb.width))
+        cb.x + placed.margin[left] + on_x.beginsAt(inset_left.?, inset_right.?, cb.width, placed.margin[left] + placed.width + placed.margin[right], margins[left] != null and margins[right] != null, scrollableTo(tree, holder, tree.spaceOf(index), .across, cb.width))
     else if (inset_left) |l|
         cb.x + l + placed.margin[left]
     else if (inset_right) |r|
@@ -3686,7 +3720,7 @@ pub fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     else
         fromStatic(stands.x_edge, static_x, placed.margin[left], placed.width, placed.margin[right]);
     const y = if (down)
-        cb.y + placed.margin[top] + on_y.beginsAt(inset_top.?, inset_bottom.?, cb.height, placed.margin[top] + placed.height + placed.margin[bottom], margins[top] != null and margins[bottom] != null, scrollableTo(tree, holder, .down, cb.height))
+        cb.y + placed.margin[top] + on_y.beginsAt(inset_top.?, inset_bottom.?, cb.height, placed.margin[top] + placed.height + placed.margin[bottom], margins[top] != null and margins[bottom] != null, scrollableTo(tree, holder, tree.spaceOf(index), .down, cb.height))
     else if (inset_top) |t|
         cb.y + t + placed.margin[top]
     else if (inset_bottom) |b|

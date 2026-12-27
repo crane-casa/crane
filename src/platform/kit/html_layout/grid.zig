@@ -321,17 +321,17 @@ pub fn tracksOf(tree: *const Tree, index: Index, axis: platform.GridAxis, alloca
 
 /// `room`, the padding box of grid container `container`, as the containing block of
 /// positioned box `index`: the area that its placement names. "auto" is the padding edge
-/// there, and so is a line that the grid does not have (10.1).
-pub fn narrow(tree: *const Tree, container: Index, index: Index, room: *block.Room) void {
+/// there, and so is a line that the grid does not have (10.1). `padding`: how far inside of `room`
+/// the tracks begin, by its sides.
+pub fn narrow(tree: *const Tree, container: Index, index: Index, padding: *const [4]f64, room: *block.Room) void {
     const placement = tree.get(index).style.placement orelse return;
     const kept = tree.grid_lines.getPtr(container) orelse return;
-    const box = tree.get(container);
     for (&kept.sides, 0..) |*side, s| {
         const start, const end = if (side.axis == .columns) .{ &placement.column_start, &placement.column_end } else .{ &placement.row_start, &placement.row_end };
         const lines = side.names.resolve(start, end);
         if (!lines.definite) continue;
         const at, const length = if (s == 0) .{ &room.x, &room.width } else .{ &room.y, &room.height };
-        const pad = box.padding[if (s == 0) left else top];
+        const pad = padding[if (s == 0) left else top];
         // An `auto` line is none that a span of 1 would give the item.
         const area = side.between(
             if (start.kind == .automatic and end.kind != .span) null else lines.from,

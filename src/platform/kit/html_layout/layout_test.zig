@@ -2441,9 +2441,9 @@ test "a right-to-left box is scrolled to what reaches out of it to the left, to 
     try testing.expectEqual(@as(usize, 0), wrong);
 }
 
-test "a direction is along the lines: a vertical box with a right-to-left one is scrolled to the right as ever (CSS Writing Modes 4 2.1; vertical writing modes are not laid out yet; GitHub #895)" {
+test "a direction is along the lines: a vertical box with a right-to-left one is scrolled to the left where its first line is at the right (CSS Writing Modes 4 2.1; GitHub #895, #1431)" {
     const Mode = platform.LayoutStyle.WritingMode;
-    for ([_]struct { Mode, f64 }{ .{ .horizontal_tb, 230 }, .{ .vertical_rl, 260 }, .{ .vertical_lr, 260 }, .{ .sideways_rl, 260 }, .{ .sideways_lr, 260 } }) |case| {
+    for ([_]struct { Mode, f64 }{ .{ .horizontal_tb, 230 }, .{ .vertical_rl, 230 }, .{ .vertical_lr, 260 }, .{ .sideways_rl, 230 }, .{ .sideways_lr, 260 } }) |case| {
         var f = try Fixture.init();
         defer f.deinit();
         _, const body = try test_tree.page(&f.tree);

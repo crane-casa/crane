@@ -13,6 +13,7 @@ const scroll_mod = @import("scroll.zig");
 const columns = @import("columns.zig");
 const control_text = @import("control_text.zig");
 const moved_mod = @import("moved.zig");
+const Turn = @import("turn.zig").Turn;
 
 const Box = box_tree.Box;
 const Index = box_tree.Index;
@@ -126,7 +127,9 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
     // Safari 27.3: a script that sets something over it by the one, or asks by the other whether
     // all of it is seen, is right. Safari has the size in one column for both, Firefox the first
     // piece for the other.)
-    var offset: Rect = .{ .width = box.width, .height = box.height };
+    const space = tree.spaceOf(index);
+    const own_size = space.size(.{ .width = box.width, .height = box.height });
+    var offset: Rect = .{ .width = own_size.width, .height = own_size.height };
     // (It is as large as its lines together.)
     const own = firstOnPage(tree, index);
     if (box.html_role == .body) {
@@ -151,7 +154,7 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
             // border edge, as Chrome and Safari have it and WPT css/cssom-view/
             // offsetTopLeft-inline-offsetParent.html asks; Firefox has the
             // padding edge (docs/deviations.md).
-            const p_border: [4]f64 = if (pb.kind == .inline_box) @splat(0) else pb.edges();
+            const p_border: [4]f64 = if (pb.kind == .inline_box) @splat(0) else tree.spaceOf(p).sidesOut(f64, pb.edges());
             offset.x = own.x - (its.x + p_border[left]);
             offset.y = own.y - (its.y + p_border[top]);
         }
@@ -160,11 +163,13 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
         offset.y = own.y;
     }
     const is_window = standsForWindow(tree, frame, index);
-    const client: Rect = if (is_window) .{ .width = frame.viewport.width, .height = frame.viewport.height } else clientBox(tree, index);
-    const scroll_width, const scroll_height = if (is_window) windowScrollSize(tree, frame, index) else scrollSize(tree, index, client);
     const scroll_container = hasScrollPosition(tree, index);
+    const own_client = if (is_window and !scroll_container) Rect{} else clientBox(tree, index);
+    const client: Rect = if (is_window) .{ .width = frame.viewport.width, .height = frame.viewport.height } else space.rectIn(own_client, .{ .width = box.width, .height = box.height });
+    const scroll_size: platform.Size = if (is_window) windowScrollSize(tree, frame, index) else space.size(scrollSize(tree, index, own_client));
+    const scroll_width, const scroll_height = .{ scroll_size.width, scroll_size.height };
     // (A body that scrolls itself does so in its own box, whatever it says of the window.)
-    const room = if (is_window and scroll_container) ownClientBox(tree, index) else client;
+    const room = if (is_window and scroll_container) space.rectIn(own_client, .{ .width = box.width, .height = box.height }) else client;
     return .{
         .offset = offset,
         .offset_parent = if (parent) |p| tree.get(p).node else .none,
@@ -197,9 +202,11 @@ pub fn firstOnPage(tree: *const Tree, index: Index) Rect {
 /// box, with nothing else `metrics` reads.
 pub fn sizes(tree: *const Tree, frame: Frame, index: Index) platform.BoxSize {
     const box = tree.get(index);
+    const size: platform.Size = .{ .width = box.width, .height = box.height };
+    const space = tree.spaceOf(index);
     return .{
-        .offset = .{ .width = box.width, .height = box.height },
-        .client = if (standsForWindow(tree, frame, index)) .{ .width = frame.viewport.width, .height = frame.viewport.height } else clientBox(tree, index),
+        .offset = space.size(size),
+        .client = if (standsForWindow(tree, frame, index)) .{ .width = frame.viewport.width, .height = frame.viewport.height } else space.rectIn(clientBox(tree, index), size),
     };
 }
 
@@ -222,9 +229,14 @@ pub fn contentOf(tree: *const Tree, index: Index) platform.ContentBox {
         content.y -= room;
         content.height = contentWithLegend(tree, index);
     }
+    const space = tree.spaceOf(index);
+    if (!space.isNone() and !inline_box) {
+        const border = box.border();
+        content = space.rectIn(content, .{ .width = box.width - border[left] - border[right], .height = box.height - border[top] - border[bottom] });
+    }
     return .{
         .content = content,
-        .offset = tree.sizeOf(index),
+        .offset = space.size(tree.sizeOf(index)),
         .inline_box = inline_box,
     };
 }
@@ -254,6 +266,10 @@ pub fn usedBox(tree: *const Tree, frame: Frame, index: Index) platform.UsedBox {
     if (!in_table) for (&used.margin, style.margin, box.margin) |*side, asked, laid_out| {
         side.* = if (asked.kind != .auto) style_mod.resolveOr(style, asked, around.width, 0) else if (inline_box) 0 else laid_out;
     };
+    const space = tree.spaceOf(index);
+    if (space.isNone()) return used;
+    for ([_]*[4]f64{ &used.margin, &used.border, &used.padding, &used.inset }) |sides| sides.* = space.sidesOut(f64, sides.*);
+    used.content = space.size(used.content);
     return used;
 }
 
@@ -269,7 +285,7 @@ fn basisOf(tree: *const Tree, viewport: platform.Size, index: Index) Basis {
     // What it was laid out in; an inline box keeps none.
     if (!isInline(box)) return .{ .width = box.cache.width, .height = given(box.cache.height) };
     const around = tree.frameOf(index);
-    if (around == box_tree.none) return .{ .width = viewport.width, .height = viewport.height };
+    if (around == box_tree.none) return .{ .width = tree.page.size(viewport).width, .height = tree.page.size(viewport).height };
     const container = tree.get(around);
     const content = contentBox(tree, around);
     const definite: ?f64 = if (container.kind == .anonymous_block)
@@ -299,13 +315,15 @@ fn usedInsets(tree: *const Tree, viewport: platform.Size, index: Index, around: 
     if (style.position == .sticky) {
         // Of what it sticks in (CSS Position 3 3.4): the content box of the
         // nearest scroll container.
-        basis = .{ .width = viewport.width, .height = viewport.height };
+        var in: platform.Size = viewport;
         var at = tree.scrolledIn(index);
         while (at != box_tree.none) : (at = tree.scrolledIn(at)) if (isScrollContainer(tree, at)) {
             const content = contentBox(tree, at);
-            basis = .{ .width = content.width, .height = content.height };
+            in = tree.spaceOf(at).size(.{ .width = content.width, .height = content.height });
             break;
         };
+        in = tree.spaceOf(index).size(in);
+        basis = .{ .width = in.width, .height = in.height };
     }
     var asked: [4]?f64 = undefined;
     for (&asked, style.inset, 0..) |*side, inset, i| side.* = style_mod.resolve(style, inset, if (i % 2 == 0) basis.height else basis.width);
@@ -320,7 +338,7 @@ fn usedInsets(tree: *const Tree, viewport: platform.Size, index: Index, around: 
         },
         .absolute, .fixed => {
             const room = block.roomOf(tree, viewport, index);
-            const own = tree.onPage(index);
+            const own = tree.cornerOf(index);
             used[top] = asked[top] orelse own.y - box.margin[top] - room.y;
             used[left] = asked[left] orelse own.x - box.margin[left] - room.x;
             used[bottom] = asked[bottom] orelse room.height - used[top] - box.margin[top] - box.height - box.margin[bottom];
@@ -398,40 +416,45 @@ fn paddingTop(tree: *const Tree, index: Index, box: *const Box, border: f64) cal
 /// The node's scroll width and height (CSSOM View 6, `metrics`'
 /// scroll_width and scroll_height): its scrollable overflow, at least its
 /// client box `client`.
-fn scrollSize(tree: *Tree, index: Index, client: Rect) struct { f64, f64 } {
+fn scrollSize(tree: *Tree, index: Index, client: Rect) platform.Size {
     if (control_text.isControl(tree.get(index))) return controlScrollSize(tree, index, client);
     const overflow_width, const overflow_height = overflow(tree, index);
-    return .{ @max(client.width, overflow_width), @max(client.height, overflow_height) };
+    return .{ .width = @max(client.width, overflow_width), .height = @max(client.height, overflow_height) };
 }
 
-/// `clientBox` where no read of a size waits for it: of a box that scrolls, and of a body that has
-/// that beside the size of the window.
-noinline fn ownClientBox(tree: *const Tree, index: Index) Rect {
-    return clientBox(tree, index);
+/// `clientBox` and `scrollSize` on the page, where no read of a size waits for it: of a box that scrolls, and of a body that has that beside the size of
+/// the window.
+noinline fn ownScrollArea(tree: *Tree, index: Index) struct { platform.Size, Rect } {
+    const client = clientBox(tree, index);
+    const space = tree.spaceOf(index);
+    const box = tree.get(index);
+    const size: platform.Size = .{ .width = box.width, .height = box.height };
+    return .{ space.size(scrollSize(tree, index, client)), space.rectIn(client, size) };
 }
 
 /// The scroll width and height of what stands for the window (`standsForWindow`): the page's (steps
 /// 4 and 5). But a body in quirks mode that is "potentially scrollable" - its `overflow` is its own,
 /// and not the viewport's - has its own, and the window's size is no part of that (step 7; Chrome
 /// 160, Firefox 162, Safari 27.3).
-fn windowScrollSize(tree: *Tree, frame: Frame, index: Index) struct { f64, f64 } {
-    if (index != tree.root and isScrollContainer(tree, index)) return scrollSize(tree, index, ownClientBox(tree, index));
-    return viewportScrollingArea(tree, frame);
+fn windowScrollSize(tree: *Tree, frame: Frame, index: Index) platform.Size {
+    if (index != tree.root and isScrollContainer(tree, index)) return ownScrollArea(tree, index)[0];
+    const width, const height = viewportScrollingArea(tree, frame);
+    return .{ .width = width, .height = height };
 }
 
 /// `scrollSize` of a control whose text was measured just now (control_text.zig;
 /// without that, its client box): as far as the text goes, with the padding before
 /// it, and in a text area the one under it - the one at the end of its lines is
 /// none of it in Chrome and in Firefox. A field of one line scrolls across alone.
-noinline fn controlScrollSize(tree: *const Tree, index: Index, client: Rect) struct { f64, f64 } {
+noinline fn controlScrollSize(tree: *const Tree, index: Index, client: Rect) platform.Size {
     const box = tree.get(index);
-    const text = tree.control orelse return .{ client.width, client.height };
-    if (text.index != index) return .{ client.width, client.height };
+    const text = tree.control orelse return .{ .width = client.width, .height = client.height };
+    if (text.index != index) return .{ .width = client.width, .height = client.height };
     const content = contentBox(tree, index);
     const across = if (isRightToLeft(box.style)) content.width - text.left else text.right;
-    if (box.replaced == .text_input) return .{ @max(client.width, across), client.height };
+    if (box.replaced == .text_input) return .{ .width = @max(client.width, across), .height = client.height };
     const before = box.padding[if (isRightToLeft(box.style)) right else left];
-    return .{ @max(client.width, before + across), @max(client.height, box.padding[top] + text.height + box.padding[bottom]) };
+    return .{ .width = @max(client.width, before + across), .height = @max(client.height, box.padding[top] + text.height + box.padding[bottom]) };
 }
 
 /// Whether `index`'s box has a scroll position of its own: a scroll container, and
@@ -447,15 +470,16 @@ pub fn hasScrollPosition(tree: *const Tree, index: Index) bool {
 /// `metrics` keeps the one caller a geometry read makes [ruling
 /// lazy635-36].
 pub fn viewportScrollingArea(tree: *Tree, frame: Frame) struct { f64, f64 } {
-    return pageSize(tree, .{ .width = frame.viewport.width, .height = frame.viewport.height });
+    const window = tree.page.size(frame.viewport);
+    const width, const height = pageSize(tree, .{ .width = window.width, .height = window.height });
+    return if (tree.page.crosses) .{ height, width } else .{ width, height };
 }
 
 /// The same of `index`'s box, a scroll container, and its client box: its own one, though it is the
 /// body in quirks mode.
 pub fn scrollingArea(tree: *Tree, index: Index) struct { f64, f64, Rect } {
-    const client = ownClientBox(tree, index);
-    const width, const height = scrollSize(tree, index, client);
-    return .{ width, height, client };
+    const area, const client = ownScrollArea(tree, index);
+    return .{ area.width, area.height, client };
 }
 
 /// Whether `index`'s box is a scroll container: its used overflow is not
@@ -631,6 +655,7 @@ noinline fn pageSize(tree: *Tree, client: Rect) struct { f64, f64 } {
 /// `vertical-rl` goes to the left, but vertical writing modes are not laid out yet.)
 pub fn scrollsTo(side: Near, tree: *const Tree, index: Index) bool {
     const box = tree.get(index);
+    if (tree.turnedIn(index) != box_tree.none) return turnedBegins(tree, index)[@backingInt(side)];
     if (index == tree.root) {
         if (box.html_role == .root and !box.style.contained) {
             var it = tree.children(index);
@@ -647,6 +672,23 @@ pub fn scrollsTo(side: Near, tree: *const Tree, index: Index) bool {
         return if (side == .left) from.right else from.bottom;
     }
     return side == .left and isRightToLeft(box.style) and takesOverflow(box);
+}
+
+/// Whether box `index`, whose contents are in a turned box, is scrolled from its right edge, and from its bottom one: from where these begin.
+fn turnedBegins(tree: *const Tree, index: Index) [2]bool {
+    const own = tree.turnedIn(index);
+    const turn = tree.turnOf(own);
+    const across = turn.side(if (scrollsTo(.left, tree, own)) right else left);
+    const down = turn.side(if (scrollsTo(.up, tree, own)) bottom else top);
+    return .{ (if (turn.crosses) down else across) == right, (if (turn.crosses) across else down) == bottom };
+}
+
+/// The same of any box `index`, as the space `from` sees it.
+pub fn beginsAtEnd(tree: *const Tree, index: Index, from: Turn) [2]bool {
+    const turn = tree.spaceOf(index).within(from.back());
+    const across = turn.side(if (scrollsTo(.left, tree, index)) right else left);
+    const down = turn.side(if (scrollsTo(.up, tree, index)) bottom else top);
+    return .{ (if (turn.crosses) down else across) == right, (if (turn.crosses) across else down) == bottom };
 }
 
 fn isRightToLeft(style: *const platform.LayoutStyle) bool {
@@ -743,7 +785,9 @@ pub fn extent(tree: *Tree, index: Index) Reach {
     var max_right, var max_bottom = nowhere;
     // Those of the children with no area (`flatReach`).
     var flat_right, var flat_bottom = nowhere;
-    const scrolls = isScrollContainer(tree, index);
+    // (What is in a turned box is that of the box around it, and scrolled with that.)
+    const is_turned = box.html_role == .turned;
+    const scrolls = isScrollContainer(tree, if (is_turned) box.parent else index);
     // The end of a scroll container's content, which its end padding follows.
     var end_right, var end_bottom = nowhere;
     // Line boxes are in this box itself, not in an anonymous one.
@@ -751,7 +795,8 @@ pub fn extent(tree: *Tree, index: Index) Reach {
     // The root's is the initial containing block's.
     const holds_fixed = box.holdsFixed();
     const held: Held = .{ .absolute = holds_fixed or box.style.position != .static or box.parent == box_tree.none, .fixed = holds_fixed, .page = box.parent == box_tree.none };
-    const begins: ?Beginning = .of(tree, index, scrolls);
+    const begins: ?Beginning = if (is_turned) Beginning.ofTurned(tree, index, scrolls) else .of(tree, index, scrolls);
+    const end_pad = if (is_turned) tree.turnOf(index).sidesIn(f64, tree.get(box.parent).padding) else box.padding;
     var escapes = false;
     const child_x, const child_y = childOrigin(tree, index);
     var child = box.first_child;
@@ -764,6 +809,22 @@ pub fn extent(tree: *Tree, index: Index) Reach {
         }
         // (The legend of a fieldset is on its border, and is not scrolled.)
         if (scrolls and c.out_of_flow == .legend) {
+            child = c.next_sibling;
+            continue;
+        }
+        if (c.html_role == .turned) {
+            // (All that is in the box is in it, whichever way it lies there.)
+            const own = turnedReach(tree, child, .{ child_x, child_y }, reach(tree, child, contents), .{ ownNear(.left, tree, child, Near.left.contentsOf(tree, child)), ownNear(.up, tree, child, Near.up.contentsOf(tree, child)) });
+            max_right, max_bottom = own.ends;
+            if (c.flags.escapes) {
+                if (held.absolute) {
+                    const from = Beginning.ofTurned(tree, child, scrolls);
+                    const out = turnedReach(tree, child, .{ child_x, child_y }, escaped(tree, child, held, from), .{ escapedNear(.left, tree, child, held, from), escapedNear(.up, tree, child, held, from) });
+                    max_right = @max(max_right, out.ends[0]);
+                    max_bottom = @max(max_bottom, out.ends[1]);
+                }
+                if (!held.absolute or (!held.fixed and holdsHeld(tree, child)) or (!held.page and holdsPage(tree, child))) escapes = true;
+            }
             child = c.next_sibling;
             continue;
         }
@@ -814,8 +875,8 @@ pub fn extent(tree: *Tree, index: Index) Reach {
     if (scrolls) {
         if (tracksOf(tree, index, .left)) |ends| end_right = @max(end_right, child_x + ends[1]);
         if (tracksOf(tree, index, .up)) |ends| end_bottom = @max(end_bottom, child_y + ends[1]);
-        max_right = @max(max_right, end_right + box.padding[right]);
-        max_bottom = @max(max_bottom, end_bottom + box.padding[bottom]);
+        max_right = @max(max_right, end_right + end_pad[right]);
+        max_bottom = @max(max_bottom, end_bottom + end_pad[bottom]);
     }
     const kept = tree.get(index);
     kept.extent_right = max_right;
@@ -832,6 +893,20 @@ pub fn extent(tree: *Tree, index: Index) Reach {
     kept.flags.overflow_valid = true;
     kept.flags.escapes = escapes;
     return .{ max_right, max_bottom };
+}
+
+/// How far something reaches that is `ends` to the right and down of the corner of turned box `child` and `begins` to the left and up from there, in its
+/// space, as the box around it sees that, `origin` being where its contents are from.
+const Turned = struct { ends: Reach, begins: [2]f64 };
+
+noinline fn turnedReach(tree: *const Tree, child: Index, origin: Reach, ends: Reach, begins: [2]f64) Turned {
+    const box = tree.get(child);
+    const far = [2]f64{ @min(begins[0], ends[0]), @min(begins[1], ends[1]) };
+    if (ends[0] == nothing or ends[1] == nothing or far[0] == no_near or far[1] == no_near) return .{ .ends = nowhere, .begins = .{ no_near, no_near } };
+    const rect = tree.turnOf(child).rectIn(.{ .x = far[0], .y = far[1], .width = ends[0] - far[0], .height = ends[1] - far[1] }, .{ .width = box.width, .height = box.height });
+    const x = origin[0] + box.x + rect.x;
+    const y = origin[1] + box.y + rect.y;
+    return .{ .ends = .{ x + rect.width, y + rect.height }, .begins = .{ x, y } };
 }
 
 /// Whether box `child` stands across the columns of a container that its parent is in.
@@ -869,6 +944,31 @@ const Beginning = struct {
             .y = if (from_bottom) box.height - border[bottom] else border[top] + tree.legendRoom(index),
             .from_right = from_right,
             .from_bottom = from_bottom,
+        };
+    }
+
+    /// The same from the corner of turned box `index`, in the box that scrolls or not.
+    noinline fn ofTurned(tree: *const Tree, index: Index, scrolls: bool) ?Beginning {
+        const around = tree.get(index).parent;
+        const own = of(tree, around, scrolls) orelse return null;
+        return own.inTurned(tree, index, childOrigin(tree, around));
+    }
+
+    /// The same from the corner of turned box `index`, as its space sees it, which is in a box whose contents are from `origin`.
+    fn inTurned(self: *const Beginning, tree: *const Tree, index: Index, origin: Reach) Beginning {
+        const box = tree.get(index);
+        const back = tree.turnOf(index).back();
+        const size = back.back().size(.{ .width = box.width, .height = box.height });
+        // (No end on a side is none there.)
+        const endless = self.x == nothing;
+        const at = back.rectIn(.{ .x = if (endless) 0 else self.x - origin[0] - box.x, .y = self.y - origin[1] - box.y }, size);
+        const across = back.side(if (self.from_right) right else left);
+        const down = back.side(if (self.from_bottom) bottom else top);
+        return .{
+            .x = if (endless and !back.crosses) nothing else at.x,
+            .y = if (endless and back.crosses) nothing else at.y,
+            .from_right = (if (back.crosses) down else across) == right,
+            .from_bottom = (if (back.crosses) across else down) == bottom,
         };
     }
 
@@ -949,6 +1049,16 @@ noinline fn nearReach(comptime side: Near, tree: *const Tree, index: Index, scro
         const c = tree.get(child);
         // (The legend of a fieldset is on its border, and is not scrolled.)
         if (scrolls and c.out_of_flow == .legend) continue;
+        if (c.html_role == .turned) {
+            const own = turnedReach(tree, child, .{ child_x, child_y }, reach(tree, child, .{ c.extent_right, c.extent_bottom }), .{ ownNear(.left, tree, child, Near.left.contentsOf(tree, child)), ownNear(.up, tree, child, Near.up.contentsOf(tree, child)) });
+            nearest = @min(nearest, side.of(own.begins[0], own.begins[1]));
+            if (held.absolute and c.flags.escapes) {
+                const from = Beginning.ofTurned(tree, child, scrolls);
+                const out = turnedReach(tree, child, .{ child_x, child_y }, escapedKnown(tree, child, held, from), .{ escapedNear(.left, tree, child, held, from), escapedNear(.up, tree, child, held, from) });
+                nearest = @min(nearest, side.of(out.begins[0], out.begins[1]));
+            }
+            continue;
+        }
         const at = side.of(child_x + c.x, child_y + c.y);
         const offset = tree.relativeOffsetOf(child);
         const moved = at + side.of(offset.x, offset.y);
@@ -969,14 +1079,17 @@ noinline fn nearReach(comptime side: Near, tree: *const Tree, index: Index, scro
         nearest = @min(nearest, child_x + first);
         if (ends_there) end = @min(end, child_x + first);
     };
-    return @min(nearest, end - tree.ownPaddings(index)[side.edge()]);
+    const pad = if (box.html_role == .turned) tree.turnOf(index).sidesIn(f64, tree.ownPaddings(box.parent)) else tree.ownPaddings(index);
+    return @min(nearest, end - pad[side.edge()]);
 }
 
 /// Where the tracks of `index`'s box end across or down, which is a grid container that
 /// scrolls, from its content box: "the grid container's scrollable overflow area includes"
 /// them (CSS Grid 2 5.3).
 fn tracksOf(tree: *const Tree, index: Index, side: Near) ?[2]f64 {
-    if (tree.grid_lines.count() == 0 or !style_mod.isScrollContainer(tree.get(index).style)) return null;
+    if (tree.grid_lines.count() == 0) return null;
+    const box = tree.get(index);
+    if (!style_mod.isScrollContainer(if (box.html_role == .turned) tree.get(box.parent).style else box.style)) return null;
     const kept = tree.grid_lines.getPtr(index) orelse return null;
     return kept.sides[if (side == .left) 0 else 1].ends();
 }
@@ -987,6 +1100,11 @@ fn knownReach(tree: *const Tree, parent: Index, child: Index) Reach {
     return if (c.isTransformed()) endOf(seenOn(tree, parent, child, null)) else reach(tree, child, .{ c.extent_right, c.extent_bottom });
 }
 
+/// `escaped` of a box whose extent is known, and that of all that is in it.
+fn escapedKnown(tree: *const Tree, index: Index, up: Held, begins: ?Beginning) Reach {
+    return escaped(@constCast(tree), index, up, begins);
+}
+
 /// `escaped` to this side.
 fn escapedNear(comptime side: Near, tree: *const Tree, index: Index, up: Held, begins: ?Beginning) f64 {
     const held = up.past(tree.get(index));
@@ -995,6 +1113,13 @@ fn escapedNear(comptime side: Near, tree: *const Tree, index: Index, up: Held, b
     var it = tree.children(index);
     while (it.next()) |child| {
         const c = tree.get(child);
+        if (c.html_role == .turned) {
+            if (!c.flags.escapes) continue;
+            const from = if (begins) |*around| around.inTurned(tree, child, .{ child_x, child_y }) else null;
+            const out = turnedReach(tree, child, .{ child_x, child_y }, escapedKnown(tree, child, held, from), .{ escapedNear(.left, tree, child, held, from), escapedNear(.up, tree, child, held, from) });
+            nearest = @min(nearest, side.of(out.begins[0], out.begins[1]));
+            continue;
+        }
         const offset = tree.relativeOffsetOf(child);
         const x = child_x + c.x + offset.x;
         const y = child_y + c.y + offset.y;
@@ -1149,6 +1274,14 @@ fn escaped(tree: *Tree, index: Index, up: Held, begins: ?Beginning) Reach {
     var it = tree.children(index);
     while (it.next()) |child| {
         const c = tree.get(child);
+        if (c.html_role == .turned) {
+            if (!c.flags.escapes) continue;
+            const from = if (begins) |*around| around.inTurned(tree, child, .{ child_x, child_y }) else null;
+            const out = turnedReach(tree, child, .{ child_x, child_y }, escaped(tree, child, held, from), .{ escapedNear(.left, tree, child, held, from), escapedNear(.up, tree, child, held, from) });
+            max_right = @max(max_right, out.ends[0]);
+            max_bottom = @max(max_bottom, out.ends[1]);
+            continue;
+        }
         const moved = tree.relativeOffsetOf(child);
         const x = child_x + c.x + moved.x;
         const y = child_y + c.y + moved.y;
@@ -1256,8 +1389,7 @@ pub fn clipsAt(tree: *const Tree, index: Index) [2]bool {
     return .{ style.overflow_x == .clip, style.overflow_y == .clip };
 }
 
-/// Lines from a border box's origin.
-pub const Edges = struct { left: f64, top: f64, right: f64, bottom: f64 };
+pub const Edges = box_tree.Edges;
 
 /// The overflow clip edge of `index`'s box, as large as `size` (CSS Overflow 3 3.2): the
 /// edge that `overflow-clip-margin` names, the padding edge without it, moved out
