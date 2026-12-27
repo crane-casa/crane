@@ -137,8 +137,9 @@ test "conformance: the bound platform matches every operation" {
     // (6.12: a write to a pipe that a stop can end; GitHub #1872); 302 since a
     // page's process is started, spoken to and ended (startPageProcess and the
     // eight around it; GitHub #691); 303 since webSocketWaits (6.7: what a thread
-    // that sleeps on more than one connection waits for; GitHub #691).
-    try testing.expectEqual(@as(usize, 303), count);
+    // that sleeps on more than one connection waits for; GitHub #691); 304 since
+    // compactStore (6.6: a store gives back the room of its log; GitHub #1902).
+    try testing.expectEqual(@as(usize, 304), count);
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {
