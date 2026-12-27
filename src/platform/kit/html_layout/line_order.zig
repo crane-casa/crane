@@ -301,7 +301,7 @@ pub const Placing = struct {
         }
         const rtl = base & 1 == 1;
         const container = self.ctx.tree.get(self.index).style;
-        const shift = inline_layout.aligned(container, rtl, own.room - (own.width - own.left)) - own.behind;
+        const shift = inline_layout.aligned(container, rtl, own.room - (own.width - own.left), own.ends) - own.behind;
         const x = own.left + shift + if (rtl) 0 else own.indent;
         try self.place(at, order, x);
         sorting.stable(Found, self.found.items, {}, Found.lessThan);
@@ -460,7 +460,7 @@ pub const Placing = struct {
             switch (piece.kind) {
                 .word, .space => {
                     const turned = leaf.level & 1 == 1;
-                    const run: box_tree.TextRun = .{ .first = piece.from, .last = piece.from + piece.len, .level = leaf.level };
+                    const run: box_tree.TextRun = .{ .first = piece.from, .last = piece.from + piece.len, .level = leaf.level, .spread = @floatCast(self.lines[at].spread) };
                     // The hyphen that the line ends with is behind the letters, on the side that they run to; it is no letter of the text.
                     const hyphen: f64 = if (own.hyphenated == leaf.piece) piece.hyphen else 0;
                     const letters = x + if (turned) hyphen else 0;

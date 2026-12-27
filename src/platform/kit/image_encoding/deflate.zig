@@ -17,6 +17,7 @@
 //! picture's size.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 
 /// RFC 1951: a match lies at most 32,768 bytes back, and is 3 to 258 long.
@@ -469,7 +470,7 @@ fn Code(comptime n: usize) type {
                     return if (c[a] == c[b]) a < b else c[a] < c[b];
                 }
             };
-            std.sort.pdq(u16, used[0..m], counts, Rarer.than);
+            sorting.unstable(u16, used[0..m], counts, Rarer.than);
 
             // Two queues: the symbols, and the pairs in the order in which they
             // are made, which is that of their weights.

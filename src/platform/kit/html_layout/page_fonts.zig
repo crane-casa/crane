@@ -69,17 +69,17 @@ pub const PageFonts = struct {
         self.* = .{ .allocator = allocator, .arena = .init(allocator), .face = undefined, .list = &.{} };
         errdefer self.arena.deinit();
         const arena = self.arena.allocator();
-        const bold = style.font_weight >= 600;
+        const cut: text_metrics.Cut = .of(style);
         // The installed ones that the list names before a font of the page's own, and the one that it ends with.
         var list: std.ArrayList(Font) = .empty;
         var names = std.mem.splitScalar(u8, style.family(), ',');
         var behind: u8 = 0;
         for (fonts.faces) |*face| {
-            while (behind < face.behind) : (behind += 1) if (text_metrics.named(names.next() orelse break)) |installed| try list.append(arena, .{ .installed = installed.face(bold) });
+            while (behind < face.behind) : (behind += 1) if (text_metrics.named(names.next() orelse break)) |installed| try list.append(arena, .{ .installed = installed.face(cut) });
             if (list.items.len == nobody - 1) break;
             try list.append(arena, .{ .page = face });
         }
-        try list.append(arena, .{ .installed = text_metrics.faceFor(names.rest(), style.font_generic, bold) });
+        try list.append(arena, .{ .installed = text_metrics.faceFor(names.rest(), style.font_generic, cut) });
         self.list = list.items;
         for (fonts.faces) |*face| if (face.advances.ligatures.words.len != 0 and (face.ligatures or face.advances.ligatures.are_required)) {
             self.has_words = true;

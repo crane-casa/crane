@@ -294,7 +294,7 @@ pub fn betweenTasks(isolate: *ffi.Isolate) callconv(hot) void {
     pace.before_task = grown;
     if (pace.rest.due != 0 and collectsAtRest(isolate, storage, nodes)) return;
     if (pace.last != null and canBeJudged(storage)) pace.judge(if (memory) |m| m.after_collection else 0);
-    if (grown < pace.due() or !pace.mayAsk()) return;
+    if (grown < pace.due() or !pace.mayAsk()) return ffi.v8_Isolate_YoungCollectionWhenFull(isolate);
     const before = pace.collection;
     if (!ffi.v8_Isolate_RunYoungCollection(isolate, nodes, pace.due())) return;
     // While V8 marks for a full one its task does nothing, and the next is due when there is as much more.

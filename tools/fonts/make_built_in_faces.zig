@@ -1,4 +1,4 @@
-//! Makes the fonts that Crane draws with where a page has none of its own (src/picture/glyphs/faces, GitHub #717): of each of twelve released files the outlines
+//! Makes the fonts that Crane draws with where a page has none of its own (src/picture/glyphs/faces, GitHub #717): of each of fourteen released files the outlines
 //! and the widths of the characters that the layout has widths of, and nothing else - no hints, no kerning, no other characters - under a name of its own, as
 //! both licences ask of who changes a font. The layout measures with the same files (font_advances.zig), so a letter is as wide as its room.
 //!
@@ -20,9 +20,11 @@ const inputs = [_]Input{
     .{ .face = .serif, .file = "LiberationSerif-Regular.ttf", .sha256 = "350f4ffd773cae53560c63dca3d89a5070595614fde12f772bf43feb63d81064", .family = "Crane Serif", .licence = .ofl },
     .{ .face = .serif_bold, .file = "LiberationSerif-Bold.ttf", .sha256 = "bb033fae52dcbf67a55494a08829aaa788324624d72a195af7f93da3061c928f", .family = "Crane Serif", .style = "Bold", .licence = .ofl },
     .{ .face = .serif_italic, .file = "LiberationSerif-Italic.ttf", .sha256 = "c1882fbb05e78537b9c39dad3c07c4f231c987a3747b20c8745737aed50cd488", .family = "Crane Serif", .style = "Italic", .licence = .ofl },
+    .{ .face = .serif_bold_italic, .file = "LiberationSerif-BoldItalic.ttf", .sha256 = "10ec0fa22bc6f12a239d600c051752884d155997aafd19ebc24c4f4a8d2b98d0", .family = "Crane Serif", .style = "Bold Italic", .licence = .ofl },
     .{ .face = .sans, .file = "LiberationSans-Regular.ttf", .sha256 = "075e71be4c58beda172ecb574a799308f04c3d054c6a5b7434954d3b0f1b28d8", .family = "Crane Sans", .licence = .ofl },
     .{ .face = .sans_bold, .file = "LiberationSans-Bold.ttf", .sha256 = "b72c65e551d653b54217ffad0d1454ce0657e4e8d4a28bcc79e0acd2598f4bf3", .family = "Crane Sans", .style = "Bold", .licence = .ofl },
     .{ .face = .sans_italic, .file = "LiberationSans-Italic.ttf", .sha256 = "4ccb79043bd3a6d131b5a53901abb21261b1417f6052b38a9fa9716a4e5a3d81", .family = "Crane Sans", .style = "Italic", .licence = .ofl },
+    .{ .face = .sans_bold_italic, .file = "LiberationSans-BoldItalic.ttf", .sha256 = "64263238517af60213cdb469165fc7e9acd0c09c35f4155f924a379f97125a57", .family = "Crane Sans", .style = "Bold Italic", .licence = .ofl },
     .{ .face = .mono, .file = "LiberationMono-Regular.ttf", .sha256 = "d18235f1e874771f4eaec3ddd6ddb4db849d334bdc6930c5c2185d9344834e62", .family = "Crane Mono", .licence = .ofl },
     .{ .face = .dejavu_serif, .file = "DejaVuSerif.ttf", .sha256 = "a52c2a69dfc93d0b511b98c1019a57eb3d6a62d328bdf1387f00851b02e3a315", .family = "Crane DejaVu Serif", .licence = .vera },
     .{ .face = .dejavu_serif_bold, .file = "DejaVuSerif-Bold.ttf", .sha256 = "3f704f75238454f68a8202e5098cb0687887480dd63d3dc20b34bdbdfa9d9f3f", .family = "Crane DejaVu Serif", .style = "Bold", .licence = .vera },
@@ -239,7 +241,7 @@ fn names(arena: Allocator, input: *const Input) ![]u8 {
             .ofl => "a font of the release 2.1.5 of 2021",
             .vera => "a font of the release 2.37 of 2016",
         }}) },
-        .{ 6, try std.fmt.allocPrint(arena, "{s}-{s}", .{ plain, input.style }) },
+        .{ 6, try std.fmt.allocPrint(arena, "{s}-{s}", .{ plain, try std.mem.replaceOwned(u8, arena, input.style, " ", "") }) },
         .{ 13, switch (input.licence) {
             .ofl => "This Font Software is licensed under the SIL Open Font License, Version 1.1.",
             .vera => "The licence of the fonts that this one is made of: those of Bitstream and of Tavmjong Bah.",
@@ -377,10 +379,8 @@ test "the faces' letters are as wide as the layout has them, and who has none fi
     const allocator = std.testing.allocator;
     const Face = glyphs.builtin.Face;
     const measured = .{
-        .{ Face.serif, "liberation_serif" },              .{ Face.serif_bold, "liberation_serif_bold" }, .{ Face.sans, "liberation_sans" },
-        .{ Face.sans_bold, "liberation_sans_bold" },      .{ Face.mono, "liberation_mono" },             .{ Face.dejavu_serif, "dejavu_serif" },
-        .{ Face.dejavu_serif_bold, "dejavu_serif_bold" }, .{ Face.dejavu_sans, "dejavu_sans" },          .{ Face.dejavu_sans_bold, "dejavu_sans_bold" },
-        .{ Face.dejavu_sans_mono, "dejavu_sans_mono" },
+        .{ Face.serif, "liberation_serif" },         .{ Face.serif_bold, "liberation_serif_bold" }, .{ Face.serif_italic, "liberation_serif_italic" }, .{ Face.serif_bold_italic, "liberation_serif_bold_italic" }, .{ Face.sans_italic, "liberation_sans_italic" }, .{ Face.sans_bold_italic, "liberation_sans_bold_italic" }, .{ Face.sans, "liberation_sans" },
+        .{ Face.sans_bold, "liberation_sans_bold" }, .{ Face.mono, "liberation_mono" },             .{ Face.dejavu_serif, "dejavu_serif" },            .{ Face.dejavu_serif_bold, "dejavu_serif_bold" },            .{ Face.dejavu_sans, "dejavu_sans" },            .{ Face.dejavu_sans_bold, "dejavu_sans_bold" },            .{ Face.dejavu_sans_mono, "dejavu_sans_mono" },
     };
     var data: [std.enums.values(Face).len][]u8 = @splat(&.{});
     defer for (data) |one| allocator.free(one);
@@ -407,7 +407,7 @@ test "the faces' letters are as wide as the layout has them, and who has none fi
             same += 1;
         };
     }
-    try std.testing.expect(same > 23_000);
+    try std.testing.expect(same > 31_000);
 }
 
 test "a font of the letters that are asked for has their outlines and widths, and others' that they are made of" {

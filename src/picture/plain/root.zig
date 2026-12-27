@@ -6,9 +6,10 @@
 //! differ - how a small picture is made smaller, how a curve is cut into lines - a test allows for that.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const dl = @import("display_list");
 const glyphs = @import("glyphs");
-const modes = @import("modes.zig");
+pub const modes = @import("modes.zig");
 const Allocator = std.mem.Allocator;
 const List = dl.List;
 
@@ -179,7 +180,7 @@ const Shape = struct {
                     try crossings.append(arena, .{ .x = p.x + (y - p.y) / (q.y - p.y) * (q.x - p.x), .down = if (q.y > p.y) 1 else -1 });
                 }
             }
-            std.mem.sort(Crossing, crossings.items, {}, Crossing.before);
+            sorting.stable(Crossing, crossings.items, {}, Crossing.before);
             const row = out.amounts[l / lines * out.width ..][0..out.width];
             var winding: i32 = 0;
             for (crossings.items, 0..) |crossing, i| {

@@ -347,6 +347,7 @@ fn run(b: *Builder, font_index: u32, text: []const u8, x: f32, y: f32, size: f32
     var glyphs: [32]Builder.Glyph = undefined;
     var n: usize = 0;
     var at = x;
+    // utf-8: a sample's own literal.
     var view: std.unicode.Utf8Iterator = .{ .bytes = text, .i = 0 };
     while (true) {
         const start = view.i;

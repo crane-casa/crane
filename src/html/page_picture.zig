@@ -6,7 +6,7 @@
 const std = @import("std");
 const dom = @import("dom");
 const platform = @import("platform");
-const plain = @import("plain");
+const raster = @import("raster");
 const runtime = @import("runtime");
 const focus = @import("focus.zig");
 const layout_reads = @import("layout_reads.zig");
@@ -40,14 +40,21 @@ pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator
     var picturing: dom.box_paint.Picturing = .{ .keep = keep.allocator(), .drawing_host = &layout_reads.drawing_host, .documentIn = &focus.contentDocumentOf };
     source.picturing = &picturing;
     defer source.picturing = null;
+    defer picturing.deinit();
     var to: platform.display_list.Builder = .init(allocator);
     defer to.deinit();
-    {
-        var reader: dom.style.engine.TreeStyleReader = .init(allocator);
-        defer reader.deinit();
-        const scope: ?dom.style.engine.ReadScope = if (platform.currentLayout(browser, id) != 0) reader.open(document) else null;
-        defer if (scope) |open| open.close();
-        if (!try platform.displayList(browser, id, area, &to)) return null;
+    while (true) {
+        {
+            var reader: dom.style.engine.TreeStyleReader = .init(allocator);
+            defer reader.deinit();
+            const scope: ?dom.style.engine.ReadScope = if (platform.currentLayout(browser, id) != 0) reader.open(document) else null;
+            defer if (scope) |open| open.close();
+            if (!try platform.displayList(browser, id, area, &to)) return null;
+        }
+        // (The pictures that are drawings are read when the page is known to show them, and then it is written once more.)
+        if (!picturing.readDrawings()) break;
+        to.deinit();
+        to = .init(allocator);
     }
     const list = to.finish(.{ .x = @floatCast(area.width), .y = @floatCast(area.height) }) catch return error.OutOfMemory;
     return .{ .list = list, .keep = keep };
@@ -57,8 +64,7 @@ pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator
 /// `background` is under all of it.
 pub fn pixels(picture: *const Picture, area: platform.Rect, scale: f64, background: platform.display_list.Color, allocator: Allocator) (Allocator.Error || error{TooLarge})![]u8 {
     if (@as(u64, widthOf(area.width, scale)) * widthOf(area.height, scale) > most_pixels) return error.TooLarge;
-    // (The plain drawer until the raster is there: right, and slow.)
-    return plain.draw(allocator, &picture.list.list, widthOf(area.width, scale), widthOf(area.height, scale), .{ .scale = @floatCast(scale), .x = @floatCast(area.x), .y = @floatCast(area.y), .background = background });
+    return raster.draw(allocator, &picture.list.list, .{ .width = widthOf(area.width, scale), .height = widthOf(area.height, scale), .scale = scale, .x = area.x, .y = area.y, .background = background });
 }
 
 /// How many pixels a picture may have: a gigabyte of them, as large as Chrome's largest (16,384 by 16,384), whatever its sides are.

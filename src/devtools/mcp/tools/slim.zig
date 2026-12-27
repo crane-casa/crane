@@ -15,6 +15,7 @@ const Response = @import("../response.zig").Response;
 const wait = @import("../wait.zig");
 const url_check = @import("../url_check.zig");
 const pages = @import("pages.zig");
+const renderer_tools = @import("renderer.zig");
 const logpoints = @import("../logpoints.zig");
 const logpoint_tools = @import("logpoints.zig");
 const script_tools = @import("script.zig");
@@ -158,9 +159,15 @@ fn evaluate(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Re
     try response.line("{s}", .{out.written()});
 }
 
-/// `screenshot`: needs-renderer error naming the missing renderer cleanly.
+/// `screenshot`: a PNG of what the window shows, in the file that is named or
+/// in one of its own, whose name is the answer.
 fn screenshot(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Response) anyerror!void {
-    _ = .{ args, page };
-    _ = try selectedPage(ctx, response, true);
-    return ctx.fail("screenshot is not supported by Crane's MCP server: Crane is headless and has no renderer to capture screenshots.", .{});
+    _ = page;
+    const target = try selectedPage(ctx, response, true);
+    const file = try renderer_tools.take(ctx, target, .{});
+    const saved = (if (registry.stringArg(args, "filePath")) |path| ctx.session.paths.saveFile(ctx.arena, file, path, ".png") else ctx.session.paths.saveTemporaryFile(ctx.arena, file, "screenshot", ".png")) catch |err| switch (err) {
+        error.Denied => return ctx.fail("{s}", .{ctx.session.paths.message}),
+        error.OutOfMemory => return error.OutOfMemory,
+    };
+    try response.line("{s}", .{saved});
 }

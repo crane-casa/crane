@@ -780,6 +780,10 @@ pub const NthPattern = struct {
 };
 
 /// Pseudo-element selector: its name, ASCII-lowercased (Selectors 4 3.6.1).
+/// What `::placeholder` was called first, and is still in the sheets of many pages: Chrome and Safari take it for the same (Firefox for one that matches nothing), and write it as it was
+/// written.
+pub const old_placeholder = "-webkit-input-placeholder";
+
 /// A pseudo-element is no element of the tree, so a compound holding one
 /// matches no element - except for the style engine, which matches
 /// ::slotted() against the elements assigned to a slot and ::part() against
@@ -2152,7 +2156,8 @@ pub const Parser = struct {
                     // three browsers): the source text lowercased, so an
                     // escape stays an escape.
                     try self.serializeAs(token.start, token.end, try self.lowercase(self.tokenizer.input[token.start..token.end]));
-                    break :blk try self.lowercase(token.value);
+                    const name = try self.lowercase(token.value);
+                    break :blk if (std.mem.eql(u8, name, old_placeholder)) "placeholder" else name;
                 }
                 return error.InvalidSelector;
             },

@@ -11,24 +11,33 @@
 //! | MIME type | Encoder |
 //! |---|---|
 //! | image/png | png.zig (W3C PNG Third Edition), which HTML requires every user agent to support |
+//! | image/jpeg | libjpeg-turbo, kit/image_codecs/jpeg_encode.c; every browser has it |
+//! | image/webp | libwebp, kit/image_codecs/webp_encode.c; Chrome and Firefox have it |
 //!
 //! Anything else is `UnsupportedFormat`. HTML lets a user agent support
-//! more ("User agents may support other types"); image/jpeg, which all
-//! three browsers encode, is queued (the integrator, 2026-11-12).
+//! more ("User agents may support other types").
 
 const std = @import("std");
 const platform = @import("platform");
 const png = @import("png.zig");
+const codecs = @import("kit_image_codecs").encode;
 
 const Encoder = struct {
     essence: []const u8,
-    encode: *const fn (std.mem.Allocator, u32, u32, []const u8) png.Error![]u8,
+    encode: *const fn (std.mem.Allocator, u32, u32, []const u8, f64) png.Error![]u8,
 };
 
 // One table answers both the query and the encode, so they cannot drift.
 const encoders = [_]Encoder{
-    .{ .essence = "image/png", .encode = png.encode },
+    .{ .essence = "image/png", .encode = lossless },
+    .{ .essence = "image/jpeg", .encode = codecs.jpeg },
+    .{ .essence = "image/webp", .encode = codecs.webp },
 };
+
+/// PNG has no quality level.
+fn lossless(allocator: std.mem.Allocator, width: u32, height: u32, pixels: []const u8, _: f64) png.Error![]u8 {
+    return png.encode(allocator, width, height, pixels);
+}
 
 pub fn imageEncodingMimeTypeSupported(essence: platform.Str) bool {
     for (encoders) |encoder| {
@@ -37,12 +46,10 @@ pub fn imageEncodingMimeTypeSupported(essence: platform.Str) bool {
     return false;
 }
 
-/// `quality` is for a format with a quality level; PNG has none.
 pub fn encodeImage(allocator: std.mem.Allocator, mime: platform.Str, source: platform.EncodeSource, quality: f64) platform.ImageEncodeError!platform.Bytes {
-    _ = quality;
     for (encoders) |encoder| {
         if (!std.mem.eql(u8, mime.slice(), encoder.essence)) continue;
-        const bytes = encoder.encode(allocator, source.width, source.height, source.pixels.slice()) catch |err| return switch (err) {
+        const bytes = encoder.encode(allocator, source.width, source.height, source.pixels.slice(), quality) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             error.TooLarge => error.TooLarge,
             error.UnsupportedFormat => error.UnsupportedFormat,

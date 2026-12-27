@@ -35,12 +35,19 @@ pub fn within(allocator: Allocator, style: *const ComputedStyle, color: Color) A
 ///
 /// Blink takes 0.33 from the strongest part of the colour for the dark one, and gives as much to the light one where the two would hardly differ
 /// (box_border_painter.cc `CalculateBorderStyleColor`, color.cc `Dark`, `Light`; BSD), WebKit half as it is for the dark ones alone (`BorderPainter::calculateBorderStyleColor`),
-/// Gecko goes by how bright the colour is (nsStyleUtil `GetSpecial3DColors`). The first is taken: a black border has two sides that differ in it.
+/// Gecko goes by how bright the colour is (nsStyleUtil `GetSpecial3DColors`). The first is taken, and for a colour that is nearly black WebKit's: such a one has no darker one, and both sides
+/// are lighter than it says, the one as much again as the other (0x54 and 0xA8 for black; 0x4C and 0xB2 in Firefox 162).
 pub fn shaded(color: dl.Color) struct { dark: dl.Color, light: dl.Color } {
     const most = @max(color.red, color.green, color.blue);
-    const dark: dl.Color = if (most <= 0) color else scaled(color, @max(0, (most - 0.33) / most));
-    const light: dl.Color = if (contrast(color, dark) >= 1.75) color else if (most <= 0) .{ .red = 0.33, .green = 0.33, .blue = 0.33, .alpha = color.alpha } else scaled(color, @min(1, most + 0.33) / most);
+    if (most < 0.125) return .{ .dark = lighter(color), .light = lighter(lighter(color)) };
+    const dark = scaled(color, @max(0, (most - 0.33) / most));
+    const light = if (contrast(color, dark) >= 1.75) color else lighter(color);
     return .{ .dark = dark, .light = light };
+}
+
+fn lighter(color: dl.Color) dl.Color {
+    const most = @max(color.red, color.green, color.blue);
+    return if (most <= 0) .{ .red = 0.33, .green = 0.33, .blue = 0.33, .alpha = color.alpha } else scaled(color, @min(1, most + 0.33) / most);
 }
 
 fn scaled(color: dl.Color, by: f32) dl.Color {

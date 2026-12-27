@@ -212,7 +212,14 @@ pub fn waitsToBeSeen(animation: *const model.Animation, at: ?timing_mod.Computed
     const state = animation.css orelse return false;
     const element = (state.owning_element orelse return false).get() orelse return false;
     // (Where the element is, is looked at only when there is something to tell.)
-    return hasNews(animation, state, at) and @import("../style/content_visibility.zig").isInSkipped(element);
+    return hasNews(animation, state, at) and isSkipped(element);
+}
+
+/// Whether nobody sees `element` for being in what an element around it skips. One that has left the document with that element is skipped no more, though the two
+/// are as they were: it is seen by nobody again, and what waited for that waited for ever.
+fn isSkipped(element: *runtime.Instance) bool {
+    const node = @import("../instance_bridge.zig").getNodeBase(element) orelse return false;
+    return node.is_connected and @import("../style/content_visibility.zig").isInSkipped(element);
 }
 
 /// `waitsToBeSeen`, kept for `Animation.attend`.
@@ -226,7 +233,7 @@ pub fn noteWaits(animation: *model.Animation, at: ?timing_mod.Computed) bool {
 pub fn isToTell(animation: *const model.Animation) bool {
     const state = animation.css orelse return false;
     const element = (state.owning_element orelse return false).get() orelse return false;
-    return hasNews(animation, state, ask(animation)) and !@import("../style/content_visibility.zig").isInSkipped(element);
+    return hasNews(animation, state, ask(animation)) and !isSkipped(element);
 }
 
 /// Whether `update` has an event to queue, but that of a cancel, or `finished` is to be resolved.

@@ -1126,7 +1126,11 @@ fn generatedText(source: *Source, id: LayoutNode, resolved: Resolved) style_engi
     if (try markerPicture(resolved.node, held.style) != null) return "";
     switch (generated_text.Marker.of(held.style)) {
         .nothing, .bullet, .disclosure => return "",
-        .number => return countedText(source, id, resolved.node),
+        .number => {
+            const counted = try countedText(source, id, resolved.node);
+            if (counted.len != 0) return counted;
+            return (source.picturing orelse return "").markerText(documentOf(bridge.getNodeBase(resolved.node) orelse return "") orelse return "", id.id);
+        },
         .string => |string| {
             const decoded = try css.tokenizer.decode(source.allocator, string[1 .. string.len - 1]);
             defer source.allocator.free(decoded);
@@ -2424,7 +2428,7 @@ pub const layout_longhands = [_]Longhand{
     .grid_row_start,       .grid_row_end,        .grid_column_start,       .grid_column_end,
     .column_count,         .column_width,        .column_fill,             .column_span,
     .break_before,         .break_after,         .break_inside,            .orphans,
-    .widows,               .font_size_adjust,
+    .widows,               .font_size_adjust,    .text_align_last,
 } ++ longhands_of_own_fonts;
 
 /// What a font of the page's own goes by, beside what every text does (style/layout_fonts.zig).
@@ -2836,6 +2840,16 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         .justify => .justify,
         .match_parent => .match_parent,
         else => .start,
+    };
+    out.text_align_last = switch (computed.keyword(.text_align_last)) {
+        .start => .start,
+        .end => .end,
+        .left => .left,
+        .right => .right,
+        .center => .center,
+        .justify => .justify,
+        .match_parent => .match_parent,
+        else => .auto,
     };
     out.aligns_blocks = switch (computed.keyword(.text_align)) {
         ._webkit_left, ._webkit_right, ._webkit_center => true,

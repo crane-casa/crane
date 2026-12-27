@@ -2247,6 +2247,8 @@ pub const LayoutStyle = extern struct {
     word_spacing: f64 = 0,
     text_indent: LayoutLength = LayoutLength.fixed(0),
     text_align: TextAlign = .start,
+    /// Of the last line of a block, and of one that a line break ends.
+    text_align_last: TextAlignLast = .auto,
     /// `text_align`, which is left, center or right then, is of the blocks in the box too (HTML 15.2 "align descendants": `<center>`, and `align` on
     /// a `<div>`, a row or a cell; the browsers' `-webkit-center` and its like): one in the flow with no automatic margin stands so in the room beside it.
     aligns_blocks: bool = false,
@@ -2504,6 +2506,8 @@ pub const LayoutStyle = extern struct {
     pub const Overflow = enum(u8) { visible = 0, hidden = 1, clip = 2, scroll = 3, auto = 4 };
     pub const BoxVisibility = enum(u8) { visible = 0, hidden = 1, collapse = 2 };
     pub const TextAlign = enum(u8) { start = 0, end = 1, left = 2, right = 3, center = 4, justify = 5, match_parent = 6 };
+    /// `auto`: as `text_align` has the others, and at the start where that is `justify`.
+    pub const TextAlignLast = enum(u8) { auto = 0, start = 1, end = 2, left = 3, right = 4, center = 5, justify = 6, match_parent = 7 };
     /// `other`: letters that none of the three says, `full-width` or `full-size-kana` among them (`LayoutSource.shownText`).
     pub const TextTransform = enum(u8) { none = 0, uppercase = 1, lowercase = 2, capitalize = 3, other = 4 };
     pub const WhiteSpaceCollapse = enum(u8) { collapse = 0, preserve = 1, preserve_breaks = 2, preserve_spaces = 3, break_spaces = 4, discard = 5 };
@@ -3040,6 +3044,12 @@ pub const BoxToPaint = extern struct {
     gap: Rect = .{},
     /// Of a picture in what is generated, `contents` of a pseudo-element: which of its pictures (LayoutStyle.pictures).
     picture: u32 = 0,
+    /// Who writes the letters of a drawing, for the source has no fonts. Null: nobody sees them.
+    letters: ?*const LetterWriter = null,
+    /// Of an `edge`: 0 the upper one, and on with the clock.
+    side: u8 = 0,
+    /// The borders of the box are drawn apart, as its `edge`s and those of its neighbours.
+    has_edges: bool = false,
 
     pub const Part = enum(u8) {
         /// The background of the whole page (CSS Backgrounds 3 2.11.1), of the root's box: `box` is all of the canvas, `whole` the root's own box.
@@ -3056,6 +3066,36 @@ pub const BoxToPaint = extern struct {
         /// What stands beside a list item, asked of its ::marker, which has no box there: a symbol or a picture. `box` is 0 wide, stands where the item's lines begin and is
         /// as high as the letters on its first one. What is written there is the renderer's (LayoutSource.text).
         marker = 6,
+        /// One border of the box's, side `side`, where it is between two cells of a table whose borders collapse: `box` is the strip that it fills.
+        edge = 7,
+        /// The line between two columns of the box (`column-rule`): `box` is 0 wide in the middle of the gap, and as high as they are.
+        column_rule = 8,
+    };
+};
+
+/// Writes letters that stand where somebody else says, into the list that is being made: the text of an SVG drawing (`BoxToPaint.letters`).
+pub const LetterWriter = extern struct {
+    context: *anyopaque,
+    /// `count` letters in the fonts of `style`. False: there was no memory for them.
+    write: *const fn (context: *anyopaque, style: *const LayoutStyle, letters: [*]const PlacedLetter, count: u32, ink: *const Ink) callconv(.c) bool,
+
+    pub const PlacedLetter = extern struct {
+        /// The letter with the marks that stand on it.
+        text: Str,
+        /// Where it begins on its baseline, and what it is turned by around that, in degrees.
+        x: f64,
+        y: f64,
+        turn: f64 = 0,
+    };
+
+    pub const Ink = extern struct {
+        /// A colour of no alpha: nothing is within the letters.
+        fill: display_list.Paint = .{},
+        /// A line around them, 0 wide for none.
+        stroke_width: f64 = 0,
+        stroke: display_list.Paint = .{},
+        /// `paint-order`: the line is under the letters.
+        stroke_first: bool = false,
     };
 };
 
@@ -3076,6 +3116,10 @@ pub const TextLook = extern struct {
     /// `font-synthesis-weight` and `-style`: letters are made bolder, or lean, where no font has them so.
     may_embolden: bool = true,
     may_lean: bool = true,
+    /// Of a block: a line of it that is longer than the block, which cuts it off, ends with "…" (`text-overflow`); and so does the last line of those that it shows
+    /// (`block-ellipsis`, `-webkit-line-clamp`).
+    ends_cut: bool = false,
+    ends_clamped: bool = false,
 
     pub const Gaps = enum(u8) {
         none,
@@ -3102,7 +3146,7 @@ pub const TextLine = extern struct {
 };
 
 /// What a control says (LayoutSource.controlLabel). Its letters look as `look` has it.
-pub const ControlLabel = extern struct { text: Str = .empty, look: TextLook = .{} };
+pub const ControlLabel = extern struct { text: Str = .empty, look: TextLook = .{}, is_italic: bool = false };
 
 pub const TextShadow = extern struct { x: f64, y: f64, blur: f64, color: display_list.Color };
 

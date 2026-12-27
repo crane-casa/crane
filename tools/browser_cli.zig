@@ -265,7 +265,8 @@ pub const Options = struct {
     /// headless `--dump-dom` (html), in the order given.
     html_dump: [max_dump_formats]DumpFormat = undefined,
     html_dump_count: usize = 0,
-    /// `--screenshot=<file>`: a picture of what the window shows, as a PNG file (GitHub #717).
+    /// `--screenshot=<file>`: a picture of what the window shows, as a PNG file, or as a JPEG or a
+    /// WebP where the file's name says so (GitHub #717). `screenshot.png` where no file is named.
     screenshot: ?[]const u8 = null,
     /// `--html-dump-selector=<css>`: dump only the first element it matches.
     html_dump_selector: ?[]const u8 = null,
@@ -1016,6 +1017,16 @@ pub fn parse(args: []const []const u8, bad: *[]const u8) OptionsError!Options {
             options.viewport = try parseViewport(value);
             continue;
         }
+        // Chrome's and Firefox's spelling: `<width>,<height>`.
+        if (try takeFlagValue(args, &index, "--window-size")) |value| {
+            bad.* = value;
+            const comma = std.mem.indexOfScalar(u8, value, ',') orelse return error.InvalidViewport;
+            const width = std.fmt.parseUnsigned(u31, std.mem.trim(u8, value[0..comma], " "), 10) catch return error.InvalidViewport;
+            const height = std.fmt.parseUnsigned(u31, std.mem.trim(u8, value[comma + 1 ..], " "), 10) catch return error.InvalidViewport;
+            if (width == 0 or height == 0) return error.InvalidViewport;
+            options.viewport = .{ .width = width, .height = height };
+            continue;
+        }
         if (try takeFlagValue(args, &index, "--userDataDir") orelse try takeFlagValue(args, &index, "--user-data-dir")) |value| {
             options.user_data_dir = value;
             continue;
@@ -1202,8 +1213,9 @@ fn takeDumpFlag(args: []const []const u8, index: *usize, options: *Options, bad:
         }
         return true;
     }
-    if (try takeFlagValue(args, index, "--screenshot")) |value| {
-        options.screenshot = value;
+    // As in Chrome: `=` and a file, or nothing, never the next argument.
+    if (std.mem.eql(u8, arg, "--screenshot") or std.mem.startsWith(u8, arg, "--screenshot=")) {
+        options.screenshot = if (arg.len > "--screenshot=".len) arg["--screenshot=".len..] else "screenshot.png";
         return true;
     }
     if (try takeFlagValue(args, index, "--html-dump-selector")) |value| {
@@ -2158,7 +2170,7 @@ pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Optio
             try err_out.print("{s}: {s}: HTTP status {d}\n", .{ program, page.requested, status });
         }
         if (options.screenshot) |path| if (page == &pages[0]) {
-            browser_mod.page_picture.writeTraversable(browser, tab, path, allocator, .{}) catch |err| {
+            browser_mod.page_picture.writeTraversable(browser, tab, path, allocator, .{ .mime_type = pictureType(path) }) catch |err| {
                 try err_out.print("{s}: --screenshot={s}: {t}\n", .{ program, path, err });
                 code = 1;
             };
@@ -2187,6 +2199,15 @@ pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Optio
     try out.flush();
     try err_out.flush();
     return code;
+}
+
+/// The type of a picture that goes to `path`, by its name.
+fn pictureType(path: []const u8) []const u8 {
+    const extension = std.fs.path.extension(path);
+    for ([_][2][]const u8{ .{ ".jpg", "image/jpeg" }, .{ ".jpeg", "image/jpeg" }, .{ ".webp", "image/webp" } }) |known| {
+        if (std.ascii.eqlIgnoreCase(extension, known[0])) return known[1];
+    }
+    return "image/png";
 }
 
 /// Whether `mime_type` (a Content-Type value) is text/markdown: its

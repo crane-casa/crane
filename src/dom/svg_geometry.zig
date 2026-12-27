@@ -612,6 +612,11 @@ pub const Drawing = struct {
         return beginWith(allocator, of(allocator, svg, .{ .width = size[0], .height = size[1] }, &no_page));
     }
 
+    /// `begin` for a picture of `svg`, the root of a file of its own, as large as `size`.
+    pub fn beginFile(allocator: Allocator, svg: *NodeBase, size: [2]f64, host: *const Host) Error!?*Drawing {
+        return beginWith(allocator, of(allocator, svg, .{ .width = size[0], .height = size[1] }, host));
+    }
+
     fn beginWith(allocator: Allocator, made: ?Drawing) Error!?*Drawing {
         const drawing = try allocator.create(Drawing);
         drawing.* = made orelse {

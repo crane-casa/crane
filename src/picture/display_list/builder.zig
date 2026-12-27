@@ -113,7 +113,10 @@ pub const Builder = struct {
         out.list.images = try self.images.toOwnedSlice(allocator);
         out.list.fonts = try self.fonts.toOwnedSlice(allocator);
         self.commands.clearAndFree(allocator);
-        if (std.debug.runtime_safety) root.check(&out.list) catch invariant.fail(@src(), "the builder made no good list");
+        if (std.debug.runtime_safety) if (@import("check.zig").faultOf(&out.list)) |fault| {
+            std.log.scoped(.display_list).err("{s}", .{fault});
+            invariant.fail(@src(), "the builder made no good list");
+        };
         return out;
     }
 

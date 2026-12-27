@@ -223,6 +223,12 @@ test "a shadow is outside of the box, one inside is in it" {
     try inner.expect(14, 25, 0x0000FF);
     try inner.expect(19, 25, 0xFF0000);
     try inner.expect(30, 25, white);
+    // In a box with round corners, no wider than the box: a spread of no length is none of the other sign.
+    var round = try shown("box-shadow: inset 5px 0 blue; border-radius: 8px", boxAt(10, 10, 40, 30, 0, 0), .decorations);
+    defer round.deinit();
+    try round.expect(12, 25, 0x0000FF);
+    try round.expect(10, 10, white);
+    try round.expect(30, 25, white);
 }
 
 test "an outline is outside of its box, and its offset" {

@@ -49,7 +49,8 @@ const Tasks = struct {
     each: usize = 0,
     done: usize = 0,
 
-    const Seen = struct { youngs: usize, fulls: usize, most: usize };
+    /// `by_the_clock`: how many of the full ones V8 had for the time that had gone by, and not for what the page held.
+    const Seen = struct { youngs: usize, fulls: usize, by_the_clock: usize, most: usize };
 
     fn open(self: *Tasks, make: []const u8) !void {
         self.* = .{ .page = try h.Page.open() };
@@ -76,6 +77,7 @@ const Tasks = struct {
         const memory = &page.browser.scope.dom_memory;
         const start = memory.held();
         const full = try number(page, "fullCollections()");
+        const by_the_clock = try number(page, "fullCollectionsByTheClock()");
         const young = try number(page, "minorCollections()");
         var most: usize = 0;
         var source: [64]u8 = undefined;
@@ -90,16 +92,18 @@ const Tasks = struct {
         return .{
             .youngs = try number(page, "minorCollections()") - young,
             .fulls = try number(page, "fullCollections()") - full,
+            .by_the_clock = try number(page, "fullCollectionsByTheClock()") - by_the_clock,
             .most = most,
         };
     }
 
     /// Each task's nodes are dropped as it makes them, and the collection comes between two tasks.
     fn expectOneForFour(seen: Seen, count: usize, name: []const u8) !void {
-        errdefer std.debug.print("{s}: at most {d} KB waited of {d} tasks of 1 MB, with {d} young collections and {d} full ones\n", .{ name, seen.most / 1024, count, seen.youngs, seen.fulls });
+        errdefer std.debug.print("{s}: at most {d} KB waited of {d} tasks of 1 MB, with {d} young collections and {d} full ones, {d} of them by the clock\n", .{ name, seen.most / 1024, count, seen.youngs, seen.fulls, seen.by_the_clock });
         try testing.expect(seen.most <= 6 * mb);
-        // (One may be a full one still: of what the page kept for a while.)
-        try testing.expect(seen.fulls <= 1);
+        // (One may be a full one still: of what the page kept for a while. And V8 has two of whatever is there once eight seconds have
+        // gone by in which the page allocated little: on a slow host, or under the thread checker, in the middle of this.)
+        try testing.expect(seen.fulls - seen.by_the_clock <= 1);
         try testing.expect(seen.youngs + seen.fulls >= count / 6);
     }
 };
@@ -126,8 +130,8 @@ fn keptAndThenDropped() !void {
     // V8's next collection is waited for first, whose last had found them alive. (Another may have begun to mark meanwhile.)
     {
         const seen = try tasks.run(160);
-        errdefer std.debug.print("the same page, which drops 160 MB: {d} young collections, and {d} full ones\n", .{ seen.youngs, seen.fulls });
-        try testing.expect(seen.fulls <= 3);
+        errdefer std.debug.print("the same page, which drops 160 MB: {d} young collections, and {d} full ones, {d} of them by the clock\n", .{ seen.youngs, seen.fulls, seen.by_the_clock });
+        try testing.expect(seen.fulls - seen.by_the_clock <= 3);
     }
     try Tasks.expectOneForFour(try tasks.run(40), 40, "elements again");
 }
