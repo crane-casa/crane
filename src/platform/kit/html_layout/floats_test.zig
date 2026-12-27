@@ -723,3 +723,17 @@ test "a box with a formatting context of its own stands beside each float that i
         },
     });
 }
+
+test "a cell of a height has lines as long as that where they go down, and what is in one of other lines than its table stands by its own (CSS Align 3 5.1.1; GitHub #1431; as Chrome 160, Firefox 162 and Safari 27.3)" {
+    try test_page.expectBrowser(&.{
+        .{ .what = "a cell of a height, its lines as long", .page =
+        \\<div t=a style="display: table-cell; height: 70px; writing-mode: vertical-rl">AA BBBB CC DD EE FF GG HH <b t=b>x</b></div>
+        , .browser = "a=0,0,40,70 | b=0,60,10,10" },
+        .{ .what = "a table's cell of a height", .page =
+        \\<table style="border-spacing: 0"><tr><td t=a style="padding: 0; height: 70px; writing-mode: vertical-rl">AA BBBB CC DD EE FF GG HH <b t=b>x</b></td></tr></table>
+        , .browser = "a=0,0,40,70 | b=0,60,10,10" },
+        .{ .what = "cells of level lines in a table that goes down, at its top, in its middle and at its bottom", .page =
+        \\<table t=t style="border-spacing: 0; writing-mode: vertical-lr"><tr><td t=a style="padding: 0; height: 20px; width: 40px; vertical-align: top; writing-mode: horizontal-tb"><b t=x>x</b></td><td t=b style="padding: 0; height: 20px; width: 40px; vertical-align: middle; writing-mode: horizontal-tb"><b t=y>x</b></td><td t=c style="padding: 0; height: 20px; width: 40px; vertical-align: bottom; writing-mode: horizontal-tb"><b t=z>x</b></td></tr></table>
+        , .browser = "t=0,0,40,60 | a=0,0,40,20 | x=0,0,10,10 | b=0,20,40,20 | y=0,25,10,10 | c=0,40,40,20 | z=0,50,10,10" },
+    });
+}

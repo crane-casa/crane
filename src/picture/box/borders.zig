@@ -112,7 +112,12 @@ fn drawAlong(asked: *const Asked, given: *const Side, is_level: bool) Error!void
 }
 
 /// `outline`, around the border box and `outline-offset` away from it; its corners are round where the box's are (UI 4 3: "should be follow the border-radius").
-pub fn outline(asked: *const Asked) Error!void {
+pub fn outline(of_piece: *const Asked) Error!void {
+    // Each piece of a box on several lines has all of its sides: "outlines should be fully connected rather than open on some sides (as opposed to borders)" (UI 4 3; Chrome 160, Firefox 162, Safari 27.3).
+    var whole = of_piece.*;
+    whole.box.whole = whole.box.border;
+    whole.box.is_cut = @splat(false);
+    const asked = &whole;
     const style = asked.style.keyword(.outline_style);
     if (style == .none) return;
     const width = try lengths.of(asked.scratch, asked.style.get(.outline_width), 0) orelse 0;
@@ -123,9 +128,7 @@ pub fn outline(asked: *const Asked) Error!void {
     // "Negative values must cause the outline to shrink into the border box", as far as there is one.
     const least = -@as(f64, @min(own.border.rect.width, own.border.rect.height)) / 2;
     if (style == .auto) return ring(asked, shapes.around(own.border, @max(offset, least)), asked.style.get(.outline_color));
-    const is_cut = try asked.box.cut(asked.to);
     try paint(asked.to, shapes.around(shapes.around(own.border, @max(offset, least)), width), &@splat(side));
-    if (is_cut) try asked.to.pop();
 }
 
 /// `outline-style: auto`, which is the browser's to draw (UI 4 3.3): two lines that are seen on any ground, a dark one of 2 px on the edge `edge`, half of it outside, and a light one of
