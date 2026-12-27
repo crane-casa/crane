@@ -18,6 +18,8 @@ pub const Route = struct {
     etag: ?[]const u8 = null,
     /// More header lines, each ending "\r\n" (a Clear-Site-Data, ...).
     headers: []const u8 = "",
+    /// The status and its message. One that has no body (204) wants an empty `body`.
+    status: []const u8 = "200 OK",
     /// Held: the answer waits until the test lets it go (`Server.release`)
     /// - a synchronous request a page's or a worker's thread then waits in,
     /// holding its loop still while the test does something else (lane
@@ -142,18 +144,18 @@ pub const Server = struct {
             if (route.hold) while (!self.released.load(.acquire)) std.Io.sleep(std.testing.io, .fromMilliseconds(2), .awake) catch {};
             if (route.etag) |etag| if (header(head, "if-none-match")) |inm| if (std.mem.eql(u8, inm, etag)) {
                 _ = self.not_modified[i].fetchAdd(1, .acq_rel);
-                return reply(&writer.interface, 304, route, "");
+                return reply(&writer.interface, "304 Not Modified", route, "");
             };
             if (route.trickle) {
                 const half = route.body.len / 2;
-                try replyHead(&writer.interface, 200, route, route.body.len);
+                try replyHead(&writer.interface, route.status, route, route.body.len);
                 try writer.interface.writeAll(route.body[0..half]);
                 try writer.interface.flush();
                 while (!self.released.load(.acquire)) std.Io.sleep(std.testing.io, .fromMilliseconds(2), .awake) catch {};
                 try writer.interface.writeAll(route.body[half..]);
                 return writer.interface.flush();
             }
-            return reply(&writer.interface, 200, route, route.body);
+            return reply(&writer.interface, route.status, route, route.body);
         }
         try writer.interface.writeAll("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
         try writer.interface.flush();
@@ -170,19 +172,14 @@ pub const Server = struct {
         return null;
     }
 
-    fn reply(writer: *std.Io.Writer, status: u16, route: Route, body: []const u8) !void {
+    fn reply(writer: *std.Io.Writer, status: []const u8, route: Route, body: []const u8) !void {
         try replyHead(writer, status, route, body.len);
         try writer.writeAll(body);
         try writer.flush();
     }
 
-    fn replyHead(writer: *std.Io.Writer, status: u16, route: Route, length: usize) !void {
-        try writer.print("HTTP/1.1 {d} {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nConnection: close\r\n", .{
-            status,
-            if (status == 200) "OK" else "Not Modified",
-            route.content_type,
-            length,
-        });
+    fn replyHead(writer: *std.Io.Writer, status: []const u8, route: Route, length: usize) !void {
+        try writer.print("HTTP/1.1 {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nConnection: close\r\n", .{ status, route.content_type, length });
         if (route.cache_control.len != 0) try writer.print("Cache-Control: {s}\r\n", .{route.cache_control});
         if (route.etag) |etag| try writer.print("ETag: {s}\r\n", .{etag});
         try writer.writeAll(route.headers);

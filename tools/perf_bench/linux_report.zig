@@ -1401,6 +1401,10 @@ fn writeChanges(w: W, arena: Allocator, m: *const Model, round: u32) !void {
     try w.writeAll("</div>\n</section>\n");
 }
 
+/// The clock, in GHz, under which a page ran on the Mac's slow cores: the fast
+/// ones run it at 3.2 to 4.5, the slow ones at 1.0 to 2.6.
+const slow_clock = 3.0;
+
 /// The latest week on a Mac that measured Safari and, beside it, Crane.
 const Week = struct {
     m: *const Model,
@@ -1431,6 +1435,31 @@ const Week = struct {
     fn day(week: *const Week) i64 {
         return roundDay(week.m, week.round, .safari);
     }
+
+    /// Of Safari's tests whose clock the journal has, those that macOS ran on
+    /// the slow cores: it puts a page there whose window nobody can see, and
+    /// Safari has no headless mode. Its times and cycles then say how slow
+    /// those cores are, and not what the page costs in Safari.
+    const Slow = struct {
+        tests: usize = 0,
+        of: usize = 0,
+
+        /// More than one in twenty: a short test now and then is timed while
+        /// the clock still rises, in every browser.
+        fn tooMany(s: Slow) bool {
+            return s.tests * 20 > s.of;
+        }
+    };
+
+    fn slowTests(week: *const Week) Slow {
+        var n: Slow = .{};
+        var it = week.rows.getPtrConst(.safari).valueIterator();
+        while (it.next()) |c| if (c.*.clock_ghz) |ghz| {
+            n.of += 1;
+            if (ghz < slow_clock) n.tests += 1;
+        };
+        return n;
+    }
 };
 
 /// Over the four charts: why the third major browser is not in them, and where it is.
@@ -1442,7 +1471,8 @@ fn writeNoSafari(w: W, p: *const Page, week: ?*const Week) !void {
 
 /// 4. The week on a Mac: of each measure the total over the tests that all who
 /// ran there finished, and beside it how often each is behind another. Its Crane
-/// is that day's, which the page says where it is not this round's.
+/// is that day's, which the page says where it is not this round's. No times and
+/// no cycles of a week in which macOS slowed Safari's pages down (`slowTests`).
 fn writeMac(w: W, p: *const Page, week: *const Week) !void {
     const arena = p.arena;
     try w.print("<section id=\"safari\"><h2>On a Mac, with Safari</h2>\n<p class=\"cap\">Safari runs only on macOS, so a Mac runs the tests once a week: {s}, ", .{try dayText(arena, week.day(), true)});
@@ -1460,12 +1490,15 @@ fn writeMac(w: W, p: *const Page, week: *const Week) !void {
     if (now == null or !std.mem.eql(u8, now.?.version, buildOf(week.m, week.round, .crane).?.version)) {
         try w.print(" Crane has changed since {s}.", .{try dayText(arena, week.day(), Civil.of(week.day()).y != Civil.of(roundDay(p.rows.m, p.round, .crane)).y)});
     }
+    const slow = week.slowTests();
+    if (slow.tooMany()) try w.print(" Safari&rsquo;s times and cycles are left out: macOS ran {d} of its {d} tests on the slow cores, because its window was not visible. They are being measured again.", .{ slow.tests, slow.of });
     try w.writeAll("</p>\n<div class=\"areas four\">\n");
     const values = try arena.alloc(std.ArrayList(f64), week.who.len);
     const one = try arena.alloc(f64, week.who.len);
     const totals = try arena.alloc(f64, week.who.len);
     const bars = try arena.alloc(Bar, week.who.len);
     for (measures) |k| {
+        if (slow.tooMany() and (k == .time or k == .cycles)) continue;
         @memset(values, .empty);
         for (week.tests) |t| {
             const by_all = for (week.who, one) |e, *v| {
@@ -1762,7 +1795,7 @@ pub fn renderArchive(arena: Allocator, archive: *const Model, o: report.Options)
     opts.assets = "../../";
     opts.page_path = "performance/macos/";
     const page = try report.render(arena, archive, opts);
-    const banner = "</header>\n<p class=\"banner\" id=\"archive\">Archived: the macOS wall-time series, rounds 0-14, measured on one Mac in wall time. The series goes on from round 14L on Linux, read in instructions: <a href=\"../\">the live page</a>.</p>\n";
+    const banner = "</header>\n<p class=\"banner\" id=\"archive\">Archived: the macOS wall-time series, rounds 0-14, measured on one Mac in wall time. The series goes on from round 14L on Linux, read in instructions: <a href=\"../\">the live page</a>. Safari&rsquo;s times and cycles in it are too high: macOS ran more than a quarter of its tests on the slow cores in round 13, because its window was not visible. The rounds before it have no clock to tell by.</p>\n";
     const at = std.mem.indexOf(u8, page.index_html, "</header>\n") orelse return page;
     const html_out = try std.mem.concat(arena, u8, &.{ page.index_html[0..at], banner, page.index_html[at + "</header>\n".len ..] });
     return .{ .index_html = html_out, .card_png = page.card_png };
@@ -1845,6 +1878,8 @@ const Row = struct {
     ops: u64 = 1000,
     instr: ?u64 = 1_000_000,
     cycles: ?u64 = null,
+    /// The CPU time of its samples; null for `ms`.
+    cpu_ms: ?f64 = null,
     steady: u64 = 100,
     /// The footprint when the test ends; null for the steady one.
     end: ?u64 = null,
@@ -1877,7 +1912,7 @@ fn rec(a: Allocator, r: Row) !journal.Record {
         .inputs = r.inputs,
         .settings = r.settings,
         .wall_ms = if (r.samples) |s| try a.dupe(f64, s) else try a.dupe(f64, &.{ r.ms, r.ms }),
-        .cpu_ms = r.ms,
+        .cpu_ms = r.cpu_ms orelse r.ms,
         .instructions = r.instr,
         .cycles = r.cycles,
         .memory = .{ .footprint_start = r.steady, .footprint_end = r.end orelse r.steady, .footprint_peak = @max(r.peak, r.end orelse 0), .resident_end = 0, .processes = r.processes, .footprint_settled = r.steady },
@@ -1950,6 +1985,8 @@ test "the archive's page: the macOS series under its banner, the site's assets t
     try testing.expect(has(page, "the macOS wall-time series"));
     try testing.expect(has(page, "href=\"../\""));
     try testing.expect(has(page, "href=\"../../site.css\""));
+    // Its Safari ran on the Mac's slow cores in part, as in the week on a Mac.
+    try expectSays(try textOf(a, page), "Safari\u{2019}s times and cycles in it are too high: macOS ran more than a quarter of its tests on the slow cores in round 13, because its window was not visible.");
     try testing.expect(out.card_png.len > 0);
 }
 
@@ -2165,10 +2202,19 @@ const three = [_]Cost{
 };
 
 /// One engine's rows of a round, a run of two repeats each: each test at
-/// `times` what it costs Crane.
+/// `times` what it costs Crane, on a fast core of the Mac (`mac_clock`).
 fn addEngine(a: Allocator, out: *std.ArrayList(journal.Record), round: u32, time: []const u8, browser: struct { EngineName, []const u8 }, times: u64, costs: []const Cost) !void {
     const by: f64 = @floatFromInt(times);
-    for (costs) |c| try out.append(a, try rec(a, .{ .round = round, .time = time, .name = browser[0], .version = browser[1], .workload = c[0], .ms = c[1] * by, .instr = 2 * c[2] * times, .cycles = 2 * c[3] * times, .steady = c[4] * times, .peak = c[4] * times }));
+    for (costs) |c| try out.append(a, try rec(a, .{ .round = round, .time = time, .name = browser[0], .version = browser[1], .workload = c[0], .ms = c[1] * by, .instr = 2 * c[2] * times, .cycles = 2 * c[3] * times, .cpu_ms = cpuMs(2 * c[3] * times, mac_clock), .steady = c[4] * times, .peak = c[4] * times }));
+}
+
+/// The clocks at which a Mac's fast and slow cores run a page, GHz.
+const mac_clock = 4.2;
+const mac_slow_clock = 1.1;
+
+/// The CPU time that `cycles` take at `ghz`.
+fn cpuMs(cycles: u64, ghz: f64) f64 {
+    return @as(f64, @floatFromInt(cycles)) / (ghz * 1e6);
 }
 
 /// A round of the five over `three`: Chrome costs two Cranes, Firefox three,
@@ -2921,6 +2967,30 @@ test "the week on a Mac, where Safari runs: the browsers that ran there in total
     };
     const same = try report.build(a, recs.items);
     try testing.expect(!has((try render(a, .{ .linux = &linux, .safari = &same }, .{})).index_html, "has changed since"));
+}
+
+test "a week in which macOS ran Safari's tests on the slow cores has none of its times and cycles, and says why (GitHub #1639)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const linux = try report.build(a, (try fiveBrowsers(a, 26, "2026-12-23T18:50:00Z")).items);
+    var recs: std.ArrayList(journal.Record) = .empty;
+    for ([_]EngineName{ .crane, .chrome, .firefox, .safari }, 1..) |e, times| try addEngine(a, &recs, 1, "2026-12-20T10:00:00Z", .{ e, "27.2" }, times, &three);
+    for (recs.items) |*r| r.host = mac_host;
+    const left_out = "Safari\u{2019}s times and cycles are left out: macOS ran";
+    // All of them on the fast cores: every measure is there, and nothing is left out.
+    const fast = try textOf(a, try sectionOf((try render(a, .{ .linux = &linux, .safari = &try report.build(a, recs.items) }, .{})).index_html, "safari"));
+    try testing.expect(!has(fast, left_out));
+    try expectSays(fast, "Wall time 3 tests Crane");
+    try expectSays(fast, "CPU cycles 3 tests Crane");
+    // One of its three on the slow ones: a time on those says nothing of Safari, nor of who is ahead of it.
+    for (recs.items) |*r| if (r.engine.name == .safari and std.mem.eql(u8, r.workload, "dom.b")) {
+        r.cpu_ms = cpuMs(r.cycles.?, mac_slow_clock);
+    };
+    const slow = try textOf(a, try sectionOf((try render(a, .{ .linux = &linux, .safari = &try report.build(a, recs.items) }, .{})).index_html, "safari"));
+    try expectSays(slow, left_out ++ " 1 of its 3 tests on the slow cores, because its window was not visible. They are being measured again. Memory used middle of 3 pages Crane");
+    try expectSays(slow, "Instructions 3 tests Crane 10.0 billion");
+    for ([_][]const u8{ "Wall time", "Slower than", "CPU cycles" }) |gone| try testing.expect(!has(slow, gone));
 }
 
 test "Safari, which runs only on macOS, is named at the page's top and in its head as not measured in the round, with a link to its section where there is one (GitHub #1639)" {
