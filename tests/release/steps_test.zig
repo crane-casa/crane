@@ -94,7 +94,7 @@ const Model = struct {
         const m = of(ctx);
         const line = try std.mem.join(m.a, " ", argv);
         if (std.mem.indexOf(u8, line, m.silent) != null) return error.CommandFailed;
-        if (m.behind and (starts(line, "gh release list ") or starts(line, "git ls-remote https://github.com/crane-casa/"))) return if (std.mem.indexOf(u8, line, "refs/heads/main") != null) m.main else "";
+        if (m.behind and (starts(line, "gh release list ") or starts(line, "git ls-remote https://github.com/crane-casa/"))) return if (std.mem.indexOf(u8, line, "refs/heads/main") != null) std.fmt.allocPrint(m.a, "{s}\trefs/heads/main", .{m.main}) else "";
         if (starts(line, "git ls-remote ")) {
             const repo = argv[2]["https://github.com/".len .. argv[2].len - ".git".len];
             var out: std.ArrayList(u8) = .empty;
@@ -565,6 +565,27 @@ test "a run of the tests counts for the commit that gives the same code its vers
     var m: Model = .{ .a = arena.allocator(), .runs = commit ++ " queued \n" ++ unnamed ++ " completed success" };
     errdefer std.debug.print("{s}", .{m.said.items});
     try testing.expectEqual(@as(u8, 0), try m.run(.green, .no));
+}
+
+test "two texts of build.zig.zon are the same but for the version, or they are not" {
+    const text = zonOf("9.8.7", "crane-1");
+    try testing.expect(steps.sameButVersion(text, text));
+    try testing.expect(steps.sameButVersion(text, zonOf("9.8.7-dev", "crane-1")));
+    // A package, the least Zig, a version that is no value of its own field.
+    try testing.expect(!steps.sameButVersion(text, zonOf("9.8.7", "crane-2")));
+    try testing.expect(!steps.sameButVersion(text, zonOf("9.8.7-dev", "crane-2")));
+    for ([_][2][]const u8{
+        .{ "\"0.17.0\"", "\"0.17.1\"" },
+        .{ "\n    .version = ", "\n    .version  = " },
+        .{ "\"9.8.7\"", "\"9.8.7" },
+        .{ "    .version = \"9.8.7\",\n", "" },
+        .{ "    .version = ", "        .version = " },
+    }) |change| {
+        const other = try std.mem.replaceOwned(u8, testing.allocator, text, change[0], change[1]);
+        defer testing.allocator.free(other);
+        try testing.expect(!std.mem.eql(u8, text, other));
+        try testing.expect(!steps.sameButVersion(text, other));
+    }
 }
 
 test "the version is not made public when an issue was opened or the tests broke since the first step" {
