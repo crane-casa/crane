@@ -3555,6 +3555,43 @@ fn importInEveryModule(b: *std.Build, roots: []const *std.Build.Module, name: []
     }
 }
 
+/// The parts of a page's picture (GitHub #717): each a module that compiles and tests without the browser, the engine or the bindings, from `std` and the parts that it names.
+/// `zig build picture-test` runs the tests of all of them, and `picture-test-<name>` those of one.
+const picture_parts = [_]struct { name: []const u8, root: []const u8, imports: []const []const u8 = &.{} }{
+    .{ .name = "display_list", .root = "src/picture/display_list/root.zig" },
+    .{ .name = "plain", .root = "src/picture/plain/root.zig", .imports = &.{"display_list"} },
+    .{ .name = "png_writer", .root = "src/platform/kit/image_encoding/png.zig" },
+    .{ .name = "picture_judge", .root = "tools/picture_judge/main.zig", .imports = &.{ "display_list", "plain", "png_writer" } },
+};
+
+fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, invariant: *std.Build.Module) void {
+    const all = b.step("picture-test", "Run the tests of the parts of a page's picture alone (src/picture, tools/picture_judge)");
+    const judge = b.step("picture-judge", "Build the judge of Crane's pictures alone (zig-out/bin/picture_judge)");
+    var modules: [picture_parts.len]*std.Build.Module = undefined;
+    // For the tests, and in the judge's own mode for its program.
+    inline for (.{ null, std.builtin.OptimizeMode.ReleaseSafe }) |mode| {
+        for (picture_parts, &modules) |part, *module| {
+            module.* = b.createModule(.{ .root_source_file = b.path(part.root), .target = target, .optimize = mode });
+            module.*.addImport("invariant", if (mode == null) invariant else b.createModule(.{ .root_source_file = b.path("src/base/invariant.zig"), .target = target, .optimize = mode }));
+            for (part.imports) |name| for (picture_parts, modules) |other, its| {
+                if (std.mem.eql(u8, other.name, name)) break module.*.addImport(name, its);
+            } else std.debug.panic("src/picture: {s} imports {s}, which is no part before it", .{ part.name, name });
+        }
+        for (picture_parts, modules) |part, module| {
+            if (mode != null) {
+                if (std.mem.eql(u8, part.name, "picture_judge")) judge.dependOn(&b.addInstallArtifact(b.addExecutable(.{ .name = "picture_judge", .root_module = module }), .{}).step);
+                continue;
+            }
+            // (kit/image_encoding's own tests are the platform's: kit_build.zig `tested_parts`.)
+            if (std.mem.eql(u8, part.name, "png_writer")) continue;
+            const run = addSuiteRun(b, launch, b.addTest(.{ .root_module = module }), b.fmt("{s}-{s}", .{ if (std.mem.startsWith(u8, part.root, "tools/")) "tools" else "src", part.name }), null);
+            test_step.dependOn(&run.step);
+            all.dependOn(&run.step);
+            b.step(b.fmt("picture-test-{s}", .{part.name}), b.fmt("Run {s}'s tests alone", .{part.root})).dependOn(&run.step);
+        }
+    }
+}
+
 /// tools/release/steps.zig: a release's steps in their order, which take from tools/docs_paths.zig what a document is.
 fn releaseSteps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
     const docs_paths = b.createModule(.{ .root_source_file = b.path("tools/docs_paths.zig"), .target = target, .optimize = optimize });
@@ -7910,6 +7947,9 @@ pub fn build(b: *std.Build) void {
     const run_geo_compare_tests = addSuiteRun(b, launch, geo_compare_tests, "tools-geo_compare", null);
     test_step.dependOn(&run_geo_compare_tests.step);
     b.step("geo-compare-test", "Run tools/geo_compare's tests alone").dependOn(&run_geo_compare_tests.step);
+
+    // What a page's picture is made of (src/picture/, docs/research/screenshots-and-pdf.md; GitHub #717), and the judge of it (tools/picture_judge/).
+    addPictureParts(b, launch, test_step, target, testing_graph.invariant);
 
     // Small random pages laid out by Chrome and by Crane, each whose boxes differ
     // made as small as it can be (tools/random_pages.zig; GitHub #53). A tool: std

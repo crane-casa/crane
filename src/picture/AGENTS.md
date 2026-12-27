@@ -1,0 +1,19 @@
+# The picture of a page
+
+What it is, its parts, its steps: [docs/research/screenshots-and-pdf.md](../../docs/research/screenshots-and-pdf.md) (GitHub #717). `AGENTS.md` at the root is the rulebook;
+this file says what is particular here.
+
+- **Every part compiles and tests alone, in seconds, without the browser, the engine or the bindings.** A part imports `std`, `invariant` and the parts before it in build.zig's `picture_parts`, and nothing
+  else: a new one is a line there.
+  `zig build picture-test -j2` runs them all, `zig build picture-test-display_list -j2` one.
+- **Quicker still**, on the machine where you compile, from the repository's root (one part, with its imports by hand):
+
+  ```
+  zig test --dep display_list -Mroot=src/picture/plain/root.zig --dep invariant -Mdisplay_list=src/picture/display_list/root.zig -Minvariant=src/base/invariant.zig
+  ```
+
+- **The list is the contract** (`display_list/root.zig`). A change of it is a change for everybody: ask first, raise `file.version`, and let the plain drawer, the lines of text and a sample say it too.
+- **The plain drawer is what is right** (`plain/`): slow, short, written as the specifications say. A part that draws is held to it, on the ten samples and on random lists. Where the two differ, find out which is wrong before you change either.
+- **A list may come from a stranger.** `check` stands between a file and everybody else; who reads a checked list asks nothing twice. A font's bytes and a picture's are a stranger's always.
+- **The judge says whether a change is better**: `zig build picture-judge`, then `picture_judge score --references=<folder>` (`tools/picture_judge/main.zig` has the rest). A number that got worse is a reason to stop.
+- `CRANE_PICTURES=<folder>` before the plain drawer's tests has them write the ten samples as pictures. Look at them.
