@@ -19,6 +19,9 @@ const devtools = @import("devtools");
 const platform = @import("platform");
 const protocol = @import("webdriver_remote").protocol;
 const remote_end = @import("webdriver_remote").remote_end;
+const state_commands = @import("webdriver_remote").state_commands;
+const cookiestore = @import("cookiestore");
+const permissions = @import("permissions");
 const Client = devtools.mcp.client.Client;
 const Deadline = devtools.mcp.client.Deadline;
 const Response = devtools.mcp.client.Response;
@@ -674,10 +677,60 @@ pub const Session = struct {
     pub fn run(self: *Session, allocator: Allocator, name: remote_end.Command, id: []const u8, id2: []const u8, body: []const u8) Error!RemoteAnswer {
         self.acquire();
         defer self.release();
-        const window = try self.currentWindow();
-        if (window.has_crashed) return error.TabCrashed;
         const trimmed = std.mem.trim(u8, body, " \t\r\n");
         if (trimmed.len != 0 and !try std.json.validate(self.allocator, trimmed)) return error.InvalidJson;
+        // What the browser's process has for a page that has a process of its own.
+        if (self.pages == .profile) switch (name) {
+            .get_all_cookies => return self.cookies(allocator, .get_all, ""),
+            .get_named_cookie => return self.cookies(allocator, .get_named, id),
+            .delete_all_cookies => return self.cookies(allocator, .delete_all, ""),
+            .set_permission => return self.setPermission(allocator, trimmed),
+            else => {},
+        };
+        return self.ask(allocator, name, id, id2, trimmed);
+    }
+
+    /// The cookie commands (14): the page says which document it is, and the browser has its cookies.
+    fn cookies(self: *Session, allocator: Allocator, which: state_commands.CookieCommand, name: []const u8) Error!RemoteAnswer {
+        const answer = try self.ask(allocator, .cookie_scope, "", "", "");
+        if (answer == .failure) return answer;
+        defer answer.deinit(allocator);
+        var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const scope = std.json.parseFromSliceLeaky(state_commands.CookieScope, arena, answer.success, .{}) catch |err| return errorOf(err);
+        const jar = try self.pages.profile.scope.of(cookiestore.CookieJar);
+        return switch (try state_commands.cookiesIn(arena, jar, which, name, &scope)) {
+            .success => |json| .{ .success = try allocator.dupe(u8, json) },
+            .failure => |failure| .{ .failure = .{ .code = failure.code, .message = try allocator.dupe(u8, failure.message) } },
+        };
+    }
+
+    /// Set Permission (Permissions B.1.1): the page says for whom, the browser sets it, and the
+    /// command is done once the page has heard so.
+    fn setPermission(self: *Session, allocator: Allocator, body: []const u8) Error!RemoteAnswer {
+        const answer = try self.ask(allocator, .permission_key, "", "", body);
+        if (answer == .failure) return answer;
+        defer answer.deinit(allocator);
+        var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const key = std.json.parseFromSliceLeaky([]const u8, arena, answer.success, .{}) catch |err| return errorOf(err);
+        const parameters = std.json.parseFromSliceLeaky(Value, arena, body, .{}) catch |err| return errorOf(err);
+        const wanted = switch (state_commands.WantedPermission.of(parameters)) {
+            .wanted => |its| its,
+            // (The page has read the same.)
+            .failure => return error.BrowserGone,
+        };
+        const store = try self.pages.profile.scope.of(permissions.BrowserStore);
+        (try store.set(key, wanted.descriptor, wanted.state)).release();
+        return self.ask(allocator, .permission_heard, key, "", "");
+    }
+
+    /// `name` on the current window's page, with `body` as `run` has checked it.
+    fn ask(self: *Session, allocator: Allocator, name: remote_end.Command, id: []const u8, id2: []const u8, body: []const u8) Error!RemoteAnswer {
+        const window = try self.currentWindow();
+        if (window.has_crashed) return error.TabCrashed;
         var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena_state.deinit();
         const arena = arena_state.allocator();
@@ -689,7 +742,7 @@ pub const Session = struct {
             std.json.fmt(self.timeouts.script, .{}),
             implicit,
             window.starts_at_top,
-            if (trimmed.len == 0) "null" else trimmed,
+            if (body.len == 0) "null" else body,
         });
         window.starts_at_top = false;
         // The remote end keeps the command's own timeouts (the script timeout, the implicit wait);

@@ -12482,6 +12482,10 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .target = target,
     });
     webdriver_mod.addImport("webdriver_remote", webdriver_remote_mod);
+    // What the browser's process has for the pages of a session that are
+    // processes of their own.
+    webdriver_mod.addImport("cookiestore", cookiestore_mod);
+    webdriver_mod.addImport("permissions", permissions_mod);
     webdriver_mod.addImport("devtools", devtools_mod);
     webdriver_mod.addImport("browser", browser_mod);
     webdriver_mod.addImport("host", host_mod);

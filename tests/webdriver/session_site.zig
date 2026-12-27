@@ -5,6 +5,7 @@ const std = @import("std");
 const testing = std.testing;
 const webdriver = @import("webdriver");
 const platform = @import("platform");
+const devtools = @import("devtools");
 const give_up = @import("give_up");
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
@@ -132,5 +133,24 @@ pub const Client = struct {
 
     pub fn switchTo(self: *Client, handle: []const u8) !void {
         try self.expect("null", .POST, "/window", try self.format("{{\"handle\":\"{s}\"}}", .{handle}));
+    }
+
+    /// A DevTools client of the session's own server, which `se:cdp` names, crashes the current window's page.
+    pub fn crashCurrent(self: *Client) !void {
+        const session = self.sessions.getSession(self.id).?;
+        const handle = try std.fmt.parseInt(u64, std.mem.trim(u8, try self.say(.GET, "/window", ""), "\""), 10);
+        const link = try session.server.openLocal();
+        defer link.close();
+        var client: devtools.mcp.client.Client = .{ .allocator = testing.allocator, .link = link };
+        var listed = try client.call("Target.getTargets", "{}", "", give_up.default_ms);
+        defer listed.deinit();
+        for (listed.result().?.object.get("targetInfos").?.array.items) |info| {
+            const target = info.object.get("targetId").?.string;
+            if (devtools.ids.parseFrameId(target).?.navigable_id != handle or !std.mem.eql(u8, info.object.get("type").?.string, "page")) continue;
+            var attached = try client.call("Target.attachToTarget", try self.format("{{\"targetId\":\"{s}\",\"flatten\":true}}", .{target}), "", give_up.default_ms);
+            defer attached.deinit();
+            return client.post("Page.crash", "{}", attached.result().?.object.get("sessionId").?.string);
+        }
+        return error.NoSuchTarget;
     }
 };

@@ -88,6 +88,11 @@ pub const Command = enum {
     remove_all_credentials,
     set_user_verified,
     set_credential_properties,
+    // Of a page that has a process of its own (GitHub #691): what the cookie commands and Set
+    // Permission are about, which the browser's process then does (`state_commands.BrowserPart`).
+    cookie_scope,
+    permission_key,
+    permission_heard,
 };
 
 /// The session timeouts a command reads (8.4): the script timeout, null
@@ -341,6 +346,9 @@ pub const RemoteEnd = struct {
             .perform_actions => interaction.ActionsRun.start(self, .perform, null, request.parameters, completion),
             .release_actions => interaction.ActionsRun.start(self, .release, null, request.parameters, completion),
             .set_permission => state_commands.setPermission(self, request.parameters, completion),
+            .cookie_scope => state_commands.cookieScope(self, completion),
+            .permission_key => state_commands.permissionKey(self, request.parameters, completion),
+            .permission_heard => state_commands.permissionHeard(self, request.id, completion),
             inline .add_virtual_authenticator,
             .remove_virtual_authenticator,
             .add_credential,

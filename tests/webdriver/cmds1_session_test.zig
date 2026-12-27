@@ -15,6 +15,7 @@ const pages = [_]Page{
     .{ "/nothing", "", "HTTP/1.1 204 No Content\r\n" },
     .{ "/file", "a file", "Content-Disposition: attachment\r\n" },
     .{ "/alerts", "<!doctype html><title>alerts</title><script>answer = confirm('is it you?')</script>", "" },
+    .{ "/cookies", "<!doctype html><title>cookies</title><script>document.cookie = 'seen=by all'</script>", "Set-Cookie: hidden=from script; HttpOnly; Path=/cookies\r\n" },
     .{ "/asks", "<!doctype html><title>asks</title><script>onbeforeunload = e => e.preventDefault()</script><button id=b>b</button>", "" },
 };
 
@@ -188,4 +189,68 @@ test "a page that asks whether it may go is left, and closed" {
         try client.expect("[]", .DELETE, "/window", "");
         try client.expect("invalid session id", .GET, "/title", "");
     }
+}
+
+test "the cookies of a page, those among them that no script sees, and its permissions" {
+    for (Client.forms) |form| {
+        errdefer std.debug.print("{t}\n", .{form});
+        var client: Client = undefined;
+        try client.start(form, &pages);
+        defer client.stop();
+        try client.go("/cookies");
+        try client.expectRun("\"seen=by all\"", "return document.cookie");
+        const cookies = try std.json.parseFromSliceLeaky([]const struct { name: []const u8, value: []const u8, httpOnly: bool }, client.arena.allocator(), try client.say(.GET, "/cookie", ""), .{ .ignore_unknown_fields = true });
+        try testing.expectEqual(2, cookies.len);
+        for (cookies) |cookie| try testing.expectEqualStrings(if (cookie.httpOnly) "hidden" else "seen", cookie.name);
+        try client.expect("{\"name\":\"hidden\",\"value\":\"from script\",\"path\":\"/cookies\",\"domain\":\"127.0.0.1\",\"secure\":false,\"httpOnly\":true,\"sameSite\":\"Lax\"}", .GET, "/cookie/hidden", "");
+        try client.expect("no such cookie", .GET, "/cookie/none", "");
+        try client.expect("null", .DELETE, "/cookie", "");
+        try client.expect("[]", .GET, "/cookie", "");
+        try client.expectRun("\"\"", "return document.cookie");
+        // The page has heard of a permission's change when the command is done.
+        try client.expectRun("null", "window.heard = []; return navigator.permissions.query({ name: 'geolocation' }).then(status => { window.status_ = status; status.onchange = () => heard.push(status.state) }).then(() => null)");
+        for ([_][]const u8{ "granted", "denied" }) |state| try client.expect("null", .POST, "/permissions", try client.format("{{\"descriptor\":{{\"name\":\"geolocation\"}},\"state\":\"{s}\"}}", .{state}));
+        try client.expectRun("[\"granted\",\"denied\"]", "return heard");
+        try client.expect("invalid argument", .POST, "/permissions", "{\"descriptor\":{\"name\":\"geolocation\"},\"state\":\"perhaps\"}");
+    }
+}
+
+test "a window whose page ends says so, comes back with Navigate To, and is alone in it" {
+    // (Where the pages are threads of this process, such an end ends this process.)
+    for (Client.forms) |form| if (form == .processes) {
+        var client: Client = undefined;
+        try client.start(form, &pages);
+        defer client.stop();
+        const other = try client.sessions.createSession();
+        const others = try client.arena.allocator().dupe(u8, other.id);
+        const first = (try client.handles())[0];
+        try client.go("/one");
+        _ = try client.say(.POST, "/window/new", "{}");
+        const second = (try client.handles())[1];
+        try client.switchTo(second);
+        try client.go("/two");
+        // An engine that has no memory left ends the process; here a client of `se:cdp` does it.
+        try client.crashCurrent();
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("the crash to be told")) if (std.mem.eql(u8, "unknown error", try client.say(.GET, "/title", ""))) break;
+        try client.expect("unknown error", .POST, "/element", "{\"using\":\"css selector\",\"value\":\"h1\"}");
+        try client.expect("unknown error", .POST, "/execute/sync", "{\"script\":\"return 1\",\"args\":[]}");
+        // Its handle is there, and the other window goes on; so does another session.
+        try testing.expectEqual(2, (try client.handles()).len);
+        try client.switchTo(first);
+        try client.expect("\"one\"", .GET, "/title", "");
+        const own = client.id;
+        client.id = others;
+        try client.expectRun("2", "return 1 + 1");
+        client.id = own;
+        try client.switchTo(second);
+        try client.go("/one");
+        try client.expectRun("\"one\"", "return document.title");
+        try client.expect("null", .POST, "/back", "");
+        try client.expect("\"two\"", .GET, "/title", "");
+        // One that has crashed closes.
+        try client.crashCurrent();
+        const left = try client.say(.DELETE, "/window", "");
+        try testing.expectEqualStrings(try client.format("[\"{s}\"]", .{first}), left);
+    };
 }
