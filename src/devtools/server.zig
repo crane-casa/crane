@@ -982,6 +982,21 @@ pub const Server = struct {
             if (c != first and c.group() == first) self.disposeRenderer(c);
         }
         self.disposeRenderer(first);
+        self.letGoOfProfile(first);
+    }
+
+    /// The server's reference to a Profile that it made goes with the context:
+    /// its renderers have their own while their Browsers run. The record of a
+    /// disposed context stays until the server's end, for what is posted and
+    /// still names it; its cache, its cookies and its storage do not.
+    fn letGoOfProfile(self: *Server, context: *targets.Context) void {
+        if (!context.profile_owned) return;
+        const profile = context.profile.?;
+        context.profile_owned = false;
+        context.profile = null;
+        // A crashed Browser's cookies, where they are the Profile's own.
+        if (!context.crash_jar_owned) context.crash_jar = null;
+        if (self.leaves.load(.acquire) and self.ending_pages.load(.acquire)) profile.leave() else profile.release();
     }
 
     fn disposeRenderer(self: *Server, context: *targets.Context) void {
@@ -1047,9 +1062,7 @@ pub const Server = struct {
         if (context.crash_jar_owned) if (context.crash_jar) |jar| browser_side.CrashKeep.freeJar(self.allocator, jar);
         if (context.proxy_server) |p| self.allocator.free(p);
         if (context.proxy_bypass) |p| self.allocator.free(p);
-        // The server's reference to a Profile it made: its renderers hold
-        // their own while their Browsers run.
-        if (context.profile_owned) if (self.leaves.load(.acquire) and self.ending_pages.load(.acquire)) context.profile.?.leave() else context.profile.?.release();
+        self.letGoOfProfile(context);
         self.allocator.destroy(context);
     }
 
