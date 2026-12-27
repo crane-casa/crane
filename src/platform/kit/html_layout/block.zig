@@ -1278,9 +1278,9 @@ pub const Midway = struct {
             // 'inline-size' is 'auto', then the used value is the fit-content inline size"
             // (HTML 15.5.3), but between two insets (Chrome and Firefox); and a list box's, of
             // which the text says nothing, in all three browsers. And so is that
-            // of a flex container whose lines are vertical: it is how high the lines
-            // make it, its "block size" (CSS Writing Modes 4 7.3).
-            const of_contents = box.html_role.isButton() or box.html_role == .list_box or (box.isFlexContainer() and style.writing_mode != .horizontal_tb);
+            // of a flex or a grid container whose lines are vertical: it is how high the lines,
+            // or the rows, make it, its "block size" (CSS Writing Modes 4 7.3).
+            const of_contents = box.html_role.isButton() or box.html_role == .list_box or (box.isItemContainer() and style.writing_mode != .horizontal_tb);
             const width_mode: WidthMode = if (part == .table) .shrink else if (stretched != null) .normal else if (of_contents) .shrink else mode;
             // From its content: a change inside it may change its width
             // (incremental.zig lays it out again).
