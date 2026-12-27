@@ -339,6 +339,7 @@ pub const Reader = struct {
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const self = readerOf(instance) orelse return;
         self.closed_promise.trace(tracer);
+        self.released.trace(tracer);
         for (self.read_requests.items()) |request| request.trace(tracer);
         for (self.read_into_requests.items()) |request| request.trace(tracer);
         var settling = self.settling;
