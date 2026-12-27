@@ -80,7 +80,7 @@ pub noinline fn widths(ctx: *block.Context, index: Index) Allocator.Error!block.
     if (!tree.itemOf(own).?.across.isOf(&question)) {
         tree.itemOf(own).?.offered = .{ .width = line, .by_contents = true };
         _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = null, .baseline = box.more.asked }, .normal);
-        tree.itemOf(own).?.across = .{ .available_width = 0, .height = line, .width = tree.get(own).height };
+        tree.itemOf(own).?.across = .{ .available_width = 0, .height = line, .width = tree.get(own).height, .baseline = tree.get(own).baseline };
     }
     var width = tree.itemOf(own).?.across.width;
     // (A ratio makes the width of the lines' length, and that is by what is in them: CSS Sizing 4 5.1. Of a height that is known it is made elsewhere.)
