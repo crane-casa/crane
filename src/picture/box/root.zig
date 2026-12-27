@@ -45,6 +45,8 @@ pub const Asked = struct {
     /// It is a control of a form whose look the page leaves to the browser (`appearance: auto`).
     is_native: bool = false,
     is_disabled: bool = false,
+    /// Its borders are drawn apart (`edge`).
+    has_edges: bool = false,
     /// Where its borders are not seen: behind a legend.
     gap: dl.Rect = .{},
 
@@ -58,6 +60,10 @@ pub const Asked = struct {
         } else {
             if (background) try backgrounds.box(self, &own);
             try shadows.inner(self, &own);
+            if (self.has_edges) {
+                if (is_cut) try self.to.pop();
+                return;
+            }
             const has_gap = self.gap.width > 0;
             if (has_gap) {
                 try self.to.beginPath();
@@ -77,6 +83,16 @@ pub const Asked = struct {
         try backgrounds.throughLetters(self);
         try self.to.add(.layer, .{ .bounds = self.box.whole, .mode = .destination_in });
         return true;
+    }
+
+    /// One of its borders, in the strip that `box` is.
+    pub fn side(self: *const Asked, which: u8) Error!void {
+        return borders.strip(self, which);
+    }
+
+    /// The line between two of its columns, in the middle of which `box` is.
+    pub fn columnRule(self: *const Asked) Error!void {
+        return borders.columnRule(self);
     }
 
     /// The background of the page, on all of `canvas`, placed by the root's box (CSS Backgrounds 3 2.11.1), which `box` is.

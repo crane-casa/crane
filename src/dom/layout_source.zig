@@ -1126,7 +1126,11 @@ fn generatedText(source: *Source, id: LayoutNode, resolved: Resolved) style_engi
     if (try markerPicture(resolved.node, held.style) != null) return "";
     switch (generated_text.Marker.of(held.style)) {
         .nothing, .bullet, .disclosure => return "",
-        .number => return countedText(source, id, resolved.node),
+        .number => {
+            const counted = try countedText(source, id, resolved.node);
+            if (counted.len != 0) return counted;
+            return (source.picturing orelse return "").markerText(documentOf(bridge.getNodeBase(resolved.node) orelse return "") orelse return "", id.id);
+        },
         .string => |string| {
             const decoded = try css.tokenizer.decode(source.allocator, string[1 .. string.len - 1]);
             defer source.allocator.free(decoded);

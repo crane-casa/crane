@@ -96,13 +96,86 @@ fn addColumns(tree: *const Tree, index: Index, edges: *Edges, tracks: *const Tra
         while (inner.next()) |column| {
             const count = tree.spanOf(column).columns;
             // (One `col` over many columns is as many, each with its borders.)
+            edges.box = column;
             if (part == .column) edges.addEach(tracks, at, count, tree.nodeStyle(column));
             at += count;
         }
         if (at == from) at += tree.spanOf(child).columns;
         if (own != part) continue;
+        edges.box = child;
         if (part == .column) edges.addEach(tracks, from, at - from, tree.nodeStyle(child)) else edges.addColumns(tracks, from, at - from, tree.nodeStyle(child));
     }
+}
+
+/// A border between two cells as it is drawn (paint.zig): side `side` of box `box`, `thick`, along the middle of `rect`'s place.
+pub const Strip = struct { box: Index, side: u8, rect: platform.Rect };
+
+/// The borders of table `index`, whose borders collapse, each once: from `places`, the border boxes of its cells, which meet in the middle of them. In `scratch`.
+///
+/// Whose a border is: the widest one's, and of two that are as wide the one's that comes first of a cell, a row, a group of them, a column, a group of these and the table (3.7.1.2). The text
+/// asks the style of the two before that ("double, solid, dashed, dotted, ridge, outset, groove, inset"). APPROXIMATION: that is not asked here.
+pub fn strips(tree: *Tree, allocator: Allocator, scratch: Allocator, index: Index, places: anytype) Allocator.Error![]const Strip {
+    const grid = try table.gridOf(tree, allocator, scratch, index);
+    const tracks: Tracks = try .of(tree, scratch, index, &grid);
+    if (tracks.count == 0 or grid.rows.len == 0) return &.{};
+    var edges: Edges = try .init(scratch, grid.rows.len, tracks.count, tree.nodeStyle(index).direction == .rtl);
+    edges.owners = .{ try scratch.alloc(Edges.Owner, edges.across.len), try scratch.alloc(Edges.Owner, edges.down.len) };
+    for (edges.owners.?) |list| @memset(list, .{});
+    const nan = std.math.nan(f64);
+    const xs = try scratch.alloc(f64, tracks.count + 1);
+    const ys = try scratch.alloc(f64, grid.rows.len + 1);
+    @memset(xs, nan);
+    @memset(ys, nan);
+    for (grid.rows, 0..) |*row, at| for (grid.cells[row.first..][0..row.count]) |*cell| {
+        const area = tracks.under(cell, at);
+        edges.box = cell.box;
+        edges.add(area, tree.nodeStyle(cell.box));
+        edges.leaveInside(area);
+        const place = try places.of(cell.box);
+        const begins, const ends = if (edges.rtl) .{ place.x + place.width, place.x } else .{ place.x, place.x + place.width };
+        xs[area.column] = begins;
+        xs[@min(tracks.count, area.column + area.columns)] = ends;
+        ys[area.row] = place.y;
+        ys[@min(grid.rows.len, area.row + area.rows)] = place.y + place.height;
+    };
+    const across = tracks.count;
+    for (grid.rows, 0..) |*row, at| if (row.box != box_tree.none) {
+        edges.box = row.box;
+        edges.add(.{ .row = at, .column = 0, .rows = 1, .columns = across }, tree.nodeStyle(row.box));
+    };
+    for (grid.groups) |*group| if (group.box != box_tree.none) {
+        edges.box = group.box;
+        edges.add(.{ .row = group.first, .column = 0, .rows = group.count, .columns = across }, tree.nodeStyle(group.box));
+    };
+    addColumns(tree, index, &edges, &tracks, .column);
+    addColumns(tree, index, &edges, &tracks, .column_group);
+    edges.box = index;
+    edges.add(.{ .row = 0, .column = 0, .rows = grid.rows.len, .columns = across }, tree.nodeStyle(index));
+
+    var out: std.ArrayList(Strip) = .empty;
+    for (0..grid.rows.len) |row| for (0..across + 1) |column| {
+        const wide = Edges.seen(edges.before(row, column).*);
+        const owner = edges.owners.?[1][row * (across + 1) + column];
+        if (wide <= 0 or owner.box == box_tree.none or std.math.isNan(xs[column]) or std.math.isNan(ys[row]) or std.math.isNan(ys[row + 1])) continue;
+        try out.append(scratch, .{ .box = owner.box, .side = owner.side, .rect = .{ .x = xs[column] - wide / 2, .y = ys[row], .width = wide, .height = ys[row + 1] - ys[row] } });
+    };
+    for (0..grid.rows.len + 1) |row| for (0..across) |column| {
+        const high = Edges.seen(edges.above(row, column).*);
+        const owner = edges.owners.?[0][row * across + column];
+        if (high <= 0 or owner.box == box_tree.none or std.math.isNan(ys[row]) or std.math.isNan(xs[column]) or std.math.isNan(xs[column + 1])) continue;
+        // Up to the outer edge of the borders that it meets, so that no corner is left out.
+        var ends: [2]f64 = undefined;
+        for (&ends, [2]usize{ column, column + 1 }) |*end, at| {
+            var most: f64 = 0;
+            if (row != 0) most = @max(most, Edges.seen(edges.before(row - 1, at).*));
+            if (row != grid.rows.len) most = @max(most, Edges.seen(edges.before(row, at).*));
+            end.* = most / 2;
+        }
+        const from = @min(xs[column], xs[column + 1]) - if (edges.rtl) ends[1] else ends[0];
+        const until = @max(xs[column], xs[column + 1]) + if (edges.rtl) ends[0] else ends[1];
+        try out.append(scratch, .{ .box = owner.box, .side = owner.side, .rect = .{ .x = from, .y = ys[row] - high / 2, .width = until - from, .height = high } });
+    };
+    return out.items;
 }
 
 /// Some rows and columns of the grid.
@@ -172,6 +245,11 @@ const Edges = struct {
     /// Above each slot of a row, and below the last row; and before each column of a row, and after the last one.
     across: []f64,
     down: []f64,
+    /// Whose border each of them is, for who draws them (`strips`): the box that is added is `box`.
+    owners: ?[2][]Owner = null,
+    box: Index = box_tree.none,
+
+    const Owner = struct { box: Index = box_tree.none, side: u8 = 0 };
 
     /// Wider than any: `hidden`, which "takes precedence over all other conflicting borders" (3.7.1.1).
     const hidden = std.math.inf(f64);
@@ -202,8 +280,14 @@ const Edges = struct {
         return if (style.border_hidden >> @intCast(side) & 1 != 0) hidden else style.border[side];
     }
 
-    fn join(edge: *f64, width: f64) void {
-        if (!std.math.isNan(edge.*)) edge.* = @max(edge.*, width);
+    fn join(self: *Edges, edge: *f64, width: f64, side: usize) void {
+        if (std.math.isNan(edge.*) or width <= edge.*) return;
+        edge.* = width;
+        const owners = self.owners orelse return;
+        const own: Owner = .{ .box = self.box, .side = @intCast(side) };
+        const at = @intFromPtr(edge);
+        const first = @intFromPtr(self.across.ptr);
+        if (at >= first and at < first + self.across.len * @sizeOf(f64)) owners[0][(at - first) / @sizeOf(f64)] = own else owners[1][(at - @intFromPtr(self.down.ptr)) / @sizeOf(f64)] = own;
     }
 
     /// The box of `style` is around `area`.
@@ -211,12 +295,12 @@ const Edges = struct {
         if (area.rows == 0 or area.columns == 0) return;
         const top, const bottom, const start, const end = self.sides();
         for (area.column..area.column + area.columns) |column| {
-            join(self.above(area.row, column), widthOf(style, top));
-            join(self.above(area.row + area.rows, column), widthOf(style, bottom));
+            self.join(self.above(area.row, column), widthOf(style, top), top);
+            self.join(self.above(area.row + area.rows, column), widthOf(style, bottom), bottom);
         }
         for (area.row..area.row + area.rows) |row| {
-            join(self.before(row, area.column), widthOf(style, start));
-            join(self.before(row, area.column + area.columns), widthOf(style, end));
+            self.join(self.before(row, area.column), widthOf(style, start), start);
+            self.join(self.before(row, area.column + area.columns), widthOf(style, end), end);
         }
     }
 

@@ -25,6 +25,8 @@ pub const Letters = struct {
     /// How wide the hyphen is that the line ends with, behind its last letter: a
     /// soft one, which is of the letter before it and has no width itself.
     hyphen: f64 = 0,
+    /// How much wider each space is than in the font, on a line that is justified (inline.zig `Line.spread`).
+    spread: f64 = 0,
     /// What stands before the next one is a space, or the start of a line: of several
     /// spaces that collapse, the first one stands there.
     after_space: bool = true,
@@ -70,7 +72,7 @@ pub const Letters = struct {
             if (self.collapses and self.after_space) return 0;
             if (own[from] == '\t' and !self.collapses) return 8 * self.font.width(" ");
             if (self.collapses) while (after < own.len and isSpace(own[after])) : (after += 1) {};
-            return self.font.width(" ") + self.font.between(' ', self.letterAt(after));
+            return self.font.width(" ") + self.font.between(' ', self.letterAt(after)) + self.spread;
         }
         // (Marks on it take no room.)
         const shown = self.text.shownFor(from, len);

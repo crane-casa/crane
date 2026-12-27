@@ -360,6 +360,41 @@ test "a line that begins farther to the right than the one before it ends is a l
     try testing.expectEqual(Found{ image, 0 }, try at(&f, box, 0, first.y + 25));
 }
 
+test "a justified line goes from side to side, but for the last one and one that a line break ends" {
+    var f = try open();
+    defer f.deinit();
+    var style = blockOf(100);
+    style.text_align = .justify;
+    const box = try f.tree.element(3, "div", style);
+    // "aa bb cc", 80 px of 100: each space has 10 more.
+    const text = try f.tree.text(box, "aa bb cc dd ee");
+    // The same with an inline box in the middle, whose own space is one of them.
+    const other = try f.tree.element(3, "div", style);
+    const before = try f.tree.text(other, "aa ");
+    const inner = try f.tree.element(other, "b", spanOf(style));
+    const within = try f.tree.text(inner, "b b");
+    const behind = try f.tree.text(other, " c dd ee");
+    // The first line fills its box, the second one is before a line break, and one word alone stands where it does.
+    style.white_space_collapse = .preserve;
+    const broken = try f.tree.element(3, "div", style);
+    const lines = try f.tree.text(broken, "aaaaa bbbb cc cc\ndddddddd eeeeee");
+    try f.start();
+    for ([_]struct { u64, usize, f64 }{
+        .{ text, 0, 0 },    .{ text, 2, 20 },                     .{ text, 3, 40 },                                .{ text, 6, 80 },   .{ text, 7, 90 },  .{ text, 9, 0 },   .{ text, 12, 30 },
+        // "aa b b c", with 20 for three spaces.
+        .{ before, 1, 10 }, .{ within, 0, 20 + 10 + 20.0 / 3.0 }, .{ within, 2, 40 + 2 * (10 + 20.0 / 3.0) - 10 }, .{ behind, 1, 90 }, .{ behind, 3, 0 }, .{ lines, 6, 60 }, .{ lines, 11, 0 },
+        .{ lines, 14, 30 }, .{ lines, 17, 0 },
+    }) |row| {
+        errdefer std.debug.print("{d} of {d}\n", .{ row[1], row[0] });
+        const place = try of(&f, row[0], row[1]);
+        try testing.expectApproxEqAbs(row[2], place.caret.x, 1e-3);
+        try testing.expectEqual(row[1], (try at(&f, if (row[0] == text) box else if (row[0] == lines) broken else other, place.caret.x + 1, place.caret.y + 5))[1]);
+    }
+    const rects = try f.layout.textRects(TestTree.document, .{ .id = text }, 0, 8, testing.allocator);
+    defer testing.allocator.free(rects);
+    try testing.expectEqualSlices(platform.Rect, &.{.{ .x = 0, .y = 5, .width = 100, .height = 10 }}, rects);
+}
+
 test "a page that is scrolled has its letters where they are seen" {
     var f = try open();
     defer f.deinit();
