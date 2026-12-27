@@ -246,7 +246,7 @@ pub const Server = struct {
     /// Security.setIgnoreCertificateErrors' last value on the browser
     /// target, which every renderer started later takes too.
     insecure_certs: ?bool = null,
-    /// The renderer whose Browser ends now (disposeRenderer of a context the
+    /// The renderer whose Browser ends now (disposeContext of a context the
     /// server made): its targets' own connections hear that it went
     /// (endTargetConnection). Devtools thread.
     ending_renderer: ?*targets.Context = null,
@@ -1433,7 +1433,7 @@ pub const Server = struct {
     /// outlives its last tab - the pool gives an idle one the next tab
     /// (placeTab, RendererPool.place), and Browser.releaseIfNoTabLeft keeps
     /// it - so a tab's close ends none and sends target_closed alone; the
-    /// Browsers a context's disposal stops (disposeRenderer, a context the
+    /// Browsers a context's disposal stops (disposeContext, a context the
     /// server made) are renderers that end, and their targets' connections
     /// hear "Render process gone." first. A crashed target's do not (GH
     /// #418): its renderer ended at the crash, which RenderProcessExited
