@@ -1,0 +1,113 @@
+//! A font file that is open: which letter it has for a character, how wide that is, and its outline. TrueType's outlines (glyf.zig).
+//!
+//! The file is anybody's. What `open` answers may be asked for any letter then: one whose data are broken has no outline, and nothing else happens.
+
+const std = @import("std");
+const bytes = @import("bytes.zig");
+const outlines = @import("outline.zig");
+const Glyf = @import("glyf.zig").Table;
+const Map = @import("characters.zig").Map;
+const list = @import("display_list");
+const Allocator = std.mem.Allocator;
+
+pub const Font = struct {
+    /// The file, borrowed.
+    data: []const u8,
+    units_per_em: f32,
+    glyph_count: u32,
+    /// How far lines go above the baseline and below it, in em (`hhea`).
+    ascent: f32 = 0,
+    descent: f32 = 0,
+    characters: Map = .{},
+    hmtx: []const u8 = &.{},
+    metrics: u32 = 0,
+    shapes: Shapes,
+
+    const Shapes = union(enum) { glyf: Glyf };
+
+    /// The face `which` of `data`, a file or a collection of them; of a variable font as it is at `settings`.
+    pub fn open(allocator: Allocator, data: []const u8, which: u32, settings: []const list.Axis) (error{BadFont} || Allocator.Error)!Font {
+        _ = allocator;
+        _ = settings;
+        const face = try faceOf(data, which);
+        const head = try tableOf(data, face, "head");
+        const units = try bytes.u16At(head, 18);
+        if (units == 0) return error.BadFont;
+        const count = try bytes.u16At(try tableOf(data, face, "maxp"), 4);
+        var self: Font = .{ .data = data, .units_per_em = @floatFromInt(units), .glyph_count = count, .shapes = undefined };
+        if (tableOf(data, face, "hhea")) |hhea| {
+            self.ascent = @as(f32, @floatFromInt(bytes.i16At(hhea, 4) catch 0)) / self.units_per_em;
+            self.descent = -@as(f32, @floatFromInt(bytes.i16At(hhea, 6) catch 0)) / self.units_per_em;
+            if (tableOf(data, face, "hmtx")) |hmtx| {
+                self.hmtx = hmtx;
+                self.metrics = bytes.u16At(hhea, 34) catch 0;
+            } else |_| {}
+        } else |_| {}
+        if (tableOf(data, face, "cmap")) |cmap| self.characters = .of(cmap) else |_| {}
+        self.shapes = .{ .glyf = .{
+            .glyf = try tableOf(data, face, "glyf"),
+            .loca = try tableOf(data, face, "loca"),
+            .is_long = try bytes.i16At(head, 50) != 0,
+            .count = count,
+            .hmtx = self.hmtx,
+            .metrics = self.metrics,
+        } };
+        return self;
+    }
+
+    pub fn deinit(self: *Font, allocator: Allocator) void {
+        _ = allocator;
+        self.* = undefined;
+    }
+
+    /// The letter for `character`: 0, the one for what a font has not got, for one of those.
+    pub fn glyphOf(self: *const Font, character: u21) u16 {
+        const glyph = self.characters.glyphOf(character);
+        return if (glyph < self.glyph_count) glyph else 0;
+    }
+
+    /// How wide letter `glyph` is, in em.
+    pub fn advanceOf(self: *const Font, glyph: u16) f32 {
+        if (self.metrics == 0) return 0;
+        const units = bytes.u16At(self.hmtx, 4 * @as(usize, @min(glyph, self.metrics - 1))) catch return 0;
+        return @as(f32, @floatFromInt(units)) / self.units_per_em;
+    }
+
+    /// Adds letter `glyph` to `out`, `size` to the em, with its origin at 0, 0 and y down. One that the file has no good outline of adds nothing.
+    pub fn outline(self: *const Font, allocator: Allocator, glyph: u16, size: f32, look: outlines.Look, out: *outlines.Outline) Allocator.Error!void {
+        const placing: outlines.Placing = .{ .scale = size / self.units_per_em, .slant = look.slant };
+        const verbs = out.verbs.items.len;
+        const points = out.points.items.len;
+        // Most letters have no more points than this has room for.
+        var few: [4096]u8 align(8) = undefined;
+        var first: std.heap.BufferFirstAllocator = .init(&few, allocator);
+        (switch (self.shapes) {
+            .glyf => |*table| table.outline(first.allocator(), allocator, glyph, &placing, out),
+        }) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.BadFont => {
+                out.verbs.shrinkRetainingCapacity(verbs);
+                out.points.shrinkRetainingCapacity(points);
+                return;
+            },
+        };
+        if (look.embolden == 0) return;
+        var own: outlines.Outline = .{ .verbs = .fromOwnedSlice(out.verbs.items[verbs..]), .points = .fromOwnedSlice(out.points.items[points..]) };
+        own.embolden(look.embolden * size);
+    }
+};
+
+/// Where the table directory of a face begins.
+fn faceOf(data: []const u8, which: u32) bytes.Error!usize {
+    if (!std.mem.eql(u8, try bytes.some(data, 0, 4), "ttcf")) return if (which == 0) 0 else error.BadFont;
+    if (which >= try bytes.u32At(data, 8)) return error.BadFont;
+    return try bytes.u32At(data, 12 + 4 * @as(usize, which));
+}
+
+fn tableOf(data: []const u8, face: usize, tag: *const [4]u8) bytes.Error![]const u8 {
+    for (0..try bytes.u16At(data, face +| 4)) |i| {
+        const record = try bytes.some(data, face + 12 + 16 * i, 16);
+        if (std.mem.eql(u8, record[0..4], tag)) return bytes.some(data, try bytes.u32At(record, 8), try bytes.u32At(record, 12));
+    }
+    return error.BadFont;
+}
