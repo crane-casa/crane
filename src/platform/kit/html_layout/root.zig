@@ -1165,11 +1165,10 @@ pub const Layout = struct {
         // (What it takes is let go of with the picture: a page's fonts are open in it.)
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena.deinit();
-        const reader: source_mod.Reader = .{ .source = src, .scratch = arena.allocator() };
         var painter: paint.Painter = .{
             .tree = &doc.tree,
             .frame = self.frameOf(document, doc),
-            .reader = reader,
+            .reader = .{ .source = src, .scratch = arena.allocator() },
             .to = to,
             .files = &self.font_files,
             .canvas = canvas,

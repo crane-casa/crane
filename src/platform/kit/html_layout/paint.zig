@@ -370,12 +370,12 @@ pub const Painter = struct {
                     .through => row.baseline - font.ascent() / 3 - thick / 2,
                     _ => continue,
                 };
-                try self.line(line, from, until, @round(top), thick);
+                try self.draw(line, from, until, @round(top), thick);
             }
         }
     }
 
-    fn line(self: *Painter, like: *const platform.TextLine, from: f64, until: f64, top: f64, thick: f64) Error!void {
+    fn draw(self: *Painter, like: *const platform.TextLine, from: f64, until: f64, top: f64, thick: f64) Error!void {
         const to = self.to;
         const paint: dl.Paint = .of(like.color);
         switch (like.style) {
@@ -560,10 +560,10 @@ pub const Painter = struct {
             };
             if (self.look.color.alpha != 0) try to.add(.glyphs, run);
             if (self.look.stroke > 0) {
-                var line = run;
-                line.outline = number(self.look.stroke);
-                line.paint = .of(self.look.stroke_color);
-                try to.add(.glyphs, line);
+                var edge = run;
+                edge.outline = number(self.look.stroke);
+                edge.paint = .of(self.look.stroke_color);
+                try to.add(.glyphs, edge);
             }
         }
     };

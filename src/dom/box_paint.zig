@@ -137,7 +137,7 @@ fn bodyForCanvas(root: *Instance, style: *const ComputedStyle) ?*Instance {
     const node = bridge.getNodeBase(root) orelse return null;
     const data = element_data.ofNode(node) orelse return null;
     if (!data.name.is(.html, "html")) return null;
-    var child = node.first_child;
+    var child = node.firstChild();
     while (child) |one| : (child = one.next_sibling) {
         const own = element_data.ofNode(one) orelse continue;
         if (own.name.is(.html, "body")) return one.registeredInstance();
