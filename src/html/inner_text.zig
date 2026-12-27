@@ -1206,11 +1206,6 @@ const Collector = struct {
         if (frame.flags.context_break) try self.emitForRange(bounded, .{ .context_break = frame.flags.word_boundary });
     }
 
-    /// What the style of the legend `node` says, where `facts` is that: the rendered one of a fieldset is a block, whatever that says.
-    noinline fn legendFacts(node: *NodeBase, facts: TextFacts) TextFacts {
-        return if (!facts.block and facts.box != .contents and dom.style.rendered_legend.isRendered(node)) facts.blockified() else facts;
-    }
-
     /// An element of the walk: its style read, its frame made and, for the
     /// ordinary element, its edges emitted here (GitHub #669 B2: inline in
     /// the walk's loop, where nearly every element ends); every other one
@@ -1236,10 +1231,9 @@ const Collector = struct {
         // Steps 1-3: a display:none subtree has no rendered descendants.
         if (style.facts.box == .none) return;
         const data = self.elements.?.viewOf(node);
-        const named = kindAt(node, data.name);
-        const kind: Kind = if (named == .legend) .other else named;
-        // (A word that is one register: `Style` as a whole, changed for a legend, is in memory for every element.)
-        const facts = if (named == .legend) legendFacts(node, style.facts) else style.facts;
+        // (A legend takes the whole chain: one that is asked for here is one value more in this loop, and the node goes to the stack for it.)
+        const kind = kindAt(node, data.name);
+        const facts = style.facts;
         if (kind == .audio and !dom.element_data.hasAttribute(data, "controls")) return;
         if (bounded) self.current_span = self.range.?.boundarySpan(node, false);
         const childless = kind.ignoresChildren();
@@ -1265,7 +1259,6 @@ const Collector = struct {
         // it is first asked for (`Frame.Flags` says whether it was).
         frame.node = node;
         frame.style = style;
-        frame.style.facts = facts;
         frame.next_child = node.firstChild();
         frame.flags = .{};
         frame.table = if (parent) |p| p.table else no_frame;
@@ -1307,14 +1300,14 @@ const Collector = struct {
                 }
             }
             if (builtin.mode == .debug) {
-                const chain = decide(kind, frame.style, parent, parent_index != null, .text, false);
+                const chain = decide(kind, style, parent, parent_index != null, .text, false);
                 invariant.assert(!chain.skip and chain.context_break == frame.flags.context_break and chain.selection == .none and
                     chain.breaks == frame.flags.breaks and chain.atomic == frame.flags.atomic and
                     ((frame.flags.breaks == 0 and !frame.flags.context_break) or chain.word_boundary == frame.flags.word_boundary), @src());
             }
             return;
         }
-        return self.enterChain(node, frame.style, data, kind, parent_index, own_index, bounded);
+        return self.enterChain(node, style, data, kind, parent_index, own_index, bounded);
     }
 
     /// `enter` of an ordinary element that has nothing in it but `only`, a text:
@@ -1354,7 +1347,15 @@ const Collector = struct {
 
     /// `enter` for an element the ordinary path does not decide: its frame
     /// (the last) made, its table and row copied from its parent's.
-    noinline fn enterChain(self: *Collector, node: *NodeBase, style: Style, data: dom.element_data.View, kind: Kind, parent_index: ?usize, own_index: u32, comptime bounded: bool) !void {
+    noinline fn enterChain(self: *Collector, node: *NodeBase, own_style: Style, data: dom.element_data.View, named: Kind, parent_index: ?usize, own_index: u32, comptime bounded: bool) !void {
+        var style = own_style;
+        var kind = named;
+        if (named == .legend) {
+            // The rendered legend of a fieldset is a block, whatever its style says. Otherwise a legend is as any other element.
+            kind = .other;
+            if (!style.facts.block and style.facts.box != .contents and dom.style.rendered_legend.isRendered(node)) style.facts = style.facts.blockified();
+            self.frames.items[own_index].style = style;
+        }
         const element = instanceOf(node) orelse {
             self.frames.items.len -= 1;
             return;
