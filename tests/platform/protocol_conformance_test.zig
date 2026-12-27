@@ -134,8 +134,9 @@ test "conformance: the bound platform matches every operation" {
     // GitHub #1442); 291 since releaseLayouts (6.9: the boxes that nobody asks
     // about go back; GitHub #1529); 292 since gridTracks (6.9: how large the
     // tracks of a grid container are; GitHub #512); 293 since devtoolsWriteOrWake
-    // (6.12: a write to a pipe that a stop can end; GitHub #1872).
-    try testing.expectEqual(@as(usize, 293), count);
+    // (6.12: a write to a pipe that a stop can end; GitHub #1872); 294 since
+    // readTrustAnchorsAhead (6.7: macOS's roots before a handshake needs them).
+    try testing.expectEqual(@as(usize, 294), count);
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {

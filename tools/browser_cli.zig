@@ -324,6 +324,14 @@ pub const Options = struct {
         return self.urls[0..self.url_count];
     }
 
+    /// Whether the run opens an https page, whose server's certificate is checked: what the platform trusts can be read from the start.
+    pub fn opensSecurePage(self: *const Options) bool {
+        if (self.accept_insecure_certs) return false;
+        return for (self.dumpUrls()) |url| {
+            if (std.ascii.startsWithIgnoreCase(url, "https:")) break true;
+        } else false;
+    }
+
     /// Whether remote debugging is asked for: then Chrome's other switches
     /// are accepted and ignored, as a launcher passes many.
     pub fn remoteDebugging(self: *const Options) bool {

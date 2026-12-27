@@ -253,18 +253,32 @@ pub const SystemRoots = struct {
     arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator),
     /// Written once, under `mutex`.
     kept: []const Listed = &.{},
+    /// Somebody has had the thread (`readAhead`).
+    ahead: std.atomic.Value(bool) = .init(false),
 
-    /// Any thread; waits until they are there.
+    /// Any thread; waits until they are there. What it answers stays as it is.
     pub fn get(self: *SystemRoots) []const Listed {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
-        return self.read(self.arena.allocator()) catch &.{};
+        if (self.kept.len == 0) self.kept = self.read(self.arena.allocator()) catch none: {
+            log.warn("out of memory reading the system's own trusted roots; the next connection's Browser reads them again", .{});
+            _ = self.arena.reset(.free_all);
+            break :none &.{};
+        };
+        return self.kept;
     }
 
     /// A thread that reads them, for the one who asks first; null for all others, and where there is no thread to be had. OWNED: `platform.joinThread`.
     pub fn readAhead(self: *SystemRoots) ?platform.Thread {
-        _ = self;
-        return null;
+        // Asked for every transfer to an https server: only the first writes.
+        if (self.ahead.load(.monotonic) or self.ahead.swap(true, .acq_rel)) return null;
+        // A handshake may wait for it before long: no thread of a lower class.
+        return platform.spawnThread(.{ .name = .from("crane-trust"), .qos = .user_initiated }, readerMain, self) catch null;
+    }
+
+    fn readerMain(context: ?*anyopaque) callconv(.c) void {
+        const self: *SystemRoots = @ptrCast(@alignCast(context.?));
+        _ = self.get();
     }
 };
 
