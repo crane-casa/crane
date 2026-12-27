@@ -72,6 +72,8 @@ pub const message_ports = @import("message_ports.zig");
 pub const port_channels = @import("port_channels.zig");
 pub const broadcast_channels = @import("broadcast_channels.zig");
 pub const broadcast_away = @import("broadcast_away.zig");
+pub const port_links = @import("port_links.zig");
+pub const wire_blobs = @import("wire_blobs.zig");
 /// HTML 2.7's transfer steps and transfer-receiving steps of every
 /// transferable platform object, as the one step every carrier of a
 /// transfer list runs.

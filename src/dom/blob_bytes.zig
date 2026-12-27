@@ -255,7 +255,7 @@ pub fn attachmentsForProfile(attachments: *const runtime.SerializedAttachments, 
 }
 
 /// Add to `attachments` a Blob of `bytes` (copied) with the type `mime_type`, as another
-/// process has said them (broadcast_away.zig).
+/// process has said them (wire_blobs.zig).
 pub fn attach(attachments: *runtime.SerializedAttachments, bytes: []const u8, mime_type: []const u8) error{OutOfMemory}!void {
     const data = try file.BlobData.initWithType(attachments.allocator, bytes, mime_type);
     errdefer data.deinit();

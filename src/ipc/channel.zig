@@ -58,7 +58,9 @@ pub const Service = enum(u16) {
     broadcast_channel,
     blob_urls,
     downloads,
-    /// Shared and service workers, and the message ports that lead out of a process.
+    /// Message ports whose two ends are in two processes.
+    ports,
+    /// Shared and service workers.
     workers,
 
     pub const count = @typeInfo(Service).@"enum".field_names.len;
