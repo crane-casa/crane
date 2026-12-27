@@ -26,19 +26,17 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const ipc = @import("ipc");
-const file = @import("file");
-const runtime = @import("runtime");
 const broadcast_channels = @import("broadcast_channels.zig");
-const blob_bytes = @import("blob_bytes.zig");
+const wire_blobs = @import("wire_blobs.zig");
+const WireBlob = wire_blobs.WireBlob;
 const Registry = broadcast_channels.Registry;
 const Hearer = broadcast_channels.Hearer;
 const Message = broadcast_channels.Message;
 
 const log = std.log.scoped(.broadcast_channel);
 
-/// How long a message may be, all of it, to go to another process: a quarter of what may wait
-/// for a page's process that does not read (`ipc.Channel`), so that one message cuts none off.
-pub const longest: usize = 128 << 20;
+/// How long a message may be, all of it, to go to another process.
+pub const longest = wire_blobs.longest;
 /// And a channel's name: one longer than that is its process's own.
 const longest_name: usize = 16 << 20;
 
@@ -64,41 +62,18 @@ const WireMessage = struct {
     /// `message` as another process has it. The arena's.
     fn of(arena: Allocator, message: *const Message) Allocator.Error!WireMessage {
         const unreadable: WireMessage = .{ .serialized = "", .origin = message.origin, .blobs = &.{}, .is_unreadable = true };
-        if (message.is_unreadable or message.shared_memory != null) return unreadable;
-        var length: u64 = message.serialized.len;
-        const attached: []const runtime.SerializedAttachments.Entry = if (message.attachments) |its| its.items.items else &.{};
-        // Asked before a byte is read.
-        for (attached) |entry| {
-            if (entry.tag != runtime.SerializedAttachments.blob_tag) return unreadable;
-            length +|= dataOf(entry).size();
-        }
-        if (length > longest) return unreadable;
-        const blobs = try arena.alloc(WireBlob, attached.len);
-        for (blobs, attached) |*blob, entry| {
-            const data = dataOf(entry);
-            const bytes = data.materialize(arena) catch |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                error.NotFoundError, error.NotReadableError => return unreadable,
-            };
-            blob.* = .{ .bytes = bytes, .mime_type = data.mime_type };
-        }
+        if (message.is_unreadable or message.shared_memory != null or message.serialized.len > longest) return unreadable;
+        const blobs = try WireBlob.allOf(arena, message.attachments, longest - message.serialized.len) orelse return unreadable;
         return .{ .serialized = message.serialized, .origin = message.origin, .blobs = blobs, .is_unreadable = false };
-    }
-
-    fn dataOf(entry: runtime.SerializedAttachments.Entry) *const file.BlobData {
-        return @ptrCast(@alignCast(entry.ptr));
     }
 
     /// Say it to the channels of `to` in `registry`, for `source`.
     fn post(self: *const WireMessage, registry: *Registry, source: *const Hearer, to: Named) Allocator.Error!void {
-        const attachments: ?*runtime.SerializedAttachments = if (self.blobs.len == 0) null else try .create(registry.allocator);
+        const attachments = try WireBlob.attach(self.blobs, registry.allocator);
         defer if (attachments) |its| its.release();
-        for (self.blobs) |blob| try blob_bytes.attach(attachments.?, blob.bytes, blob.mime_type);
         registry.post(.{ .hearer = source }, to.name, to.storage_key, &.{ .serialized = self.serialized, .origin = self.origin, .attachments = attachments, .is_unreadable = self.is_unreadable });
     }
 };
-
-const WireBlob = struct { bytes: []const u8, mime_type: []const u8 };
 
 /// The page's end: what hears its process's `Registry`, and says to it what was posted in
 /// another.

@@ -12,6 +12,8 @@ const Allocator = std.mem.Allocator;
 const ipc = @import("ipc");
 const platform = @import("platform");
 const Profile = @import("Profile.zig").Profile;
+/// A Profile's list of the processes of shared workers, for whoever starts them.
+pub const WorkerProcesses = @import("html").worker_processes.WorkerProcesses;
 
 /// The asking ends, in a page's process.
 pub const Away = struct {
@@ -22,6 +24,8 @@ pub const Away = struct {
     web_locks: *@import("html").web_locks.LockChannel,
     blob_urls: *@import("dom").blob_urls_away.BlobURLChannel,
     downloads: *@import("html").downloads.DownloadChannel,
+    ports: *@import("dom").port_links.PortLink,
+    shared_workers: *@import("html").shared_workers_away.SharedWorkerChannel,
     cache_storage: *@import("service_worker").cache.CacheChannel,
     indexed_db: *@import("storage").indexeddb.DatabaseChannel,
     network: *@import("fetch").network.NetworkChannel,
@@ -31,7 +35,13 @@ pub const Away = struct {
         var self: Away = undefined;
         inline for (Parts(Away).names, Parts(Away).types, 0..) |name, Part, made| {
             errdefer letGo(Away, self, made);
-            @field(self, name) = try Part.create(allocator, channel);
+            var given: std.meta.ArgsTuple(@TypeOf(Part.create)) = undefined;
+            inline for (0..given.len) |i| given[i] = switch (@TypeOf(given[i])) {
+                Allocator => allocator,
+                *ipc.Channel => channel,
+                else => |Other| @field(self, partOf(Away, made, Other).?),
+            };
+            @field(self, name) = try @call(.auto, Part.create, given);
         }
         return self;
     }
@@ -51,12 +61,15 @@ pub const Relays = struct {
     web_locks: *@import("html").web_locks.LockRelay,
     blob_urls: *@import("dom").blob_urls_away.BlobURLRelay,
     downloads: *@import("html").downloads.DownloadRelay,
+    ports: *@import("dom").port_links.PortLink,
+    shared_workers: *@import("html").shared_workers_away.SharedWorkerRelay,
     cache_storage: *@import("service_worker").cache.CacheRelay,
     indexed_db: *@import("storage").indexeddb.DatabaseRelay,
     network: *@import("fetch").network.NetworkRelay,
 
     /// Before `channel` runs. What they answer from is `profile`'s, which outlives them, and
-    /// each says what that is with the parameters of its `create`.
+    /// each says what that is with the parameters of its `create`: a store of the Profile's, or
+    /// a part that stands before it in this list.
     pub fn create(allocator: Allocator, profile: *Profile, channel: *ipc.Channel) !Relays {
         var self: Relays = undefined;
         inline for (Parts(Relays).names, Parts(Relays).types, 0..) |name, Part, made| {
@@ -67,7 +80,10 @@ pub const Relays = struct {
                 *ipc.Channel => channel,
                 // (A Profile has its stores from its making on: Profile.create.)
                 *platform.BrowserPlatform => profile.scope.existing(@import("html").platform_state.PlatformState).?.browser.?,
-                else => |Store| try profile.scope.of(std.meta.Child(if (@typeInfo(Store) == .optional) std.meta.Child(Store) else Store)),
+                else => |Other| if (comptime partOf(Relays, made, Other)) |part|
+                    @field(self, part)
+                else
+                    try profile.scope.of(std.meta.Child(if (@typeInfo(Other) == .optional) std.meta.Child(Other) else Other)),
             };
             @field(self, name) = try @call(.auto, Part.create, given);
         }
@@ -91,6 +107,12 @@ fn Parts(comptime Ends: type) type {
     };
 }
 
+/// The one of the first `made` of `Ends` that is a `Wanted`.
+fn partOf(comptime Ends: type, comptime made: usize, comptime Wanted: type) ?[]const u8 {
+    for (Parts(Ends).names[0..made], Parts(Ends).types[0..made]) |name, Part| if (*Part == Wanted) return name;
+    return null;
+}
+
 /// The first `made` of `ends`, the last one first.
 fn letGo(comptime Ends: type, ends: Ends, made: usize) void {
     comptime var i = Parts(Ends).names.len;
@@ -98,7 +120,8 @@ fn letGo(comptime Ends: type, ends: Ends, made: usize) void {
         i -= 1;
         if (i < made) {
             const end = @field(ends, Parts(Ends).names[i]);
-            // (The network's is counted: a transfer that still runs has it too.)
+            // hasdecl: two of the parts above are counted and have `release` in its place: a transfer that still runs has the network's too, and a
+            // port the ports'.
             if (@hasDecl(Parts(Ends).types[i], "destroy")) end.destroy() else end.release();
         }
     }

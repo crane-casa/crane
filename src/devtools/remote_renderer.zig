@@ -43,6 +43,7 @@ const BrowserSide = browser_side.BrowserSide;
 const PageSession = @import("page_session.zig").PageSession;
 const WorkerSession = @import("worker_session.zig").WorkerSession;
 const worker_relay = @import("worker_relay.zig");
+const worker_fetch_observer = @import("worker_fetch_observer.zig");
 const WorkerRelay = worker_relay.WorkerRelay;
 const Line = messages.Line;
 const TabId = messages.TabId;
@@ -271,6 +272,17 @@ pub const RemoteRenderer = struct {
         if (self.answers) self.relays.cookies.grant(count);
     }
 
+    /// The process has the shared workers that `home` stands for (html.worker_processes). False:
+    /// nobody waits for them any more, or it has gone already.
+    pub fn beWorkersHome(self: *RemoteRenderer, home: u64) bool {
+        lock(&self.lines_lock);
+        defer unlock(&self.lines_lock);
+        const relay = self.relays.shared_workers;
+        if (self.answers) return relay.processes.began(home, relay);
+        relay.processes.failed(home);
+        return false;
+    }
+
     /// Whether the process went without being told to.
     pub fn crashed(self: *const RemoteRenderer) bool {
         return self.gone.isSet() and !self.ends.load(.acquire);
@@ -462,7 +474,7 @@ pub const RemoteRenderer = struct {
             },
             .tab_created => |e| self.post(.{ .tab_created = .{ .tab = e.tab, .opened_by = e.opened_by, .has_opener = e.has_opener, .held = e.held } }),
             .tab_destroyed => |tab| self.post(.{ .tab_destroyed = .{ .tab = tab } }),
-            .navigated => |e| self.post(.{ .navigated = .{ .navigable = e.navigable, .url = try self.allocator.dupe(u8, e.url), .cross_document = e.cross_document } }),
+            .navigated => |e| self.post(.{ .navigated = .{ .navigable = e.navigable, .url = try self.allocator.dupe(u8, e.url), .cross_document = e.cross_document, .group = e.group } }),
             .title_changed => |e| self.post(.{ .title_changed = .{ .tab = e.tab, .title = try self.allocator.dupe(u8, e.title) } }),
             .run_if_waiting => |e| self.post(.{ .run_if_waiting = .{ .tab = e.tab, .session_id = e.session_id } }),
             .dialog_opening => |tab| self.post(.{ .dialog_opening = .{ .tab = tab, .answer = .{ .context = self, .answer = answeredByTab } } }),
@@ -518,6 +530,10 @@ pub const RemoteRenderer = struct {
     }
 
     fn postOfWorker(_: *RemoteRenderer, relay: *WorkerRelay, event: worker_relay.WorkerEvent) void {
+        // `destroyed` gives the devtools thread the last reference, and that may be done with it
+        // before this call is.
+        _ = relay.retain();
+        defer relay.release();
         _ = relay.postEvent(event);
     }
 
@@ -596,7 +612,12 @@ pub const RemoteRenderer = struct {
     fn tellSessions(self: *RemoteRenderer, arena: Allocator, watched: Watched, comptime E: type, given: E.Params) void {
         var params = given;
         var buffer: [48]u8 = undefined;
-        params.requestId = if (watched.request != 0) requestIdTextFor(self.token, watched.request, &buffer) else "";
+        params.requestId = if (watched.request == 0)
+            ""
+        else if (watched.worker != 0)
+            worker_fetch_observer.requestIdTextFor(watched.worker, watched.request, &buffer)
+        else
+            requestIdTextFor(self.token, watched.request, &buffer);
         var links: std.ArrayListUnmanaged(*outbound.SessionLink) = .empty;
         defer for (links.items) |link| link.release();
         {

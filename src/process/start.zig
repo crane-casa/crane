@@ -398,7 +398,7 @@ test "a start that fails mid-install gives the install lock back; a finished one
 
     var finished: Start = .{};
     try std.testing.expect(finished.begin());
-    finished.finish(false);
+    finished.finish(.{ .phase = .running });
     try std.testing.expect(finished.installs.tryLock());
     std.Io.Threaded.mutexUnlock(&finished.installs);
     finished.end(); // Process.deinit: nothing to give back
@@ -456,7 +456,7 @@ test "ending the process leaves the install lock free from every phase" {
     // Running: finish gave it back; end gives nothing back twice.
     var running: Start = .{};
     try std.testing.expect(running.begin());
-    running.finish(false);
+    running.finish(.{ .phase = .running });
     running.end();
     try std.testing.expect(running.installs.tryLock());
     std.Io.Threaded.mutexUnlock(&running.installs);

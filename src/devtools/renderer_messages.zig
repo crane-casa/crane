@@ -222,7 +222,7 @@ pub const ToBrowser = union(enum) {
 
     tab_created: struct { tab: TabId, opened_by: ?host_bridge.OpenedBy, has_opener: bool, held: bool },
     tab_destroyed: TabId,
-    navigated: struct { navigable: u64, url: []const u8, cross_document: bool },
+    navigated: struct { navigable: u64, url: []const u8, cross_document: bool, group: ?u16 },
     title_changed: struct { tab: TabId, title: []const u8 },
     run_if_waiting: struct { tab: TabId, session_id: [32]u8 },
     dialog_opening: TabId,
