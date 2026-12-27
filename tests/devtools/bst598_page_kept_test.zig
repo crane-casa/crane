@@ -123,6 +123,33 @@ test "a tab that has gone nowhere yet is loaded again as any other" {
     _ = try page.rec.awaitEvent("Page.loadEventFired", page.session, from, &.{});
 }
 
+test "a tab that was still to be made as its process went goes where its client had sent it" {
+    if (!ends.supported) return error.SkipZigTest;
+    var two: ends.Two = .{ .processes = 2 };
+    try two.startWith(&site);
+    defer two.stop();
+    const process = try two.processOf(two.mine.target);
+    try two.mine.begin("const ask = new XMLHttpRequest(); ask.open('GET', '/began', false); ask.send(); for (let i = 0; ; i++) new Array(100).fill(0)");
+    if (!two.site.awaitAsked("/began")) return error.TheScriptNeverBegan;
+    // Its place is beside that page, whose thread is to make it and stands in the script.
+    var page = try two.connect();
+    defer page.close();
+    page.target = (try page.rec.result(try page.rec.send("Target.createTarget", "{\"url\":\"about:blank\"}", ""))).object.get("targetId").?.string;
+    page.session = try page.attach();
+    try testing.expectEqual(process, try two.processOf(page.target));
+    const from = page.rec.log.items.len;
+    const asked = try page.send("Runtime.evaluate", "{\"expression\":\"1\"}");
+    const sent = try page.send("Page.navigate", try two.format("{{\"url\":\"{s}/next\"}}", .{two.origin}));
+    _ = try page.rec.result(try page.rec.send("Browser.getVersion", "{}", ""));
+    @import("platform").killPageProcess(process);
+    try testing.expect(cdp.stringAt(try page.rec.result(sent), "frameId") != null);
+    try page.arrived("/next");
+    try testing.expect(process != try two.processOf(page.target));
+    // What else it was asked has the answer of a page that ended.
+    try testing.expectEqualStrings("Target crashed", cdp.stringAt(page.rec.at(page.rec.responseIndex(asked).?), "error.message").?);
+    _ = try page.rec.awaitEvent("Inspector.targetReloadedAfterCrash", page.session, from, &.{});
+}
+
 test "a popup that its opener can reach shares its process: both end, and each is heard of" {
     if (!ends.supported) return error.SkipZigTest;
     var two: ends.Two = .{};
