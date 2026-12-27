@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 // which main adopts from std.start.
 const net = std.Io.net;
 const host = @import("host");
+const platform = @import("platform");
 const protocol = @import("webdriver_remote").protocol;
 const commands = @import("commands.zig");
 const SessionManager = @import("session.zig").SessionManager;
@@ -32,6 +33,9 @@ pub const Config = struct {
     /// which passes its product's webdriver_args on this command line, as
     /// Chromium's passes --js-flags=--expose-gc to Chrome.
     enable_test_utils: bool = false,
+    /// `--process-per-tab` (Chrome's switch, GitHub #691): every window is a process of its own, so
+    /// that one that ends takes no other window's with it, nor another session's.
+    process_per_tab: bool = false,
 
     /// What `parse` makes of a command line.
     pub const Parsed = union(enum) {
@@ -66,6 +70,8 @@ pub const Config = struct {
                 // Verbose mode: would need build-time configuration in Zig 0.15+
             } else if (std.mem.eql(u8, arg, "--enable-test-utils")) {
                 config.enable_test_utils = true;
+            } else if (platform.capabilities.page_processes != .unsupported and std.mem.eql(u8, arg, "--process-per-tab")) {
+                config.process_per_tab = true;
             } else if (std.mem.eql(u8, arg, "--help")) {
                 return .help;
             } else return .{ .unknown = arg };
@@ -86,6 +92,8 @@ pub const Config = struct {
         \\                         Expose the TestUtils namespace (TestUtils.gc()) in
         \\                         every session's windows and workers, for running
         \\                         tests; off by default
+        \\      --process-per-tab  Every window is a process of its own: one that ends takes
+        \\                         no other window with it, nor another session
         \\      --help             Show this help message
         \\
         \\Examples:
@@ -113,6 +121,7 @@ pub const Server = struct {
         var sessions = SessionManager.init(allocator);
         // Every session's Browser takes the command line's TestUtils switch.
         sessions.enable_test_utils = config.enable_test_utils;
+        if (config.process_per_tab) sessions.page_processes = .{};
         return .{
             .allocator = allocator,
             .config = config,

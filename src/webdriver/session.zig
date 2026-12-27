@@ -627,9 +627,16 @@ pub const Session = struct {
         defer self.release();
         const window = try self.currentWindow();
         const id = window.id;
-        self.command(window.session, "Page.close", "{}") catch |err| switch (err) {
+        const asked = if (window.has_crashed) error.TabCrashed else self.command(window.session, "Page.close", "{}");
+        asked catch |err| switch (err) {
             // It went first.
             error.NoSuchWindow => {},
+            // There is no page to ask.
+            error.TabCrashed => {
+                const params = try std.fmt.allocPrint(self.allocator, "{{\"targetId\":\"{s}\"}}", .{window.target});
+                defer self.allocator.free(params);
+                try self.command("", "Target.closeTarget", params);
+            },
             else => return err,
         };
         const deadline: Deadline = .after(command_ms);

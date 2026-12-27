@@ -56,6 +56,8 @@ pub fn main(init: std.process.Init) !void {
     // The main thread's alternate signal stack, for the life of the process
     // (platform 6.4): std_options sets std's own off.
     _ = @import("platform").attachSignalStack();
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    const rest = args[@min(1, args.len)..];
     // The platform's part of the process start before any thread: what a
     // thread takes when it first runs - glibc's one shared malloc arena -
     // before the engine's step below starts the engine's workers
@@ -64,17 +66,22 @@ pub fn main(init: std.process.Init) !void {
     // First, before any thread exists: the engine's per-process state that
     // only threads created after it inherit (V8's thread isolation key on
     // x86-64 Linux; docs/engine-protocol.md 4.1).
-    engine.initializeBeforeThreadCreation();
+    // (A browser whose pages are other processes has no engine.)
+    const page_processes = comptime @import("platform").capabilities.page_processes != .unsupported;
+    if (!page_processes or !has(rest, "--process-per-tab")) engine.initializeBeforeThreadCreation();
+    // This program again, as a window's process: it ends with its session, or with its page.
+    if (comptime page_processes) if (rest.len == 1 and std.mem.eql(u8, rest[0], devtools.renderer_process.argument)) {
+        devtools.renderer_process.main(std.heap.c_allocator, .{}) catch |err| {
+            std.debug.print("crane-webdriver: {s} is for crane-webdriver itself to start: {t}\n", .{ devtools.renderer_process.argument, err });
+            std.process.exit(2);
+        };
+    };
     // Adopt the Io std.start built rather than letting host.io() build a second
     // one (src/platform/host.zig: one Io.Threaded per process).
     host.adopt(init.io);
     const allocator = init.gpa;
 
-    // Parse command line arguments. `toSlice` may point into the argument
-    // vector, so it is given the process-lifetime arena rather than the gpa.
-    const args = try init.minimal.args.toSlice(init.arena.allocator());
-
-    const config: Config = switch (Config.parse(args[@min(1, args.len)..])) {
+    const config: Config = switch (Config.parse(rest)) {
         .run => |c| c,
         .help => {
             try printUsage();
@@ -131,6 +138,11 @@ pub fn main(init: std.process.Init) !void {
     // For now, Ctrl+C will still work via default behavior
 
     try server.run();
+}
+
+fn has(args: []const [:0]const u8, wanted: []const u8) bool {
+    for (args) |arg| if (std.mem.eql(u8, arg, wanted)) return true;
+    return false;
 }
 
 fn printUsage() !void {
