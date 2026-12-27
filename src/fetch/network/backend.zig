@@ -212,8 +212,8 @@ pub const NetworkRequest = struct {
     /// By what the browser's process adds the request's cookies, and keeps those of
     /// its response, where the page's has none (algorithms/cookies.zig `Facts`):
     /// the value of the header `Cookie` in `headers`, which says where it goes, is
-    /// empty then. Null: in one process, where they are in `headers`; and for a
-    /// request without cookies. BORROWED.
+    /// empty then, unless it is a client's (`cookie_given`). Null: in one process,
+    /// where they are in `headers`; and for a request without cookies. BORROWED.
     cookies: ?@import("../algorithms/cookies.zig").Facts = null,
     /// Its `Cookie` header is a client's - that held it, or that gives one to
     /// every request of its page - and not the cookie jar's

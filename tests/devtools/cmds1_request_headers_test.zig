@@ -257,6 +257,13 @@ test "the cookies of a held request are those that the browser has as it goes on
         const head = try c.tab.end(asked);
         try testing.expectEqualStrings("a=changed; late=1", events.header(head, "cookie") orelse return error.NoCookie);
         try testing.expectEqual(null, events.header(head, "x-mine"));
+        // One that every request of the page has is the client's as well, and it is told of it.
+        _ = try c.tab.ok("Network.setExtraHTTPHeaders", .{ .headers = .{ .Cookie = "all=1" } });
+        const last = try c.begin(expression);
+        const waits = try c.held();
+        try testing.expectEqualStrings("all=1", (waits.headers.object.get("Cookie") orelse return error.NotTold).string);
+        try waits.letGo(null);
+        try testing.expectEqualStrings("all=1", events.header(try c.tab.end(last), "cookie") orelse return error.NoCookie);
     }
 }
 

@@ -748,11 +748,13 @@ pub const FetchJob = struct {
             }
             headers = try told_headers.continued(allocator, self.watchedRequest() orelse self.request, request.headers, copies, overrides.body != null);
         } else try headers.appendSlice(allocator, request.headers);
-        var facts: ?cookies.Facts = null;
-        if (!cookie_given and !self.network_request_is_preflight and http_fetch.httpNetworkFetchUsesCookies(self.request)) facts = cookies.factsFor(self.request);
-        if (facts != null) {
+        // (The browser's process keeps its response's cookies by them, whoever gave its own.)
+        const facts = if (!self.network_request_is_preflight and http_fetch.httpNetworkFetchUsesCookies(self.request)) cookies.factsFor(self.request) else null;
+        if (cookie_given or self.network_request_is_preflight) {
+            // Its header `Cookie` is what the client gave, or there is none.
+        } else if (facts != null) {
             try told_headers.set(allocator, &headers, .{ .name = "Cookie", .value = "" });
-        } else if (!cookie_given and !self.network_request_is_preflight) {
+        } else {
             const cookies_now = if (http_fetch.httpNetworkFetchUsesCookies(self.request)) cookies.requestCookieHeaderTo(allocator, self.request, url) catch return error.OutOfMemory else null;
             if (cookies_now) |value| {
                 try takeOwned(allocator, &owned, value);

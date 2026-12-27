@@ -563,7 +563,7 @@ pub const NetworkRelay = struct {
     /// validators of a stored response and a proxy's password.
     fn headersOf(self: *NetworkRelay, arena: Allocator, request: *const NetworkRequest) NetworkError!std.ArrayList(NetworkRequest.Header) {
         var headers: std.ArrayList(NetworkRequest.Header) = try .initCapacity(arena, request.headers.len + 3);
-        const facts = if (request.cookies) |*its| its else {
+        const facts = if (request.cookies != null and !request.cookie_given) &request.cookies.? else {
             headers.appendSliceAssumeCapacity(request.headers);
             return headers;
         };

@@ -2457,7 +2457,7 @@ fn buildNetworkRequest(allocator: Allocator, request: *InternalRequest, added: [
         },
         .verbose = false,
         .owned_values = owned_values,
-        .cookies = if (httpNetworkFetchUsesCookies(request) and !has(clientHeaders(request), "Cookie")) cookies.factsFor(request) else null,
+        .cookies = if (httpNetworkFetchUsesCookies(request)) cookies.factsFor(request) else null,
         .cookie_given = has(clientHeaders(request), "Cookie"),
     };
 }
