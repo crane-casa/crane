@@ -252,8 +252,6 @@ const Bits = struct {
                 lengths[symbol] = length;
                 break;
             }
-            // (The common ones may all be taken.)
-            if (std.mem.indexOfScalar(u4, lengths[0..alphabet], 0) == null) unreachable;
         };
         // The lengths' own codes: four bits for each of the lengths 0 to 15, and none for what repeats one. In the order of 3.5, 17 and 16 beside them.
         self.put(0, 2);

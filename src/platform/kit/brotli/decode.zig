@@ -14,6 +14,8 @@
 //! memory, no ring, and what it holds is moved to its front when it is full.
 
 const std = @import("std");
+const invariant = @import("invariant");
+const hot = invariant.hot;
 const tables = @import("tables.zig");
 const Allocator = std.mem.Allocator;
 
@@ -53,7 +55,7 @@ const Plain = struct {
     }
 
     /// The symbol whose code the lowest of `bits` are.
-    inline fn look(table: []const Place, bits: u64) Found {
+    fn look(table: []const Place, bits: u64) callconv(hot) Found {
         var place: u32 = table[@as(u8, @truncate(bits))];
         if (place & is_second != 0) place = table[(place >> 4 & 0x3ff) + @as(usize, @truncate(bits >> root_bits & mask(place & 15)))];
         return .{ .symbol = place >> 4, .taken = place & 15 };
@@ -106,13 +108,13 @@ const Whole = packed struct(u64) {
         return .{ .code = @intCast(bits), .insert_extra = 0, .all = 0, .insert_base = @intCast(at), .is_other = true, .is_second = true };
     }
 
-    inline fn look(table: *align(4) const [command_room]Whole, bits: u64) Whole {
+    fn look(table: *align(4) const [command_room]Whole, bits: u64) callconv(hot) Whole {
         const place = table[@as(u8, @truncate(bits))];
         if (!place.is_second) return place;
         return place.follow(table, bits);
     }
 
-    inline fn follow(place: Whole, table: *align(4) const [command_room]Whole, bits: u64) Whole {
+    fn follow(place: Whole, table: *align(4) const [command_room]Whole, bits: u64) callconv(hot) Whole {
         return table[place.insert_base + @as(usize, @truncate(bits >> root_bits & mask(place.code)))];
     }
 };
@@ -143,13 +145,13 @@ const Reach = packed struct(u64) {
         return .{ .code = @intCast(bits), .all = 0, .base = @intCast(at), .is_other = true, .is_second = true };
     }
 
-    inline fn look(table: *align(4) const [distance_room]Reach, bits: u64) Reach {
+    fn look(table: *align(4) const [distance_room]Reach, bits: u64) callconv(hot) Reach {
         const place = table[@as(u8, @truncate(bits))];
         if (!place.is_second) return place;
         return place.follow(table, bits);
     }
 
-    inline fn follow(place: Reach, table: *align(4) const [distance_room]Reach, bits: u64) Reach {
+    fn follow(place: Reach, table: *align(4) const [distance_room]Reach, bits: u64) callconv(hot) Reach {
         return table[place.base + @as(usize, @truncate(bits >> root_bits & mask(place.code)))];
     }
 };
@@ -271,7 +273,7 @@ const Blocks = struct {
 /// What a stream says of itself, but for its trees. (Aligned to 4, as the trees are: the Browser's heap keeps bytes that a page decides about apart from
 /// objects, which have pointers, by the alignment that is asked for.)
 const Tables = struct {
-    codes: Codes align(4),
+    codes: Codes,
     /// By kind: the codes of its blocks' types and lengths (6).
     type_codes: [3][small_room]Plain.Place,
     length_codes: [3][small_room]Plain.Place,
@@ -1083,7 +1085,7 @@ pub const Decoder = struct {
     }
 
     /// 4: the distance of one of the first 16 symbols; none where there is no such.
-    inline fn shortDistance(last: *const [4]u32, last_at: u32, symbol: u32) ?u32 {
+    fn shortDistance(last: *const [4]u32, last_at: u32, symbol: u32) callconv(hot) ?u32 {
         const what = tables.short_distances[symbol & 15];
         const distance = @as(i64, last[(last_at -% what.which) & 3]) + what.add;
         return if (distance > 0) @intCast(distance) else null;
@@ -1281,7 +1283,7 @@ pub const Decoder = struct {
         if (pos == stop) self.step = .meta_block_end;
     }
 
-    inline fn withLast(last: @Vector(4, u32), distance: usize) @Vector(4, u32) {
+    fn withLast(last: @Vector(4, u32), distance: usize) callconv(hot) @Vector(4, u32) {
         return @shuffle(u32, last, @as(@Vector(4, u32), @splat(@as(u32, @truncate(distance)))), @Vector(4, i32){ -1, 0, 1, 2 });
     }
 
@@ -1293,7 +1295,7 @@ pub const Decoder = struct {
     }
 
     /// `length` bytes from `distance` before `pos`, and up to 63 more after them.
-    inline fn copy(window: []u8, pos: usize, distance: usize, length: usize) void {
+    fn copy(window: []u8, pos: usize, distance: usize, length: usize) callconv(hot) void {
         if (distance < 32) return closeCopy(window, pos, distance, length);
         const both = window[pos -% distance ..][0 .. distance +% 64];
         both[distance..][0..32].* = both[0..32].*;
@@ -1334,22 +1336,22 @@ const In = struct {
     const room = 72;
     const least = 57;
 
-    inline fn refill(self: *In) void {
+    fn refill(self: *In) callconv(hot) void {
         self.bits = std.mem.readInt(u64, self.here[@as(u6, @truncate(self.bit >> 3))..][0..8], .little) >> @as(u3, @truncate(self.bit));
     }
 
-    inline fn drop(self: *In, many: u8) void {
+    fn drop(self: *In, many: u8) callconv(hot) void {
         self.bits >>= @truncate(many);
         self.bit +%= many;
     }
 
-    inline fn literal(self: *In, table: *const [literal_room]Plain.Place) u8 {
+    fn literal(self: *In, table: *const [literal_room]Plain.Place) callconv(hot) u8 {
         const found = Plain.look(table, self.bits);
         self.drop(@truncate(found.taken));
         return @truncate(found.symbol);
     }
 
-    inline fn literalOf(self: *In, contexts: *align(4) const [8 * 256]u32, trees: []const Plain.Place, context: *u32) u8 {
+    fn literalOf(self: *In, contexts: *align(4) const [8 * 256]u32, trees: []const Plain.Place, context: *u32) callconv(hot) u8 {
         const entry = contexts[context.* & 0x7ff];
         const byte = self.literal(trees[entry >> 11 ..][0..literal_room]);
         context.* = entry & 0x700 | byte;
@@ -1358,7 +1360,7 @@ const In = struct {
 };
 
 /// The lowest `many` bits, 63 at most.
-inline fn mask(many: usize) u64 {
+fn mask(many: usize) callconv(hot) u64 {
     return (@as(u64, 1) << @truncate(many)) - 1;
 }
 
@@ -1382,4 +1384,8 @@ pub fn whole(allocator: Allocator, input: []const u8, output: []u8) bool {
     defer decoder.deinit();
     const progress = decoder.decompress(input, output) catch return false;
     return progress.status == .finished and progress.produced == output.len;
+}
+
+test {
+    _ = tables;
 }
