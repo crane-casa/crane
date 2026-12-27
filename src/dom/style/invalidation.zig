@@ -2312,6 +2312,25 @@ pub fn markReader(node: *NodeBase, state: *element_style.ElementStyle, document:
     return invalidateState(node, state, true, above);
 }
 
+/// `above`, an element of the document whose own node is `document`, has other
+/// values than before for its children, and nothing below it matches otherwise:
+/// its serial stands, and each child in the flat tree is resolved again at its next
+/// read (`markReader`). Whatever a child has from it is in the child's own style, so
+/// what is further below hears of it from that one, where it comes out as another
+/// (GitHub #1929). False when a child cannot be marked.
+pub fn markChildren(above: *NodeBase, document: *NodeBase) bool {
+    // (No mark below a slot leads an update to what is slotted in: it is a child of
+    // the slot's host.)
+    if (slot_helpers.slotState(above)) |slot| if (slot.assigned_nodes.items.len != 0) return false;
+    var at = if (above.is_shadow_host) (@import("../tree_helpers.zig").shadowRootForHost(above) orelse return false).firstChild() else above.firstChild();
+    while (at) |child| : (at = child.next_sibling) {
+        if (child.node_type != NodeBase.ELEMENT_NODE or !child.child_facts.styled) continue;
+        const state = element_style.existingOfNode(child) orelse continue;
+        if (!markReader(child, state, document, above)) return false;
+    }
+    return true;
+}
+
 /// `invalidate` of the element `state` is of. `above`: an ancestor that needs no
 /// mark, nor what is above it.
 fn invalidateState(node: *NodeBase, state: *element_style.ElementStyle, subject_only: bool, above: ?*NodeBase) bool {
