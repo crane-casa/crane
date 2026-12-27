@@ -47,6 +47,7 @@ const card = @import("card.zig");
 const suite = @import("suite.zig");
 const words = @import("words.zig");
 const standing = @import("standing.zig");
+const speedometer = @import("speedometer.zig");
 const counted_bar = @import("counted_bar");
 
 const W = *Io.Writer;
@@ -354,6 +355,13 @@ pub const Remark = struct {
     }
 };
 
+/// Speedometer's files: those of the Linux machine of the rounds, and those of
+/// the Mac, where Safari runs.
+pub const Speedometer = struct {
+    linux: []const speedometer.Line = &.{},
+    macos: []const speedometer.Line = &.{},
+};
+
 pub const Inputs = struct {
     /// The Linux series: round 14L on.
     linux: *const Model,
@@ -363,6 +371,8 @@ pub const Inputs = struct {
     safari: ?*const Model = null,
     /// What the latest of them says of itself, below the browsers that ran.
     week_words: ?[]const u8 = null,
+    /// Speedometer 3.1's figures, every round's (GitHub #1173).
+    speedometer: Speedometer = .{},
     /// Where the archive's page is, from this page.
     archive_href: []const u8 = "macos/",
 };
@@ -2235,7 +2245,7 @@ test "no class of the page's own is one of the site's stylesheet: its rule would
     var week: std.ArrayList(journal.Record) = .empty;
     for ([_]EngineName{ .crane, .safari }) |e| try week.append(a, try rec(a, .{ .round = 1, .name = e, .host = mac_host }));
     const safari = try report.build(a, week.items);
-    const page = (try render(a, .{ .linux = &linux, .safari = &safari }, .{})).index_html;
+    const page = (try render(a, .{ .linux = &linux, .safari = &safari, .speedometer = try speedometerOf(a) }, .{})).index_html;
     var at = std.mem.indexOf(u8, page, "<body>").?;
     var checked: usize = 0;
     while (std.mem.indexOfPos(u8, page, at, " class=\"")) |i| {
@@ -2400,7 +2410,7 @@ test "no percentage and no ratio of Crane to a browser on the page, in its head 
     var recs = try fiveBrowsers(a, 26, "2026-12-23T18:50:00Z");
     try addEngine(a, &recs, 26, "2026-12-23T18:50:00Z", .{ .crane_control, "6d1c8ba7b60" }, 7, &three);
     const m = try report.build(a, recs.items);
-    const page = (try render(a, .{ .linux = &m }, .{})).index_html;
+    const page = (try render(a, .{ .linux = &m, .speedometer = try speedometerOf(a) }, .{})).index_html;
     const body = std.mem.indexOf(u8, page, "<body>") orelse return error.NoBody;
     const text = try textOf(a, page[body..]);
     for ([_][]const u8{ "%", "×", " times less", " times more", "a share of", "a multiple of" }) |ratio| if (has(text, ratio)) {
@@ -2956,7 +2966,7 @@ test "no heading, sentence, label or text of the head names Chrome without Firef
     for (week.items) |*r| r.host = mac_host;
     const safari = try report.build(a, week.items);
     const remarks = [_]Remark{ .{ .round = 28, .day = easternDay("2026-12-25T17:00:00Z").?, .text = "Other tests ran on the same machine." }, .{ .round = 24, .day = easternDay("2026-12-20T17:00:00Z").?, .text = "The machine was off." } };
-    const page = (try render(a, .{ .linux = &linux, .safari = &safari, .remarks = &remarks }, .{})).index_html;
+    const page = (try render(a, .{ .linux = &linux, .safari = &safari, .remarks = &remarks, .speedometer = try speedometerOf(a) }, .{})).index_html;
     // Each of its sentences that is not always there is.
     const text = try textOf(a, page);
     for ([_][]const u8{ "Before round 26L the machine changed", "From round 27L on, each repeat", "From round 28L on, Crane is built with a counted profile", "round 28L: Other tests ran", "round 24L is not shown", "What changed since", "On a Mac, with Safari", "Another browser runs a test again", "Chrome runs with --no-sandbox", "Tests that a browser did not finish" }) |sentence| try expectSays(text, sentence);
@@ -3003,6 +3013,106 @@ test "what changed since the build before: one call's instructions before and no
     // A copy of the same build beside it, or none: nothing changed that it could show.
     const copy = try report.build(a, try round14L(a));
     try testing.expect(!has((try render(a, .{ .linux = &copy }, .{})).index_html, "id=\"this-round\""));
+}
+
+/// A made-up line of Speedometer's figures: two tests that ran four times,
+/// `ms` their script's part, a tenth of it the part with the drawing.
+fn speedLine(a: Allocator, round: u32, name: EngineName, version: []const u8, host: journal.Host, score: f64, ms: [2]f64) !speedometer.Line {
+    const tests = try a.alloc(speedometer.Test, 2);
+    for (tests, ms, [_][]const u8{ "TodoMVC-Vue", "Editor-TipTap" }) |*t, x, test_name| t.* = .{
+        .name = test_name,
+        .sync_ms = try a.dupe(f64, &.{ x + 90, x, x, x - 1 }),
+        .async_ms = try a.dupe(f64, &.{ x / 10, x / 10, x / 10, 1000 }),
+    };
+    return .{
+        .format = speedometer.format_name,
+        .round = round,
+        .time = "2026-12-28T10:10:00Z",
+        .host = host,
+        .engine = engineOf(name, version, sha_a),
+        .benchmark = .{ .version = "3.1", .commit = "1386415be8fef2f6b6bbdbe1828872471c5d802a" },
+        .iterations = 4,
+        .status = .ok,
+        .score = .{ .value = score, .delta = 0.3 },
+        .tests = tests,
+    };
+}
+
+/// Three rounds of it on Linux, of which the first ran Chrome and Firefox too, and a day on a Mac with Safari.
+fn speedometerOf(a: Allocator) !Speedometer {
+    return .{
+        .linux = try a.dupe(speedometer.Line, &.{
+            try speedLine(a, 26, .crane, "6d1c8ba7b60", linux_host, 15.21, .{ 48, 320 }),
+            try speedLine(a, 26, .chrome, "160.0.8195.19", linux_host, 24.62, .{ 24, 98 }),
+            try speedLine(a, 26, .firefox, "162.0", linux_host, 19.13, .{ 41, 119 }),
+            try speedLine(a, 27, .crane, "7e2d9cb8c71", linux_host, 16.04, .{ 47, 300 }),
+            try speedLine(a, 28, .crane, "8f3e0dc9d82", linux_host, 17.68, .{ 46, 210 }),
+        }),
+        .macos = try a.dupe(speedometer.Line, &.{
+            try speedLine(a, 20261228, .crane, "8f3e0dc9d82", mac_host, 22.4, .{ 30, 150 }),
+            try speedLine(a, 20261228, .chrome, "160.0.8195.19", mac_host, 41.3, .{ 12, 50 }),
+            try speedLine(a, 20261228, .firefox, "162.0", mac_host, 33.7, .{ 20, 60 }),
+            try speedLine(a, 20261228, .safari, "27.3", mac_host, 45.9, .{ 11, 45 }),
+        }),
+    };
+}
+
+test "Speedometer 3.1: each browser's score beside the round before's Crane, the script's part and the part with the drawing apart, and a row for each test (GitHub #1173)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const m = try report.build(a, (try fiveBrowsers(a, 28, "2026-12-28T10:00:00Z")).items);
+    const page = (try render(a, .{ .linux = &m, .speedometer = .{ .linux = (try speedometerOf(a)).linux } }, .{})).index_html;
+    const sec = try sectionOf(page, "speedometer");
+    const text = try textOf(a, sec);
+    try expectSays(text, "Speedometer 3.1");
+    // Longer is better here alone, and Crane does not paint: both are said.
+    try expectSays(text, "Score a longer bar is better Crane 17.7 Crane 27L 16.0 Chrome 24.6 Firefox 19.1");
+    try expectSays(text, "Crane lays a page out and does not paint it, so the script’s part is the fair comparison.");
+    // The middle of four iterations is half way between the middle two: 46 and 210 ms, 24 and 98, 41 and 119.
+    try expectSays(text, "Script 2 tests once Crane 256 ms Chrome 122 ms Firefox 160 ms");
+    try expectSays(text, "Until the page is drawn 2 tests once Crane 25.6 ms Chrome 12.2 ms Firefox 16.0 ms");
+    try expectSays(text, "TodoMVC-Vue 46.0 24.0 41.0 4.60 2.40 4.10");
+    try expectSays(text, "Editor-TipTap 210 98.0 119 21.0 9.80 11.9");
+    // What ran, how often, and of which round the browsers' figures are.
+    try expectSays(text, "Crane 8f3e0dc9d82 , Chrome 160.0.8195.19 and Firefox 162.0 ran each test 4 times; a number is the middle one.");
+    try expectSays(text, "The figures of Chrome and Firefox are of round 26L.");
+    try expectSays(text, "1386415be8fe");
+    // Nothing of a Mac that has no figures, and no section without any.
+    try testing.expect(!has(text, "Safari 27"));
+    try testing.expect(!has((try render(a, .{ .linux = &m }, .{})).index_html, "Speedometer"));
+}
+
+test "Speedometer 3.1 on a Mac: the same browsers and Safari, on the day that the Mac ran them (GitHub #1173)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const m = try report.build(a, (try fiveBrowsers(a, 28, "2026-12-28T10:00:00Z")).items);
+    const speed = try speedometerOf(a);
+    const text = try textOf(a, try sectionOf((try render(a, .{ .linux = &m, .speedometer = speed }, .{})).index_html, "speedometer"));
+    try expectSays(text, "On a Mac, with Safari");
+    try expectSays(text, "Apple M4 Pro, December 28, 2026: Crane 8f3e0dc9d82 , Chrome 160.0.8195.19, Firefox 162.0 and Safari 27.3 ran each test 4 times");
+    try expectSays(text, "Score a longer bar is better Crane 22.4 Chrome 41.3 Firefox 33.7 Safari 45.9");
+    try expectSays(text, "Script 2 tests once Crane 180 ms Chrome 62 ms Firefox 80 ms Safari 56 ms");
+    try expectSays(text, "TodoMVC-Vue 30.0 12.0 20.0 11.0 3.00 1.20 2.00 1.10");
+}
+
+test "Speedometer 3.1: a test that a browser did not finish, or that made another page, is in no sum and says so in its row (GitHub #1173)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const m = try report.build(a, (try fiveBrowsers(a, 28, "2026-12-28T10:00:00Z")).items);
+    const speed = try speedometerOf(a);
+    const lines = try a.dupe(speedometer.Line, speed.linux);
+    const crane_tests = try a.dupe(speedometer.Test, lines[4].tests);
+    crane_tests[0].message = "other elements than in Chrome and Firefox: [1], not [2]";
+    lines[4].tests = crane_tests;
+    lines[2].tests = lines[2].tests[0..1];
+    const text = try textOf(a, try sectionOf((try render(a, .{ .linux = &m, .speedometer = .{ .linux = lines } }, .{})).index_html, "speedometer"));
+    try expectSays(text, "TodoMVC-Vue another page 24.0 41.0 another page 2.40 4.10");
+    try expectSays(text, "Editor-TipTap 210 98.0 not finished 21.0 9.80 not finished");
+    // No test that all of them finished: no sums.
+    try testing.expect(!has(text, "tests once"));
 }
 
 test "the week on a Mac, where Safari runs: the browsers that ran there in totals over the tests that all of them finished, and beside each total how often each is behind another (GitHub #1639)" {
@@ -3321,9 +3431,9 @@ test "the sections in their order, and how it is measured: the runs in words, th
     var week: std.ArrayList(journal.Record) = .empty;
     for ([_]EngineName{ .crane, .safari }) |e| try week.append(a, try rec(a, .{ .round = 1, .name = e, .host = mac_host }));
     const safari = try report.build(a, week.items);
-    const page = (try render(a, .{ .linux = &linux, .safari = &safari }, .{})).index_html;
+    const page = (try render(a, .{ .linux = &linux, .safari = &safari, .speedometer = try speedometerOf(a) }, .{})).index_html;
     var last: usize = 0;
-    inline for (.{ "headline", "kinds", "progress", "behind", "round", "this-round", "safari", "method" }) |id| {
+    inline for (.{ "headline", "speedometer", "kinds", "progress", "behind", "round", "this-round", "safari", "method" }) |id| {
         const at = std.mem.indexOf(u8, page, "<section id=\"" ++ id ++ "\"") orelse return error.NoSuchSection;
         try testing.expect(at > last);
         last = at;
@@ -3342,7 +3452,7 @@ test "the page's own sentences are few and short: one line over each chart, no t
     defer arena.deinit();
     const a = arena.allocator();
     const m = try report.build(a, (try fiveBrowsers(a, 26, "2026-12-23T18:50:00Z")).items);
-    const page = (try render(a, .{ .linux = &m }, .{})).index_html;
+    const page = (try render(a, .{ .linux = &m, .speedometer = try speedometerOf(a) }, .{})).index_html;
     var captions: usize = 0;
     var at: usize = 0;
     while (std.mem.indexOfPos(u8, page, at, "<p class=\"cap\">")) |i| {
@@ -3356,7 +3466,8 @@ test "the page's own sentences are few and short: one line over each chart, no t
     }
     // One in each panel of three sections, one under the rounds, one under the method and one on Safari over the charts.
     // Where Crane is behind, a chart says how often, and there is a line where there is a list: here it is nowhere behind.
-    try testing.expectEqual(@as(usize, 3 * 4 + 3), captions);
+    // Speedometer has three: what it is, what ran, and what ran on the Mac.
+    try testing.expectEqual(@as(usize, 3 * 4 + 3 + 3), captions);
     try testing.expect(!has(page, "<details open"));
 }
 
