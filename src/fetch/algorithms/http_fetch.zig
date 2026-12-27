@@ -2371,6 +2371,7 @@ fn buildNetworkRequest(allocator: Allocator, request: *InternalRequest, added: [
         // a top-level navigation's (GH #523) and a request made while its
         // client handled user input (GH #560; `urgentStart`).
         .urgent_start = urgentStart(request),
+        .keepalive = request.keepalive,
         // The browsers' connect limit (network.backend.connect_cap_ms): the
         // operating system's own TCP timeout under Chrome's 4 minutes.
         .connect_timeout_ms = network.backend.connect_cap_ms,

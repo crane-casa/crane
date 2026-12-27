@@ -185,6 +185,9 @@ pub const NetworkRequest = struct {
     /// past its destination's six and waits ahead of the destination's
     /// other transfers (network_context.SlotClass.urgent; GH #523).
     urgent_start: bool = false,
+    /// Its client may go before it is answered (Fetch: its request's
+    /// keepalive), and it goes on: a beacon, a ping, a report.
+    keepalive: bool = false,
     /// HTTP-network fetch step 5's forceNewConnection: "obtain a connection"
     /// with new = "yes" - a new connection, never one from the pool - for
     /// HTTP-network-or-cache fetch step 17's retry of a 421 (Misdirected
