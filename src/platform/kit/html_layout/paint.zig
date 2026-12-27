@@ -640,9 +640,17 @@ pub const Painter = struct {
         const text = try self.scratch().dupe(u8, reader.text(node));
         if (text.len == 0) {
             const at: Rect = .{ .x = start, .y = baseline - font.ascent(), .height = font.ascent() + font.descent() };
-            // (`whole`: its baseline.)
-            _ = try self.askOf(node, .{ .part = .marker, .box = space.rect(at), .whole = space.rect(.{ .x = start, .y = @round(baseline) }), .viewport = self.window() });
-            return;
+            // (`whole`: its baseline. APPROXIMATION: a picture is turned with the line, as the signs are.)
+            var what: platform.BoxToPaint = .{ .part = .marker, .box = at, .whole = .{ .x = start, .y = @round(baseline) }, .viewport = self.window() };
+            if (!space.isNone()) {
+                if (space.overIsLast()) {
+                    what.box.y = -at.y - at.height;
+                    what.whole.y = what.box.y + font.ascent();
+                }
+                try self.turnTo(space);
+            }
+            _ = try self.askOf(node, what);
+            return self.alongPage(space);
         }
         var look: platform.TextLook = .{};
         if (reader.source.textLook) |ask_look| if (!ask_look(reader.source.context, node, &look)) return;
@@ -746,13 +754,16 @@ pub const Painter = struct {
     /// have them, whose tops are where the next line is (`Turn.overIsLast`): so the lines of `text`, which is one of these, are told from the other end there.
     fn alongLines(self: *Painter, space: Turn, text: *page_text.Drawn) Error!void {
         if (space.isNone()) return;
-        const is_flipped = space.overIsLast();
-        const way: Turn = if (is_flipped) .{ .crosses = true, .from_right = true } else space;
-        if (is_flipped) {
+        if (space.overIsLast()) {
             const lines = try self.scratch().dupe(@TypeOf(text.lines[0]), text.lines);
             for (lines) |*line| line.top = -line.top - line.height;
             text.lines = lines;
         }
+        return self.turnTo(space);
+    }
+
+    fn turnTo(self: *Painter, space: Turn) Error!void {
+        const way: Turn = if (space.overIsLast()) .{ .crosses = true, .from_right = true } else space;
         self.text.lies = if (!way.crosses) .level else if (way.from_below) .up else .down;
         const across = way.point(.{ .x = 1 });
         const down = way.point(.{ .y = 1 });

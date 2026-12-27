@@ -3114,7 +3114,8 @@ pub const BoxToPaint = extern struct {
         marker = 6,
         /// One border of the box's, side `side`, where it is between two cells of a table whose borders collapse: `box` is the strip that it fills.
         edge = 7,
-        /// The line between two columns of the box (`column-rule`): `box` is 0 wide in the middle of the gap, and as high as they are.
+        /// The line between two columns of the box (`column-rule`): `box` is 0 wide in the middle of the gap, and as high as they are; and 0 high where the lines go down the page, and the columns
+        /// are one below the other.
         column_rule = 8,
         /// Whether it has an outline, which is seen when all else of its stacking context is: nothing is written, and the answer is 1 for yes.
         has_outline = 9,

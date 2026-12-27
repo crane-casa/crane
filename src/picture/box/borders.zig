@@ -82,17 +82,19 @@ pub fn strip(asked: *const Asked, which: u8) Error!void {
     return drawAlong(asked, &side, which % 2 == 0);
 }
 
-/// The line between two columns (Multicol 1 4), whose middle `asked.box` is, with no width: up to the ends of the columns.
+/// The line between two columns (Multicol 1 4), whose middle `asked.box` is, with no width: up to the ends of the columns. (With no height where they are one below the other, as the lines go down.)
 pub fn columnRule(asked: *const Asked) Error!void {
     const width = switch (asked.style.get(.column_rule_width)) {
         .length => |length| length.value,
         else => return,
     };
     var it = asked.*;
-    it.box.border.x -= @floatCast(width / 2);
-    it.box.border.width = @floatCast(width);
+    const box = &it.box.border;
+    const is_level = box.height == 0 and box.width != 0;
+    if (is_level) box.y -= @floatCast(width / 2) else box.x -= @floatCast(width / 2);
+    if (is_level) box.height = @floatCast(width) else box.width = @floatCast(width);
     var side: Side = .{ .style = asked.style.keyword(.column_rule_style), .color = colors.used(asked.style, .column_rule_color) };
-    return drawAlong(&it, &side, false);
+    return drawAlong(&it, &side, is_level);
 }
 
 fn drawAlong(asked: *const Asked, given: *const Side, is_level: bool) Error!void {
