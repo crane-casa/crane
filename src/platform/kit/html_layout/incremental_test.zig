@@ -5664,6 +5664,29 @@ test "fuzz (version 32): grids among them, their tracks of every kind, their ite
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 32, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
+test "a group of options has its label again when a legend goes that had no box (GitHub #1403)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const select = try f.tree.element(body, "select", test_tree.inlineBlock());
+    try f.tree.setAttribute(select, "size", "3");
+    const group = try f.tree.element(select, "optgroup", test_tree.block());
+    f.tree.at(group).text = "XX";
+    var hidden = test_tree.block();
+    hidden.display = .{ .box = .none };
+    const legend = try f.tree.element(group, "legend", hidden);
+    const option = try f.tree.element(group, "option", test_tree.block());
+    f.tree.at(option).text = "X";
+    try f.start();
+    try f.expectWhole();
+    const without = (try f.rect(group)).height;
+    f.tree.remove(legend);
+    f.removed(group, legend);
+    f.tree.free(legend);
+    try f.expectWhole();
+    try testing.expect((try f.rect(group)).height > without);
+}
+
 test "what is written before the contents of a select that the page draws has no box while its picker is closed, and none is looked for in it again (GitHub #1403)" {
     var f = try Fixture.init();
     defer f.deinit();
