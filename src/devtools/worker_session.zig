@@ -45,6 +45,9 @@ pub const WorkerSession = struct {
     arena: ?Allocator = null,
     /// Its worker's relay. A reference.
     relay: *WorkerRelay,
+    /// What its half in a page's process is known by (GitHub #691; RemoteRenderer.attachWorker):
+    /// this one is the browser's then, and never attached. 0: none.
+    line: u64 = 0,
     id: ids.Token,
     /// The worker's thread only: attached there (its attach task ran, its
     /// detach has not).
@@ -188,6 +191,7 @@ pub const AttachTask = struct {
 
     /// Whether it was posted (false: the worker is ending).
     pub fn post(session: *WorkerSession) bool {
+        if (session.relay.remote) |remote| return remote.attachWorker(session);
         const task = session.allocator.create(AttachTask) catch return false;
         task.* = .{ .session = session.retain() };
         return session.relay.postToWorker(.{ .run = run, .drop = drop, .data = task, .source = .internal });
@@ -218,6 +222,7 @@ pub const MessageTask = struct {
     /// Whether it was posted (false: the worker is ending - its detach
     /// follows, unanswered as Chrome drops what a closing agent was sent).
     pub fn post(session: *WorkerSession, raw: []const u8) bool {
+        if (session.relay.remote) |remote| return remote.workerMessage(session, false, raw);
         const task = session.allocator.create(MessageTask) catch return false;
         const copy = session.allocator.dupe(u8, raw) catch {
             session.allocator.destroy(task);
@@ -248,6 +253,7 @@ pub const DetachTask = struct {
     session: *WorkerSession,
 
     pub fn post(session: *WorkerSession) void {
+        if (session.relay.remote) |remote| return remote.detachWorker(session);
         const task = session.allocator.create(DetachTask) catch {
             // No memory for the task: the session stays attached until its
             // worker ends; the devtools thread's reference goes now.

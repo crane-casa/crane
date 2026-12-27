@@ -175,6 +175,45 @@ test "pages in two processes have the browser's cookies and its network" {
     }
 }
 
+test "a worker of a page in a process of its own is a target: it waits for its client, answers it, and goes" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const fixture = try Fixture.start(testing.allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    const tab = try Tab.open(client, testing.allocator);
+    defer tab.deinit();
+    (try send(client, "Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true}", tab.session)).deinit();
+    try tab.expect(client, "globalThis.w = new Worker(URL.createObjectURL(new Blob(['postMessage(6 * 7); onmessage = (e) => postMessage(e.data + 1)'])));" ++
+        "globalThis.said = []; w.onmessage = (e) => said.push(e.data); 'made'", "made");
+
+    const attached = try client.waitEventOn("Target.attachedToTarget", tab.session);
+    defer attached.deinit();
+    try testing.expectEqualStrings("worker", cdp.stringAt(attached.value, "params.targetInfo.type").?);
+    try testing.expect(cdp.at(attached.value, "params.waitingForDebugger").?.bool);
+    const worker: Tab = .{ .allocator = testing.allocator, .target = &.{}, .session = @constCast(cdp.stringAt(attached.value, "params.sessionId").?) };
+    // Its script waits: what it is to say has not been said.
+    try worker.expect(client, "typeof onmessage + ' ' + (onmessage === null)", "object true");
+    try tab.expect(client, "String(said.length)", "0");
+    (try send(client, "Runtime.runIfWaitingForDebugger", "{}", worker.session)).deinit();
+    try tab.expect(client, "new Promise((r) => { const look = () => said.length > 0 ? r(said.join()) : setTimeout(look, 1); look(); })", "42");
+    try worker.expect(client, "typeof onmessage", "function");
+
+    // It ends, and its target with it.
+    try tab.expect(client, "w.terminate(), 'ended'", "ended");
+    const detached = try client.waitEventOn("Target.detachedFromTarget", tab.session);
+    defer detached.deinit();
+    try testing.expectEqualStrings(worker.session, cdp.stringAt(detached.value, "params.sessionId").?);
+
+    // One that is there when its page's process is killed ends with that, and its client hears both.
+    try tab.expect(client, "globalThis.late = new Worker(URL.createObjectURL(new Blob(['onmessage = () => {}']))), 'made'", "made");
+    const second = try client.waitEventOn("Target.attachedToTarget", tab.session);
+    defer second.deinit();
+    const session = cdp.stringAt(second.value, "params.sessionId").?;
+    platform.killPageProcess(try processOf(fixture.server, tab.target));
+    (try client.waitEventOn("Inspector.targetCrashed", session)).deinit();
+    (try client.waitEventOn("Inspector.targetCrashed", tab.session)).deinit();
+}
+
 test "a server that cannot start leaves no page's process behind" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const fixture = try Fixture.start(testing.allocator);

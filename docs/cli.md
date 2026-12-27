@@ -23,13 +23,15 @@ Ctrl-C (SIGINT), SIGTERM and SIGHUP stop it, `crane --mcp` too, and what its pag
 
 `crane --help` lists every switch:
 
-- **Chrome's:** `--remote-debugging-port`, `--remote-debugging-pipe`, `--user-data-dir`, `--proxy-server`, `--headless`, `--no-startup-window`, `--disable-back-forward-cache`, `--enable-automation`, ...
+- **Chrome's:** `--remote-debugging-port`, `--remote-debugging-pipe`, `--user-data-dir`, `--proxy-server`, `--headless`, `--no-startup-window`, `--disable-back-forward-cache`, `--process-per-tab`, `--enable-automation`, ...
 - **chrome-devtools-mcp's:** `--slim`, `--categoryNetworkMocks`, `--memoryDebugging`, `--workspace`, `--isolated`, `--viewport`, ...
 - **Crane's:** `--mcp`, `--mcp-port`, `--mcp-host`, `--mcp-tls`, `--mcp-token-file`, `--user-agent`, `--ca-bundle`, `--download-path`, `--max-downloads`, `--max-download-bytes`, `--enable-test-utils`, `--check-leaks`.
 
 `--user-data-dir=<directory>` keeps what pages store - cookies, `localStorage`, databases, caches - for the next start on the same directory. One Crane at a time has it open; a second one says so and ends. A newer Crane and an older one can use a directory by turns, as after `--rollback`, as long as both keep it in the same form. The directory's file `CRANE_VERSION` says the form, on its first line, and which Crane used it last. **A Crane that does not know the form does not start on that directory and changes nothing in it:** it would take the newer one's cookies for damaged ones. It says which Crane it was. Give the older one a directory of its own.
 
 `--disable-back-forward-cache` keeps no page in the back/forward cache, in every Browser crane makes (each CDP or MCP browser context's too): a page left is destroyed, and going back loads it again, its `notRestoredReasons` saying `masked`, as in Chrome. Without it a Browser keeps up to 8 pages its tabs left, for 600 s, and gives them back under memory pressure (all at the OS's critical level, all but 3 at its warning). A crawler or an agent that never goes back can turn it off to save that memory; Playwright launches Chrome with it.
+
+`--process-per-tab` runs every tab in a process of its own, with the popups that can reach it. What ends that process - a fault of Crane's, the system's memory killer, `kill -9` - ends that tab and no other: its client hears `Inspector.targetCrashed`, `Page.reload` brings it back, and the other tabs and every connection go on. The switch is Chrome's, and off by default while it is being built ([the design](research/a-process-for-each-page.md)): the tabs of a browser context share their cookies and the network, not yet their `localStorage` and other stores, and `--html-dump` takes no `--json`, `--html-markdown-negotiate` or `--html-markdown-alternate` with it.
 
 `--enable-automation` tells every page that a program runs the browser: `navigator.webdriver` is true, where it is false by default. Puppeteer passes it to a browser that it launches. Playwright does not: it starts the browser with `--remote-debugging-pipe`, which leaves it false here, as a port does (Chrome says true for a pipe). A DevTools or MCP client does not turn it on by itself, and a WebDriver session turns it on while it lasts.
 

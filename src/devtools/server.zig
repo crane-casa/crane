@@ -68,7 +68,7 @@ pub const FetchDevtoolsHandlers = struct {
 /// Every Fetch command of a shared or service worker's session, answered on
 /// the devtools thread (domains/fetch.zig WorkerHandlers; lane cdpworker1
 /// F3c2a).
-const FetchWorkerHandlers = @import("domains/fetch.zig").WorkerHandlers;
+pub const FetchWorkerHandlers = @import("domains/fetch.zig").WorkerHandlers;
 
 /// Runtime.terminateExecution on a page's session, answered on the devtools
 /// thread (domains/runtime.zig).
@@ -357,7 +357,7 @@ pub const Server = struct {
         // with none, it keeps that one Browser (lane conc1 B2).
         if (options.default_profile) |profile| {
             default_context.profile = profile;
-            default_context.limit = host_bridge.RendererPool.limitOf(options.renderer_limit);
+            default_context.limit = self.rendererLimit();
             // The workers its Profile hosts are this context's targets (lane
             // conc1 B6a-1, [ruling conc1-47]): its door on the Profile's
             // scope (WorkerDoor.installOnProfile).
@@ -939,6 +939,12 @@ pub const Server = struct {
     fn joinRenderer(self: *Server, remote: *RemoteRenderer) void {
         const at = std.mem.indexOfScalar(*RemoteRenderer, self.renderers.items, remote) orelse return;
         self.renderers.swapRemove(at).join();
+    }
+
+    /// How many renderers a browser context may have (Options.renderer_limit).
+    pub fn rendererLimit(self: *const Server) u32 {
+        if (self.options.page_processes != null) return host_bridge.RendererPool.processLimitOf(self.options.renderer_limit);
+        return host_bridge.RendererPool.limitOf(self.options.renderer_limit);
     }
 
     /// The browser context `id` names (null: the default one): its first
@@ -1856,6 +1862,7 @@ pub const Server = struct {
                 }
             }
             c.door.setWaiters(tabs.items, shared, service, origins.items);
+            if (c.side.remote) |remote| remote.tell(.{ .worker_waiters = .{ .tabs = tabs.items, .shared = shared, .service = service, .origins = origins.items } }) catch {};
         }
     }
 
@@ -2338,6 +2345,10 @@ pub const Server = struct {
             // session has no Fetch domain: its worker answers "'Fetch.x'
             // wasn't found" (ruling cdpworker1-9, amended).
             if (std.mem.eql(u8, domain, "Fetch") and half.relay.kind != .dedicated) {
+                if (half.relay.remote) |remote| {
+                    _ = remote.workerMessage(half, true, raw);
+                    return;
+                }
                 return dispatch.dispatch(FetchWorkerHandlers, session, arena, &command);
             }
             _ = worker_session.MessageTask.post(half, raw);

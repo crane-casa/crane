@@ -19,6 +19,8 @@ const fetch = @import("fetch");
 const NetworkContext = fetch.network.NetworkContext;
 
 pub const TabId = host_bridge.TabId;
+const WorkerDoor = @import("worker_relay.zig").WorkerDoor;
+const WorkerKind = @import("html").worker_inspection.Kind;
 
 /// A session's number between the two processes, or that of one command whose
 /// answer the browser waits for (`Answer`).
@@ -142,6 +144,19 @@ pub const ToPage = union(enum) {
     /// (browser_side.ReviveReloadTask). A line of 0: the session has gone.
     revive: struct { tab: TabId, line: Line, command: i64, reloads: bool },
 
+    /// A worker's session, as `attach` is a page's. The page's process has given the worker its
+    /// number.
+    attach_worker: struct { line: Line, session_id: []const u8, worker: u64, is_local: bool },
+    /// `at_once`: a request that the session held is decided, on the thread that reads.
+    worker_message: struct { line: Line, at_once: bool, raw: []const u8 },
+    detach_worker: Line,
+    /// No client keeps the worker from its script any more.
+    release_worker: u64,
+    /// A client ended it (Target.closeTarget).
+    close_worker: u64,
+    /// How many sessions will wait for a new worker (WorkerDoor.setWaiters).
+    worker_waiters: struct { tabs: []const WorkerDoor.TabWaiters, shared: u32, service: u32, origins: []const []const u8 },
+
     /// Say when the page's thread comes to this (`ToBrowser.passed`), ahead of what
     /// its page has queued.
     marker: u64,
@@ -202,6 +217,12 @@ pub const ToBrowser = union(enum) {
     run_if_waiting: struct { tab: TabId, session_id: [32]u8 },
     dialog_opening: TabId,
     dialog_closed: TabId,
+
+    /// Its workers (worker_relay.WorkerEvent), each by a number that it has from here on.
+    worker_created: struct { worker: u64, kind: WorkerKind, tab: TabId, frame: u64, parent: u64, url: []const u8, target_id: [32]u8 },
+    worker_started: struct { worker: u64, url: []const u8, held: bool },
+    worker_runs_if_waiting: struct { worker: u64, session_id: [32]u8 },
+    worker_destroyed: u64,
 };
 
 test "a configuration crosses whole" {

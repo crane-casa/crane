@@ -32,6 +32,10 @@ const targets = @import("targets.zig");
 const json_rpc = @import("json_rpc.zig");
 const fetch_interception = @import("fetch_interception.zig");
 const worker_relay = @import("worker_relay.zig");
+const worker_session = @import("worker_session.zig");
+const worker_fetch_observer = @import("worker_fetch_observer.zig");
+const WorkerRelay = worker_relay.WorkerRelay;
+const WorkerSession = worker_session.WorkerSession;
 const BrowserSide = browser_side.BrowserSide;
 const PageSession = @import("page_session.zig").PageSession;
 const Line = messages.Line;
@@ -105,6 +109,12 @@ const RendererProcess = struct {
     door: ?*worker_relay.WorkerDoor = null,
     /// The sessions attached here, by the browser's numbers for them. The reading thread's.
     sessions: std.AutoHashMapUnmanaged(Line, *PageSession) = .empty,
+    /// The same of its workers' sessions, each a reference.
+    worker_sessions: std.AutoHashMapUnmanaged(Line, *WorkerSession) = .empty,
+    /// The workers that the browser knows of, by the number that it has for each
+    /// (WorkerRelay.id), each a reference. Any thread, under `workers_lock`.
+    workers: std.AutoHashMapUnmanaged(u64, *WorkerRelay) = .empty,
+    workers_lock: std.Io.Mutex = .init,
 
     /// The asking ends of what the browser's process has.
     const Shared = struct {
@@ -141,10 +151,16 @@ const RendererProcess = struct {
         var each = self.sessions.valueIterator();
         while (each.next()) |session| if (!session.*.attached) session.*.discard();
         self.sessions.deinit(self.allocator);
+        var halves = self.worker_sessions.valueIterator();
+        while (halves.next()) |half| half.*.release();
+        self.worker_sessions.deinit(self.allocator);
         if (self.door) |door| {
             door.close();
             door.release();
         }
+        var relays = self.workers.valueIterator();
+        while (relays.next()) |relay| relay.*.release();
+        self.workers.deinit(self.allocator);
         if (self.side) |side| side.release();
         if (self.fetches) |fetches| fetches.release();
         self.nobody.release();
@@ -237,6 +253,33 @@ const RendererProcess = struct {
             },
             .revive => |r| browser_side.ReviveReloadTask.post(side, r.tab, self.sessions.get(r.line), r.command, r.reloads) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory,
 
+            .attach_worker => |a| try self.attachWorker(a.line, a.session_id, a.worker, a.is_local),
+            .worker_message => |m| {
+                const half = self.worker_sessions.get(m.line) orelse return;
+                if (!m.at_once) {
+                    // (Not taken: the worker is ending, and its detach follows.)
+                    _ = worker_session.MessageTask.post(half, m.raw);
+                    return;
+                }
+                const arena = arena_state.allocator();
+                const command = try commandOf(m.raw, arena) orelse return;
+                var one: targets.Session = .{ .id = half.id, .implicit = false, .kind = .worker, .connection_id = 0, .link = half.link, .worker = half, .server = self };
+                dispatch.dispatch(server.FetchWorkerHandlers, &one, arena, &command);
+            },
+            .detach_worker => |line| if (self.worker_sessions.fetchRemove(line)) |half| {
+                worker_fetch_observer.disable(half.value);
+                worker_session.DetachTask.post(half.value);
+            },
+            .release_worker => |worker| if (self.workerOf(worker)) |relay| {
+                defer relay.release();
+                relay.releaseHold();
+            },
+            .close_worker => |worker| if (self.workerOf(worker)) |relay| {
+                defer relay.release();
+                relay.closeWorker();
+            },
+            .worker_waiters => |w| self.door.?.setWaiters(w.tabs, w.shared, w.service, w.origins),
+
             .marker => |number| try Marker.post(self, host, number),
             .abort_script => |tab| host_bridge.abortTabScript(host, tab),
             .renew_abort => |tab| _ = host_bridge.renewTabAbort(host, tab),
@@ -273,22 +316,94 @@ const RendererProcess = struct {
     /// One of `AtOnce`'s commands, by the handlers that the devtools thread has for it. They
     /// know a session by its target, so this has one for the call.
     fn answerAtOnce(self: *RendererProcess, side: *BrowserSide, session: *PageSession, raw: []const u8, arena: Allocator) Allocator.Error!void {
-        const command = switch (json_rpc.parse(arena, raw) catch return error.OutOfMemory) {
-            // The browser's process has read it already.
-            .failure => return,
-            .command => |command| command,
-        };
+        const command = try commandOf(raw, arena) orelse return;
         var context: targets.Context = .{ .id = .{ .text = side.context_id }, .host = side.host, .side = side, .owned = false, .door = self.door.? };
         var target: targets.Target = .{ .id = session.target_id, .type = .page, .context = &context, .tab = session.tab, .url = &.{}, .title = &.{}, .window_id = 0 };
         var half: targets.Session = .{ .id = .{ .text = session.link.id_buffer }, .implicit = false, .kind = .page, .connection_id = 0, .link = session.link, .target = &target, .page = session, .server = self };
         dispatch.dispatch(AtOnce, &half, arena, &command);
     }
 
-    /// The page's workers are no targets of the browser's yet: none waits for a client.
-    /// TODO(#691, workers as targets).
+    /// Null: it is none, which the browser's process has seen already.
+    fn commandOf(raw: []const u8, arena: Allocator) Allocator.Error!?json_rpc.Command {
+        return switch (json_rpc.parse(arena, raw) catch return error.OutOfMemory) {
+            .failure => null,
+            .command => |command| command,
+        };
+    }
+
+    fn attachWorker(self: *RendererProcess, line: Line, session_id: []const u8, worker: u64, is_local: bool) ipc.wire.Error!void {
+        const id = ids.Token.parse(session_id) orelse return error.Malformed;
+        // It has ended meanwhile, and the browser hears of that.
+        const relay = self.workerOf(worker) orelse return;
+        defer relay.release();
+        try self.worker_sessions.ensureUnusedCapacity(self.allocator, 1);
+        const link = try self.linkOf(line, session_id, is_local);
+        defer link.release();
+        const half: *WorkerSession = try .allocate(self.allocator, link, relay, id);
+        self.worker_sessions.putAssumeCapacity(line, half);
+        _ = worker_session.AttachTask.post(half);
+    }
+
+    /// The worker that the browser calls `worker`: a reference.
+    fn workerOf(self: *RendererProcess, worker: u64) ?*WorkerRelay {
+        std.Io.Threaded.mutexLockUncancelable(&self.workers_lock);
+        defer std.Io.Threaded.mutexUnlock(&self.workers_lock);
+        return if (self.workers.get(worker)) |relay| relay.retain() else null;
+    }
+
+    /// The door's sink (worker_relay.EventSink), on the worker's thread as a rule: what the
+    /// devtools thread hears of a worker in one process.
     fn postWorkerEvent(context: *anyopaque, event: worker_relay.WorkerEvent) void {
         const self: *RendererProcess = @ptrCast(@alignCast(context));
-        event.drop(self.allocator);
+        switch (event) {
+            .created => |relay| {
+                const kept = kept: {
+                    std.Io.Threaded.mutexLockUncancelable(&self.workers_lock);
+                    defer std.Io.Threaded.mutexUnlock(&self.workers_lock);
+                    self.workers.put(self.allocator, relay.id, relay) catch break :kept false;
+                    break :kept true;
+                };
+                // No memory: it runs, and is no target.
+                if (!kept) return relay.release();
+                self.tell(.{ .worker_created = .{
+                    .worker = relay.id,
+                    .kind = relay.kind,
+                    .tab = relay.tab,
+                    .frame = relay.frame,
+                    .parent = relay.parent,
+                    .url = relay.script_url,
+                    .target_id = relay.target_id.?.text,
+                } });
+            },
+            .started => |e| {
+                defer e.relay.release();
+                defer e.relay.allocator.free(e.url);
+                if (self.isKnown(e.relay)) return self.tell(.{ .worker_started = .{ .worker = e.relay.id, .url = e.url, .held = e.held } });
+                if (e.held) e.relay.releaseHold();
+            },
+            .run_if_waiting => |e| {
+                defer e.relay.release();
+                if (self.isKnown(e.relay)) self.tell(.{ .worker_runs_if_waiting = .{ .worker = e.relay.id, .session_id = e.session_id } });
+            },
+            .destroyed => |relay| {
+                defer relay.release();
+                const known = known: {
+                    std.Io.Threaded.mutexLockUncancelable(&self.workers_lock);
+                    defer std.Io.Threaded.mutexUnlock(&self.workers_lock);
+                    break :known self.workers.fetchRemove(relay.id);
+                };
+                if (known) |one| {
+                    self.tell(.{ .worker_destroyed = relay.id });
+                    one.value.release();
+                }
+            },
+        }
+    }
+
+    fn isKnown(self: *RendererProcess, relay: *WorkerRelay) bool {
+        std.Io.Threaded.mutexLockUncancelable(&self.workers_lock);
+        defer std.Io.Threaded.mutexUnlock(&self.workers_lock);
+        return self.workers.contains(relay.id);
     }
 
     fn window(self: *RendererProcess, side: *BrowserSide, answer: messages.Answer, tab: host_bridge.TabId, window_id: i64, what: messages.ToPage.Window) Allocator.Error!void {
