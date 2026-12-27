@@ -89,10 +89,10 @@ pub fn columnRule(asked: *const Asked) Error!void {
         else => return,
     };
     var it = asked.*;
-    const box = &it.box.border;
-    const is_level = box.height == 0 and box.width != 0;
-    if (is_level) box.y -= @floatCast(width / 2) else box.x -= @floatCast(width / 2);
-    if (is_level) box.height = @floatCast(width) else box.width = @floatCast(width);
+    const at = &it.box.border;
+    const is_level = at.height == 0 and at.width != 0;
+    if (is_level) at.y -= @floatCast(width / 2) else at.x -= @floatCast(width / 2);
+    if (is_level) at.height = @floatCast(width) else at.width = @floatCast(width);
     var side: Side = .{ .style = asked.style.keyword(.column_rule_style), .color = colors.used(asked.style, .column_rule_color) };
     return drawAlong(&it, &side, is_level);
 }
