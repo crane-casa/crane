@@ -4411,6 +4411,24 @@ pub fn build(b: *std.Build) void {
         b.top_level_steps.get("test-launcher").?.step.dependOn(&run_poisoning_tests.step);
     }
 
+    // The table that std.debug follows a stack by (tests/test_runner/
+    // unwind_table.zig): made as std.debug makes it, for this very program,
+    // and given to it by the Crane test runner before the first test.
+    {
+        const table_tests = b.addTest(.{
+            .name = "test_runner-unwind_table",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tests/test_runner/unwind_table.zig"),
+                .target = target,
+                .optimize = optimize,
+            }),
+        });
+        const run_table_tests = addSuiteRun(b, launch, table_tests, "test_runner-unwind_table", null);
+        addTestVerify(b, launch, table_tests, "test_runner-unwind_table", "tests/test_runner", &.{"unwind_table.zig"});
+        if (spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) test_step.dependOn(&run_table_tests.step);
+        b.top_level_steps.get("test-launcher").?.step.dependOn(&run_table_tests.step);
+    }
+
     // What -Dtarget can build without running anything there: the artifacts
     // that link no engine are built (the image codecs, the platform
     // conformance tests); those that link the engine (crane, wpt_runner) are
