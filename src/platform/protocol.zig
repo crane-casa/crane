@@ -3002,6 +3002,9 @@ pub const LayoutSource = extern struct {
     paint: ?*const fn (context: ?*anyopaque, node: LayoutNode, what: *const BoxToPaint, to: *display_list.Builder) callconv(.c) i32 = null,
     /// How the letters look that `node` shows, a Text or a box with generated text; false where nobody sees them (`visibility`). Asked as `paint` is. Optional: black.
     textLook: ?*const fn (context: ?*anyopaque, node: LayoutNode, out: *TextLook) callconv(.c) bool = null,
+    /// The ::marker of list item `node`, `none` for one without: `children` leaves out one that stands outside of the item and moves nothing in it. Its style, its text and
+    /// what `paint` has for it are asked as those of any node. Asked as `paint` is. Optional.
+    markerOf: ?*const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) LayoutNode = null,
     /// What a control says that `text` does not have: the hint in an empty field, the option that a drop-down box shows, the date in a field for one. False: nothing. It stands
     /// in the control's line (`textPlace`), in its own letters. Asked as `paint` is. Optional.
     controlLabel: ?*const fn (context: ?*anyopaque, node: LayoutNode, out: *ControlLabel) callconv(.c) bool = null,
@@ -3026,6 +3029,10 @@ pub const BoxToPaint = extern struct {
     whole: Rect,
     /// The window, which a fixed background stays with.
     viewport: Rect,
+    /// Where nothing of the borders is seen: behind the legend of a fieldset (HTML 15.3.12). Of no width: nowhere.
+    gap: Rect = .{},
+    /// Of a picture in what is generated, `contents` of a pseudo-element: which of its pictures (LayoutStyle.pictures).
+    picture: u32 = 0,
 
     pub const Part = enum(u8) {
         /// The background of the whole page (CSS Backgrounds 3 2.11.1), of the root's box: `box` is all of the canvas, `whole` the root's own box.

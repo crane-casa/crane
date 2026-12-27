@@ -101,12 +101,12 @@ pub const Painter = struct {
         // (What is not seen itself may have something in it that is, which is another box.)
         const is_group = box.kind != .text and box.style.stacks;
         if (box.style.visibility != .visible and !is_group) return;
-        if (self.tree.any_moved and self.matrices().isTurnedAway(index)) return;
+        if (self.tree.any_moved and self.isTurnedAway(index)) return;
         try self.open(try self.under(index));
         if (box.style.visibility != .visible) return;
         if (box.kind == .text) return self.letters(index);
-        // (An anonymous box is no element: nothing is seen of it.)
-        if (box.node.id == 0) return;
+        // (An anonymous box is no element: nothing is seen of it, but for a picture in what is generated.)
+        if (box.node.id == 0) return if (box.replaced == .image) self.generatedPicture(index);
         try self.decorate(index, .box);
         if (box.style.display.list_item) try self.marker(index);
         if (box.replaced != .no) {
@@ -114,6 +114,14 @@ pub const Painter = struct {
             if (box.replaced.isControl()) try self.controlText(index);
         }
         try self.outlines.append(self.scratch(), index);
+    }
+
+    /// Whether the box, or one that it is in, shows its back and says that nothing is seen there.
+    fn isTurnedAway(self: *const Painter, index: Index) bool {
+        const all = self.matrices();
+        var at = index;
+        while (at != box_tree.none) : (at = self.tree.get(at).parent) if (self.tree.get(at).kind != .text and all.isTurnedAway(at)) return true;
+        return false;
     }
 
     // Where it is.
@@ -137,9 +145,17 @@ pub const Painter = struct {
     fn decorate(self: *Painter, index: Index, part: platform.BoxToPaint.Part) Error!void {
         const box = self.tree.get(index);
         if (box.kind != .inline_box and self.tree.piecesOf(index) == null) {
-            const place = try self.placeOf(index);
-            _ = try self.ask(index, part, place, .{ .whole = place });
-            return;
+            var place = try self.placeOf(index);
+            var gap: Rect = .{};
+            const legend = self.tree.legendOf(index);
+            if (legend != box_tree.none) {
+                // HTML 15.3.12: the border begins in the middle of the legend, and none of it is seen behind that.
+                gap = try self.placeOf(legend);
+                const down = @max(0, gap.y + gap.height / 2 - place.y - box.border()[0] / 2);
+                place.y += down;
+                place.height = @max(0, place.height - down);
+            }
+            return self.end(index, try self.ask(index, part, place, .{ .whole = place, .gap = gap }));
         }
         const on_lines = box.kind == .inline_box;
         const pieces = try fragments.placesOf(self.tree, self.frame, index, self.scratch());
@@ -157,11 +173,37 @@ pub const Painter = struct {
             if (i >= shown) continue;
             const is_first = i == 0;
             const is_last = i + 1 == pieces.len;
-            _ = try self.ask(index, part, piece, .{ .whole = whole, .begins = if (is_turned) is_last else is_first, .ends = if (is_turned) is_first else is_last, .on_lines = on_lines });
+            try self.end(index, try self.ask(index, part, piece, .{ .whole = whole, .begins = if (is_turned) is_last else is_first, .ends = if (is_turned) is_first else is_last, .on_lines = on_lines }));
         }
     }
 
-    const Piece = struct { whole: Rect, begins: bool = true, ends: bool = true, on_lines: bool = false };
+    /// Closes what the source left open: the letters of the box cut out what it painted there (`background-clip: text`).
+    fn end(self: *Painter, index: Index, opened: u32) Error!void {
+        if (opened == 0) return;
+        const tree = self.tree;
+        const asked: page_text.Asked = .{ .tree = tree, .frame = self.frame, .reader = self.reader };
+        var at = index;
+        walk: while (true) {
+            const box = tree.get(at);
+            if (box.kind == .text and box.style.visibility == .visible) {
+                const font: text_metrics.Font = .of(box.style);
+                var text: page_text.Drawn = try .of(asked, at);
+                try self.lettersIn(&text, &font, box.style, &.{}, .{});
+            }
+            if (box.first_child != box_tree.none) {
+                at = box.first_child;
+                continue;
+            }
+            while (at == index or tree.get(at).next_sibling == box_tree.none) {
+                if (at == index) break :walk;
+                at = tree.get(at).parent;
+            }
+            at = tree.get(at).next_sibling;
+        }
+        for (0..opened) |_| try self.to.pop();
+    }
+
+    const Piece = struct { whole: Rect, begins: bool = true, ends: bool = true, on_lines: bool = false, gap: Rect = .{} };
 
     /// How many commands the source left open.
     fn ask(self: *Painter, index: Index, part: platform.BoxToPaint.Part, place: Rect, piece: Piece) Error!u32 {
@@ -176,6 +218,7 @@ pub const Painter = struct {
             .begins = piece.begins,
             .ends = piece.ends,
             .on_lines = piece.on_lines,
+            .gap = piece.gap,
             .viewport = self.window(),
         };
         return self.askOf(box.node, what);
@@ -231,7 +274,7 @@ pub const Painter = struct {
                 }
                 try out.append(allocator, .{ .kind = .transform, .box = outer });
             }
-            if (box.style.stacks and box.node.id != 0) {
+            if ((box.style.stacks or box.out_of_flow.isPositioned()) and box.node.id != 0) {
                 if (box.holdsFixed()) {
                     try out.appendSlice(allocator, loose.items);
                     loose.clearRetainingCapacity();
@@ -314,14 +357,29 @@ pub const Painter = struct {
         return self.to.add(.clip_rect, clip);
     }
 
+    /// A picture in the `content` of a pseudo-element, or its marker's (box_tree.zig `write`).
+    fn generatedPicture(self: *Painter, index: Index) Error!void {
+        const parent = self.tree.get(index).parent;
+        const node = self.tree.get(parent).node;
+        if (node.id == 0) return;
+        var which: u32 = 0;
+        var it = self.tree.children(parent);
+        while (it.next()) |child| {
+            if (child == index) break;
+            if (self.tree.get(child).replaced == .image) which += 1;
+        }
+        const place = try self.placeOf(index);
+        _ = try self.askOf(node, .{ .part = .contents, .box = place, .whole = place, .viewport = self.window(), .picture = which });
+    }
+
     // What stands beside a list item, and in a control.
 
     /// The marker that stands outside of list item `index`, which has no box (box_tree.zig): on the baseline of the item's first line, up to where that begins.
     fn marker(self: *Painter, index: Index) Error!void {
         const reader = self.reader;
-        const node = for (try reader.children(self.tree.get(index).node)) |child| {
-            if (reader.kind(child) == .marker) break child;
-        } else return;
+        const ask_marker = reader.source.markerOf orelse return;
+        const node = ask_marker(reader.source.context, self.tree.get(index).node);
+        if (node.id == 0) return;
         const style = try self.scratch().create(platform.LayoutStyle);
         style.* = .{};
         if (!reader.style(node, style) or style.list_style_position != .outside or style.display.box == .none) return;

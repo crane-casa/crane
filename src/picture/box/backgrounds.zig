@@ -19,8 +19,39 @@ const Shapes = shapes.Shapes;
 const Value = css.style_values.Value;
 const layers = css.image_layers;
 
+/// Under the border, but for what is seen through the letters alone (`throughLetters`).
 pub fn box(asked: *const Asked, own: *const Shapes) Error!void {
     return paint(asked, own, null);
+}
+
+/// Whether a layer is seen through the letters of the box alone (Backgrounds 4 2.8, `background-clip: text`).
+pub fn hasLetters(asked: *const Asked) bool {
+    const given = asked.style.get(.background_clip);
+    for (0..layers.count(given)) |i| if (isText(layers.at(given, i))) return true;
+    return false;
+}
+
+fn isText(value: Value) bool {
+    return value == .image_keyword and (value.image_keyword == .text or value.image_keyword == .border_area_text);
+}
+
+/// Those layers: on a sheet that the letters cut out, which the caller draws on another one in it.
+pub fn throughLetters(asked: *const Asked) Error!void {
+    const own = try Shapes.of(asked);
+    const style = asked.style;
+    const given = style.get(.background_image);
+    const clips = style.get(.background_clip);
+    const count = layers.count(given);
+    const color = colors.used(style, .background_color);
+    if (color.alpha > 0 and isText(layers.atUsed(clips, count - 1))) try shapes.fill(asked.to, own.border, .of(color));
+    if (given == .keyword) return;
+    var i = count;
+    while (i != 0) {
+        i -= 1;
+        if (!isText(layers.atUsed(clips, i))) continue;
+        const image = try Image.of(asked, layers.at(given, i)) orelse continue;
+        try layer(asked, &own, &image, i, null, own.border, &background);
+    }
 }
 
 /// 2.11.1: the root's "is used for the canvas": over all of it, and its images placed by the root's box.
@@ -44,7 +75,7 @@ fn paint(asked: *const Asked, own: *const Shapes, all: ?dl.Rect) Error!void {
         const image = try Image.of(asked, layers.at(given, i)) orelse continue;
         const mode = effectModeOf(layers.atUsed(style.get(.background_blend_mode), i));
         if (mode != .normal) try asked.to.add(.layer, .{ .bounds = all orelse own.border.rect, .mode = mode });
-        try layer(asked, own, &image, i, all);
+        if (clipOf(own, layers.atUsed(style.get(.background_clip), i), all)) |shape| try layer(asked, own, &image, i, all, shape, &background);
         if (mode != .normal) try asked.to.pop();
     }
 }
@@ -66,25 +97,56 @@ fn clipOf(own: *const Shapes, value: Value, all: ?dl.Rect) ?dl.RoundRect {
     };
 }
 
-fn layer(asked: *const Asked, own: *const Shapes, image: *const Image, i: usize, all: ?dl.Rect) Error!void {
+/// The longhands that say where a layer is: a background's, or a mask's.
+const Where = struct { size: Longhand, repeat: Longhand, origin: Longhand, x: Longhand, y: ?Longhand, attachment: ?Longhand };
+const background: Where = .{ .size = .background_size, .repeat = .background_repeat, .origin = .background_origin, .x = .background_position_x, .y = .background_position_y, .attachment = .background_attachment };
+const mask_layer: Where = .{ .size = .mask_size, .repeat = .mask_repeat, .origin = .mask_origin, .x = .mask_position, .y = null, .attachment = null };
+
+fn layer(asked: *const Asked, own: *const Shapes, image: *const Image, i: usize, all: ?dl.Rect, shape: dl.RoundRect, where: *const Where) Error!void {
+    _ = all;
     const style = asked.style;
-    const shape = clipOf(own, layers.atUsed(style.get(.background_clip), i), all) orelse return;
     if (shape.rect.width <= 0 or shape.rect.height <= 0) return;
     // 2.5, 2.6: what it is placed in.
-    const attachment = layers.atUsed(style.get(.background_attachment), i);
+    const attachment: Value = if (where.attachment) |longhand| layers.atUsed(style.get(longhand), i) else .{ .image_keyword = .scroll };
     const is_fixed = attachment == .image_keyword and attachment.image_keyword == .fixed;
-    const origin = layers.atUsed(style.get(.background_origin), i);
+    const origin = layers.atUsed(style.get(where.origin), i);
     const area = onPixels(if (is_fixed) asked.box.window else switch (if (origin == .image_keyword) origin.image_keyword else .padding_box) {
-        .border_box => own.border.rect,
-        .content_box => own.content.rect,
+        .border_box, .stroke_box, .view_box => own.border.rect,
+        .content_box, .fill_box => own.content.rect,
         else => own.padding.rect,
     });
     const placed = try Placed.of(asked, image, .{
-        .size = layers.atUsed(style.get(.background_size), i),
-        .repeat = layers.atUsed(style.get(.background_repeat), i),
-        .position = .{ layers.atUsed(style.get(.background_position_x), i), layers.atUsed(style.get(.background_position_y), i) },
+        .size = layers.atUsed(style.get(where.size), i),
+        .repeat = layers.atUsed(style.get(where.repeat), i),
+        .position = if (where.y) |y| .{ layers.atUsed(style.get(where.x), i), layers.atUsed(style.get(y), i) } else @splat(layers.atUsed(style.get(where.x), i)),
     }, area) orelse return;
     return placed.paint(asked, image, shape);
+}
+
+/// Whether the box has a mask (Masking 1 7) that this can draw.
+pub fn hasMask(asked: *const Asked) bool {
+    return asked.style.get(.mask_image) != .keyword;
+}
+
+/// The layers of its mask, each where it is, on the sheet that is open: what is on it then is what stays of the box.
+///
+/// APPROXIMATION: they are put on one another as `mask-composite: add` says, and a picture counts by its alpha, as `mask-mode: match-source` has it for each that is no `mask` element.
+pub fn mask(asked: *const Asked) Error!void {
+    const own = try Shapes.of(asked);
+    const style = asked.style;
+    const given = style.get(.mask_image);
+    var i = layers.count(given);
+    while (i != 0) {
+        i -= 1;
+        const image = try Image.of(asked, layers.at(given, i)) orelse continue;
+        const clip = layers.atUsed(style.get(.mask_clip), i);
+        const shape = if (clip == .image_keyword) switch (clip.image_keyword) {
+            .padding_box => own.padding,
+            .content_box, .fill_box => own.content,
+            else => own.border,
+        } else own.border;
+        try layer(asked, &own, &image, i, null, shape, &mask_layer);
+    }
 }
 
 /// The sides of a box are on whole pixels, and what is placed in it is with them.
@@ -136,6 +198,9 @@ pub const Placed = struct {
         for (&at, &step, repeats, says.position, 0..) |*to, *between, how, position, axis| {
             to.* = if (position == .image_axis) switch (position.image_axis.data) {
                 .computed => |*offset| try gradients.offsetOf(asked, offset, own[axis] - size[axis]),
+                .specified => 0,
+            } else if (position == .image_position) switch (position.image_position.data) {
+                .computed => |*both| try gradients.offsetOf(asked, &both[axis], own[axis] - size[axis]),
                 .specified => 0,
             } else try lengths.of(asked.scratch, position, own[axis] - size[axis]) orelse 0;
             between.* = if (how == .no_repeat) 0 else size[axis];

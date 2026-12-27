@@ -171,10 +171,16 @@ const Input = struct {
     }
 };
 
+/// Room for `len` bytes of a file, where `read` can have its numbers in place; the caller frees it.
+pub fn roomFor(allocator: Allocator, len: usize) Allocator.Error![]align(8) u8 {
+    const memory = allocator.rawAlloc(len, .@"8", @returnAddress()) orelse return error.OutOfMemory;
+    return @alignCast(memory[0..len]);
+}
+
 const testing = std.testing;
 
 fn bytesOf(allocator: Allocator, list: *const List) ![]align(8) u8 {
-    const bytes = try allocator.alignedAlloc(u8, .@"8", @intCast(lengthOf(list)));
+    const bytes = try roomFor(allocator, @intCast(lengthOf(list)));
     errdefer allocator.free(bytes);
     var out: std.Io.Writer = .fixed(bytes);
     try write(list, &out);
@@ -219,7 +225,7 @@ test "a file with any of its bytes wrong is refused, or is a good list; one that
         defer made.deinit();
         const right = try bytesOf(allocator, &made.list);
         defer allocator.free(right);
-        const bytes = try allocator.alignedAlloc(u8, .@"8", right.len + 8);
+        const bytes = try roomFor(allocator, right.len + 8);
         defer allocator.free(bytes);
         @memcpy(bytes[0..right.len], right);
         @memset(bytes[right.len..], 0);
