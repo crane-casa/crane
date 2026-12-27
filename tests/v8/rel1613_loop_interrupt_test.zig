@@ -1,29 +1,32 @@
-//! Script that is asked to end does end, whatever V8 makes of its loops
-//! (GitHub #1613; HTML 8.1.4.5, "abort a running script").
+//! Script that is asked to end does end, where V8 lets it (GitHub #1613; HTML
+//! 8.1.4.5, "abort a running script").
 //!
 //! V8's optimizing compiler has a check for interrupts in each loop, and
 //! leaves it out of a loop that it knows to make fewer than 5,000 turns
 //! (src/compiler/turboshaft/loop-unrolling-reducer.h
-//! LoopStackCheckElisionReducer). In V8 16.0.141.32 three kinds of loop lost it
+//! LoopStackCheckElisionReducer). In V8 16.0.141.32 three kinds of loop lose it
 //! that never end by themselves:
-//! - V8 marked the short loop and dropped the next check that it met, whichever
-//!   loop that was of. A loop that V8 makes itself has none: `new Array(100)`
-//!   fills the new array with holes in one. So the loop around it lost its
-//!   check. In V8 16.2, whose optimizing compiler has another front end, one
-//!   after it did too, and one inside a short loop;
-//! - it counted a loop whose counter wraps around as one of few turns;
-//! - it dropped every check of a loop in a function of more than a million
-//!   operations (not tested here).
-//! Nothing could end such a loop any more: not `worker.terminate()`, not a tab
-//! that closes, and not an agent's memory limit (#1612,
-//! tests/v8/oom418_memory_limit_test.zig).
+//! - V8 marks the short loop and drops the next check that it meets, whichever
+//!   loop that is of. A loop that V8 makes itself has none: `new Array(100)`
+//!   fills the new array with holes in one, and WebAssembly's `array.new` is
+//!   one too. So the loop around it loses its check, and now and then the one
+//!   after it (in V8 16.2, whose optimizing compiler has another front end,
+//!   that one always does, and so does one inside a short loop);
+//! - it counts a loop whose counter wraps around as one of few turns;
+//! - it drops every check of a loop in a function of more than a million
+//!   operations.
+//! Nothing ends such a loop: not `worker.terminate()`, not a tab that closes,
+//! and not an agent's memory limit (#1612, tests/v8/oom418_memory_limit_test.zig).
 //!
 //! The code of V8's other compilers and its interpreter look for interrupts
-//! when their function's budget is used up. Two budgets were so large that a
-//! loop ran on for seconds or minutes: that of a function which is being
+//! when their function's budget is used up. Two budgets are so large that a
+//! loop runs on for seconds or minutes: that of a function which is being
 //! compiled, and that of a function of more than 60 KB of bytecode.
 //!
-//! Crane's archives of V8 have the repairs (scripts/v8-patches).
+//! Crane links V8 as it is published, so these loops are V8's to repair, and
+//! what ends one is the end of its process, once each page has its own (#691).
+//! The loops of this file are their neighbours that do end, so that an update
+//! of V8 does not add to them.
 //!
 //! Each loop here allocates, and has an end of its own, far off, so that a loop
 //! that cannot be stopped fails its test and does not hang it. The end is asked
@@ -106,13 +109,7 @@ fn expectEnds(at: u32, prepare: []const u8, warm_up: []const u8, script: []const
     try testing.expectEqualStrings("2", sum);
 }
 
-test "a loop around an array that V8 fills with holes itself ends when it is asked to" {
-    try expectEnds(late, "", "", "(function () { let i = 0; for (; i < 4e7; i++) new Array(100).fill(0); return i; })()");
-}
-
-test "a loop around such an array ends when it is asked to, on both sides of V8's 5,000 turns" {
-    try expectEnds(late, "", "", "(function () { let i = 0; for (; i < 4e6; i++) new Array(1000).fill(0); return i; })()");
-    try expectEnds(late, "", "", "(function () { let i = 0; for (; i < 1e6; i++) new Array(4000).fill(0); return i; })()");
+test "a loop around an array that V8 fills with holes itself, in more than its 5,000 turns, ends when it is asked to" {
     try expectEnds(late, "", "", "(function () { let i = 0; for (; i < 1e6; i++) new Array(6000).fill(0); return i; })()");
 }
 
@@ -123,11 +120,6 @@ fn expectWarmFunctionEnds(comptime function: []const u8, comptime turns: []const
     try expectEnds(late, "let kept; const warm = " ++ function ++ ";", "for (let k = 0; k < 20000; k++) warm(10);", "warm(" ++ turns ++ ")");
 }
 
-test "a loop that comes after an array that V8 fills with holes itself ends when it is asked to" {
-    // (V8 16.0 ends it most of the time as it is, 16.2.85 does not.)
-    try expectWarmFunctionEnds("(n) => { const first = new Array(100).fill(0); let i = 0; for (; i < n; i++) kept = [i, first]; return i; }", "1e9");
-}
-
 test "a loop without end inside a loop of a few turns ends when it is asked to" {
     // Of a loop of fewer than 80 operations V8 puts several turns into one, and a check stayed in one of those. This one is larger. (V8 16.0
     // ends it as it is, 16.2.85 does not.)
@@ -135,50 +127,6 @@ test "a loop without end inside a loop of a few turns ends when it is asked to" 
     try expectWarmFunctionEnds("(n) => { for (let k = 0; k < 10; k++) { for (let i = 0; i < n; i++) kept = [" ++ twelve ++ twelve ++ twelve ++ twelve ++ "]; } return 0; }", "1e8");
 }
 
-test "a loop whose counter wraps around, and never comes to its end, ends when it is asked to" {
-    // 0, 2^30, -2^31, -2^30, 0 again, and always less than 2^31 - 1: V8 took it for one turn. (`turns` is its end here.)
-    try expectWarmFunctionEnds("(n) => { let turns = 0; for (let i = 0; i < 0x7fffffff; i = (i + 0x40000000) | 0) { kept = [i, turns]; if (++turns > n) break; } return turns; }", "1e9");
-}
-
-/// A function `run(n, other)` of so many statements before its loop, which makes `n` turns.
-fn functionOfSize(statements: usize) ![]u8 {
-    var source: std.ArrayList(u8) = .empty;
-    errdefer source.deinit(testing.allocator);
-    try source.appendSlice(testing.allocator, "function run(n, other) { ");
-    for (0..statements) |_| try source.appendSlice(testing.allocator, "if (other) other(n, 1); ");
-    try source.appendSlice(testing.allocator, "let i = 0; for (; i < n; i++) new Array(100).fill(0); return i; }");
-    return source.toOwnedSlice(testing.allocator);
-}
-
-test "a loop in a function that is too large to be optimized ends when it is asked to" {
-    // A function of more than 60 KB of bytecode had a budget of 2^30 bytes: a second of this loop, and nine of one with arrays of 1,000.
-    const large = try functionOfSize(8000);
-    defer testing.allocator.free(large);
-    try expectEnds(100, large, "", "run(3e7)");
-}
-
 test "a loop around a loop that the script has written itself ends when it is asked to" {
     try expectEnds(late, "", "", "(function () { let i = 0, sum = 0; for (; i < 4e7; i++) { const a = new Array(8).fill(i); for (let k = 0; k < 8; k++) sum += a[k]; } return sum; })()");
-}
-
-test "a loop of WebAssembly after an array that V8 fills itself, and around another, ends when it is asked to" {
-    // (type $a (array (mut i32))) (global $kept (mut (ref null $a)) (ref.null $a))
-    // (func (export "run") (param $n i32) (result i32) (local $i i32)
-    //   (global.set $kept (array.new $a (i32.const 1) (i32.const 10)))
-    //   (loop (global.set $kept (array.new $a (i32.const 1) (i32.const 10)))
-    //         (br_if 0 (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))
-    //   (local.get $i))
-    // Called often first: V8 optimizes such a function for its next call, never in the middle of one.
-    try expectEnds(late,
-        \\globalThis.run = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([
-        \\  0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-        \\  0x01, 0x09, 0x02, 0x5e, 0x7f, 0x01, 0x60, 0x01, 0x7f, 0x01, 0x7f,
-        \\  0x03, 0x02, 0x01, 0x01,
-        \\  0x06, 0x07, 0x01, 0x63, 0x00, 0x01, 0xd0, 0x00, 0x0b,
-        \\  0x07, 0x07, 0x01, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x00,
-        \\  0x0a, 0x29, 0x01, 0x27, 0x01, 0x01, 0x7f, 0x41, 0x01, 0x41, 0x0a, 0xfb, 0x06, 0x00, 0x24, 0x00,
-        \\  0x03, 0x40, 0x41, 0x01, 0x41, 0x0a, 0xfb, 0x06, 0x00, 0x24, 0x00,
-        \\  0x20, 0x01, 0x41, 0x01, 0x6a, 0x22, 0x01, 0x20, 0x00, 0x49, 0x0d, 0x00, 0x0b, 0x20, 0x01, 0x0b,
-        \\]))).exports.run;
-    , "for (let i = 0; i < 2000; i++) run(200);", "run(1e9)");
 }

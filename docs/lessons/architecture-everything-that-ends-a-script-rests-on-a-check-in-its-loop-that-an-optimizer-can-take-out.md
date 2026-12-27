@@ -1,6 +1,7 @@
 # Architecture: Everything that ends a script rests on a check in its loop, that an optimizer can take out
 
 **Date**: 2026-12-26
+**Status** (2026-12-27): Crane had five changes of V8's sources against this for a day and has none any more: V8 is linked as it is published (docs/building-v8.md, "Stock V8"). So both gaps are open (GitHub #1612, #1613), and what ends such a script is the end of its process, once each page has its own (#691).
 **Lesson**: `worker.terminate()`, closing a tab, closing the browser and an agent's memory limit are one mechanism: `Isolate::TerminateExecution` sets a flag, and the script's next check for interrupts reads it. A loop whose check is gone hears none of them, and one whose check comes late hears them late.
 
 **Why**: V8 has the check in two forms, and each had a gap (16.0.141.32, and the first and the second also 16.2.85).
@@ -9,6 +10,6 @@
 
 **What Happened**: Two reports looked like two faults. A script that went past its agent's memory limit was not ended (GitHub #1612), though `memory_limit.zig` did all that it should: the callback came at the limit, the script was asked to end, and the callback came again 1 GiB later, and again. And a worker ran on at full load after `terminate()`, and kept its browser from closing (#1613). Both programs ended at once with `--no-turboshaft-loop-unrolling`, so they were one fault. With that repaired, one test of 26,842 failed in two whole runs: a loop had heard its end 830 collections late. It was no flake but the second gap. In a large function it was there every time, and a page with one large script could still end the browser.
 
-**Fix**: `scripts/v8-patches/0003` (a check goes only if it is in one of the short loops) and `0005` (the budget is 256 KB in those two cases, and the callback of the memory limit uses up the budgets of the functions on the stack). The flag would have cost three rows of the performance suite between 33 and 44 percent, because it also stops V8 from unrolling loops. A function of 10 to 60 KB still looks late: its budget is a number of calls times its size.
+**Fix**: Two changes in V8 close it: a check goes only if it is in one of the short loops, and a function that is being compiled, or is too large to be, has a budget of 256 KB. Crane does not make them ("Status" above). The flag would have cost three rows of the performance suite between 33 and 44 percent, because it also stops V8 from unrolling loops. A function of 10 to 60 KB still looks late: its budget is a number of calls times its size.
 
 **Takeaway**: **A script that was asked to end and runs on has lost its check, or comes to it late: ask that before you look at whoever asked. Change what the loop allocates and the size of the function that it is in, and try the optimizer's flags one at a time. And when a test of the repair fails once, count how late it was before you call it a flake.**
