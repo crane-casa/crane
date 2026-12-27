@@ -104,6 +104,10 @@ const places = [_]struct { rule: []const u8, page: []const u8, change: []const u
     .{ .rule = "div:has(> .a ~ .b)", .page = "<div id=x><p class=a></p><u></u><i></i></div>", .change = "doc.querySelector('i').className = 'b'", .of = "x" },
     .{ .rule = "b:nth-child(1 of :has(.a))", .page = "<b><i></i></b><b id=x><i class=a></i></b>", .change = "doc.querySelector('i').className = 'a'", .of = "x" },
     .{ .rule = ".b:not(:nth-child(1 of :has(.a)))", .page = "<u><i></i></u><b id=x class=b><i class=a></i></b>", .change = "doc.querySelector('i').className = 'a'", .of = "x" },
+    // What changes is itself beside the one whose index moves by it.
+    .{ .rule = "i:nth-last-child(odd of :not(:has(.a))) + b u", .page = "<i></i><b><u id=x></u><s></s></b>", .change = "doc.querySelector('s').className = 'a'", .of = "x" },
+    .{ .rule = "i:nth-last-child(odd of :not(.a)) + b u", .page = "<i></i><b><u id=x></u></b>", .change = "doc.querySelector('b').className = 'a'", .of = "x" },
+    .{ .rule = "i:nth-last-child(odd of :not(.a)) ~ b > u", .page = "<i></i><p></p><b class=a><u id=x></u></b>", .change = "doc.querySelector('b').className = ''", .of = "x" },
     .{ .rule = ":not(:has(.a)) > *", .page = "<div><i></i><b id=x></b></div>", .change = "doc.querySelector('i').className = 'a'", .of = "x" },
     .{ .rule = "div:has(:is(section .a))", .page = "<div id=x><i class=a></i></div>", .change = "const s = doc.createElement('section'); body.append(s); s.append(body.firstChild)", .of = "x" },
     .{ .rule = ".s div:has(:is(.t .a)) + p", .page = "<section class=s><div><i class=a></i></div><p id=x></p></section>", .change = "body.firstChild.className = 's t'", .of = "x" },
