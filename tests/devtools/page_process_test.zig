@@ -975,6 +975,8 @@ test "a page's process is killed: its client hears it, and the other page, its c
     defer fixture.stop();
     const one = try Tab.open(fixture.client, testing.allocator);
     defer one.deinit();
+    // (One that goes before it has said a word is replaced by another, and nobody hears of it.)
+    try one.expect(fixture.client, "String(6 * 7)", "42");
     // The other page works, for a client of its own.
     const second = try fixture.connect();
     defer second.close();
