@@ -321,7 +321,7 @@ pub const Fixture = struct {
             const size = tree.sizeOf(index);
             const width = if (!root.style.holdsWidth(box.style)) 0 else @max(0, size.width - border[1] - border[3] - box.padding[1] - box.padding[3]);
             const height = if (!root.style.holdsHeight(box.style)) 0 else @max(0, size.height - border[0] - border[2] - box.padding[0] - box.padding[2]);
-            const told: platform.Size = self.tree.told.get(node) orelse .{ .width = -1, .height = -1 };
+            const told = tree.spaceOf(index).back().size(self.tree.told.get(node) orelse .{ .width = -1, .height = -1 });
             if (@abs(told.width - width) < 1e-6 and @abs(told.height - height) < 1e-6) continue;
             self.dump(TestTree.document.id, 0);
             std.debug.print("BOXES\n", .{});
@@ -4156,7 +4156,7 @@ const Fuzz = struct {
         if (r.boolean()) s.min_height = .{};
         if (r.uintLessThan(u8, 8) == 0) s.margin[r.uintLessThan(usize, 4)] = .{};
         if (r.uintLessThan(u8, 12) == 0) s.visibility = .collapse;
-        if (r.uintLessThan(u8, 12) == 0) s.writing_mode = r.enumValue(LayoutStyle.WritingMode);
+        if (r.uintLessThan(u8, 12) == 0) s.writing_mode = @fromBackingInt(r.uintLessThan(u8, 5));
     }
 
     fn alignment(self: *Fuzz) platform.LayoutAlign {

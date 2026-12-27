@@ -141,20 +141,22 @@ fn shiftOf(tree: *Tree, frame: fragments.Frame, index: Index) Point {
     const holder = holderOf(tree, index);
     if (holder == box_tree.none) return .{};
     const around = if (holder == scroller) scrolledArea(tree, scroller) else contentArea(tree, holder);
+    // (All of it is on the page, whichever way the lines there run; and how far it goes is of the space that it is in.)
+    const space = tree.spaceOf(index);
     const own = tree.onPage(index);
     var margin: [4]f64 = undefined;
     // (The one that is asked for: a block's used one takes what is left of the
     // width of what it is in.)
-    for (&margin, style.margin) |*side, asked| side.* = style_mod.resolveOr(style, asked, around[0].to - around[0].from, 0);
+    for (&margin, space.sidesOut(platform.LayoutLength, style.margin)) |*side, asked| side.* = style_mod.resolveOr(style, asked, around[0].to - around[0].from, 0);
     var inset: [4]?f64 = undefined;
-    for (&inset, style.inset, 0..) |*side, asked, i| {
+    for (&inset, space.sidesOut(platform.LayoutLength, style.inset), 0..) |*side, asked, i| {
         const along = view[if (i % 2 == 0) 1 else 0];
         side.* = style_mod.resolve(style, asked, along.to - along.from);
     }
-    return .{
+    return space.back().point(.{
         .x = Span.of(own.x, own.width).shift(view[0], .{ inset[left], inset[right] }, around[0], .{ margin[left], margin[right] }),
         .y = Span.of(own.y, own.height).shift(view[1], .{ inset[top], inset[bottom] }, around[1], .{ margin[top], margin[bottom] }),
-    };
+    });
 }
 
 /// "The sticky view rectangle" but for the insets: what `scroller`, or the viewport
@@ -197,7 +199,7 @@ fn contentArea(tree: *const Tree, index: Index) [2]Span {
 /// it stays in.
 fn scrolledArea(tree: *Tree, index: Index) [2]Span {
     const width, const height, _ = fragments.scrollingArea(tree, index);
-    const padding = tree.ownPaddings(index);
+    const padding = tree.spaceOf(index).sidesOut(f64, tree.ownPaddings(index));
     const content = contentArea(tree, index);
     return .{
         .{ .from = content[0].from, .to = content[0].from + @max(content[0].to - content[0].from, width - padding[left] - padding[right]) },

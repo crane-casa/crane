@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const calculation = @import("calculation");
+const Turn = @import("turn.zig").Turn;
 const platform = @import("platform");
 const text_metrics = @import("text_metrics.zig");
 
@@ -143,12 +144,12 @@ pub fn scrolls(overflow: LayoutStyle.Overflow) bool {
 /// (CSS Contain 3 3.1, 3.2): `inline_size` is of the axis that its lines run
 /// along.
 pub fn holdsWidth(style: *const LayoutStyle) bool {
-    return style.size_containment == .size or style.size_containment == .inline_size and style.writing_mode == .horizontal_tb;
+    return style.size_containment == .size or style.size_containment == .inline_size and !Turn.of(style.writing_mode).crosses;
 }
 
 /// The same of its height.
 pub fn holdsHeight(style: *const LayoutStyle) bool {
-    return style.size_containment == .size or style.size_containment == .inline_size and style.writing_mode != .horizontal_tb;
+    return style.size_containment == .size or style.size_containment == .inline_size and Turn.of(style.writing_mode).crosses;
 }
 
 /// Whether two computed styles hold the same values, byte for byte over

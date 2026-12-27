@@ -16,6 +16,7 @@
 const std = @import("std");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
+const turn = @import("turn.zig");
 const style_mod = @import("style.zig");
 const text_metrics = @import("text_metrics.zig");
 const block = @import("block.zig");
@@ -289,7 +290,8 @@ fn dropDownHeight(style: *const platform.LayoutStyle, font: text_metrics.Font) f
 /// decoded size, a canvas's bitmap) or HTML's and Chrome's defaults for the
 /// kind, and what size containment leaves of it.
 pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize {
-    const natural = uncontained(box, own);
+    var natural = uncontained(box, own);
+    if (box.style.space != 0 or box.style.writing_mode != .horizontal_tb) natural = turn.turnNatural(natural, box.style, box.replaced.isControl());
     return if (box.style.size_containment == .none) natural else containedSize(box, natural);
 }
 

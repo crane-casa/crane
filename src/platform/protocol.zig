@@ -2267,6 +2267,8 @@ pub const LayoutStyle = extern struct {
     /// stands for in the text that the Unicode Bidirectional Algorithm has.
     unicode_bidi: UnicodeBidi = .normal,
     writing_mode: WritingMode = .horizontal_tb,
+    /// For a layout alone, which may keep a style as it is seen from a box whose lines are not horizontal, and say here how it did. A source leaves it 0.
+    space: u8 = 0,
     vertical_align: LayoutVerticalAlign = .{},
     list_style_position: ListStylePosition = .outside,
     /// `list-style-type` is `none`, and `list-style-image` is too or its picture is not
@@ -2512,7 +2514,9 @@ pub const LayoutStyle = extern struct {
     pub const Hyphens = enum(u8) { none = 0, manual = 1, auto = 2 };
     pub const OverflowWrap = enum(u8) { normal = 0, break_word = 1, anywhere = 2 };
     pub const Direction = enum(u8) { ltr = 0, rtl = 1 };
-    pub const WritingMode = enum(u8) { horizontal_tb = 0, vertical_rl = 1, vertical_lr = 2, sideways_rl = 3, sideways_lr = 4 };
+    /// The last four are no value of the property: a source says none of them. They are what a layout may have a mode for that is seen from a box whose own
+    /// lines are not horizontal, where a line may begin at the other end, and the first one be below the others.
+    pub const WritingMode = enum(u8) { horizontal_tb = 0, vertical_rl = 1, vertical_lr = 2, sideways_rl = 3, sideways_lr = 4, horizontal_bt = 5, mirrored_tb = 6, mirrored_bt = 7, mirrored_vertical_rl = 8 };
     pub const ListStylePosition = enum(u8) { outside = 0, inside = 1 };
 
     /// The named families, comma-separated (empty when the list starts

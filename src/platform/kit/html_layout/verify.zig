@@ -89,7 +89,8 @@ const Check = struct {
             if (!near(a.margin[side], b.margin[side]) or !near(a.padding[side], b.padding[side]))
                 return self.say("node {d}: margin or padding side {d}: {d}/{d}, the whole layout {d}/{d}", .{ node, side, a.margin[side], a.padding[side], b.margin[side], b.padding[side] });
         }
-        if (!near(a.baseline, b.baseline)) return self.say("node {d}: baseline {d}, the whole layout {d}", .{ node, a.baseline, b.baseline });
+        // (Nobody asks for that of a turned box: the lines around it do not run as those in it.)
+        if (a.html_role != .turned and !near(a.baseline, b.baseline)) return self.say("node {d}: baseline {d}, the whole layout {d}", .{ node, a.baseline, b.baseline });
         if (!near(self.a.contentShift(ia), self.b.contentShift(ib))) return self.say("node {d}: contents {d} down, the whole layout {d}", .{ node, self.a.contentShift(ia), self.b.contentShift(ib) });
         // What a box's layout gave its parent - kept for the next layout of
         // the parent (box_tree.Cache): stale, it moves the parent later.

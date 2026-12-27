@@ -253,7 +253,7 @@ const Origins = []Origin;
 
 fn origins(tree: *const Tree, allocator: Allocator) Allocator.Error!Origins {
     const out = try allocator.alloc(Origin, tree.boxes.items.len);
-    if (tree.root != box_tree.none) visit(tree, out, tree.root, .{});
+    if (tree.root != box_tree.none) visit(tree, out, tree.root, tree.contentOrigin(box_tree.none));
     return out;
 }
 
@@ -264,6 +264,10 @@ fn visit(tree: *const Tree, out: Origins, index: Index, flow: Origin) void {
     const box = tree.get(index);
     const child_origin = if (box.isFrame()) blk: {
         const border = box.border();
+        if (box.html_role == .turned) {
+            const turn = tree.turnOf(index);
+            break :blk origin.at(box.x, box.y).into(turn, turn.size(.{ .width = box.width, .height = box.height }));
+        }
         break :blk origin.at(box.x + border[left] + box.padding[left], box.y + border[top] + box.padding[top] + tree.contentShift(index));
     } else origin;
     var it = tree.children(index);
@@ -364,7 +368,7 @@ fn clipped(tree: *const Tree, corners: *Corners, at_origins: Origins, moved: ?[]
         const a = tree.get(at);
         if (a.parent == box_tree.none and !a.style.paint_containment) break;
         const shown = scroll_mod.shows(tree, at, tree.sizeOf(at)) orelse continue;
-        const seen = seenFrom(moved, at, points.in(at));
+        const seen = at_origins[at].under(seenFrom(moved, at, points.in(at)));
         var x = seen.x - at_origins[at].x - a.x;
         var y = seen.y - at_origins[at].y - a.y;
         if (tree.piecesOf(at)) |pieces| {
@@ -412,7 +416,7 @@ fn isClippedOut(tree: *const Tree, paths: *ClipPaths, at_origins: Origins, moved
         // (A text has its element's style, whose box is around it.)
         if (a.style.clip_path and a.kind != .text) {
             const points: Points = .{ .point = point.point, .by_box = point.by_box, .scroll = if (fragments.inFixedSubtree(tree, at)) .{} else scroll };
-            const seen = seenFrom(moved, at, points.in(at));
+            const seen = at_origins[at].under(seenFrom(moved, at, points.in(at)));
             if (paths.leaveOut(at, seen.x - at_origins[at].x, seen.y - at_origins[at].y)) return true;
         }
         // Nothing around what is in the top layer clips it.
@@ -468,7 +472,7 @@ pub fn hit(tree: *const Tree, reader: Reader, order: []const Index, point: platf
         // Firefox). What is no part of a table has a cell of nobody around it, which stands for the row's element.
         if (box.part().isBare()) continue;
         const points: Points = .{ .point = point, .by_box = by_box, .scroll = if (fragments.inFixedSubtree(tree, order[i])) .{} else frame.scroll };
-        const seen = seenFrom(moved, order[i], points.in(order[i]));
+        const seen = at_origins[order[i]].under(seenFrom(moved, order[i], points.in(order[i])));
         var parts = Parts.of(tree, order[i], at_origins[order[i]], seen) orelse continue;
         var part = parts.next() orelse continue;
         if (tree.isSuppressed(order[i])) continue;

@@ -886,10 +886,11 @@ pub const Layout = struct {
     /// 0 here.
     fn contentSize(box: *const box_tree.Box) platform.Size {
         const border = box.border();
-        return .{
+        // (As wide as it is on the page, whichever way the lines there run.)
+        return @as(box_tree.Turn, @bitCast(box.style.space)).size(.{
             .width = if (!style.holdsWidth(box.style)) 0 else @max(0, box.width - border[style.left] - border[style.right] - box.padding[style.left] - box.padding[style.right]),
             .height = if (!style.holdsHeight(box.style)) 0 else @max(0, box.height - border[style.top] - border[style.bottom] - box.padding[style.top] - box.padding[style.bottom]),
-        };
+        });
     }
 
     /// A pass of `doc` succeeded: it is current, and every other document's
@@ -1070,7 +1071,7 @@ pub const Layout = struct {
             defer _ = doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
             const page: page_text.Asked = .{ .tree = &doc.tree, .frame = frame, .reader = .{ .source = src, .scratch = doc.scratch.allocator() } };
             switch (at.kind) {
-                .point => return seenPlace(doc, frame, index, page.nearest(index, underPoint(doc, frame, index, at).point) catch null),
+                .point => return seenPlace(doc, frame, index, page.nearestTo(index, underPoint(doc, frame, index, at).point) catch null),
                 .offset => return seenPlace(doc, frame, index, if (doc.tree.get(index).node_kind == .text) page.placeIn(index, at) catch null else page.placeBesideAt(index, at.offset)),
                 else => {},
             }
@@ -1283,12 +1284,7 @@ pub const Layout = struct {
             const shown = scroll.shows(tree, at, .{ .width = box.width, .height = box.height }) orelse continue;
             const frame = self.frameOf(document, doc);
             const corner = tree.cornerOf(at).scrolled(frame.scrolledBy(tree, at));
-            const edges = (moved.Matrices{ .tree = tree, .frame = frame }).seenEdges(at, .{
-                .left = corner.x + shown.edges.left,
-                .top = corner.y + shown.edges.top,
-                .right = corner.x + shown.edges.right,
-                .bottom = corner.y + shown.edges.bottom,
-            });
+            const edges = (moved.Matrices{ .tree = tree, .frame = frame }).seenEdges(at, corner.edges(shown.edges));
             return .{
                 .node = box.node,
                 .left = edges.left,
@@ -1435,8 +1431,10 @@ fn clampScroll(doc: *DocumentLayout, point: platform.Point) platform.Point {
     const max_x = @max(0, scroll_width - doc.frame.viewport.width);
     const max_y = @max(0, scroll_height - doc.frame.viewport.height);
     // A right-to-left page's run from 0 to the left (CSSOM View 1).
-    const min_x = if (fragments.scrollsTo(.left, &doc.tree, doc.tree.root)) 0 - max_x else 0;
-    return .{ .x = std.math.clamp(point.x, min_x, min_x + max_x), .y = std.math.clamp(point.y, 0, max_y) };
+    const from_right, const from_below = if (doc.tree.has_turned) fragments.beginsAtEnd(&doc.tree, doc.tree.root, .{}) else [2]bool{ fragments.scrollsTo(.left, &doc.tree, doc.tree.root), false };
+    const min_x = if (from_right) 0 - max_x else 0;
+    const min_y = if (from_below) 0 - max_y else 0;
+    return .{ .x = std.math.clamp(point.x, min_x, min_x + max_x), .y = std.math.clamp(point.y, min_y, min_y + max_y) };
 }
 
 /// Build `doc`'s box tree from the source and lay it all out. `allocator`
@@ -1607,6 +1605,7 @@ test {
     _ = @import("foreign.zig");
     _ = @import("ratio_test.zig");
     _ = @import("justify_test.zig");
+    _ = @import("turn.zig");
     _ = @import("alternative_test.zig");
     _ = @import("pictures_test.zig");
     _ = @import("floats_test.zig");
