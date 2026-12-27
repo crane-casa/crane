@@ -25,12 +25,14 @@
 //!   "A delete op makes all the previous ones irrelevant", an access-time
 //!   update after another drops the earlier one; here each cookie's last
 //!   state - its record, or its deletion - stands for all of them), and
-//!   committed in one transaction (DoCommit) "every 30 seconds" after the
-//!   batch's first operation (kCommitInterval), at once when "more than 512
-//!   outstanding operations" were queued (kCommitAfterBatchSize: the count
-//!   is of operations, not of cookies), and at the Browser's end (the
-//!   cookie store's Flush; Browser.deinit's `flush`, while the platform
-//!   state lives).
+//!   committed in one transaction (DoCommit) one second after the batch's
+//!   first operation, and at the Browser's end (the cookie store's Flush;
+//!   Browser.deinit's `flush`, while the platform state lives). Chromium
+//!   waits 30 seconds (kCommitInterval), or for 512 operations, and can: its
+//!   cookies are the network process's, which writes them when the browser
+//!   process dies. Crane is one process, and a crash took a login of the
+//!   last half minute with it (GitHub #1852). Firefox, whose cookies are the
+//!   parent process's, hands each change to its storage thread at once.
 //! - Last access times are written only once a cookie's has moved
 //!   kDefaultAccessUpdateThresholdSeconds, 60 s, past the one last written
 //!   (CookieMonster::InternalUpdateCookieAccessTime: "When a cookie has been
@@ -75,12 +77,14 @@ const log = std.log.scoped(.cookie_persistence);
 
 /// The store the jar keeps its persistent cookies in.
 pub const store_name = "cookies";
-/// sqlite_persistent_cookie_store.cc kCommitInterval: "Commit every 30
-/// seconds."
-pub const commit_interval_ms: u64 = 30 * std.time.ms_per_s;
-/// sqlite_persistent_cookie_store.cc kCommitAfterBatchSize: "Commit right
-/// away if we have more than 512 outstanding operations."
-pub const commit_after_batch_size: usize = 512;
+/// How long a change waits for others to go with it: at most what a crash
+/// takes, and one transaction in as much time (docs/deviations.md, "Cookies
+/// on disk").
+pub const commit_interval_ms: u64 = std.time.ms_per_s;
+/// A batch of more entries than this - every cookie of a full jar gone, and
+/// another in its place - is written as the jar itself, so that a page which
+/// sets and deletes a cookie of a new name in each task makes it no larger.
+const batch_limit = 2 * @import("jar.zig").MAX_TOTAL_COOKIES;
 /// cookie_monster.cc kDefaultAccessUpdateThresholdSeconds.
 pub const access_update_threshold_ms: i64 = 60 * std.time.ms_per_s;
 
@@ -253,12 +257,12 @@ pub const CookiePersistence = struct {
         defer unlock(&self.mutex);
         defer self.noteOperation();
         if (self.rewrite_all) return;
-        self.queueLocked(cookie, put) catch {
-            // Out of memory: the next commit writes the jar whole, so no
-            // change is lost to the store.
-            self.forgetPending();
-            self.rewrite_all = true;
-        };
+        const fits = if (self.queueLocked(cookie, put)) self.pending.count() <= batch_limit else |_| false;
+        if (fits) return;
+        // Out of memory, or of the batch's room: the next commit writes the
+        // jar whole, so no change is lost to the store.
+        self.forgetPending();
+        self.rewrite_all = true;
     }
 
     fn queueLocked(self: *CookiePersistence, cookie: *const Cookie, put: bool) std.mem.Allocator.Error!void {
@@ -274,17 +278,12 @@ pub const CookiePersistence = struct {
         entry.value_ptr.* = record;
     }
 
-    /// The batch's first operation arms the 30 s commit; its 512th commits
-    /// at once (both on the window thread, as tasks: the jar may be held
-    /// here, on any thread).
+    /// The batch's first operation arms its commit (on the window thread, as
+    /// a task: the jar may be held here, on any thread).
     fn noteOperation(self: *CookiePersistence) void {
         self.num_pending += 1;
         const timer = self.timer orelse return;
-        if (self.num_pending == 1) {
-            timer.post(timer.context, commit_interval_ms, commitFired, self, commitDropped);
-        } else if (self.num_pending == commit_after_batch_size) {
-            timer.post(timer.context, 0, commitFired, self, commitDropped);
-        }
+        if (self.num_pending == 1) timer.post(timer.context, commit_interval_ms, commitFired, self, commitDropped);
     }
 
     fn commitFired(data: ?*anyopaque) void {
@@ -910,4 +909,24 @@ test "a page that sets a cookie in every task makes one transaction a second" {
     }
     try std.testing.expectEqual(before + 10, profile.transactions());
     try std.testing.expectEqual(@as(usize, 7), try countCookieRecords(profile.browser));
+}
+
+test "a page that sets and deletes a cookie of a new name in every task has a batch that ends, and loses none that stays" {
+    var profile: TimedJar = undefined;
+    try profile.start();
+    defer profile.stop();
+    try profile.set("stays", "1");
+    profile.timer.advance(1000);
+    const before = profile.transactions();
+    var name: [8]u8 = undefined;
+    for (0..batch_limit + 9) |i| {
+        const text = try std.fmt.bufPrint(&name, "c{d}", .{i});
+        try profile.set(text, "1");
+        try std.testing.expectEqual(@as(usize, 1), profile.jar.delete(text, "example.test", "/"));
+        try std.testing.expect(profile.jar.persistence.?.pending.count() <= batch_limit);
+    }
+    try profile.set("last", "1");
+    profile.timer.advance(1000);
+    try std.testing.expectEqual(before + 1, profile.transactions());
+    try std.testing.expectEqual(@as(usize, 2), try countCookieRecords(profile.browser));
 }
