@@ -1559,7 +1559,7 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
 
         pub fn textMetrics(browser: *BrowserPlatform, family: platform.Str, generic: platform.LayoutGenericFamily, request: platform.FontRequest) ?platform.FontMetrics {
             layoutOf(browser).metrics_asked += 1;
-            return text_metrics.metricsOf(family.slice(), generic, request.weight >= 600);
+            return text_metrics.metricsOf(family.slice(), generic, text_metrics.Cut.isBold(request.weight));
         }
 
         /// Of no document: nothing is laid out for it.

@@ -665,7 +665,14 @@ pub const Cut = packed struct(u2) {
     italic: bool = false,
 
     pub fn of(style: *const platform.LayoutStyle) Cut {
-        return .{ .bold = style.font_weight >= 600, .italic = style.font_italic };
+        return .{ .bold = isBold(style.font_weight), .italic = style.font_italic };
+    }
+
+    /// Whether the nearest of 400 and 700 to `weight` is the bold one, for a family that has these two: CSS Fonts 4 5.2 step 4.3, "If the desired weight is greater than 500,
+    /// weights greater than or equal to the desired weight are checked in ascending order until a match is found". So Firefox has it; Chrome begins somewhere between 501 and
+    /// 550 on Linux; Safari: not asked.
+    pub fn isBold(weight: f64) bool {
+        return weight > 500;
     }
 };
 
@@ -1427,11 +1434,11 @@ test "the family list picks the first face a table knows, else the generic famil
 
 test "a style whose families are settled has the face that its list means" {
     const lists = [_][]const u8{ "", "arial", "nobody", "nobody,arial", "helvetica neue,\"dejavu sans\",arial", "x", "x,verdana", "\x01", "\x05,courier", "ahem", "times,arial", ",,", "nobody, times new roman", "helvetica,arial", "lucida grande,nobody", "geneva", "geneva,tahoma,arial" };
-    for (lists) |list| for (std.enums.values(platform.LayoutGenericFamily)) |generic| for ([_]f32{ 400, 599, 600, 900 }) |weight| {
+    for (lists) |list| for (std.enums.values(platform.LayoutGenericFamily)) |generic| for ([_]f32{ 400, 500, 501, 600, 900 }) |weight| {
         var style: platform.LayoutStyle = .{ .font_generic = generic, .font_weight = weight };
         @memcpy(style.font_family[0..list.len], list);
         style.font_family_len = @intCast(list.len);
-        const want = faceFor(list, generic, .{ .bold = weight >= 600 });
+        const want = faceFor(list, generic, .{ .bold = weight > 500 });
         const widths = (Font{ .face = want, .size = style.font_size }).characterWidths(&style);
         settleFamilies(&style);
         try testing.expectEqual(want, Font.of(&style).face);
