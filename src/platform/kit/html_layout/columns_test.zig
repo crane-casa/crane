@@ -5018,6 +5018,81 @@ test "columns in columns are shared out alike, and lines that stand alone in one
     });
 }
 
+/// How often something in the columns of `html` is looked at for where these end.
+fn workOf(html: []const u8) !u64 {
+    var page = try test_page.Page.init(html, "");
+    defer page.deinit();
+    _ = try page.rect(page.node("c"));
+    return page.layout.documents.get(TestTree.document.id).?.tree.column_work;
+}
+
+test "a column that has no room for its first thing ends behind that, wherever it would rather end (GitHub #1372)" {
+    const page =
+        \\<div t=c style="columns:2;column-gap:0;column-fill:auto;height:5px;width:50px"><span><div t=a style="margin-top:3px">XX</div><div t=b>XX XX</div></span></div>
+    ;
+    // Chrome's. (Firefox does not part a line's box here, and Safari parts the lines.) Each column began with the empty line before the first block, and ended
+    // above that again, some thousand times.
+    try test_page.expectPieces(&.{.{
+        .what = "a margin above the first of two blocks in an inline box",
+        .page = page,
+        .browser = "c=0,0,50,5 | a=0,3,25,2 + 25,0,25,10 | b=50,0,25,10 + 75,0,25,10",
+    }});
+    const work = try workOf(page);
+    testing.expect(work < 100) catch |err| {
+        std.debug.print("looked at {d} things\n", .{work});
+        return err;
+    };
+}
+
+test "a container that goes on in a hundred columns of another one is not filled again for each of them (GitHub #1372)" {
+    // Of 9 pages of a container that goes on in many low columns of another one the three browsers are alike on none; Chrome and Firefox on 2.
+    const work = try workOf(
+        \\<div t=c style="columns:2;column-gap:0;column-fill:auto;width:200px;height:1px"><div style="columns:2;column-gap:0"><div style="columns:2;column-gap:0;height:100px"><div style="height:100px"></div></div></div></div>
+    );
+    testing.expect(work < 1_000) catch |err| {
+        std.debug.print("looked at {d} things\n", .{work});
+        return err;
+    };
+    // (Things that are higher than the columns are in fewer of them than their height says.) Chrome's:
+    try test_page.expectPieces(&.{
+        .{
+            .what = "five lines of 30 in columns of 10",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;column-fill:auto;width:200px;height:10px"><div t=i style="columns:2;column-gap:0"><div t=a style="font-size:30px;line-height:30px;width:30px">X</div><div t=b style="font-size:30px;line-height:30px;width:30px">X</div><div t=d style="font-size:30px;line-height:30px;width:30px">X</div><div t=e style="font-size:30px;line-height:30px;width:30px">X</div><div t=f style="font-size:30px;line-height:30px;width:30px">X</div></div></div>
+            ,
+            .browser = "c=0,0,200,10 | i=0,0,100,10 + 100,0,100,10 + 200,0,100,10 | a=0,0,30,30 | b=50,0,30,30 | d=100,0,30,30 | e=150,0,30,30 | f=200,0,30,30",
+        },
+        .{
+            .what = "five things of 25 that are not parted in columns of 10",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;column-fill:auto;width:200px;height:10px"><div t=i style="columns:2;column-gap:0"><div t=a style="height:25px;contain:size"></div><div t=b style="height:25px;contain:size"></div><div t=d style="height:25px;contain:size"></div><div t=e style="height:25px;contain:size"></div><div t=f style="height:25px;contain:size"></div></div></div>
+            ,
+            .browser = "c=0,0,200,10 | i=0,0,100,10 + 100,0,100,10 + 200,0,100,10 | a=0,0,50,25 | b=50,0,50,25 | d=100,0,50,25 | e=150,0,50,25 | f=200,0,50,25",
+        },
+        .{
+            .what = "62 of a container in one in one, in columns of 5",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;column-fill:auto;width:400px;height:5px"><div t=i style="columns:2;column-gap:0"><div t=j style="columns:2;column-gap:0"><div t=a style="height:62px;"></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,5 | i=0,0,200,5 + 200,0,200,5 + 400,0,200,5 + 600,0,200,0.5 | j=0,0,100,5 + 100,0,100,5 + 200,0,100,5 + 300,0,100,5 + 400,0,100,5 + 500,0,100,5 + 600,0,100,1 | a=0,0,50,5 + 50,0,50,5 + 100,0,50,5 + 150,0,50,5 + 200,0,50,5 + 250,0,50,5 + 300,0,50,5 + 350,0,50,5 + 400,0,50,5 + 450,0,50,5 + 500,0,50,5 + 550,0,50,5 + 600,0,50,1 + 650,0,50,1",
+        },
+        .{
+            .what = "a block of 30 and five lines of 20 of one in one in one, in columns of 5",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;column-fill:auto;width:400px;height:5px"><div t=i style="columns:2;column-gap:0"><div t=j style="columns:2;column-gap:0"><div t=a style="height:30px;"></div><div t=b style="font-size:20px;line-height:20px;width:20px">X</div><div t=d style="font-size:20px;line-height:20px;width:20px">X</div><div t=e style="font-size:20px;line-height:20px;width:20px">X</div><div t=f style="font-size:20px;line-height:20px;width:20px">X</div><div t=g style="font-size:20px;line-height:20px;width:20px">X</div></div></div></div>
+            ,
+            .browser = "c=0,0,400,5 | i=0,0,200,5 + 200,0,200,5 + 400,0,200,5 | j=0,0,100,5 + 100,0,100,5 + 200,0,100,5 + 300,0,100,5 + 400,0,100,5 + 500,0,100,5 | a=0,0,50,5 + 50,0,50,5 + 100,0,50,5 + 150,0,50,5 + 200,0,50,5 + 250,0,50,5 | b=300,0,20,20 | d=350,0,20,20 | e=400,0,20,20 | f=450,0,20,20 | g=500,0,20,20",
+        },
+        .{
+            .what = "seven things with a break behind each",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;column-fill:auto;width:200px;height:10px"><div t=i style="columns:2;column-gap:0"><div t=a style="height:4px;break-after:column"></div><div t=b style="height:4px;break-after:column"></div><div t=d style="height:4px;break-after:column"></div><div t=e style="height:4px;break-after:column"></div><div t=f style="height:4px;break-after:column"></div><div t=g style="height:4px;break-after:column"></div><div t=h style="height:4px;break-after:column"></div></div></div>
+            ,
+            .browser = "c=0,0,200,10 | i=0,0,100,10 + 100,0,100,10 + 200,0,100,10 + 300,0,100,2 | a=0,0,50,4 | b=50,0,50,4 | d=100,0,50,4 | e=150,0,50,4 | f=200,0,50,4 | g=250,0,50,4 | h=300,0,50,2 + 350,0,50,2",
+        },
+    });
+}
+
 test "a thing that sticks out of a column is so much of the height of what it is in (CSS Fragmentation 3 4.4)" {
     // Of 19 pages the three are alike on 1; Chrome and Firefox on 3 more, Firefox and Safari on 3.
     try test_page.expectPieces(&.{

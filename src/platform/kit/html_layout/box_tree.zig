@@ -925,6 +925,8 @@ pub const Tree = struct {
     leaves_across: bool = false,
     /// How many layouts there were of it, or of a part of it.
     passes: u32 = 0,
+    /// How often something in the columns of a container was looked at for where these end (`columns.Filling.work`).
+    column_work: u64 = 0,
     /// What the items said that were asked more than once (`Answers`).
     answers: std.AutoArrayHashMapUnmanaged(Index, Answers) = .empty,
     /// The garbage below which the list is never compacted: a copy is not
