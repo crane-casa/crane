@@ -49,7 +49,7 @@ test "an IndexedDB request takes as many steps, however many wait in its transac
             var buffer: [160]u8 = undefined;
             instructions.* = try count(browser, try std.fmt.bufPrint(&buffer, "asked(s => {{ for (let i = 0; i < {d}; i++) {s}; }}); 'asked'", .{ many, request })) / many;
         }
-        std.debug.print("{s}: {d} instructions each of 500, {d} each of 8,000\n", .{ request, each[0], each[1] });
+        errdefer std.debug.print("{s}: {d} instructions each of 500, {d} each of 8,000\n", .{ request, each[0], each[1] });
         try testing.expect(each[1] < each[0] * 5 / 4);
     }
 }
