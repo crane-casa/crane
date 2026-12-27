@@ -234,7 +234,7 @@ pub const FromProcess = union(enum) {
     fetch_cancelled: FetchName,
 
     /// The answer to `ToProcess.window_data`; null: the client is not enumerable.
-    window_data: struct { query: u64, slot: usize, data: ?WindowData },
+    window_data: struct { environment: Number, query: u64, slot: usize, data: ?WindowData },
     /// (`Manager.navigateEnded`.)
     navigate_ended: u64,
 

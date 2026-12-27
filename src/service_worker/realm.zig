@@ -656,7 +656,7 @@ pub const RealmEnvironment = struct {
                     interfaces.Location.call_assign(location, m.url) catch break :blk false;
                     break :blk true;
                 };
-                if (!navigated) self.manager.navigateEnded(m.id);
+                if (!navigated) self.manager.navigateEnded(m.id, 0);
             },
             // NavigationPreloadManager.getState() step 2.5: a new
             // NavigationPreloadState - enabled, then headerValue (WebIDL's

@@ -1686,7 +1686,7 @@ pub const Manager = struct {
         message_done: struct { worker: u64, generation: u64 },
         /// The window data task for `slot` of the client query `query` was
         /// discarded: that client is not enumerable.
-        window_data_missing: struct { query: u64, slot: usize },
+        window_data_missing: struct { environment: u64, query: u64, slot: usize },
         /// Handle Fetch handed a request to a service worker: Create Fetch
         /// Event and Dispatch from step 15. OWNED.
         fetch: *FetchDispatch,
@@ -2101,12 +2101,14 @@ pub const Manager = struct {
 
     /// Step 7.2/7.4 from the client's thread: the navigation `id` could not
     /// start (the document is not fully active, or navigating threw) - a
-    /// TypeError.
-    pub fn navigateEnded(self: *Manager, id: u64) void {
+    /// TypeError. `process`: whose client it is, by its number among those of
+    /// the pages (0: this one).
+    pub fn navigateEnded(self: *Manager, id: u64, process: u64) void {
         if (self.away) |away| return away.navigateEnded(id);
         self.lock();
         defer self.unlock();
         for (self.navigates.items, 0..) |pending, i| {
+            if (pending.navigable >> 64 != process) continue;
             if (pending.id != id) continue;
             _ = self.navigates.swapRemove(i);
             self.allocator.free(pending.origin);
@@ -3021,6 +3023,8 @@ pub const Manager = struct {
         // 4.5.2's source: the service worker's object in the client's realm,
         // as the worker is now.
         const worker = self.registry.findWorker(worker_id) orelse return message.destroy();
+        // (It has clients of its own origin alone, whatever its process says.)
+        if (!std.mem.eql(u8, environment.origin, registry_mod.storageKeyOrigin(worker.registration.storage_key))) return message.destroy();
         message.source = WorkerInfo.of(self.allocator, Registry.snapshotWorker(worker)) catch return message.destroy();
         // A reserved client: the message waits for the realm that adopts it.
         if (environment.endpoint == null) {
@@ -3298,18 +3302,19 @@ pub const Manager = struct {
         query.outstanding += 1;
     }
 
-    /// The window data of the client asked for `slot` of the client query
-    /// `query`, taken; null: it is not enumerable. Any thread.
-    pub fn windowDataFound(self: *Manager, query_id: u64, slot: usize, data: ?WindowData) void {
-        if (self.away) |away| return away.windowDataFound(query_id, slot, data);
+    /// The window data of the client `id`, asked for `slot` of the client
+    /// query `query`, taken; null: it is not enumerable. Any thread.
+    pub fn windowDataFound(self: *Manager, id: u64, query_id: u64, slot: usize, data: ?WindowData) void {
+        if (self.away) |away| return away.windowDataFound(id, query_id, slot, data);
         self.lock();
         defer self.unlock();
-        const query = self.findQuery(query_id) orelse {
+        const query = self.findQuery(query_id);
+        if (query == null or slot >= query.?.slots.len or query.?.slots[slot].environment != id) {
             var unwanted = data;
             if (unwanted) |*its| its.deinit(self.allocator);
             return;
-        };
-        self.queryAnswered(query, slot, data);
+        }
+        self.queryAnswered(query.?, slot, data);
     }
 
     /// The client `id` was in a process that has gone: nobody answers what that
@@ -4365,7 +4370,7 @@ pub const WindowDataTask = struct {
         // The environment ends only on this thread: it is there for the
         // call. One that has ended is not enumerable.
         const window: ?WindowData = if (manager.endpointOfId(self.environment)) |e| e.window_data(e, manager.allocator) else null;
-        manager.windowDataFound(self.query, self.slot, window);
+        manager.windowDataFound(self.environment, self.query, self.slot, window);
     }
 
     /// Discarded - the client's loop has ended: the client is not
@@ -4373,9 +4378,10 @@ pub const WindowDataTask = struct {
     fn drop(data: ?*anyopaque) void {
         const self: *WindowDataTask = @ptrCast(@alignCast(data.?));
         const manager = self.manager;
+        const environment = self.environment;
         const query = self.query;
         const slot = self.slot;
         manager.allocator.destroy(self);
-        manager.report(.{ .window_data_missing = .{ .query = query, .slot = slot } });
+        manager.report(.{ .window_data_missing = .{ .environment = environment, .query = query, .slot = slot } });
     }
 };

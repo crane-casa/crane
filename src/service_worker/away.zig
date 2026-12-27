@@ -512,18 +512,18 @@ pub const ServiceWorkerChannel = struct {
     }
 
     /// `Manager.windowDataFound`. Taken.
-    pub fn windowDataFound(self: *ServiceWorkerChannel, query: u64, slot: usize, data: ?WindowData) void {
+    pub fn windowDataFound(self: *ServiceWorkerChannel, number: Number, query: u64, slot: usize, data: ?WindowData) void {
         var said = data;
         defer if (said) |*its| its.deinit(self.memory);
         {
             lock(&self.mutex);
             defer unlock(&self.mutex);
             const at = for (self.wanted.items, 0..) |its, i| {
-                if (its.query == query and its.slot == slot) break i;
+                if (its.environment == number and its.query == query and its.slot == slot) break i;
             } else return;
             _ = self.wanted.swapRemove(at);
         }
-        self.tell(.{ .window_data = .{ .query = query, .slot = slot, .data = data } });
+        self.tell(.{ .window_data = .{ .environment = number, .query = query, .slot = slot, .data = data } });
     }
 
     pub fn navigateEnded(self: *ServiceWorkerChannel, id: u64) void {
@@ -539,7 +539,7 @@ pub const ServiceWorkerChannel = struct {
         switch (owned) {
             .skip_waiting => |its| self.tell(.{ .skip_waiting = .{ .environment = its.environment, .promise = its.promise } }),
             .claim => |its| self.tell(.{ .claim = .{ .environment = its.environment, .promise = its.promise } }),
-            .window_data_missing => |its| self.windowDataFound(its.query, its.slot, null),
+            .window_data_missing => |its| self.windowDataFound(its.environment, its.query, its.slot, null),
             .post_message => |its| self.postMessage(its.worker, its.message),
             .add_routes => |its| {
                 defer owned.deinit();
@@ -641,7 +641,7 @@ pub const ServiceWorkerChannel = struct {
             const its = self.wanted.items[i];
             const data = thread.dataOf(its.environment) orelse continue;
             _ = self.wanted.swapRemove(i);
-            self.tell(.{ .window_data = .{ .query = its.query, .slot = its.slot, .data = data.* } });
+            self.tell(.{ .window_data = .{ .environment = its.environment, .query = its.query, .slot = its.slot, .data = data.* } });
         }
     }
 
@@ -670,7 +670,7 @@ pub const ServiceWorkerChannel = struct {
                 if (thread.dataOf(number)) |data| break data;
             } else null;
             const here = self.environments.get(number);
-            if (data != null or here == null) return self.tell(.{ .window_data = .{ .query = query, .slot = slot, .data = if (data) |its| its.* else null } });
+            if (data != null or here == null) return self.tell(.{ .window_data = .{ .environment = number, .query = query, .slot = slot, .data = if (data) |its| its.* else null } });
             try self.wanted.append(self.allocator, .{ .environment = number, .query = query, .slot = slot });
             break :sink here.?.endpoint.sink.?.retain();
         };
@@ -943,6 +943,7 @@ pub const ServiceWorkerRelay = struct {
             .left => |number| {
                 const there = (self.environments.fetchSwapRemove(number) orelse return strange("an environment that it has not")).value;
                 manager.removeEnvironment(there.id);
+                manager.windowDataLost(there.id);
                 there.destroy(self.allocator);
             },
             .cached => |its| manager.environmentCached((try self.there_(its.environment)).id, its.cached),
@@ -980,10 +981,12 @@ pub const ServiceWorkerRelay = struct {
             } else self.processes.passCancel(self, of),
 
             .window_data => |its| {
+                // (One that has left is nobody's question any more.)
+                const there = self.environments.get(its.environment) orelse return;
                 const data: ?WindowData = if (its.data) |*data| try data.clone(manager.allocator) else null;
-                manager.windowDataFound(its.query, its.slot, data);
+                manager.windowDataFound(there.id, its.query, its.slot, data);
             },
-            .navigate_ended => |id| manager.navigateEnded(id),
+            .navigate_ended => |id| manager.navigateEnded(id, self.processNumber()),
 
             .report => |said| {
                 try self.checkReport(said);
