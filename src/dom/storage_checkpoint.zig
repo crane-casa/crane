@@ -47,6 +47,13 @@ pub fn flushRealm(environment: runtime.Context) void {
     flushIn(scope);
 }
 
+/// Script of `realm`, on its thread, tells something to a page that another thread or another
+/// process may run - a message, a lock that is free again: that page finds what this one has
+/// written before, in the middle of a task or not. (A worker has no localStorage.)
+pub fn flushBeforeTelling(realm: runtime.Context) void {
+    if (realm.isWindow()) flushRealm(realm);
+}
+
 /// The Browser's end, once no script of it can run again: the last
 /// checkpoint, then the scope's slot cleared, before the scope frees the
 /// areas ([ruling conc1-71]).
