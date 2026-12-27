@@ -1118,6 +1118,8 @@ pub fn httpNetworkOrCacheFetchStart(
         @branchHint(.unlikely);
         network_request.offline = net_cond.offline;
         network_request.cache = cacheAskOf(request, options);
+        network_request.password_ask = passwordAskOf(request, options, added.items);
+        network_request.proxy_password_given = options.proxy_credentials != null;
     }
     return .{ .network = .{ .request = network_request, .cache = transaction } };
 }
@@ -1132,6 +1134,32 @@ fn cacheAskOf(request: *const InternalRequest, options: HttpFetchOptions) ?Netwo
         .may_wait = options.may_wait_for_cache,
         .hold = safelistCheckMayApply(request),
     };
+}
+
+/// What the browser's process does with the `Authorization` that step 8.21.2 added
+/// (network/relay_passwords.zig): it remembers the password that this authentication fetch has,
+/// or puts a remembered one there. Null: none was added, or there is no key to remember it by.
+fn passwordAskOf(request: *const InternalRequest, options: HttpFetchOptions, added: []const NetworkRequest.Header) ?NetworkRequest.PasswordAsk {
+    const partition = request.network_partition_key orelse return null;
+    for (added) |header| if (std.mem.eql(u8, header.name, "Authorization")) {
+        return .{ .partition = partition, .realm = if (header.value.len == 0) null else options.authentication_realm };
+    };
+    return null;
+}
+
+/// This process remembers `credentials` for `realm` at `request`'s URL: the credentials that
+/// this realm's challenge is answered with, unless the author gave the request its own. (A
+/// page's process does not: the browser's does, as the request comes, `passwordAskOf`.)
+fn rememberPassword(allocator: Allocator, request: *const InternalRequest, realm: []const u8, credentials: Credentials) HttpFetchError!void {
+    if (request.header_list.contains("Authorization")) return;
+    const context = request.network orelse return;
+    const partition = request.network_partition_key orelse return;
+    if (context.channel != null) return;
+    const origin = try origins.serializedOriginOf(allocator, request.currentUrl());
+    defer allocator.free(origin);
+    // Chromium's ResetAuth associates the realm/path before retrying.
+    // The store is optional: allocation failure only prevents reuse.
+    context.auth_entries.put(partition, origin, realm, urlPath(request.currentUrl()), credentials.username, credentials.password) catch {};
 }
 
 pub const HttpNetworkFinish = union(enum) {
@@ -1213,11 +1241,7 @@ pub fn promptAnswered(allocator: Allocator, params: *FetchParams, options: HttpF
                 // The credentials for this realm, kept as a browser's auth
                 // cache keeps them (Chromium's HttpAuthCache: later
                 // requests in its protection space send them at once).
-                if (!request.header_list.contains("Authorization")) if (request.network) |context| if (request.network_partition_key) |partition| {
-                    const origin = try origins.serializedOriginOf(allocator, request.currentUrl());
-                    defer allocator.free(origin);
-                    context.auth_entries.put(partition, origin, prompt.realm, urlPath(request.currentUrl()), credentials.username, credentials.password) catch {};
-                };
+                try rememberPassword(allocator, request, prompt.realm, credentials);
             }
             prompt.response.deinit(); // a streaming challenge's body goes before the retry
             return .{ .authentication_retry = prompt.realm };
@@ -1334,13 +1358,7 @@ pub fn httpNetworkOrCacheFetchFinish(allocator: Allocator, params: *FetchParams,
     errdefer allocator.free(realm);
     // 15.2.2: the body safely extracted again from its source.
     try reextractBody(request);
-    if (!request.header_list.contains("Authorization")) if (request.network) |context| if (request.network_partition_key) |partition| {
-        const origin = try origins.serializedOriginOf(allocator, request.currentUrl());
-        defer allocator.free(origin);
-        // Chromium's ResetAuth associates the realm/path before retrying.
-        // The store is optional: allocation failure only prevents reuse.
-        context.auth_entries.put(partition, origin, realm, urlPath(request.currentUrl()), credentials.username, credentials.password) catch {};
-    };
+    try rememberPassword(allocator, request, realm, .{ .username = credentials.username, .password = credentials.password });
     response.deinit(); // Drops a streaming 401 body before the retry.
     return .{ .authentication_retry = realm };
 }
@@ -1479,7 +1497,7 @@ fn urlHasCredentials(url: []const u8) bool {
     return !user.isEmpty() or !password.isEmpty();
 }
 
-fn urlPath(url: []const u8) []const u8 {
+pub fn urlPath(url: []const u8) []const u8 {
     const uri = std.Uri.parse(url) catch return "/";
     const path = switch (uri.path) {
         .raw, .percent_encoded => |p| p,
@@ -1500,13 +1518,15 @@ fn appendAuthorization(allocator: Allocator, request: *InternalRequest, authenti
     }
     const context = request.network orelse return;
     const partition = request.network_partition_key orelse return;
-    if (context.auth_entries.isEmpty()) return; // No lock, URL parse or allocation.
+    if (context.auth_entries.isEmpty() and context.channel == null) return; // No lock, URL parse or allocation.
     if (request.use_url_credentials) {
         const uri = std.Uri.parse(request.currentUrl()) catch return;
         if (!(uri.user orelse std.Uri.Component.empty).isEmpty() or !(uri.password orelse std.Uri.Component.empty).isEmpty()) return;
     }
     const origin = try origins.serializedOriginOf(allocator, request.currentUrl());
     defer allocator.free(origin);
+    // A page's process has none, and says where one goes (`passwordAskOf`).
+    if (context.channel != null) return addHeader(allocator, added, "Authorization", "");
     const credentials = (try context.auth_entries.lookup(allocator, partition, origin, urlPath(request.currentUrl()))) orelse return;
     defer credentials.deinit(allocator);
     try appendBasic(allocator, added, credentials.username, credentials.password);
@@ -1519,14 +1539,20 @@ fn appendBasic(allocator: Allocator, added: *std.ArrayListUnmanaged(NetworkReque
 /// `name: Basic base64(username:password)` (RFC 7617), its value OWNED by
 /// `added`'s list (freed with it).
 fn appendBasicNamed(allocator: Allocator, added: *std.ArrayListUnmanaged(NetworkRequest.Header), name: []const u8, username: []const u8, password: []const u8) !void {
+    const value = try basicValue(allocator, username, password);
+    errdefer allocator.free(value);
+    try added.append(allocator, .{ .name = name, .value = value });
+}
+
+/// `Basic base64(username:password)`. OWNED.
+pub fn basicValue(allocator: Allocator, username: []const u8, password: []const u8) Allocator.Error![]u8 {
     const plain = try std.fmt.allocPrint(allocator, "{s}:{s}", .{ username, password });
     defer allocator.free(plain);
     const encoder = std.base64.standard.Encoder;
     const value = try allocator.alloc(u8, "Basic ".len + encoder.calcSize(plain.len));
-    errdefer allocator.free(value);
     @memcpy(value[0..6], "Basic ");
     _ = encoder.encode(value[6..], plain);
-    try added.append(allocator, .{ .name = name, .value = value });
+    return value;
 }
 
 /// RFC 9110 challenge lists: commas inside quoted strings are not separators.
@@ -2511,6 +2537,7 @@ fn urgentStart(request: *const InternalRequest) bool {
 
 pub fn freeNetworkRequest(allocator: Allocator, request: NetworkRequest) void {
     allocator.free(request.headers);
+    if (request.preflight) |ask| allocator.free(ask.headers);
     for (request.owned_values) |value| allocator.free(value);
     allocator.free(request.owned_values);
 }
@@ -2716,7 +2743,33 @@ fn buildPreflightRequest(allocator: Allocator, request: *InternalRequest) !Netwo
 
     const header_slice = try headers.toOwnedSlice(allocator);
     errdefer allocator.free(header_slice);
+    // What one has allowed is remembered in the browser's process, if this is a page's: it
+    // reads there what `corsPreflightNeeded` and `corsPreflightFetchFinish` read here.
+    var preflight_ask: ?NetworkRequest.PreflightAsk = null;
+    if (request.network) |context| if (context.channel != null) if (request.network_partition_key) |partition| {
+        const origin = try request.serializeOrigin(allocator);
+        owned.append(allocator, origin) catch |err| {
+            allocator.free(origin);
+            return err;
+        };
+        const given = request.header_list.iterator();
+        const copy = try allocator.alloc(NetworkRequest.Header, given.len);
+        for (given, copy) |header, *to| to.* = .{ .name = header.name, .value = header.value };
+        preflight_ask = .{
+            .partition = partition,
+            .origin = origin,
+            .method = request.method,
+            .headers = copy,
+            .includes_credentials = request.credentials_mode == .include,
+            .is_always_needed = request.use_cors_preflight,
+        };
+    };
+    errdefer if (preflight_ask) |ask| allocator.free(ask.headers);
     const owned_values = try owned.toOwnedSlice(allocator);
+    errdefer {
+        for (owned_values) |value| allocator.free(value);
+        allocator.free(owned_values);
+    }
     const net_cond = try networkConditionsOf(allocator, request);
     return .{
         .url = stripped_url orelse request.currentUrl(),
@@ -2760,6 +2813,8 @@ fn buildPreflightRequest(allocator: Allocator, request: *InternalRequest) !Netwo
         .max_recv_speed_bps = net_cond.download_bps,
         .max_send_speed_bps = net_cond.upload_bps,
         .owned_values = owned_values,
+        .offline = net_cond.offline,
+        .preflight = preflight_ask,
     };
 }
 
@@ -2809,6 +2864,8 @@ pub fn preflightResponse(allocator: Allocator, preflight: *const InternalRequest
 /// with `network_response`: whether it lets `request` go - false is step 8's
 /// network error. Main fetch clears the cache for any failed CORS preflight.
 pub fn corsPreflightFetchFinish(allocator: Allocator, request: *InternalRequest, network_response: *const NetworkResponse) HttpFetchError!bool {
+    // The browser's process remembers that one has let it go (network/relayed.zig).
+    if (network_response.cache_state == .local) return true;
     return preflightAllows(allocator, request, network_response) catch HttpFetchError.OutOfMemory;
 }
 
@@ -2816,9 +2873,14 @@ pub fn corsPreflightFetchFinish(allocator: Allocator, request: *InternalRequest,
 pub fn clearPreflightEntries(allocator: Allocator, request: *const InternalRequest) !void {
     const context = request.network orelse return;
     const partition = request.network_partition_key orelse return;
-    if (context.preflight_cache.count() == 0) return;
+    if (context.preflight_cache.count() == 0 and context.channel == null) return;
     const origin = try request.serializeOrigin(allocator);
     defer allocator.free(origin);
+    if (context.channel) |channel| {
+        const stripped_url = try withoutUserinfo(allocator, request.currentUrl());
+        defer if (stripped_url) |url| allocator.free(url);
+        return channel.forgetPreflight(partition, origin, withoutFragment(stripped_url orelse request.currentUrl()));
+    }
     context.preflight_cache.clear(.{ .network_partition_key = partition, .origin = origin, .url = withoutFragment(request.currentUrl()) });
 }
 
@@ -2905,7 +2967,7 @@ fn preflightAllows(allocator: Allocator, request: *InternalRequest, network_resp
 
     // 8-15. Cache the permissions, each with its own monotonic expiry - but
     // those that were asked for before the cache was cleared (GitHub #1214).
-    if (request.network) |context| if (request.network_partition_key) |partition| if (context.preflight_cache.clearings.load(.acquire) == request.preflight_clearings) {
+    if (request.network) |context| if (request.network_partition_key) |partition| if (context.channel == null and context.preflight_cache.clearings.load(.acquire) == request.preflight_clearings) {
         const origin = try request.serializeOrigin(allocator);
         defer allocator.free(origin);
         const age_value = try response.header_list.get(allocator, "Access-Control-Max-Age");

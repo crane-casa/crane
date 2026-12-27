@@ -883,16 +883,25 @@ pub const FetchJob = struct {
     /// the loader that sends it (content/browser/devtools/). The count of a
     /// document's requests alone (browser.FetchDispatch) has the request that it
     /// is for.
-    fn observePreflight(self: *FetchJob) void {
+    fn observePreflight(self: *FetchJob, sent: *const NetworkRequest) void {
         const o = self.observer() orelse return;
         if (o.request_sent == null) return;
         const will_send = o.will_send_request orelse return;
-        const preflight = http_fetch.preflightRequest(self.allocator, self.request, &self.network_request.?) catch return;
+        const preflight = http_fetch.preflightRequest(self.allocator, self.request, sent) catch return;
         preflight.request_id = will_send(o.context, preflight);
         // Its client may go before it (AsyncFetch.keep), and nothing asks again.
         preflight.traversable_for_user_prompts = .no_traversable;
         preflight.user_agent_client = null;
         self.preflight = preflight;
+    }
+
+    /// The preflight `sent` has an answer, or has failed (null). If it was the browser's
+    /// process that sent it, its observer hears now that it did.
+    fn hearPreflight(self: *FetchJob, sent: *const NetworkRequest, answer: ?*const NetworkResponse) void {
+        const context = self.request.network orelse return;
+        if (context.channel == null) return;
+        if (answer) |its| if (its.cache_state == .local) return;
+        self.observePreflight(sent);
     }
 
     /// The CORS-preflight request is over, answered or not: its observer hears it.
@@ -1044,10 +1053,16 @@ pub const FetchJob = struct {
 
         var network_response = result catch |err| switch (err) {
             NetworkError.OutOfMemory => return FetchError.OutOfMemory,
-            else => return self.transportFailed(err),
+            else => {
+                if (self.network_request_is_preflight) self.hearPreflight(&request, null);
+                return self.transportFailed(err);
+            },
         };
         defer network_response.deinit();
-        if (self.network_request_is_preflight) return self.corsPreflightAnswered(&network_response);
+        if (self.network_request_is_preflight) {
+            self.hearPreflight(&request, &network_response);
+            return self.corsPreflightAnswered(&network_response);
+        }
         if (network_response.cache_state != .empty or network_response.held_store != 0) self.noteCache(&network_response);
 
         const response = http_fetch.httpNetworkFetchFinish(allocator, self.params, &network_response, self.network_start_time, null) catch |err| {
@@ -1078,6 +1093,7 @@ pub const FetchJob = struct {
         if (self.network_request_is_preflight) {
             // A preflight's body is nobody's: letting the pipe go stops it.
             body.release();
+            self.hearPreflight(&request, &network_response);
             return self.corsPreflightAnswered(&network_response);
         }
         if (network_response.cache_state != .empty or network_response.held_store != 0) self.noteCache(&network_response);
@@ -1541,7 +1557,9 @@ pub const FetchJob = struct {
         self.network_request_is_preflight = true;
         self.empty_response_retried = false;
         self.network_start_time = http_fetch.getCurrentTimeMs();
-        self.observePreflight();
+        // (Where the browser's process may answer it by what an earlier one allowed, it is told
+        // of once it is known that it went out: `hearPreflight`.)
+        if (self.request.network == null or self.request.network.?.channel == null) self.observePreflight(&self.network_request.?);
         // A CORS-preflight request never carries credentials: its
         // credentials mode is "same-origin" and its tainting "cors".
         return .{ .network = .{ .request = &self.network_request.? } };
@@ -1707,7 +1725,8 @@ pub const FetchJob = struct {
                 if (slot.*) |old| old.deinit(allocator);
                 slot.* = owned;
                 // 16.4. "store the result as a proxy-authentication entry".
-                if (prompt.source == .proxy) if (self.request.network) |context| {
+                // (A page's process has none: the browser's stores it as the request comes.)
+                if (prompt.source == .proxy) if (self.request.network) |context| if (context.channel == null) {
                     context.keepProxyPassword(self.request.currentUrl(), owned.username, owned.password);
                 };
                 break :blk .{ .credentials = owned.borrowed() };

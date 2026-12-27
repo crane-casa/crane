@@ -56,6 +56,9 @@ pub const FromPage = union(enum) {
     /// HTTP fetch has let the response through, or not, whose store waits for that
     /// (`Head.held_store`).
     decided: struct { id: Id, keep: bool },
+    /// What a CORS preflight of `origin` to `url` allowed is forgotten: the request that it
+    /// was for has failed (main fetch 12).
+    forget_preflight: struct { partition: []const u8, origin: []const u8, url: []const u8 },
     socket: Socket.Ask,
 
     pub const Start = struct {
@@ -179,6 +182,10 @@ pub const Request = struct {
     offline: bool,
     /// The HTTP cache is the browser's process's too (relay_cache.zig).
     cache: ?NetworkRequest.CacheAsk,
+    password_ask: ?NetworkRequest.PasswordAsk,
+    proxy_password_given: bool,
+    preflight: ?NetworkRequest.PreflightAsk,
+    watched: ?NetworkRequest.Watched,
 
     pub const Header = NetworkRequest.Header;
     pub const ConnectionKey = struct { partition: ?[]const u8, credentials: bool };
@@ -207,6 +214,10 @@ pub const Request = struct {
             .cookie_given = request.cookie_given,
             .offline = request.offline,
             .cache = request.cache,
+            .password_ask = request.password_ask,
+            .proxy_password_given = request.proxy_password_given,
+            .preflight = request.preflight,
+            .watched = request.watched,
         };
     }
 
@@ -233,6 +244,10 @@ pub const Request = struct {
             .cookie_given = self.cookie_given,
             .offline = self.offline,
             .cache = self.cache,
+            .password_ask = self.password_ask,
+            .proxy_password_given = self.proxy_password_given,
+            .preflight = self.preflight,
+            .watched = self.watched,
         };
     }
 };
@@ -367,6 +382,10 @@ test "what a request says is what the browser's process hears" {
         .cookie_given = true,
         .offline = true,
         .cache = .{ .partition = "https://a.test", .mode = .no_cache, .credentialed = true, .may_wait = true, .hold = true },
+        .password_ask = .{ .partition = "https://a.test", .realm = "r" },
+        .proxy_password_given = true,
+        .preflight = .{ .partition = "https://a.test", .origin = "https://b.test", .method = "PUT", .headers = &.{.{ .name = "x", .value = "y" }}, .includes_credentials = true, .is_always_needed = true },
+        .watched = .{ .request = 1, .tab = 2, .worker = 3 },
     };
     const said: Request = .of(&request);
     try testing.expectEqualDeep(request, said.asked());

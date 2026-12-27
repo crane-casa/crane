@@ -261,3 +261,43 @@ test "requests of one key wait for the response that the first of them brings, w
     try testing.expectEqual(1, heard[0].requests_sent);
     try testing.expectEqual(0, heard[1].requests_sent);
 }
+
+test "a page's process that goes while its requests wait and a stored body is on its way leaves nothing behind" {
+    var server: HoldServer = undefined;
+    try server.start();
+    defer server.stop();
+    server.is_storable = true;
+    var its: Fixture = undefined;
+    try its.init();
+    defer its.deinit();
+    (try its.fetchWith(try its.request("/big"))).deinit();
+    var scheduler: network.NetworkScheduler = .init(allocator);
+    defer scheduler.deinit();
+    const ask: network.NetworkRequest.CacheAsk = .{ .partition = "http://a.test", .mode = .default, .credentialed = true, .may_wait = true, .hold = true };
+    var url_buf: [2][128]u8 = undefined;
+    var asked: network.NetworkRequest = .{ .url = try server.url(&url_buf[0], "/parts"), .method = "GET", .headers = &.{}, .body = null, .cache = ask };
+    var heard: [3]Heard = @splat(.{});
+    defer for (&heard) |*one| one.deinit();
+    for (heard[0..2]) |*one| _ = try scheduler.startStreaming(allocator, &asked, &its.rig.route(), one.client());
+    server.sendPart();
+    asked.url = try its.server.url(&url_buf[1], "", "/big");
+    // (Of which nothing is read, so that it stays on its way.)
+    const unread = try scheduler.startStreaming(allocator, &asked, &its.rig.route(), heard[2].client());
+    scheduler.pause(unread);
+    const deadline = give_up.Deadline.default();
+    while (heard[0].status == 0 or its.rig.relay.inFlight() != 3) {
+        try deadline.check("the first head and all three on their way");
+        _ = scheduler.pump();
+        clock.sleep(std.time.ns_per_ms / 2);
+    }
+    its.rig.endPage();
+    try testing.expectEqual(0, its.rig.relay.inFlight());
+    scheduler.unpause(unread);
+    while (!heard[0].ended or !heard[1].ended or !heard[2].ended) {
+        try deadline.check("the three ends");
+        _ = scheduler.pump();
+        clock.sleep(std.time.ns_per_ms / 2);
+    }
+    // (It had not said that the first may be stored.)
+    try testing.expectEqual(1, its.rig.browser.http_cache.?.entryCount());
+}

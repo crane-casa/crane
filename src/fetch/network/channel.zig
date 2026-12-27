@@ -54,9 +54,9 @@ pub const NetworkChannel = struct {
     mutex: std.Io.Mutex = .init,
     /// Under `mutex`: each transfer that the browser's process has and that has not
     /// ended, with a reference.
-    transfers: std.AutoHashMapUnmanaged(messages.Id, *Exchange) = .empty,
+    transfers: std.AutoArrayHashMapUnmanaged(messages.Id, *Exchange) = .empty,
     /// And each WebSocket that the page has not let go of.
-    sockets: std.AutoHashMapUnmanaged(messages.Id, *FarSocket) = .empty,
+    sockets: std.AutoArrayHashMapUnmanaged(messages.Id, *FarSocket) = .empty,
     last: messages.Id = 0,
     /// Nobody hears what is asked any more.
     is_over: bool = false,
@@ -133,6 +133,11 @@ pub const NetworkChannel = struct {
         _ = self.tell(.{ .decided = .{ .id = transfer, .keep = is_let_through } });
     }
 
+    /// What a preflight allowed is not to be relied on (http_fetch.zig clearPreflightEntries).
+    pub fn forgetPreflight(self: *NetworkChannel, partition: []const u8, origin: []const u8, url: []const u8) void {
+        _ = self.tell(.{ .forget_preflight = .{ .partition = partition, .origin = origin, .url = url } });
+    }
+
     // -- WebSockets -----------------------------------------------------------
 
     /// Ask for the connection of `socket`, which hears of it from here on.
@@ -165,7 +170,7 @@ pub const NetworkChannel = struct {
     fn takeSocket(self: *NetworkChannel, id: messages.Id) ?*FarSocket {
         lock(&self.mutex);
         defer unlock(&self.mutex);
-        return (self.sockets.fetchRemove(id) orelse return null).value;
+        return (self.sockets.fetchSwapRemove(id) orelse return null).value;
     }
 
     fn findSocket(self: *NetworkChannel, id: messages.Id) ?*FarSocket {
@@ -223,7 +228,7 @@ pub const NetworkChannel = struct {
     fn take(self: *NetworkChannel, id: messages.Id) bool {
         lock(&self.mutex);
         defer unlock(&self.mutex);
-        return self.transfers.remove(id);
+        return self.transfers.swapRemove(id);
     }
 
     /// The transfer `id`, with a reference. Null: it was cancelled meanwhile.
@@ -301,16 +306,14 @@ pub const NetworkChannel = struct {
         var sockets = self.sockets;
         self.sockets = .empty;
         unlock(&self.mutex);
-        var each_socket = sockets.valueIterator();
-        while (each_socket.next()) |socket| {
-            socket.*.end(error.ConnectionLost);
-            socket.*.unref();
+        for (sockets.values()) |socket| {
+            socket.end(error.ConnectionLost);
+            socket.unref();
         }
         sockets.deinit(self.allocator);
-        var each = transfers.valueIterator();
-        while (each.next()) |ex| {
-            settle(ex.*, NetworkError.ConnectionReset, .{});
-            ex.*.release();
+        for (transfers.values()) |ex| {
+            settle(ex, NetworkError.ConnectionReset, .{});
+            ex.release();
         }
         transfers.deinit(self.allocator);
     }

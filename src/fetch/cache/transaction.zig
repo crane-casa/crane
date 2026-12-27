@@ -397,7 +397,7 @@ pub const Transaction = struct {
         }, now, options)) {
             .forward => return response,
             .arriving => |writer| {
-                std.debug.assert(pipe.?.source.observer == null);
+                invariant.assert(pipe.?.source.observer == null, @src());
                 pipe.?.source.observer = .{ .context = writer, .data = Writer.data, .end = Writer.end };
                 return response;
             },

@@ -125,15 +125,18 @@ pub const Cached = struct {
         self.allocator.destroy(self);
     }
 
-    /// The request goes out, with `headers`: from here on another one of its key waits for
-    /// what it brings.
-    pub fn goes(self: *Cached, headers: []const NetworkRequest.Header) Allocator.Error!void {
+    /// The headers that the request goes out with: what is stored may vary by them.
+    pub fn goesWith(self: *Cached, headers: []const NetworkRequest.Header) Allocator.Error!void {
         const arena = self.arena.allocator();
         const sent = try arena.alloc(NetworkRequest.Header, headers.len);
         for (headers, sent) |header, *to| to.* = .{ .name = try arena.dupe(u8, header.name), .value = try arena.dupe(u8, header.value) };
+        self.sent = sent;
+    }
+
+    /// The request goes out: from here on another one of its key waits for what it brings.
+    pub fn goes(self: *Cached) void {
         lock(&self.mutex);
         defer unlock(&self.mutex);
-        self.sent = sent;
         self.transaction.requestSent();
     }
 
