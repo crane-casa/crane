@@ -964,6 +964,13 @@ fn arrange(arena: Allocator, io: Io, args: []const []const u8, list: []const by_
         if (round == 1 and !try wanted.loosen(arena)) break;
         for (files) |some| for (some) |file| by_use.mark(arena, &wanted, file.bytes) catch |err| fail("{s}: {t}", .{ file.path, err });
     }
+    while (true) {
+        var more = false;
+        for (files) |some| for (some) |file| if (by_use.markNamed(arena, &wanted, file.bytes) catch |err| fail("{s}: {t}", .{ file.path, err })) {
+            more = true;
+        };
+        if (!more) break;
+    }
     var marked: by_use.Marked = .{};
     for (files) |some| for (some) |file| marked.add(file.bytes) catch |err| fail("{s}: {t}", .{ file.path, err });
     for (objects) |object| {

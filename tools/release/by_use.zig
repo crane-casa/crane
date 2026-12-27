@@ -15,6 +15,11 @@
 //! that were counted. No function is another one for it, and none is left out: a
 //! list that is old, or is of another engine, costs memory and nothing else.
 //!
+//! The constants go with them: the tables and texts that the functions of a
+//! group name in their code stand together as well, those of the first group in
+//! front. They are 1 MB of the 29 that hold them, and a start had touched 6 for
+//! them.
+//!
 //! Chrome orders its Android builds by such a list
 //! (chromium/src/docs/orderfile.md), Firefox has one made from its profile
 //! (bugzilla.mozilla.org 1839832), and WebKit's tree has had one for each of its
@@ -28,7 +33,8 @@
 //! objects, and `mark` writes the group into four bits of the flags of the
 //! sections of the listed ones, of the byte that the format leaves to a system.
 //! A linker script (by_use.ld) takes the sections by those bits, a line for each
-//! group.
+//! group. A constant has its own section too, and the relocations of a function's
+//! section say which constants it names.
 //! The other ways were an order file (`--symbol-ordering-file`), for which Zig's
 //! link step has no word, and which takes the counted calls out of the order;
 //! and the functions' names in the script, 18,000 patterns that the linker
@@ -210,6 +216,9 @@ pub const Wanted = struct {
     names: std.StringHashMapUnmanaged(u32) = .empty,
     /// Which of the list some object has.
     found: []bool,
+    /// What marked functions and constants name that is not in their object,
+    /// each with the first use of who names it (`markNamed`).
+    elsewhere: std.StringHashMapUnmanaged(Use) = .empty,
 
     /// `list` under the names that `functions`, the program's own code, has
     /// today. Where as many functions share a name as did when the list was
@@ -280,10 +289,11 @@ fn withoutFile(name: []const u8) []const u8 {
 }
 
 /// How many bytes of machine code are marked for each use, in how many
-/// sections.
+/// sections, and how many of constants.
 pub const Marked = struct {
     bytes: [Use.count]u64 = @splat(0),
     sections: usize = 0,
+    constants: u64 = 0,
 
     /// Adds what is marked in `file`, an object or an archive.
     pub fn add(marked: *Marked, file: []const u8) Error!void {
@@ -291,6 +301,10 @@ pub const Marked = struct {
         while (try objects.next()) |object| for (try sectionsOf(@constCast(object))) |section| {
             if (section.sh_type != elf.SHT_PROGBITS) continue;
             const use = Use.of(section.sh_flags) orelse continue;
+            if (section.sh_flags & elf.SHF_EXECINSTR == 0) {
+                marked.constants += section.sh_size;
+                continue;
+            }
             marked.bytes[@backingInt(use) - 1] += section.sh_size;
             marked.sections += 1;
         };
@@ -311,42 +325,176 @@ pub const Error = taken_symbols.Error;
 const in_a_table = 0xffff;
 
 /// Marks the sections of the listed functions in `file`, an ELF object or an
-/// archive of such objects. Only the flags of sections change, and nothing
-/// moves.
+/// archive of such objects, and those of the constants beside them that they
+/// name. Only the flags of sections change, and nothing moves.
 pub fn mark(arena: Allocator, wanted: *Wanted, file: []u8) Error!void {
     var objects = try taken_symbols.objectsIn(file);
     // Each is a piece of `file`, which is ours to write.
-    while (try objects.next()) |object| try markObject(arena, wanted, @constCast(object));
+    while (try objects.next()) |object| try markObject(arena, wanted, try .init(@constCast(object)));
 }
 
-fn markObject(arena: Allocator, wanted: *Wanted, object: []u8) Error!void {
-    const sections = try sectionsOf(object);
-    // A symbol whose section's number does not fit says it in a table of its
-    // own, which names the table of symbols that it is for.
-    var numbers: ?[]align(1) const u32 = null;
-    for (sections) |section| if (section.sh_type == elf.SHT_SYMTAB_SHNDX) {
-        numbers = std.mem.bytesAsSlice(u32, try part(object, section.sh_offset, section.sh_size - section.sh_size % 4));
+/// Marks the constants in `file` that something names which was marked in
+/// another object. To be asked again for all files while any of them says true:
+/// what is marked may name more.
+pub fn markNamed(arena: Allocator, wanted: *Wanted, file: []u8) Error!bool {
+    var more = false;
+    var objects = try taken_symbols.objectsIn(file);
+    while (try objects.next()) |bytes| {
+        const object: Object = try .init(@constCast(bytes));
+        var todo: std.ArrayList(u32) = .empty;
+        var symbols = object.symbolsIn(object.table);
+        while (try symbols.next()) |symbol| {
+            if (symbol.section == elf.SHN_UNDEF or symbol.it.st_bind() == elf.STB_LOCAL or symbol.it.st_name == 0) continue;
+            const use = wanted.elsewhere.get(symbol.name) orelse continue;
+            if (object.isConstant(symbol.section) and raise(&object.sections[symbol.section], use)) try todo.append(arena, symbol.section);
+        }
+        if (todo.items.len == 0) continue;
+        more = true;
+        try markConstants(arena, wanted, object, &todo);
+    }
+    return more;
+}
+
+/// An ELF object and where its parts are.
+const Object = struct {
+    bytes: []u8,
+    sections: []align(1) elf.Elf64_Shdr,
+    /// The names of the sections.
+    names: []const u8,
+    /// The section of its table of symbols; 0: it has none.
+    table: u32 = 0,
+    /// The numbers of the symbols' sections where they do not fit.
+    numbers: []align(1) const u32 = &.{},
+
+    fn init(bytes: []u8) Error!Object {
+        const sections = try sectionsOf(bytes);
+        var object: Object = .{ .bytes = bytes, .sections = sections, .names = "" };
+        if (sections.len == 0) return object;
+        const head = std.mem.bytesToValue(elf.Elf64_Ehdr, bytes[0..@sizeOf(elf.Elf64_Ehdr)]);
+        // Where the number does not fit, the first section says it.
+        const names = if (head.e_shstrndx == in_a_table) sections[0].sh_link else head.e_shstrndx;
+        if (names != 0 and names < sections.len) object.names = try part(bytes, sections[names].sh_offset, sections[names].sh_size);
+        for (sections, 0..) |section, i| switch (section.sh_type) {
+            elf.SHT_SYMTAB => {
+                if (section.sh_link >= sections.len or section.sh_size % @sizeOf(elf.Elf64_Sym) != 0) return error.NotAnObject;
+                object.table = @intCast(i);
+            },
+            // A symbol whose section's number does not fit says it in a table of
+            // its own.
+            elf.SHT_SYMTAB_SHNDX => object.numbers = std.mem.bytesAsSlice(u32, try part(bytes, section.sh_offset, section.sh_size - section.sh_size % 4)),
+            else => {},
+        };
+        return object;
+    }
+
+    const Symbol = struct { it: elf.Elf64_Sym, name: []const u8, section: u32 };
+
+    const Symbols = struct {
+        object: *const Object,
+        table: []align(1) const elf.Elf64_Sym,
+        strings: []const u8,
+        next_one: u32 = 0,
+        failed: bool,
+
+        fn next(symbols: *Symbols) Error!?Symbol {
+            if (symbols.failed) return error.NotAnObject;
+            if (symbols.next_one >= symbols.table.len) return null;
+            symbols.next_one += 1;
+            return try symbols.at(symbols.next_one - 1);
+        }
+
+        fn at(symbols: *const Symbols, i: u32) Error!Symbol {
+            if (symbols.failed or i >= symbols.table.len) return error.NotAnObject;
+            const it = symbols.table[i];
+            if (it.st_name >= symbols.strings.len) return error.NotAnObject;
+            const numbers = symbols.object.numbers;
+            const section: u32 = if (it.st_shndx != in_a_table) it.st_shndx else if (i < numbers.len) numbers[i] else return error.NotAnObject;
+            // What is above names no section: an absolute value, a common one.
+            return .{ .it = it, .name = std.mem.sliceTo(symbols.strings[it.st_name..], 0), .section = if (section < symbols.object.sections.len) section else elf.SHN_UNDEF };
+        }
     };
-    for (sections) |section| {
-        if (section.sh_type != elf.SHT_SYMTAB) continue;
-        if (section.sh_link >= sections.len or section.sh_size % @sizeOf(elf.Elf64_Sym) != 0) return error.NotAnObject;
-        const text = sections[section.sh_link];
-        const strings = try part(object, text.sh_offset, text.sh_size);
-        for (std.mem.bytesAsSlice(elf.Elf64_Sym, try part(object, section.sh_offset, section.sh_size)), 0..) |symbol, k| {
-            if (symbol.st_type() != elf.STT_FUNC or symbol.st_size == 0) continue;
-            const index: u32 = if (symbol.st_shndx != in_a_table) symbol.st_shndx else if (numbers) |n| (if (k < n.len) n[k] else continue) else return error.NotAnObject;
-            if (index == elf.SHN_UNDEF or index >= sections.len) continue;
-            const its = &sections[index];
-            // One that shares its section with others would take them along: the
-            // engine's built-in functions, say, 2 MB in one.
-            if (its.sh_type != elf.SHT_PROGBITS or its.sh_flags & elf.SHF_EXECINSTR == 0 or symbol.st_size * 2 < its.sh_size) continue;
-            if (symbol.st_name >= strings.len) return error.NotAnObject;
-            const i = try wanted.at(arena, std.mem.sliceTo(strings[symbol.st_name..], 0)) orelse continue;
-            wanted.found[i] = true;
-            // One function may have several names.
-            const use = wanted.list[i].use;
-            if (Use.of(its.sh_flags)) |already| if (@backingInt(already) <= @backingInt(use)) continue;
-            its.sh_flags = its.sh_flags & ~Use.mask | use.flags();
+
+    /// The symbols of the table in section `table`; none for 0.
+    fn symbolsIn(object: *const Object, table: u32) Symbols {
+        if (table == 0) return .{ .object = object, .table = &.{}, .strings = "", .failed = false };
+        const none: Symbols = .{ .object = object, .table = &.{}, .strings = "", .failed = true };
+        if (table >= object.sections.len) return none;
+        const section = object.sections[table];
+        if (section.sh_link >= object.sections.len or section.sh_size % @sizeOf(elf.Elf64_Sym) != 0) return none;
+        const text = object.sections[section.sh_link];
+        return .{
+            .object = object,
+            .table = std.mem.bytesAsSlice(elf.Elf64_Sym, part(object.bytes, section.sh_offset, section.sh_size) catch return none),
+            .strings = part(object.bytes, text.sh_offset, text.sh_size) catch return none,
+            .failed = false,
+        };
+    }
+
+    /// Whether the section holds constants that stand where they are put: not
+    /// those that the linker joins to one of each, nor what a program writes to
+    /// at its start.
+    fn isConstant(object: *const Object, index: u32) bool {
+        const section = object.sections[index];
+        const others = elf.SHF_WRITE | elf.SHF_EXECINSTR | elf.SHF_MERGE | elf.SHF_TLS;
+        if (section.sh_type != elf.SHT_PROGBITS or section.sh_flags & (elf.SHF_ALLOC | others) != elf.SHF_ALLOC or section.sh_name >= object.names.len) return false;
+        const name = std.mem.sliceTo(object.names[section.sh_name..], 0);
+        return std.mem.eql(u8, name, ".rodata") or std.mem.startsWith(u8, name, ".rodata.");
+    }
+};
+
+/// Gives the section the use, if it has none that is earlier: whether it did.
+fn raise(section: *align(1) elf.Elf64_Shdr, use: Use) bool {
+    if (Use.of(section.sh_flags)) |already| if (@backingInt(already) <= @backingInt(use)) return false;
+    section.sh_flags = section.sh_flags & ~Use.mask | use.flags();
+    return true;
+}
+
+fn markObject(arena: Allocator, wanted: *Wanted, object: Object) Error!void {
+    var todo: std.ArrayList(u32) = .empty;
+    var symbols = object.symbolsIn(object.table);
+    while (try symbols.next()) |symbol| {
+        if (symbol.it.st_type() != elf.STT_FUNC or symbol.it.st_size == 0 or symbol.section == elf.SHN_UNDEF) continue;
+        const its = &object.sections[symbol.section];
+        // One that shares its section with others would take them along: the
+        // engine's built-in functions, say, 2 MB in one.
+        if (its.sh_type != elf.SHT_PROGBITS or its.sh_flags & elf.SHF_EXECINSTR == 0 or symbol.it.st_size * 2 < its.sh_size) continue;
+        const i = try wanted.at(arena, symbol.name) orelse continue;
+        wanted.found[i] = true;
+        // One function may have several names.
+        if (raise(its, wanted.list[i].use)) try todo.append(arena, symbol.section);
+    }
+    try markConstants(arena, wanted, object, &todo);
+}
+
+/// A constant of more bytes is not marked for being named by a constant: a table
+/// of tables would bring all of them.
+const most_named_by_constant = 4096;
+
+/// Marks the constants that the sections `todo` name, and what those name.
+fn markConstants(arena: Allocator, wanted: *Wanted, object: Object, todo: *std.ArrayList(u32)) Error!void {
+    if (todo.items.len == 0) return;
+    // For each section the one of its relocations.
+    const relocations = try arena.alloc(u32, object.sections.len);
+    @memset(relocations, 0);
+    for (object.sections, 0..) |section, i| if (section.sh_type == elf.SHT_RELA and section.sh_info < relocations.len) {
+        relocations[section.sh_info] = @intCast(i);
+    };
+    while (todo.pop()) |from| {
+        if (relocations[from] == 0) continue;
+        const use = Use.of(object.sections[from].sh_flags) orelse continue;
+        const of_code = object.sections[from].sh_flags & elf.SHF_EXECINSTR != 0;
+        const table = object.sections[relocations[from]];
+        const symbols = object.symbolsIn(table.sh_link);
+        for (std.mem.bytesAsSlice(elf.Elf64_Rela, try part(object.bytes, table.sh_offset, table.sh_size - table.sh_size % @sizeOf(elf.Elf64_Rela)))) |relocation| {
+            const symbol = try symbols.at(relocation.r_sym());
+            if (symbol.section == elf.SHN_UNDEF) {
+                if (symbol.name.len == 0) continue;
+                const entry = try wanted.elsewhere.getOrPut(arena, symbol.name);
+                if (!entry.found_existing or @backingInt(use) < @backingInt(entry.value_ptr.*)) entry.value_ptr.* = use;
+                continue;
+            }
+            if (!object.isConstant(symbol.section) or !of_code and object.sections[symbol.section].sh_size > most_named_by_constant) continue;
+            if (raise(&object.sections[symbol.section], use)) try todo.append(arena, symbol.section);
         }
     }
 }
@@ -383,8 +531,8 @@ pub fn reportText(arena: Allocator, wanted: ?*const Wanted, marked: Marked) Allo
     var text: std.ArrayList(u8) = .empty;
     const found = w.foundCount();
     const percent = if (w.list.len == 0) 0 else 100.0 * @as(f64, @floatFromInt(found)) / @as(f64, @floatFromInt(w.list.len));
-    try text.print(arena, "order by use: {d:.1} percent of the listed functions are in this program, {d} of {d}; in front stand {d:.1} MB that run until it rests, {d:.1} for a first small page and a client, {d:.1} on half of the pages and {d:.1} on fewer\n", .{
-        percent, found, w.list.len, megabytes(marked.of(.start, .start)), megabytes(marked.of(.first, .leave)), megabytes(marked.of(.most, .half)), megabytes(marked.of(.quarter, .one)),
+    try text.print(arena, "order by use: {d:.1} percent of the listed functions are in this program, {d} of {d}; in front stand {d:.1} MB that run until it rests, {d:.1} for a first small page and a client, {d:.1} on half of the pages and {d:.1} on fewer, and in the same order {d:.1} MB of the constants that they name\n", .{
+        percent, found, w.list.len, megabytes(marked.of(.start, .start)), megabytes(marked.of(.first, .leave)), megabytes(marked.of(.most, .half)), megabytes(marked.of(.quarter, .one)), megabytes(marked.constants),
     });
     if (percent < least_percent) try text.print(arena, too_old[1..] ++ "{d} percent. The engine is another one or too much of Crane has changed since the list was made, which costs memory and nothing else: record the counted profile again, and the list with it (docs/releasing.md, \"The counted profile\")\n", .{least_percent});
     return text.items;
@@ -693,6 +841,47 @@ test "the constants that a marked function names stand with it, and those that t
     }
 }
 
+test "a constant of another object is marked by its name, and what it names" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const functions = try functionsNamed(arena, &.{});
+    const list = [_]Listed{ .{ .use = .first, .name = "ask" }, .{ .use = .start, .name = "start" } };
+    var wanted: Wanted = try .init(arena, &list, &functions);
+    const files = [_][]u8{
+        try objectOf(arena, &.{
+            .{ .name = ".rodata.last", .symbol = "last", .flags = elf.SHF_ALLOC },
+            .{ .name = ".rodata.words", .symbol = "words", .flags = elf.SHF_ALLOC, .names = &.{"colors"} },
+            .{ .name = ".rodata.other", .symbol = "other", .flags = elf.SHF_ALLOC },
+        }),
+        try objectOf(arena, &.{
+            .{ .name = ".text.ask", .symbol = "ask", .flags = code_flags, .names = &.{"words"} },
+            .{ .name = ".text.start", .symbol = "start", .flags = code_flags, .names = &.{ "words", "ask" } },
+            .{ .name = ".rodata.colors", .symbol = "colors", .flags = elf.SHF_ALLOC, .names = &.{"last"} },
+        }),
+    };
+    for (files) |file| try mark(arena, &wanted, file);
+    try testing.expectEqual(null, try useOf(files[0], 2));
+    var rounds: usize = 0;
+    while (true) : (rounds += 1) {
+        var more = false;
+        for (files) |file| if (try markNamed(arena, &wanted, file)) {
+            more = true;
+        };
+        if (!more) break;
+    }
+    try testing.expectEqual(2, rounds);
+    try testing.expectEqual(Use.start, try useOf(files[0], 1));
+    try testing.expectEqual(Use.start, try useOf(files[0], 2));
+    try testing.expectEqual(null, try useOf(files[0], 3));
+    try testing.expectEqual(Use.first, try useOf(files[1], 1));
+    try testing.expectEqual(Use.start, try useOf(files[1], 3));
+    var marked: Marked = .{};
+    for (files) |file| try marked.add(file);
+    try testing.expectEqual(48, marked.constants);
+    try testing.expectEqual(2, marked.sections);
+}
+
 test "an archive's objects are marked where they stand" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
@@ -723,15 +912,19 @@ test "the linker's script names the bits that a mark sets" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
     const arena = state.allocator();
-    var lines: std.ArrayList(u8) = .empty;
-    for (std.enums.values(Use)) |use| {
-        try lines.print(arena, "  .text.{t} : {{ INPUT_SECTION_FLAGS(", .{use});
-        for (Use.bits, 0..) |bit, i| try lines.print(arena, "{s}{s}0x{x}", .{ if (i == 0) "" else " & ", if (use.flags() >> bit & 1 == 1) "" else "!", @as(u64, 1) << bit });
-        try lines.appendSlice(arena, ") *(.text .text.*) }\n");
-        try testing.expectEqual(use, Use.of(use.flags() | elf.SHF_ALLOC | elf.SHF_EXECINSTR).?);
+    for ([_][]const u8{ "text", "rodata" }) |kind| {
+        var lines: std.ArrayList(u8) = .empty;
+        try lines.appendSlice(arena, "SECTIONS {\n");
+        for (std.enums.values(Use)) |use| {
+            try lines.print(arena, "  .{s}.{t} : {{ INPUT_SECTION_FLAGS(", .{ kind, use });
+            for (Use.bits, 0..) |bit, i| try lines.print(arena, "{s}{s}0x{x}", .{ if (i == 0) "" else " & ", if (use.flags() >> bit & 1 == 1) "" else "!", @as(u64, 1) << bit });
+            try lines.print(arena, ") *(.{0s} .{0s}.*) }}\n", .{kind});
+            try testing.expectEqual(use, Use.of(use.flags() | elf.SHF_ALLOC | elf.SHF_EXECINSTR).?);
+        }
+        try lines.print(arena, "}}\nINSERT BEFORE .{s};\n", .{kind});
+        const from = std.mem.indexOf(u8, script, lines.items[0..std.mem.indexOf(u8, lines.items, " : ").?]) orelse return error.NoSuchGroup;
+        try testing.expectEqualStrings(lines.items, script[from..@min(script.len, from + lines.items.len)]);
     }
-    const from = std.mem.indexOf(u8, script, "SECTIONS {\n").? + "SECTIONS {\n".len;
-    try testing.expectEqualStrings(lines.items, script[from..std.mem.indexOfPos(u8, script, from, "}\nINSERT BEFORE .text;").?]);
     // Not a bit of the format's own, nor of one that has a meaning on a system.
     try testing.expectEqual(null, Use.of(~Use.mask));
     try testing.expectEqual(elf.SHF_MASKOS, elf.SHF_MASKOS | Use.mask);
@@ -745,9 +938,9 @@ test "a program says how much of its list it has, and that a list is too old" {
     const functions = try functionsNamed(arena, &.{});
     const list = [_]Listed{ .{ .use = .start, .name = "a" }, .{ .use = .first, .name = "b" }, .{ .use = .most, .name = "c" }, .{ .use = .one, .name = "d" } };
     var wanted: Wanted = try .init(arena, &list, &functions);
-    const marked: Marked = .{ .bytes = .{ 3_170_000, 2_900_000, 1_000_000, 1_700_000, 200_000, 5_900_000, 800_000, 1_400_000, 1_300_000, 1_400_000, 4_500_000 } };
+    const marked: Marked = .{ .bytes = .{ 3_170_000, 2_900_000, 1_000_000, 1_700_000, 200_000, 5_900_000, 800_000, 1_400_000, 1_300_000, 1_400_000, 4_500_000 }, .constants = 3_140_000 };
     @memcpy(wanted.found, &[_]bool{ true, true, true, false });
-    try testing.expectEqualStrings("order by use: 75.0 percent of the listed functions are in this program, 3 of 4; in front stand 3.2 MB that run until it rests, 5.8 for a first small page and a client, 6.7 on half of the pages and 8.6 on fewer\n", try reportText(arena, &wanted, marked));
+    try testing.expectEqualStrings("order by use: 75.0 percent of the listed functions are in this program, 3 of 4; in front stand 3.2 MB that run until it rests, 5.8 for a first small page and a client, 6.7 on half of the pages and 8.6 on fewer, and in the same order 3.1 MB of the constants that they name\n", try reportText(arena, &wanted, marked));
     wanted.found[0] = false;
     try testing.expect(std.mem.indexOf(u8, try reportText(arena, &wanted, marked), too_old ++ "75 percent. ") != null);
 }
