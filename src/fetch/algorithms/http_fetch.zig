@@ -82,10 +82,6 @@ pub const HttpFetchOptions = struct {
     /// beside it so the URL the page sees carries none, as in every
     /// browser. Borrowed from the FetchJob.
     prompted: ?Credentials = null,
-    /// Step 16.4's proxy-authentication entry, for step 8.22 ("if there's a
-    /// proxy-authentication entry, use it as appropriate"): sent as
-    /// `Proxy-Authorization`. Borrowed from the FetchJob.
-    proxy_credentials: ?Credentials = null,
     /// Step 26 may wait for a response of the request's cache key that
     /// another fetch is bringing (HttpNetworkStart.wait; GitHub #570): the
     /// driver asks again every turn of its loop. A blocking fetch cannot.
@@ -999,11 +995,8 @@ pub fn httpNetworkOrCacheFetchStart(
     errdefer for (added.items) |header| allocator.free(header.value);
     httpRequestHeaders(allocator, request, &added) catch return HttpFetchError.OutOfMemory;
     try appendAuthorization(allocator, request, options.is_authentication_fetch, options.prompted, &added);
-    // 8.22: a proxy-authentication entry (step 16.4's), as appropriate - a
-    // request the author gave none.
-    if (options.proxy_credentials) |credentials| if (!request.header_list.contains("Proxy-Authorization")) {
-        try appendBasicNamed(allocator, &added, "Proxy-Authorization", credentials.username, credentials.password);
-    };
+    // 8.22, a proxy-authentication entry (step 16.4's), is the driver's to add once it
+    // is known by which proxy the request goes (FetchJob.giveProxyPassword).
 
     // 24-26: the HTTP cache partition, and in it a stored response - the
     // response, or the validators the request carries to the network.
@@ -1493,21 +1486,23 @@ fn appendAuthorization(allocator: Allocator, request: *InternalRequest, authenti
     try appendBasic(allocator, added, credentials.username, credentials.password);
 }
 
+/// `Authorization: Basic base64(username:password)`, its value OWNED by
+/// `added`'s list (freed with it).
 fn appendBasic(allocator: Allocator, added: *std.ArrayListUnmanaged(NetworkRequest.Header), username: []const u8, password: []const u8) !void {
-    return appendBasicNamed(allocator, added, "Authorization", username, password);
+    const value = try basicValue(allocator, username, password);
+    errdefer allocator.free(value);
+    try added.append(allocator, .{ .name = "Authorization", .value = value });
 }
 
-/// `name: Basic base64(username:password)` (RFC 7617), its value OWNED by
-/// `added`'s list (freed with it).
-fn appendBasicNamed(allocator: Allocator, added: *std.ArrayListUnmanaged(NetworkRequest.Header), name: []const u8, username: []const u8, password: []const u8) !void {
+/// `Basic base64(username:password)` (RFC 7617). OWNED.
+pub fn basicValue(allocator: Allocator, username: []const u8, password: []const u8) Allocator.Error![]u8 {
     const plain = try std.fmt.allocPrint(allocator, "{s}:{s}", .{ username, password });
     defer allocator.free(plain);
     const encoder = std.base64.standard.Encoder;
     const value = try allocator.alloc(u8, "Basic ".len + encoder.calcSize(plain.len));
-    errdefer allocator.free(value);
     @memcpy(value[0..6], "Basic ");
     _ = encoder.encode(value[6..], plain);
-    try added.append(allocator, .{ .name = name, .value = value });
+    return value;
 }
 
 /// RFC 9110 challenge lists: commas inside quoted strings are not separators.

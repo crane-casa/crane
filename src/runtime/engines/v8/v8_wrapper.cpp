@@ -6375,6 +6375,11 @@ struct IsolateData {
     /// from any thread (v8_Debug_ConcurrentCompileEnds): a test that holds a
     /// compile job lets it go once the count moves.
     std::atomic<uint64_t> concurrent_compile_ends{0};
+    /// What V8's limit for the heap has for the young generation, beside the old
+    /// one's ceiling (Heap::MaxReserved): the same for the isolate's life
+    /// (memory_limit.zig State.young_max, v8_Isolate_SetYoungGenerationMost). 0:
+    /// nobody has said.
+    size_t young_generation_most = 0;
     /// navigation_collection.zig: a navigation replaced a main frame's
     /// document, and the agent's next engine-task step owes V8 a look at how
     /// much the heap holds - and, over the build's threshold, a critical
@@ -6439,7 +6444,7 @@ struct IsolateData {
     bool node_wrappers_left = false;
 #if CRANE_CHECK_HANDLE_FLAGS
     /// Whether a full collection found a node's wrapper dead since an agent's
-    /// end last asked (checkNothingToFinalize): the flag above is every
+    /// end last asked (lastRoundWithNothingToFinalize): the flag above is every
     /// collection's.
     bool node_release_recorded = false;
 #endif
@@ -14477,10 +14482,63 @@ extern "C" void v8_Debug_ContextDisposals(Isolate* isolate, uint64_t* main_frame
 /// ClearCachesForTesting does beyond AbortConcurrentOptimization(kBlock). It
 /// must not start clearing something the critical notice keeps, and it must
 /// still wait. The tests above pin the wait.
+///
+/// Only for a heap that has room for what a compile makes (`hasRoomForCompiles`).
 static void endConcurrentCompiles(Isolate* isolate) {
     if (IsolateData* record = isolateData(isolate)) record->concurrent_compile_ends.fetch_add(1, std::memory_order_release);
     isolate->ClearCachesForTesting();
 }
+
+/// The room that a heap needs for what its compiles make: four at a time at most
+/// (16.0.141.32 src/flags/flag-definitions.h concurrent_turbofan_max_threads),
+/// each the code of its function, at most 60 KiB of bytecode
+/// (max_optimized_bytecode_size), and that code's tables, in spaces that grow by
+/// 256 KiB. A quarter of a heap that may have less than four times that.
+constexpr size_t kRoomForCompiles = 8 * 1024 * 1024;
+
+size_t v8_Isolate_OldGenerationPages(Isolate* isolate);
+
+/// Whether `isolate`'s old generation has room for what its background compiles
+/// make when they are done, so that this thread may wait for them.
+///
+/// Each puts its code, and the tables of it, on the isolate's heap from its own
+/// thread (src/compiler/backend/code-generator.cc CodeGenerator::
+/// PrepareCodeOnBackground; for this step V8 has no flag, as it has for Maglev's:
+/// snapshot_loader.zig). A heap at its limit is collected for it, and may have the
+/// limit raised, by the isolate's thread alone. V8 counts a thread that waits for
+/// the compiles as one that cannot do so (src/heap/heap.cc
+/// Heap::TriggerAndWaitForGCFromBackgroundThread: IsParked), and it ends the
+/// process for a compile that gets no room (heap-allocator.cc
+/// RetryCustomAllocateOrFail, "CALL_AND_RETRY_LAST"; GitHub #1964).
+/// The same goes for V8's own wait, as an isolate goes (Heap::StartTearDown:
+/// NotifyShutdownRequested).
+static bool hasRoomForCompiles(Isolate* isolate) {
+    HeapStatistics statistics;
+    isolate->GetHeapStatistics(&statistics);
+    const IsolateData* record = isolateData(isolate);
+    const size_t limit = statistics.heap_size_limit() - (record ? record->young_generation_most : 0);
+    const size_t room = std::min(kRoomForCompiles, limit / 4);
+    // The pages of both generations together say so of almost every heap.
+    return statistics.total_heap_size() + room <= limit || v8_Isolate_OldGenerationPages(isolate) + room <= limit;
+}
+
+/// `collect`, a whole collection of `isolate`, with no background compile beside
+/// it (`endConcurrentCompiles`). Where the heap has no room for what one makes,
+/// `collect` comes before the wait too: this thread serves a compile that asks
+/// while it runs. And where it has none after that, for what fills it is in use,
+/// that was the collection, and nobody waits for the compiles: what one of them
+/// holds stays until the next.
+extern "C++" {
+template <typename Collect>
+static void collectWithoutCompiles(Isolate* isolate, Collect collect) {
+    if (!hasRoomForCompiles(isolate)) {
+        collect();
+        if (!hasRoomForCompiles(isolate)) return;
+    }
+    endConcurrentCompiles(isolate);
+    collect();
+}
+}  // extern "C++"
 
 /// How many times a critical notice, or a collection that somebody asked for
 /// (`collectRequested`), began to end `isolate`'s background compiles
@@ -14494,15 +14552,13 @@ extern "C" uint64_t v8_Debug_ConcurrentCompileEnds(Isolate* isolate) {
 
 /// The notice itself, the isolate current (`CollectingScope`): a critical
 /// one first ends the isolate's background compiles
-/// (`endConcurrentCompiles`). What a critical notice's collection found dead
+/// (`collectWithoutCompiles`). What a critical notice's collection found dead
 /// is queued on the agent, not run - v8_Isolate_MemoryPressureNotification
 /// drains it after, and v8_Isolate_MemoryPressureNotificationOwing leaves it
 /// to the outermost binding exit.
 static void notifyMemoryPressureLevel(Isolate* isolate, int level) {
-    if (level >= 2) endConcurrentCompiles(isolate);
-    isolate->MemoryPressureNotification(level >= 2 ? MemoryPressureLevel::kCritical
-                                        : level == 1 ? MemoryPressureLevel::kModerate
-                                                     : MemoryPressureLevel::kNone);
+    if (level >= 2) return collectWithoutCompiles(isolate, [isolate] { isolate->MemoryPressureNotification(MemoryPressureLevel::kCritical); });
+    isolate->MemoryPressureNotification(level == 1 ? MemoryPressureLevel::kModerate : MemoryPressureLevel::kNone);
 }
 
 /// Tell V8 how short of memory the system is - Isolate::
@@ -24144,27 +24200,38 @@ static void AsyncIteratorSelfCallback(const FunctionCallbackInfo<Value>& info) {
 // TestUtils API - GC for testing (WHATWG TestUtils Standard)
 // ============================================================================
 
+/// A whole collection of `isolate`, and a precise one of its C++ heap: no conservative
+/// scan of the stack for its objects.
+///
+/// LowMemoryNotification triggers V8 to perform garbage collection
+/// as aggressively as possible. Per V8 docs, this is a synchronous
+/// call that attempts to reclaim as much memory as possible.
+///
+/// A requested collection is a host's call
+/// between its own steps (TestUtils.gc(), a memory-pressure notice, a
+/// test), and no frame of Crane holds a C++-heap pointer across one - the
+/// node anchors and their registry are held by wrappers and a
+/// cppgc::Persistent only, their raw pointers live in v8_wrapper.cpp's
+/// frames that never call a collection. A stale pointer the scan found
+/// instead kept an anchor, its wrapper and its tree for a cycle
+/// (tests/v8/node_wrapper_inline_test.zig). Chromium's web-test collector
+/// runs on an empty stack the same way (content/web_test/renderer/
+/// gc_controller.cc AsyncCollectAllWithEmptyStack: kNoHeapPointers).
+static void collectPrecisely(Isolate* isolate) {
+    if (CppHeap* heap = isolate->GetCppHeap()) {
+        cppgc::testing::OverrideEmbedderStackStateScope precise(heap->GetHeapHandle(), cppgc::EmbedderStackState::kNoHeapPointers);
+        isolate->LowMemoryNotification();
+    } else {
+        isolate->LowMemoryNotification();
+    }
+}
+
 /// The collection a requested collection makes, the isolate current
 /// (`CollectingScope`): what its first pass found dead is queued on the
 /// agent, not run - v8_Isolate_RequestGarbageCollection drains it after, and
 /// v8_Isolate_RequestGarbageCollectionOwing leaves it to the outermost
 /// binding exit.
 static void collectRequested(Isolate* isolate) {
-    // LowMemoryNotification triggers V8 to perform garbage collection
-    // as aggressively as possible. Per V8 docs, this is a synchronous
-    // call that attempts to reclaim as much memory as possible.
-    //
-    // A precise collection of the agent's C++ heap: no conservative scan of
-    // the stack for its objects. A requested collection is a host's call
-    // between its own steps (TestUtils.gc(), a memory-pressure notice, a
-    // test), and no frame of Crane holds a C++-heap pointer across one - the
-    // node anchors and their registry are held by wrappers and a
-    // cppgc::Persistent only, their raw pointers live in v8_wrapper.cpp's
-    // frames that never call a collection. A stale pointer the scan found
-    // instead kept an anchor, its wrapper and its tree for a cycle
-    // (tests/v8/node_wrapper_inline_test.zig). Chromium's web-test collector
-    // runs on an empty stack the same way (content/web_test/renderer/
-    // gc_controller.cc AsyncCollectAllWithEmptyStack: kNoHeapPointers).
 #ifndef NDEBUG
     if (IsolateData* record = isolateData(isolate); record && record->anchors_in_frames != 0) {
         fprintf(stderr, "v8_wrapper: a requested collection with %d frame(s) holding a NodeAnchor*: it is precise for the C++ heap, and would free what they hold\n",
@@ -24177,13 +24244,7 @@ static void collectRequested(Isolate* isolate) {
     // go of right behind a hot loop lived through every collection that came while
     // another thread was at the loop (GitHub #1698). LowMemoryNotification tells the
     // compiles to end and does not wait for them.
-    endConcurrentCompiles(isolate);
-    if (CppHeap* heap = isolate->GetCppHeap()) {
-        cppgc::testing::OverrideEmbedderStackStateScope precise(heap->GetHeapHandle(), cppgc::EmbedderStackState::kNoHeapPointers);
-        isolate->LowMemoryNotification();
-    } else {
-        isolate->LowMemoryNotification();
-    }
+    collectWithoutCompiles(isolate, [isolate] { collectPrecisely(isolate); });
 }
 
 /// Request a full garbage collection on the isolate
@@ -24209,15 +24270,27 @@ void v8_Isolate_RequestGarbageCollection(Isolate* isolate) {
     runQueuedFinalizers(isolate);
 }
 
-/// Debug builds: `isolate`, whose count of weak records is 0, is collected all
+/// The last round of an agent that has no weak record: nothing to finalize, so
+/// nothing to collect for, but for the compiles. V8 waits for those that still run
+/// when the isolate goes, and a heap that is full then has no room for what they
+/// make (`hasRoomForCompiles`). What filled it is garbage by now: the realms have
+/// ended.
+///
+/// Debug builds: the isolate is collected all
 /// the same, and the collection finds nothing to finalize. What it found would
 /// be armed where the count does not see it, and an optimized build's agent
 /// would end with its finalizer never run: a bug in this file, so it stops
 /// here.
-static void checkNothingToFinalize(Isolate* isolate, IsolateData* record) {
+static void lastRoundWithNothingToFinalize(Isolate* isolate, IsolateData* record) {
 #if CRANE_CHECK_HANDLE_FLAGS
     const uint64_t dropped = record->node_wrappers_dropped;
     record->node_release_recorded = false;
+#endif
+    if (!hasRoomForCompiles(isolate)) {
+        CollectingScope collecting(isolate);
+        collectPrecisely(isolate);
+    }
+#if CRANE_CHECK_HANDLE_FLAGS
     {
         CollectingScope collecting(isolate);
         collectRequested(isolate);
@@ -24233,7 +24306,7 @@ static void checkNothingToFinalize(Isolate* isolate, IsolateData* record) {
         abort();
     }
 #else
-    (void)isolate; (void)record;
+    (void)record;
 #endif
 }
 
@@ -24268,7 +24341,7 @@ void v8_Isolate_RunLastFinalizers(Isolate* isolate) {
     if (IsolateData* record = isolateData(isolate)) {
         // What an earlier collection queued: no collection's to find.
         runQueuedFinalizers(isolate);
-        if (record->weak_records == 0) return checkNothingToFinalize(isolate, record);
+        if (record->weak_records == 0) return lastRoundWithNothingToFinalize(isolate, record);
         record->finalizer_stats.last_collections += 1;
     }
     v8_Isolate_RequestGarbageCollection(isolate);
@@ -31466,6 +31539,12 @@ size_t v8_Isolate_OldGenerationPages(Isolate* isolate) {
         if (isolate->GetHeapSpaceStatistics(&statistics, i) && strncmp(statistics.space_name(), "new_", 4) != 0) pages += statistics.space_size();
     }
     return pages;
+}
+
+/// [memory_limit] What V8's limit for `isolate`'s heap has for its young generation
+/// (`hasRoomForCompiles`; memory_limit.zig State.young_max). On the isolate's thread.
+void v8_Isolate_SetYoungGenerationMost(Isolate* isolate, size_t bytes) {
+    if (IsolateData* record = isolateData(isolate)) record->young_generation_most = bytes;
 }
 
 /// [memory_limit] The cage budget's epilogue (memory_limit.zig), after every

@@ -1553,6 +1553,7 @@ pub const Server = struct {
         };
         try self.sessions.append(self.allocator, session);
         self.noteAttached(target);
+        if (session.kind == .worker) if (parent.page) |half| half.link.has_workers.store(true, .release);
         if (wait_now) hold.waiting.append(self.allocator, id) catch {};
         // The event that creates the session goes before anything on it.
         parent.emit(protocol.Target.attachedToTarget, .{
@@ -1734,6 +1735,13 @@ pub const Server = struct {
             self.running_halves.letGo();
             self.destroySession(session);
         }
+    }
+
+    /// Whether each session on `page` has sessions on workers, for its page half (`SessionLink.has_workers`).
+    fn noteWorkers(self: *Server, page: *const targets.Target) void {
+        for (self.sessions.items) |s| if (s.target == page) if (s.page) |half| {
+            half.link.has_workers.store(self.lastSessionWhere(s, sessionChildOf) != null, .release);
+        };
     }
 
     /// A session attached to `target`: its first makes it `attached`, which
@@ -2425,7 +2433,13 @@ pub const Server = struct {
             // URL stands for it, Chrome's fallback); a same-document
             // navigation keeps the title.
             .navigated => |e| if (self.pageTargetOf(context, e.navigable)) |page| {
-                if (e.group) |number| page.page_number = number;
+                if (e.page) |shown| {
+                    // Its workers are on their way out: the next page's number may be the same.
+                    if (shown.left_is_gone) for (self.target_list.items) |t| {
+                        if (t.type == .worker and t.context == context and t.tab == page.tab and t.page_number == page.page_number) t.page_number = null;
+                    };
+                    page.page_number = shown.number;
+                }
                 // Chrome's order: the workers of the page that was left, then
                 // the page's own news.
                 self.letGoOfWorkers(page);
@@ -2441,6 +2455,7 @@ pub const Server = struct {
                 }
                 if (e.cross_document) {
                     self.rematchWorkers(page);
+                    self.noteWorkers(page);
                     // Its sessions wait for its new origin's service workers.
                     self.updateWorkerHolds();
                 }
@@ -3503,7 +3518,10 @@ const TargetEventTask = struct {
 
     pub fn drop(self: *TargetEventTask, allocator: Allocator) void {
         switch (self.event) {
-            .navigated => |e| allocator.free(e.url),
+            .navigated => |e| {
+                allocator.free(e.url);
+                BrowserSide.letGo(allocator, e.held);
+            },
             .title_changed => |e| allocator.free(e.title),
             .download => |change| change.destroy(),
             else => {},
