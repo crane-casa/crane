@@ -1102,7 +1102,8 @@ pub const HostHooks = struct {
     /// a worker host kills the worker). Called once per agent.
     ///
     /// RECORD AND POST ONLY. It is called on the agent's thread from inside
-    /// the engine's collection that found the limit: it must not run
+    /// the engine's collection that found the limit, or as the script goes on
+    /// after the piece that took its heap past it: it must not run
     /// script, enter or leave a realm, call any operation of the protocol,
     /// allocate on the engine's heap, or wait for anything another thread
     /// may hold. Setting a flag, waking a loop and posting a task are all it
