@@ -4206,11 +4206,26 @@ pub inline fn decodeImageMetadata(mime: Str, bytes: Bytes, limits: ImageLimits) 
 /// The pixels to encode: `width` x `height`, rows top to bottom, each pixel
 /// R, G, B, A as 8-bit samples with straight (not premultiplied) alpha, in
 /// sRGB - a 2D context's bitmap, as Crane unpremultiplied it. `pixels`
-/// (width * height * 4 bytes) is BORROWED for the call.
+/// (width * height * 4 bytes) is BORROWED for the call. A picture that is made
+/// as it goes has `rows` instead, and no `pixels`.
 pub const EncodeSource = extern struct {
     width: u32,
     height: u32,
-    pixels: Bytes,
+    pixels: Bytes = .empty,
+    rows: ?*const RowSource = null,
+};
+
+/// The rows of a bitmap that is never there whole: a page's picture may be as
+/// long as the page is.
+pub const RowSource = extern struct {
+    context: *anyopaque,
+    /// Rows from `y` on, as many as there are for now and one at least, each of
+    /// width * 4 bytes as those of `EncodeSource.pixels`: BORROWED until the
+    /// next are asked for. They are asked for in order, on the thread and in the
+    /// call that encodes. Empty: there was no memory for them (OutOfMemory).
+    rowsFrom: *const fn (context: *anyopaque, y: u32) callconv(.c) Bytes,
+    /// Every pixel is known to be opaque.
+    is_opaque: bool = false,
 };
 
 /// Why an encode failed. Every one makes HTML's serialization null.

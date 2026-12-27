@@ -251,3 +251,116 @@ test "an allocation that fails mid-encode is OutOfMemory and leaks nothing" {
     }
     try testing.expect(fail_index < 32);
 }
+
+/// A picture whose rows are made as they are asked for: some at a time, in memory that the next ones have again.
+const Made = struct {
+    width: u32,
+    height: u32,
+    /// Of whom the rows are copies; null: they are `line`'s own.
+    of: ?[]const u8 = null,
+    memory: []u8,
+    /// How many rows were given, and how many are given before there is no memory.
+    given: u32 = 0,
+    most: u32 = std.math.maxInt(u32),
+    random: std.Random.DefaultPrng = .init(717),
+
+    fn source(self: *Made, is_opaque: bool) platform.RowSource {
+        return .{ .context = self, .rowsFrom = rowsFrom, .is_opaque = is_opaque };
+    }
+
+    fn rowsFrom(context: *anyopaque, y: u32) callconv(.c) platform.Bytes {
+        const self: *Made = @ptrCast(@alignCast(context));
+        // In order, and none twice.
+        if (y != self.given or y >= self.most) return .empty;
+        const stride = self.width * 4;
+        const count = @min(self.height - y, 1 + self.random.random().uintLessThan(u32, @intCast(self.memory.len / stride)));
+        @memset(self.memory, 0xaa);
+        for (0..count) |i| {
+            const row = self.memory[i * stride ..][0..stride];
+            if (self.of) |all| @memcpy(row, all[(y + i) * stride ..][0..stride]) else for (0..self.width) |x| {
+                row[4 * x ..][0..4].* = if ((y + i) % 20 < 12 and x * 7 % 23 < 9) .{ 20, 20, 20, 255 } else .{ 255, 255, 255, 255 };
+            }
+        }
+        self.given += count;
+        return .from(self.memory[0 .. count * stride]);
+    }
+};
+
+const mimes = [_][]const u8{ "image/png", "image/jpeg", "image/webp" };
+
+test "a picture whose rows are made as they are asked for has the same file as one that is there whole" {
+    var memory: [7 * 97 * 4]u8 = undefined;
+    for ([_]bool{ true, false }) |see_through| {
+        const pixels = try drawn(97, 61, see_through);
+        defer testing.allocator.free(pixels);
+        for (mimes) |essence| {
+            errdefer std.debug.print("{s}, see-through {}\n", .{ essence, see_through });
+            const whole = try platform.encodeImage(testing.allocator, .from(essence), .{ .width = 97, .height = 61, .pixels = .from(pixels) }, 0.8);
+            defer testing.allocator.free(whole.slice());
+            var made: Made = .{ .width = 97, .height = 61, .of = pixels, .memory = &memory };
+            const file = try platform.encodeImage(testing.allocator, .from(essence), .{ .width = 97, .height = 61, .rows = &made.source(!see_through) }, 0.8);
+            defer testing.allocator.free(file.slice());
+            try testing.expectEqual(61, made.given);
+            try testing.expectEqualSlices(u8, whole.slice(), file.slice());
+            // Where the rows end in the middle there was no memory for them, and nothing is left behind.
+            var short: Made = .{ .width = 97, .height = 61, .of = pixels, .memory = &memory, .most = 30 };
+            try testing.expectError(error.OutOfMemory, platform.encodeImage(testing.allocator, .from(essence), .{ .width = 97, .height = 61, .rows = &short.source(false) }, 0.8));
+        }
+    }
+}
+
+test "a page's picture of any length needs memory for its file, and none for its pixels" {
+    // 40,000 rows, 160 MB of pixels.
+    const width = 1000;
+    const memory = try testing.allocator.alloc(u8, 64 * width * 4);
+    defer testing.allocator.free(memory);
+    for (mimes[0..2]) |essence| {
+        errdefer std.debug.print("{s}\n", .{essence});
+        var made: Made = .{ .width = width, .height = 40_000, .memory = memory };
+        var counted: Counted = .{ .child = testing.allocator };
+        const file = try platform.encodeImage(counted.allocator(), .from(essence), .{ .width = width, .height = 40_000, .rows = &made.source(true) }, 0.5);
+        defer counted.allocator().free(file.slice());
+        try testing.expectEqual(40_000, made.given);
+        errdefer std.debug.print("{d} bytes at most, a file of {d}\n", .{ counted.most, file.slice().len });
+        try testing.expect(counted.most < 4 * file.slice().len + (4 << 20));
+        try testing.expect(counted.most < 40 << 20);
+    }
+}
+
+/// How much of `child`'s memory was in use at once.
+const Counted = struct {
+    child: std.mem.Allocator,
+    now: usize = 0,
+    most: usize = 0,
+
+    fn allocator(self: *Counted) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+    fn count(self: *Counted, before: usize, after: usize) void {
+        self.now = self.now + after - before;
+        self.most = @max(self.most, self.now);
+    }
+    fn alloc(context: *anyopaque, len: usize, alignment: std.mem.Alignment, at: usize) ?[*]u8 {
+        const self: *Counted = @ptrCast(@alignCast(context));
+        const got = self.child.rawAlloc(len, alignment, at) orelse return null;
+        self.count(0, len);
+        return got;
+    }
+    fn resize(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, len: usize, at: usize) bool {
+        const self: *Counted = @ptrCast(@alignCast(context));
+        if (!self.child.rawResize(memory, alignment, len, at)) return false;
+        self.count(memory.len, len);
+        return true;
+    }
+    fn remap(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, len: usize, at: usize) ?[*]u8 {
+        const self: *Counted = @ptrCast(@alignCast(context));
+        const got = self.child.rawRemap(memory, alignment, len, at) orelse return null;
+        self.count(memory.len, len);
+        return got;
+    }
+    fn free(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, at: usize) void {
+        const self: *Counted = @ptrCast(@alignCast(context));
+        self.child.rawFree(memory, alignment, at);
+        self.count(memory.len, 0);
+    }
+};
