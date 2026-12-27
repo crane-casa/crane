@@ -122,6 +122,34 @@ test "a radio button of a list takes the check of its group where it is inserted
     );
 }
 
+test "a document's controls are what its markup says, with a form and without one" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(page);
+    // One read is made of each document that is parsed, or written: the one of a run, and the one of its tokens, which an observer
+    // of the page's insertions has it hear one by one.
+    try fixture.expectOk(
+        \\(() => {
+        \\  const wrong = [], rows = markups.concat(['<input type=radio name=z checked value=1><p><input type=radio name=z checked value=2></p>', '<label><input type=checkbox checked> x</label><button form=late>b</button><form id=late></form>']);
+        \\  const written = (markup, hear) => {
+        \\    const frame = document.body.appendChild(document.createElement('iframe')), d = frame.contentDocument;
+        \\    d.open(); d.write('<!doctype html><body>');
+        \\    const observer = new MutationObserver(() => {});
+        \\    if (hear) observer.observe(d, { childList: true, subtree: true });
+        \\    d.write(markup); d.close(); observer.disconnect();
+        \\    const said = all(d.body); frame.remove(); return said;
+        \\  };
+        \\  for (const m of rows) for (const markup of [m, '<form id=f>' + m + '</form>' + m, '<template><form>' + m + '</form></template>' + m]) {
+        \\    const parsed = all(new DOMParser().parseFromString('<!doctype html><body>' + markup, 'text/html').body), answers = [written(markup, true), written(markup, false)];
+        \\    if (answers[0] !== answers[1]) wrong.push('written ' + markup + '\n' + answers.join('\n'));
+        \\    // (A document with no window loads no image, and says so.)
+        \\    if (!/<img|type=image/.test(markup) && parsed !== answers[0]) wrong.push('parsed ' + markup + '\n' + parsed + '\n' + answers[0]);
+        \\  }
+        \\  return wrong.length ? wrong.slice(0, 2).join('\n\n') : 'ok';
+        \\})()
+    );
+}
+
 test "a list's image starts its request, and its load is heard" {
     var fixture = try Fixture.start();
     defer fixture.stop();
