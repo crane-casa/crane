@@ -44,6 +44,7 @@ const foreign = @import("foreign.zig");
 const grid = @import("grid.zig");
 const text_metrics = @import("text_metrics.zig");
 const columns = @import("columns.zig");
+const scratch_arena = @import("scratch_arena.zig");
 
 const Box = box_tree.Box;
 const Index = box_tree.Index;
@@ -164,7 +165,7 @@ pub const Fresh = struct {
 /// depth's arrival never moves a shallower one's.
 pub const Scratch = struct {
     allocator: Allocator,
-    levels: std.ArrayList(*std.heap.ArenaAllocator) = .empty,
+    levels: std.ArrayList(*scratch_arena.Arena) = .empty,
     depth: usize = 0,
 
     /// What an arena keeps for its depth's next context when one is done.
@@ -195,7 +196,7 @@ pub const Scratch = struct {
     /// nest).
     pub fn enter(self: *Scratch) Allocator.Error!Level {
         if (self.depth == self.levels.items.len) {
-            const arena = try self.allocator.create(std.heap.ArenaAllocator);
+            const arena = try self.allocator.create(scratch_arena.Arena);
             errdefer self.allocator.destroy(arena);
             arena.* = .init(self.allocator);
             try self.levels.append(self.allocator, arena);
@@ -207,7 +208,7 @@ pub const Scratch = struct {
 
     pub const Level = struct {
         scratch: *Scratch,
-        arena: *std.heap.ArenaAllocator,
+        arena: *scratch_arena.Arena,
 
         pub fn allocator(self: Level) Allocator {
             return self.arena.allocator();
