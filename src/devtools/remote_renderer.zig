@@ -283,6 +283,8 @@ pub const RemoteRenderer = struct {
     process: i64,
     /// The channel's thread's, until it has.
     to_be: ?Started.ToBe,
+    /// Set once it is there, or there will be none.
+    made: runtime.task_sink.Signal = .{},
     /// Under `lines_lock`: it is to go as soon as it is there.
     is_to_go: bool = false,
     /// Under `lines_lock`. The channel's thread is about to wait for the process: from then on its
@@ -408,6 +410,7 @@ pub const RemoteRenderer = struct {
     fn readerMain(context: ?*anyopaque) callconv(.c) void {
         const self: *RemoteRenderer = @ptrCast(@alignCast(context.?));
         if (self.to_be) |to_be| self.beMade(to_be);
+        self.made.set();
         self.channel.run();
         {
             lock(&self.lines_lock);
@@ -519,6 +522,13 @@ pub const RemoteRenderer = struct {
         self.crashed_by_client.store(true, .release);
         self.begins();
         self.kill();
+    }
+
+    /// The system's number of the process, once it has been made; 0: there never was one. It says nothing of
+    /// whether that runs. Any thread but the channel's.
+    pub fn processId(self: *RemoteRenderer) i64 {
+        self.made.wait();
+        return self.process;
     }
 
     /// Wait until the process has gone. Never from the channel's thread.

@@ -144,7 +144,7 @@ fn attach(client: *cdp.Client, allocator: std.mem.Allocator, target: []const u8)
 /// The system's number of the process that a tab's page runs in, as the page's process says it itself.
 fn processOf(server: *devtools.Server, target: []const u8) !i64 {
     for (server.target_list.items) |t| {
-        if (t.type == .page and t.id.eql(target)) return t.context.side.remote.?.process;
+        if (t.type == .page and t.id.eql(target)) return t.context.side.remote.?.processId();
     }
     return error.NoTarget;
 }
@@ -389,7 +389,7 @@ test "a blob URL that a page made is read and revoked by a page of its site in a
 fn workersProcess(client: *cdp.Client, server: *devtools.Server) !?i64 {
     // (The devtools thread has nothing to do once this is answered, and writes no list.)
     (try send(client, "Browser.getVersion", "{}", "")).deinit();
-    for (server.contexts.items) |c| if (c.workers != 0 and !c.disposed) return c.side.remote.?.process;
+    for (server.contexts.items) |c| if (c.workers != 0 and !c.disposed) return c.side.remote.?.processId();
     return null;
 }
 

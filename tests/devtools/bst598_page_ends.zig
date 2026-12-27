@@ -123,7 +123,7 @@ pub const Two = struct {
     /// The system's number of the process that `target`'s page runs in.
     pub fn processOf(self: *Two, target: []const u8) !i64 {
         for (self.server.target_list.items) |t| {
-            if (t.type == .page and t.id.eql(target)) return t.context.side.remote.?.process;
+            if (t.type == .page and t.id.eql(target)) return t.context.side.remote.?.processId();
         }
         return error.NoTarget;
     }
