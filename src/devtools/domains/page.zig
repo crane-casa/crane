@@ -1090,15 +1090,18 @@ pub fn captureScreenshot(session: *PageSession, params: P.captureScreenshot.Para
     } else if (params.captureBeyondViewport orelse false) {
         area = .{ .x = -m.x, .y = -m.y, .width = m.page_width, .height = m.page_height };
     } else scale *= seen.scale;
-    // What one file can be: a list may be drawn in parts one day.
-    const most = 16384;
-    if (@round(area.width * scale) > most or @round(area.height * scale) > most) return session.fail("The screenshot is too large: a side has 16384 pixels at most.");
-
     const format = params.format orelse .png;
     const quality = params.quality orelse -1;
+    const background: platform.display_list.Color = if (session.states.Emulation.background) |color| .{
+        .red = @as(f32, @floatFromInt(std.math.clamp(color.r, 0, 255))) / 255,
+        .green = @as(f32, @floatFromInt(std.math.clamp(color.g, 0, 255))) / 255,
+        .blue = @as(f32, @floatFromInt(std.math.clamp(color.b, 0, 255))) / 255,
+        .alpha = @floatCast(std.math.clamp(color.a orelse 1, 0, 1)),
+    } else .white;
     const file = @import("browser").page_picture.ofTraversable(browser, session.tab, session.allocator, .{
         .area = area,
         .scale = scale,
+        .background = background,
         .mime_type = switch (format) {
             .png => "image/png",
             .jpeg => "image/jpeg",
@@ -1106,8 +1109,12 @@ pub fn captureScreenshot(session: *PageSession, params: P.captureScreenshot.Para
         },
         .quality = @as(f64, @floatFromInt(if (quality < 0 or quality > 100) screenshot_quality else quality)) / 100,
     }) catch |err| {
-        if (err == error.OutOfMemory) return error.OutOfMemory;
-        log.warn("no screenshot: {t}", .{err});
+        switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // Of the whole (html.page_picture.most_pixels), or of a side in a format that has a limit.
+            error.TooLarge => return session.fail("The screenshot is too large for its format."),
+            else => log.warn("no screenshot: {t}", .{err}),
+        }
         return session.fail(unable);
     };
     defer session.allocator.free(file);

@@ -134,7 +134,37 @@ test "a screenshot of nothing is refused" {
     try page.refused("Page.captureScreenshot", .{ .clip = Clip{ .x = 0, .y = 0, .width = 0, .height = 5 } }, -32000, "Cannot take screenshot with 0 width.");
     try page.refused("Page.captureScreenshot", .{ .clip = Clip{ .x = 0, .y = 0, .width = 5, .height = 0 } }, -32000, "Cannot take screenshot with 0 height.");
     try page.refused("Page.captureScreenshot", .{ .clip = Clip{ .x = 0, .y = 0, .width = 5, .height = 5, .scale = 0 } }, -32000, "Cannot take screenshot with a scale of 0.");
-    try page.refused("Page.captureScreenshot", .{ .clip = Clip{ .x = 0, .y = 0, .width = 5, .height = 20_000 } }, -32000, "The screenshot is too large: a side has 16384 pixels at most.");
+    // Of a side in a format that has a limit, and of the whole.
+    const long: Clip = .{ .x = 0, .y = 0, .width = 2, .height = 20_000 };
+    const picture = try shot(page, .{ .clip = long });
+    defer picture.deinit();
+    try picture.expect(2, 20_000, .{ .{ 0, 9, red }, .{ 0, 19_999, green } });
+    try page.refused("Page.captureScreenshot", .{ .clip = long, .format = "webp" }, -32000, "The screenshot is too large for its format.");
+    try page.refused("Page.captureScreenshot", .{ .clip = Clip{ .x = 0, .y = 0, .width = 20_000, .height = 20_000 } }, -32000, "The screenshot is too large for its format.");
+}
+
+test "a screenshot without the background shows what is under the page" {
+    var fx: events.Fixture = .{};
+    const page = try start(&fx);
+    defer fx.stop();
+    try page.run("document.documentElement.style.background = 'none'");
+    const color = "Emulation.setDefaultBackgroundColorOverride";
+    _ = try page.ok(color, .{ .color = .{ .r = 0, .g = 0, .b = 0, .a = 0 } });
+    {
+        const picture = try shot(page, .{});
+        defer picture.deinit();
+        const pixels = picture.image.pixels.slice();
+        try testing.expectEqualSlices(u8, &.{ 255, 0, 0, 255 }, pixels[0..4]);
+        try testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0 }, pixels[4 * 20 ..][0..4]);
+    }
+    _ = try page.ok(color, .{ .color = .{ .r = 0, .g = 0, .b = 255 } });
+    const seen = try shot(page, .{});
+    defer seen.deinit();
+    try seen.expect(300, 200, .{ .{ 0, 0, red }, .{ 20, 20, blue } });
+    _ = try page.ok(color, .{});
+    const white = try shot(page, .{});
+    defer white.deinit();
+    try white.expect(300, 200, .{ .{ 0, 0, red }, .{ 20, 20, [3]u8{ 255, 255, 255 } } });
 }
 
 /// take_screenshot's answer: the line that it says, and its picture.
