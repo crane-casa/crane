@@ -191,7 +191,7 @@ Everything below is compiled into the `crane` program, into `libcrane.a`, or int
 
 ### Brotli
 
-- Version 1.2.1, commit `db24a98aed38a16de78cc05ca15cdd8dc2a0d92d` (https://github.com/google/brotli), pinned in `build.zig.zon` and compiled by `src/platform/kit/brotli/brotli_build.zig`: the encoder, and the words of the dictionary (RFC 7932, Appendix A). The decoder is Crane's own; the library's is only in the tests that compare the two.
+- Version 1.2.1, commit `db24a98aed38a16de78cc05ca15cdd8dc2a0d92d` (https://github.com/google/brotli), pinned in `build.zig.zon` and compiled by `src/platform/kit/brotli/brotli_build.zig`: the encoder, and the words of the dictionary (RFC 7932, Appendix A). The decoder is Crane's own; the library's is compiled for the test that compares the two, and into nothing else.
 - Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors.
 - License: MIT, Brotli's LICENSE (text S below).
 

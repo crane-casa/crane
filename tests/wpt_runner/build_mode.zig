@@ -1317,7 +1317,7 @@ test "the C-library check names a mode mismatch, and a runner that claims .full 
     const bug = runnerBuild(.bug_finding, null, null, .ReleaseSafe, true).modes;
     const release_fast = releaseCrane(.fast).modes;
     const libraries = [_]LinkedCLibrary{
-        linkedForTest("wpt_runner_bug_finding", "brotlidec", 5, .ReleaseSafe, null, bug),
+        linkedForTest("wpt_runner_bug_finding", "brotlienc", 5, .ReleaseSafe, null, bug),
         linkedForTest("crane", "z", 6, .ReleaseSafe, .off, release_fast),
     };
     // The other direction of the runtime: a bug-finding build that lost it.
@@ -1329,7 +1329,7 @@ test "the C-library check names a mode mismatch, and a runner that claims .full 
     try testing.expectEqual(@as(usize, 3), try checkCLibraries(&w, &libraries, &runtimes));
     try testing.expectEqualStrings(
         "wpt_runner_bug_finding links no UBSan runtime, but its modes compile C with the full sanitizer, which calls one\n" ++
-            "wpt_runner_bug_finding: brotlidec is compiled ReleaseSafe with sanitize_c trap; its modes say ReleaseSafe with sanitize_c full\n" ++
+            "wpt_runner_bug_finding: brotlienc is compiled ReleaseSafe with sanitize_c trap; its modes say ReleaseSafe with sanitize_c full\n" ++
             "crane: z is compiled ReleaseSafe with sanitize_c off; its modes say ReleaseFast with sanitize_c off\n",
         w.buffered(),
     );
