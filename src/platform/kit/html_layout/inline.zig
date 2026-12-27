@@ -2801,7 +2801,7 @@ test "a line that looks for room passes each edge of a float once: its steps are
         const breaker: Breaker = .{ .ctx = undefined, .index = undefined, .allocator = undefined, .available = .{ .width = 180, .height = null, .floats = &floats, .bfc_y = length(random, 60) }, .width = 180, .line_estimate = 20, .strut = undefined, .wraps = true, .stack = undefined, .parent_top = undefined };
         for (0..8) |_| {
             // A word as wide as the room somewhere, or within a hair of it, or wider than all.
-            const room_left, const room_right = breaker.band(length(random, 120, 0));
+            const room_left, const room_right = breaker.band(length(random, 120), 20);
             const word = room_right - room_left + ([_]f64{ -1.5 * grain, -grain, -0.5 * grain, 0, 0.5 * grain, grain, 1.5 * grain, 60 })[random.uintLessThan(usize, 8)];
             var y = length(random, 60);
             var steps: usize = 0;
