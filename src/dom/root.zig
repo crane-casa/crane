@@ -537,6 +537,8 @@ pub const image_sources = @import("image_sources.zig");
 /// cannot outlive their node.
 pub const layout_source = @import("layout_source.zig");
 pub const box_paint = @import("box_paint.zig");
+/// The rows of the shape that text goes around (CSS Shapes 1).
+pub const float_shapes = @import("float_shapes.zig");
 /// A select's list of options, and the labels that it shows them by.
 pub const option_list = @import("option_list.zig");
 pub const details_contents = @import("details_contents.zig");

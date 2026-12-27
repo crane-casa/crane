@@ -985,7 +985,7 @@ pub const Tree = struct {
     columns: std.AutoArrayHashMapUnmanaged(Index, columns_mod.Kept) = .empty,
     has_columns: bool = false,
     /// What of each box is trimmed (text_trim.zig), in a tree that has `text-box-trim` anywhere: nothing for one that is not in it.
-    trims: std.AutoHashMapUnmanaged(Index, text_trim.Sides) = .empty,
+    trims: std.AutoArrayHashMapUnmanaged(Index, text_trim.Sides) = .empty,
     has_trims: bool = false,
     /// Some box is a run-in (`Builder.runIn`): it may stand in a box that its element is not in, so such a tree is made as a whole for every change.
     has_run_ins: bool = false,
@@ -1900,7 +1900,7 @@ pub const Tree = struct {
     }
 
     pub fn setTrims(self: *Tree, allocator: Allocator, index: Index, sides: text_trim.Sides) Allocator.Error!void {
-        if (sides.start or sides.end) try self.trims.put(allocator, index, sides) else _ = self.trims.remove(index);
+        if (sides.start or sides.end) try self.trims.put(allocator, index, sides) else _ = self.trims.swapRemove(index);
     }
 
     /// `style` is box `index`'s from now on.
