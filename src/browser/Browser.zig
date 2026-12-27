@@ -855,8 +855,10 @@ pub const Browser = struct {
         // its shared local storage, for the storage event (lane conc1 B3;
         // dom.storage_events): on its window thread, through its loop's
         // sink, from before any realm can change the storage until its end.
-        if (config.profile != null) {
+        // In a page's process it is the browser's process that tells of them.
+        if (config.profile != null or config.away != null) {
             const user_agent_storage = try scope.of(@import("storage").UserAgentStorage);
+            if (config.away) |away| away.local_storage.serve(user_agent_storage);
             if (user_agent_storage.shared) (try scope.of(@import("dom").storage_events.Relay)).hearIn(user_agent_storage, scope, event_loop.taskSink());
         }
         // The Browser's network: its connections, its TLS options, its

@@ -197,6 +197,35 @@ test "pages in two processes have the browser's cookies and its network" {
     }
 }
 
+test "two pages of a site in two processes have one localStorage, and hear each other's writes" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{ .{ "/one", "one", "" }, .{ "/two", "two", "" } });
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const one = try Tab.open(fixture.client, allocator);
+    defer one.deinit();
+    const other = try Tab.open(fixture.client, allocator);
+    defer other.deinit();
+    try testing.expect(try processOf(fixture.server, one.target) != try processOf(fixture.server, other.target));
+    try one.navigateIn(fixture.client, site, "/one");
+    try one.expect(fixture.client, loaded ++ "(localStorage.setItem('a', 1), localStorage.b = 2, localStorage.length + ''))", "2");
+    // Its script has not read localStorage, and hears.
+    try other.navigateIn(fixture.client, site, "/two");
+    try other.expect(fixture.client, loaded ++ "(globalThis.heard = [], onstorage = (e) => heard.push(`${e.key}: ${e.oldValue} to ${e.newValue} by ${new URL(e.url).pathname}`), 'hears'))", "hears");
+    try one.expect(fixture.client, "localStorage.setItem('a', 3), localStorage.removeItem('b'), localStorage.length + ''", "1");
+    const all_heard = "new Promise((r) => { const look = () => heard.length >= 2 ? r(heard.join('; ')) : setTimeout(look, 1); look(); })";
+    try other.expect(fixture.client, all_heard, "a: 1 to 3 by /one; b: 2 to null by /one");
+    try other.expect(fixture.client, "localStorage.a + ' ' + localStorage.length", "3 1");
+    // And the other way, a page that has left for another site and is back again too.
+    try one.navigate(fixture.client, "data:text/html,<p>elsewhere");
+    try one.expect(fixture.client, loaded ++ "'there')", "there");
+    try other.expect(fixture.client, "localStorage.clear(), localStorage.c = 'later'", "later");
+    try one.navigateIn(fixture.client, site, "/one");
+    try one.expect(fixture.client, loaded ++ "Object.entries(localStorage).join())", "c,later");
+}
+
 test "a worker of a page in a process of its own is a target: it waits for its client, answers it, and goes" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const fixture = try Fixture.start(testing.allocator);
