@@ -273,6 +273,15 @@ fn caughtError(info: ?*ffi.V8ErrorInfo) Error!Owned {
 /// offsets, so that what an inline module script throws is reported in its
 /// document's lines.
 pub fn parseModule(realm: Context, source: []const u8, start: engine.SourcePosition, url: []const u8, host_defined: ?*anyopaque) Error!engine.ParseResult {
+    return parseModuleOf(realm, source, start, url, host_defined, null);
+}
+
+/// The same of a text that another thread has parsed: made from its parse, once, where that has read the text to its end.
+pub fn parseStreamedModule(realm: Context, source: []const u8, stream: *engine.ScriptStream, url: []const u8, host_defined: ?*anyopaque) Error!engine.ParseResult {
+    return parseModuleOf(realm, source, .{}, url, host_defined, stream);
+}
+
+fn parseModuleOf(realm: Context, source: []const u8, start: engine.SourcePosition, url: []const u8, host_defined: ?*anyopaque, stream: ?*engine.ScriptStream) Error!engine.ParseResult {
     const entered = try support.enter(realm);
     defer entered.leave();
     const isolate = entered.isolate;
@@ -284,7 +293,11 @@ pub fn parseModule(realm: Context, source: []const u8, start: engine.SourcePosit
     if (url.len > 0) name = try support.newString(isolate, url);
 
     const offsets = @import("protocol_scripts.zig").originOffsets(start);
-    const compiled = ffi.v8_Module_CompileWithHostDefined_Safe(entered.context(), text, name, offsets.line, offsets.column, host_defined);
+    const parsed = if (stream) |handle| @import("protocol_script_stream.zig").takeEnded(handle) else null;
+    const compiled = if (parsed) |native|
+        ffi.v8_Module_CompileStreamed_Safe(entered.context(), text, name, host_defined, native)
+    else
+        ffi.v8_Module_CompileWithHostDefined_Safe(entered.context(), text, name, offsets.line, offsets.column, host_defined);
     defer ffi.v8_FreeModuleCompileResult(compiled);
     const module = compiled.module orelse return .{ .parse_error = try caughtError(compiled.error_info) };
 

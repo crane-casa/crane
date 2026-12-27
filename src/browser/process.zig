@@ -240,7 +240,7 @@ fn parseTextAsScript(agent: *anyopaque, source_text: []const u8) error{ NotSuppo
 
 fn scriptStreamBegin(agent: *anyopaque) error{ NotSupported, Busy, OutOfMemory }!*anyopaque {
     // Fetch asks: its request is still open, and looks at each turn.
-    return @ptrCast(try engine.scriptStreamBegin(@ptrCast(agent), null));
+    return @ptrCast(try engine.scriptStreamBegin(@ptrCast(agent), .script, null));
 }
 
 fn scriptStreamPush(_: *anyopaque, stream: *anyopaque, utf8: []const u8) error{OutOfMemory}!void {

@@ -3094,6 +3094,16 @@ pub inline fn parseModule(realm: Context, source: []const u8, start: SourcePosit
     return impl.parseModule(realm, source, start, url, host_defined);
 }
 
+/// `parseModule` of a resource whose text, `source`, another thread has parsed
+/// as a module's (`scriptStreamBegin`): it is exactly what was pushed. The
+/// record is made from that parse where it has ended, and from `source` where
+/// it was rejected or has not. The stream stays its owner's, who releases it
+/// after the call.
+pub inline fn parseStreamedModule(realm: Context, source: []const u8, stream: *ScriptStream, url: []const u8, host_defined: ?*anyopaque) Error!ParseResult {
+    comptime gate(.module_scripts, "parseStreamedModule");
+    return impl.parseStreamedModule(realm, source, stream, url, host_defined);
+}
+
 /// HTML "create a JSON module script": ParseJSONModule.
 pub inline fn parseJSONModule(realm: Context, source: []const u8, url: []const u8, host_defined: ?*anyopaque) Error!ParseResult {
     comptime gate(.module_scripts, "parseJSONModule");
@@ -4187,8 +4197,8 @@ pub inline fn parseTextAsScript(agent: *Agent, source_text: []const u8) error{ N
 /// text's end. OWNED by the caller from `scriptStreamBegin` until
 /// `scriptStreamRelease`.
 ///
-/// And the parse of a script that is going to run (`ScriptSource.parsed`): the
-/// agent's thread then only finishes it, however large it is. V8: 5 M
+/// And the parse of a script that is going to run (`ScriptSource.parsed`, and
+/// `parseStreamedModule`): the agent's thread then only finishes it, however large it is. V8: 5 M
 /// instructions for 42 scripts of 5.9 MB, against 653 M compiled here.
 ///
 /// Threading: every operation on the agent's thread. The parse itself runs
@@ -4204,6 +4214,9 @@ pub inline fn parseTextAsScript(agent: *Agent, source_text: []const u8) error{ N
 /// still running and waits for it, a bounded wait; a stream its owner holds
 /// past that is a shell, rejected, that only `scriptStreamRelease` frees.
 pub const ScriptStream = opaque {};
+
+/// What a text is parsed as: ParseText's goal symbol.
+pub const ScriptStreamKind = enum { script, module };
 
 pub const ScriptStreamState = enum(u8) {
     /// It waits for text, or is still parsing what it has.
@@ -4226,14 +4239,14 @@ pub const ScriptStreamEnded = struct {
     steps: *const fn (context: *anyopaque) void,
 };
 
-/// Start a streaming parse of a classic Script for `agent`, and tell `ended`
-/// when it has stopped; null for an owner that asks (`scriptStreamState`).
+/// Start a streaming parse of a classic Script, or of a Module, for `agent`,
+/// and tell `ended` when it has stopped; null for an owner that asks (`scriptStreamState`).
 /// Busy: the process runs as many as it allows (four) - ask again later.
 /// NotSupported where the adapter has none (JavaScriptCore with no engine
 /// linked, QuickJS, the test adapter): the caller parses the whole text with
 /// `parseTextAsScript`, or where it runs.
-pub inline fn scriptStreamBegin(agent: *Agent, ended: ?ScriptStreamEnded) error{ NotSupported, Busy, OutOfMemory }!*ScriptStream {
-    return impl.scriptStreamBegin(agent, ended);
+pub inline fn scriptStreamBegin(agent: *Agent, kind: ScriptStreamKind, ended: ?ScriptStreamEnded) error{ NotSupported, Busy, OutOfMemory }!*ScriptStream {
+    return impl.scriptStreamBegin(agent, kind, ended);
 }
 
 /// More text: UTF-8 in whole code points, copied. Never blocks. A stream that

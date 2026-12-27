@@ -506,7 +506,8 @@ test "what was parsed for a script that never comes, or that comes otherwise, is
         .{ .what = "it never comes", .first = "document.write('<plaintext>');", .says = "", .begun = 1 },
         .{ .what = "it comes in another encoding", .first = "document.write('<plaintext>'); " ++ add ++ "s.charset = 'windows-1252'; document.head.append(s);", .says = "large \u{c3}\u{a9}", .begun = 2 },
         .{ .what = "with an integrity that it has not", .first = "document.write('<plaintext>'); " ++ add ++ "s.integrity = 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='; document.head.append(s);", .says = "", .begun = 1 },
-        .{ .what = "as a module", .first = "document.write('<plaintext>'); " ++ add ++ "s.type = 'module'; document.head.append(s);", .says = "large \u{e9}", .begun = 1 },
+        // A module's text is parsed as one, by another thread too (sites2_module_parse_test.zig).
+        .{ .what = "as a module", .first = "document.write('<plaintext>'); " ++ add ++ "s.type = 'module'; document.head.append(s);", .says = "large \u{e9}", .begun = 2 },
         .{ .what = "the frame goes", .first = "frameElement.remove();", .says = "gone", .begun = 1 },
         .{ .what = "the document is opened again", .first = "ran('first');", .above = "const d = frames[0].document; d.open(); d.write('<p>x</p>'); d.close();", .says = "", .begun = 1 },
     };

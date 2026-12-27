@@ -29003,6 +29003,9 @@ static void protocolReadHostDefined(Isolate* isolate, Local<Data> options, int* 
     *host_defined = reinterpret_cast<void*>(static_cast<uintptr_t>(p.As<Number>()->Value()));
 }
 
+static V8ModuleCompileResult* compileModule(Global<Context>* context, Global<String>* source, Global<String>* resource_name,
+                                            int line_offset, int column_offset, void* host_defined, CraneScriptStream* stream);
+
 /// ECMAScript ParseModule: compile `source` as a module whose ScriptOrigin
 /// names `resource_name`, puts it at `line_offset` / `column_offset` (0-based,
 /// as v8_Script_CompileWithHostDefined_Safe's: an inline module script's
@@ -29015,6 +29018,31 @@ V8ModuleCompileResult* v8_Module_CompileWithHostDefined_Safe(
     int line_offset,
     int column_offset,
     void* host_defined
+) {
+    return compileModule(context, source, resource_name, line_offset, column_offset, host_defined, nullptr);
+}
+
+/// v8_Module_CompileWithHostDefined_Safe of a text that `stream` has parsed to
+/// its end as a module's (v8_ScriptStream_State 2), once: `source` is that text.
+V8ModuleCompileResult* v8_Module_CompileStreamed_Safe(
+    Global<Context>* context,
+    Global<String>* source,
+    Global<String>* resource_name,
+    void* host_defined,
+    CraneScriptStream* stream
+) {
+    return compileModule(context, source, resource_name, 0, 0, host_defined, stream);
+}
+
+/// The two above: made here from `source`, or from the parse that `stream` has of it.
+static V8ModuleCompileResult* compileModule(
+    Global<Context>* context,
+    Global<String>* source,
+    Global<String>* resource_name,
+    int line_offset,
+    int column_offset,
+    void* host_defined,
+    CraneScriptStream* stream
 ) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
@@ -29035,7 +29063,9 @@ V8ModuleCompileResult* v8_Module_CompileWithHostDefined_Safe(
     ScriptCompiler::Source script_source(local_source, origin);
 
     TryCatch try_catch(isolate);
-    MaybeLocal<Module> maybe_module = ScriptCompiler::CompileModule(isolate, &script_source);
+    MaybeLocal<Module> maybe_module = stream
+        ? ScriptCompiler::CompileModule(local_context, streamedSourceOf(stream), local_source, origin)
+        : ScriptCompiler::CompileModule(isolate, &script_source);
     if (try_catch.HasCaught()) {
         result->error = extractException(isolate, &try_catch);
         return result;
@@ -34458,11 +34488,11 @@ static void forgetText(CraneScriptStream* stream) {
 
 extern "C" {
 
-/// A streaming parse of a classic Script in `isolate` (entered), its task
-/// made and not yet run; `bounded`: under kScriptStreamBytes with the others.
+/// A streaming parse of a classic Script, or of a Module (`module`), in
+/// `isolate` (entered), its task made and not yet run; `bounded`: under kScriptStreamBytes with the others.
 /// `*status`: 1 made; -1 busy (kScriptStreamSlots
 /// parses hold the process's slots); -2 out of memory.
-CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, bool bounded, int* status) {
+CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, bool bounded, bool module, int* status) {
     int used = g_platform.script_streams.load(std::memory_order_relaxed);
     do {
         if (used >= kScriptStreamSlots) {
@@ -34481,7 +34511,7 @@ CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, bool bounded, int* stat
         std::make_unique<CraneScriptSourceStream>(stream), ScriptCompiler::StreamedSource::UTF8);
     {
         HandleScope handle_scope(isolate);
-        stream->task.reset(ScriptCompiler::StartStreaming(isolate, stream->source.get(), ScriptType::kClassic));
+        stream->task.reset(ScriptCompiler::StartStreaming(isolate, stream->source.get(), module ? ScriptType::kModule : ScriptType::kClassic));
     }
     if (!stream->task) {
         stream->source.reset();

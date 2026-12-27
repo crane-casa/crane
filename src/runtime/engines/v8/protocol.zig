@@ -706,6 +706,7 @@ pub fn functionDefinitionLocation(realm: Context, function: JSValue, allocator: 
 }
 
 pub const parseModule = protocol_modules.parseModule;
+pub const parseStreamedModule = protocol_modules.parseStreamedModule;
 pub const parseJSONModule = protocol_modules.parseJSONModule;
 pub const createDefaultExportSyntheticModule = protocol_modules.createDefaultExportSyntheticModule;
 pub const moduleRequests = protocol_modules.moduleRequests;

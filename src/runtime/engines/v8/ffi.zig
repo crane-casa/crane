@@ -5529,6 +5529,10 @@ pub extern fn v8_Debug_HasMessageListener(isolate: *Isolate) bool;
 /// `column_offset`, and carries `host_defined` (null: none) as a module's.
 /// Free with v8_FreeModuleCompileResult; its module is OWNED.
 pub extern fn v8_Module_CompileWithHostDefined_Safe(context: *Context, source: *String, resource_name: ?*String, line_offset: c_int, column_offset: c_int, host_defined: ?*anyopaque) *V8ModuleCompileResult;
+/// The same of a text that `stream` has parsed to its end as a module's
+/// (v8_ScriptStream_State 2), once: `source` is that text, a resource of its
+/// own.
+pub extern fn v8_Module_CompileStreamed_Safe(context: *Context, source: *String, resource_name: ?*String, host_defined: ?*anyopaque, stream: *ScriptStream) *V8ModuleCompileResult;
 
 /// The host's answer for one module request during a Link: the resolved
 /// module (the host keeps it), or null. `referrer` is BORROWED for the call.
@@ -6149,8 +6153,9 @@ pub extern fn v8_ParseTextAsScript(isolate: *Isolate, matcher: ?*PatternMatcher,
 pub const ScriptStream = opaque {};
 /// A streaming parse in `isolate` (entered); `bounded`: the copies of its text
 /// count under the process's bound, and it is refused what would pass it.
+/// `module`: it is parsed as a module's.
 /// `status`: 1 made; -1 busy (the process's four slots are held); -2 out of memory.
-pub extern fn v8_ScriptStream_New(isolate: *Isolate, bounded: bool, status: *c_int) ?*ScriptStream;
+pub extern fn v8_ScriptStream_New(isolate: *Isolate, bounded: bool, module: bool, status: *c_int) ?*ScriptStream;
 /// The parse, start to stop, on its own thread - never the agent's.
 pub extern fn v8_ScriptStream_Run(stream: *ScriptStream) void;
 /// More text, copied. 1 queued (or dropped: the input ended, or the parse
