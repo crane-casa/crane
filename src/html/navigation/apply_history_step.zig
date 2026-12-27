@@ -417,7 +417,7 @@ pub const ApplyItem = struct {
         // the nearest one that shows it (JointHistory.nearestStepOf, as
         // browsers do), asked now that the traversals queued before have run.
         if (self.api) |api| {
-            // STATED DEVIATION (docs/deviations.md; GitHub #1896): another traversal, asked for before this one, went to the same entry, and its navigate event took this one's promises, which are
+            // STATED DEVIATION ([ruling train-184]; docs/deviations.md; GitHub #1896): another traversal, asked for before this one, went to the same entry, and its navigate event took this one's promises, which are
             // answered with it. In HTML this one goes there again: it fires a second navigate event, and where the first one's precommit handlers are still awaited that ends it, and with it
             // the promises. In Chrome 160 and Firefox 162 the two are one.
             if (!api.waits(api.context)) return .done;
@@ -1071,7 +1071,7 @@ fn append(top: *BrowsingContext, self: *ApplyItem) void {
         self.item.destroy(&self.item);
         return;
     };
-    // STATED DEVIATION (docs/deviations.md; GitHub #1896): "commit a navigate event" step 7.2 appends the resumption of a traversal that was intercepted, behind whatever the page has asked
+    // STATED DEVIATION ([ruling train-184]; docs/deviations.md; GitHub #1896): "commit a navigate event" step 7.2 appends the resumption of a traversal that was intercepted, behind whatever the page has asked
     // for since that traversal. A second traversal then fires its navigate event before the first has committed: its promises were those that the first one's commit settled, with the
     // wrong entry, and the first one's were settled by nobody. In Chrome 160 and Firefox 162 the first commits at its own navigate event. So it does here, before anything else has its turn.
     _ = if (self.resumed) queue.appendNext(&self.item) else queue.append(&self.item);

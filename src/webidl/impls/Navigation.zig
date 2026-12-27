@@ -746,7 +746,7 @@ fn traverseToKey(instance: *runtime.Instance, key: []const u8, info: runtime.JSV
     // exists, then return a navigation API method tracker-derived result for
     // navigation's upcoming traverse API method trackers[key]."
     if (upcomingTracker(internal, &tracker_key)) |existing| return derivedResult(instance, internal, existing.tracker);
-    // STATED DEVIATION (docs/deviations.md; GitHub #1896): so it does when a traversal to that entry is on its way whose navigate event has been fired: this call asks for what that one does.
+    // STATED DEVIATION ([ruling train-184]; docs/deviations.md; GitHub #1896): so it does when a traversal to that entry is on its way whose navigate event has been fired: this call asks for what that one does.
     // By the letter a second traversal is appended, which finds its entry the active one and settles nothing (12.3, "that previous traversal will have dealt with apiMethodTracker already": but
     // that one had looked for its tracker as it fired its event). The promises then never settle, and step 6 gives them to every later traversal to the entry, which goes nowhere. Chrome 160
     // rejects them with an InvalidStateError, or fulfils them where the call came a task later; in Firefox 162 they never settle. A call before the event has the promises of the traversal in
@@ -1474,7 +1474,7 @@ fn fireTraverseHook(window: *runtime.Instance, entry_id: u64, user_involvement: 
     const target = targetOf(window) orelse return true;
     const instance = target.instance;
     const internal = target.internal;
-    // STATED DEVIATION (docs/deviations.md; GitHub #1896): an intercepted navigation that has not finished ends here, as at any other navigate event ("fire a push/replace/reload navigate event" step
+    // STATED DEVIATION ([ruling train-184]; docs/deviations.md; GitHub #1896): an intercepted navigation that has not finished ends here, as at any other navigate event ("fire a push/replace/reload navigate event" step
     // 2). The text has no such step for a traversal, and asserts that there is no ongoing API method tracker (the inner algorithm's step 2): the one that was there lost its promises, which
     // never settled. In Chrome 160 and Firefox 162 it is aborted: `finished` is rejected with an AbortError, `committed` too where the page had not come there yet. (One that nobody intercepted
     // is a fetch, which "apply the history step" step 8.4 ends.)
