@@ -70,7 +70,11 @@ through a
 on Crane. In short: each spec algorithm is implemented step by step, a
 failing test comes first, there are no leaks, and nobody edits a generated
 file by hand. [`docs/building.md`](docs/building.md) explains how to build Crane and run
-its tests.
+its tests. On arm64 Linux and on macOS a Debug build has no debug information
+unless you ask for it: `zig build crane -j2` takes 2 to 3 minutes and 3 to 5 GB of
+memory, and `-Dstrip-programs=false`, with which a crash's trace has names,
+3 to 6 minutes and 6 to 10 GB. For one test file with names say
+`-Dstrip-tests=false`.
 
 ## License
 
