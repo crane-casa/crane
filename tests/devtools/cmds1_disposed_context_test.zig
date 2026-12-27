@@ -2,7 +2,6 @@
 //! client that makes a context for each of its tests makes thousands of them in one browser.
 
 const std = @import("std");
-const builtin = @import("builtin");
 const testing = std.testing;
 const give_up = @import("give_up");
 const browser = @import("browser");
@@ -10,6 +9,8 @@ const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
 const tabs = @import("cmds1_tabs.zig");
 const Tab = tabs.Tab;
+const process = @import("cmds1_process.zig");
+const threads = process.threads;
 
 const pages = [_]events.Page{
     .{ "/page", "<!doctype html><title>page</title>", "" },
@@ -17,33 +18,6 @@ const pages = [_]events.Page{
     .{ "/hangs", "never comes", "" },
     .{ "/worker.js", "self.onconnect = e => e.ports[0].postMessage('shared'); self.oninstall = () => self.skipWaiting(); self.onactivate = e => e.waitUntil(self.clients.claim());", "" },
 };
-
-/// How many threads this process has, but those of the site that answers.
-fn threads(fx: *const events.Fixture) !usize {
-    const answering = fx.site.active.load(.acquire);
-    return try threadsOfAll() -| answering;
-}
-
-fn threadsOfAll() !usize {
-    if (comptime builtin.os.tag.isDarwin()) {
-        var list: std.c.mach_port_array_t = undefined;
-        var count: std.c.mach_msg_type_number_t = 0;
-        if (std.c.task_threads(std.c.mach_task_self(), &list, &count) != 0) return error.NotCounted;
-        for (list[0..count]) |port| _ = std.c.mach_port_deallocate(std.c.mach_task_self(), port);
-        _ = std.c.vm_deallocate(std.c.mach_task_self(), @intFromPtr(list), count * @sizeOf(std.c.mach_port_t));
-        return count;
-    }
-    var buffer: [4096]u8 = undefined;
-    const fd = std.c.open("/proc/self/status", .{ .ACCMODE = .RDONLY, .CLOEXEC = true });
-    if (fd < 0) return error.NotCounted;
-    defer _ = std.c.close(fd);
-    const n = std.c.read(fd, &buffer, buffer.len);
-    if (n <= 0) return error.NotCounted;
-    const text = buffer[0..@intCast(n)];
-    const at = std.mem.indexOf(u8, text, "Threads:") orelse return error.NotCounted;
-    var fields = std.mem.tokenizeAny(u8, text[at + "Threads:".len ..], " \t\n");
-    return std.fmt.parseInt(usize, fields.next() orelse return error.NotCounted, 10);
-}
 
 const Life = struct {
     /// What the context's page does, until it says "done".
@@ -105,6 +79,7 @@ test "a browser context that is disposed of takes its threads with it, whatever 
         while (try threads(&fx) > before) {
             waiting.check("the threads of four contexts") catch |err| {
                 std.debug.print("{d} threads before, {d} after\n", .{ before, try threads(&fx) });
+                process.sayThreads();
                 return err;
             };
             std.Io.sleep(testing.io, .fromMilliseconds(5), .awake) catch {};
