@@ -5664,6 +5664,28 @@ test "fuzz (version 32): grids among them, their tracks of every kind, their ite
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 32, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
+test "what is written before the contents of a select that the page draws has no box while its picker is closed, and none is looked for in it again (GitHub #1403)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var drawn = test_tree.inlineBlock();
+    drawn.base_select = true;
+    const select = try f.tree.element(body, "select", drawn);
+    _ = try f.tree.element(select, "option", test_tree.block());
+    const before = try f.tree.create(.{ .kind = .before, .text = "XX", .style = test_tree.inlineBox() });
+    try f.tree.insertBefore(select, before, f.tree.at(select).children.items[0]);
+    try f.start();
+    try f.expectWhole();
+    // Its style is asked for again, and is the same.
+    _ = f.layout.invalidate(TestTree.document, .{ .id = body }, .inherited, .none);
+    try f.expectWhole();
+    try testing.expect(f.doc().tree.of(.{ .id = before }) == null);
+    f.tree.at(select).style.picker_open = true;
+    f.restyled(select);
+    try f.expectWhole();
+    try testing.expect(f.doc().tree.of(.{ .id = before }) != null);
+}
+
 test "fuzz (version 50): list boxes, with options, groups of them and anything else in them, that show another number of rows, are drop-down boxes for a while, and have labels that change (GitHub #1403)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1403);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 50, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
