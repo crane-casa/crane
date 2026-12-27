@@ -11,6 +11,7 @@ const std = @import("std");
 const testing = std.testing;
 const Harness = @import("mcp1_harness.zig").Harness;
 const Site = @import("mcp_two_pages_site.zig").Site;
+const ways = @import("page_ways.zig").ways;
 
 const crashed = "Error: The page crashed: its script ran out of memory. Reload it with navigate_page (type \"reload\"), or open another page.";
 
@@ -35,30 +36,36 @@ fn call(h: *Harness, name: []const u8, comptime arguments: []const u8, args: any
 }
 
 test "a call whose page runs out of memory ends with the crash, and so do the next ones, until the page is reloaded" {
-    var h: Harness = .{ .config = .{ .js_memory_limit = memory_limit } };
-    try h.start();
-    defer h.stop();
-    for ([_][]const u8{ fills_the_heap, fills_it_later }) |function| {
-        errdefer std.debug.print("after {s}\n", .{function});
-        try call(&h, "evaluate_script", "," ++ limit ++ ",\"waitForStableDom\":false,\"function\":{f}", .{std.json.fmt(function, .{})}, crashed, true);
-        // It is asked nothing more: these wait for nothing.
-        try call(&h, "evaluate_script", ",\"waitForStableDom\":false,\"function\":\"() => 1 + 1\"", .{}, crashed, true);
-        try call(&h, "take_snapshot", "", .{}, crashed, true);
-        // What the server recorded of the page is there to read.
-        const messages = try h.tool("list_console_messages", "{\"pageId\":1}");
-        try testing.expect(!messages.is_error);
-        try call(&h, "navigate_page", "," ++ limit ++ ",\"type\":\"reload\"", .{}, "Successfully reloaded the page.", false);
-        try call(&h, "evaluate_script", ",\"waitForStableDom\":false,\"function\":\"() => 1 + 1\"", .{}, "Script ran on page and returned:\n```json\n2\n```", false);
+    for (ways) |way| {
+        errdefer std.debug.print("\nthe pages have {t}\n", .{way});
+        var h: Harness = .{ .config = .{ .js_memory_limit = memory_limit }, .way = way };
+        try h.start();
+        defer h.stop();
+        for ([_][]const u8{ fills_the_heap, fills_it_later }) |function| {
+            errdefer std.debug.print("after {s}\n", .{function});
+            try call(&h, "evaluate_script", "," ++ limit ++ ",\"waitForStableDom\":false,\"function\":{f}", .{std.json.fmt(function, .{})}, crashed, true);
+            // It is asked nothing more: these wait for nothing.
+            try call(&h, "evaluate_script", ",\"waitForStableDom\":false,\"function\":\"() => 1 + 1\"", .{}, crashed, true);
+            try call(&h, "take_snapshot", "", .{}, crashed, true);
+            // What the server recorded of the page is there to read.
+            const messages = try h.tool("list_console_messages", "{\"pageId\":1}");
+            try testing.expect(!messages.is_error);
+            try call(&h, "navigate_page", "," ++ limit ++ ",\"type\":\"reload\"", .{}, "Successfully reloaded the page.", false);
+            try call(&h, "evaluate_script", ",\"waitForStableDom\":false,\"function\":\"() => 1 + 1\"", .{}, "Script ran on page and returned:\n```json\n2\n```", false);
+        }
     }
 }
 
 test "a navigation to a page that runs out of memory as it loads ends with the crash, and one to another page brings the tab back" {
-    var h: Harness = .{ .config = .{ .js_memory_limit = memory_limit } };
-    try h.start();
-    defer h.stop();
-    try call(&h, "navigate_page", "," ++ limit ++ ",\"url\":\"data:text/html,<title>full</title><script>const keep = []; for (;;) keep.push(new Array(8192).fill(0));</script>\"", .{}, crashed, true);
-    try call(&h, "navigate_page", "," ++ limit ++ ",\"url\":\"data:text/html,<title>back</title>\"", .{}, "Successfully navigated to data:text/html,<title>back</title>.", false);
-    try call(&h, "evaluate_script", ",\"waitForStableDom\":false,\"function\":\"() => document.title\"", .{}, "Script ran on page and returned:\n```json\n\"back\"\n```", false);
+    for (ways) |way| {
+        errdefer std.debug.print("\nthe pages have {t}\n", .{way});
+        var h: Harness = .{ .config = .{ .js_memory_limit = memory_limit }, .way = way };
+        try h.start();
+        defer h.stop();
+        try call(&h, "navigate_page", "," ++ limit ++ ",\"url\":\"data:text/html,<title>full</title><script>const keep = []; for (;;) keep.push(new Array(8192).fill(0));</script>\"", .{}, crashed, true);
+        try call(&h, "navigate_page", "," ++ limit ++ ",\"url\":\"data:text/html,<title>back</title>\"", .{}, "Successfully navigated to data:text/html,<title>back</title>.", false);
+        try call(&h, "evaluate_script", ",\"waitForStableDom\":false,\"function\":\"() => document.title\"", .{}, "Script ran on page and returned:\n```json\n\"back\"\n```", false);
+    }
 }
 
 /// Open the first page of `site`, and leave it loading.
@@ -81,33 +88,39 @@ test "a navigation ends with the load of its own page, not with one of the page 
 }
 
 test "a navigation to a page that crashes ends with the crash, when the page before finishes loading meanwhile" {
-    const site = try Site.start(testing.allocator);
-    defer site.stop();
-    var h: Harness = .{ .config = .{ .js_memory_limit = memory_limit } };
-    try h.start();
-    defer h.stop();
-    try openFirst(&h, site);
-    try call(&h, "navigate_page", "," ++ limit ++ ",\"url\":\"{s}\"", .{try site.url(h.arena.allocator(), "/crash.html")}, crashed, true);
-    try testing.expect(site.first_loaded.load(.acquire));
+    for (ways) |way| {
+        errdefer std.debug.print("\nthe pages have {t}\n", .{way});
+        const site = try Site.start(testing.allocator);
+        defer site.stop();
+        var h: Harness = .{ .config = .{ .js_memory_limit = memory_limit }, .way = way };
+        try h.start();
+        defer h.stop();
+        try openFirst(&h, site);
+        try call(&h, "navigate_page", "," ++ limit ++ ",\"url\":\"{s}\"", .{try site.url(h.arena.allocator(), "/crash.html")}, crashed, true);
+        try testing.expect(site.first_loaded.load(.acquire));
+    }
 }
 
 test "a call that did what it was asked, and whose page crashes before it is over, says both" {
-    const site = try Site.start(testing.allocator);
-    defer site.stop();
-    var h: Harness = .{ .config = .{ .js_memory_limit = memory_limit } };
-    try h.start();
-    defer h.stop();
-    const a = h.arena.allocator();
-    const plain = try site.url(a, "/plain.html");
-    try call(&h, "navigate_page", ",\"url\":\"{s}\"", .{plain}, try std.fmt.allocPrint(a, "Successfully navigated to {s}.", .{plain}), false);
-    // The script ends when its navigation is on its way, and the page it goes to is held until then. The call waits for that page's load: three
-    // seconds times the page's CPU throttling, which is only named here, so that a busy machine has the time to fill a heap.
-    h.hold().pages.items[0].emulation.cpu_throttling_rate = 40;
-    h.letGo();
-    const function = "async () => { location = '/crash.html?go'; await fetch('/asked'); setTimeout(() => fetch('/go')); return 'gone'; }";
-    const r = try h.tool("evaluate_script", "{\"pageId\":1,\"function\":\"" ++ function ++ "\"}");
-    errdefer std.debug.print("{s}\n", .{r.text});
-    try testing.expect(std.mem.startsWith(u8, r.text, "Script ran on page and returned:\n```json\n\"gone\"\n```\n"));
-    try testing.expect(std.mem.endsWith(u8, r.text, "\n" ++ crashed));
-    try testing.expect(r.is_error);
+    for (ways) |way| {
+        errdefer std.debug.print("\nthe pages have {t}\n", .{way});
+        const site = try Site.start(testing.allocator);
+        defer site.stop();
+        var h: Harness = .{ .config = .{ .js_memory_limit = memory_limit }, .way = way };
+        try h.start();
+        defer h.stop();
+        const a = h.arena.allocator();
+        const plain = try site.url(a, "/plain.html");
+        try call(&h, "navigate_page", ",\"url\":\"{s}\"", .{plain}, try std.fmt.allocPrint(a, "Successfully navigated to {s}.", .{plain}), false);
+        // The script ends when its navigation is on its way, and the page it goes to is held until then. The call waits for that page's load: three
+        // seconds times the page's CPU throttling, which is only named here, so that a busy machine has the time to fill a heap.
+        h.hold().pages.items[0].emulation.cpu_throttling_rate = 40;
+        h.letGo();
+        const function = "async () => { location = '/crash.html?go'; await fetch('/asked'); setTimeout(() => fetch('/go')); return 'gone'; }";
+        const r = try h.tool("evaluate_script", "{\"pageId\":1,\"function\":\"" ++ function ++ "\"}");
+        errdefer std.debug.print("{s}\n", .{r.text});
+        try testing.expect(std.mem.startsWith(u8, r.text, "Script ran on page and returned:\n```json\n\"gone\"\n```\n"));
+        try testing.expect(std.mem.endsWith(u8, r.text, "\n" ++ crashed));
+        try testing.expect(r.is_error);
+    }
 }

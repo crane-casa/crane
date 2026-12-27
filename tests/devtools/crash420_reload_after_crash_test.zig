@@ -40,6 +40,9 @@ const browser = @import("browser");
 const devtools = @import("devtools");
 const cdp = @import("cdp_client.zig");
 const give_up = @import("give_up");
+const page_ways = @import("page_ways.zig");
+const Way = page_ways.Way;
+const ways = page_ways.ways;
 
 const Parsed = std.json.Parsed(std.json.Value);
 
@@ -232,21 +235,22 @@ fn evaluateOn(client: *cdp.Client, session: []const u8, expression: []const u8, 
 const Fixture = struct {
     allocator: std.mem.Allocator,
     profile: *browser.Profile,
-    host: *browser.BrowserHost,
+    /// The embedder's Browser. Null where the pages have processes.
+    host: ?*browser.BrowserHost,
     server: *devtools.Server,
     client: *cdp.Client,
 
-    fn start(allocator: std.mem.Allocator, renderer_limit: u32) !*Fixture {
+    fn start(allocator: std.mem.Allocator, renderer_limit: u32, way: Way) !*Fixture {
         const self = try allocator.create(Fixture);
         errdefer allocator.destroy(self);
         const profile = try browser.Profile.create(allocator, .{});
         errdefer profile.release();
         const config: browser.BrowserConfig = .{ .profile = profile, .js_memory_limit = memory_limit };
-        const host = try browser.BrowserHost.start(allocator, config);
-        errdefer host.stop();
+        const host = if (way == .threads) try browser.BrowserHost.start(allocator, config) else null;
+        errdefer if (host) |h| h.stop();
         var context_config = config;
         context_config.profile = null;
-        const server = try devtools.Server.start(allocator, .{ .port = 0, .default_host = host, .default_profile = profile, .renderer_limit = renderer_limit, .context_config = context_config });
+        const server = try devtools.Server.start(allocator, .{ .port = 0, .default_host = host, .page_processes = if (way == .processes) .{} else null, .default_profile = profile, .renderer_limit = renderer_limit, .context_config = context_config });
         errdefer server.stop();
         var path_buffer: [96]u8 = undefined;
         const path = try std.fmt.bufPrint(&path_buffer, "/devtools/browser/{s}", .{server.browser_id.slice()});
@@ -260,7 +264,7 @@ const Fixture = struct {
     fn stop(self: *Fixture) void {
         self.client.close();
         self.server.stop();
-        self.host.stop();
+        if (self.host) |host| host.stop();
         self.profile.release();
         self.allocator.destroy(self);
     }
@@ -314,116 +318,199 @@ const Fixture = struct {
 };
 
 test "Page.reload brings back a crashed tab on flat sessions: what the browser answers is answered at once, the rest waits - the command in flight at the crash too - and is answered \"Target crashed\" at the reload, then Inspector.targetReloadedAfterCrash to the sessions told of the crash; the tab answers again under the same ids" {
-    const f = try Fixture.start(testing.allocator, 2);
-    defer f.stop();
-    (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
-    const t = try f.newTarget(page_url, null);
-    defer testing.allocator.free(t);
-    const a = try attach(f.client, t);
-    defer testing.allocator.free(a);
-    const b = try attach(f.client, t);
-    defer testing.allocator.free(b);
-    try f.evaluateUntil(f.client, a, "document.title", "page");
+    for (ways) |way| {
+        errdefer std.debug.print("\nthe pages have {t}\n", .{way});
+        const f = try Fixture.start(testing.allocator, 2, way);
+        defer f.stop();
+        (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
+        const t = try f.newTarget(page_url, null);
+        defer testing.allocator.free(t);
+        const a = try attach(f.client, t);
+        defer testing.allocator.free(a);
+        const b = try attach(f.client, t);
+        defer testing.allocator.free(b);
+        try f.evaluateUntil(f.client, a, "document.title", "page");
 
-    const runaway = try f.crash(f.client, a, t, 2);
-    // A session attached after the crash, that sends no Inspector.enable.
-    const c = try attach(f.client, t);
-    defer testing.allocator.free(c);
+        const runaway = try f.crash(f.client, a, t, 2);
+        // A session attached after the crash, that sends no Inspector.enable.
+        const c = try attach(f.client, t);
+        defer testing.allocator.free(c);
 
-    // While crashed.
-    const evaluate_a = try sendOnly(f.client, "Runtime.evaluate", "{\"expression\":\"1 + 1\"}", a);
-    const unknown_a = try sendOnly(f.client, "Foo.bar", "{}", a);
-    const inspector_enable = try sendOnly(f.client, "Inspector.enable", "{}", a);
-    const bring_to_front = try sendOnly(f.client, "Page.bringToFront", "{}", a);
-    const screenshot = try sendOnly(f.client, "Page.captureScreenshot", "{}", a);
-    const crash_again = try sendOnly(f.client, "Page.crash", "{}", a);
-    const key = try sendOnly(f.client, "Input.dispatchKeyEvent", "{\"type\":\"keyDown\",\"key\":\"a\"}", a);
-    const mouse = try sendOnly(f.client, "Input.dispatchMouseEvent", "{\"type\":\"mouseMoved\",\"x\":1,\"y\":1}", a);
-    const insert_text = try sendOnly(f.client, "Input.insertText", "{\"text\":\"x\"}", a);
-    const terminate = try sendOnly(f.client, "Runtime.terminateExecution", "{}", a);
-    const enable_b = try sendOnly(f.client, "Runtime.enable", "{}", b);
-    const evaluate_c = try sendOnly(f.client, "Runtime.evaluate", "{\"expression\":\"2 + 2\"}", c);
-    // Answered by the browser too, and last: every answer the commands above
-    // get at once comes before it.
-    const info = try sendOnly(f.client, "Target.getTargetInfo", "{}", a);
-    {
-        var log: Log = .{};
-        defer log.deinit();
-        try log.until(f.client, info);
-        const enabled_at = log.indexOfAnswer(inspector_enable) orelse return error.InspectorEnableUnanswered;
-        try expectAnsweredWith(&log, inspector_enable, "Inspector.enable", isEmptyResult(log.answer(inspector_enable).?));
-        // Inspector.targetCrashed again, before Inspector.enable's answer.
-        const told_at = log.indexOfEvent("Inspector.targetCrashed", a, 0) orelse return error.EnableToldNoCrash;
-        try testing.expect(told_at < enabled_at);
-        try expectAnsweredWith(&log, bring_to_front, "Page.bringToFront", if (log.answer(bring_to_front)) |x| isEmptyResult(x) else false);
-        try expectAnsweredWith(&log, screenshot, "Page.captureScreenshot", if (log.answer(screenshot)) |x| isError(x, -32603, "Internal error") else false);
-        try expectAnsweredWith(&log, crash_again, "Page.crash", if (log.answer(crash_again)) |x| isError(x, -32000, "The target has already crashed") else false);
-        try expectAnsweredWith(&log, key, "Input.dispatchKeyEvent", if (log.answer(key)) |x| isEmptyResult(x) else false);
-        try expectAnsweredWith(&log, mouse, "Input.dispatchMouseEvent", if (log.answer(mouse)) |x| isError(x, -32603, "Internal error") else false);
-        try testing.expectEqualStrings(t, cdp.stringAt(log.answer(info).?, "result.targetInfo.targetId") orelse "");
-        // The rest waits.
-        for ([_]i64{ runaway, evaluate_a, unknown_a, insert_text, terminate, enable_b, evaluate_c }) |id| {
-            try expectAnsweredWith(&log, id, "a waiting command", log.answer(id) == null);
+        // While crashed.
+        const evaluate_a = try sendOnly(f.client, "Runtime.evaluate", "{\"expression\":\"1 + 1\"}", a);
+        const unknown_a = try sendOnly(f.client, "Foo.bar", "{}", a);
+        const inspector_enable = try sendOnly(f.client, "Inspector.enable", "{}", a);
+        const bring_to_front = try sendOnly(f.client, "Page.bringToFront", "{}", a);
+        const screenshot = try sendOnly(f.client, "Page.captureScreenshot", "{}", a);
+        const crash_again = try sendOnly(f.client, "Page.crash", "{}", a);
+        const key = try sendOnly(f.client, "Input.dispatchKeyEvent", "{\"type\":\"keyDown\",\"key\":\"a\"}", a);
+        const mouse = try sendOnly(f.client, "Input.dispatchMouseEvent", "{\"type\":\"mouseMoved\",\"x\":1,\"y\":1}", a);
+        const insert_text = try sendOnly(f.client, "Input.insertText", "{\"text\":\"x\"}", a);
+        const terminate = try sendOnly(f.client, "Runtime.terminateExecution", "{}", a);
+        const enable_b = try sendOnly(f.client, "Runtime.enable", "{}", b);
+        const evaluate_c = try sendOnly(f.client, "Runtime.evaluate", "{\"expression\":\"2 + 2\"}", c);
+        // Answered by the browser too, and last: every answer the commands above
+        // get at once comes before it.
+        const info = try sendOnly(f.client, "Target.getTargetInfo", "{}", a);
+        {
+            var log: Log = .{};
+            defer log.deinit();
+            try log.until(f.client, info);
+            const enabled_at = log.indexOfAnswer(inspector_enable) orelse return error.InspectorEnableUnanswered;
+            try expectAnsweredWith(&log, inspector_enable, "Inspector.enable", isEmptyResult(log.answer(inspector_enable).?));
+            // Inspector.targetCrashed again, before Inspector.enable's answer.
+            const told_at = log.indexOfEvent("Inspector.targetCrashed", a, 0) orelse return error.EnableToldNoCrash;
+            try testing.expect(told_at < enabled_at);
+            try expectAnsweredWith(&log, bring_to_front, "Page.bringToFront", if (log.answer(bring_to_front)) |x| isEmptyResult(x) else false);
+            try expectAnsweredWith(&log, screenshot, "Page.captureScreenshot", if (log.answer(screenshot)) |x| isError(x, -32603, "Internal error") else false);
+            try expectAnsweredWith(&log, crash_again, "Page.crash", if (log.answer(crash_again)) |x| isError(x, -32000, "The target has already crashed") else false);
+            try expectAnsweredWith(&log, key, "Input.dispatchKeyEvent", if (log.answer(key)) |x| isEmptyResult(x) else false);
+            try expectAnsweredWith(&log, mouse, "Input.dispatchMouseEvent", if (log.answer(mouse)) |x| isError(x, -32603, "Internal error") else false);
+            try testing.expectEqualStrings(t, cdp.stringAt(log.answer(info).?, "result.targetInfo.targetId") orelse "");
+            // The rest waits.
+            for ([_]i64{ runaway, evaluate_a, unknown_a, insert_text, terminate, enable_b, evaluate_c }) |id| {
+                try expectAnsweredWith(&log, id, "a waiting command", log.answer(id) == null);
+            }
         }
-    }
 
-    // The reload.
-    const reload = try sendOnly(f.client, "Page.reload", "{}", a);
-    {
-        var log: Log = .{};
-        defer log.deinit();
-        try log.until(f.client, reload);
-        // Every waiting command, "Target crashed": A's in the order they
-        // came, then B's, then C's (the order the sessions attached).
-        var last: usize = 0;
-        for ([_]i64{ runaway, evaluate_a, unknown_a, terminate, enable_b, evaluate_c }) |id| {
-            const at = log.indexOfAnswer(id) orelse {
-                std.debug.print("#{d} not answered at the reload\n", .{id});
-                return error.HeldUnanswered;
-            };
-            try expectAnsweredWith(&log, id, "a waiting command", isTargetCrashed(log.items.items[at].value));
-            try testing.expect(at >= last);
-            last = at;
+        // The reload.
+        const reload = try sendOnly(f.client, "Page.reload", "{}", a);
+        {
+            var log: Log = .{};
+            defer log.deinit();
+            try log.until(f.client, reload);
+            // Every waiting command, "Target crashed": A's in the order they
+            // came, then B's, then C's (the order the sessions attached).
+            var last: usize = 0;
+            for ([_]i64{ runaway, evaluate_a, unknown_a, terminate, enable_b, evaluate_c }) |id| {
+                const at = log.indexOfAnswer(id) orelse {
+                    std.debug.print("#{d} not answered at the reload\n", .{id});
+                    return error.HeldUnanswered;
+                };
+                try expectAnsweredWith(&log, id, "a waiting command", isTargetCrashed(log.items.items[at].value));
+                try testing.expect(at >= last);
+                last = at;
+            }
+            // Then Inspector.targetReloadedAfterCrash, to A and B, not C.
+            const reloaded_a = log.indexOfEvent("Inspector.targetReloadedAfterCrash", a, 0) orelse return error.NoReloadedOnA;
+            const reloaded_b = log.indexOfEvent("Inspector.targetReloadedAfterCrash", b, 0) orelse return error.NoReloadedOnB;
+            try testing.expect(reloaded_a > last and reloaded_b > reloaded_a);
+            try testing.expect(log.indexOfEvent("Inspector.targetReloadedAfterCrash", c, 0) == null);
+            // Then the reload's answer.
+            try expectAnsweredWith(&log, reload, "Page.reload", isEmptyResult(log.answer(reload).?));
+            try testing.expect(log.indexOfAnswer(insert_text) == null);
         }
-        // Then Inspector.targetReloadedAfterCrash, to A and B, not C.
-        const reloaded_a = log.indexOfEvent("Inspector.targetReloadedAfterCrash", a, 0) orelse return error.NoReloadedOnA;
-        const reloaded_b = log.indexOfEvent("Inspector.targetReloadedAfterCrash", b, 0) orelse return error.NoReloadedOnB;
-        try testing.expect(reloaded_a > last and reloaded_b > reloaded_a);
-        try testing.expect(log.indexOfEvent("Inspector.targetReloadedAfterCrash", c, 0) == null);
-        // Then the reload's answer.
-        try expectAnsweredWith(&log, reload, "Page.reload", isEmptyResult(log.answer(reload).?));
-        try testing.expect(log.indexOfAnswer(insert_text) == null);
-    }
 
-    // The tab answers again, on every session, under the same ids.
-    try f.evaluateUntil(f.client, a, "document.title", "page");
-    try f.evaluateUntil(f.client, b, "String(3 + 3)", "6");
-    try f.evaluateUntil(f.client, c, "String(4 + 4)", "8");
-    {
-        var buffer: [160]u8 = undefined;
-        const got = try send(f.client, "Target.getTargetInfo", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{t}), "");
-        defer got.deinit();
-        try testing.expectEqualStrings(t, cdp.stringAt(got.value, "result.targetInfo.targetId").?);
-        try testing.expectEqualStrings("page", cdp.stringAt(got.value, "result.targetInfo.type").?);
-        try testing.expect(cdp.at(got.value, "result.targetInfo.attached").?.bool);
+        // The tab answers again, on every session, under the same ids.
+        try f.evaluateUntil(f.client, a, "document.title", "page");
+        try f.evaluateUntil(f.client, b, "String(3 + 3)", "6");
+        try f.evaluateUntil(f.client, c, "String(4 + 4)", "8");
+        {
+            var buffer: [160]u8 = undefined;
+            const got = try send(f.client, "Target.getTargetInfo", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{t}), "");
+            defer got.deinit();
+            try testing.expectEqualStrings(t, cdp.stringAt(got.value, "result.targetInfo.targetId").?);
+            try testing.expectEqualStrings("page", cdp.stringAt(got.value, "result.targetInfo.type").?);
+            try testing.expect(cdp.at(got.value, "result.targetInfo.attached").?.bool);
+        }
+        {
+            const tree = try send(f.client, "Page.getFrameTree", "{}", a);
+            defer tree.deinit();
+            try testing.expectEqualStrings(t, cdp.stringAt(tree.value, "result.frameTree.frame.id").?);
+        }
+        // Input.insertText is never answered, and C was never told.
+        const sentinel = try sendOnly(f.client, "Target.getTargetInfo", "{}", c);
+        var rest: Log = .{};
+        defer rest.deinit();
+        try rest.until(f.client, sentinel);
+        try testing.expect(rest.indexOfAnswer(insert_text) == null);
+        try testing.expect(rest.indexOfEvent("Inspector.targetReloadedAfterCrash", c, 0) == null);
     }
-    {
-        const tree = try send(f.client, "Page.getFrameTree", "{}", a);
-        defer tree.deinit();
-        try testing.expectEqualStrings(t, cdp.stringAt(tree.value, "result.frameTree.frame.id").?);
-    }
-    // Input.insertText is never answered, and C was never told.
-    const sentinel = try sendOnly(f.client, "Target.getTargetInfo", "{}", c);
-    var rest: Log = .{};
-    defer rest.deinit();
-    try rest.until(f.client, sentinel);
-    try testing.expect(rest.indexOfAnswer(insert_text) == null);
-    try testing.expect(rest.indexOfEvent("Inspector.targetReloadedAfterCrash", c, 0) == null);
 }
 
 test "a plain evaluation that fills the heap, by its microtasks or by its own loop, is not answered by the crash, and \"Target crashed\" at the reload" {
-    for (plain_runaways) |params| {
-        const f = try Fixture.start(testing.allocator, 2);
+    for (ways) |way| {
+        errdefer std.debug.print("\nthe pages have {t}\n", .{way});
+        for (plain_runaways) |params| {
+            const f = try Fixture.start(testing.allocator, 2, way);
+            defer f.stop();
+            (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
+            const t = try f.newTarget(page_url, null);
+            defer testing.allocator.free(t);
+            const a = try attach(f.client, t);
+            defer testing.allocator.free(a);
+            try f.evaluateUntil(f.client, a, "document.title", "page");
+
+            const runaway = try f.crashWith(params, f.client, a, t, 1);
+            const info = try sendOnly(f.client, "Target.getTargetInfo", "{}", a);
+            {
+                var log: Log = .{};
+                defer log.deinit();
+                try log.until(f.client, info);
+                try expectAnsweredWith(&log, runaway, params, log.answer(runaway) == null);
+            }
+            const reload = try sendOnly(f.client, "Page.reload", "{}", a);
+            var log: Log = .{};
+            defer log.deinit();
+            try log.until(f.client, reload);
+            try expectAnsweredWith(&log, runaway, params, isTargetCrashed(log.answer(runaway) orelse return error.HeldUnanswered));
+            try f.evaluateUntil(f.client, a, "document.title", "page");
+        }
+    }
+}
+
+test "Page.reload brings back a crashed tab on its own page socket the same way" {
+    for (ways) |way| {
+        errdefer std.debug.print("\nthe pages have {t}\n", .{way});
+        const f = try Fixture.start(testing.allocator, 2, way);
+        defer f.stop();
+        (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
+        const t = try f.newTarget(page_url, null);
+        defer testing.allocator.free(t);
+        var path_buffer: [96]u8 = undefined;
+        const page = try cdp.Client.openWebSocket(testing.allocator, f.server.port, try std.fmt.bufPrint(&path_buffer, "/devtools/page/{s}", .{t}), null);
+        defer page.close();
+        try testing.expectEqual(@as(u16, 101), page.upgrade_status);
+        try f.evaluateUntil(page, "", "document.title", "page");
+
+        const runaway = try f.crash(page, "", t, 1);
+        const evaluate = try sendOnly(page, "Runtime.evaluate", "{\"expression\":\"1 + 1\"}", "");
+        const inspector_enable = try sendOnly(page, "Inspector.enable", "{}", "");
+        const unknown = try sendOnly(page, "Foo.bar", "{}", "");
+        const info = try sendOnly(page, "Target.getTargetInfo", "{}", "");
+        {
+            var log: Log = .{};
+            defer log.deinit();
+            try log.until(page, info);
+            const enabled_at = log.indexOfAnswer(inspector_enable) orelse return error.InspectorEnableUnanswered;
+            const told_at = log.indexOfEvent("Inspector.targetCrashed", "", 0) orelse return error.EnableToldNoCrash;
+            try testing.expect(told_at < enabled_at);
+            for ([_]i64{ runaway, evaluate, unknown }) |id| try expectAnsweredWith(&log, id, "a waiting command", log.answer(id) == null);
+        }
+        const reload = try sendOnly(page, "Page.reload", "{}", "");
+        {
+            var log: Log = .{};
+            defer log.deinit();
+            try log.until(page, reload);
+            var last: usize = 0;
+            for ([_]i64{ runaway, evaluate, unknown }) |id| {
+                const at = log.indexOfAnswer(id) orelse return error.HeldUnanswered;
+                try expectAnsweredWith(&log, id, "a waiting command", isTargetCrashed(log.items.items[at].value));
+                try testing.expect(at >= last);
+                last = at;
+            }
+            const reloaded = log.indexOfEvent("Inspector.targetReloadedAfterCrash", "", 0) orelse return error.NoReloaded;
+            try testing.expect(reloaded > last);
+            try expectAnsweredWith(&log, reload, "Page.reload", isEmptyResult(log.answer(reload).?));
+        }
+        try f.evaluateUntil(page, "", "document.title", "page");
+    }
+}
+
+test "Page.navigate brings back a crashed tab too: the waiting commands \"Target crashed\", Inspector.targetReloadedAfterCrash, then the navigation's answer naming the same frame" {
+    for (ways) |way| {
+        errdefer std.debug.print("\nthe pages have {t}\n", .{way});
+        const f = try Fixture.start(testing.allocator, 2, way);
         defer f.stop();
         (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
         const t = try f.newTarget(page_url, null);
@@ -431,177 +518,112 @@ test "a plain evaluation that fills the heap, by its microtasks or by its own lo
         const a = try attach(f.client, t);
         defer testing.allocator.free(a);
         try f.evaluateUntil(f.client, a, "document.title", "page");
-
-        const runaway = try f.crashWith(params, f.client, a, t, 1);
-        const info = try sendOnly(f.client, "Target.getTargetInfo", "{}", a);
+        const runaway = try f.crash(f.client, a, t, 1);
+        const evaluate = try sendOnly(f.client, "Runtime.evaluate", "{\"expression\":\"1 + 1\"}", a);
+        var buffer: [160]u8 = undefined;
+        const navigate = try sendOnly(f.client, "Page.navigate", try std.fmt.bufPrint(&buffer, "{{\"url\":\"{s}\"}}", .{other_url}), a);
         {
             var log: Log = .{};
             defer log.deinit();
-            try log.until(f.client, info);
-            try expectAnsweredWith(&log, runaway, params, log.answer(runaway) == null);
+            try log.until(f.client, navigate);
+            const first = log.indexOfAnswer(runaway) orelse return error.HeldUnanswered;
+            const second = log.indexOfAnswer(evaluate) orelse return error.HeldUnanswered;
+            try testing.expect(isTargetCrashed(log.items.items[first].value) and isTargetCrashed(log.items.items[second].value));
+            try testing.expect(first < second);
+            const reloaded = log.indexOfEvent("Inspector.targetReloadedAfterCrash", a, 0) orelse return error.NoReloaded;
+            try testing.expect(reloaded > second);
+            const answer = log.answer(navigate).?;
+            try testing.expectEqualStrings(t, cdp.stringAt(answer, "result.frameId") orelse "");
+            try testing.expect(cdp.stringAt(answer, "result.loaderId") != null);
+        }
+        try f.evaluateUntil(f.client, a, "document.title", "other");
+    }
+}
+
+test "the commands a crashed tab's session waits on are never answered once it detaches or its target closes" {
+    for (ways) |way| {
+        errdefer std.debug.print("\nthe pages have {t}\n", .{way});
+        const f = try Fixture.start(testing.allocator, 2, way);
+        defer f.stop();
+        (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
+        const t = try f.newTarget(page_url, null);
+        defer testing.allocator.free(t);
+        const a = try attach(f.client, t);
+        defer testing.allocator.free(a);
+        const b = try attach(f.client, t);
+        defer testing.allocator.free(b);
+        try f.evaluateUntil(f.client, a, "document.title", "page");
+        const runaway = try f.crash(f.client, a, t, 2);
+        const held_a = try sendOnly(f.client, "Runtime.evaluate", "{\"expression\":\"1 + 1\"}", a);
+        const held_b = try sendOnly(f.client, "Runtime.evaluate", "{\"expression\":\"2 + 2\"}", b);
+        var buffer: [160]u8 = undefined;
+        // A detaches: Target.detachedFromTarget, and nothing it waited on is
+        // answered.
+        const detach = try sendOnly(f.client, "Target.detachFromTarget", try std.fmt.bufPrint(&buffer, "{{\"sessionId\":\"{s}\"}}", .{a}), "");
+        // The target closes: B detaches with it.
+        const close = try sendOnly(f.client, "Target.closeTarget", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{t}), "");
+        const sentinel = try sendOnly(f.client, "Target.getTargets", "{}", "");
+        var log: Log = .{};
+        defer log.deinit();
+        try log.until(f.client, sentinel);
+        try testing.expect(isEmptyResult(log.answer(detach).?));
+        try testing.expect(cdp.at(log.answer(close).?, "result.success").?.bool);
+        for ([_]i64{ runaway, held_a, held_b }) |id| try expectAnsweredWith(&log, id, "a dropped command", log.answer(id) == null);
+        // The page is gone from the list, and the server answers on.
+        const c = try f.newTarget(page_url, null);
+        defer testing.allocator.free(c);
+        const session_c = try attach(f.client, c);
+        defer testing.allocator.free(session_c);
+        try f.evaluateUntil(f.client, session_c, "document.title", "page");
+        const end = try sendOnly(f.client, "Target.getTargets", "{}", "");
+        var rest: Log = .{};
+        defer rest.deinit();
+        try rest.until(f.client, end);
+        for ([_]i64{ runaway, held_a, held_b }) |id| try expectAnsweredWith(&rest, id, "a dropped command", rest.answer(id) == null);
+    }
+}
+
+test "a context limited to one renderer whose renderer crashed gets a new one: Target.createTarget makes its tab there, and the crashed tab's reload runs there too" {
+    for (ways) |way| {
+        errdefer std.debug.print("\nthe pages have {t}\n", .{way});
+        const f = try Fixture.start(testing.allocator, 1, way);
+        defer f.stop();
+        (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
+        const made = try send(f.client, "Target.createBrowserContext", "{}", "");
+        defer made.deinit();
+        const context = cdp.stringAt(made.value, "result.browserContextId").?;
+        const t = try f.newTarget(page_url, context);
+        defer testing.allocator.free(t);
+        const a = try attach(f.client, t);
+        defer testing.allocator.free(a);
+        try f.evaluateUntil(f.client, a, "document.title", "page");
+        _ = try f.crash(f.client, a, t, 1);
+        // A new tab of the context: a renderer replaces the crashed one.
+        const n = try f.newTarget(other_url, context);
+        defer testing.allocator.free(n);
+        const session_n = try attach(f.client, n);
+        defer testing.allocator.free(session_n);
+        try f.evaluateUntil(f.client, session_n, "document.title", "other");
+        // The crashed tab stays crashed until it is reloaded.
+        {
+            var buffer: [160]u8 = undefined;
+            const listed = try send(f.client, "Target.getTargetInfo", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{t}), "");
+            listed.deinit();
         }
         const reload = try sendOnly(f.client, "Page.reload", "{}", a);
         var log: Log = .{};
         defer log.deinit();
         try log.until(f.client, reload);
-        try expectAnsweredWith(&log, runaway, params, isTargetCrashed(log.answer(runaway) orelse return error.HeldUnanswered));
+        try testing.expect(log.indexOfEvent("Inspector.targetReloadedAfterCrash", a, 0) != null);
+        try testing.expect(isEmptyResult(log.answer(reload).?));
         try f.evaluateUntil(f.client, a, "document.title", "page");
+        // Both tabs answer, on the one renderer the context may run.
+        try f.evaluateUntil(f.client, session_n, "document.title", "other");
     }
-}
-
-test "Page.reload brings back a crashed tab on its own page socket the same way" {
-    const f = try Fixture.start(testing.allocator, 2);
-    defer f.stop();
-    (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
-    const t = try f.newTarget(page_url, null);
-    defer testing.allocator.free(t);
-    var path_buffer: [96]u8 = undefined;
-    const page = try cdp.Client.openWebSocket(testing.allocator, f.server.port, try std.fmt.bufPrint(&path_buffer, "/devtools/page/{s}", .{t}), null);
-    defer page.close();
-    try testing.expectEqual(@as(u16, 101), page.upgrade_status);
-    try f.evaluateUntil(page, "", "document.title", "page");
-
-    const runaway = try f.crash(page, "", t, 1);
-    const evaluate = try sendOnly(page, "Runtime.evaluate", "{\"expression\":\"1 + 1\"}", "");
-    const inspector_enable = try sendOnly(page, "Inspector.enable", "{}", "");
-    const unknown = try sendOnly(page, "Foo.bar", "{}", "");
-    const info = try sendOnly(page, "Target.getTargetInfo", "{}", "");
-    {
-        var log: Log = .{};
-        defer log.deinit();
-        try log.until(page, info);
-        const enabled_at = log.indexOfAnswer(inspector_enable) orelse return error.InspectorEnableUnanswered;
-        const told_at = log.indexOfEvent("Inspector.targetCrashed", "", 0) orelse return error.EnableToldNoCrash;
-        try testing.expect(told_at < enabled_at);
-        for ([_]i64{ runaway, evaluate, unknown }) |id| try expectAnsweredWith(&log, id, "a waiting command", log.answer(id) == null);
-    }
-    const reload = try sendOnly(page, "Page.reload", "{}", "");
-    {
-        var log: Log = .{};
-        defer log.deinit();
-        try log.until(page, reload);
-        var last: usize = 0;
-        for ([_]i64{ runaway, evaluate, unknown }) |id| {
-            const at = log.indexOfAnswer(id) orelse return error.HeldUnanswered;
-            try expectAnsweredWith(&log, id, "a waiting command", isTargetCrashed(log.items.items[at].value));
-            try testing.expect(at >= last);
-            last = at;
-        }
-        const reloaded = log.indexOfEvent("Inspector.targetReloadedAfterCrash", "", 0) orelse return error.NoReloaded;
-        try testing.expect(reloaded > last);
-        try expectAnsweredWith(&log, reload, "Page.reload", isEmptyResult(log.answer(reload).?));
-    }
-    try f.evaluateUntil(page, "", "document.title", "page");
-}
-
-test "Page.navigate brings back a crashed tab too: the waiting commands \"Target crashed\", Inspector.targetReloadedAfterCrash, then the navigation's answer naming the same frame" {
-    const f = try Fixture.start(testing.allocator, 2);
-    defer f.stop();
-    (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
-    const t = try f.newTarget(page_url, null);
-    defer testing.allocator.free(t);
-    const a = try attach(f.client, t);
-    defer testing.allocator.free(a);
-    try f.evaluateUntil(f.client, a, "document.title", "page");
-    const runaway = try f.crash(f.client, a, t, 1);
-    const evaluate = try sendOnly(f.client, "Runtime.evaluate", "{\"expression\":\"1 + 1\"}", a);
-    var buffer: [160]u8 = undefined;
-    const navigate = try sendOnly(f.client, "Page.navigate", try std.fmt.bufPrint(&buffer, "{{\"url\":\"{s}\"}}", .{other_url}), a);
-    {
-        var log: Log = .{};
-        defer log.deinit();
-        try log.until(f.client, navigate);
-        const first = log.indexOfAnswer(runaway) orelse return error.HeldUnanswered;
-        const second = log.indexOfAnswer(evaluate) orelse return error.HeldUnanswered;
-        try testing.expect(isTargetCrashed(log.items.items[first].value) and isTargetCrashed(log.items.items[second].value));
-        try testing.expect(first < second);
-        const reloaded = log.indexOfEvent("Inspector.targetReloadedAfterCrash", a, 0) orelse return error.NoReloaded;
-        try testing.expect(reloaded > second);
-        const answer = log.answer(navigate).?;
-        try testing.expectEqualStrings(t, cdp.stringAt(answer, "result.frameId") orelse "");
-        try testing.expect(cdp.stringAt(answer, "result.loaderId") != null);
-    }
-    try f.evaluateUntil(f.client, a, "document.title", "other");
-}
-
-test "the commands a crashed tab's session waits on are never answered once it detaches or its target closes" {
-    const f = try Fixture.start(testing.allocator, 2);
-    defer f.stop();
-    (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
-    const t = try f.newTarget(page_url, null);
-    defer testing.allocator.free(t);
-    const a = try attach(f.client, t);
-    defer testing.allocator.free(a);
-    const b = try attach(f.client, t);
-    defer testing.allocator.free(b);
-    try f.evaluateUntil(f.client, a, "document.title", "page");
-    const runaway = try f.crash(f.client, a, t, 2);
-    const held_a = try sendOnly(f.client, "Runtime.evaluate", "{\"expression\":\"1 + 1\"}", a);
-    const held_b = try sendOnly(f.client, "Runtime.evaluate", "{\"expression\":\"2 + 2\"}", b);
-    var buffer: [160]u8 = undefined;
-    // A detaches: Target.detachedFromTarget, and nothing it waited on is
-    // answered.
-    const detach = try sendOnly(f.client, "Target.detachFromTarget", try std.fmt.bufPrint(&buffer, "{{\"sessionId\":\"{s}\"}}", .{a}), "");
-    // The target closes: B detaches with it.
-    const close = try sendOnly(f.client, "Target.closeTarget", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{t}), "");
-    const sentinel = try sendOnly(f.client, "Target.getTargets", "{}", "");
-    var log: Log = .{};
-    defer log.deinit();
-    try log.until(f.client, sentinel);
-    try testing.expect(isEmptyResult(log.answer(detach).?));
-    try testing.expect(cdp.at(log.answer(close).?, "result.success").?.bool);
-    for ([_]i64{ runaway, held_a, held_b }) |id| try expectAnsweredWith(&log, id, "a dropped command", log.answer(id) == null);
-    // The page is gone from the list, and the server answers on.
-    const c = try f.newTarget(page_url, null);
-    defer testing.allocator.free(c);
-    const session_c = try attach(f.client, c);
-    defer testing.allocator.free(session_c);
-    try f.evaluateUntil(f.client, session_c, "document.title", "page");
-    const end = try sendOnly(f.client, "Target.getTargets", "{}", "");
-    var rest: Log = .{};
-    defer rest.deinit();
-    try rest.until(f.client, end);
-    for ([_]i64{ runaway, held_a, held_b }) |id| try expectAnsweredWith(&rest, id, "a dropped command", rest.answer(id) == null);
-}
-
-test "a context limited to one renderer whose renderer crashed gets a new one: Target.createTarget makes its tab there, and the crashed tab's reload runs there too" {
-    const f = try Fixture.start(testing.allocator, 1);
-    defer f.stop();
-    (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
-    const made = try send(f.client, "Target.createBrowserContext", "{}", "");
-    defer made.deinit();
-    const context = cdp.stringAt(made.value, "result.browserContextId").?;
-    const t = try f.newTarget(page_url, context);
-    defer testing.allocator.free(t);
-    const a = try attach(f.client, t);
-    defer testing.allocator.free(a);
-    try f.evaluateUntil(f.client, a, "document.title", "page");
-    _ = try f.crash(f.client, a, t, 1);
-    // A new tab of the context: a renderer replaces the crashed one.
-    const n = try f.newTarget(other_url, context);
-    defer testing.allocator.free(n);
-    const session_n = try attach(f.client, n);
-    defer testing.allocator.free(session_n);
-    try f.evaluateUntil(f.client, session_n, "document.title", "other");
-    // The crashed tab stays crashed until it is reloaded.
-    {
-        var buffer: [160]u8 = undefined;
-        const listed = try send(f.client, "Target.getTargetInfo", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{t}), "");
-        listed.deinit();
-    }
-    const reload = try sendOnly(f.client, "Page.reload", "{}", a);
-    var log: Log = .{};
-    defer log.deinit();
-    try log.until(f.client, reload);
-    try testing.expect(log.indexOfEvent("Inspector.targetReloadedAfterCrash", a, 0) != null);
-    try testing.expect(isEmptyResult(log.answer(reload).?));
-    try f.evaluateUntil(f.client, a, "document.title", "page");
-    // Both tabs answer, on the one renderer the context may run.
-    try f.evaluateUntil(f.client, session_n, "document.title", "other");
 }
 
 test "the default context's own renderer - the embedder's Browser - crashes and its tab is reloaded: a new renderer takes the tab, the embedder's crashed host stays its own to stop" {
-    const f = try Fixture.start(testing.allocator, 2);
+    const f = try Fixture.start(testing.allocator, 2, .threads);
     defer f.stop();
     const t = try f.firstTarget();
     defer testing.allocator.free(t);
@@ -612,7 +634,7 @@ test "the default context's own renderer - the embedder's Browser - crashes and 
     (try send(f.client, "Page.navigate", try std.fmt.bufPrint(&buffer, "{{\"url\":\"{s}\"}}", .{page_url}), a)).deinit();
     try f.evaluateUntil(f.client, a, "document.title", "page");
     _ = try f.crash(f.client, a, t, 1);
-    try testing.expect(f.host.crashReason() != null);
+    try testing.expect(f.host.?.crashReason() != null);
     const reload = try sendOnly(f.client, "Page.reload", "{}", a);
     var log: Log = .{};
     defer log.deinit();
@@ -620,7 +642,7 @@ test "the default context's own renderer - the embedder's Browser - crashes and 
     try testing.expect(log.indexOfEvent("Inspector.targetReloadedAfterCrash", a, 0) != null);
     try f.evaluateUntil(f.client, a, "document.title", "page");
     // The embedder's host is still the crashed one (Fixture.stop stops it).
-    try testing.expect(f.host.crashReason() != null);
+    try testing.expect(f.host.?.crashReason() != null);
 }
 
 test "the default context's one renderer on a profile directory (the console's --user-data-dir, one renderer) crashes: its reload waits for the crashed Browser's whole end, then the new one opens the directory" {
@@ -670,38 +692,41 @@ test "the default context's one renderer on a profile directory (the console's -
 const crashing_url = "data:text/html,<title>full</title><script>const keep = []; for (;;) keep.push(new Array(8192).fill(0));</script><p>end";
 
 test "a page that runs out of memory as it loads is told as crashed, and not as loaded before (GitHub #848)" {
-    // Chrome's renderer is gone when the heap runs out: it comes to no end of
-    // its document, and its sessions hear nothing between what the page did
-    // before and Inspector.targetCrashed. Here the script unwinds into the
-    // parser, on the thread that tells the crash after that task.
-    const f = try Fixture.start(testing.allocator, 2);
-    defer f.stop();
-    const t = try f.newTarget(page_url, null);
-    defer testing.allocator.free(t);
-    const a = try attach(f.client, t);
-    defer testing.allocator.free(a);
-    try evaluateOn(f.client, a, "document.title", "page");
-    for ([_][2][]const u8{ .{ "Page.enable", "{}" }, .{ "Network.enable", "{}" }, .{ "Page.setLifecycleEventsEnabled", "{\"enabled\":true}" } }) |c| (try send(f.client, c[0], c[1], a)).deinit();
-    const navigate = try sendOnly(f.client, "Page.navigate", "{\"url\":\"" ++ crashing_url ++ "\"}", a);
-    var log: Log = .{};
-    defer log.deinit();
-    const crash_at = try log.untilEvent(f.client, "Inspector.targetCrashed", a);
-    const shown_at = log.indexOfEvent("Page.frameNavigated", a, log.indexOfAnswer(navigate) orelse return error.NavigateUnanswered) orelse return error.NotShown;
-    const over = [_][]const u8{ "Page.domContentEventFired", "Page.loadEventFired", "Page.frameStoppedLoading" };
-    const over_lifecycle = [_][]const u8{ "DOMContentLoaded", "load", "networkAlmostIdle", "networkIdle" };
-    var wrong = false;
-    for (log.items.items[shown_at..crash_at]) |message| {
-        const method = cdp.stringAt(message.value, "method") orelse continue;
-        const name = cdp.stringAt(message.value, "params.name") orelse "";
-        for (over) |one| if (std.mem.eql(u8, method, one)) {
-            wrong = true;
-        };
-        if (std.mem.eql(u8, method, "Page.lifecycleEvent")) for (over_lifecycle) |one| if (std.mem.eql(u8, name, one)) {
-            wrong = true;
-        };
-        if (wrong) std.debug.print("before the crash: {s} {s}\n", .{ method, name });
+    for (ways) |way| {
+        errdefer std.debug.print("\nthe pages have {t}\n", .{way});
+        // Chrome's renderer is gone when the heap runs out: it comes to no end of
+        // its document, and its sessions hear nothing between what the page did
+        // before and Inspector.targetCrashed. Here the script unwinds into the
+        // parser, on the thread that tells the crash after that task.
+        const f = try Fixture.start(testing.allocator, 2, way);
+        defer f.stop();
+        const t = try f.newTarget(page_url, null);
+        defer testing.allocator.free(t);
+        const a = try attach(f.client, t);
+        defer testing.allocator.free(a);
+        try evaluateOn(f.client, a, "document.title", "page");
+        for ([_][2][]const u8{ .{ "Page.enable", "{}" }, .{ "Network.enable", "{}" }, .{ "Page.setLifecycleEventsEnabled", "{\"enabled\":true}" } }) |c| (try send(f.client, c[0], c[1], a)).deinit();
+        const navigate = try sendOnly(f.client, "Page.navigate", "{\"url\":\"" ++ crashing_url ++ "\"}", a);
+        var log: Log = .{};
+        defer log.deinit();
+        const crash_at = try log.untilEvent(f.client, "Inspector.targetCrashed", a);
+        const shown_at = log.indexOfEvent("Page.frameNavigated", a, log.indexOfAnswer(navigate) orelse return error.NavigateUnanswered) orelse return error.NotShown;
+        const over = [_][]const u8{ "Page.domContentEventFired", "Page.loadEventFired", "Page.frameStoppedLoading" };
+        const over_lifecycle = [_][]const u8{ "DOMContentLoaded", "load", "networkAlmostIdle", "networkIdle" };
+        var wrong = false;
+        for (log.items.items[shown_at..crash_at]) |message| {
+            const method = cdp.stringAt(message.value, "method") orelse continue;
+            const name = cdp.stringAt(message.value, "params.name") orelse "";
+            for (over) |one| if (std.mem.eql(u8, method, one)) {
+                wrong = true;
+            };
+            if (std.mem.eql(u8, method, "Page.lifecycleEvent")) for (over_lifecycle) |one| if (std.mem.eql(u8, name, one)) {
+                wrong = true;
+            };
+            if (wrong) std.debug.print("before the crash: {s} {s}\n", .{ method, name });
+        }
+        try testing.expect(!wrong);
     }
-    try testing.expect(!wrong);
 }
 
 const site_mod = @import("crash420_site.zig");
@@ -720,177 +745,186 @@ fn indexOfEventWith(log: *const Log, method: []const u8, session: []const u8, ne
 }
 
 test "B2: each session keeps its state across the crash, as Chrome's session state cookie keeps it: Page, Runtime, Network and lifecycle events go on after the reload with no enable sent, overrides and scripts and bindings stay, what the browser answers while crashed takes effect, and a Runtime.enable that waited does not" {
-    // Chrome 157 (result2-chrome-state.txt, result-chrome-flat-reload.txt):
-    // the user agent, media, a new-document script and a binding set before
-    // the crash, and the device metrics and a cookie set while crashed, are
-    // all in force after the reload; session B's Runtime.enable, sent while
-    // crashed, was answered "Target crashed" and B heard no context.
-    const site = try site_mod.Site.start(testing.allocator);
-    defer site.stop();
-    const f = try Fixture.start(testing.allocator, 2);
-    defer f.stop();
-    // The crash is read as the discoverers hear it (Fixture.crash).
-    (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
-    var url_buffer: [96]u8 = undefined;
-    const one = try site.url(&url_buffer, "one");
-    const t = try f.newTarget(one, null);
-    defer testing.allocator.free(t);
-    const a = try attach(f.client, t);
-    defer testing.allocator.free(a);
-    const b = try attach(f.client, t);
-    defer testing.allocator.free(b);
-    try evaluateOn(f.client, a, "document.title", "one");
-    for ([_][2][]const u8{
-        .{ "Page.enable", "{}" },
-        .{ "Runtime.enable", "{}" },
-        .{ "Network.enable", "{}" },
-        .{ "Page.setLifecycleEventsEnabled", "{\"enabled\":true}" },
-        .{ "Emulation.setUserAgentOverride", "{\"userAgent\":\"before-ua\"}" },
-        .{ "Emulation.setEmulatedMedia", "{\"media\":\"print\"}" },
-        .{ "Page.addScriptToEvaluateOnNewDocument", "{\"source\":\"window.__before = 1\"}" },
-        .{ "Runtime.addBinding", "{\"name\":\"probeBinding\"}" },
-        .{ "Network.setExtraHTTPHeaders", "{\"headers\":{\"x-probe\":\"before\"}}" },
-        .{ "Network.setBlockedURLs", "{\"urls\":[\"kept-out\"],\"urlPatterns\":[{\"urlPattern\":\"*://*:*/*shut-out*\",\"block\":true}]}" },
-    }) |c| (try send(f.client, c[0], c[1], a)).deinit();
+    for (ways) |way| {
+        errdefer std.debug.print("\nthe pages have {t}\n", .{way});
+        // Chrome 157 (result2-chrome-state.txt, result-chrome-flat-reload.txt):
+        // the user agent, media, a new-document script and a binding set before
+        // the crash, and the device metrics and a cookie set while crashed, are
+        // all in force after the reload; session B's Runtime.enable, sent while
+        // crashed, was answered "Target crashed" and B heard no context.
+        const site = try site_mod.Site.start(testing.allocator);
+        defer site.stop();
+        const f = try Fixture.start(testing.allocator, 2, way);
+        defer f.stop();
+        // The crash is read as the discoverers hear it (Fixture.crash).
+        (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
+        var url_buffer: [96]u8 = undefined;
+        const one = try site.url(&url_buffer, "one");
+        const t = try f.newTarget(one, null);
+        defer testing.allocator.free(t);
+        const a = try attach(f.client, t);
+        defer testing.allocator.free(a);
+        const b = try attach(f.client, t);
+        defer testing.allocator.free(b);
+        try evaluateOn(f.client, a, "document.title", "one");
+        for ([_][2][]const u8{
+            .{ "Page.enable", "{}" },
+            .{ "Runtime.enable", "{}" },
+            .{ "Network.enable", "{}" },
+            .{ "Page.setLifecycleEventsEnabled", "{\"enabled\":true}" },
+            .{ "Emulation.setUserAgentOverride", "{\"userAgent\":\"before-ua\"}" },
+            .{ "Emulation.setEmulatedMedia", "{\"media\":\"print\"}" },
+            .{ "Page.addScriptToEvaluateOnNewDocument", "{\"source\":\"window.__before = 1\"}" },
+            .{ "Runtime.addBinding", "{\"name\":\"probeBinding\"}" },
+            .{ "Network.setExtraHTTPHeaders", "{\"headers\":{\"x-probe\":\"before\"}}" },
+            .{ "Network.setBlockedURLs", "{\"urls\":[\"kept-out\"],\"urlPatterns\":[{\"urlPattern\":\"*://*:*/*shut-out*\",\"block\":true}]}" },
+        }) |c| (try send(f.client, c[0], c[1], a)).deinit();
 
-    std.debug.print("B2: enabled; crashing\n", .{});
-    _ = try f.crash(f.client, a, t, 2);
-    var buffer: [256]u8 = undefined;
-    const metrics = try sendOnly(f.client, "Emulation.setDeviceMetricsOverride", "{\"width\":777,\"height\":555,\"deviceScaleFactor\":1,\"mobile\":false}", a);
-    const cookie_url = one[0 .. std.mem.lastIndexOfScalar(u8, one, '/').? + 1];
-    const cookie = try sendOnly(f.client, "Network.setCookie", try std.fmt.bufPrint(&buffer, "{{\"name\":\"during\",\"value\":\"crash\",\"url\":\"{s}\"}}", .{cookie_url}), a);
-    const all = try sendOnly(f.client, "Network.getAllCookies", "{}", a);
-    const history = try sendOnly(f.client, "Page.getNavigationHistory", "{}", a);
-    const enable_b = try sendOnly(f.client, "Runtime.enable", "{}", b);
-    const info = try sendOnly(f.client, "Target.getTargetInfo", "{}", a);
-    {
+        std.debug.print("B2: enabled; crashing\n", .{});
+        _ = try f.crash(f.client, a, t, 2);
+        var buffer: [256]u8 = undefined;
+        const metrics = try sendOnly(f.client, "Emulation.setDeviceMetricsOverride", "{\"width\":777,\"height\":555,\"deviceScaleFactor\":1,\"mobile\":false}", a);
+        const cookie_url = one[0 .. std.mem.lastIndexOfScalar(u8, one, '/').? + 1];
+        const cookie = try sendOnly(f.client, "Network.setCookie", try std.fmt.bufPrint(&buffer, "{{\"name\":\"during\",\"value\":\"crash\",\"url\":\"{s}\"}}", .{cookie_url}), a);
+        const all = try sendOnly(f.client, "Network.getAllCookies", "{}", a);
+        const history = try sendOnly(f.client, "Page.getNavigationHistory", "{}", a);
+        const enable_b = try sendOnly(f.client, "Runtime.enable", "{}", b);
+        const info = try sendOnly(f.client, "Target.getTargetInfo", "{}", a);
+        {
+            var log: Log = .{};
+            defer log.deinit();
+            try log.until(f.client, info);
+            try expectAnsweredWith(&log, metrics, "Emulation.setDeviceMetricsOverride", if (log.answer(metrics)) |x| isEmptyResult(x) else false);
+            try expectAnsweredWith(&log, cookie, "Network.setCookie", if (log.answer(cookie)) |x| cdp.at(x, "result.success") != null and cdp.at(x, "result.success").?.bool else false);
+            const listed = log.answer(all) orelse return error.GetAllCookiesUnanswered;
+            try testing.expectEqualStrings("during", cdp.stringAt(cdp.at(listed, "result.cookies").?.array.items[0], "name").?);
+            const entries = log.answer(history) orelse return error.HistoryUnanswered;
+            try testing.expectEqual(@as(i64, 0), cdp.at(entries, "result.currentIndex").?.integer);
+            try testing.expectEqualStrings(one, cdp.stringAt(cdp.at(entries, "result.entries").?.array.items[0], "url").?);
+            try testing.expectEqualStrings("one", cdp.stringAt(cdp.at(entries, "result.entries").?.array.items[0], "title").?);
+            try testing.expect(log.answer(enable_b) == null);
+        }
+
+        std.debug.print("B2: crashed answers read; reloading\n", .{});
+        const reload = try sendOnly(f.client, "Page.reload", "{}", a);
         var log: Log = .{};
         defer log.deinit();
-        try log.until(f.client, info);
-        try expectAnsweredWith(&log, metrics, "Emulation.setDeviceMetricsOverride", if (log.answer(metrics)) |x| isEmptyResult(x) else false);
-        try expectAnsweredWith(&log, cookie, "Network.setCookie", if (log.answer(cookie)) |x| cdp.at(x, "result.success") != null and cdp.at(x, "result.success").?.bool else false);
-        const listed = log.answer(all) orelse return error.GetAllCookiesUnanswered;
-        try testing.expectEqualStrings("during", cdp.stringAt(cdp.at(listed, "result.cookies").?.array.items[0], "name").?);
-        const entries = log.answer(history) orelse return error.HistoryUnanswered;
-        try testing.expectEqual(@as(i64, 0), cdp.at(entries, "result.currentIndex").?.integer);
-        try testing.expectEqualStrings(one, cdp.stringAt(cdp.at(entries, "result.entries").?.array.items[0], "url").?);
-        try testing.expectEqualStrings("one", cdp.stringAt(cdp.at(entries, "result.entries").?.array.items[0], "title").?);
-        try testing.expect(log.answer(enable_b) == null);
+        try log.until(f.client, reload);
+        std.debug.print("B2: reload answered; evaluating\n", .{});
+        try testing.expect(isTargetCrashed(log.answer(enable_b).?));
+        try evaluateOn(f.client, a, "[navigator.userAgent, matchMedia('print').matches, innerWidth, typeof probeBinding, window.__before, document.cookie].join('|')", "before-ua|true|777|function|1|during=crash");
+        // The blocked URLs too (GitHub #706), texts and patterns.
+        for ([_][2][]const u8{ .{ "kept-out", "refused" }, .{ "shut-out", "refused" }, .{ "one", "came" } }) |c| {
+            var source: [224]u8 = undefined;
+            try evaluateOn(f.client, a, try std.fmt.bufPrint(&source, "(() => {{ const x = new XMLHttpRequest(); x.open('GET', '{s}.html', false); try {{ x.send(); return 'came'; }} catch (e) {{ return 'refused'; }} }})()", .{c[0]}), c[1]);
+        }
+        const end = try sendOnly(f.client, "Target.getTargetInfo", "{}", b);
+        try log.until(f.client, end);
+        // A's domains went on: its new document's context, frame and load.
+        try testing.expect(log.indexOfEvent("Runtime.executionContextsCleared", a, 0) != null);
+        try testing.expect(indexOfEventWith(&log, "Runtime.executionContextCreated", a, "127.0.0.1") != null);
+        try testing.expect(log.indexOfEvent("Page.frameNavigated", a, 0) != null);
+        try testing.expect(indexOfEventWith(&log, "Page.lifecycleEvent", a, "\"load\"") != null);
+        try testing.expect(indexOfEventWith(&log, "Network.requestWillBeSent", a, "one.html") != null);
+        // B's Runtime.enable never took effect.
+        try testing.expect(log.indexOfEvent("Runtime.executionContextCreated", b, 0) == null);
+        // The request carried the overrides.
+        const seen = site.last();
+        try testing.expectEqualStrings("before-ua", seen.userAgent());
+        try testing.expectEqualStrings("before", seen.probeHeader());
+        try testing.expectEqualStrings("during=crash", seen.cookieHeader());
     }
-
-    std.debug.print("B2: crashed answers read; reloading\n", .{});
-    const reload = try sendOnly(f.client, "Page.reload", "{}", a);
-    var log: Log = .{};
-    defer log.deinit();
-    try log.until(f.client, reload);
-    std.debug.print("B2: reload answered; evaluating\n", .{});
-    try testing.expect(isTargetCrashed(log.answer(enable_b).?));
-    try evaluateOn(f.client, a, "[navigator.userAgent, matchMedia('print').matches, innerWidth, typeof probeBinding, window.__before, document.cookie].join('|')", "before-ua|true|777|function|1|during=crash");
-    // The blocked URLs too (GitHub #706), texts and patterns.
-    for ([_][2][]const u8{ .{ "kept-out", "refused" }, .{ "shut-out", "refused" }, .{ "one", "came" } }) |c| {
-        var source: [224]u8 = undefined;
-        try evaluateOn(f.client, a, try std.fmt.bufPrint(&source, "(() => {{ const x = new XMLHttpRequest(); x.open('GET', '{s}.html', false); try {{ x.send(); return 'came'; }} catch (e) {{ return 'refused'; }} }})()", .{c[0]}), c[1]);
-    }
-    const end = try sendOnly(f.client, "Target.getTargetInfo", "{}", b);
-    try log.until(f.client, end);
-    // A's domains went on: its new document's context, frame and load.
-    try testing.expect(log.indexOfEvent("Runtime.executionContextsCleared", a, 0) != null);
-    try testing.expect(indexOfEventWith(&log, "Runtime.executionContextCreated", a, "127.0.0.1") != null);
-    try testing.expect(log.indexOfEvent("Page.frameNavigated", a, 0) != null);
-    try testing.expect(indexOfEventWith(&log, "Page.lifecycleEvent", a, "\"load\"") != null);
-    try testing.expect(indexOfEventWith(&log, "Network.requestWillBeSent", a, "one.html") != null);
-    // B's Runtime.enable never took effect.
-    try testing.expect(log.indexOfEvent("Runtime.executionContextCreated", b, 0) == null);
-    // The request carried the overrides.
-    const seen = site.last();
-    try testing.expectEqualStrings("before-ua", seen.userAgent());
-    try testing.expectEqualStrings("before", seen.probeHeader());
-    try testing.expectEqualStrings("during=crash", seen.cookieHeader());
 }
 
 const work_url = "data:text/html,<title>work</title><script>function work(n) {%0A  return n;%0A}</script>";
 
 test "#900: a breakpoint that a client set by its script's URL is set in the page that a crashed tab loads again, as in Chrome" {
-    // Chrome 160 (wpt-results/lanes/str652/old4-evidence/chrome160-breaks.txt).
-    // The breakpoint is DevTools' logpoint: its condition speaks, and lets the
-    // script go on.
-    const f = try Fixture.start(testing.allocator, 2);
-    defer f.stop();
-    // The crash is read as the discoverers hear it (Fixture.crash).
-    (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
-    const t = try f.newTarget(work_url, null);
-    defer testing.allocator.free(t);
-    const a = try attach(f.client, t);
-    defer testing.allocator.free(a);
-    try evaluateOn(f.client, a, "document.title", "work");
-    for ([_][2][]const u8{
-        .{ "Debugger.enable", "{}" },
-        .{ "Debugger.setBreakpointByUrl", "{\"lineNumber\":1,\"urlRegex\":\"^data:text/html,<title>work\",\"condition\":\"globalThis.heard = 'work ' + n, false\"}" },
-    }) |c| (try send(f.client, c[0], c[1], a)).deinit();
-    try evaluateOn(f.client, a, "work(1), globalThis.heard", "work 1");
+    for (ways) |way| {
+        errdefer std.debug.print("\nthe pages have {t}\n", .{way});
+        // Chrome 160 (wpt-results/lanes/str652/old4-evidence/chrome160-breaks.txt).
+        // The breakpoint is DevTools' logpoint: its condition speaks, and lets the
+        // script go on.
+        const f = try Fixture.start(testing.allocator, 2, way);
+        defer f.stop();
+        // The crash is read as the discoverers hear it (Fixture.crash).
+        (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
+        const t = try f.newTarget(work_url, null);
+        defer testing.allocator.free(t);
+        const a = try attach(f.client, t);
+        defer testing.allocator.free(a);
+        try evaluateOn(f.client, a, "document.title", "work");
+        for ([_][2][]const u8{
+            .{ "Debugger.enable", "{}" },
+            .{ "Debugger.setBreakpointByUrl", "{\"lineNumber\":1,\"urlRegex\":\"^data:text/html,<title>work\",\"condition\":\"globalThis.heard = 'work ' + n, false\"}" },
+        }) |c| (try send(f.client, c[0], c[1], a)).deinit();
+        try evaluateOn(f.client, a, "work(1), globalThis.heard", "work 1");
 
-    _ = try f.crash(f.client, a, t, 1);
-    const reload = try sendOnly(f.client, "Page.reload", "{}", a);
-    var log: Log = .{};
-    defer log.deinit();
-    try log.until(f.client, reload);
-    try evaluateOn(f.client, a, "document.title + ' ' + typeof work", "work function");
-    const heard = try evaluateString(f.client, a, "work(2), String(globalThis.heard)");
-    defer testing.allocator.free(heard);
-    try testing.expectEqualStrings("work 2", heard);
-}
-
-test "B2: while crashed, the browser answers from what it keeps - the window's bounds, a WebAuthn authenticator still there after the reload, Fetch's patterns still in force, and Page.close closes the crashed tab" {
-    // Chrome 157 (result2-chrome-window.txt, result-chrome-flat-reload-
-    // browser.txt): Browser.getWindowForTarget answers the window, the
-    // virtual authenticators stay in the browser, and Page.close on a
-    // crashed tab closes it: {}, then its detach and targetDestroyed.
-    const f = try Fixture.start(testing.allocator, 2);
-    defer f.stop();
-    (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
-    const t = try f.newTarget(page_url, null);
-    defer testing.allocator.free(t);
-    const a = try attach(f.client, t);
-    defer testing.allocator.free(a);
-    try evaluateOn(f.client, a, "document.title", "page");
-    (try send(f.client, "WebAuthn.enable", "{}", a)).deinit();
-    const added = try send(f.client, "WebAuthn.addVirtualAuthenticator", "{\"options\":{\"protocol\":\"ctap2\",\"transport\":\"usb\"}}", a);
-    defer added.deinit();
-    const authenticator = cdp.stringAt(added.value, "result.authenticatorId").?;
-    _ = try f.crash(f.client, a, t, 1);
-    var buffer: [256]u8 = undefined;
-    const window = try sendOnly(f.client, "Browser.getWindowForTarget", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{t}), "");
-    const fetch = try sendOnly(f.client, "Fetch.enable", "{\"patterns\":[{\"urlPattern\":\"*nomatch*\"}]}", a);
-    const info = try sendOnly(f.client, "Target.getTargetInfo", "{}", a);
-    {
-        var log: Log = .{};
-        defer log.deinit();
-        try log.until(f.client, info);
-        const got = log.answer(window) orelse return error.WindowUnanswered;
-        try testing.expect(cdp.at(got, "result.bounds.width") != null);
-        try testing.expect(isEmptyResult(log.answer(fetch) orelse return error.FetchUnanswered));
-    }
-    const reload = try sendOnly(f.client, "Page.reload", "{}", a);
-    {
+        _ = try f.crash(f.client, a, t, 1);
+        const reload = try sendOnly(f.client, "Page.reload", "{}", a);
         var log: Log = .{};
         defer log.deinit();
         try log.until(f.client, reload);
+        try evaluateOn(f.client, a, "document.title + ' ' + typeof work", "work function");
+        const heard = try evaluateString(f.client, a, "work(2), String(globalThis.heard)");
+        defer testing.allocator.free(heard);
+        try testing.expectEqualStrings("work 2", heard);
     }
-    try evaluateOn(f.client, a, "document.title", "page");
-    // The authenticator is still there, by its id.
-    const listed = try send(f.client, "WebAuthn.getCredentials", try std.fmt.bufPrint(&buffer, "{{\"authenticatorId\":\"{s}\"}}", .{authenticator}), a);
-    listed.deinit();
-    // Page.close on a crashed tab closes it.
-    _ = try f.crash(f.client, a, t, 1);
-    const close = try sendOnly(f.client, "Page.close", "{}", a);
-    var log: Log = .{};
-    defer log.deinit();
-    try log.until(f.client, close);
-    try testing.expect(isEmptyResult(log.answer(close).?));
-    while (true) {
-        const destroyed = try f.client.waitEvent("Target.targetDestroyed");
-        defer destroyed.deinit();
-        if (std.mem.eql(u8, cdp.stringAt(destroyed.value, "params.targetId").?, t)) break;
+}
+
+test "B2: while crashed, the browser answers from what it keeps - the window's bounds, a WebAuthn authenticator still there after the reload, Fetch's patterns still in force, and Page.close closes the crashed tab" {
+    for (ways) |way| {
+        errdefer std.debug.print("\nthe pages have {t}\n", .{way});
+        // Chrome 157 (result2-chrome-window.txt, result-chrome-flat-reload-
+        // browser.txt): Browser.getWindowForTarget answers the window, the
+        // virtual authenticators stay in the browser, and Page.close on a
+        // crashed tab closes it: {}, then its detach and targetDestroyed.
+        const f = try Fixture.start(testing.allocator, 2, way);
+        defer f.stop();
+        (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
+        const t = try f.newTarget(page_url, null);
+        defer testing.allocator.free(t);
+        const a = try attach(f.client, t);
+        defer testing.allocator.free(a);
+        try evaluateOn(f.client, a, "document.title", "page");
+        (try send(f.client, "WebAuthn.enable", "{}", a)).deinit();
+        const added = try send(f.client, "WebAuthn.addVirtualAuthenticator", "{\"options\":{\"protocol\":\"ctap2\",\"transport\":\"usb\"}}", a);
+        defer added.deinit();
+        const authenticator = cdp.stringAt(added.value, "result.authenticatorId").?;
+        _ = try f.crash(f.client, a, t, 1);
+        var buffer: [256]u8 = undefined;
+        const window = try sendOnly(f.client, "Browser.getWindowForTarget", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{t}), "");
+        const fetch = try sendOnly(f.client, "Fetch.enable", "{\"patterns\":[{\"urlPattern\":\"*nomatch*\"}]}", a);
+        const info = try sendOnly(f.client, "Target.getTargetInfo", "{}", a);
+        {
+            var log: Log = .{};
+            defer log.deinit();
+            try log.until(f.client, info);
+            const got = log.answer(window) orelse return error.WindowUnanswered;
+            try testing.expect(cdp.at(got, "result.bounds.width") != null);
+            try testing.expect(isEmptyResult(log.answer(fetch) orelse return error.FetchUnanswered));
+        }
+        const reload = try sendOnly(f.client, "Page.reload", "{}", a);
+        {
+            var log: Log = .{};
+            defer log.deinit();
+            try log.until(f.client, reload);
+        }
+        try evaluateOn(f.client, a, "document.title", "page");
+        // The authenticator is still there, by its id.
+        const listed = try send(f.client, "WebAuthn.getCredentials", try std.fmt.bufPrint(&buffer, "{{\"authenticatorId\":\"{s}\"}}", .{authenticator}), a);
+        listed.deinit();
+        // Page.close on a crashed tab closes it.
+        _ = try f.crash(f.client, a, t, 1);
+        const close = try sendOnly(f.client, "Page.close", "{}", a);
+        var log: Log = .{};
+        defer log.deinit();
+        try log.until(f.client, close);
+        try testing.expect(isEmptyResult(log.answer(close).?));
+        while (true) {
+            const destroyed = try f.client.waitEvent("Target.targetDestroyed");
+            defer destroyed.deinit();
+            if (std.mem.eql(u8, cdp.stringAt(destroyed.value, "params.targetId").?, t)) break;
+        }
     }
 }
 
@@ -952,164 +986,173 @@ fn threeEntries(f: *Fixture, site: *site_mod.Site) !struct { target: []u8, sessi
 }
 
 test "B3: Page.reload brings back the crashed tab's session history - its entries and their ids kept, the reloaded entry's document state started afresh (no classic state, a new navigation API key) and the rest kept, the navigation a reload - and back and forward go on through it" {
-    // Chrome 157 (wpt-results/lanes/crash420/evidence/probe/
-    // result2-chrome-keys.txt, result2-chrome-history.txt): after the reload
-    // two is /two.html of 3 at index 1 with history.state null, a new key in
-    // place of two's, one's and three's keys kept, navigation.activation
-    // "reload", the navigation timing type "reload" (performance.navigation
-    // .type 1); getNavigationHistory keeps every id and records two's
-    // transition as "reload"; back goes to one, then forward twice to three.
-    const site = try site_mod.Site.start(testing.allocator);
-    defer site.stop();
-    const f = try Fixture.start(testing.allocator, 2);
-    defer f.stop();
-    (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
-    const tab = try threeEntries(f, site);
-    defer testing.allocator.free(tab.target);
-    defer testing.allocator.free(tab.session);
-    const a = tab.session;
-    const before = try evaluateString(f.client, a, keys_expression);
-    defer testing.allocator.free(before);
-    var before_buffer: [512]u8 = undefined;
-    const history_before = try historyLine(f.client, a, &before_buffer);
+    for (ways) |way| {
+        errdefer std.debug.print("\nthe pages have {t}\n", .{way});
+        // Chrome 157 (wpt-results/lanes/crash420/evidence/probe/
+        // result2-chrome-keys.txt, result2-chrome-history.txt): after the reload
+        // two is /two.html of 3 at index 1 with history.state null, a new key in
+        // place of two's, one's and three's keys kept, navigation.activation
+        // "reload", the navigation timing type "reload" (performance.navigation
+        // .type 1); getNavigationHistory keeps every id and records two's
+        // transition as "reload"; back goes to one, then forward twice to three.
+        const site = try site_mod.Site.start(testing.allocator);
+        defer site.stop();
+        const f = try Fixture.start(testing.allocator, 2, way);
+        defer f.stop();
+        (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
+        const tab = try threeEntries(f, site);
+        defer testing.allocator.free(tab.target);
+        defer testing.allocator.free(tab.session);
+        const a = tab.session;
+        const before = try evaluateString(f.client, a, keys_expression);
+        defer testing.allocator.free(before);
+        var before_buffer: [512]u8 = undefined;
+        const history_before = try historyLine(f.client, a, &before_buffer);
 
-    _ = try f.crash(f.client, a, tab.target, 1);
-    const reload = try sendOnly(f.client, "Page.reload", "{}", a);
-    {
-        var log: Log = .{};
-        defer log.deinit();
-        try log.until(f.client, reload);
-    }
-    try evaluateOn(f.client, a, "[location.pathname, history.length, JSON.stringify(history.state), navigation.entries().length, navigation.currentEntry.index, navigation.activation.navigationType, performance.getEntriesByType('navigation')[0].type, performance.navigation.type].join('|')", "/two.html|3|null|3|1|reload|reload|1");
-    const after = try evaluateString(f.client, a, keys_expression);
-    defer testing.allocator.free(after);
-    try testing.expectEqualStrings(keyAt(before, 0), keyAt(after, 0));
-    try testing.expect(!std.mem.eql(u8, keyAt(before, 1), keyAt(after, 1)));
-    try testing.expectEqual(@as(usize, 36), keyAt(after, 1).len);
-    try testing.expectEqualStrings(keyAt(before, 2), keyAt(after, 2));
-    // The same ids, titles and transitions, but two's is now "reload".
-    var expected: std.ArrayList(u8) = .empty;
-    defer expected.deinit(testing.allocator);
-    var parts = std.mem.splitScalar(u8, history_before, '|');
-    var part_index: usize = 0;
-    while (parts.next()) |part| : (part_index += 1) {
-        if (part_index > 0) try expected.append(testing.allocator, '|');
-        if (part_index != 2) {
-            try expected.appendSlice(testing.allocator, part);
-            continue;
+        _ = try f.crash(f.client, a, tab.target, 1);
+        const reload = try sendOnly(f.client, "Page.reload", "{}", a);
+        {
+            var log: Log = .{};
+            defer log.deinit();
+            try log.until(f.client, reload);
         }
-        try testing.expect(std.mem.indexOf(u8, part, "two.html") != null);
-        try expected.appendSlice(testing.allocator, part[0 .. std.mem.lastIndexOfScalar(u8, part, ' ').? + 1]);
-        try expected.appendSlice(testing.allocator, "reload");
-    }
-    var after_buffer: [512]u8 = undefined;
-    try testing.expectEqualStrings(expected.items, try historyLine(f.client, a, &after_buffer));
+        try evaluateOn(f.client, a, "[location.pathname, history.length, JSON.stringify(history.state), navigation.entries().length, navigation.currentEntry.index, navigation.activation.navigationType, performance.getEntriesByType('navigation')[0].type, performance.navigation.type].join('|')", "/two.html|3|null|3|1|reload|reload|1");
+        const after = try evaluateString(f.client, a, keys_expression);
+        defer testing.allocator.free(after);
+        try testing.expectEqualStrings(keyAt(before, 0), keyAt(after, 0));
+        try testing.expect(!std.mem.eql(u8, keyAt(before, 1), keyAt(after, 1)));
+        try testing.expectEqual(@as(usize, 36), keyAt(after, 1).len);
+        try testing.expectEqualStrings(keyAt(before, 2), keyAt(after, 2));
+        // The same ids, titles and transitions, but two's is now "reload".
+        var expected: std.ArrayList(u8) = .empty;
+        defer expected.deinit(testing.allocator);
+        var parts = std.mem.splitScalar(u8, history_before, '|');
+        var part_index: usize = 0;
+        while (parts.next()) |part| : (part_index += 1) {
+            if (part_index > 0) try expected.append(testing.allocator, '|');
+            if (part_index != 2) {
+                try expected.appendSlice(testing.allocator, part);
+                continue;
+            }
+            try testing.expect(std.mem.indexOf(u8, part, "two.html") != null);
+            try expected.appendSlice(testing.allocator, part[0 .. std.mem.lastIndexOfScalar(u8, part, ' ').? + 1]);
+            try expected.appendSlice(testing.allocator, "reload");
+        }
+        var after_buffer: [512]u8 = undefined;
+        try testing.expectEqualStrings(expected.items, try historyLine(f.client, a, &after_buffer));
 
-    (try send(f.client, "Runtime.evaluate", "{\"expression\":\"history.back()\"}", a)).deinit();
-    try evaluateOn(f.client, a, "[location.pathname, history.length, navigation.currentEntry.index, navigation.currentEntry.key === navigation.entries()[0].key, performance.getEntriesByType('navigation')[0].type].join('|')", "/one.html|3|0|true|back_forward");
-    const back = try evaluateString(f.client, a, "navigation.currentEntry.key");
-    defer testing.allocator.free(back);
-    try testing.expectEqualStrings(keyAt(before, 0), back);
-    (try send(f.client, "Runtime.evaluate", "{\"expression\":\"history.forward()\"}", a)).deinit();
-    try evaluateOn(f.client, a, "location.pathname", "/two.html");
-    (try send(f.client, "Runtime.evaluate", "{\"expression\":\"history.forward()\"}", a)).deinit();
-    try evaluateOn(f.client, a, "[location.pathname, history.length, navigation.currentEntry.index].join('|')", "/three.html|3|2");
+        (try send(f.client, "Runtime.evaluate", "{\"expression\":\"history.back()\"}", a)).deinit();
+        try evaluateOn(f.client, a, "[location.pathname, history.length, navigation.currentEntry.index, navigation.currentEntry.key === navigation.entries()[0].key, performance.getEntriesByType('navigation')[0].type].join('|')", "/one.html|3|0|true|back_forward");
+        const back = try evaluateString(f.client, a, "navigation.currentEntry.key");
+        defer testing.allocator.free(back);
+        try testing.expectEqualStrings(keyAt(before, 0), back);
+        (try send(f.client, "Runtime.evaluate", "{\"expression\":\"history.forward()\"}", a)).deinit();
+        try evaluateOn(f.client, a, "location.pathname", "/two.html");
+        (try send(f.client, "Runtime.evaluate", "{\"expression\":\"history.forward()\"}", a)).deinit();
+        try evaluateOn(f.client, a, "[location.pathname, history.length, navigation.currentEntry.index].join('|')", "/three.html|3|2");
+    }
 }
 
 test "B3: Page.navigate on a crashed tab pushes onto its kept session history after the current entry - the forward entry goes, the entries before it keep their ids, keys and classic state - as Chrome does (a crashed tab is not on its initial empty document)" {
-    // Chrome 157 (result2-chrome-navnav.txt): one, two, three, back to two
-    // with history.state {kept}, crash, Page.navigate four: /four.html of 3
-    // at index 2, history.state null, navigation.activation "push", one's
-    // and two's keys kept and a new one for four; getNavigationHistory
-    // lists one and two under their ids and four under a new one; back is
-    // two again, its state and key kept, activation "traverse".
-    const site = try site_mod.Site.start(testing.allocator);
-    defer site.stop();
-    const f = try Fixture.start(testing.allocator, 2);
-    defer f.stop();
-    (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
-    const tab = try threeEntries(f, site);
-    defer testing.allocator.free(tab.target);
-    defer testing.allocator.free(tab.session);
-    const a = tab.session;
-    const before = try evaluateString(f.client, a, keys_expression);
-    defer testing.allocator.free(before);
-    var before_buffer: [512]u8 = undefined;
-    const history_before = try historyLine(f.client, a, &before_buffer);
+    for (ways) |way| {
+        errdefer std.debug.print("\nthe pages have {t}\n", .{way});
+        // Chrome 157 (result2-chrome-navnav.txt): one, two, three, back to two
+        // with history.state {kept}, crash, Page.navigate four: /four.html of 3
+        // at index 2, history.state null, navigation.activation "push", one's
+        // and two's keys kept and a new one for four; getNavigationHistory
+        // lists one and two under their ids and four under a new one; back is
+        // two again, its state and key kept, activation "traverse".
+        const site = try site_mod.Site.start(testing.allocator);
+        defer site.stop();
+        const f = try Fixture.start(testing.allocator, 2, way);
+        defer f.stop();
+        (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
+        const tab = try threeEntries(f, site);
+        defer testing.allocator.free(tab.target);
+        defer testing.allocator.free(tab.session);
+        const a = tab.session;
+        const before = try evaluateString(f.client, a, keys_expression);
+        defer testing.allocator.free(before);
+        var before_buffer: [512]u8 = undefined;
+        const history_before = try historyLine(f.client, a, &before_buffer);
 
-    _ = try f.crash(f.client, a, tab.target, 1);
-    var url_buffer: [96]u8 = undefined;
-    var buffer: [160]u8 = undefined;
-    const navigate = try sendOnly(f.client, "Page.navigate", try std.fmt.bufPrint(&buffer, "{{\"url\":\"{s}\"}}", .{try site.url(&url_buffer, "four")}), a);
-    {
-        var log: Log = .{};
-        defer log.deinit();
-        try log.until(f.client, navigate);
+        _ = try f.crash(f.client, a, tab.target, 1);
+        var url_buffer: [96]u8 = undefined;
+        var buffer: [160]u8 = undefined;
+        const navigate = try sendOnly(f.client, "Page.navigate", try std.fmt.bufPrint(&buffer, "{{\"url\":\"{s}\"}}", .{try site.url(&url_buffer, "four")}), a);
+        {
+            var log: Log = .{};
+            defer log.deinit();
+            try log.until(f.client, navigate);
+        }
+        try evaluateOn(f.client, a, "[location.pathname, history.length, JSON.stringify(history.state), navigation.entries().length, navigation.currentEntry.index, navigation.activation.navigationType].join('|')", "/four.html|3|null|3|2|push");
+        const after = try evaluateString(f.client, a, keys_expression);
+        defer testing.allocator.free(after);
+        try testing.expectEqualStrings(keyAt(before, 0), keyAt(after, 0));
+        try testing.expectEqualStrings(keyAt(before, 1), keyAt(after, 1));
+        try testing.expect(!std.mem.eql(u8, keyAt(before, 2), keyAt(after, 2)));
+        // one and two under their ids, four under a new one at index 2.
+        var after_buffer: [512]u8 = undefined;
+        const history_after = try historyLine(f.client, a, &after_buffer);
+        try testing.expectEqualStrings("2", history_after[0..1]);
+        const kept_end = std.mem.indexOf(u8, history_before, "three.html").?;
+        const kept = history_before[1..std.mem.lastIndexOfScalar(u8, history_before[0..kept_end], '|').?];
+        try testing.expect(std.mem.indexOf(u8, history_after, kept) == 1);
+        try testing.expect(std.mem.endsWith(u8, history_after, "four.html typed"));
+        try testing.expect(std.mem.indexOf(u8, history_after, "three.html") == null);
+
+        (try send(f.client, "Runtime.evaluate", "{\"expression\":\"history.back()\"}", a)).deinit();
+        try evaluateOn(f.client, a, "[location.pathname, history.length, JSON.stringify(history.state), navigation.entries().length, navigation.currentEntry.index, navigation.activation.navigationType].join('|')", "/two.html|3|{\"kept\":\"two-state\"}|3|1|traverse");
+        const back = try evaluateString(f.client, a, "navigation.currentEntry.key");
+        defer testing.allocator.free(back);
+        try testing.expectEqualStrings(keyAt(before, 1), back);
     }
-    try evaluateOn(f.client, a, "[location.pathname, history.length, JSON.stringify(history.state), navigation.entries().length, navigation.currentEntry.index, navigation.activation.navigationType].join('|')", "/four.html|3|null|3|2|push");
-    const after = try evaluateString(f.client, a, keys_expression);
-    defer testing.allocator.free(after);
-    try testing.expectEqualStrings(keyAt(before, 0), keyAt(after, 0));
-    try testing.expectEqualStrings(keyAt(before, 1), keyAt(after, 1));
-    try testing.expect(!std.mem.eql(u8, keyAt(before, 2), keyAt(after, 2)));
-    // one and two under their ids, four under a new one at index 2.
-    var after_buffer: [512]u8 = undefined;
-    const history_after = try historyLine(f.client, a, &after_buffer);
-    try testing.expectEqualStrings("2", history_after[0..1]);
-    const kept_end = std.mem.indexOf(u8, history_before, "three.html").?;
-    const kept = history_before[1..std.mem.lastIndexOfScalar(u8, history_before[0..kept_end], '|').?];
-    try testing.expect(std.mem.indexOf(u8, history_after, kept) == 1);
-    try testing.expect(std.mem.endsWith(u8, history_after, "four.html typed"));
-    try testing.expect(std.mem.indexOf(u8, history_after, "three.html") == null);
-
-    (try send(f.client, "Runtime.evaluate", "{\"expression\":\"history.back()\"}", a)).deinit();
-    try evaluateOn(f.client, a, "[location.pathname, history.length, JSON.stringify(history.state), navigation.entries().length, navigation.currentEntry.index, navigation.activation.navigationType].join('|')", "/two.html|3|{\"kept\":\"two-state\"}|3|1|traverse");
-    const back = try evaluateString(f.client, a, "navigation.currentEntry.key");
-    defer testing.allocator.free(back);
-    try testing.expectEqualStrings(keyAt(before, 1), back);
 }
 
 test "B3: Page.navigateToHistoryEntry on a crashed tab brings it back at that entry - a traversal (back_forward) through its kept session history, its ids kept" {
-    // Chrome 157 (result2-chrome-navhistory.txt): one, two, three, crash,
-    // Page.navigateToHistoryEntry one's id: "Target crashed" for the waiting
-    // command, Inspector.targetReloadedAfterCrash, then /one.html of 3 with
-    // the navigation timing type back_forward; getNavigationHistory has the
-    // same ids at index 0.
-    const site = try site_mod.Site.start(testing.allocator);
-    defer site.stop();
-    const f = try Fixture.start(testing.allocator, 2);
-    defer f.stop();
-    (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
-    var url_buffer: [96]u8 = undefined;
-    const t = try f.newTarget(try site.url(&url_buffer, "one"), null);
-    defer testing.allocator.free(t);
-    const a = try attach(f.client, t);
-    defer testing.allocator.free(a);
-    try evaluateOn(f.client, a, "document.title", "one");
-    for ([_][]const u8{ "two", "three" }) |name| {
-        var buffer: [160]u8 = undefined;
-        (try send(f.client, "Page.navigate", try std.fmt.bufPrint(&buffer, "{{\"url\":\"{s}\"}}", .{try site.url(&url_buffer, name)}), a)).deinit();
-        try evaluateOn(f.client, a, "document.title", name);
-    }
-    var before_buffer: [512]u8 = undefined;
-    const history_before = try historyLine(f.client, a, &before_buffer);
-    const first_id = history_before[2..std.mem.indexOfScalarPos(u8, history_before, 2, ' ').?];
+    for (ways) |way| {
+        errdefer std.debug.print("\nthe pages have {t}\n", .{way});
+        // Chrome 157 (result2-chrome-navhistory.txt): one, two, three, crash,
+        // Page.navigateToHistoryEntry one's id: "Target crashed" for the waiting
+        // command, Inspector.targetReloadedAfterCrash, then /one.html of 3 with
+        // the navigation timing type back_forward; getNavigationHistory has the
+        // same ids at index 0.
+        const site = try site_mod.Site.start(testing.allocator);
+        defer site.stop();
+        const f = try Fixture.start(testing.allocator, 2, way);
+        defer f.stop();
+        (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
+        var url_buffer: [96]u8 = undefined;
+        const t = try f.newTarget(try site.url(&url_buffer, "one"), null);
+        defer testing.allocator.free(t);
+        const a = try attach(f.client, t);
+        defer testing.allocator.free(a);
+        try evaluateOn(f.client, a, "document.title", "one");
+        for ([_][]const u8{ "two", "three" }) |name| {
+            var buffer: [160]u8 = undefined;
+            (try send(f.client, "Page.navigate", try std.fmt.bufPrint(&buffer, "{{\"url\":\"{s}\"}}", .{try site.url(&url_buffer, name)}), a)).deinit();
+            try evaluateOn(f.client, a, "document.title", name);
+        }
+        var before_buffer: [512]u8 = undefined;
+        const history_before = try historyLine(f.client, a, &before_buffer);
+        const first_id = history_before[2..std.mem.indexOfScalarPos(u8, history_before, 2, ' ').?];
 
-    const runaway = try f.crash(f.client, a, t, 1);
-    var buffer: [96]u8 = undefined;
-    const go = try sendOnly(f.client, "Page.navigateToHistoryEntry", try std.fmt.bufPrint(&buffer, "{{\"entryId\":{s}}}", .{first_id}), a);
-    {
-        var log: Log = .{};
-        defer log.deinit();
-        try log.until(f.client, go);
-        try testing.expect(isTargetCrashed(log.answer(runaway) orelse return error.HeldUnanswered));
-        const reloaded = log.indexOfEvent("Inspector.targetReloadedAfterCrash", a, 0) orelse return error.NoReloaded;
-        try testing.expect(reloaded > log.indexOfAnswer(runaway).?);
-        try testing.expect(isEmptyResult(log.answer(go).?));
+        const runaway = try f.crash(f.client, a, t, 1);
+        var buffer: [96]u8 = undefined;
+        const go = try sendOnly(f.client, "Page.navigateToHistoryEntry", try std.fmt.bufPrint(&buffer, "{{\"entryId\":{s}}}", .{first_id}), a);
+        {
+            var log: Log = .{};
+            defer log.deinit();
+            try log.until(f.client, go);
+            try testing.expect(isTargetCrashed(log.answer(runaway) orelse return error.HeldUnanswered));
+            const reloaded = log.indexOfEvent("Inspector.targetReloadedAfterCrash", a, 0) orelse return error.NoReloaded;
+            try testing.expect(reloaded > log.indexOfAnswer(runaway).?);
+            try testing.expect(isEmptyResult(log.answer(go).?));
+        }
+        try evaluateOn(f.client, a, "[location.pathname, history.length, performance.getEntriesByType('navigation')[0].type].join()", "/one.html,3,back_forward");
+        var after_buffer: [512]u8 = undefined;
+        const expected = try std.fmt.allocPrint(testing.allocator, "0{s}", .{history_before[1..]});
+        defer testing.allocator.free(expected);
+        try testing.expectEqualStrings(expected, try historyLine(f.client, a, &after_buffer));
     }
-    try evaluateOn(f.client, a, "[location.pathname, history.length, performance.getEntriesByType('navigation')[0].type].join()", "/one.html,3,back_forward");
-    var after_buffer: [512]u8 = undefined;
-    const expected = try std.fmt.allocPrint(testing.allocator, "0{s}", .{history_before[1..]});
-    defer testing.allocator.free(expected);
-    try testing.expectEqualStrings(expected, try historyLine(f.client, a, &after_buffer));
 }
