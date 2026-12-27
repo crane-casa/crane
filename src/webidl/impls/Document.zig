@@ -2633,9 +2633,8 @@ fn firstVisibleOffset(text: *runtime.Instance, parent: *runtime.Instance) !?u32 
     const collapses_breaks = mode == .collapse or mode == .discard;
     if (!collapses_spaces and !collapses_breaks) return 0;
     var unit: u32 = 0;
-    const view = std.unicode.Wtf8View.init(data) catch return 0;
-    var iterator = view.iterator();
-    while (iterator.nextCodepoint()) |cp| {
+    var points = infra.wtf8.codePoints(data);
+    while (points.next()) |cp| {
         const invisible = switch (cp) {
             ' ', '\t', '\r', 0x0C => collapses_spaces,
             '\n' => collapses_breaks,

@@ -28,6 +28,7 @@ const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 const reflection = @import("dom").reflection;
 const json_value = @import("json_value.zig");
+const wtf8 = @import("infra").wtf8;
 
 /// ConsoleCollector.MAX_MESSAGES_PER_NAVIGATION.
 pub const max_per_navigation: usize = 10_000;
@@ -328,18 +329,9 @@ pub fn displayName(arena: Allocator, url: []const u8) ![]const u8 {
         rest = if (std.mem.indexOfScalar(u8, after, '/')) |slash| after[slash..] else "";
     }
     const last = if (std.mem.lastIndexOfScalar(u8, rest, '/')) |slash| rest[slash + 1 ..] else rest;
-    var name: []const u8 = if (query.len != 0) try std.fmt.allocPrint(arena, "{s}?{s}", .{ last, query }) else last;
+    const name: []const u8 = if (query.len != 0) try std.fmt.allocPrint(arena, "{s}?{s}", .{ last, query }) else last;
     if (name.len == 0) return "(index)";
-    const view = std.unicode.Utf8View.init(name) catch return name;
-    var it = view.iterator();
-    var count: usize = 0;
-    var cut: usize = 0;
-    while (it.nextCodepointSlice()) |cp| {
-        count += 1;
-        if (count == 100) cut = it.i - cp.len;
-    }
-    if (count > 100) name = try std.fmt.allocPrint(arena, "{s}\u{2026}", .{name[0..cut]});
-    return name;
+    return trimEnd(arena, name, 100);
 }
 
 // ----------------------------------------------------------------------
@@ -376,16 +368,8 @@ pub fn formatRemoteObject(arena: Allocator, remote: std.json.ObjectMap) ![]const
 
 /// StringUtilities.trimEndWithMaxLength.
 fn trimEnd(arena: Allocator, text: []const u8, max: usize) ![]const u8 {
-    const view = std.unicode.Utf8View.init(text) catch return text;
-    var it = view.iterator();
-    var count: usize = 0;
-    var cut: usize = 0;
-    while (it.nextCodepointSlice()) |cp| {
-        count += 1;
-        if (count == max) cut = it.i - cp.len;
-    }
-    if (count <= max) return text;
-    return std.fmt.allocPrint(arena, "{s}\u{2026}", .{text[0..cut]});
+    if (wtf8.codePointLength(text) <= max) return text;
+    return std.fmt.allocPrint(arena, "{s}\u{2026}", .{wtf8.firstCodePoints(text, max - 1)});
 }
 
 const subtypes_without_value_preview = [_][]const u8{ "arraybuffer", "dataview", "date", "error", "internal#entry", "null", "node", "regexp", "trustedtype", "webassemblymemory" };

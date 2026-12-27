@@ -1,0 +1,59 @@
+# Uses in src/ of std.unicode's readers of characters, by file: path count
+# (tools/lint_code_points.zig). A string of script's may hold half of a surrogate
+# pair, at which Utf8Iterator.nextCodepoint ends the process, a release build as
+# well (GitHub #1761). Read it with infra.wtf8.codePoints. A ratchet -
+# `zig build lint-code-points`, part of `zig build test`, fails on one more in a
+# file; after taking some away, `zig build lint-code-points -- --update`. Never
+# raise it by hand.
+src/credentials/client_data.zig 1
+src/csp/directives/trusted_types.zig 1
+src/csp/violation_events.zig 2
+src/css/counter_representation.zig 1
+src/css/serialize.zig 1
+src/devtools/mcp/json_error.zig 1
+src/devtools/mcp/json_value.zig 1
+src/devtools/mcp/paths.zig 1
+src/devtools/mcp/query.zig 2
+src/devtools/mcp/snapshot.zig 1
+src/devtools/mcp/tools/input.zig 1
+src/dom/fragment_scroll.zig 1
+src/dom/pi_attributes.zig 1
+src/dom/svg_geometry.zig 1
+src/dom/xpath/parser.zig 1
+src/encoding/fast_decoder.zig 1
+src/encoding/percent_encode.zig 2
+src/html/access_keys.zig 1
+src/html/document_dump/markdown_writer.zig 1
+src/html/downloads/file_name.zig 1
+src/html/execcommand/common.zig 2
+src/html/execcommand/whitespace.zig 1
+src/html/inner_text.zig 1
+src/html/serialization.zig 2
+src/html/word_navigation.zig 1
+src/infra/bytes.zig 1
+src/infra/string.zig 1
+src/intl/segmenter/grapheme.zig 2
+src/intl/segmenter/sentence.zig 2
+src/intl/segmenter/word.zig 3
+src/platform/kit/html_layout/font_kerning.zig 4
+src/platform/kit/html_layout/line_breaks.zig 2
+src/platform/kit/html_layout/text_metrics.zig 1
+src/platform/kit/sfnt/caseless.zig 1
+src/runtime/engines/v8/protocol_repl.zig 1
+src/url/encoding/percent_encoding.zig 1
+src/url/idna/bidi.zig 2
+src/url/idna/context.zig 2
+src/url/idna/mapping.zig 1
+src/url/idna/normalization.zig 1
+src/url/idna/punycode.zig 1
+src/url/idna/root.zig 2
+src/urlpattern/direct.zig 3
+src/urlpattern/pattern_string.zig 1
+src/urlpattern/tokenizer.zig 1
+src/webdriver/input.zig 2
+src/webdriver/interaction.zig 1
+src/webdriver/keys.zig 1
+src/webidl/impls/Document.zig 1
+src/webidl/impls/TextEncoder.zig 2
+src/websocket/utf8.zig 2
+src/xml/chars.zig 1

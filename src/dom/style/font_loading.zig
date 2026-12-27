@@ -1164,9 +1164,8 @@ pub fn parseUnicodeRanges(allocator: Allocator, text: []const u8) Allocator.Erro
 pub fn textIntersects(ranges: []const UnicodeRange, text: []const u8) bool {
     // FontFaceSet's sample text is CSSOMString (DOMString), represented
     // by WTF-8. An unpaired surrogate must not discard adjacent characters.
-    const view = std.unicode.Wtf8View.init(text) catch return false;
-    var iterator = view.iterator();
-    while (iterator.nextCodepoint()) |codepoint| {
+    var points = @import("infra").wtf8.codePoints(text);
+    while (points.next()) |codepoint| {
         for (ranges) |range| if (range.contains(codepoint)) return true;
     }
     return false;
@@ -2640,9 +2639,8 @@ const UsedFonts = struct {
         const selected = chosen.faces;
         const needed = described.marks[0..selected.len];
         @memset(needed, false);
-        const view = std.unicode.Wtf8View.init(text) catch return;
-        var codepoints = view.iterator();
-        while (codepoints.nextCodepoint()) |codepoint| if (!chosen.isQuiet(codepoint)) {
+        var points = @import("infra").wtf8.codePoints(text);
+        while (points.next()) |codepoint| if (!chosen.isQuiet(codepoint)) {
             // Fonts 4 §5.2 step 5: later rules win overlapping composite
             // ranges. A failed selected face is reconsidered next turn.
             var i = selected.len;
