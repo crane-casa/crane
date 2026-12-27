@@ -181,7 +181,7 @@ test "a page that stands still is crashed by its client all the same" {
     const from = two.mine.rec.log.items.len;
     _ = try two.mine.send("Page.crash", "{}");
     const told = two.mine.rec.at(try two.mine.untilEnded(from));
-    try testing.expectEqualStrings("killed", cdp.stringAt(told, "params.status").?);
+    try testing.expectEqualStrings("crashed", cdp.stringAt(told, "params.status").?);
     try two.untilGone(process);
     try two.othersGoOn(&.{two.mine.target});
     try two.mine.comesBack();

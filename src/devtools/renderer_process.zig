@@ -226,6 +226,7 @@ const RendererProcess = struct {
                 .session_message => browser_target.CloseTabTask.postAt(side, t.tab, .session_message, t.prompt_unload),
             },
             .tab_closes => |tab| browser_side.TabClosesTask.post(side, tab),
+            .close_page => |c| browser_target.PageCloseTask.post(side, c.tab, .{ .context = try Marker.create(self, c.marker), .run = Marker.run, .drop = Marker.drop }),
             .activate_tab => |tab| browser_target.ActivateTabTask.post(side, tab),
             .release_tab => |t| server.ReleaseTask.postTo(side, t.tab, t.page_opened_it),
             .hold_popups => |hold| browser_side.HoldPopupsTask.post(side, hold),
@@ -442,9 +443,10 @@ const RendererProcess = struct {
         _ = self.channel.tell(.devtools, messages.ToBrowser, message);
     }
 
-    /// SessionLink.away's.
+    /// SessionLink.away's. What the browser holds of the tabs is as new as each answer.
     fn say(context: *anyopaque, line: Line, message: []const u8) void {
         const self: *RendererProcess = @ptrCast(@alignCast(context));
+        if (self.host.?.isOnThread()) if (self.side.?.browser) |b| tellTabs(self, b);
         self.tell(.{ .said = .{ .line = line, .message = message } });
     }
 
@@ -588,10 +590,14 @@ const Marker = struct {
     process: *RendererProcess,
     number: u64,
 
-    fn post(process: *RendererProcess, host: *host_bridge.BrowserHost, number: u64) Allocator.Error!void {
+    fn create(process: *RendererProcess, number: u64) Allocator.Error!*Marker {
         const task = try process.allocator.create(Marker);
         task.* = .{ .process = process, .number = number };
-        _ = host_bridge.postSessionMessageUrgent(host, task, run, drop);
+        return task;
+    }
+
+    fn post(process: *RendererProcess, host: *host_bridge.BrowserHost, number: u64) Allocator.Error!void {
+        _ = host_bridge.postSessionMessageUrgent(host, try create(process, number), run, drop);
     }
 
     fn run(context: ?*anyopaque, _: *host_bridge.Browser) void {

@@ -103,8 +103,14 @@ pub const RemoteRenderer = struct {
     side: *BrowserSide,
     /// `side`'s, for what outlives it here (`NetworkTold`).
     token: u64,
-    /// The system's number of the process, until it was waited for.
+    /// The system's number of the process, until it was waited for: `kill` is how it is ended
+    /// by any thread but the channel's.
     process: i64,
+    /// Under `lines_lock`. The channel's thread is about to wait for the process: from then on its
+    /// number may be another one's.
+    waited_for: bool = false,
+    /// A client had it crash (`crash`).
+    crashed_by_client: std.atomic.Value(bool) = .init(false),
     channel: *ipc.Channel,
     /// The browser context's: what its pages share is asked of it here. A reference,
     /// which outlives the channel's thread.
@@ -127,8 +133,8 @@ pub const RemoteRenderer = struct {
     /// channel's thread's.
     workers: std.AutoHashMapUnmanaged(u64, *WorkerRelay) = .empty,
     markers: std.AutoHashMapUnmanaged(u64, *std.atomic.Value(bool)) = .empty,
-    /// What its process said of each of its tabs, for the next page of it. The channel's
-    /// thread's.
+    /// What its process said of each of its tabs, for the next page of it, and for a client that asks
+    /// for the tab's history (`navigationHistory`). Under `lines_lock`.
     held: std.AutoArrayHashMapUnmanaged(TabId, held_tab.Held) = .empty,
 
     const Relayed = struct {
@@ -218,9 +224,14 @@ pub const RemoteRenderer = struct {
         const self: *RemoteRenderer = @ptrCast(@alignCast(context.?));
         self.channel.run();
         self.relayed.destroy();
-        // Its end of the channel is closed. As a rule it is dead; one that is not - it
-        // said what is no message, it does not read - is ended now.
-        platform.killPageProcess(self.process);
+        // Its end of the channel is closed, and all that it said was heard. As a rule it is dead; one
+        // that is not - it said what is no message, it does not read - is ended now.
+        self.kill();
+        {
+            lock(&self.lines_lock);
+            defer unlock(&self.lines_lock);
+            self.waited_for = true;
+        }
         self.how = platform.waitPageProcess(self.process);
         const unasked = !self.ends.load(.acquire);
         self.gone.set();
@@ -242,7 +253,9 @@ pub const RemoteRenderer = struct {
     /// the tabs' next one. Null: there is no memory for it.
     fn makeKeep(self: *RemoteRenderer) ?*CrashKeep {
         const keep = self.allocator.create(CrashKeep) catch return null;
-        keep.* = .{ .allocator = self.allocator, .end = endOf(self.how) };
+        keep.* = .{ .allocator = self.allocator, .end = if (self.crashed_by_client.load(.acquire)) .{} else endOf(self.how) };
+        lock(&self.lines_lock);
+        defer unlock(&self.lines_lock);
         for (self.held.keys(), self.held.values()) |tab, *held| {
             // (One that cannot be read is no history: the tab is loaded by its address.)
             var saved = held.history(self.allocator) orelse continue;
@@ -253,8 +266,6 @@ pub const RemoteRenderer = struct {
             const one: CrashKeep.Tab = .{ .tab = tab, .entries = listed.entries, .current = listed.current, .window = held.window, .history = saved };
             keep.tabs.append(self.allocator, one) catch CrashKeep.freeTab(self.allocator, one);
         }
-        lock(&self.lines_lock);
-        defer unlock(&self.lines_lock);
         var each = self.lines.iterator();
         while (each.next()) |line| {
             keep.sessions.append(self.allocator, .{ .line = line.key_ptr.*, .kept = line.value_ptr.kept }) catch break;
@@ -280,11 +291,25 @@ pub const RemoteRenderer = struct {
         };
     }
 
-    /// End the process, wherever it stands. Any thread; returns at once.
+    /// End the process, wherever it stands: it is no crash. Any thread; returns at once. What its
+    /// pages have said by then is taken in: a cookie, what they stored.
     pub fn end(self: *RemoteRenderer) void {
         if (self.ends.swap(true, .acq_rel)) return;
-        // Its thread kills it and waits for it (`readerMain`).
-        self.channel.close();
+        self.kill();
+    }
+
+    /// The system ends the process, wherever it stands, and the channel's thread hears of it: a crash,
+    /// but for who asked for it (Server.endPage). Any thread; returns at once.
+    pub fn kill(self: *RemoteRenderer) void {
+        lock(&self.lines_lock);
+        defer unlock(&self.lines_lock);
+        if (!self.waited_for) platform.killPageProcess(self.process);
+    }
+
+    /// Page.crash: as `kill`, and it is told as a crash whatever the system says of it.
+    pub fn crash(self: *RemoteRenderer) void {
+        self.crashed_by_client.store(true, .release);
+        self.kill();
     }
 
     /// Wait until the process has gone. Never from the channel's thread.
@@ -444,17 +469,20 @@ pub const RemoteRenderer = struct {
         self.dropLine(answer.line);
     }
 
-    /// A marker goes to the page's thread, ahead of what its page has queued: `passed` is set
-    /// once the thread came to it, or never. BORROWED until `forgetMarker`, whose
-    /// number this answers.
+    /// A number for the page's process to say (`ToBrowser.passed`): `passed` is set
+    /// then, or never. BORROWED until `forgetMarker`.
+    pub fn newMarker(self: *RemoteRenderer, passed: *std.atomic.Value(bool)) Allocator.Error!u64 {
+        lock(&self.lines_lock);
+        defer unlock(&self.lines_lock);
+        self.last_line += 1;
+        try self.markers.put(self.allocator, self.last_line, passed);
+        return self.last_line;
+    }
+
+    /// A marker goes to the page's thread, ahead of what its page has queued: it says its
+    /// number when it comes to it.
     pub fn mark(self: *RemoteRenderer, passed: *std.atomic.Value(bool)) error{ OutOfMemory, BrowserGone }!u64 {
-        const number = number: {
-            lock(&self.lines_lock);
-            defer unlock(&self.lines_lock);
-            self.last_line += 1;
-            try self.markers.put(self.allocator, self.last_line, passed);
-            break :number self.last_line;
-        };
+        const number = try self.newMarker(passed);
         self.tell(.{ .marker = number }) catch |err| {
             self.forgetMarker(number);
             return err;
@@ -488,9 +516,13 @@ pub const RemoteRenderer = struct {
             .tab_made => |e| self.post(.{ .tab_made = .{ .tab = e.tab, .made = e.made } }),
             .tab_created => |e| self.post(.{ .tab_created = .{ .tab = e.tab, .opened_by = e.opened_by, .has_opener = e.has_opener, .held = e.held } }),
             .tab_destroyed => |tab| {
-                if (self.held.fetchOrderedRemove(tab)) |held| {
-                    var gone = held.value;
-                    gone.deinit(self.allocator);
+                {
+                    lock(&self.lines_lock);
+                    defer unlock(&self.lines_lock);
+                    if (self.held.fetchOrderedRemove(tab)) |held| {
+                        var gone = held.value;
+                        gone.deinit(self.allocator);
+                    }
                 }
                 self.post(.{ .tab_destroyed = .{ .tab = tab } });
             },
@@ -502,8 +534,16 @@ pub const RemoteRenderer = struct {
                 if (waiting.once or waiting.worker != 0) return error.Malformed;
                 _ = try waiting.kept.put(self.allocator, k.state.domain, k.state.bytes);
             },
-            .history => |h| try (try self.heldOf(h.tab)).take(self.allocator, &h.change),
-            .window => |w| (try self.heldOf(w.tab)).window = w.bounds,
+            .history => |h| {
+                lock(&self.lines_lock);
+                defer unlock(&self.lines_lock);
+                try (try self.heldOf(h.tab)).take(self.allocator, &h.change);
+            },
+            .window => |w| {
+                lock(&self.lines_lock);
+                defer unlock(&self.lines_lock);
+                (try self.heldOf(w.tab)).window = w.bounds;
+            },
             .navigated => |e| self.post(.{ .navigated = .{ .navigable = e.navigable, .url = try self.allocator.dupe(u8, e.url), .cross_document = e.cross_document } }),
             .title_changed => |e| self.post(.{ .title_changed = .{ .tab = e.tab, .title = try self.allocator.dupe(u8, e.title) } }),
             .run_if_waiting => |e| self.post(.{ .run_if_waiting = .{ .tab = e.tab, .session_id = e.session_id } }),
@@ -538,6 +578,18 @@ pub const RemoteRenderer = struct {
         }
     }
 
+    /// The history of `tab` as a client lists it, in `arena`: what its page has said, which is never
+    /// older than the last answer that a client had from it. Null: nothing yet. The devtools
+    /// thread.
+    pub fn navigationHistory(self: *RemoteRenderer, tab: TabId, arena: Allocator) ?held_tab.Listed {
+        lock(&self.lines_lock);
+        defer unlock(&self.lines_lock);
+        const held = self.held.getPtr(tab) orelse return null;
+        const saved = held.history(arena) orelse return null;
+        return held_tab.listed(arena, &saved) catch null;
+    }
+
+    /// (Under `lines_lock`.)
     fn heldOf(self: *RemoteRenderer, tab: TabId) Allocator.Error!*held_tab.Held {
         const at = try self.held.getOrPut(self.allocator, tab);
         if (!at.found_existing) at.value_ptr.* = .{};

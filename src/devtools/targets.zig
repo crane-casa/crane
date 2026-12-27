@@ -197,6 +197,16 @@ pub const Target = struct {
     /// and Browser.getWindowForTarget answer from while crashed, and the
     /// reload restores. OWNED (the server's allocator).
     crash_tab: ?@import("browser_side.zig").CrashKeep.Tab = null,
+    /// What the browser had its page's process ended for, once it has (Server.endPage; GitHub
+    /// #691): its client asked for that, and hears of no crash.
+    ended_for: ?EndedFor = null,
+
+    pub const EndedFor = enum {
+        /// The tab goes somewhere else, or loads its page again.
+        navigation,
+        /// The tab closes.
+        closing,
+    };
 };
 
 /// A page target made before its tab (GH #130, lane cdpworker1).

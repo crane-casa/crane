@@ -1188,6 +1188,11 @@ pub const BrowserHost = struct {
         }
     }
 
+    /// Whether this is the Browser's thread.
+    pub fn isOnThread(self: *const BrowserHost) bool {
+        return self.browser_thread.load(.acquire) == currentThreadId();
+    }
+
     pub const TurnHook = struct {
         context: *anyopaque,
         run: *const fn (context: *anyopaque, b: *Browser) void,

@@ -138,6 +138,9 @@ pub const ToPage = union(enum) {
     /// The tab closes once its script has ended: what that may stand in ends
     /// (browser_side.TabClosesTask).
     tab_closes: TabId,
+    /// Page.close: the tab closes behind what its sessions were sent, its documents asked first; and
+    /// `marker` is said (`ToBrowser.passed`) once it has, or stays.
+    close_page: struct { tab: TabId, marker: u64 },
     activate_tab: TabId,
     /// A held tab's first navigation goes on.
     release_tab: struct { tab: TabId, page_opened_it: bool },
