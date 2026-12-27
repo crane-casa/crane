@@ -70,6 +70,8 @@ const Shared = struct {
             try host.*.?.call(&job, Job.run);
             if (job.failure) |err| return err;
         }
+        // The call has begun the load, and the page is there behind it: a worker that is made before is of the page that is left, and ends with it.
+        for (0..2) |i| try self.untilSays(i, "location.href", page_url);
     }
 
     fn end(self: *Shared, which: usize) void {
