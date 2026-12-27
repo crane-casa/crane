@@ -134,16 +134,16 @@ fn releaseBlobDataAttachment(ptr: *anyopaque) void {
 /// 1. Set serialized.[[SnapshotState]] to value's snapshot state.
 /// 2. Set serialized.[[ByteSequence]] to value's underlying byte sequence.
 ///
-/// When `value` is backed by a file source and `serialized` carries an
-/// attachment sidecar (`structuredClone`, `postMessage`, `BroadcastChannel`,
-/// Workers, IDB synchronous clone, session history and navigation API
-/// state, Notification data, User Timing's detail, a clone across worlds),
-/// we retain the thread-safe `*file.BlobData` handle directly into
-/// `SerializedAttachments` (Blink's `BlobDataHandle` sidecar) with zero disk
-/// I/O at clone time. For in-memory Blobs or a record that holds its own
-/// bytes (`structuredSerializeForStorage`, where no sidecar is attached),
-/// bytes are materialized inline — returning `NotFoundError` /
-/// `NotReadableError` if a file-backed Blob's disk snapshot cannot be read.
+/// Neither ever changes, so where `serialized` carries an attachment sidecar
+/// (`structuredClone`, `postMessage`, `BroadcastChannel`, Workers, IDB
+/// synchronous clone, session history and navigation API state, Notification
+/// data, User Timing's detail, a clone across worlds), we retain the
+/// thread-safe `*file.BlobData` handle directly into `SerializedAttachments`
+/// (Blink's `BlobDataHandle` sidecar): no byte is copied, and no file read. A
+/// record that is stored has the bytes of an in-memory Blob inline, as it may
+/// outlive the Browser whose memory they are in; and one with no sidecar
+/// (`structuredSerializeForStorage`) has a file-backed Blob's too — returning
+/// `NotFoundError` / `NotReadableError` if its disk snapshot cannot be read.
 ///
 /// Deviation: the record also carries the Blob's type, which File API's
 /// steps leave out. Without it a clone's `type` would be "", where every
@@ -153,7 +153,7 @@ fn releaseBlobDataAttachment(ptr: *anyopaque) void {
 pub fn serializationSteps(value: *runtime.Instance, serialized: *runtime.SerializationRecord) !void {
     const internal = getInternal(value);
     if (internal) |i| {
-        if (!i.blob_data.isMemoryOnly() and serialized.supportsAttachments()) {
+        if (serialized.supportsAttachments() and (!i.blob_data.isMemoryOnly() or !serialized.for_storage)) {
             const retained = i.blob_data.retain();
             errdefer retained.deinit();
             const index = try serialized.addAttachment(runtime.SerializedAttachments.blob_tag, retained, &releaseBlobDataAttachment);
@@ -178,8 +178,8 @@ pub fn serializationSteps(value: *runtime.Instance, serialized: *runtime.Seriali
 /// 1. Set value's snapshot state to serialized.[[SnapshotState]].
 /// 2. Set value's underlying byte sequence to serialized.[[ByteSequence]].
 ///
-/// (and its type, which the serialization steps above add). File-backed
-/// attachments retain the shared thread-safe `BlobData`; inline records copy
+/// (and its type, which the serialization steps above add). Attachments
+/// retain the shared thread-safe `BlobData`; inline records copy
 /// the bytes into a fresh in-memory `BlobData` of `value`'s realm.
 pub fn deserializationSteps(serialized: *runtime.DeserializationRecord, value: *runtime.Instance, target_realm: runtime.Context) !void {
     _ = target_realm;
