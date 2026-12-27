@@ -154,17 +154,24 @@ pub fn holdsHeight(style: *const LayoutStyle) bool {
 /// Whether two computed styles hold the same values, byte for byte over
 /// their fields (a float's bits: 0 and -0 differ, as do two NaNs, which only
 /// keeps two equal styles apart). An extern struct's padding is undefined,
-/// so it is never read: the byte ranges that hold fields come from the type.
+/// so it never counts: the bytes that hold fields come from the type (`value_masks`).
 /// Nor is where the steps of its calculations are, but the steps; so it is with its grid,
 /// its place in one, and its pictures.
 /// box_tree shares one LayoutStyle between the elements whose computed
 /// values are equal ([ruling geo2-21]).
 pub fn sameStyle(a: *const LayoutStyle, b: *const LayoutStyle) bool {
-    const x = std.mem.asBytes(a);
-    const y = std.mem.asBytes(b);
-    inline for (value_ranges) |r| {
-        if (!std.mem.eql(u8, x[r.start..r.end], y[r.start..r.end])) return false;
+    // (All words, whichever differs first: most styles that are compared are equal, and to ask after each piece between
+    // two paddings took more than twice as long.)
+    const x: *const Words = @ptrCast(a);
+    const y: *const Words = @ptrCast(b);
+    var differ: Pair = @splat(0);
+    inline for (0..value_masks.len / 2) |i| {
+        const one: Pair = x[2 * i ..][0..2].*;
+        const other: Pair = y[2 * i ..][0..2].*;
+        differ |= (one ^ other) & comptime @as(Pair, value_masks[2 * i ..][0..2].*);
     }
+    if (@reduce(.Or, differ) != 0) return false;
+    if (value_masks.len % 2 != 0) if ((x[x.len - 1] ^ y[y.len - 1]) & value_masks[value_masks.len - 1] != 0) return false;
     if (a.grid != b.grid or a.placement != b.placement) {
         if (!sameGrid(a.grid, b.grid) or !samePlacement(a.placement, b.placement)) return false;
     }
@@ -273,21 +280,23 @@ pub fn firstDifference(a: *const LayoutStyle, b: *const LayoutStyle) []const u8 
     return "nothing";
 }
 
-/// A hash of the values `sameStyle` compares: equal styles hash alike. They are
-/// put one after the other for it: with the padding between them they are many
-/// short pieces, and a hash takes each for itself.
+/// A hash of the values `sameStyle` compares: equal styles hash alike. Each two words of the
+/// style, without its padding, are multiplied with one another, each changed by a number of its
+/// place first, and the products are added up: a style is a thousand bytes, most of them zero, and
+/// a hash of all of its bytes that carries each piece into the next one takes three times as long.
 pub fn hashStyle(style: *const LayoutStyle) u64 {
-    const bytes = std.mem.asBytes(style);
-    var values: [values_size]u8 = undefined;
-    comptime var at: usize = 0;
-    inline for (value_ranges) |r| {
-        const size = r.end - r.start;
-        values[at..][0..size].* = bytes[r.start..][0..size].*;
-        at += size;
+    const words: *const Words = @ptrCast(style);
+    var sum: u64 = 0;
+    inline for (0..value_masks.len / 2) |i| {
+        const one = (words[2 * i] & value_masks[2 * i]) ^ comptime numberOf(2 * i);
+        const other = (words[2 * i + 1] & value_masks[2 * i + 1]) ^ comptime numberOf(2 * i + 1);
+        const product = @as(u128, one) * other;
+        sum +%= @as(u64, @truncate(product)) ^ @as(u64, @truncate(product >> 64));
     }
-    if (style.step_count == 0 and style.grid == null and style.placement == null and style.picture_count == 0) return std.hash.Wyhash.hash(0, &values);
-    var hasher = std.hash.Wyhash.init(0);
-    hasher.update(&values);
+    if (value_masks.len % 2 != 0) sum +%= numberOf(words[words.len - 1] & value_masks[value_masks.len - 1]);
+    const values = numberOf(sum);
+    if (style.step_count == 0 and style.grid == null and style.placement == null and style.picture_count == 0) return values;
+    var hasher = std.hash.Wyhash.init(values);
     if (style.grid) |grid| {
         std.hash.autoHash(&hasher, .{ grid.area_columns, grid.area_rows, grid.by_columns, grid.dense });
         for ([_]*const LayoutTracks{ &grid.columns, &grid.rows }) |tracks| {
@@ -340,12 +349,27 @@ const value_ranges = ranges: {
     break :ranges final;
 };
 
-/// How many bytes they are.
-const values_size = size: {
-    var size: usize = 0;
-    for (value_ranges) |r| size += r.end - r.start;
-    break :size size;
+/// A LayoutStyle in words, two of which are taken at a time, and a last one where they are odd.
+const Words = [@divExact(@sizeOf(LayoutStyle), @sizeOf(u64))]u64;
+const Pair = @Vector(2, u64);
+
+/// The bits of each word that are of `value_ranges`.
+const value_masks: Words = masks: {
+    @setEvalBranchQuota(100_000);
+    var bytes: [@sizeOf(LayoutStyle)]u8 = @splat(0);
+    for (value_ranges) |r| for (bytes[r.start..r.end]) |*byte| {
+        byte.* = 0xFF;
+    };
+    break :masks @bitCast(bytes);
 };
+
+/// Another number for each `n`, with bits all over it (Steele, Lea and Flood, "Fast Splittable Pseudorandom Number Generators", 2014).
+fn numberOf(n: u64) u64 {
+    var x = (n +% 1) *% 0x9E3779B97F4A7C15;
+    x = (x ^ (x >> 30)) *% 0xBF58476D1CE4E5B9;
+    x = (x ^ (x >> 27)) *% 0x94D049BB133111EB;
+    return x ^ (x >> 31);
+}
 
 /// Whether an optional field of a LayoutStyle, the address of something, is a value itself: whoever adds one says it here.
 fn isValue(comptime name: []const u8) bool {
@@ -428,6 +452,34 @@ test "equal computed values are the same style whatever their padding bytes; any
     try testing.expect(sameStyle(&e, &f) and !sameStyle(&a, &e));
     f.fonts = &fonts[1];
     try testing.expect(!sameStyle(&e, &f));
+}
+
+test "each byte of a value tells two styles apart, and gives another hash; a byte between two of them does neither" {
+    const plain: LayoutStyle = .{};
+    var hashes: std.AutoHashMapUnmanaged(u64, void) = .empty;
+    defer hashes.deinit(testing.allocator);
+    try hashes.put(testing.allocator, hashStyle(&plain), {});
+    var is_value: [@sizeOf(LayoutStyle)]bool = @splat(false);
+    for (value_ranges) |r| @memset(is_value[r.start..r.end], true);
+    var values: usize = 0;
+    for (is_value, 0..) |of_value, at| {
+        // (The places of the steps and the pictures are asked with their numbers alone, those of the grid and of the place in one where they are read.)
+        var other = plain;
+        std.mem.asBytes(&other)[at] ^= 0x40;
+        if (at / @sizeOf(usize) == @offsetOf(LayoutStyle, "grid") / @sizeOf(usize) or at / @sizeOf(usize) == @offsetOf(LayoutStyle, "placement") / @sizeOf(usize)) continue;
+        if (at / 2 == @offsetOf(LayoutStyle, "step_count") / 2 or at / 2 == @offsetOf(LayoutStyle, "picture_count") / 2) continue;
+        errdefer std.debug.print("byte {d}\n", .{at});
+        try testing.expectEqual(!of_value, sameStyle(&plain, &other));
+        if (!of_value) {
+            try testing.expectEqual(hashStyle(&plain), hashStyle(&other));
+        } else {
+            values += 1;
+            // (As one number of 32 bits too, which a table takes of it.)
+            try testing.expect(@as(u32, @truncate(hashStyle(&plain))) != @as(u32, @truncate(hashStyle(&other))));
+            try testing.expect(!(try hashes.getOrPut(testing.allocator, hashStyle(&other))).found_existing);
+        }
+    }
+    try testing.expect(values > 800);
 }
 
 test "a calculation is worked out against its basis, and no number is 0" {

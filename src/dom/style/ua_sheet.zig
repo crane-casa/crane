@@ -243,7 +243,7 @@ test "the UA sheets set no scroll margin and no scroll padding, as engine.maySet
     const s = try buildWith(std.testing.allocator);
     defer destroySheets(s);
     for (s.all()) |contents| {
-        for (contents.rules.items) |*rule| try std.testing.expect(!@import("engine.zig").setsScrollSides(rule.block));
+        for (contents.rules.items) |*rule| try std.testing.expect(@import("sheet_says.zig").ofBlock(rule.block, .{ .scroll_sides = true }).isNone());
     }
 }
 

@@ -21,19 +21,19 @@ test "a sheet with `all` in it may animate, and what its text says before it is 
         errdefer std.debug.print("{s}\n", .{text});
         const sheet = try SheetRecord.create(testing.allocator, text, .{});
         defer sheet.unref();
-        _ = sheet.mayAnimate();
-        try testing.expect(!sheet.animates_nothing);
+        _ = sheet.says(.{ .animates = true }).animates;
+        try testing.expect(!sheet.unsaid.animates);
         _ = try sheet.rulesWith(.{ .allocator = testing.allocator });
-        try testing.expect(sheet.mayAnimate());
+        try testing.expect(sheet.says(.{ .animates = true }).animates);
     }
 }
 
 test "a sheet that animates nothing notes it when its rules say so" {
     const sheet = try SheetRecord.create(testing.allocator, ".a { color: red } .all { overflow: auto } @media all { all { white-space: nowrap } }", .{});
     defer sheet.unref();
-    try testing.expect(!sheet.mayAnimate());
-    try testing.expect(!sheet.animates_nothing);
+    try testing.expect(!sheet.says(.{ .animates = true }).animates);
+    try testing.expect(!sheet.unsaid.animates);
     _ = try sheet.rulesWith(.{ .allocator = testing.allocator });
-    try testing.expect(!sheet.mayAnimate());
-    try testing.expect(sheet.animates_nothing);
+    try testing.expect(!sheet.says(.{ .animates = true }).animates);
+    try testing.expect(sheet.unsaid.animates);
 }

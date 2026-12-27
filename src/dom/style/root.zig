@@ -8,6 +8,7 @@
 pub const css = @import("css");
 pub const hooks = @import("hooks.zig");
 pub const sheet = @import("sheet.zig");
+pub const sheet_says = @import("sheet_says.zig");
 pub const rules = @import("rules.zig");
 pub const objects = @import("objects.zig");
 pub const cssom = @import("cssom.zig");

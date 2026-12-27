@@ -29,7 +29,7 @@ fn parsedInterest(a: std.mem.Allocator, input: Case) !void {
         try std.testing.expectEqualStrings("https://sheet.example/base.css", url.source.?.referrer.?);
         try std.testing.expectEqualStrings("origin", url.source.?.referrer_policy);
     }
-    // On 90714 the typed cases reach ruleMayHaveResources' else arm.
+    // On 90714 the typed cases reach `Entry.maySay`, by the kind of the value.
     // This is interest discovery, not candidate selection or fetching.
     try std.testing.expect(resources.sheetMayHaveResources(sheet));
 }

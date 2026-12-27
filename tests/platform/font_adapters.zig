@@ -186,3 +186,23 @@ test "every font operation fails cleanly at every allocation" {
         }
     }.run, .{});
 }
+
+test "a font whose figures the system does not say has those of its own tables" {
+    if (comptime platform.capabilities.font_decoding == .unsupported) return error.SkipZigTest;
+    var bytes = @embedFile("fixtures/fonts/inter-headline.ttf").*;
+    var sound = try platform.decodeFont(testing.allocator, .from(&bytes), .{}, limits);
+    defer sound.deinit(testing.allocator);
+    // A variable font whose `maxp` says that a glyph may have 65,535 contours: CoreText opens it, and answers 0 units per em and no number for its heights.
+    // (The font of a page may be as damaged as it likes: a line of it was 2,560 px high.)
+    const contours = 8;
+    const maxp = for (0..std.mem.readInt(u16, bytes[4..6], .big)) |i| {
+        const entry = bytes[12 + 16 * i ..][0..16];
+        if (std.mem.eql(u8, entry[0..4], "maxp")) break std.mem.readInt(u32, entry[8..12], .big);
+    } else return error.NoTable;
+    std.mem.writeInt(u16, bytes[maxp + contours ..][0..2], 0xFFFF, .big);
+    var damaged = try platform.decodeFont(testing.allocator, .from(&bytes), .{}, limits);
+    defer damaged.deinit(testing.allocator);
+    try testing.expectEqual(sound.metrics.units_per_em, damaged.metrics.units_per_em);
+    for ([_]f32{ sound.metrics.ascent, sound.metrics.descent }, [_]f32{ damaged.metrics.ascent, damaged.metrics.descent }) |want, is| try testing.expectApproxEqAbs(want, is, 1);
+    try testing.expect(damaged.metrics.cap_height.present and std.math.isFinite(damaged.metrics.cap_height.value));
+}

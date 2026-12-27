@@ -133,8 +133,9 @@ test "conformance: the bound platform matches every operation" {
     // 290 since textInk (6.9: how far a text goes and what its letters cover;
     // GitHub #1442); 291 since releaseLayouts (6.9: the boxes that nobody asks
     // about go back; GitHub #1529); 292 since gridTracks (6.9: how large the
-    // tracks of a grid container are; GitHub #512).
-    try testing.expectEqual(@as(usize, 292), count);
+    // tracks of a grid container are; GitHub #512); 293 since devtoolsWriteOrWake
+    // (6.12: a write to a pipe that a stop can end; GitHub #1872).
+    try testing.expectEqual(@as(usize, 293), count);
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {

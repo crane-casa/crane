@@ -31,6 +31,7 @@ const infra = @import("infra");
 const inspector_probes = @import("../inspector_probes.zig");
 const SheetRecord = @import("sheet.zig").SheetRecord;
 const ActiveUses = @import("sheet.zig").ActiveUses;
+const Says = @import("sheet_says.zig").Says;
 
 /// What one text means, for the sheets that have it.
 pub const TextSheet = struct {
@@ -44,13 +45,11 @@ pub const TextSheet = struct {
     read: *SheetRecord,
     /// The text again, of which a sheet makes rules of its own: from the second one that has it on. OWNED.
     text: ?[]u8,
-    /// What the text said of itself (`says`).
-    said: std.enums.EnumFieldStruct(Question, ?bool, @as(?bool, null)) = .{},
+    /// What the text was asked of itself, and what it said (`says`).
+    asked: Says = .{},
+    said: Says = .{},
     /// Where one of its sheets is active, or several.
     active: ActiveUses = .{},
-
-    /// What is asked of every sheet of a document, by `SheetRecord`'s own names.
-    pub const Question = enum { mayLoad, mayAnimate, mayRemember, maySetScrollSides };
 
     /// `record`'s own, which had its text alone and has no holder left: it is what is `read` from here.
     fn of(record: *SheetRecord) Allocator.Error!*TextSheet {
@@ -129,12 +128,14 @@ pub const TextSheet = struct {
     }
 
     /// The answer of each sheet that has it. The rules, once read, keep theirs, and of the text it is asked once.
-    pub fn says(self: *TextSheet, comptime question: Question) bool {
-        const ask = @field(SheetRecord, @tagName(question));
-        if (self.read.rules != null) return ask(self.read);
-        const said = &@field(self.said, @tagName(question));
-        if (said.* == null) said.* = ask(self.read);
-        return said.*.?;
+    pub fn says(self: *TextSheet, open: Says) Says {
+        if (self.read.rules != null) return self.read.says(open);
+        const left = open.without(self.asked);
+        if (!left.isNone()) {
+            self.said = self.said.with(self.read.says(left));
+            self.asked = self.asked.with(left);
+        }
+        return self.said.of(open);
     }
 };
 
