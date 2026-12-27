@@ -21,6 +21,7 @@ const std = @import("std");
 const nameEnd = @import("infra").bytes.nameEnd;
 const tokenizer = @import("tokenizer.zig");
 const value_text = @import("value_text.zig");
+const Says = @import("declarations.zig").Says;
 
 pub const BlockText = struct {
     text: []const u8,
@@ -318,8 +319,11 @@ fn find(text: []const u8, from: usize, comptime of: enum { value, prelude }) ?Fo
 /// - a function and a string, which a substitution may bring together as a url;
 /// - what only the tokens tell the end of: an escape outside of a string, a bracket that another's mark closes or that the `}` finds open, a string or
 ///   a comment with no end.
-pub fn laterEnd(text: []const u8, from: usize) ?usize {
+///
+/// So a property's name stands in such a block as it is written, and the look at its bytes tells whether one of contain-intrinsic-* or content-visibility may be there.
+pub fn laterEnd(text: []const u8, from: usize) ?struct { at: usize, remembers: bool } {
     var at = from;
+    var remembers = false;
     // The brackets that are open, and which of them are `[`.
     var depth: usize = 0;
     var squares: u64 = 0;
@@ -331,14 +335,19 @@ pub fn laterEnd(text: []const u8, from: usize) ?usize {
         const braces = (bytes | @as(Bytes, @splat(0x20))) -% @as(Bytes, @splat('{')) <= @as(Bytes, @splat(2));
         const brackets = bytes -% @as(Bytes, @splat('\'')) <= @as(Bytes, @splat(2));
         const others = (bytes == @as(Bytes, @splat('"'))) | (bytes == @as(Bytes, @splat('/'))) | (bytes == @as(Bytes, @splat('@')));
-        var found: u16 = @bitCast(braces | brackets | others);
+        // (The one name has a `c-` at its end, and the other a `t-v` in the middle: few other words have either.)
+        const names = (bytesAt(text, at + 1) == @as(Bytes, @splat('-'))) & (((bytes | @as(Bytes, @splat(0x20))) == @as(Bytes, @splat('c'))) |
+            ((bytesAt(text, at + 2) | @as(Bytes, @splat(0x20))) == @as(Bytes, @splat('v'))));
+        var found: u16 = @bitCast(braces | brackets | others | names);
         var next = at + 16;
         while (found != 0) {
             const i = at + @ctz(found);
             found &= found - 1;
             switch (text[i]) {
-                '}' => return if (depth == 0 and !(string and function)) i else null,
+                '}' => return if (depth == 0 and !(string and function)) .{ .at = i, .remembers = remembers } else null,
                 '{', '\\', '@' => return null,
+                'c', 'C', 't', 'T' => remembers = remembers or std.ascii.endsWithIgnoreCase(text[from .. i + 2], remembered_names[0]) or
+                    i - from >= 6 and std.ascii.startsWithIgnoreCase(text[i - 6 ..], remembered_names[1]),
                 '(', '[' => |bracket| {
                     if (depth == 64) return null;
                     if (bracket == '[') {
@@ -413,58 +422,57 @@ fn takesResource(before: []const u8) bool {
     };
 }
 
-/// Whether a declaration in `text`, a block's or a sheet's, may be one of transition-* or animation-*: it has the word "transition" or "animation" in it,
-/// in any case, or declares the shorthand of them all, `all`. (A name with an escape in it is not seen here.)
-pub fn mayAnimate(text: []const u8) bool {
+/// What of `open` a declaration in `text`, a block's or a sheet's, may say; `loads` is not asked here (`namesResource`). A name with an escape in it is not
+/// seen. The first two are looked for together: a sheet that says neither is read to its end for them once.
+///
+/// - `animates`: one of transition-* or animation-*. It has the word "transition" or "animation" in it, in any case, or declares the shorthand of them all, `all`.
+/// - `remembers`: one of contain-intrinsic-*, or of content-visibility, that says `auto`. It has the word in it, in any case, and before the next `;` or `}` that
+///   keyword, or what may stand for it: a function, an escape, a comment.
+/// - `scroll_sides`: `mayPutScrollSides`.
+pub fn says(text: []const u8, open: Says) Says {
     const animation = "animation";
     const transition = "transition";
-    // The one has its `ni` at 1, the other its `ns` at 3, and few other words of a sheet have either.
+    var found: Says = .{ .scroll_sides = open.scroll_sides and mayPutScrollSides(text) };
+    var left = open.of(.{ .animates = true, .remembers = true });
+    if (left.isNone()) return found;
+    // "animation" has its `ni` at 1, "transition" its `ns` at 3, "contain-intrinsic-" one at 13 and "content-visibility" its `-v` at 7: few other words have these.
     var at: usize = 0;
     while (at < text.len) : (at += 16) {
         const first = bytesAt(text, at) | @as(Bytes, @splat(0x20));
         const second = bytesAt(text, at + 1) | @as(Bytes, @splat(0x20));
-        var found: u16 = @bitCast(((first == @as(Bytes, @splat('n'))) & ((second == @as(Bytes, @splat('i'))) | (second == @as(Bytes, @splat('s'))))) |
-            ((first == @as(Bytes, @splat('l'))) & (second == @as(Bytes, @splat('l')))));
-        while (found != 0) {
-            const i = at + @ctz(found);
-            found &= found - 1;
-            if (i >= 1 and std.ascii.startsWithIgnoreCase(text[i - 1 ..], animation)) return true;
-            if (i >= 3 and std.ascii.startsWithIgnoreCase(text[i - 3 ..], transition)) return true;
-            if (i >= 1 and declaresAll(text, i - 1)) return true;
+        var pairs: u16 = @bitCast(((first == @as(Bytes, @splat('n'))) & ((second == @as(Bytes, @splat('i'))) | (second == @as(Bytes, @splat('s'))))) |
+            ((first == @as(Bytes, @splat('l'))) & (second == @as(Bytes, @splat('l')))) | ((first == @as(Bytes, @splat('-'))) & (second == @as(Bytes, @splat('v')))));
+        while (pairs != 0) {
+            const i = at + @ctz(pairs);
+            pairs &= pairs - 1;
+            const here: Says = .{
+                .animates = left.animates and ((i >= 1 and std.ascii.startsWithIgnoreCase(text[i - 1 ..], animation)) or
+                    (i >= 3 and std.ascii.startsWithIgnoreCase(text[i - 3 ..], transition)) or (i >= 1 and declaresAll(text, i - 1))),
+                .remembers = left.remembers and (isAuto(text, i, 13, remembered_names[0]) or isAuto(text, i, 7, remembered_names[1])),
+            };
+            if (here.isNone()) continue;
+            found = found.with(here);
+            left = left.without(here);
+            if (left.isNone()) return found;
         }
     }
-    return false;
+    return found;
 }
 
-/// Whether a declaration in `text`, a block's or a sheet's, may be one of contain-intrinsic-* or of content-visibility that says `auto`: it has the word in it, in any case,
-/// and before the next `;` or `}` that keyword, or what may stand for it: a function, an escape, a comment. (A name with an escape in it is not seen here.)
-pub fn mayRemember(text: []const u8) bool {
-    if (text.len < "content-visibility:auto".len) return false;
-    var at: usize = 0;
-    while (at < text.len) : (at += 16) {
-        const lower: Bytes = @splat(0x20);
-        const first = bytesAt(text, at) | lower;
-        const second = bytesAt(text, at + 1) | lower;
-        // The one has an `ins` in it, and the other a `vis`: few other words of a sheet have the first.
-        var found: u16 = @bitCast(((bytesAt(text, at + 2) | lower) == @as(Bytes, @splat('s'))) & (((first == @as(Bytes, @splat('i'))) & (second == @as(Bytes, @splat('n')))) |
-            ((first == @as(Bytes, @splat('v'))) & (second == @as(Bytes, @splat('i'))))));
-        while (found != 0) {
-            const i = at + @ctz(found);
-            found &= found - 1;
-            const name = if (text[i] | 0x20 == 'i') "contain-intrinsic-" else "content-visibility";
-            const before: usize = if (text[i] | 0x20 == 'i') 12 else 8;
-            if (i < before or !std.ascii.startsWithIgnoreCase(text[i - before ..], name)) continue;
-            const rest = text[i - before + name.len ..];
-            const value = rest[0 .. std.mem.indexOfAny(u8, rest, ";}") orelse rest.len];
-            if (std.ascii.findIgnoreCase(value, "auto") != null or std.mem.indexOfAny(u8, value, "(\\/") != null) return true;
-        }
-    }
-    return false;
+/// What the names begin with of the properties whose `auto` has a document look at an element at each update: of how large it was, and of whether anybody sees it.
+const remembered_names = [_][]const u8{ "contain-intrinsic-", "content-visibility" };
+
+/// Whether a property whose name begins with `name`, of which the byte at `i` is the one at `place`, may have the keyword `auto` in its value.
+fn isAuto(text: []const u8, i: usize, place: usize, name: []const u8) bool {
+    if (i < place or !std.ascii.startsWithIgnoreCase(text[i - place ..], name)) return false;
+    const rest = text[i - place + name.len ..];
+    const value = rest[0 .. std.mem.indexOfAny(u8, rest, ";}") orelse rest.len];
+    return std.ascii.findIgnoreCase(value, "auto") != null or std.mem.indexOfAny(u8, value, "(\\/") != null;
 }
 
 /// Whether a declaration in `text`, a block's or a sheet's, may be one of scroll-margin-* or scroll-padding-*, or of the shorthand of either: it has
 /// the word in it, in any case. (`all` takes keywords alone, which put none; a name with an escape in it is not seen here.)
-pub fn mayPutScrollSides(text: []const u8) bool {
+fn mayPutScrollSides(text: []const u8) bool {
     var at: usize = 0;
     while (std.ascii.findIgnoreCasePos(text, at, "scroll-")) |found| {
         at = found + "scroll-".len;

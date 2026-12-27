@@ -1593,6 +1593,7 @@ test {
     _ = @import("clip_paths_test.zig");
     _ = @import("control_text_test.zig");
     _ = letters;
+    _ = @import("few.zig");
     _ = @import("page_text.zig");
     _ = @import("page_text_test.zig");
     _ = @import("inv1_pass_hooks_test.zig");

@@ -15,6 +15,6 @@ test "a text with a scroll-margin or a scroll-padding in it may put one on an el
         .{ false, ":focus{all:unset;margin:1px;padding:2px}" },
     }) |row| {
         errdefer std.debug.print("{s}\n", .{row[1]});
-        try testing.expectEqual(row[0], css.block_text.mayPutScrollSides(row[1]));
+        try testing.expectEqual(row[0], css.block_text.says(row[1], .{ .scroll_sides = true }).scroll_sides);
     }
 }
