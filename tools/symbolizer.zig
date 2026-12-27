@@ -357,6 +357,10 @@ const Symbolizer = struct {
     arena: Allocator,
     io: Io,
     programs: std.StringHashMapUnmanaged(?*Program) = .empty,
+    /// What was answered, by question. The runtime asks once more for each report, and a
+    /// process of the tests has a thousand that a suppression covers, all at the same few
+    /// places (GitHub #1865).
+    answers: std.StringHashMapUnmanaged([]const u8) = .empty,
 
     fn programOf(self: *Symbolizer, path: []const u8) Allocator.Error!?*Program {
         if (self.programs.get(path)) |known| return known;
@@ -371,6 +375,16 @@ const Symbolizer = struct {
 
     /// The answer to one line, with the empty line that ends it.
     fn answer(self: *Symbolizer, line: []const u8, w: *Io.Writer) (Allocator.Error || Io.Writer.Error)!void {
+        const text = self.answers.get(line) orelse found: {
+            var out: Io.Writer.Allocating = .init(self.arena);
+            self.find(line, &out.writer) catch return error.OutOfMemory;
+            try self.answers.put(self.arena, try self.arena.dupe(u8, line), out.written());
+            break :found out.written();
+        };
+        try w.writeAll(text);
+    }
+
+    fn find(self: *Symbolizer, line: []const u8, w: *Io.Writer) (Allocator.Error || Io.Writer.Error)!void {
         const command = Command.parse(line) orelse return w.writeAll("\n");
         const program = try self.programOf(command.program);
         switch (command.kind) {
@@ -563,6 +577,31 @@ test "what is not known has two question marks, and every answer its empty line"
     out.clearRetainingCapacity();
     try symbolizer.answer("not a command", &out.writer);
     try testing.expectEqualStrings("\n", out.written());
+}
+
+test "a question that was asked before is answered from memory (GitHub #1865)" {
+    if (comptime builtin.object_format != .elf) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    // What is taken for an answer lives as long as the process, so it says whether the
+    // answer was found once more.
+    var counting: testing.FailingAllocator = .init(arena.allocator(), .{});
+    var symbolizer: Symbolizer = .{ .arena = counting.allocator(), .io = testing.io };
+    const question = try std.fmt.allocPrint(testing.allocator, "CODE \"{s}\" 0x{x}", .{ try std.process.executablePathAlloc(testing.io, arena.allocator()), asked() - 1 - movedBy() });
+    defer testing.allocator.free(question);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try symbolizer.answer(question, &out.writer);
+    const first = try testing.allocator.dupe(u8, out.written());
+    defer testing.allocator.free(first);
+    try testing.expect(std.mem.indexOf(u8, first, "tools/symbolizer.zig:") != null);
+    const before = counting.allocations;
+    for (0..100) |_| {
+        out.clearRetainingCapacity();
+        try symbolizer.answer(question, &out.writer);
+        try testing.expectEqualStrings(first, out.written());
+    }
+    try testing.expectEqual(before, counting.allocations);
 }
 
 test "demangled: a C++ name as the suppressions have it, a name of Zig's as it is" {

@@ -4,8 +4,9 @@ const std = @import("std");
 const runner_build_mode = @import("tests/wpt_runner/build_mode.zig");
 /// Which tests/<dir>/ directories hold tests no suite runs, std-only and
 /// pinned by `zig build test` (`checkEveryTestDirectoryIsASuite`).
-const program_in_parts = @import("tools/llvm_parts/program_in_parts.zig");
 const test_suites = @import("tools/test_suites.zig");
+/// A Debug program that LLVM gets in parts, each in a process of its own (`compileInParts`).
+const program_in_parts = @import("tools/llvm_parts/program_in_parts.zig");
 
 /// THE BUILD SIDE OF THE ENGINE PROTOCOL (docs/engine-protocol.md, 7b): an engine adapter's build options, its
 /// sources and its link inputs are declared by the adapter, in its own build file, never here (the user,
@@ -1498,6 +1499,7 @@ fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.E
         if (!engine.isLinkedInto(root) and program.generated_llvm_bc == .none) continue;
         if (graph.moduleAt(root, "src/dom/root.zig") == null) continue;
         const names = root.strip != true;
+        const target = root.resolved_target.?.result;
         const megabytes: u64 = if (std.mem.endsWith(u8, program.name, "-alone"))
             // An empty test file: only the start of a program.
             2_000
@@ -1506,7 +1508,12 @@ fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.E
         else if (program.generated_bin == .none and program.generated_llvm_bc == .none)
             3_500 // its analysis alone
         else if ((root.optimize orelse .debug) != .debug)
-            if (names) 24_000 else 13_000
+            if (!names)
+                13_000
+            else if (program.kind != .lib)
+                24_000
+                // LLVM makes a release's library here, and not at a link.
+            else if (target.ofmt == .elf and target.cpu.arch == .aarch64) 41_000 else 31_000
         else if (program_in_parts.byLlvm(program))
             if (names) 18_000 else 13_000
         else if (program.kind == .lib)
@@ -1888,16 +1895,16 @@ fn checkCrossLinks(b: *std.Build, check: *std.Build.Step, roots: []const []const
         };
         const query = (compile.root_module.resolved_target orelse continue).query;
         if (framework) |name| if (links and !says_where and !query.isNativeOs())
-            lost.print(b.allocator, "\n  {s} ({t}-{t}) asks for {s}", .{ compile.name, target.cpu.arch, target.os.tag, name }) catch @panic("OOM");
+            lost.print(b.allocator, "\n  {s} ({s}) asks for {s}", .{ compile.name, target.zigTriple(b.allocator) catch @panic("OOM"), name }) catch @panic("OOM");
     }
     if (lost.items.len > 0) check.dependOn(&b.addFail(b.fmt(
-        "check-cross-links: a program in the release steps' graph asks for a system framework, and no module of it says where that is: a build for another target cannot link it (give a module of it what `platform_build.prepareC` has for the target):{s}",
+        "check-cross-links: a program asks for a system framework, and no module of it says where that is: a build for another target cannot link it (give a module of it what `platform_build.prepareC` has for the target):{s}",
         .{lost.items},
     )).step);
     if (absent.items.len > 0 or programs == 0) {
-        check.dependOn(&b.addFail(b.fmt("check-cross-links: the release steps reach no program in this configuration{s}{s}{s}, so it would prove nothing - is the engine unavailable for -Dtarget?", .{ if (absent.items.len > 0) " (absent:" else "", absent.items, if (absent.items.len > 0) ")" else "" })).step);
+        check.dependOn(&b.addFail(b.fmt("check-cross-links: the steps reach no program in this configuration{s}{s}{s}, so it would prove nothing - is the engine unavailable for -Dtarget?", .{ if (absent.items.len > 0) " (absent:" else "", absent.items, if (absent.items.len > 0) ")" else "" })).step);
     } else if (count > 0) check.dependOn(&b.addFail(b.fmt(
-        "check-cross-links: {d} link(s) of an artifact built for another target in the release steps' graph: a program links only artifacts of its own CPU architecture and OS, and a cross build cannot link the rest (lane infra1, queue 244):{s}",
+        "check-cross-links: {d} link(s) of an artifact built for another target: a program links only artifacts of its own CPU architecture and OS, and a cross build cannot link the rest (lane infra1, queue 244):{s}",
         .{ count, problems.items },
     )).step);
 }
@@ -3726,7 +3733,7 @@ pub fn build(b: *std.Build) void {
     const strip_programs_option = b.option(
         bool,
         "strip-programs",
-        "Build the programs that run Crane without debug information: crane, crane-release, wpt-runner, wpt-runner-bug-finding, gc-bench, crane-webdriver, and crane-lib. The compiler does much less work in much less memory (GitHub #1453). A crash's trace is then bare addresses: build the commit with -Dstrip-programs=false to have the names (docs/building.md, \"A crash of a stripped program\"). Never for what ships, nor to count what ships with: the machine code is not quite the same (default: true for a Debug build where LLVM makes its code, every target but x86-64; else false)",
+        "Build the programs that run Crane without debug information: crane, crane-release, wpt-runner, wpt-runner-bug-finding, gc-bench, crane-webdriver, and crane-lib. The compiler does much less work in much less memory (GitHub #1453). A crash's trace is then bare addresses: build the commit with -Dstrip-programs=false to have the names (docs/building.md, \"A crash of a stripped program\"). Never for what ships, nor to count what ships with: the machine code is not quite the same (default: true for a Debug build of every target but x86-64 with ELF files, where the compiler has a back end of its own; else false)",
     );
     const strip_programs = strip_programs_option == true and !sanitize_thread_option;
     const debug_through_llvm = optimize == .debug and program_in_parts.llvmMakesDebugFor(target.result);
@@ -4186,7 +4193,7 @@ pub fn build(b: *std.Build) void {
     // `test-launch` runs the test executables alone, without the lints and
     // checks `test` adds; -Dspec and -Dtest-file select them for both.
     const launch: *const TestLaunch = launch: {
-        const strip_tests = b.option(bool, "strip-tests", "Build every test executable without debug information: a third of the size and less memory to compile; a failure's trace has no line numbers: build its file alone with them, -Dtest-file=<file> -Dstrip-tests=false (not with -Dsanitize-thread; default: true for a Debug build where LLVM makes its code, every target but x86-64; else false)") orelse (debug_through_llvm and !sanitize_thread_option);
+        const strip_tests = b.option(bool, "strip-tests", "Build every test executable without debug information: a third of the size and less memory to compile; a failure's trace has no line numbers: build its file alone with them, -Dtest-file=<file> -Dstrip-tests=false (not with -Dsanitize-thread; default: true for a Debug build of every target but x86-64 with ELF files, where the compiler has a back end of its own; else false)") orelse (debug_through_llvm and !sanitize_thread_option);
         const many_browsers = b.option(bool, "many-browsers", "The many-Browsers variant: every test runs beside a second, busy Browser on another thread of its process (suites that link the engine)") orelse false;
         const held_loop = b.option(u32, "held-loop", "The held-loop variant: each call that turns a Browser's event loop loses its own time before its first turn, this many milliseconds at most, as on a machine that has none to spare (500 finds every test that reads an answer after a fixed time; suites with a Browser)");
         const test_log_level = b.option(std.log.Level, "test-log-level", "The test executables' log level: compiled and printed while a test runs (default: compiled at info, printed at warn; debug for a local diagnosis)");
@@ -7671,7 +7678,7 @@ pub fn build(b: *std.Build) void {
     // ========================================================================
     // A Debug program through LLVM in parts
     // ========================================================================
-    const llvm_parts = b.option(u32, "llvm-parts", "In how many parts LLVM gets a Debug program with the browser in it, each in a process of its own (default 4; 0: the compiler gives it the whole program, as it does everywhere else). Only where LLVM makes the code of a Debug build: everywhere but on x86-64 with debug information and without -Dsanitize-thread") orelse 4;
+    const llvm_parts = b.option(u32, "llvm-parts", "In how many parts LLVM gets a Debug program with the browser in it, each in a process of its own (default 4; 0: the compiler gives it the whole program, as it does everywhere else). Only where LLVM makes the code of a Debug build: everywhere but in an x86-64 ELF program with debug information and without -Dsanitize-thread") orelse 4;
     const llvm_parts_module = b.createModule(.{
         .root_source_file = b.path("tools/llvm_parts/main.zig"),
         .target = b.graph.host,
@@ -10090,7 +10097,7 @@ pub fn build(b: *std.Build) void {
 
     // A cross build's graph, read here, once every step exists, and made
     // after the loop above so that it compiles nothing (checkCrossLinks).
-    checkCrossLinks(b, b.step("check-cross-links", "Fail when a program the release steps reach links an artifact built for another CPU architecture or OS, or asks for a system framework that it would not find: configure a release target with -Dtarget, -Dcpu and the nightly's emulator flag (tools/release/targets.zig checkArgs; nothing is compiled)"), &.{ "crane-release", "crane-lib-release" });
+    checkCrossLinks(b, b.step("check-cross-links", "Fail when a program that the release steps or `crane` reach links an artifact built for another CPU architecture or OS, or asks for a system framework that it would not find: configure a release target with -Dtarget, -Dcpu and the nightly's emulator flag (tools/release/targets.zig checkArgs; nothing is compiled)"), &.{ "crane-release", "crane-lib-release", "crane" });
 }
 
 /// The mode and C sanitizer one part of a build compiles its C with (null:
