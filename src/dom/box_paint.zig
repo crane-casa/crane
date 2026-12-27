@@ -14,6 +14,7 @@ const canvas_path = @import("canvas_path.zig");
 const clip_shapes = @import("clip_shapes.zig");
 const control_paint = @import("control_paint.zig");
 const element_data = @import("element_data.zig");
+const highlight_paint = @import("highlight_paint.zig");
 const html_pseudo_classes = @import("html_pseudo_classes.zig");
 const image_sources = @import("image_sources.zig");
 const node_holds = @import("node_holds.zig");
@@ -57,6 +58,8 @@ pub const Picturing = struct {
     brought: std.AutoHashMapUnmanaged(*const anyopaque, ?*available_images.Image) = .empty,
     /// The texts of each document's list items.
     counted: std.AutoHashMapUnmanaged(*Instance, ?*generated_text.GeneratedText) = .empty,
+    /// What is highlighted in each document.
+    highlighted: std.AutoHashMapUnmanaged(*Instance, highlight_paint.Highlights) = .empty,
     lines: std.ArrayList(platform.TextLine) = .empty,
     shadows: std.ArrayList(platform.TextShadow) = .empty,
 
@@ -656,6 +659,67 @@ pub fn textLook(source: *Source, picturing: *Picturing, scratch: Allocator, elem
         out.line_count = @intCast(picturing.lines.items.len);
     }
     return true;
+}
+
+/// The parts of `text`, a Text in `element`, that are highlighted (highlight_paint.zig), each with all that is on it: the backgrounds one on another, the colour of the uppermost
+/// that has one, and the lines and the shadows of every one (CSS Pseudo 4 3.6).
+pub fn textParts(source: *Source, picturing: *Picturing, scratch: Allocator, element: *Instance, text: *NodeBase, out: *platform.TextLook) Error!void {
+    const document = documentOf(element) orelse return;
+    const entry = try picturing.highlighted.getOrPut(picturing.keep, document);
+    if (!entry.found_existing) entry.value_ptr.* = try .of(picturing.keep, document);
+    const all = entry.value_ptr;
+    const marks = all.partsOf(text);
+    if (marks.len == 0) return;
+    var edges: std.ArrayList(u32) = .empty;
+    for (marks) |*mark| try edges.appendSlice(scratch, &.{ mark.from, mark.to });
+    std.mem.sortUnstable(u32, edges.items, {}, std.sort.asc(u32));
+    const styles = try scratch.alloc(?style_engine.HeldStyle, all.layers.items.len);
+    @memset(styles, null);
+    defer for (styles) |held| if (held) |own| own.release();
+    for (marks) |*mark| if (styles[mark.layer] == null) {
+        styles[mark.layer] = try source.readStyleOf(element, all.layers.items[mark.layer].name);
+    };
+    var parts: std.ArrayList(platform.TextPart) = .empty;
+    for (edges.items[0 .. edges.items.len - 1], edges.items[1..]) |from, to| {
+        if (from == to) continue;
+        var part: platform.TextPart = .{ .from = from, .to = to, .look = out.* };
+        var any = false;
+        picturing.lines.clearRetainingCapacity();
+        var shadows: std.ArrayList(platform.TextShadow) = .empty;
+        for (all.layers.items, styles, 0..) |*layer, held, i| {
+            for (marks) |*mark| {
+                if (mark.layer == i and mark.from <= from and mark.to >= to) break;
+            } else continue;
+            any = true;
+            const style = (held orelse continue).style;
+            var background = box_picture.color.used(style, .background_color);
+            // (What no rule says anything of is as light blue as on macOS in every browser, and its letters as they are: Linux has them white on a darker one.)
+            if (layer.is_selection and !style_engine.stylesHighlight(document, "selection")) background = .{ .red = 0.2, .green = 0.5, .blue = 1, .alpha = 0.35 };
+            part.background = over(background, part.background);
+            if (!style.flags.highlight_current_color) part.look.color = box_picture.color.used(style, ._webkit_text_fill_color);
+            try addLines(picturing, scratch, style);
+            try shadowsOf(picturing, scratch, style);
+            try shadows.appendSlice(scratch, picturing.shadows.items);
+        }
+        if (!any) continue;
+        const lines = try picturing.keep.dupe(platform.TextLine, picturing.lines.items);
+        part.look.lines = lines.ptr;
+        part.look.line_count = @intCast(lines.len);
+        const thrown = try picturing.keep.dupe(platform.TextShadow, shadows.items);
+        part.look.shadows = thrown.ptr;
+        part.look.shadow_count = @intCast(thrown.len);
+        try parts.append(picturing.keep, part);
+    }
+    out.parts = parts.items.ptr;
+    out.part_count = @intCast(parts.items.len);
+}
+
+/// `color` on `under`.
+fn over(color: dl.Color, under: dl.Color) dl.Color {
+    const alpha = color.alpha + under.alpha * (1 - color.alpha);
+    if (alpha <= 0) return color;
+    const rest = under.alpha * (1 - color.alpha);
+    return .{ .red = (color.red * color.alpha + under.red * rest) / alpha, .green = (color.green * color.alpha + under.green * rest) / alpha, .blue = (color.blue * color.alpha + under.blue * rest) / alpha, .alpha = alpha };
 }
 
 /// What control `element` says, in the colour that it says it in (LayoutSource.controlLabel): false where it says nothing. `into` has the text.

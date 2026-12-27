@@ -1516,6 +1516,15 @@ pub const Contents = struct {
         return out;
     }
 
+    /// Whether a rule here is for the pseudo-element `name`.
+    pub fn stylesPseudo(self: *const Contents, name: []const u8) bool {
+        const b = &self.buckets;
+        for ([_][]const u32{ b.pseudo.items, b.slotted.items, b.part.items }) |indices| for (indices) |index| {
+            if (std.ascii.eqlIgnoreCase(self.rules.items[index].pseudo orelse continue, name)) return true;
+        };
+        return false;
+    }
+
     fn givesMarkersLetters(self: *const Contents) bool {
         const b = &self.buckets;
         for ([_][]const u32{ b.pseudo.items, b.slotted.items, b.part.items }) |indices| for (indices) |index| {

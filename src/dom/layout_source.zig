@@ -1656,7 +1656,16 @@ fn textLook(context: ?*anyopaque, id: LayoutNode, out: *platform.TextLook) callc
     const element = if (base.node_type == NodeBase.ELEMENT_NODE) resolved.node else source.elementAround(resolved.node) orelse return false;
     var arena: std.heap.ArenaAllocator = .init(source.allocator);
     defer arena.deinit();
-    return box_paint.textLook(source, picturing, arena.allocator(), element, if (resolved.pseudo == .none) null else pseudoName(resolved.pseudo), out) catch false;
+    const is_seen = box_paint.textLook(source, picturing, arena.allocator(), element, if (resolved.pseudo == .none) null else pseudoName(resolved.pseudo), out) catch return false;
+    if (is_seen and base.node_type != NodeBase.ELEMENT_NODE) {
+        // (The next read has the room of its lines and its shadows.)
+        const lines = picturing.keep.dupe(platform.TextLine, if (out.lines) |lines| lines[0..out.line_count] else &.{}) catch return false;
+        const thrown = picturing.keep.dupe(platform.TextShadow, if (out.shadows) |its| its[0..out.shadow_count] else &.{}) catch return false;
+        out.lines = lines.ptr;
+        out.shadows = thrown.ptr;
+        box_paint.textParts(source, picturing, arena.allocator(), element, base, out) catch return false;
+    }
+    return is_seen;
 }
 
 /// The ::marker of a list item (LayoutSource.markerOf).

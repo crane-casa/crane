@@ -581,7 +581,21 @@ pub const Painter = struct {
         var look: platform.TextLook = .{};
         const node = self.whoSays(index);
         if (self.reader.source.textLook) |ask_look| if (!ask_look(self.reader.source.context, node, &look)) return;
+        if (look.part_count != 0) try self.highlighted(&text, &font, look.parts.?[0..look.part_count]);
         return self.text.write(&text, &font, box.style, &look);
+    }
+
+    /// The backgrounds of the parts of a text that are highlighted: as high as its letters are, as an inline box's is.
+    fn highlighted(self: *Painter, text: *const page_text.Drawn, font: *const text_metrics.Font, parts: []const platform.TextPart) Error!void {
+        for (parts) |*part| {
+            if (part.background.alpha == 0) continue;
+            for (text.lines) |*line| {
+                const from, const to = .{ @max(part.from, line.first), @min(part.to, line.last) };
+                if (from >= to) continue;
+                const edges = text.edgesOn(line, from, to);
+                try self.to.add(.fill_rect, .{ .rect = rectOf(.{ .x = edges[0], .y = line.top + line.baseline - font.ascent(), .width = edges[1] - edges[0], .height = font.ascent() + font.descent() }), .paint = .of(part.background) });
+            }
+        }
     }
 
     /// Whose style the letters of text box `index` have: a Text's, or the element's or the pseudo-element's that they were generated for.

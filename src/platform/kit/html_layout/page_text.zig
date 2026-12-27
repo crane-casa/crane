@@ -1097,6 +1097,13 @@ pub const Drawn = struct {
         return .{ .text = .same(shown), .style = style, .lines = line[0..1] };
     }
 
+    /// From where to where on `line` what is from `from` to `to` in the text stands.
+    pub fn edgesOn(self: *const Drawn, line: *const Line, from: usize, to: usize) [2]f64 {
+        const a = edgeOn(line, self.style, self.text, from);
+        const b = edgeOn(line, self.style, self.text, to);
+        return .{ @min(a, b), @max(a, b) };
+    }
+
     pub fn next(self: *Drawn) ?Letter {
         while (true) {
             if (self.line == self.lines.len) return null;

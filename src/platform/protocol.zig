@@ -3138,6 +3138,9 @@ pub const TextLook = extern struct {
     /// (`block-ellipsis`, `-webkit-line-clamp`).
     ends_cut: bool = false,
     ends_clamped: bool = false,
+    part_count: u32 = 0,
+    /// Its parts that are seen in another look, each somewhere else (CSS Pseudo 4 3, "highlight pseudo-elements"): what is selected, and what a script highlights.
+    parts: ?[*]const TextPart = null,
 
     pub const Gaps = enum(u8) {
         none,
@@ -3147,6 +3150,9 @@ pub const TextLook = extern struct {
         _,
     };
 };
+
+/// A part of a text, from one of its bytes to another one, on a background of its own.
+pub const TextPart = extern struct { from: u32, to: u32, background: display_list.Color = display_list.Color.black.withAlpha(0), look: TextLook = .{} };
 
 pub const TextLine = extern struct {
     where: Where,

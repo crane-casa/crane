@@ -1,0 +1,141 @@
+//! Which parts of a text are seen in another look: those that a script highlights (CSS Custom Highlight API 1 4), and what is selected (CSS Pseudo 4 3).
+//!
+//! Which ranges there are is asked once for a picture of a document, and each is walked from its beginning to its end: a page with ten thousand texts and one range asks nothing of the others.
+
+const std = @import("std");
+const css = @import("css");
+const engine = @import("engine");
+const interfaces = @import("interfaces");
+const platform = @import("platform");
+const runtime = @import("runtime");
+const bridge = @import("instance_bridge.zig");
+const character_data = @import("character_data.zig");
+const range_boundaries = @import("range_boundaries.zig");
+const NodeBase = @import("node_base.zig").NodeBase;
+
+const Allocator = std.mem.Allocator;
+const Instance = runtime.Instance;
+
+/// The highlights of a document, from the lowest up, and which parts of its texts have each.
+pub const Highlights = struct {
+    allocator: Allocator,
+    layers: std.ArrayList(Layer) = .empty,
+    texts: std.AutoHashMapUnmanaged(*const NodeBase, std.ArrayList(Part)) = .empty,
+
+    pub const Layer = struct {
+        /// The pseudo-element, as the style engine names it.
+        name: []const u8,
+        is_selection: bool = false,
+        priority: i32 = 0,
+    };
+
+    /// Of the text's bytes.
+    pub const Part = struct { layer: u32, from: u32, to: u32 };
+
+    /// Everything is `allocator`'s, who frees it all at once.
+    pub fn of(allocator: Allocator, document: *Instance) Allocator.Error!Highlights {
+        var out: Highlights = .{ .allocator = allocator };
+        try out.addCustom(document);
+        try out.addSelection(document);
+        return out;
+    }
+
+    pub fn partsOf(self: *const Highlights, text: *const NodeBase) []const Part {
+        return (self.texts.get(text) orelse return &.{}).items;
+    }
+
+    fn addCustom(self: *Highlights, document: *Instance) Allocator.Error!void {
+        const registry = registryOf(document) orelse return;
+        const entries = interfaces.HighlightRegistry.maplikeEntries(registry) orelse return;
+        const Named = struct { name: []const u8, highlight: *Instance, priority: i32 };
+        var all: std.ArrayList(Named) = .empty;
+        var at: u64 = 0;
+        while (entries.after(at)) |entry| {
+            at = entry.sequence;
+            const highlight: *Instance = @ptrCast(@alignCast(entry.value));
+            const own: Named = .{ .name = try std.fmt.allocPrint(self.allocator, "highlight({s})", .{entry.key}), .highlight = highlight, .priority = interfaces.Highlight.get_priority(highlight) catch 0 };
+            // 4.2: "higher priority on top", and of one priority the one that was registered last.
+            var place = all.items.len;
+            while (place != 0 and all.items[place - 1].priority > own.priority) place -= 1;
+            try all.insert(self.allocator, place, own);
+        }
+        for (all.items) |*one| {
+            const layer: u32 = @intCast(self.layers.items.len);
+            try self.layers.append(self.allocator, .{ .name = one.name, .priority = one.priority });
+            const ranges = interfaces.Highlight.setlikeEntries(one.highlight) orelse continue;
+            var range: u64 = 0;
+            while (ranges.after(range)) |entry| {
+                range = entry.sequence;
+                try self.addRange(document, layer, range_boundaries.of(@ptrCast(@alignCast(entry.value))) orelse continue);
+            }
+        }
+    }
+
+    fn addSelection(self: *Highlights, document: *Instance) Allocator.Error!void {
+        const selection = (interfaces.Document.call_getSelection(document) catch return) orelse return;
+        if ((interfaces.Selection.get_rangeCount(selection) catch 0) == 0) return;
+        const range = interfaces.Selection.call_getRangeAt(selection, 0) catch return;
+        const bounds = range_boundaries.of(range) orelse return;
+        if (bounds.start_container == bounds.end_container and bounds.start_offset == bounds.end_offset) return;
+        const layer: u32 = @intCast(self.layers.items.len);
+        try self.layers.append(self.allocator, .{ .name = "selection", .is_selection = true });
+        try self.addRange(document, layer, bounds);
+    }
+
+    fn addRange(self: *Highlights, document: *Instance, layer: u32, bounds: range_boundaries.Boundaries) Allocator.Error!void {
+        const first = bridge.getNodeBase(bounds.start_container) orelse return;
+        const last = bridge.getNodeBase(bounds.end_container) orelse return;
+        const root = first.getRoot();
+        if (root != last.getRoot()) return;
+        if (first.documentBase() != bridge.getNodeBase(document)) return;
+        // What comes behind the range in the tree; null for the end of the tree.
+        const end: ?*NodeBase = if (isText(last)) null else childAt(last, bounds.end_offset) orelse behind(last);
+        var at: ?*NodeBase = if (isText(first)) first else childAt(first, bounds.start_offset) orelse behind(first);
+        while (at) |node| {
+            if (end != null and node == end) return;
+            if (isText(node)) {
+                const data: character_data.Data = .ofLeaf(node);
+                const from = if (node == first) data.position(bounds.start_offset).byte else 0;
+                const to = if (node == last) data.position(bounds.end_offset).byte else data.byteLength();
+                if (from < to) {
+                    const found = try self.texts.getOrPut(self.allocator, node);
+                    if (!found.found_existing) found.value_ptr.* = .empty;
+                    try found.value_ptr.append(self.allocator, .{ .layer = layer, .from = @intCast(from), .to = @intCast(to) });
+                }
+                if (node == last) return;
+            }
+            at = node.firstChild() orelse behind(node);
+        }
+    }
+};
+
+/// The registry of `document`'s window, if a script has asked for it.
+fn registryOf(document: *Instance) ?*Instance {
+    const realm = document.ctx.getRealm() orelse return null;
+    const window: *Instance = @ptrCast(@alignCast(realm.global_object orelse return null));
+    if (window.stateAs(interfaces.Window.State) == null) return null;
+    const held = engine.tracedValue(window, .{ .name = "CSS.highlights" }) orelse return null;
+    defer held.release();
+    return engine.convertToPlatformObject(document.ctx, held.value);
+}
+
+fn isText(node: *const NodeBase) bool {
+    return node.node_type == NodeBase.TEXT_NODE or node.node_type == NodeBase.CDATA_SECTION_NODE;
+}
+
+fn childAt(node: *const NodeBase, index: u32) ?*NodeBase {
+    var at = node.firstChild();
+    var left = index;
+    while (at) |child| : (at = child.next_sibling) {
+        if (left == 0) return child;
+        left -= 1;
+    }
+    return null;
+}
+
+/// What comes in the tree behind `node` and all in it.
+fn behind(node: *NodeBase) ?*NodeBase {
+    var at: ?*NodeBase = node;
+    while (at) |one| : (at = one.parent_node) if (one.next_sibling) |next| return next;
+    return null;
+}

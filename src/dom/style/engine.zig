@@ -2317,6 +2317,14 @@ pub const StyleEngine = struct {
         return false;
     }
 
+    /// Whether a rule of the document's sheets is for the highlight pseudo-element `name`.
+    fn stylesPseudo(self: *const StyleEngine, name: []const u8) bool {
+        const active = if (self.active) |*a| a else return false;
+        for (active.sheets.items) |*s| if (s.contents.stylesPseudo(name)) return true;
+        for (active.scopes.values()) |*scope| for (scope.sheets.items) |*s| if (s.contents.stylesPseudo(name)) return true;
+        return false;
+    }
+
     /// The images and fonts that the styles name may be others, whichever style:
     /// a sheet's @font-face rules came or went too.
     fn resourcesChanged(self: *StyleEngine) void {
@@ -6565,6 +6573,11 @@ fn isHighlightPseudo(p: []const u8) bool {
         if (std.mem.eql(u8, p, name)) return true;
     }
     return std.mem.startsWith(u8, p, "highlight(");
+}
+
+/// Whether a rule of `document`'s sheets is for its highlight pseudo-element `name`.
+pub fn stylesHighlight(document: *runtime.Instance, name: []const u8) bool {
+    return (hooks.engineOf(document) orelse return false).stylesPseudo(name);
 }
 
 /// The flat-tree parent element of `node` (whose own style its lineage
