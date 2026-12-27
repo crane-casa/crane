@@ -11,8 +11,8 @@ const instruction_count = @import("instruction_count");
 const Encoding = encoding.Encoding;
 const all = blk: {
     var list: []const *const Encoding = &.{};
-    for (@typeInfo(encoding.encoding).@"struct".decls) |decl| {
-        const value = &@field(encoding.encoding, decl.name);
+    for (@typeInfo(encoding.encoding).@"struct".decl_names) |name| {
+        const value = &@field(encoding.encoding, name);
         if (@TypeOf(value) == *const Encoding) list = list ++ .{value};
     }
     break :blk list;
