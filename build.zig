@@ -1888,7 +1888,7 @@ fn checkCrossLinks(b: *std.Build, check: *std.Build.Step, roots: []const []const
         };
         const query = (compile.root_module.resolved_target orelse continue).query;
         if (framework) |name| if (links and !says_where and !query.isNativeOs())
-            lost.print(b.allocator, "\n  {s} ({t}-{t}) asks for {s}", .{ compile.name, target.cpu.arch, target.os.tag, name }) catch @panic("OOM");
+            lost.print(b.allocator, "\n  {s} ({s}) asks for {s}", .{ compile.name, target.zigTriple(b.allocator) catch @panic("OOM"), name }) catch @panic("OOM");
     }
     if (lost.items.len > 0) check.dependOn(&b.addFail(b.fmt(
         "check-cross-links: a program asks for a system framework, and no module of it says where that is: a build for another target cannot link it (give a module of it what `platform_build.prepareC` has for the target):{s}",
