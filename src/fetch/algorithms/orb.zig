@@ -330,9 +330,9 @@ pub fn checkWholeBody(allocator: Allocator, request: *const InternalRequest, res
     const chosen = try stepFifteenEncoding(allocator, request, response);
     // 10. Let sourceText be the result of decoding responseBodyBytes given
     //     encoding.
-    const source_text = try decode(allocator, bytes, chosen);
-    defer allocator.free(source_text);
-    return answerSourceText(allocator, source_text, parser);
+    const source_text = try encoding.text.of(allocator, bytes, chosen);
+    defer source_text.deinit(allocator);
+    return answerSourceText(allocator, source_text.chars, parser);
 }
 
 /// Step 15's steps 8-9: "Let potentialMIMETypeForEncoding be the result of
@@ -401,7 +401,7 @@ pub fn checkWhole(allocator: Allocator, request: *const InternalRequest, respons
 /// note on the PR:
 /// https://github.com/whatwg/fetch/pull/1755#issuecomment-7824812435).
 ///
-/// The text is decoded as it comes - the same text `decode` makes of the
+/// The text is decoded as it comes - the same text "decode" makes of the
 /// whole body - and handed to the parse in pieces of at most
 /// `stream_chunk_limit` bytes. Past the process's bound on streaming parses
 /// (Busy) the text waits and is handed over when a parse is free; with none
@@ -419,10 +419,9 @@ pub const WholeBody = struct {
     /// The encoding (steps 8-9), until a byte order mark replaces it.
     chosen: *const encoding.Encoding,
     /// Made once BOM sniffing has its bytes.
-    decoder: ?encoding.Decoder = null,
+    decoder: ?encoding.text.Stream = null,
     /// Bytes of `raw` the decoder has taken.
     decoded: usize = 0,
-    pending_high: ?u16 = null,
     /// Bytes of `text` the parse has.
     pushed: usize = 0,
     stream: ?*anyopaque = null,
@@ -557,7 +556,7 @@ pub const WholeBody = struct {
 
     /// Step 15.10, "decode", on the bytes so far: BOM sniffing once it has
     /// its bytes (or the body ended), then the decoder, its state carried from
-    /// one piece to the next - the text `decode` makes of the whole body.
+    /// one piece to the next - the text it makes of the whole body.
     fn decodeMore(self: *WholeBody, last: bool) Allocator.Error!void {
         const raw = self.raw.items;
         if (self.decoder == null) {
@@ -572,22 +571,11 @@ pub const WholeBody = struct {
                 };
                 self.decoded = encoding.bom.length(found);
             }
-            self.decoder = self.chosen.newDecoder();
+            self.decoder = .init(self.chosen);
         }
-        var units: [4096]u16 = undefined;
-        while (true) {
-            const result = self.decoder.?.decodeReplacement(raw[self.decoded..], &units, last);
-            self.decoded += result.bytes_consumed;
-            try appendUtf16(self.allocator, &self.text, units[0..result.code_units_written], &self.pending_high);
-            switch (result.status) {
-                .output_full => continue,
-                .input_empty, .malformed => break,
-            }
-        }
-        if (last and self.pending_high != null) {
-            self.pending_high = null;
-            try self.text.appendSlice(self.allocator, "\u{FFFD}");
-        }
+        const more = raw[self.decoded..];
+        self.decoded = raw.len;
+        try self.decoder.?.decodeInto(self.allocator, &self.text, more, last);
     }
 };
 
@@ -868,71 +856,6 @@ pub fn legacyExtractAnEncoding(mime_type: ?*const mimesniff.MimeType, fallback: 
     // 4. If tentativeEncoding is failure, then return fallbackEncoding.
     // 5. Return tentativeEncoding.
     return encoding.getEncoding(label[0..value.len]) orelse fallback;
-}
-
-/// Encoding "decode" of `bytes` with `fallback`, to UTF-8 (OWNED): a byte
-/// order mark chooses the encoding and is removed, errors become U+FFFD.
-pub fn decode(allocator: Allocator, bytes: []const u8, fallback: *const encoding.Encoding) Allocator.Error![]u8 {
-    var chosen = fallback;
-    var input = bytes;
-    // 1-2. BOM sniffing: a BOM's encoding, its bytes read.
-    if (encoding.bom.sniff(bytes)) |found| {
-        chosen = switch (found) {
-            .utf8 => encoding.UTF_8,
-            .utf16be => &encoding.encoding.UTF_16BE,
-            .utf16le => &encoding.encoding.UTF_16LE,
-        };
-        input = bytes[encoding.bom.length(found)..];
-    }
-    // Valid UTF-8 decodes to itself.
-    if (chosen == encoding.UTF_8 and std.unicode.utf8ValidateSlice(input)) return allocator.dupe(u8, input);
-    // 3. Process a queue with encoding's decoder, ioQueue, output and
-    //    "replacement".
-    var out: std.ArrayListUnmanaged(u8) = .empty;
-    errdefer out.deinit(allocator);
-    try out.ensureTotalCapacity(allocator, input.len + input.len / 2);
-    var decoder = chosen.newDecoder();
-    var units: [4096]u16 = undefined;
-    var pending_high: ?u16 = null;
-    var position: usize = 0;
-    while (true) {
-        const result = decoder.decodeReplacement(input[position..], &units, true);
-        position += result.bytes_consumed;
-        try appendUtf16(allocator, &out, units[0..result.code_units_written], &pending_high);
-        switch (result.status) {
-            .input_empty => break,
-            .output_full => continue,
-            // decodeReplacement reports malformed only when it cannot make
-            // progress; what it decoded so far stands.
-            .malformed => break,
-        }
-    }
-    if (pending_high != null) try out.appendSlice(allocator, "\u{FFFD}");
-    return out.toOwnedSlice(allocator);
-}
-
-/// Append UTF-16 `units` to `out` as UTF-8, joining surrogate pairs (across
-/// calls too, through `pending_high`); a lone surrogate is U+FFFD.
-fn appendUtf16(allocator: Allocator, out: *std.ArrayListUnmanaged(u8), units: []const u16, pending_high: *?u16) Allocator.Error!void {
-    for (units) |unit| {
-        var cp: u21 = unit;
-        if (pending_high.*) |high| {
-            pending_high.* = null;
-            if (unit >= 0xDC00 and unit <= 0xDFFF) {
-                cp = 0x10000 + ((@as(u21, high) - 0xD800) << 10) + (unit - 0xDC00);
-            } else {
-                try out.appendSlice(allocator, "\u{FFFD}");
-            }
-        }
-        if (cp >= 0xD800 and cp <= 0xDBFF) {
-            pending_high.* = unit;
-            continue;
-        }
-        if (cp >= 0xDC00 and cp <= 0xDFFF) cp = 0xFFFD;
-        var buf: [4]u8 = undefined;
-        const n = std.unicode.utf8Encode(cp, &buf) catch |err| invariant.unexpected(err, @src());
-        try out.appendSlice(allocator, buf[0..n]);
-    }
 }
 
 /// Whether `text` (UTF-8) is a valid JSON text (ECMA-404): what
