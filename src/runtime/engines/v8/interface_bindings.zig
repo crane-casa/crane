@@ -678,7 +678,12 @@ pub fn installExposedConstructs(comptime scope: helpers.GlobalScope, global_temp
 /// secure_context, recorded before this). A realm that is not one never has
 /// them - nothing is installed and then hidden.
 pub fn installConditionalConstructs(comptime scope: helpers.GlobalScope, context: *v8.Context) void {
-    if (!interface_mod.realmIsSecureContext(context)) return;
+    if (interface_mod.realmIsSecureContext(context)) installSecureConstructs(scope, context);
+}
+
+/// Those constructs, on the global of a context of a secure page: the snapshot
+/// generator's too, where no realm says so.
+pub fn installSecureConstructs(comptime scope: helpers.GlobalScope, context: *v8.Context) void {
     // realm-global: the realm is being made: its WindowProxy is its own
     const global = v8.v8_Context_Global(context) orelse return;
     defer v8.v8_Object_Dispose(global);

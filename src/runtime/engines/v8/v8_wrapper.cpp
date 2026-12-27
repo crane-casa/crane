@@ -22056,6 +22056,28 @@ bool v8_Object_DefineAccessor(Global<Object>* object, Global<Context>* context, 
     return object->Get(isolate)->DefineProperty(ctx, name, desc).FromMaybe(false);
 }
 
+/// The same two for every object made from `object_template` (BORROWED), a global
+/// among them, and of every realm: each realm's object has a function of its own,
+/// an accessor's from the moment that something reads the accessor itself. They
+/// come with the startup data where the template does.
+void v8_ObjectTemplate_DefineOperation(Global<ObjectTemplate>* object_template, const MemberFunction* member, int attributes) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<String> name;
+    Local<FunctionTemplate> function;
+    if (memberTemplate(isolate, member, &function, &name)) object_template->Get(isolate)->Set(name, function, static_cast<PropertyAttribute>(attributes));
+}
+
+void v8_ObjectTemplate_DefineAccessor(Global<ObjectTemplate>* object_template, const MemberFunction* getter, const MemberFunction* setter, int attributes) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<String> name, setter_name;
+    Local<FunctionTemplate> getter_function, setter_function;
+    if (!memberTemplate(isolate, getter, &getter_function, &name)) return;
+    if (setter && !memberTemplate(isolate, setter, &setter_function, &setter_name)) return;
+    object_template->Get(isolate)->SetAccessorProperty(name, getter_function, setter_function, static_cast<PropertyAttribute>(attributes));
+}
+
 /// sizeof and offsets of MemberFunction, which ffi.zig mirrors, for its test.
 void v8_MemberFunction_Layout(size_t* out) {
     out[0] = sizeof(MemberFunction);
@@ -24791,10 +24813,10 @@ Isolate* v8_Isolate_NewFromSnapshotWithOptions(
     return isolate;
 }
 
-/// A context restored from the snapshot's context 0 - the Window context the
-/// generator added (AddContext), with its global proxy and every WebIDL
-/// interface - or null when it cannot be: an isolate made without the
-/// snapshot (it has no context 0), a null isolate, or a failed
+/// A context restored from the snapshot's context `index` - one of the Window
+/// contexts the generator added (AddContext; snapshot_maker.zig), with its global
+/// proxy and all of its WebIDL members - or null when it cannot be: an isolate
+/// made without the snapshot (it has no such context), a null isolate, or a failed
 /// deserialization. Says nothing: the caller decides whether that matters and
 /// logs it (protocol_realms builds the realm afresh, at debug). It printed
 /// seven unguarded stderr lines per failure - every iframe and popup realm of
@@ -24804,7 +24826,7 @@ Isolate* v8_Isolate_NewFromSnapshotWithOptions(
 ///
 /// @param isolate - Isolate created from v8_Isolate_NewFromSnapshot
 /// @return New context with snapshot state, or null
-Global<Context>* v8_Context_NewFromSnapshot(Isolate* isolate, MicrotaskQueue* microtask_queue) {
+Global<Context>* v8_Context_NewFromSnapshot(Isolate* isolate, size_t index, MicrotaskQueue* microtask_queue) {
     if (!isolate) return nullptr;
     // An isolate made afresh has no context 0 to restore.
     IsolateData* record = isolateData(isolate);
@@ -24816,14 +24838,14 @@ Global<Context>* v8_Context_NewFromSnapshot(Isolate* isolate, MicrotaskQueue* mi
     // A failed deserialization's exception stays here.
     TryCatch try_catch(isolate);
 
-    // Use Context::FromSnapshot(isolate, 0) to retrieve the context that was
+    // Context::FromSnapshot gives back the context that was
     // added via AddContext() during snapshot creation. This preserves the
     // global proxy (unlike the default context from SetDefaultContext).
     // The DeserializeInternalFieldsCallback handles any internal field restoration.
     // `microtask_queue`: its window agent's [window_agent_microtask_queues],
     // or null for the isolate's default.
     MaybeLocal<Context> maybe_context = Context::FromSnapshot(
-        isolate, 0,
+        isolate, index,
         DeserializeInternalFieldsCallback(DeserializeInternalFields, nullptr),
         nullptr, MaybeLocal<Value>(), microtask_queue);
 
@@ -24835,7 +24857,7 @@ Global<Context>* v8_Context_NewFromSnapshot(Isolate* isolate, MicrotaskQueue* mi
     return trackHandle(new Global<Context>(isolate, context));
 }
 
-/// Create a context from the snapshot's context 0 around an EXISTING global
+/// Create a context from the snapshot's context `index` around an EXISTING global
 /// proxy - one whose previous context was detached with
 /// v8_Context_DetachGlobal. The proxy keeps its identity: every reference to
 /// it (iframe.contentWindow, window.open()'s return value, a parent's
@@ -24854,7 +24876,7 @@ Global<Context>* v8_Context_NewFromSnapshot(Isolate* isolate, MicrotaskQueue* mi
 /// @param global_proxy - The detached global proxy to reuse (not consumed)
 /// @return A new context, owned by the caller (dispose with
 ///         v8_Context_Dispose), or null on failure
-Global<Context>* v8_Context_NewFromSnapshotWithGlobal(Isolate* isolate, Global<Object>* global_proxy, MicrotaskQueue* microtask_queue) {
+Global<Context>* v8_Context_NewFromSnapshotWithGlobal(Isolate* isolate, size_t index, Global<Object>* global_proxy, MicrotaskQueue* microtask_queue) {
     if (!isolate || !global_proxy) return nullptr;
 
     Isolate::Scope isolate_scope(isolate);
@@ -24864,7 +24886,7 @@ Global<Context>* v8_Context_NewFromSnapshotWithGlobal(Isolate* isolate, Global<O
     Local<Object> proxy = global_proxy->Get(isolate);
     forgetLastCall(isolate);
     MaybeLocal<Context> maybe_context = Context::FromSnapshot(
-        isolate, 0,
+        isolate, index,
         DeserializeInternalFieldsCallback(DeserializeInternalFields, nullptr),
         nullptr,
         MaybeLocal<Value>(proxy),
