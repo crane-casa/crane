@@ -3427,12 +3427,13 @@ class CraneInSandboxAllocator final : public v8::Allocator {
         if (state_ && !ended_) crane_SandboxAllocator_releaseRetained(state_);
     }
 
- private:
     /// The reservation: 8 GiB of the sandbox's address space, halved down to
     /// 1 GiB while the sandbox has no room - V8's default allocator's sizes
     /// (DefaultInSandboxAllocator::LazyInitialize), so the largest
     /// ArrayBuffer is what it was.
     static constexpr size_t kMaxReservation = size_t{8} << 30;
+
+ private:
     static constexpr size_t kMinReservation = size_t{1} << 30;
     /// sandbox_allocator.zig chunk_size: the reservation's alignment.
     static constexpr size_t kChunkSize = size_t{1} << 20;
@@ -3484,7 +3485,9 @@ class CraneArrayBufferAllocator final : public ArrayBuffer::Allocator {
     void* Allocate(size_t length) override { return memory_->Allocate(length); }
     void* AllocateUninitialized(size_t length) override { return memory_->AllocateUninitialized(length); }
     void Free(void* data, size_t) override { memory_->Free(data); }
-    size_t MaxAllocationSize() const override { return v8_default_->MaxAllocationSize(); }
+    /// No buffer can have more: V8 refuses a larger one at once, and collects the whole heap four times and more
+    /// before it gives up one that this allocator refuses (src/heap/heap.cc AllocateExternalBackingStore).
+    size_t MaxAllocationSize() const override { return std::min(CraneInSandboxAllocator::kMaxReservation, v8_default_->MaxAllocationSize()); }
     /// The sandbox's page allocator, for the stores V8 maps itself
     /// (resizable buffers, wasm memories): V8's own default's answer.
     PageAllocator* GetPageAllocator() override { return v8_default_->GetPageAllocator(); }
