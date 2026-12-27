@@ -712,6 +712,11 @@ pub const StyleEngine = struct {
     /// (`linkColorsChanged`), which are found at the same time. Set at first:
     /// nothing has run it for this document.
     page_colors_dirty: bool = true,
+    /// Whether the animations of the document's drawings declare anything
+    /// (dom.smil.document_animations `settle`), which `prepare` asks before
+    /// it takes the key of a read: `unknown` until then, and since one of them
+    /// came, went, or says another thing.
+    drawings: enum(u8) { unknown, still, animated } = .unknown,
     /// A registered sheet owner moved by DOM "move" (`movingSteps`): it ran
     /// no removing or insertion steps, so `owners` may be out of tree order
     /// until `orderOwners` sorts it - once, at the next read of the list.
@@ -2311,6 +2316,7 @@ pub const StyleEngine = struct {
     /// mutation moved the tree version, so every cached style is keyed again on
     /// the generation.
     pub fn animatedOverrideStyleChanged(self: *StyleEngine) void {
+        self.drawings = .unknown;
         self.moveGeneration(.svg_animation);
     }
 
@@ -4720,6 +4726,8 @@ pub const TreeStyleReader = struct {
         if (cached.@"volatile" or own.@"volatile" or !cached.validFor(p.key, false)) return null;
         const effects = if (element.ctx == p.document.ctx) animations.effect_stack.readerOn(p.registry) else animations.effect_stack.reader(element);
         if (cached.animations != effects.component(element, name)) return null;
+        // The style of its `::before`, made since its own was asked for, may have begun a transition: its own is an old one then, if it has a transition too.
+        if (own.animations != 0 and own.animations != effects.component(element, null)) return null;
         const style = cached.style;
         if (builtin.mode == .debug) {
             if (p.engine.rare) |rare| rare.reader_fast_reads += 1;
@@ -5255,6 +5263,9 @@ fn prepare(engine: *StyleEngine, document: *runtime.Instance, into: *?Prepared) 
             engine.moveGeneration(.color_schemes);
         }
     }
+    // What the animations of its drawings declare moves the generation too: the
+    // first svg element that a walk came to found it out, in the middle of it.
+    if (engine.drawings != .still) engine.drawings = if (smil_animations.settle(document)) .animated else .still;
     const singletons = singletonState(engine, document);
     // The realm's animation registry, found once (GitHub #669): the key's
     // serial epoch reads it, and so does every direct read the reader makes
@@ -8870,9 +8881,11 @@ const Replay = struct {
             try res.matched.appendSlice(res.allocator, matched[self.from..again.at]);
             self.from = again.at + 1;
             const rule = again.rule;
-            if (rule.condition) |condition| if (!again.contents.candidateHolds(condition, &res.active.media, res.containerQueries())) continue;
+            // In a full match's order: the size of a container that a rule for the pointer asks for is no matter of an element that the pointer is not over.
             const matcher = self.matcherOf() orelse continue;
-            if (matcher.isIn(self.node, rule.own_states) and matchesUnscoped(matcher, self.node, rule, again.covered)) try res.matched.append(res.allocator, matched[again.at]);
+            if (!matcher.isIn(self.node, rule.own_states)) continue;
+            if (rule.condition) |condition| if (!again.contents.candidateHolds(condition, &res.active.media, res.containerQueries())) continue;
+            if (matchesUnscoped(matcher, self.node, rule, again.covered)) try res.matched.append(res.allocator, matched[again.at]);
         }
         try res.matched.appendSlice(res.allocator, matched[self.from..end]);
         self.from = end;
