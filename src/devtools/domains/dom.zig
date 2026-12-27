@@ -2587,13 +2587,32 @@ pub fn getNodeForLocation(session: *PageSession, params: D.getNodeForLocation.Pa
 
 /// InspectorDOMAgent::scrollIntoViewIfNeeded: the node's rectangle, or `rect` of
 /// it, scrolled into each scrolling box around it, in its frame and in the ones
-/// around that (scroll_into_view_util::ScrollRectToVisible).
+/// around that (scroll_into_view_util::ScrollRectToVisible). An element that has
+/// no box, `display: contents`, is where the first box in it is (GitHub #1687).
 pub fn scrollIntoViewIfNeeded(session: *PageSession, params: D.scrollIntoViewIfNeeded.Params) !D.scrollIntoViewIfNeeded.Result {
     const node = try nodeNamed(session, params.nodeId, params.backendNodeId, params.objectId);
     if (!(interfaces.Node.get_isConnected(node) catch false)) return session.fail("Node is detached from document");
-    const seen = scrolling.reveal(node, .{ .x = .if_needed, .y = .if_needed, .across_origins = true, .part = if (params.rect) |part| .{ .x = part.x, .y = part.y, .width = part.width, .height = part.height } else null });
-    if (seen == .no_box) return session.fail("Node does not have a layout object");
+    const how: scrolling.Reveal = .{ .x = .if_needed, .y = .if_needed, .enough_across = null, .across_origins = true, .part = if (params.rect) |part| .{ .x = part.x, .y = part.y, .width = part.width, .height = part.height } else null };
+    if (scrolling.reveal(node, how) != .no_box) return .{};
+    var arena_state = std.heap.ArenaAllocator.init(session.allocator);
+    defer arena_state.deinit();
+    if (!try revealFirstBox(node, arena_state.allocator(), how, 0)) return session.fail("Node does not have a layout object");
     return .{};
+}
+
+/// `scrolling.reveal` of the first box in `node`, which has none itself: of an
+/// element or a text, in the order of the flat tree, positioned or empty all the
+/// same (Chrome 160: wpt-results/lanes/cmds1/evidence/names/contents-boxes2.txt).
+/// Whether there is one.
+fn revealFirstBox(node: *runtime.Instance, arena: Allocator, how: scrolling.Reveal, depth: usize) Allocator.Error!bool {
+    if (depth == max_quad_depth or !showsContentsAlone(node)) return false;
+    var children: std.ArrayListUnmanaged(*runtime.Instance) = .empty;
+    try @import("dom_snapshot.zig").flatChildren(arena, node, &children);
+    for (children.items) |child| {
+        if (scrolling.reveal(child, how) != .no_box) return true;
+        if ((interfaces.Node.get_nodeType(child) catch 0) == 1 and try revealFirstBox(child, arena, how, depth + 1)) return true;
+    }
+    return false;
 }
 
 // ============================================================================
