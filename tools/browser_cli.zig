@@ -1861,6 +1861,9 @@ const DumpPage = struct {
     error_text: ?[]u8 = null,
     no_document: bool = false,
     aborted: bool = false,
+    /// It has shown a document of its own: a later navigation that comes to none (a download that
+    /// its script starts) leaves it as it stands, as in a browser.
+    has_document: bool = false,
     /// The tab's document fired DOMContentLoaded since its navigation
     /// committed.
     dom_content_loaded: bool = false,
@@ -1955,6 +1958,7 @@ const DumpRun = struct {
             .ready_to_commit => |answer| {
                 // The navigation was under way, however few turns it took.
                 page.seen_navigating = true;
+                if (page.has_document and (answer.outcome == .no_document or answer.outcome == .download)) return;
                 page.ready_status = answer.status;
                 if (page.ready_url) |old| self.allocator.free(old);
                 page.ready_url = self.allocator.dupe(u8, answer.url) catch null;
@@ -1980,10 +1984,11 @@ const DumpRun = struct {
                 page.dom_content_loaded = false;
                 page.network_idle = false;
                 page.aborted = false;
+                page.has_document = !page.network_error;
             },
             .dom_content_loaded => page.dom_content_loaded = true,
             .network_idle => page.network_idle = true,
-            .aborted => page.aborted = true,
+            .aborted => page.aborted = !page.has_document,
             else => {},
         }
     }

@@ -241,7 +241,7 @@ pub fn main(init: std.process.Init.Minimal) void {
 /// devtools.renderer_process): it runs no test, and ends with the browser.
 fn bePageProcess(environ: std.process.Environ) noreturn {
     // (Nor does a program with no engine: src/webdriver's own tests have devtools among their roots.)
-    if (comptime suite.engine != null) inline for (suite.roots) |root| if (comptime std.mem.eql(u8, root[0], "src/devtools/")) {
+    if (comptime suite.links_engine) inline for (suite.roots) |root| if (comptime std.mem.eql(u8, root[0], "src/devtools/")) {
         // hasdecl: the devtools module of a build without CDP has none of it.
         if (comptime @hasDecl(root[1], "renderer_process")) {
             startEngineOnce(environ);
