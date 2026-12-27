@@ -1,0 +1,918 @@
+//! A display list as pixels, the plainest way there is: for tests alone. What the raster (src/picture/raster) makes of a list is held to this, and it is what a new list is
+//! looked at with. Nothing here is quick: every shape is a list of straight lines, every row of pixels is forty lines on which it is asked how much of each pixel lies
+//! inside, every sheet is as large as the picture, and every colour is four numbers.
+//!
+//! What it says of the format is meant: snapped edges, what a tile is, in which order a sheet's filters, its opacity and its mode are done. Where two right renderers may
+//! differ - how a small picture is made smaller, how a curve is cut into lines - a test allows for that.
+
+const std = @import("std");
+const dl = @import("display_list");
+const letters = @import("letters.zig");
+const modes = @import("modes.zig");
+const Allocator = std.mem.Allocator;
+const List = dl.List;
+
+/// A colour that is multiplied with its alpha, or how much is there of one.
+const Rgba = @Vector(4, f64);
+const nothing: Rgba = @splat(0);
+const P = struct { x: f64, y: f64 };
+
+pub const Options = struct {
+    /// How many pixels a CSS pixel has.
+    scale: f64 = 1,
+    /// Where the picture begins in the list.
+    x: f64 = 0,
+    y: f64 = 0,
+    /// What is under everything.
+    background: dl.Color = .white,
+};
+
+/// The picture of `list`, `width` by `height` pixels: red, green, blue, alpha, not multiplied with it. The caller owns it.
+pub fn draw(allocator: Allocator, list: *const List, width: u32, height: u32, options: Options) Allocator.Error![]u8 {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var painter: Painter = .{ .arena = arena, .list = list, .width = width, .height = height };
+    const sheet = try arena.alloc(Rgba, @as(usize, width) * height);
+    @memset(sheet, multiplied(options.background));
+    try painter.commands(list.main, .{
+        .sheet = sheet,
+        .matrix = .{ options.scale, 0, -options.x * options.scale, 0, options.scale, -options.y * options.scale, 0, 0, 1 },
+        .clip = null,
+    });
+    const out = try allocator.alloc(u8, sheet.len * 4);
+    for (sheet, 0..) |color, i| {
+        const alpha = color[3];
+        inline for (0..3) |k| out[4 * i + k] = byteOf(if (alpha > 0) color[k] / alpha else 0);
+        out[4 * i + 3] = byteOf(alpha);
+    }
+    return out;
+}
+
+fn byteOf(part: f64) u8 {
+    return @intFromFloat(@round(std.math.clamp(part, 0, 1) * 255));
+}
+
+fn multiplied(color: dl.Color) Rgba {
+    const alpha: f64 = std.math.clamp(color.alpha, 0, 1);
+    return .{ std.math.clamp(color.red, 0, 1) * alpha, std.math.clamp(color.green, 0, 1) * alpha, std.math.clamp(color.blue, 0, 1) * alpha, alpha };
+}
+
+/// Nine numbers, row by row.
+const Matrix = [9]f64;
+
+fn multiply(a: Matrix, b: Matrix) Matrix {
+    var out: Matrix = undefined;
+    for (0..3) |row| for (0..3) |column| {
+        out[3 * row + column] = a[3 * row] * b[column] + a[3 * row + 1] * b[3 + column] + a[3 * row + 2] * b[6 + column];
+    };
+    return out;
+}
+
+fn nine(m: dl.Matrix) Matrix {
+    return .{ m.a, m.c, m.e, m.b, m.d, m.f, 0, 0, 1 };
+}
+
+fn inverse(m: Matrix) ?Matrix {
+    const determinant = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]);
+    if (determinant == 0 or !std.math.isFinite(determinant)) return null;
+    var out: Matrix = .{
+        m[4] * m[8] - m[5] * m[7], m[2] * m[7] - m[1] * m[8], m[1] * m[5] - m[2] * m[4],
+        m[5] * m[6] - m[3] * m[8], m[0] * m[8] - m[2] * m[6], m[2] * m[3] - m[0] * m[5],
+        m[3] * m[7] - m[4] * m[6], m[1] * m[6] - m[0] * m[7], m[0] * m[4] - m[1] * m[3],
+    };
+    for (&out) |*n| n.* /= determinant;
+    return out;
+}
+
+fn mapped(m: Matrix, p: P) P {
+    const w = m[6] * p.x + m[7] * p.y + m[8];
+    return .{ .x = (m[0] * p.x + m[1] * p.y + m[2]) / w, .y = (m[3] * p.x + m[4] * p.y + m[5]) / w };
+}
+
+fn keepsRectangles(m: Matrix) bool {
+    return m[6] == 0 and m[7] == 0 and ((m[1] == 0 and m[3] == 0) or (m[0] == 0 and m[4] == 0));
+}
+
+/// A shape: parts of straight lines, each closed.
+const Shape = struct {
+    points: std.ArrayList(P) = .empty,
+    /// Where each part ends.
+    ends: std.ArrayList(usize) = .empty,
+
+    fn add(self: *Shape, arena: Allocator, x: f64, y: f64) Allocator.Error!void {
+        try self.points.append(arena, .{ .x = x, .y = y });
+    }
+
+    fn end(self: *Shape, arena: Allocator) Allocator.Error!void {
+        const from = if (self.ends.getLastOrNull()) |last| last else 0;
+        if (self.points.items.len > from) try self.ends.append(arena, self.points.items.len);
+    }
+
+    fn part(self: *const Shape, i: usize) []P {
+        return self.points.items[if (i == 0) 0 else self.ends.items[i - 1]..self.ends.items[i]];
+    }
+
+    fn rect(arena: Allocator, x0: f64, y0: f64, x1: f64, y1: f64) Allocator.Error!Shape {
+        var out: Shape = .{};
+        for ([_]P{ .{ .x = x0, .y = y0 }, .{ .x = x1, .y = y0 }, .{ .x = x1, .y = y1 }, .{ .x = x0, .y = y1 } }) |p| try out.add(arena, p.x, p.y);
+        try out.end(arena);
+        return out;
+    }
+
+    /// Where a matrix has it. What is behind who looks is cut off.
+    fn under(self: *const Shape, arena: Allocator, m: Matrix) Allocator.Error!Shape {
+        var out: Shape = .{};
+        const near = 1e-6;
+        for (0..self.ends.items.len) |i| {
+            const points = self.part(i);
+            for (points, 0..) |p, k| {
+                const q = points[(k + 1) % points.len];
+                const wp = m[6] * p.x + m[7] * p.y + m[8];
+                const wq = m[6] * q.x + m[7] * q.y + m[8];
+                if (wp >= near) {
+                    const seen = mapped(m, p);
+                    try out.add(arena, seen.x, seen.y);
+                }
+                if ((wp >= near) != (wq >= near)) {
+                    const t = (near - wp) / (wq - wp);
+                    const seen = mapped(m, .{ .x = p.x + t * (q.x - p.x), .y = p.y + t * (q.y - p.y) });
+                    try out.add(arena, seen.x, seen.y);
+                }
+            }
+            try out.end(arena);
+        }
+        return out;
+    }
+
+    /// How much of each pixel is inside: a number for each, 0 to 1.
+    fn coverage(self: *const Shape, arena: Allocator, width: u32, height: u32, rule: dl.FillRule) Allocator.Error![]f64 {
+        const out = try arena.alloc(f64, @as(usize, width) * height);
+        @memset(out, 0);
+        const Crossing = struct {
+            x: f64,
+            down: i32,
+            fn before(_: void, a: @This(), b: @This()) bool {
+                return a.x < b.x;
+            }
+        };
+        var crossings: std.ArrayList(Crossing) = .empty;
+        const lines = 40;
+        for (0..@as(usize, height) * lines) |l| {
+            const y = (@as(f64, @floatFromInt(l)) + 0.5) / lines;
+            crossings.clearRetainingCapacity();
+            for (0..self.ends.items.len) |i| {
+                const points = self.part(i);
+                for (points, 0..) |p, k| {
+                    const q = points[(k + 1) % points.len];
+                    if ((p.y <= y) == (q.y <= y)) continue;
+                    try crossings.append(arena, .{ .x = p.x + (y - p.y) / (q.y - p.y) * (q.x - p.x), .down = if (q.y > p.y) 1 else -1 });
+                }
+            }
+            std.mem.sort(Crossing, crossings.items, {}, Crossing.before);
+            const row = out[l / lines * width ..][0..width];
+            var winding: i32 = 0;
+            for (crossings.items, 0..) |crossing, i| {
+                winding += crossing.down;
+                const inside = if (rule == .evenodd) (i + 1) % 2 == 1 else winding != 0;
+                if (!inside or i + 1 == crossings.items.len) continue;
+                const from = std.math.clamp(crossing.x, 0, @as(f64, @floatFromInt(width)));
+                const to = std.math.clamp(crossings.items[i + 1].x, 0, @as(f64, @floatFromInt(width)));
+                var x: usize = @intFromFloat(from);
+                while (x < width and @as(f64, @floatFromInt(x)) < to) : (x += 1) {
+                    const left: f64 = @floatFromInt(x);
+                    row[x] += (@min(to, left + 1) - @max(from, left)) / lines;
+                }
+            }
+        }
+        for (out) |*c| c.* = @min(1, c.*);
+        return out;
+    }
+};
+
+const Painter = struct {
+    arena: Allocator,
+    list: *const List,
+    width: u32,
+    height: u32,
+
+    const State = struct {
+        sheet: []Rgba,
+        matrix: Matrix,
+        /// How much of each pixel the clips let through. Null: all of it.
+        clip: ?[]const f64,
+        /// The layer that ends with it.
+        layer: ?struct { of: *const dl.Layer, under: []Rgba, clip: ?[]const f64 } = null,
+    };
+
+    fn commands(self: *Painter, range: dl.Range, from: State) Allocator.Error!void {
+        const arena = self.arena;
+        var stack: std.ArrayList(State) = .empty;
+        var now = from;
+        for (self.list.commandsOf(range)) |command| {
+            const item = self.list.item(command);
+            if (command.op.holds()) {
+                try stack.append(arena, now);
+                now.layer = null;
+            }
+            switch (item) {
+                .transform => |m| now.matrix = multiply(now.matrix, nine(m.*)),
+                .projection => |p| {
+                    var m: Matrix = undefined;
+                    for (&m, p.m) |*to, n| to.* = n;
+                    now.matrix = multiply(now.matrix, m);
+                },
+                .clip_rect => |clip| now.clip = try self.clipped(now.clip, try (try self.box(&clip.shape, clip.edges, now.matrix)).coverage(arena, self.width, self.height, .nonzero)),
+                .clip_path => |clip| now.clip = try self.clipped(now.clip, try (try (try self.path(clip.path)).under(arena, now.matrix)).coverage(arena, self.width, self.height, clip.rule)),
+                .layer => |layer| {
+                    const sheet = try arena.alloc(Rgba, now.sheet.len);
+                    @memset(sheet, nothing);
+                    if (layer.backdrop_filters.len != 0) {
+                        const behind = try arena.dupe(Rgba, now.sheet);
+                        try self.filter(behind, layer.backdrop_filters, now.matrix);
+                        const bounds: dl.RoundRect = .{ .rect = layer.bounds };
+                        const inside = try (try self.box(&bounds, .snapped, now.matrix)).coverage(arena, self.width, self.height, .nonzero);
+                        for (now.sheet, behind, inside, 0..) |*under, color, c, i| under.* = mix(under.*, color, c * at(now.clip, i));
+                    }
+                    now.layer = .{ .of = layer, .under = now.sheet, .clip = now.clip };
+                    now.sheet = sheet;
+                    now.clip = null;
+                },
+                .pop => {
+                    if (now.layer) |done| {
+                        try self.filter(now.sheet, done.of.filters, now.matrix);
+                        for (done.under, now.sheet, 0..) |*under, color, i| under.* = mix(under.*, modes.put(done.of.mode, under.*, color * @as(Rgba, @splat(done.of.opacity))), at(done.clip, i));
+                    }
+                    now = stack.pop().?;
+                },
+                .fill_rect => |fill| {
+                    const shape: dl.RoundRect = .{ .rect = fill.rect };
+                    try self.fillShape(&now, try self.box(&shape, fill.edges, now.matrix), .nonzero, &fill.paint);
+                },
+                .fill_round_rect => |fill| try self.fillShape(&now, try self.box(&fill.shape, .snapped, now.matrix), .nonzero, &fill.paint),
+                .fill_ring => |fill| {
+                    var shape = try self.box(&fill.outer, .snapped, now.matrix);
+                    const hole = try self.box(&fill.inner, .snapped, now.matrix);
+                    try shape.points.appendSlice(arena, hole.points.items);
+                    try shape.end(arena);
+                    try self.fillShape(&now, shape, .evenodd, &fill.paint);
+                },
+                .fill_path => |fill| try self.fillShape(&now, try (try self.path(fill.path)).under(arena, now.matrix), fill.rule, &fill.paint),
+                .stroke_path => |stroke| {
+                    const dashes = dl.some(self.list.tables.numbers, stroke.dashes);
+                    const line = try self.stroked(try self.openPath(stroke.path), .{ .width = stroke.width, .cap = stroke.cap, .join = stroke.join, .miter = stroke.miter_limit, .dashes = dashes, .from = stroke.dash_offset });
+                    try self.fillShape(&now, try line.under(arena, now.matrix), .nonzero, &stroke.paint);
+                },
+                .image => |image| try self.drawImage(&now, image),
+                .glyphs => |run| try self.drawGlyphs(&now, run),
+                .shadow => |shadow| try self.drawShadow(&now, shadow),
+                .link, .frame => {},
+            }
+        }
+    }
+
+    fn at(clip: ?[]const f64, i: usize) f64 {
+        return if (clip) |some| some[i] else 1;
+    }
+
+    fn mix(a: Rgba, b: Rgba, t: f64) Rgba {
+        return a + (b - a) * @as(Rgba, @splat(t));
+    }
+
+    fn clipped(self: *Painter, clip: ?[]const f64, by: []f64) Allocator.Error![]const f64 {
+        _ = self;
+        if (clip) |before| for (by, before) |*c, b| {
+            c.* *= b;
+        };
+        return by;
+    }
+
+    /// A rectangle where the matrix has it, on whole pixels where it is to be.
+    fn box(self: *Painter, shape: *const dl.RoundRect, edges: dl.Edges, m: Matrix) Allocator.Error!Shape {
+        const r = shape.rect;
+        const x0: f64 = r.x;
+        const y0: f64 = r.y;
+        const x1 = x0 + r.width;
+        const y1 = y0 + r.height;
+        if (edges == .exact or !keepsRectangles(m)) return (try self.roundRect(x0, y0, x1, y1, &shape.radii, 1, 1)).under(self.arena, m);
+        const a = mapped(m, .{ .x = x0, .y = y0 });
+        const b = mapped(m, .{ .x = x1, .y = y1 });
+        const left, const right = whole(@min(a.x, b.x), @max(a.x, b.x));
+        const top, const bottom = whole(@min(a.y, b.y), @max(a.y, b.y));
+        if (!shape.isRound() or right == left or bottom == top) return .rect(self.arena, left, top, right, bottom);
+        // The same corners, on the box as it now is: seen back through the matrix, whose scale the radii have.
+        const back = inverse(m) orelse return .{};
+        const p = mapped(back, .{ .x = left, .y = top });
+        const q = mapped(back, .{ .x = right, .y = bottom });
+        return (try self.roundRect(@min(p.x, q.x), @min(p.y, q.y), @max(p.x, q.x), @max(p.y, q.y), &shape.radii, 1, 1)).under(self.arena, m);
+    }
+
+    /// Two sides at the nearest whole pixels, and a pixel between them where there is more than a sixteenth of one.
+    fn whole(from: f64, to: f64) struct { f64, f64 } {
+        const first = @floor(from + 0.5);
+        const last = @floor(to + 0.5);
+        return .{ first, if (last == first and to - from > 1.0 / 16.0) first + 1 else last };
+    }
+
+    fn roundRect(self: *Painter, x0: f64, y0: f64, x1: f64, y1: f64, radii: *const [4]dl.Point, across: f64, down: f64) Allocator.Error!Shape {
+        var out: Shape = .{};
+        const corners = [4]struct { P, f64 }{
+            .{ .{ .x = x0, .y = y0 }, 2 },
+            .{ .{ .x = x1, .y = y0 }, 3 },
+            .{ .{ .x = x1, .y = y1 }, 0 },
+            .{ .{ .x = x0, .y = y1 }, 1 },
+        };
+        const signs = [4]P{ .{ .x = 1, .y = 1 }, .{ .x = -1, .y = 1 }, .{ .x = -1, .y = -1 }, .{ .x = 1, .y = -1 } };
+        for (corners, signs, radii) |corner, sign, r| {
+            const rx = @as(f64, r.x) * across;
+            const ry = @as(f64, r.y) * down;
+            if (rx <= 0 or ry <= 0) {
+                try out.add(self.arena, corner[0].x, corner[0].y);
+                continue;
+            }
+            const pieces = 32;
+            for (0..pieces + 1) |i| {
+                const angle = (corner[1] + @as(f64, @floatFromInt(i)) / pieces) * std.math.pi / 2.0;
+                try out.add(self.arena, corner[0].x + sign.x * rx + rx * @cos(angle), corner[0].y + sign.y * ry + ry * @sin(angle));
+            }
+        }
+        try out.end(self.arena);
+        return out;
+    }
+
+    fn path(self: *Painter, index: u32) Allocator.Error!Shape {
+        const open = try self.openPath(index);
+        var out: Shape = .{};
+        for (open) |part| {
+            try out.points.appendSlice(self.arena, part.points);
+            try out.end(self.arena);
+        }
+        return out;
+    }
+
+    const Part = struct { points: []const P, closed: bool };
+
+    fn openPath(self: *Painter, index: u32) Allocator.Error![]const Part {
+        const t = &self.list.tables;
+        const of = t.paths[index];
+        var outline: Outline = .{ .arena = self.arena };
+        var points = dl.some(t.points, of.points);
+        for (dl.some(t.verbs, of.verbs)) |verb| {
+            const own = points[0..verb.points()];
+            points = points[own.len..];
+            switch (verb) {
+                .move => try outline.move(.{ .x = own[0].x, .y = own[0].y }),
+                .line => try outline.line(.{ .x = own[0].x, .y = own[0].y }),
+                .quad => try outline.quad(.{ .x = own[0].x, .y = own[0].y }, .{ .x = own[1].x, .y = own[1].y }),
+                .cubic => try outline.cubic(.{ .x = own[0].x, .y = own[0].y }, .{ .x = own[1].x, .y = own[1].y }, .{ .x = own[2].x, .y = own[2].y }),
+                .close => try outline.close(),
+                _ => {},
+            }
+        }
+        try outline.end(false);
+        return outline.parts.items;
+    }
+
+    pub const Outline = struct {
+        arena: Allocator,
+        parts: std.ArrayList(Part) = .empty,
+        points: std.ArrayList(P) = .empty,
+
+        fn end(self: *Outline, closed: bool) Allocator.Error!void {
+            if (self.points.items.len != 0) try self.parts.append(self.arena, .{ .points = try self.points.toOwnedSlice(self.arena), .closed = closed });
+        }
+        pub fn move(self: *Outline, p: P) Allocator.Error!void {
+            try self.end(false);
+            try self.points.append(self.arena, p);
+        }
+        pub fn line(self: *Outline, p: P) Allocator.Error!void {
+            try self.points.append(self.arena, p);
+        }
+        pub fn quad(self: *Outline, c: P, e: P) Allocator.Error!void {
+            const s = self.points.getLast();
+            return self.cubic(.{ .x = s.x + 2 * (c.x - s.x) / 3, .y = s.y + 2 * (c.y - s.y) / 3 }, .{ .x = e.x + 2 * (c.x - e.x) / 3, .y = e.y + 2 * (c.y - e.y) / 3 }, e);
+        }
+        pub fn cubic(self: *Outline, a: P, b: P, e: P) Allocator.Error!void {
+            const s = self.points.getLast();
+            const pieces = 24;
+            for (1..pieces + 1) |i| {
+                const t = @as(f64, @floatFromInt(i)) / pieces;
+                const u = 1 - t;
+                try self.points.append(self.arena, .{
+                    .x = u * u * u * s.x + 3 * u * u * t * a.x + 3 * u * t * t * b.x + t * t * t * e.x,
+                    .y = u * u * u * s.y + 3 * u * u * t * a.y + 3 * u * t * t * b.y + t * t * t * e.y,
+                });
+            }
+        }
+        pub fn close(self: *Outline) Allocator.Error!void {
+            return self.end(true);
+        }
+    };
+
+    fn fillShape(self: *Painter, now: *const State, shape: Shape, rule: dl.FillRule, with: *const dl.Paint) Allocator.Error!void {
+        const covered = try shape.coverage(self.arena, self.width, self.height, rule);
+        return self.paint(now, covered, with);
+    }
+
+    /// `with` where `covered` says, under the matrix and the clips.
+    fn paint(self: *Painter, now: *const State, covered: []const f64, with: *const dl.Paint) Allocator.Error!void {
+        const back = inverse(now.matrix);
+        const tiles: ?[]const Rgba = if (with.kind == .pattern) try self.tiled(&self.list.tables.patterns[with.index], now.matrix, covered) else null;
+        for (now.sheet, covered, 0..) |*under, c, i| {
+            if (c == 0) continue;
+            const color: Rgba = switch (with.kind) {
+                .color => multiplied(with.color),
+                .gradient => blk: {
+                    const p = mapped(back orelse return, self.middleOf(i));
+                    break :blk gradientAt(self.list, &self.list.tables.gradients[with.index], p) * @as(Rgba, @splat(with.color.alpha));
+                },
+                .pattern => tiles.?[i] * @as(Rgba, @splat(with.color.alpha)),
+                _ => nothing,
+            };
+            under.* = modes.put(.normal, under.*, color * @as(Rgba, @splat(c * at(now.clip, i))));
+        }
+    }
+
+    fn middleOf(self: *const Painter, i: usize) P {
+        return .{ .x = @as(f64, @floatFromInt(i % self.width)) + 0.5, .y = @as(f64, @floatFromInt(i / self.width)) + 0.5 };
+    }
+
+    /// Every tile that a covered pixel is on, drawn one after the other on a sheet.
+    fn tiled(self: *Painter, pattern: *const dl.Pattern, around: Matrix, covered: []const f64) Allocator.Error![]const Rgba {
+        const sheet = try self.arena.alloc(Rgba, covered.len);
+        @memset(sheet, nothing);
+        const matrix = multiply(around, nine(pattern.matrix));
+        const back = inverse(matrix) orelse return sheet;
+        const step: P = .{ .x = pattern.step.x, .y = pattern.step.y };
+        var least: P = .{ .x = std.math.inf(f64), .y = std.math.inf(f64) };
+        var most: P = .{ .x = -std.math.inf(f64), .y = -std.math.inf(f64) };
+        for (covered, 0..) |c, i| if (c > 0) {
+            // (The pixel's corners, not its middle alone.)
+            for ([_]f64{ -0.5, 0.5 }) |dx| for ([_]f64{ -0.5, 0.5 }) |dy| {
+                const middle = self.middleOf(i);
+                const p = mapped(back, .{ .x = middle.x + dx, .y = middle.y + dy });
+                least = .{ .x = @min(least.x, p.x), .y = @min(least.y, p.y) };
+                most = .{ .x = @max(most.x, p.x), .y = @max(most.y, p.y) };
+            };
+        };
+        if (least.x > most.x) return sheet;
+        const first_x, const last_x = tilesIn(least.x - pattern.tile.x - pattern.tile.width, most.x - pattern.tile.x, step.x);
+        const first_y, const last_y = tilesIn(least.y - pattern.tile.y - pattern.tile.height, most.y - pattern.tile.y, step.y);
+        const bounds: dl.RoundRect = .{ .rect = pattern.tile };
+        var row = first_y;
+        while (row <= last_y) : (row += 1) {
+            var column = first_x;
+            while (column <= last_x) : (column += 1) {
+                var arena_state: std.heap.ArenaAllocator = .init(self.arena);
+                defer arena_state.deinit();
+                var inner = self.*;
+                inner.arena = arena_state.allocator();
+                const own = multiply(matrix, .{ 1, 0, column * step.x, 0, 1, row * step.y, 0, 0, 1 });
+                const clip = try (try inner.box(&bounds, .exact, own)).coverage(inner.arena, self.width, self.height, .nonzero);
+                try inner.commands(pattern.commands, .{ .sheet = sheet, .matrix = own, .clip = clip });
+            }
+        }
+        return sheet;
+    }
+
+    fn tilesIn(from: f64, to: f64, step: f64) struct { f64, f64 } {
+        if (step == 0) return .{ 0, 0 };
+        return .{ @ceil(from / step), @floor(to / step) };
+    }
+
+    fn drawImage(self: *Painter, now: *const State, image: *const dl.DrawImage) Allocator.Error!void {
+        const of = &self.list.images[image.image];
+        const shape: dl.RoundRect = .{ .rect = image.target };
+        const area = try self.box(&shape, image.edges, now.matrix);
+        const covered = try area.coverage(self.arena, self.width, self.height, .nonzero);
+        // Where it is on whole pixels, the picture is as large as they are.
+        const target: [4]f64, const m: Matrix = if (image.edges == .snapped and keepsRectangles(now.matrix) and area.points.items.len == 4) blk: {
+            const back = inverse(now.matrix) orelse return;
+            const a = mapped(back, area.points.items[0]);
+            const b = mapped(back, area.points.items[2]);
+            break :blk .{ .{ @min(a.x, b.x), @min(a.y, b.y), @max(a.x, b.x), @max(a.y, b.y) }, now.matrix };
+        } else .{ .{ image.target.x, image.target.y, @as(f64, image.target.x) + image.target.width, @as(f64, image.target.y) + image.target.height }, now.matrix };
+        const back = inverse(m) orelse return;
+        for (now.sheet, covered, 0..) |*under, c, i| {
+            if (c == 0) continue;
+            const middle = self.middleOf(i);
+            const color = if (image.sampling == .nearest) sample(of, image, target, mapped(back, middle), .nearest) else blk: {
+                // As many of its pixels as a pixel here has in it: one, and between its neighbours, where it is made larger.
+                const p = inPicture(image, target, mapped(back, .{ .x = middle.x - 0.5, .y = middle.y - 0.5 }));
+                const q = inPicture(image, target, mapped(back, .{ .x = middle.x + 0.5, .y = middle.y + 0.5 }));
+                if (@max(@abs(p.x - q.x), @abs(p.y - q.y)) <= 1.0001) break :blk sample(of, image, target, mapped(back, middle), .smooth);
+                const n = 16;
+                var sum = nothing;
+                for (0..n) |k| for (0..n) |l| {
+                    sum += sample(of, image, target, mapped(back, .{ .x = middle.x - 0.5 + (@as(f64, @floatFromInt(k)) + 0.5) / n, .y = middle.y - 0.5 + (@as(f64, @floatFromInt(l)) + 0.5) / n }), .nearest);
+                };
+                break :blk sum / @as(Rgba, @splat(n * n));
+            };
+            under.* = modes.put(.normal, under.*, color * @as(Rgba, @splat(c * at(now.clip, i) * image.opacity)));
+        }
+    }
+
+    fn inPicture(image: *const dl.DrawImage, target: [4]f64, p: P) P {
+        return .{
+            .x = image.source.x + (p.x - target[0]) / (target[2] - target[0]) * image.source.width,
+            .y = image.source.y + (p.y - target[1]) / (target[3] - target[1]) * image.source.height,
+        };
+    }
+
+    /// The picture's colour at `p`; past the edge of `source`, that edge's.
+    fn sample(of: *const dl.Image, image: *const dl.DrawImage, target: [4]f64, p: P, how: dl.Sampling) Rgba {
+        const q = inPicture(image, target, p);
+        const s = image.source;
+        const left: f64 = @max(0, @floor(s.x));
+        const top: f64 = @max(0, @floor(s.y));
+        const right: f64 = @max(left, @min(@as(f64, @floatFromInt(of.width)), @ceil(@as(f64, s.x) + s.width)) - 1);
+        const bottom: f64 = @max(top, @min(@as(f64, @floatFromInt(of.height)), @ceil(@as(f64, s.y) + s.height)) - 1);
+        const pixel = struct {
+            fn pixel(picture: *const dl.Image, x: f64, y: f64) Rgba {
+                const k = (@as(usize, @intFromFloat(y)) * picture.width + @as(usize, @intFromFloat(x))) * 4;
+                const b = picture.pixels[k..][0..4];
+                const alpha = @as(f64, @floatFromInt(b[3])) / 255;
+                return .{ @as(f64, @floatFromInt(b[0])) / 255 * alpha, @as(f64, @floatFromInt(b[1])) / 255 * alpha, @as(f64, @floatFromInt(b[2])) / 255 * alpha, alpha };
+            }
+        }.pixel;
+        if (how == .nearest) return pixel(of, std.math.clamp(@floor(q.x), left, right), std.math.clamp(@floor(q.y), top, bottom));
+        const x = @floor(q.x - 0.5);
+        const y = @floor(q.y - 0.5);
+        const x0 = std.math.clamp(x, left, right);
+        const x1 = std.math.clamp(x + 1, left, right);
+        const y0 = std.math.clamp(y, top, bottom);
+        const y1 = std.math.clamp(y + 1, top, bottom);
+        const tx = q.x - 0.5 - x;
+        const ty = q.y - 0.5 - y;
+        return mix(mix(pixel(of, x0, y0), pixel(of, x1, y0), tx), mix(pixel(of, x0, y1), pixel(of, x1, y1), tx), ty);
+    }
+
+    fn drawGlyphs(self: *Painter, now: *const State, run: *const dl.GlyphRun) Allocator.Error!void {
+        const t = &self.list.tables;
+        const font = &self.list.fonts[run.font];
+        const face = letters.Face.of(font.data) orelse return;
+        const scale = @as(f64, run.size) / face.units_per_em;
+        for (dl.some(t.glyph_ids, run.glyphs), dl.some(t.glyph_places, run.glyphs)) |id, place| {
+            var outline: Outline = .{ .arena = self.arena };
+            try face.outline(id, .{ .scale = scale, .x = place.x, .y = place.y, .slant = run.slant }, &outline, 0);
+            try outline.end(true);
+            var shape: Shape = .{};
+            const wide: f64 = if (run.outline > 0) run.outline else 2 * @as(f64, run.embolden) * run.size;
+            if (run.outline == 0) for (outline.parts.items) |part| {
+                try shape.points.appendSlice(self.arena, part.points);
+                try shape.end(self.arena);
+            };
+            const covered = try (try shape.under(self.arena, now.matrix)).coverage(self.arena, self.width, self.height, .nonzero);
+            if (wide > 0) {
+                for (outline.parts.items) |*part| part.closed = true;
+                const edge = try (try (try self.stroked(outline.parts.items, .{ .width = wide, .cap = .butt, .join = .miter, .miter = 4, .dashes = &.{}, .from = 0 })).under(self.arena, now.matrix)).coverage(self.arena, self.width, self.height, .nonzero);
+                for (covered, edge) |*c, e| c.* = @max(c.*, e);
+            }
+            try self.paint(now, covered, &run.paint);
+        }
+    }
+
+    fn drawShadow(self: *Painter, now: *const State, shadow: *const dl.Shadow) Allocator.Error!void {
+        // On a larger sheet, so that what is outside of the picture throws its shadow into it.
+        const scale = @sqrt(@abs(now.matrix[0] * now.matrix[4] - now.matrix[1] * now.matrix[3]));
+        const sigma = shadow.sigma * scale;
+        const around: u32 = @intFromFloat(@min(2000, @ceil(3 * sigma) + 1));
+        const width = self.width + 2 * around;
+        const height = self.height + 2 * around;
+        const moved = multiply(.{ 1, 0, @floatFromInt(around), 0, 1, @floatFromInt(around), 0, 0, 1 }, now.matrix);
+        const thrown = try (try self.box(&shadow.shape, .snapped, moved)).coverage(self.arena, width, height, .nonzero);
+        const sheet = try self.arena.alloc(Rgba, thrown.len);
+        for (sheet, thrown) |*to, c| to.* = @splat(c);
+        try blurred(self.arena, sheet, width, height, sigma, sigma);
+        const own = try (try self.box(&shadow.box, .snapped, now.matrix)).coverage(self.arena, self.width, self.height, .nonzero);
+        const covered = try self.arena.alloc(f64, own.len);
+        for (covered, own, 0..) |*c, inside, i| {
+            const dark = sheet[(i / self.width + around) * width + i % self.width + around][0];
+            c.* = if (shadow.inset == .yes) inside * (1 - dark) else (1 - inside) * dark;
+        }
+        return self.paint(now, covered, &.{ .color = shadow.color });
+    }
+
+    fn filter(self: *Painter, sheet: []Rgba, range: dl.Range, m: Matrix) Allocator.Error!void {
+        const across = std.math.hypot(m[0], m[3]);
+        const down = std.math.hypot(m[1], m[4]);
+        for (dl.some(self.list.tables.filters, range)) |*one| switch (one.kind) {
+            .blur => try blurred(self.arena, sheet, self.width, self.height, one.numbers[0] * across, one.numbers[1] * down),
+            .color_matrix => for (sheet) |*color| {
+                const alpha = color[3];
+                const plain: [4]f64 = if (alpha > 0) .{ color[0] / alpha, color[1] / alpha, color[2] / alpha, alpha } else @splat(0);
+                var out: [4]f64 = undefined;
+                for (0..4) |row| {
+                    var sum: f64 = one.numbers[5 * row + 4];
+                    for (0..4) |k| sum += one.numbers[5 * row + k] * plain[k];
+                    out[row] = std.math.clamp(sum, 0, 1);
+                }
+                color.* = .{ out[0] * out[3], out[1] * out[3], out[2] * out[3], out[3] };
+            },
+            .drop_shadow => {
+                const n = &one.numbers;
+                const dark = multiplied(.{ .red = n[4], .green = n[5], .blue = n[6], .alpha = n[7] });
+                const under = try self.arena.alloc(Rgba, sheet.len);
+                const dx = m[0] * n[0] + m[1] * n[1];
+                const dy = m[3] * n[0] + m[4] * n[1];
+                for (under, 0..) |*to, i| {
+                    const x = @as(f64, @floatFromInt(i % self.width)) - @round(dx);
+                    const y = @as(f64, @floatFromInt(i / self.width)) - @round(dy);
+                    const there = x >= 0 and y >= 0 and x < @as(f64, @floatFromInt(self.width)) and y < @as(f64, @floatFromInt(self.height));
+                    to.* = if (there) dark * @as(Rgba, @splat(sheet[@as(usize, @intFromFloat(y)) * self.width + @as(usize, @intFromFloat(x))][3])) else nothing;
+                }
+                try blurred(self.arena, under, self.width, self.height, n[2] * across, n[2] * down);
+                for (sheet, under) |*to, u| to.* = modes.put(.normal, u, to.*);
+            },
+            _ => {},
+        };
+    }
+
+    const Line = struct { width: f64, cap: dl.Cap, join: dl.Join, miter: f64, dashes: []const f32, from: f64 };
+
+    /// What a line covers: a piece for each segment, each end and each corner, all turned the same way, so that where two are is inside once.
+    fn stroked(self: *Painter, parts: []const Part, line: Line) Allocator.Error!Shape {
+        const arena = self.arena;
+        var out: Shape = .{};
+        const half = line.width / 2;
+        if (half <= 0) return out;
+        for (parts) |part| {
+            var points: std.ArrayList(P) = .empty;
+            for (part.points) |p| if (points.getLastOrNull()) |last| {
+                if (last.x != p.x or last.y != p.y) try points.append(arena, p);
+            } else try points.append(arena, p);
+            if (part.closed and points.items.len > 1 and std.meta.eql(points.items[0], points.getLast())) _ = points.pop();
+            if (line.dashes.len == 0) {
+                try self.strokePart(&out, points.items, part.closed, half, line);
+                continue;
+            }
+            if (part.closed) try points.append(arena, points.items[0]);
+            // Along the line, dash after dash.
+            var k: usize = 0;
+            var left: f64 = 0;
+            var sum: f64 = 0;
+            for (line.dashes) |d| sum += d;
+            var into = @mod(line.from, sum);
+            while (into >= line.dashes[k]) : (k = (k + 1) % line.dashes.len) {
+                if (into == 0) break;
+                into -= line.dashes[k];
+            }
+            left = line.dashes[k] - into;
+            var dash: std.ArrayList(P) = .empty;
+            if (k % 2 == 0 and points.items.len != 0) try dash.append(arena, points.items[0]);
+            for (points.items[0 .. points.items.len - 1], points.items[1..]) |a, b| {
+                const length = std.math.hypot(b.x - a.x, b.y - a.y);
+                var done: f64 = 0;
+                while (length - done > left) {
+                    done += left;
+                    const p: P = .{ .x = a.x + (b.x - a.x) * done / length, .y = a.y + (b.y - a.y) * done / length };
+                    if (k % 2 == 0) {
+                        try dash.append(arena, p);
+                        try self.strokePart(&out, dash.items, false, half, line);
+                        dash = .empty;
+                    } else {
+                        dash = .empty;
+                        try dash.append(arena, p);
+                    }
+                    k = (k + 1) % line.dashes.len;
+                    left = line.dashes[k];
+                }
+                left -= length - done;
+                if (k % 2 == 0) try dash.append(arena, b);
+            }
+            if (k % 2 == 0 and dash.items.len > 1) try self.strokePart(&out, dash.items, false, half, line);
+        }
+        return out;
+    }
+
+    fn strokePart(self: *Painter, out: *Shape, points: []const P, closed: bool, half: f64, line: Line) Allocator.Error!void {
+        const n = points.len;
+        if (n == 0) return;
+        const dot = n == 1 or (n == 2 and std.meta.eql(points[0], points[1]));
+        if (dot) {
+            if (line.cap == .round) try self.disc(out, points[0], half);
+            if (line.cap == .square) try self.piece(out, &.{ .{ .x = points[0].x - half, .y = points[0].y - half }, .{ .x = points[0].x + half, .y = points[0].y - half }, .{ .x = points[0].x + half, .y = points[0].y + half }, .{ .x = points[0].x - half, .y = points[0].y + half } });
+            return;
+        }
+        const segments = if (closed) n else n - 1;
+        for (0..segments) |i| {
+            var a = points[i];
+            var b = points[(i + 1) % n];
+            const way = direction(a, b) orelse continue;
+            if (!closed and line.cap == .square) {
+                if (i == 0) a = .{ .x = a.x - way.x * half, .y = a.y - way.y * half };
+                if (i + 1 == segments) b = .{ .x = b.x + way.x * half, .y = b.y + way.y * half };
+            }
+            const nx = -way.y * half;
+            const ny = way.x * half;
+            try self.piece(out, &.{ .{ .x = a.x + nx, .y = a.y + ny }, .{ .x = b.x + nx, .y = b.y + ny }, .{ .x = b.x - nx, .y = b.y - ny }, .{ .x = a.x - nx, .y = a.y - ny } });
+        }
+        if (!closed and line.cap == .round) {
+            try self.disc(out, points[0], half);
+            try self.disc(out, points[n - 1], half);
+        }
+        for (if (closed) 0 else 1..if (closed) n else n - 1) |i| {
+            const at_ = points[i];
+            const in = direction(points[(i + n - 1) % n], at_) orelse continue;
+            const on = direction(at_, points[(i + 1) % n]) orelse continue;
+            const turn = in.x * on.y - in.y * on.x;
+            const cosine = in.x * on.x + in.y * on.y;
+            if (line.join == .round) {
+                try self.disc(out, at_, half);
+                continue;
+            }
+            if (@abs(turn) < 1e-12) continue;
+            // The outer side is the one that the line does not turn to.
+            const side: f64 = if (turn > 0) -1 else 1;
+            const a: P = .{ .x = at_.x - in.y * half * side, .y = at_.y + in.x * half * side };
+            const b: P = .{ .x = at_.x - on.y * half * side, .y = at_.y + on.x * half * side };
+            // 1 / sin(half the angle between the two) is how far the tip is, against half the width.
+            const sine = @sqrt(@max(0, (1 + cosine) / 2));
+            if (line.join == .miter and sine > 0 and 1 / sine <= line.miter) {
+                const mx = (a.x - at_.x) + (b.x - at_.x);
+                const my = (a.y - at_.y) + (b.y - at_.y);
+                const long = std.math.hypot(mx, my);
+                const tip = half / sine;
+                try self.piece(out, &.{ at_, a, .{ .x = at_.x + mx / long * tip, .y = at_.y + my / long * tip }, b });
+            } else try self.piece(out, &.{ at_, a, b });
+        }
+    }
+
+    fn direction(a: P, b: P) ?P {
+        const length = std.math.hypot(b.x - a.x, b.y - a.y);
+        return if (length == 0) null else .{ .x = (b.x - a.x) / length, .y = (b.y - a.y) / length };
+    }
+
+    fn disc(self: *Painter, out: *Shape, p: P, r: f64) Allocator.Error!void {
+        const n = 64;
+        var points: [n]P = undefined;
+        for (&points, 0..) |*to, i| {
+            const angle = @as(f64, @floatFromInt(i)) * 2 * std.math.pi / n;
+            to.* = .{ .x = p.x + r * @cos(angle), .y = p.y + r * @sin(angle) };
+        }
+        return self.piece(out, &points);
+    }
+
+    fn piece(self: *Painter, out: *Shape, points: []const P) Allocator.Error!void {
+        var area: f64 = 0;
+        for (points, 0..) |p, i| {
+            const q = points[(i + 1) % points.len];
+            area += p.x * q.y - p.y * q.x;
+        }
+        for (0..points.len) |i| {
+            const p = points[if (area >= 0) i else points.len - 1 - i];
+            try out.add(self.arena, p.x, p.y);
+        }
+        try out.end(self.arena);
+    }
+};
+
+/// The colour of a gradient at a place in its own space.
+fn gradientAt(list: *const List, g: *const dl.Gradient, seen: P) Rgba {
+    const p = mapped(inverse(nine(g.matrix)) orelse return nothing, seen);
+    const from: P = .{ .x = g.from.x, .y = g.from.y };
+    const to: P = .{ .x = g.to.x, .y = g.to.y };
+    var t: f64 = switch (g.kind) {
+        .linear => blk: {
+            const dx = to.x - from.x;
+            const dy = to.y - from.y;
+            const long = dx * dx + dy * dy;
+            // (One of no length is all its last colour.)
+            break :blk if (long == 0) 1 else ((p.x - from.x) * dx + (p.y - from.y) * dy) / long;
+        },
+        .conic => blk: {
+            const turn = (std.math.atan2(p.y - from.y, p.x - from.x) - g.angle) / (2 * std.math.pi);
+            break :blk turn - @floor(turn);
+        },
+        .radial => blk: {
+            // The largest t whose circle goes through p, and has a radius: |p - c(t)| = r(t).
+            const dx = to.x - from.x;
+            const dy = to.y - from.y;
+            const r0: f64 = g.from_radius;
+            const dr = @as(f64, g.to_radius) - r0;
+            const px = p.x - from.x;
+            const py = p.y - from.y;
+            const a = dx * dx + dy * dy - dr * dr;
+            const b = px * dx + py * dy + r0 * dr;
+            const c = px * px + py * py - r0 * r0;
+            var found: ?f64 = null;
+            if (@abs(a) < 1e-12) {
+                if (b != 0) found = c / (2 * b);
+                if (found) |one| if (r0 + one * dr < 0) return nothing;
+            } else {
+                const d = b * b - a * c;
+                if (d < 0) return nothing;
+                const root = @sqrt(d);
+                for ([_]f64{ (b + root) / a, (b - root) / a }) |one| if (r0 + one * dr >= 0 and (found == null or one > found.?)) {
+                    found = one;
+                };
+            }
+            break :blk found orelse return nothing;
+        },
+        _ => return nothing,
+    };
+    switch (g.spread) {
+        .repeat => t -= @floor(t),
+        .reflect => {
+            t = @mod(t, 2);
+            if (t > 1) t = 2 - t;
+        },
+        .none => if (t < 0 or t > 1) return nothing,
+        else => {},
+    }
+    const stops = dl.some(list.tables.stops, g.stops);
+    if (t < stops[0].offset) return multiplied(stops[0].color);
+    var i = stops.len - 1;
+    while (t < stops[i].offset) i -= 1;
+    if (i + 1 == stops.len) return multiplied(stops[i].color);
+    const a = stops[i];
+    const b = stops[i + 1];
+    const part = (t - a.offset) / (@as(f64, b.offset) - a.offset);
+    if (g.premultiplied == .yes) return Painter.mix(multiplied(a.color), multiplied(b.color), part);
+    const plain = struct {
+        fn plain(c: dl.Color) Rgba {
+            return .{ c.red, c.green, c.blue, c.alpha };
+        }
+    }.plain;
+    const c = Painter.mix(plain(a.color), plain(b.color), part);
+    return multiplied(.{ .red = @floatCast(c[0]), .green = @floatCast(c[1]), .blue = @floatCast(c[2]), .alpha = @floatCast(c[3]) });
+}
+
+/// Each number with its neighbours, as a bell of this width weighs them.
+fn blurred(arena: Allocator, sheet: []Rgba, width: u32, height: u32, across: f64, down: f64) Allocator.Error!void {
+    const line = try arena.alloc(Rgba, @max(width, height));
+    for ([_]struct { f64, usize, usize, usize, usize }{ .{ across, width, 1, height, width }, .{ down, height, width, width, 1 } }) |way| {
+        const sigma, const long, const step, const lines, const next = way;
+        if (sigma <= 0) continue;
+        const reach: usize = @intFromFloat(@ceil(3 * sigma));
+        const weights = try arena.alloc(f64, reach + 1);
+        var sum: f64 = 0;
+        for (weights, 0..) |*w, i| {
+            const x: f64 = @floatFromInt(i);
+            w.* = @exp(-x * x / (2 * sigma * sigma));
+            sum += if (i == 0) w.* else 2 * w.*;
+        }
+        for (0..lines) |l| {
+            for (0..long) |i| line[i] = sheet[l * next + i * step];
+            for (0..long) |i| {
+                var out = line[i] * @as(Rgba, @splat(weights[0]));
+                for (1..reach + 1) |k| {
+                    if (i >= k) out += line[i - k] * @as(Rgba, @splat(weights[k]));
+                    if (i + k < long) out += line[i + k] * @as(Rgba, @splat(weights[k]));
+                }
+                sheet[l * next + i * step] = out / @as(Rgba, @splat(sum));
+            }
+        }
+    }
+}
+
+test {
+    _ = letters;
+    _ = modes;
+}
+
+test "the lists made by hand have the pixels that they are said to have" {
+    const testing = std.testing;
+    var wrong: usize = 0;
+    for (dl.samples.all) |sample| {
+        var owned = try sample.make(testing.allocator);
+        defer owned.deinit();
+        const width: u32 = @intFromFloat(sample.size.x);
+        const picture = try draw(testing.allocator, &owned.list, width, @intFromFloat(sample.size.y), .{});
+        defer testing.allocator.free(picture);
+        for (sample.pixels) |pixel| {
+            const got = picture[(pixel.y * width + pixel.x) * 4 ..][0..4];
+            const want = [3]u8{ @intCast(pixel.rgb >> 16), @intCast(pixel.rgb >> 8 & 0xFF), @intCast(pixel.rgb & 0xFF) };
+            for (want, got[0..3]) |w, g| if (@max(w, g) - @min(w, g) > pixel.within) {
+                std.debug.print("{s} at {d}, {d}: {x:0>2}{x:0>2}{x:0>2}, not {x:0>6}\n", .{ sample.name, pixel.x, pixel.y, got[0], got[1], got[2], pixel.rgb });
+                wrong += 1;
+                break;
+            };
+            try testing.expectEqual(@as(u8, 255), got[3]);
+        }
+    }
+    try testing.expectEqual(@as(usize, 0), wrong);
+}
+
+// As `<name>.ppm`, in the folder that `CRANE_PICTURES` names.
+test "the lists made by hand are written down for a person to look at" {
+    const testing = std.testing;
+    const folder = std.testing.environ.getPosix("CRANE_PICTURES") orelse return error.SkipZigTest;
+    const io = testing.io;
+    for (dl.samples.all) |sample| {
+        var owned = try sample.make(testing.allocator);
+        defer owned.deinit();
+        const scale = 3;
+        const width: u32 = @intFromFloat(sample.size.x * scale);
+        const height: u32 = @intFromFloat(sample.size.y * scale);
+        const picture = try draw(testing.allocator, &owned.list, width, height, .{ .scale = scale });
+        defer testing.allocator.free(picture);
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(testing.allocator);
+        try out.print(testing.allocator, "P6\n{d} {d}\n255\n", .{ width, height });
+        for (0..width * height) |i| try out.appendSlice(testing.allocator, picture[4 * i ..][0..3]);
+        const name = try std.fmt.allocPrint(testing.allocator, "{s}/{s}.ppm", .{ folder, sample.name });
+        defer testing.allocator.free(name);
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = name, .data = out.items });
+    }
+}
