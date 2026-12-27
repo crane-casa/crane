@@ -24,6 +24,10 @@ pub const Rig = struct {
     threads: [2]?std.Thread = @splat(null),
 
     pub fn init(self: *Rig, options: network.NetworkContext.Options) !void {
+        try self.initWatched(options, null);
+    }
+
+    pub fn initWatched(self: *Rig, options: network.NetworkContext.Options, watcher: ?network.NetworkRelay.Watcher) !void {
         try network.globalInit();
         errdefer network.globalCleanup();
         const ends = try platform.newPageChannelPair();
@@ -39,6 +43,7 @@ pub const Rig = struct {
         errdefer self.no_jar.deinit();
         self.relay = try .create(&self.browser, &self.jar, self.browser_end);
         errdefer self.relay.release();
+        self.relay.watcher = watcher;
         self.page = .init(testing.allocator);
         errdefer self.page.deinit();
         self.page_end = try .create(testing.allocator, ends[1], .page);

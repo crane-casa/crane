@@ -14,6 +14,7 @@
 //! gate for it is the browser's here (NetworkContext.connecting).
 
 const std = @import("std");
+const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const platform = @import("platform");
 const address_space = @import("address_space.zig");
@@ -282,7 +283,7 @@ pub const RelayedSocket = struct {
 
     pub fn unref(self: *RelayedSocket) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
-        std.debug.assert(self.socket == null);
+        invariant.assert(self.socket == null, @src());
         while (self.outgoing.popFront()) |one| self.allocator.free(one.bytes);
         self.outgoing.deinit(self.allocator);
         self.coming.deinit(self.allocator);

@@ -109,8 +109,7 @@ const kit_curl = @import("kit_curl_share");
 const Multi = kit_curl.multi.Multi;
 const NetworkContext = network_context.NetworkContext;
 const NetworkChannel = @import("channel.zig").NetworkChannel;
-const cookies = @import("../algorithms/cookies.zig");
-const Cached = @import("relay_cache.zig").Cached;
+const Relayed = @import("relayed.zig").Relayed;
 
 const log = std.log.scoped(.network_scheduler);
 
@@ -1160,24 +1159,8 @@ pub const Exchange = struct {
     /// Under `mutex`, in the browser's process: the bytes of the body that the
     /// page's was sent and has not said that it took (`NetworkRelay`).
     under_way: usize = 0,
-    /// In the browser's process: its request, for another go (`NetworkRelay`).
-    /// OWNED.
-    again: ?*Again = null,
-    /// And the HTTP cache's part in it (relay_cache.zig). A reference, OWNED.
-    cached: ?*Cached = null,
-    /// The network thread's: the page has a stored response for it, and hears nothing more
-    /// of this.
-    is_answered: bool = false,
-    /// And by what its response's cookies are kept. OWNED.
-    facts: ?*Facts = null,
-    /// And of it: whether it goes on when the page's process has gone, whether a
-    /// proxy was asked, and whether the page's process has its head.
-    keepalive: bool = false,
-    by_proxy: bool = false,
-    head_said: bool = false,
-    /// When nobody waits for it any longer (the monotonic clock, ns). 0: somebody
-    /// does.
-    give_up_at_ns: std.atomic.Value(u64) = .init(0),
+    /// And what else that process has of it. OWNED.
+    relayed: ?*Relayed = null,
 
     /// A body buffer: the transfer's `response_body` (curl_backend), with the
     /// thread's allocator.
@@ -1195,37 +1178,6 @@ pub const Exchange = struct {
         requests_sent: u32 = 0,
         /// `StreamClient.Ended.by_proxy`.
         by_proxy: bool = false,
-    };
-
-    pub const Facts = struct {
-        arena: std.heap.ArenaAllocator,
-        its: cookies.Facts,
-
-        pub fn of(allocator: Allocator, facts: *const cookies.Facts) Allocator.Error!*Facts {
-            const self = try allocator.create(Facts);
-            self.* = .{ .arena = .init(allocator), .its = undefined };
-            errdefer self.destroy(allocator);
-            self.its = try facts.copy(self.arena.allocator());
-            return self;
-        }
-
-        fn destroy(self: *Facts, allocator: Allocator) void {
-            self.arena.deinit();
-            allocator.destroy(self);
-        }
-    };
-
-    /// What the browser's process keeps of a request that it may have to send
-    /// again, by another proxy.
-    pub const Again = struct {
-        arena: std.heap.ArenaAllocator,
-        request: NetworkRequest,
-        route: Route,
-
-        pub fn destroy(self: *Again, allocator: Allocator) void {
-            self.arena.deinit();
-            allocator.destroy(self);
-        }
     };
 
     /// One for `request`, whose news goes to `port`.
@@ -1309,9 +1261,7 @@ pub const Exchange = struct {
         // The thread destroyed the transfer when it ended or was dropped;
         // one never handed over is destroyed here.
         if (self.transfer) |t| t.destroy();
-        if (self.again) |again| again.destroy(self.allocator);
-        if (self.cached) |cached| cached.unref();
-        if (self.facts) |facts| facts.destroy(self.allocator);
+        if (self.relayed) |its| its.destroy();
         if (self.head) |*h| h.deinit();
         for ([_]*std.ArrayListUnmanaged(Bytes){ &self.body, &self.spare, &self.taken }) |list| {
             for (list.items) |*b| b.deinit(self.allocator);
@@ -1653,7 +1603,7 @@ pub const NetworkThread = struct {
         while (i < self.driving.items.len) {
             const ex = self.driving.items[i];
             lock(&ex.mutex);
-            const give_up_at = ex.give_up_at_ns.load(.acquire);
+            const give_up_at = if (ex.relayed) |its| its.give_up_at_ns.load(.acquire) else 0;
             const cancelled = ex.cancelled or (give_up_at != 0 and now >= give_up_at);
             const want_receiving = !(ex.reader_paused or ex.buffer_full);
             unlock(&ex.mutex);
@@ -2039,7 +1989,7 @@ pub const NetworkThread = struct {
             if (due != Tidier.never) wait = due -| now;
         }
         for (self.driving.items) |ex| {
-            const give_up_at = ex.give_up_at_ns.load(.acquire);
+            const give_up_at = if (ex.relayed) |its| its.give_up_at_ns.load(.acquire) else 0;
             if (give_up_at != 0) wait = @min(wait, give_up_at -| now);
             // A wait for a session ends at its throttle (`endThrottles`).
             if (ex.in_multi and ex.waits_for_session and !ex.throttle_over and ex.ended == null) {

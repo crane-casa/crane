@@ -4,6 +4,7 @@
 const std = @import("std");
 const testing = std.testing;
 const fetch = @import("fetch");
+const network = fetch.network;
 const InternalRequest = fetch.internal.InternalRequest;
 const Rig = @import("page_network_rig").Rig;
 const Server = @import("page_server.zig").Server;
@@ -13,6 +14,13 @@ const allocator = testing.allocator;
 const right = "Authorization: Basic dXNlcjpwYXNz"; // user:pass
 
 fn answerTo(asked: *const Server.Asked) Server.Answer {
+    // (As a proxy it is asked for a whole URL.)
+    if (std.mem.startsWith(u8, asked.target(), "http://")) return if (asked.has("Proxy-Authorization: Basic cHJveHk6cGFzcw==")) .{ .body = "through" } else .{ .status = "407 Proxy Authentication Required", .fields = "Proxy-Authenticate: Basic realm=\"p\"\r\n" };
+    if (asked.of("/cors") or asked.of("/broken")) {
+        const allows = "Access-Control-Allow-Origin: http://a.test\r\nAccess-Control-Allow-Methods: PUT\r\nAccess-Control-Max-Age: 600\r\n";
+        if (std.mem.startsWith(u8, asked.head, "OPTIONS ")) return .{ .status = "204 No Content", .fields = allows };
+        return .{ .fields = if (asked.of("/cors")) allows else "", .body = "in" };
+    }
     if (std.mem.startsWith(u8, asked.target(), "/private/") and !asked.has(right)) return .{ .status = "401 Unauthorized", .fields = "WWW-Authenticate: Basic realm=\"r\"\r\n" };
     return .{ .body = "in" };
 }
@@ -22,9 +30,13 @@ const Fixture = struct {
     rig: Rig,
 
     fn init(self: *Fixture) !void {
+        try self.initWith(.{});
+    }
+
+    fn initWith(self: *Fixture, options: network.NetworkContext.Options) !void {
         try self.server.start(answerTo);
         errdefer self.server.stop();
-        try self.rig.init(.{});
+        try self.rig.init(options);
     }
 
     fn deinit(self: *Fixture) void {
@@ -82,4 +94,62 @@ test "a password that the server refuses is remembered no longer" {
     try testing.expectEqual(401, try its.status("", "/private/a"));
     try testing.expectEqual(3, its.server.count());
     try testing.expect(!its.server.saw("Authorization: Basic dXNlcjp3cm9uZw=="));
+}
+
+/// Whether a PUT of a page of a.test to `path` was let through.
+fn putFrom(its: *Fixture, path: []const u8) !bool {
+    var url_buf: [96]u8 = undefined;
+    const asked = try InternalRequest.init(allocator, try its.server.url(&url_buf, "", path));
+    defer asked.deinit();
+    try asked.setOrigin("http://a.test");
+    try asked.setMethod("PUT");
+    asked.network = &its.rig.page;
+    asked.network_partition_key = try allocator.dupe(u8, "http://a.test");
+    asked.mode = .cors;
+    asked.unsafe_request = true;
+    var result = try fetch.algorithms.fetch(allocator, asked, .{});
+    defer result.timing_info.deinit();
+    defer result.response.deinit();
+    return result.response.response_type != .@"error";
+}
+
+test "what a preflight allowed is remembered in the browser's process, until the request that it was for fails" {
+    var its: Fixture = undefined;
+    try its.init();
+    defer its.deinit();
+    try testing.expect(try putFrom(&its, "/cors"));
+    try testing.expectEqual(2, its.server.count());
+    try testing.expectEqual(0, its.rig.page.preflight_cache.count());
+    try testing.expectEqual(1, its.rig.browser.preflight_cache.count());
+    try testing.expect(try putFrom(&its, "/cors"));
+    try testing.expectEqual(3, its.server.count());
+    // Its answer is not for a.test, whatever the preflight said.
+    for (0..2) |_| try testing.expect(!try putFrom(&its, "/broken"));
+    try testing.expectEqual(7, its.server.count());
+    try testing.expectEqual(1, its.rig.browser.preflight_cache.count());
+}
+
+test "the proxy's password goes with every request once a page was given it, and is forgotten when the proxy refuses it" {
+    var its: Fixture = undefined;
+    try its.server.start(answerTo);
+    defer its.server.stop();
+    var proxy_buf: [64]u8 = undefined;
+    try its.rig.init(.{ .proxy = .{ .manual = .{ .http = try its.server.url(&proxy_buf, "", "") } } });
+    defer its.rig.deinit();
+    const Case = struct { given: ?[]const u8, status: u16 };
+    for ([_]Case{ .{ .given = null, .status = 407 }, .{ .given = "Basic cHJveHk6cGFzcw==", .status = 200 }, .{ .given = null, .status = 200 }, .{ .given = "Basic cHJveHk6d3Jvbmc=", .status = 407 }, .{ .given = null, .status = 407 } }) |case| {
+        const asked: network.NetworkRequest = .{
+            .url = "http://a.test/",
+            .method = "GET",
+            .headers = if (case.given) |value| &.{.{ .name = "Proxy-Authorization", .value = value }} else &.{},
+            .body = null,
+            .proxy_password_given = case.given != null,
+        };
+        var ended: network.scheduler.StreamClient.Ended = .{ .at_ns = 0, .requests_sent = 0 };
+        var response = try its.rig.channel.sendAndWait(&asked, null, &ended);
+        defer response.deinit();
+        try testing.expectEqual(case.status, response.status);
+        try testing.expect(ended.by_proxy);
+    }
+    try testing.expect(its.rig.browser.auth_entries.isEmpty());
 }

@@ -283,6 +283,62 @@ test "cookies are added and kept in the browser's process, and the page's never 
     try testing.expect(!result.response.header_list.contains("Set-Cookie"));
 }
 
+/// DevTools' part in the browser's process.
+const Watching = struct {
+    sent: u32 = 0,
+    answered: u32 = 0,
+    is_right: bool = true,
+
+    fn watcher(self: *Watching) network.NetworkRelay.Watcher {
+        return .{ .context = self, .sent = hearSent, .answered = hearAnswered };
+    }
+
+    fn of(context: *anyopaque, watched: NetworkRequest.Watched) *Watching {
+        const self: *Watching = @ptrCast(@alignCast(context));
+        if (!std.meta.eql(watched, .{ .request = 7, .tab = 8, .worker = 9 })) self.is_right = false;
+        return self;
+    }
+
+    fn hearSent(context: *anyopaque, watched: NetworkRequest.Watched, url: []const u8, headers: []const NetworkRequest.Header) void {
+        const self = of(context, watched);
+        self.sent += 1;
+        self.is_right = self.is_right and std.mem.startsWith(u8, url, "http://127.0.0.1:") and headers.len == 1 and std.mem.eql(u8, headers[0].name, "Cookie") and std.mem.eql(u8, headers[0].value, "secret=1");
+    }
+
+    fn hearAnswered(context: *anyopaque, watched: NetworkRequest.Watched, response: *const NetworkResponse) void {
+        const self = of(context, watched);
+        self.answered += 1;
+        for (response.headers) |header| {
+            if (std.ascii.eqlIgnoreCase(header.name, "Set-Cookie")) break;
+        } else self.is_right = false;
+    }
+};
+
+test "whoever watches a page's request hears the headers that the page's process does not have" {
+    var server: Taker = .{ .listener = undefined, .says = "Set-Cookie: secret=1; HttpOnly; Path=/\r\n" };
+    try server.start();
+    defer server.stop();
+    var watching: Watching = .{};
+    var rig: Rig = undefined;
+    try rig.initWatched(.{}, watching.watcher());
+    defer rig.deinit();
+    var url_buf: [64]u8 = undefined;
+    const url = try server.url(&url_buf);
+    var request = get(url);
+    request.headers = &.{.{ .name = "Cookie", .value = "" }};
+    request.cookies = .{ .is_top_level_navigation = true, .client_has_cross_site_ancestor = false, .initiator = url, .url_list = &.{url}, .dropped_cross_site = false, .method = "GET", .top_level_site = null };
+    // The first one sets the cookie, unwatched; of the second it is heard.
+    for (0..2) |_| {
+        var ended: network.scheduler.StreamClient.Ended = .{ .at_ns = 0, .requests_sent = 0 };
+        var response = try rig.channel.sendAndWait(&request, null, &ended);
+        response.deinit();
+        request.watched = .{ .request = 7, .tab = 8, .worker = 9 };
+    }
+    try testing.expectEqual(1, watching.sent);
+    try testing.expectEqual(1, watching.answered);
+    try testing.expect(watching.is_right);
+}
+
 test "a body that the page does not read stops at the bound, in both processes together, and goes on when it is read" {
     const server = try TestServer.start(testing.allocator);
     defer server.stop();
@@ -489,6 +545,7 @@ test "a page's process that says what no such process says is cut off" {
     try expectCutOff(&.{.{ .more_body = .{ .id = 9, .bytes = "" } }});
     try expectCutOff(&.{.{ .cancel = 9 }});
     try expectCutOff(&.{.{ .taken = .{ .id = 9, .bytes = 0 } }});
+    try expectCutOff(&.{.{ .decided = .{ .id = 9, .keep = true } }});
 }
 
 test "more taken than was sent is no word of a page's process" {

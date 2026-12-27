@@ -226,6 +226,44 @@ pub const NetworkRequest = struct {
     /// none. Null: in one process, whose Fetch asks its own before there is any such
     /// request; and for one without a cache. BORROWED.
     cache: ?CacheAsk = null,
+    /// Where the page's process has no passwords but those that it was given itself: what the
+    /// browser's does with the header `Authorization` of `headers` (relay_passwords.zig).
+    /// Null: nothing. BORROWED.
+    password_ask: ?PasswordAsk = null,
+    /// `Proxy-Authorization` in `headers` has the one that the page's process has just been
+    /// given for the proxy, and that the browser's is to remember.
+    proxy_password_given: bool = false,
+    /// It is a CORS preflight, and what one allows is remembered in the browser's process
+    /// (relayed.zig). Null in one process. BORROWED.
+    preflight: ?PreflightAsk = null,
+    /// A DevTools session of the browser's process hears of it as it goes out and as its
+    /// answer comes (NetworkRelay.Watcher). Null: none does; and in one process, where the
+    /// fetch's observer hears that.
+    watched: ?Watched = null,
+
+    /// Whose it is, for whoever watches: numbers that nothing between here and there reads.
+    pub const Watched = struct { request: u64, tab: u64, worker: u64 };
+
+    pub const PasswordAsk = struct {
+        /// The network partition key.
+        partition: []const u8,
+        /// The header has a password that this realm's challenge was answered with, which is
+        /// to be remembered. Null: it is empty, and says where a remembered one goes.
+        realm: ?[]const u8,
+    };
+
+    /// What CORS-preflight fetch reads of the request that it is for.
+    pub const PreflightAsk = struct {
+        /// The network partition key.
+        partition: []const u8,
+        /// Serialized.
+        origin: []const u8,
+        method: []const u8,
+        headers: []const Header,
+        includes_credentials: bool,
+        /// The use-CORS-preflight flag.
+        is_always_needed: bool,
+    };
 
     /// What HTTP-network-or-cache fetch has decided of a request's use of the HTTP cache
     /// (relay_cache.zig; GitHub #691).
