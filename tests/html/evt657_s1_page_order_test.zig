@@ -51,15 +51,16 @@ const recorded =
     "fetch, script, script loaded, image, its text, " ++
     "timer 1, timer 4, frame, timer of the frame, idle, next frame, timer 40";
 
-/// A worker's loop has fewer kinds of task, and no frame. Its clock goes on while it works, so no timer of it has a delay but the last.
+/// A worker's loop has fewer kinds of task, and no frame. Its clock goes on while it works, and a machine with too much to do may leave its thread without a
+/// processor for any time: 60 ms go by here in the middle of the tasks (GitHub #1839).
 const worker_script =
     \\const log = [], note = (name) => { log.push(name); };
-    \\let left = 0;
+    \\const cell = new Int32Array(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }).buffer);
     \\const ask = () => {
     \\  log.length = 0;
     \\  setTimeout(note, 0, 'timer 0');
     \\  const channel = new MessageChannel();
-    \\  channel.port1.onmessage = (e) => { note(e.data); if (e.data === 'port 2') channel.port1.close(); };
+    \\  channel.port1.onmessage = (e) => { note(e.data); if (e.data === 'port 1') Atomics.wait(cell, 0, 0, 60); else channel.port1.close(); };
     \\  channel.port2.postMessage('port 1');
     \\  fetch('data:text/plain,text').then((r) => { note('fetch'); return r.text(); }).then(() => note('its text'));
     \\  const reader = new FileReader(); reader.onload = () => note('file'); reader.readAsText(new Blob(['text']));
