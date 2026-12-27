@@ -97,3 +97,25 @@ test "a client asks beside an open dialog for the window, and brings and takes b
     try page.go("/page?again");
     try page.expect("undefined number number", "`${typeof taken} ${typeof kept} ${typeof now}`");
 }
+
+test "a client takes back its script beside a dialog that the next page opens as it loads" {
+    var fx: events.Fixture = .{};
+    try fx.start(.{}, &.{ .{ "/page", "<!doctype html><title>page</title>", "" }, .{ "/asks", "<!doctype html><title>asks</title><script>window.said = String(confirm(typeof brought))</script>", "" } });
+    defer fx.stop();
+    const page: Tab = .first(&fx);
+    try page.go("/page");
+    _ = try page.ok("Page.enable", .{});
+    const script = try page.ok("Page.addScriptToEvaluateOnNewDocument", .{ .source = "brought = 1" });
+    const from = fx.rec.log.items.len;
+    const goes = try page.tell("Page.navigate", .{ .url = try page.format("{s}/asks", .{fx.origin}) });
+    const opened = try page.hears("Page.javascriptDialogOpening", from, &.{});
+    try testing.expectEqualStrings("number", cdp.stringAt(fx.rec.at(opened), "params.message").?);
+    _ = try page.answerAt(goes);
+    _ = try page.ok("Page.removeScriptToEvaluateOnNewDocument", .{ .identifier = cdp.stringAt(script, "identifier").? });
+    // What asks the page something waits for the dialog, and is asked of the page that has come.
+    const stands = try page.tell("Runtime.evaluate", .{ .expression = "`${said} ${document.title}`" });
+    _ = try page.ok("Page.getNavigationHistory", .{});
+    try testing.expectEqual(null, fx.rec.responseIndex(stands));
+    _ = try page.ok("Page.handleJavaScriptDialog", .{ .accept = true });
+    try testing.expectEqualStrings("true asks", cdp.stringAt(fx.rec.at(try page.answerAt(stands)), "result.result.value").?);
+}

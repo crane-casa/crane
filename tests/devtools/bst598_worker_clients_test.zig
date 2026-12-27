@@ -1,10 +1,12 @@
-//! Lane bst598 (GitHub #1587): what a client asked of a worker is answered before the worker is gone, however it ends.
+//! Lane bst598 (GitHub #1587): what a client asked of a worker is answered before the worker is gone, however it ends; the command whose script that end cut
+//! off is not (GitHub #1958).
 //!
 //! An agent that is ended for good tells its clients nothing more, where it is a tab's: the renderer of a browser is gone then, and the host answers for it. A
 //! worker is ended the same way since #1587, by `terminate()` and at its memory limit, and nobody answers for a worker later. What waits for a busy worker as it
 //! is terminated is f3_worker_targets_test.zig's ("F3a 7", "F3a 16b").
 //!
-//! - Guarded: the command that runs as the worker ends is answered with an error, and one that waits behind it with its result, both before the session detaches.
+//! - Guarded: the command that waits behind the one that runs as the worker ends is answered with its result before the session detaches, and the one that runs has
+//!   no answer, as in Chrome 160 (cmds1_worker_left_test.zig).
 const std = @import("std");
 const testing = std.testing;
 const cdp = @import("cdp_client.zig");
@@ -83,17 +85,16 @@ fn endsWhileAsked(options: Fixture.Options, expression: []const u8, end: ?[]cons
             if (std.mem.eql(u8, cdp.stringAt(message.value, "method") orelse "", "Target.detachedFromTarget")) break :said at;
         } else if (deadline.expired()) return error.NoDetach;
     };
-    const first = try answerTo(messages.items, running);
-    try testing.expectEqualStrings("Execution was terminated", first.message);
+    try testing.expectError(error.NeverAnswered, answerTo(messages.items, running));
     const second = try answerTo(messages.items, waiting);
     try testing.expectEqualStrings("", second.message);
-    try testing.expect(first.at < second.at and second.at < detached);
+    try testing.expect(second.at < detached);
 }
 
-test "bst598 worker clients: a command that runs as its worker is terminated, and one that waits behind it, are answered before the session detaches" {
+test "bst598 worker clients: a command that waits behind the one that runs as its worker is terminated is answered before the session detaches, and that one is not" {
     try endsWhileAsked(.{ .page_auto_attach = false }, "{\"expression\":\"postMessage('in'); for (;;);\"}", "w.terminate(); 0");
 }
 
-test "bst598 worker clients: so are they where the worker ends at its memory limit" {
+test "bst598 worker clients: so it is where the worker ends at its memory limit" {
     try endsWhileAsked(.{ .page_auto_attach = false, .js_memory_limit = 48 * 1024 * 1024 }, "{\"expression\":\"const keep = []; for (;;) keep.push(new Array(8192).fill(0));\"}", null);
 }
