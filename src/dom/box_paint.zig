@@ -175,6 +175,12 @@ pub const Picturing = struct {
         const its = (svg_geometry.Drawing.beginFile(allocator, root, .{ at.width, at.height }, self.drawing_host) catch return error.OutOfMemory) orelse return;
         defer its.end();
         try to.add(.clip_rect, .{ .shape = .{ .rect = at } });
+        // The svg element is a box, whose background is the picture's (SVG 2 2.1, "the outermost svg element").
+        if (its.styleOf(root) catch null) |held| {
+            defer held.release();
+            const it: box_picture.Asked = .{ .style = held.style, .box = .of(at), .to = to, .scratch = scratch };
+            try it.background();
+        }
         try to.add(.transform, .translation(at.x, at.y));
         // (Such a file loads nothing, SVG 2 2.6.4: its pictures are those that it brings, `broughtBy`.)
         var painter: svg_picture.Painter = .{ .drawing = its, .to = to, .scratch = scratch, .writer = writer, .picturing = self };

@@ -337,7 +337,7 @@ fn degreesOf(asked: *const Asked, number: anytype) Error!f64 {
 fn turnOf(asked: *const Asked, number: anytype) Error!f64 {
     if (number == .value and number.value == .length) return number.value.length.value / 100;
     if (number == .value and number.value == .calculation) {
-        const computed = try number.value.calculation.compute(asked.scratch, .{ .percentage_basis = 360 });
+        const computed = try number.value.calculation.compute(asked.scratch, .{ .percentage_basis = 360, .percentage_unit = .deg });
         defer computed.unref();
         return if (computed.computedNumber()) |own| finite(own.value) / @as(f64, if (own.unit == .percent) 100 else 360) else 0;
     }

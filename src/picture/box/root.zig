@@ -120,6 +120,12 @@ pub const Asked = struct {
         if (is_cut) try self.to.pop();
     }
 
+    /// Its background alone.
+    pub fn background(self: *const Asked) Error!void {
+        const own = try shapes.Shapes.of(self);
+        return backgrounds.box(self, &own);
+    }
+
     /// The backgrounds that the letters of the box cut out (`background-clip: text`): two sheets are open then, and on the inner one the letters are to be drawn. No for a box without.
     pub fn throughLetters(self: *const Asked) Error!bool {
         if (!backgrounds.hasLetters(self)) return false;

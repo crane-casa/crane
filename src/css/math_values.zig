@@ -374,6 +374,8 @@ pub const Context = struct {
     viewport_width: f64 = 1024,
     viewport_height: f64 = 768,
     percentage_basis: ?f64 = null,
+    /// What a percentage is a part of: of a turn it is an angle (CSS Images 4 3.7, `<angle-percentage>`).
+    percentage_unit: Unit = .px,
     tree_counts: ?TreeCounts = null,
     /// Pending substitution keys ask lazily, after branch selection. The
     /// borrowed provider caches at the cascade boundary and never escapes.
@@ -478,7 +480,7 @@ pub const Context = struct {
             .cqb => (self.containerScale(.block_axis, length_result) orelse return number),
             .cqmin => @min((self.containerScale(.inline_axis, length_result) orelse return number), (self.containerScale(.block_axis, length_result) orelse return number)),
             .cqmax => @max((self.containerScale(.inline_axis, length_result) orelse return number), (self.containerScale(.block_axis, length_result) orelse return number)),
-            .percent => if (self.percentage_basis) |basis| basis / 100 else return number,
+            .percent => return .{ .value = number.value * (self.percentage_basis orelse return number) / 100, .unit = self.percentage_unit },
             else => return .{ .value = number.value * (number.unit.absoluteScale() orelse 1), .unit = number.unit.canonical() },
         };
         return .{ .value = number.value * scale, .unit = .px };

@@ -547,7 +547,7 @@ const Open = struct {
     /// It has a box.
     boxed: bool,
     /// It made a counter for list items.
-    numbers: bool = false,
+    resets: bool = false,
     /// Something in it or below it counts, or could not be asked.
     counts: bool,
     /// Around it, where what counts in it stays in it (CSS Contain 2 3.4).
@@ -686,7 +686,7 @@ const Walk = struct {
         const numbered = self.kept.parts or isInside(style);
         const marked = boxed and display.list_item and (generated.marker or numbered and Marker.of(style) == .number);
         if (boxed) {
-            open.numbers = try self.change(style, display.list_item);
+            open.resets = try self.change(style, display.list_item);
             if (layout_source.containsStyle(style)) self.contain(&open);
             self.depth += 1;
         }
@@ -726,15 +726,21 @@ const Walk = struct {
             self.floor = around.floor;
             self.quotes = around.quotes;
         }
-        if (!open.numbers) return;
-        // By 4.4.1 a counter goes on in the siblings after the element that made it. A list in another one, and beside its items as many
-        // pages have it, would count those that come after it: the number of a list item is that of its own list (HTML 4.4.8), so the
-        // counter of an inner list ends with it. Firefox 162 does it for `list-item` alone too (Gecko's nsCounterList::SetScope), Chrome 160
-        // for every counter (https://github.com/w3c/csswg-drafts/issues/5477 and 9076).
-        const at = self.innermost.items[Words.list_item];
-        if (at == none) return;
-        const outer = self.counters.items[at].outer;
-        if (outer != none and outer >= self.floor) self.innermost.items[Words.list_item] = outer;
+        if (!open.resets) return;
+        self.settle();
+    }
+
+    /// The box that was met last is left, and the counters that it made go on in the siblings behind it where no box around has one of that name: "take from the parent first, and only take from the
+    /// sibling if it's a new counter" (CSS Lists 3, what changed for https://github.com/w3c/csswg-drafts/issues/5477). Firefox and Safari do so; 4.4.1 has the older steps still, by which
+    /// `<ol><li>a</li><ol><li>b</li></ol><li>c</li></ol>` numbers the last item as one of the inner list, and Chrome 160 ends every counter with its element that is in another one.
+    fn settle(self: *Walk) void {
+        var i = self.counters.items.len;
+        while (i != 0) {
+            i -= 1;
+            const counter = &self.counters.items[i];
+            if (counter.depth != self.depth) return;
+            if (self.innermost.items[counter.name] == i and counter.outer != none and counter.outer >= self.floor) self.innermost.items[counter.name] = counter.outer;
+        }
     }
 
     /// Something in the innermost of the elements that the walk is in counts.
@@ -753,9 +759,9 @@ const Walk = struct {
         }
     }
 
-    /// What a box of `style` does to the counters (4.4: new ones, then what is added, then what is set). Whether it made one for list items.
+    /// What a box of `style` does to the counters (4.4: new ones, then what is added, then what is set). Whether it made one.
     fn change(self: *Walk, style: *const ComputedStyle, list_item: bool) Error!bool {
-        var numbers = false;
+        var resets = false;
         const reset = style.get(.counter_reset);
         if (reset == .counters) for (reset.counters.entries, 0..) |entry, i| {
             // 4.1: of several of one name the last.
@@ -765,7 +771,7 @@ const Walk = struct {
             if (again) continue;
             const name = try self.nameOf(entry.name);
             try self.begin(name, if (entry.number) |number| integerOf(number) else null, entry.reversed);
-            if (name == Words.list_item) numbers = true;
+            resets = true;
         };
         const set = style.get(.counter_set);
         const increment = style.get(.counter_increment);
@@ -789,7 +795,7 @@ const Walk = struct {
             }
             counter.value = value;
         };
-        return numbers;
+        return resets;
     }
 
     fn sets(set: css.style_values.Value, name: []const u8) bool {
@@ -897,8 +903,9 @@ const Walk = struct {
         if (content != .content) return false;
         const counts = takesPart(style);
         const display = style.display();
-        if (display.box != .contents) _ = try self.change(style, display.list_item);
+        const resets = display.box != .contents and try self.change(style, display.list_item);
         try self.write(element, which, style, content.content);
+        if (resets) self.settle();
         return counts;
     }
 
