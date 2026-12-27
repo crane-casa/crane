@@ -1864,6 +1864,7 @@ fn asListBox(out: *LayoutStyle) void {
     }
     out.column_count = 0;
     out.column_width = std.math.nan(f64);
+    out.column_height = std.math.nan(f64);
     out.line_clamp = 0;
 }
 
@@ -2612,11 +2613,12 @@ pub const layout_longhands = [_]Longhand{
     .border_spacing,       .caption_side,        .grid_template_columns,   .grid_template_rows,
     .grid_auto_columns,    .grid_auto_rows,      .grid_template_areas,     .grid_auto_flow,
     .grid_row_start,       .grid_row_end,        .grid_column_start,       .grid_column_end,
-    .column_count,         .column_width,        .column_fill,             .column_span,
-    .break_before,         .break_after,         .break_inside,            .orphans,
-    .widows,               .font_size_adjust,    .text_align_last,         .text_wrap_style,
-    .shape_outside,        .shape_margin,        .text_box_trim,           .text_box_edge,
-    .tab_size,             .hyphenate_character, .text_autospace,          .zoom,
+    .column_count,         .column_width,        .column_height,           .column_wrap,
+    .column_fill,          .column_span,         .break_before,            .break_after,
+    .break_inside,         .orphans,             .widows,                  .font_size_adjust,
+    .text_align_last,      .text_wrap_style,     .shape_outside,           .shape_margin,
+    .text_box_trim,        .text_box_edge,       .tab_size,                .hyphenate_character,
+    .text_autospace,       .white_space_trim,    .wrap_inside,             .zoom,
     .grid_lanes_direction, .grid_lanes_pack,     .fit_tolerance,           .column_rule_style,
     .row_rule_style,
 } ++ longhands_of_own_fonts;
@@ -3062,6 +3064,14 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         else => .collapse,
     };
     out.text_wrap_mode = if (computed.keyword(.text_wrap_mode) == .nowrap) .nowrap else .wrap;
+    out.avoids_wrap = computed.keyword(.wrap_inside) == .avoid;
+    const trim = computed.get(.white_space_trim);
+    for (if (trim == .text_values) trim.text_values.items else &[_]Value{trim}) |item| if (item == .keyword) switch (item.keyword) {
+        .discard_before => out.trims_before = true,
+        .discard_after => out.trims_behind = true,
+        .discard_inner => out.trims_inside = true,
+        else => {},
+    };
     out.text_wrap_style = switch (computed.keyword(.text_wrap_style)) {
         .balance => .balance,
         .pretty => .pretty,
@@ -3248,16 +3258,24 @@ fn alignsContents(computed: Read, calculations: Calculations, out: *LayoutStyle)
 /// `always` and `all` ask for a break of the columns too: they are "of all types" (CSS Fragmentation 4 3.1). Chrome 160 and Safari 27.3 know neither, and
 /// Firefox 162 has `always` for pages alone.
 fn inColumns(computed: Read, calculations: Calculations, out: *LayoutStyle) std.mem.Allocator.Error!void {
-    if (computed.hasOwn(.column_count) or computed.hasOwn(.column_width)) {
+    if (computed.hasOwn(.column_count) or computed.hasOwn(.column_width) or computed.hasOwn(.column_height)) {
         const count = computed.get(.column_count);
         if (count == .integer) out.column_count = @intCast(std.math.clamp(count.integer, 1, std.math.maxInt(u16)));
         const width = computed.get(.column_width);
         if (width != .keyword) out.column_width = @max(0, px(width) * calculations.zoom);
+        const height = computed.get(.column_height);
+        if (height != .keyword) out.column_height = @max(0, px(height) * calculations.zoom);
+        const wrap = computed.keyword(.column_wrap);
+        out.columns_wrap = wrap == .wrap or (wrap == .auto and height != .keyword);
         // (A flex and a grid container are none of columns, and `normal` is no gap at all in them: CSS Box Alignment 3 8.)
         const is_container = out.display.inner != .flex and out.display.inner != .grid;
-        if (is_container and (out.column_count != 0 or width != .keyword)) {
+        if (is_container and (out.column_count != 0 or width != .keyword or height != .keyword)) {
             const gap = computed.get(.column_gap);
             out.column_gap = if (gap == .keyword) .fixed(out.font_size) else try calculations.size(gap);
+            if (out.columns_wrap) {
+                const row_gap = computed.get(.row_gap);
+                out.row_gap = if (row_gap == .keyword) .fixed(out.font_size) else try calculations.size(row_gap);
+            }
         }
     }
     if (computed.hasOwn(.column_fill)) out.column_fill_auto = computed.keyword(.column_fill) == .auto;

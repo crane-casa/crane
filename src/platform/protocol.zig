@@ -2266,6 +2266,12 @@ pub const LayoutStyle = extern struct {
     white_space_collapse: WhiteSpaceCollapse = .collapse,
     text_wrap_mode: TextWrapMode = .wrap,
     text_wrap_style: TextWrapStyle = .auto,
+    /// `wrap-inside: avoid` of an inline box (CSS Text 4 5.4): a line ends in it where there is no other place for that.
+    avoids_wrap: bool = false,
+    /// `white-space-trim` of an inline box (4.2): the spaces that collapse before it, behind it, and at both of its ends in it are none.
+    trims_before: bool = false,
+    trims_behind: bool = false,
+    trims_inside: bool = false,
     word_break: WordBreak = .normal,
     line_break: LineBreak = .auto,
     /// The text is in a language that is written in Chinese or Japanese (CSS
@@ -2385,6 +2391,10 @@ pub const LayoutStyle = extern struct {
     /// number are `auto`, which both are in any other box. Its `column_gap` is 1em where that is `normal`.
     column_count: u32 = 0,
     column_width: f64 = std.math.nan(f64),
+    /// How high each is (CSS Multi-column Layout 2 4.2), not a number where that is `auto`; and whether those that the container has no room for beside one
+    /// another make a new line of columns below the first (`column-wrap`, 4.4), as far away as `row_gap`, which is 1em for `normal` too.
+    column_height: f64 = std.math.nan(f64),
+    columns_wrap: bool = false,
     /// `column-fill: auto`: one column is filled after the other. Else they are about as high as each other.
     column_fill_auto: bool = false,
     /// `column-span: all`: the box stands across the columns that it is in.

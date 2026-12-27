@@ -486,6 +486,10 @@ pub const Style = struct {
             out.column_count = if (eql(u8, value, "auto")) 0 else try std.fmt.parseInt(u32, value, 10);
         } else if (eql(u8, name, "column-width")) {
             out.column_width = if (eql(u8, value, "auto")) std.math.nan(f64) else try pixels(value);
+        } else if (eql(u8, name, "column-height")) {
+            out.column_height = if (eql(u8, value, "auto")) std.math.nan(f64) else try pixels(value);
+        } else if (eql(u8, name, "column-wrap")) {
+            out.columns_wrap = eql(u8, value, "wrap");
         } else if (eql(u8, name, "column-fill")) {
             out.column_fill_auto = eql(u8, value, "auto");
         } else if (eql(u8, name, "column-span")) {

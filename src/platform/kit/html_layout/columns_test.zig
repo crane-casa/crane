@@ -3094,6 +3094,84 @@ test "a box across the columns: they end above it, and others begin below it (CS
     });
 }
 
+// What `column-height` and `column-wrap` ask for. Chrome 160 has both; Firefox 162 and Safari 27.3 know neither.
+test "columns of a height, and lines of them below one another (css-multicol-2 3, 4.2, 4.4)" {
+    try test_page.expectPieces(&.{
+        .{
+            .what = "lines of two columns, below one another",
+            .in = "line-height:20px",
+            .page =
+            \\<div t=c style="columns:2;column-fill:auto;width:100px;gap:0px;column-height:50px;column-wrap:wrap"><div t=a style="height:200px"></div></div>
+            ,
+            .browser = "c=0,0,100,100 | a=0,0,50,50 + 50,0,50,50 + 0,50,50,50 + 50,50,50,50",
+        },
+        .{
+            .what = "the gap between two lines",
+            .in = "line-height:20px",
+            .page =
+            \\<div t=c style="columns:2;column-fill:auto;width:100px;row-gap:10px;column-gap:20px;column-height:45px;column-wrap:wrap"><div t=a style="height:180px"></div></div>
+            ,
+            .browser = "c=0,0,100,100 | a=0,0,40,45 + 60,0,40,45 + 0,55,40,45 + 60,55,40,45",
+        },
+        .{
+            .what = "no more than one column in each",
+            .in = "line-height:20px",
+            .page =
+            \\<div t=c style="width:100px;column-height:40px;column-wrap:wrap;gap:20px"><div t=a style="height:80px"></div></div>
+            ,
+            .browser = "c=0,0,100,100 | a=0,0,100,40 + 0,60,100,40",
+        },
+        .{
+            .what = "as high as the container, for want of another height",
+            .in = "line-height:20px",
+            .page =
+            \\<div t=c style="columns:2;column-fill:auto;width:100px;height:30px;row-gap:5px;column-gap:0px;column-wrap:wrap"><div t=a style="height:180px"></div></div>
+            ,
+            .browser = "c=0,0,100,30 | a=0,0,50,30 + 50,0,50,30 + 0,35,50,30 + 50,35,50,30 + 0,70,50,30 + 50,70,50,30",
+        },
+        .{
+            .what = "the last line is as high as the others, and what is in it as high in each column",
+            .in = "line-height:20px",
+            .page =
+            \\<div t=c style="columns:2;width:100px;gap:0px;column-height:25px;column-wrap:wrap"><div t=a style="height:160px"></div></div>
+            ,
+            .browser = "c=0,0,100,100 | a=0,0,50,25 + 50,0,50,25 + 0,25,50,25 + 50,25,50,25 + 0,50,50,25 + 50,50,50,25 + 0,75,50,5 + 50,75,50,5",
+        },
+        .{
+            .what = "boxes across them, one with no room in the line",
+            .in = "line-height:20px",
+            .page =
+            \\<div t=c style="columns:2;width:100px;row-gap:10px;column-gap:0px;column-height:20px;column-wrap:wrap"><div t=a style="height:10px"></div><div t=s style="column-span:all;height:5px"></div><div t=b style="height:30px"></div><div t=u style="column-span:all;height:15px"></div><div t=v style="column-span:all;height:15px"></div><div t=d style="height:30px"></div></div>
+            ,
+            .browser = "c=0,0,100,110 | a=0,0,50,5 + 50,0,50,5 | s=0,5,100,5 | b=0,10,50,10 + 50,10,50,10 + 0,30,50,5 + 50,30,50,5 | u=0,35,100,15 | v=0,60,100,15 | d=0,75,50,5 + 50,75,50,5 + 0,90,50,10 + 50,90,50,10",
+        },
+        .{
+            .what = "a box across that is higher than a line goes over the gap",
+            .in = "line-height:20px",
+            .page =
+            \\<div t=c style="columns:2;width:100px;row-gap:10px;column-gap:0px;column-height:20px;column-wrap:wrap"><div t=a style="height:20px"></div><div t=s style="column-span:all;height:25px"></div><div t=b style="height:60px"></div></div>
+            ,
+            .browser = "c=0,0,100,110 | a=0,0,50,10 + 50,0,50,10 | s=0,30,100,25 | b=0,60,50,20 + 50,60,50,20 + 0,90,50,10 + 50,90,50,10",
+        },
+        .{
+            .what = "columns that have a height, and no lines",
+            .in = "line-height:20px",
+            .page =
+            \\<div t=c style="columns:2;column-fill:auto;width:50px;height:400px;gap:0px;column-height:100px;column-wrap:nowrap"><div t=a style="height:400px"></div></div>
+            ,
+            .browser = "c=0,0,50,400 | a=0,0,25,100 + 25,0,25,100 + 50,0,25,100 + 75,0,25,100",
+        },
+        .{
+            .what = "in the columns of another container: a line that has no room in one begins in the next, without the gap",
+            .in = "line-height:20px",
+            .page =
+            \\<div t=o style="columns:2;column-fill:auto;width:100px;height:100px;gap:0px"><div t=c style="columns:2;column-fill:auto;column-height:25px;column-wrap:wrap;row-gap:10px;column-gap:0px"><div t=a style="height:300px"></div></div></div>
+            ,
+            .browser = "o=0,0,100,100 | c=0,0,50,100 + 50,0,50,95 | a=0,0,25,25 + 25,0,25,25 + 0,35,25,25 + 25,35,25,25 + 0,70,25,25 + 25,70,25,25 + 50,0,25,25 + 75,0,25,25 + 50,35,25,25 + 75,35,25,25 + 50,70,25,25 + 75,70,25,25",
+        },
+    });
+}
+
 test "a percentage of the height of a box across the columns is of what the container has between two insets (CSS Multicol 1 6, CSS Position 3 4)" {
     // (The three browsers are alike.)
     try test_page.expectBrowser(&.{

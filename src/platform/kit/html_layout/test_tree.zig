@@ -435,6 +435,7 @@ pub const TestTree = struct {
         }
         out.column_count = 0;
         out.column_width = std.math.nan(f64);
+        out.column_height = std.math.nan(f64);
         out.line_clamp = 0;
     }
 

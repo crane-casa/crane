@@ -318,6 +318,7 @@ pub const Longhand = enum(u16) {
     text_align,
     text_align_last,
     white_space_trim,
+    wrap_inside,
 
     // CSS Text Decoration3/4 (row124).
     text_decoration_line,
@@ -355,6 +356,7 @@ pub const Longhand = enum(u16) {
     column_count,
     column_width,
     column_height,
+    column_wrap,
     column_fill,
     column_span,
     column_rule_color,
@@ -996,6 +998,7 @@ const infos: [Longhand.count]Info = blk: {
         .{ .longhand = .text_align_last, .inherited = true, .initial = Value.kw(.auto), .grammar = .keywords, .keywords = &.{ .auto, .start, .end, .left, .right, .center, .justify, .match_parent } },
         // Text4 §4.2; independent longhand (WebKit cssWhiteSpaceTrimEnabled).
         .{ .longhand = .white_space_trim, .inherited = false, .initial = Value.kw(.none), .grammar = .text_value },
+        .{ .longhand = .wrap_inside, .inherited = false, .initial = Value.kw(.auto), .grammar = .keywords, .keywords = &.{ .auto, .avoid } },
         // Decor3/4; Q16 initializes emphasis position over right, computed over.
         .{ .longhand = .text_decoration_line, .inherited = false, .initial = Value.kw(.none), .grammar = .decoration_value },
         .{ .longhand = .text_decoration_style, .inherited = false, .initial = Value.kw(.solid), .grammar = .keywords, .keywords = &.{ .solid, .double, .dotted, .dashed, .wavy } },
@@ -1139,6 +1142,7 @@ const infos: [Longhand.count]Info = blk: {
         .{ .longhand = .column_count, .inherited = false, .initial = Value.kw(.auto), .grammar = .column_count },
         .{ .longhand = .column_width, .inherited = false, .initial = Value.kw(.auto), .grammar = .column_size },
         .{ .longhand = .column_height, .inherited = false, .initial = Value.kw(.auto), .grammar = .column_size },
+        .{ .longhand = .column_wrap, .inherited = false, .initial = Value.kw(.auto), .grammar = .keywords, .keywords = &.{ .auto, .nowrap, .wrap } },
         .{ .longhand = .column_fill, .inherited = false, .initial = Value.kw(.balance), .grammar = .keywords, .keywords = &.{ .auto, .balance, .balance_all } },
         .{ .longhand = .column_span, .inherited = false, .initial = Value.kw(.none), .grammar = .keywords, .keywords = &.{ .none, .all } },
         // Gaps 1 §4 supersedes Multicol 1's column-rule-*: each is a list of
@@ -1799,7 +1803,7 @@ pub const Shorthand = enum(u8) {
             .flex => &.{ .flex_grow, .flex_shrink, .flex_basis },
             .line_clamp, ._webkit_line_clamp => &.{ .max_lines, .block_ellipsis, .@"continue" },
             .flex_flow => &.{ .flex_direction, .flex_wrap },
-            .columns => &.{ .column_width, .column_count, .column_height },
+            .columns => &.{ .column_width, .column_count, .column_height, .column_wrap },
             .block_step => &@import("rhythm_values.zig").longhands,
             .list_style => &@import("list_values.zig").longhands,
             .font_synthesis => &@import("font_synthesis_values.zig").longhands,

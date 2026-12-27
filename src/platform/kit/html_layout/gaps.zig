@@ -7,6 +7,7 @@ const std = @import("std");
 const sorting = @import("sorting");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
+const columns = @import("columns.zig");
 const flex = @import("flex.zig");
 const grid = @import("grid.zig");
 
@@ -56,12 +57,7 @@ pub const Finder = struct {
             try if (kept.lanes) |side| self.ofLanes(kept, side) else self.ofGrid(kept);
         } else if (self.tree.columns.getPtr(index)) |kept| {
             kind = .columns;
-            // "Column rules are only drawn between two columns that both have content" (CSS Multicol 1 4.1).
-            for (kept.rows) |*row| if (row.height < std.math.inf(f64)) for (1..@max(1, row.used)) |n| {
-                const first = self.parts.items.len;
-                try self.parts.append(self.allocator, self.part(1, .{ row.y, row.y + row.height }, false));
-                _ = try self.add(0, true, n - 1, row.used - 1, kept.gapBefore(@intCast(n)), first);
-            };
+            for (kept.rows) |*row| if (row.height < std.math.inf(f64)) try self.ofColumns(kept, row);
         } else return null;
         if (self.lines.items.len == 0) return null;
         return .{ .kind = kind, .lines = self.lines.items.ptr, .count = @intCast(self.lines.items.len), .parts = self.parts.items.ptr };
@@ -129,6 +125,49 @@ pub const Finder = struct {
     fn marginBox(self: *const Finder, index: Index, side: usize) Interval {
         const box = self.tree.get(index);
         return if (side == 0) .{ box.x - box.margin[3], box.x + box.width + box.margin[1] } else .{ box.y - box.margin[0], box.y + box.height + box.margin[2] };
+    }
+
+    // ------------------------------------------------------------------------------------------------------------------------------------
+
+    /// The columns between two boxes across them: "column gaps in multicol containers do not overlap row gaps, similar to flex" (3.1), and between two lines of columns there is a row gap.
+    fn ofColumns(self: *Finder, kept: *const columns.Kept, row: *const columns.Row) Allocator.Error!void {
+        const shape = &kept.shape;
+        // (Those that go on in a column of another container are not in this piece of it.)
+        var lines: usize = 1;
+        if (row.tops.len != 0) while (lines < row.tops.len and row.tops[lines].at == row.tops[0].at) : (lines += 1) {};
+        const has_lines = row.tops.len != 0;
+        for (0..lines) |n| {
+            const before = n * shape.count;
+            const used = if (has_lines) @min(shape.count, row.used - before) else row.used;
+            const count = @max(used, shape.count);
+            const range: Interval = if (has_lines) .{ row.tops[n].y, row.tops[n].y + row.folds[n] } else .{ row.y, row.y + row.height };
+            for (1..count) |i| {
+                const first = self.parts.items.len;
+                var one = self.part(1, range, false);
+                one.has_near = i <= used;
+                one.has_far = i < used;
+                try self.parts.append(self.allocator, one);
+                const line = try self.add(0, true, i - 1, count - 1, kept.gapBefore(@intCast(i)), first);
+                if (n > 0) line.before = self.moved(1, betweenLines(row, n - 1));
+                if (n + 1 < lines) line.behind = self.moved(1, betweenLines(row, n));
+            }
+            if (n + 1 == lines) return;
+            const first = self.parts.items.len;
+            for (0..shape.count) |i| {
+                const gap = kept.gapBefore(@intCast(i));
+                const x = if (shape.from_right) gap[0] - shape.width else gap[1];
+                var one = self.part(0, .{ x, x + shape.width }, shape.from_right);
+                one.has_near = i < used;
+                one.has_far = i + before + shape.count < row.used;
+                try self.parts.append(self.allocator, one);
+            }
+            _ = try self.add(1, false, n, lines - 1, betweenLines(row, n), first);
+        }
+    }
+
+    /// The gap between line `n` of columns and the next one.
+    fn betweenLines(row: *const columns.Row, n: usize) Interval {
+        return .{ row.tops[n].y + row.folds[n], row.tops[n + 1].y };
     }
 
     // ------------------------------------------------------------------------------------------------------------------------------------
