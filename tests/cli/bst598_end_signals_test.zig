@@ -14,6 +14,7 @@ const crane = @import("crane");
 const browser_cli = crane.browser_cli;
 const devtools = @import("devtools");
 const give_up = @import("give_up");
+const cli_fixtures = @import("cli_fixtures");
 const Site = @import("md1_site.zig").Site;
 
 /// Said from a task of its own: what the task before it wrote has left the page by then.
@@ -75,6 +76,8 @@ const Crane = struct {
             .mcp => &.{ "--mcp", profile, url },
         }, &bad);
         self.options.user_data_dir = dir;
+        // A loaded host's end is slow, and no hang.
+        self.options.end_limit_ms = 4 * give_up.default_ms;
         if (way == .mcp) {
             var in: [2]posix.fd_t = undefined;
             var out: [2]posix.fd_t = undefined;
@@ -191,4 +194,85 @@ test "a tool call whose script never returns does not hold the end of crane --mc
     );
     try waitFor(site, &.{"/called"});
     try one.end(.TERM);
+}
+
+/// The program that ends when it is asked to (end_fixture.zig), and what it has said.
+const Asked = struct {
+    child: std.process.Child,
+    said: std.ArrayList(u8) = .empty,
+
+    fn start(how: []const u8) !Asked {
+        return .{ .child = try std.process.spawn(testing.io, .{ .argv = &.{ cli_fixtures.end_fixture, how }, .stdin = .ignore, .stdout = .pipe, .stderr = .pipe }) };
+    }
+
+    fn deinit(self: *Asked) void {
+        self.child.kill(testing.io);
+        self.said.deinit(testing.allocator);
+    }
+
+    fn signal(self: *Asked, sig: posix.SIG) !void {
+        try posix.kill(self.child.id.?, sig);
+    }
+
+    /// Read on until all that it said is `text`.
+    fn expectSaid(self: *Asked, text: []const u8) !void {
+        while (self.said.items.len < text.len) {
+            var bytes: [64]u8 = undefined;
+            const n = std.c.read(self.child.stdout.?.handle, &bytes, @min(bytes.len, text.len - self.said.items.len));
+            if (n <= 0) break;
+            try self.said.appendSlice(testing.allocator, bytes[0..@intCast(n)]);
+        }
+        try testing.expectEqualStrings(text, self.said.items);
+    }
+
+    /// How it ended, and the last of what it said on stderr.
+    fn wait(self: *Asked, stderr: *std.ArrayList(u8)) !std.process.Child.Term {
+        while (true) {
+            var bytes: [256]u8 = undefined;
+            const n = std.c.read(self.child.stderr.?.handle, &bytes, bytes.len);
+            if (n <= 0) break;
+            try stderr.appendSlice(testing.allocator, bytes[0..@intCast(n)]);
+        }
+        return self.child.wait(testing.io);
+    }
+};
+
+test "a second signal of the same kind ends crane at once, one of another kind asks for the same end again" {
+    var one: Asked = try .start("never");
+    defer one.deinit();
+    try one.expectSaid("ready\n");
+    try one.signal(.INT);
+    try one.expectSaid("ready\nheard\nasked by SIGINT\n");
+    try one.signal(.TERM);
+    try one.expectSaid("ready\nheard\nasked by SIGINT\nheard\n");
+    try one.signal(.INT);
+    var stderr: std.ArrayList(u8) = .empty;
+    defer stderr.deinit(testing.allocator);
+    try testing.expectEqual(std.process.Child.Term{ .signal = .INT }, try one.wait(&stderr));
+}
+
+test "an end that takes longer than its limit is cut short, says so, and is one by the signal" {
+    var one: Asked = try .start("at-the-limit");
+    defer one.deinit();
+    try one.expectSaid("ready\n");
+    try one.signal(.TERM);
+    var stderr: std.ArrayList(u8) = .empty;
+    defer stderr.deinit(testing.allocator);
+    try testing.expectEqual(std.process.Child.Term{ .signal = .TERM }, try one.wait(&stderr));
+    try testing.expectEqualStrings("crane: its end took longer than 1 s and is cut short: what its pages kept last may be lost\n", stderr.items);
+}
+
+test "an end in order has status 0, and a crane that nohup started hears of no hangup" {
+    for ([_][]const u8{ "in-order", "past-a-hangup" }, [_][]const posix.SIG{ &.{.HUP}, &.{ .HUP, .TERM } }, [_][]const u8{ "HUP", "TERM" }) |how, signals, asked_by| {
+        var one: Asked = try .start(how);
+        defer one.deinit();
+        try one.expectSaid("ready\n");
+        for (signals) |sig| try one.signal(sig);
+        const text = try std.fmt.allocPrint(testing.allocator, "ready\nheard\nasked by SIG{s}\nended in order\n", .{asked_by});
+        defer testing.allocator.free(text);
+        try one.expectSaid(text);
+        var stderr: std.ArrayList(u8) = .empty;
+        defer stderr.deinit(testing.allocator);
+        try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try one.wait(&stderr));
+    }
 }

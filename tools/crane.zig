@@ -96,7 +96,7 @@ pub const usage =
     \\
     \\Run Crane as a headless browser daemon with CDP and Streamable HTTP MCP
     \\enabled on a shared Browser instance. Streams live navigation, console, and
-    \\error logs until Ctrl-C (SIGINT/SIGTERM) shuts down cleanly.
+    \\error logs until Ctrl-C (SIGINT, SIGTERM or SIGHUP) shuts down cleanly.
     \\
     \\Default servers:
     \\  --remote-debugging-port=<n|off>  CDP WebSocket/HTTP port (default: 9222;
@@ -489,28 +489,6 @@ pub const Logger = struct {
     }
 };
 
-// ============================================================================
-// Signal wake pipe (async-signal-safe SIGINT / SIGTERM shutdown)
-// ============================================================================
-
-// SIGINT and SIGTERM are the process's; their handler can reach only a
-// global, and writes this pipe (an async-signal-safe write(2)) to wake the
-// daemon's main thread.
-// process-wide: the process's signals' wake pipe; set and cleared by serveDaemon on the main thread around its wait (atomic).
-var signal_wake_fd: std.atomic.Value(i32) = .init(-1);
-// Which of those signals ended the daemon, for its last line.
-// process-wide: the process's last signal; atomic store in the handler, load on the main thread.
-var shutdown_signal: std.atomic.Value(i32) = .init(0);
-
-fn daemonSignalHandler(sig: std.posix.SIG) callconv(.c) void {
-    shutdown_signal.store(@intCast(@backingInt(sig)), .release);
-    const fd = signal_wake_fd.load(.acquire);
-    if (fd >= 0) {
-        const byte = [1]u8{1};
-        _ = std.c.write(fd, &byte, 1);
-    }
-}
-
 /// After a listener's port was taken (error.Busy): another daemon - a
 /// release `crane` and a `crane-nightly` default to the same ports - holds
 /// it.
@@ -542,6 +520,10 @@ pub fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: br
     }) else try allocator.alloc(u8, 0);
     defer allocator.free(key_pem);
 
+    var end: browser_cli.orderly_end.OrderlyEnd = .{ .limit_ms = options.end_limit_ms };
+    try end.begin();
+    defer end.deinit();
+
     var proxy_rules = try browser_cli.chromeProxyRules(allocator, options);
     defer if (proxy_rules) |*rules| rules.deinit();
     // The default context's Profile (--renderer-process-limit): let go
@@ -549,37 +531,6 @@ pub fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: br
     const default_profile = try browser_cli.defaultProfile(allocator, options);
     defer if (default_profile) |p| options.ending.ofProfile(p);
     const config = browser_cli.browserConfigWith(options, if (proxy_rules) |*rules| rules else null, default_profile);
-
-    // Async-signal-safe wake pipe for SIGINT, SIGTERM, and Browser.close.
-    var wake_pipe: [2]std.posix.fd_t = .{ -1, -1 };
-    if (std.c.pipe(&wake_pipe) != 0) {
-        try err_out.print("crane: could not create shutdown wake pipe\n", .{});
-        try err_out.flush();
-        return 1;
-    }
-    defer {
-        for (wake_pipe) |fd| if (fd >= 0) {
-            _ = std.c.close(fd);
-        };
-    }
-
-    shutdown_signal.store(0, .release);
-    signal_wake_fd.store(wake_pipe[1], .release);
-    defer signal_wake_fd.store(-1, .release);
-
-    var old_int: std.posix.Sigaction = undefined;
-    var old_term: std.posix.Sigaction = undefined;
-    const sig_act: std.posix.Sigaction = .{
-        .handler = .{ .handler = daemonSignalHandler },
-        .mask = std.posix.sigemptyset(),
-        .flags = 0,
-    };
-    std.posix.sigaction(.INT, &sig_act, &old_int);
-    std.posix.sigaction(.TERM, &sig_act, &old_term);
-    defer {
-        std.posix.sigaction(.INT, &old_int, null);
-        std.posix.sigaction(.TERM, &old_term, null);
-    }
 
     const host = BrowserHost.start(allocator, config) catch |err| {
         try err_out.print("crane: the browser could not start: {t}\n", .{err});
@@ -594,16 +545,6 @@ pub fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: br
     browser_cli.countTabsOf(host);
 
     var logger = Logger.init(allocator, err_out);
-
-    const CloseCtx = struct {
-        write_fd: std.posix.fd_t,
-        fn onClose(ctx: ?*anyopaque) void {
-            const self: *@This() = @ptrCast(@alignCast(ctx.?));
-            const byte = [1]u8{2};
-            _ = std.c.write(self.write_fd, &byte, 1);
-        }
-    };
-    var close_ctx: CloseCtx = .{ .write_fd = wake_pipe[1] };
 
     var origins_buffer: [32][]const u8 = undefined;
     const origins = browser_cli.allowedOrigins(options, &origins_buffer);
@@ -641,7 +582,7 @@ pub fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: br
                 .context_config = config,
                 .default_profile = default_profile,
                 .renderer_limit = options.renderer_process_limit,
-                .on_close = .{ .context = &close_ctx, .run = CloseCtx.onClose },
+                .on_close = .{ .context = &end, .run = browserClosed },
             }) catch |err| {
                 try err_out.print("crane: remote debugging could not start: {t}\n", .{err});
                 if (err == error.Busy) try writePortInUseHint(err_out, "--remote-debugging-port", options.remote_debugging_port);
@@ -697,24 +638,9 @@ pub fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: br
         return 1;
     };
 
-    // Block until SIGINT, SIGTERM, or Browser.close wakes the pipe.
-    while (true) {
-        if (shutdown_signal.load(.acquire) != 0) break;
-        var byte: [1]u8 = undefined;
-        const n = std.c.read(wake_pipe[0], &byte, 1);
-        if (n > 0) break;
-        if (n == 0) break;
-        if (shutdown_signal.load(.acquire) != 0) break;
-    }
-
-    const sig_num = shutdown_signal.load(.acquire);
-    if (sig_num == @backingInt(std.posix.SIG.INT)) {
-        logger.emit("Received SIGINT, shutting down...\n");
-    } else if (sig_num == @backingInt(std.posix.SIG.TERM)) {
-        logger.emit("Received SIGTERM, shutting down...\n");
-    } else {
-        logger.emit("Browser closed, shutting down...\n");
-    }
+    // Until a signal or Browser.close asks for the end.
+    end.wait();
+    if (end.signal()) |sig| logger.logLine("Received SIG{t}, shutting down...\n", .{sig}) else logger.emit("Browser closed, shutting down...\n");
 
     var servers: Servers = if (comptime devtools.enabled) .{
         .mcp = http_srv_opt,
@@ -735,6 +661,12 @@ pub fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: br
     return 0;
 }
 
+/// The devtools server's `on_close` (Browser.close), on its thread.
+fn browserClosed(context: ?*anyopaque) void {
+    const end: *browser_cli.orderly_end.OrderlyEnd = @ptrCast(@alignCast(context.?));
+    end.ask();
+}
+
 /// The servers a daemon runs beside its Browser; null, one not running.
 pub const Servers = if (devtools.enabled) struct {
     mcp: ?*devtools.mcp.http.HttpServer = null,
@@ -744,7 +676,7 @@ pub const Servers = if (devtools.enabled) struct {
     announce_cdp: bool = false,
 } else struct {};
 
-/// The daemon's end, once SIGINT, SIGTERM or Browser.close woke it, up to
+/// The daemon's end, once a signal or Browser.close asked for it, up to
 /// its Browser's. First every page ends - its Browser's and every Browser
 /// the DevTools server made (BrowserHost.endPages, Server.endPages: each
 /// agent killed, each Browser ended without a word) - as a browser ends its
