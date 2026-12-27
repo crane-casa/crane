@@ -3859,6 +3859,7 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
         style.step_count = parent.step_count;
     }
     style.text_align = parent.text_align;
+    style.text_align_last = parent.text_align_last;
     style.aligns_blocks = parent.aligns_blocks;
     style.text_transform = parent.text_transform;
     style.white_space_collapse = parent.white_space_collapse;
