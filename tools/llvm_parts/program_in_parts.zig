@@ -131,6 +131,12 @@ pub const Programs = struct {
                 },
             };
             for (module.frameworks.keys(), module.frameworks.values()) |name, options| link.frameworks.put(b.allocator, name, options) catch @panic("OOM");
+            // Where those are is said among the directories of headers. A build for another target
+            // than this machine's own finds them only there.
+            for (module.include_dirs.items) |directory| switch (directory) {
+                .framework_path, .framework_path_system => link.include_dirs.append(b.allocator, directory) catch @panic("OOM"),
+                else => {},
+            };
             link.lib_paths.appendSlice(b.allocator, module.lib_paths.items) catch @panic("OOM");
             link.rpaths.appendSlice(b.allocator, module.rpaths.items) catch @panic("OOM");
         }
