@@ -1498,6 +1498,7 @@ fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.E
         if (!engine.isLinkedInto(root) and program.generated_llvm_bc == .none) continue;
         if (graph.moduleAt(root, "src/dom/root.zig") == null) continue;
         const names = root.strip != true;
+        const target = root.resolved_target.?.result;
         const megabytes: u64 = if (std.mem.endsWith(u8, program.name, "-alone"))
             // An empty test file: only the start of a program.
             2_000
@@ -1506,7 +1507,12 @@ fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.E
         else if (program.generated_bin == .none and program.generated_llvm_bc == .none)
             3_500 // its analysis alone
         else if ((root.optimize orelse .debug) != .debug)
-            if (names) 24_000 else 13_000
+            if (!names)
+                13_000
+            else if (program.kind != .lib)
+                24_000
+                // LLVM makes a release's library here, and not at a link.
+            else if (target.ofmt == .elf and target.cpu.arch == .aarch64) 41_000 else 31_000
         else if (program_in_parts.byLlvm(program))
             if (names) 18_000 else 13_000
         else if (program.kind == .lib)
