@@ -200,18 +200,47 @@ test "a client's navigation leaves the dialog of another tab open" {
     try went(beside, beside, going, ways[0]);
 }
 
-test "an agent's navigate_page takes a page elsewhere that stands in a dialog" {
-    var h: Harness = .{};
-    try h.start();
-    defer h.stop();
-    // Between two calls: a tool that runs answers the dialogs that it meets.
+/// The agent's page asks `confirm('?')`, and nobody answers: between two calls, for a tool that runs answers the dialogs that it meets.
+fn asks(h: *Harness) !void {
     try h.evaluateBetweenCalls("setTimeout(() => confirm('?'))");
     const waiting: give_up.Deadline = .default();
     while (waiting.on("an open dialog")) {
         try h.settle(50);
         const listed = try h.tool("list_pages", "{}");
-        if (std.mem.startsWith(u8, listed.text, "# Open dialog")) break;
-    } else return error.NoDialog;
+        if (std.mem.startsWith(u8, listed.text, "# Open dialog")) return;
+    }
+    return error.NoDialog;
+}
+
+test "a page that is in a dialog before the agent's first call to it is asked nothing that waits for the dialog, and is set up once that is gone" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.stop();
+    try asks(&h);
+    const sent = sent: {
+        defer h.letGo();
+        break :sent h.hold().client.next_id;
+    };
+    const looks = try h.tool("take_snapshot", "{\"pageId\":1}");
+    try testing.expect(std.mem.indexOf(u8, looks.text, "A dialog is open (confirm: ?).") != null);
+    {
+        defer h.letGo();
+        try testing.expectEqual(sent, h.hold().client.next_id);
+    }
+    const answers = try h.tool("handle_dialog", "{\"pageId\":1,\"action\":\"dismiss\"}");
+    try testing.expect(std.mem.startsWith(u8, answers.text, "Successfully dismissed the dialog"));
+    const runs = try h.tool("evaluate_script", "{\"pageId\":1,\"function\":\"() => 6 * 7\"}");
+    try testing.expect(std.mem.indexOf(u8, runs.text, "42") != null);
+    defer h.letGo();
+    const page = h.hold().pages.items[0];
+    try testing.expect(page.focus_emulated and page.debugger_session_id != null);
+}
+
+test "an agent's navigate_page takes a page elsewhere that stands in a dialog" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.stop();
+    try asks(&h);
     const r = try h.tool("navigate_page", "{\"pageId\":1,\"url\":\"about:blank#there\",\"timeout\":120000}");
     const text = "Successfully navigated to about:blank#there.";
     try testing.expectEqualStrings(text, r.text[0..@min(text.len, r.text.len)]);
