@@ -9421,6 +9421,10 @@ pub fn build(b: *std.Build) void {
     }) |kind| {
         const made = b.addOptions();
         made.addOption([]const u8, "word", "made");
+        // Another program for another tool, though nothing in it reads this: the compiler writes no
+        // file for LLVM of a program that is in its cache, and the tool has it analysed again then,
+        // with other paths in its debug information (main.zig `withOwnCache`).
+        made.addOptionPath("tool", llvm_parts_exe.getEmittedBin());
         const root: std.Build.Module.CreateOptions = .{
             .root_source_file = b.path("tools/llvm_parts/fixture.zig"),
             .target = target,
