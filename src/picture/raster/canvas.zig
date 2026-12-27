@@ -566,6 +566,11 @@ pub const Canvas = struct {
                 const part = box.within(clip);
                 if (part.isEmpty()) continue;
                 const first: usize = @intCast(part.left - box.left);
+                if (self.now.clip.mask == null and brush.source == .solid) {
+                    const sheet = &self.now.sheet;
+                    pixels.stamp(sheet.pixels[@as(usize, @intCast(part.top - sheet.box.top)) * sheet.box.width() + @as(usize, @intCast(part.left - sheet.box.left)) ..], sheet.box.width(), brush.source.solid, mask.coverage[@as(usize, @intCast(part.top - box.top)) * mask.width + first ..], mask.width, part.width(), part.height());
+                    continue;
+                }
                 for (@intCast(part.top - box.top)..@intCast(part.bottom - box.top)) |line| {
                     brush.mask(box.top + @as(i32, @intCast(line)), 1, part.left, mask.coverage[line * mask.width + first ..][0..part.width()]);
                 }

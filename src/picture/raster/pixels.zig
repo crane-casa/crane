@@ -139,7 +139,7 @@ inline fn timesOne(color: @Vector(4, u16), amount: u32) @Vector(4, u16) {
 }
 
 /// `color` over `row`, so much of it at each pixel as `mask` says.
-pub fn fillMasked(row: Pixels, color: Solid, mask: []const u8) void {
+pub inline fn fillMasked(row: Pixels, color: Solid, mask: []const u8) void {
     if (color.isNothing()) return;
     const c: Wide = std.simd.repeat(4 * some, @as(@Vector(4, u16), color.parts));
     const all_of_it = color.pixel();
@@ -157,6 +157,18 @@ pub fn fillMasked(row: Pixels, color: Solid, mask: []const u8) void {
     for (row[done..], mask[done..]) |*to, amount| {
         if (amount == 0) continue;
         to.* = if (amount == 255 and is_opaque) all_of_it else overOne(to.*, timesOne(color.parts, @as(u32, amount) * 257));
+    }
+}
+
+/// A letter: `rows` rows of `width` pixels each, whose masks stand `mask_stride` from one another as the pixels do `stride`.
+pub fn stamp(to: Pixels, stride: usize, color: Solid, mask: []const u8, mask_stride: usize, width: usize, rows: usize) void {
+    var row = to;
+    var amounts = mask;
+    for (1..rows + 1) |i| {
+        fillMasked(row[0..width], color, amounts[0..width]);
+        if (i == rows) return;
+        row = row[stride..];
+        amounts = amounts[mask_stride..];
     }
 }
 
