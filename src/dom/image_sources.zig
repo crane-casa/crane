@@ -125,6 +125,8 @@ pub const Implementation = struct {
     image_instead: ?*const fn (image: *runtime.Instance) Instead = null,
     /// HTMLImageElement: run the image update for a relevant mutation.
     update_image_data: ?*const fn (image: *runtime.Instance) void = null,
+    /// HTMLImageElement: its dimension attribute source, where that is not the element itself.
+    dimension_source: ?*const fn (image: *runtime.Instance) ?*runtime.Instance = null,
     /// SVGImageElement: the width and the height of its picture, once that is there.
     svg_picture_size: ?*const fn (image: *runtime.Instance) ?[2]u32 = null,
     /// HTMLInputElement: the same of an image button (HTML 4.10.5.1.19).
@@ -195,11 +197,13 @@ pub fn installImageElement(
     size: *const fn (*runtime.Instance) ?Picture,
     instead: *const fn (*runtime.Instance) Instead,
     update_image_data: *const fn (*runtime.Instance) void,
+    dimension_source: *const fn (*runtime.Instance) ?*runtime.Instance,
 ) void {
     implementation.installField("image_usability", usability);
     implementation.installField("image_size", size);
     implementation.installField("image_instead", instead);
     implementation.installField("update_image_data", update_image_data);
+    implementation.installField("dimension_source", dimension_source);
 }
 
 /// HTML relevant mutations: the source element notifies following img
@@ -207,6 +211,13 @@ pub fn installImageElement(
 pub fn updateImageData(image: *runtime.Instance) void {
     const steps = implementation.read().update_image_data orelse return;
     steps(image);
+}
+
+/// The source element that `image` has its width and height attributes from (HTML 4.8.4.3.9 "update the source set": the image's
+/// *dimension attribute source*), or null where they are its own.
+pub fn dimensionSource(image: *runtime.Instance) ?*runtime.Instance {
+    const source_of = implementation.read().dimension_source orelse return null;
+    return source_of(image);
 }
 
 /// SVGImageElement's installHooks.

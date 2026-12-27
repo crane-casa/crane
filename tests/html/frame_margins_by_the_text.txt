@@ -1,0 +1,14 @@
+1 and 2, <body marginheight=5> | 5 2 5 2
+1 and 2, <body marginwidth=5> | 1 5 1 5
+1 and 2, <body topmargin=5> | 5 2 5 2
+1 and 2, <body leftmargin=5> | 1 5 1 5
+1 and 2, <body marginheight=0> | 0 2 0 2
+1 and 2, <body marginheight=5 topmargin=6> | 5 2 5 2
+1 and 2, <body topmargin=6 marginheight=5> | 5 2 5 2
+1 and 2, <body marginheight=x topmargin=5> | 5 2 5 2
+<body marginheight=5 topmargin=6> | 5 8 5 8
+<body topmargin=6 marginheight=5> | 5 8 5 8
+<body topmargin=5 bottommargin=6> | 5 8 5 8
+<body leftmargin=5 rightmargin=6> | 8 5 8 5
+<body bottommargin=5> | 8 8 8 8
+<body rightmargin=5> | 8 8 8 8

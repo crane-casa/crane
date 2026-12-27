@@ -71,7 +71,7 @@ pub const Error = Allocator.Error || error{Whole};
 /// the styles in one in the middle of its layout: StyleEngine::
 /// UpdateStyleAndLayoutTreeForSizeContainer. Gecko lays all of it out first and then
 /// again: nsPresContext::UpdateContainerQueryStyles.)
-pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platform.LayoutSource, document: LayoutNode, rechecks: *root_mod.Rechecks, verify_numbers: bool) Error!void {
+pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platform.LayoutSource, document: LayoutNode, rechecks: *root_mod.Rechecks, verify_numbers: bool) Error!bool {
     const scratch = doc.scratch.allocator();
     const reader: source_mod.Reader = .{ .source = src, .scratch = scratch };
     // The viewport and the mode are the document part of the revision,
@@ -139,6 +139,7 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platfo
     rechecks.placed += pass.ctx.placed;
     try pass.tree.compactFragments(allocator);
     if (pass.paint_order_stale) pass.tree.invalidatePaintOrder(allocator);
+    return pass.is_another or pass.paint_order_stale or pass.ctx.placed != 0;
 }
 
 const Pass = struct {
@@ -164,6 +165,9 @@ const Pass = struct {
     /// The styles it read, until it ends.
     read: box_tree.ReadStyles = .{},
     paint_order_stale: bool = false,
+    /// Some box may be another one than before, or elsewhere: something was laid out or
+    /// made, or the pass was told of more than a style, or of one that is another to it.
+    is_another: bool = false,
     /// How many size containers what this call reads is in (`relayout`).
     level: u32 = 0,
     /// The nodes whose level of boxes this pass has generated from the
@@ -225,6 +229,13 @@ const Pass = struct {
     };
 
     fn process(self: *Pass, report: root_mod.Report) Error!void {
+        switch (report.reason) {
+            .style, .inherited, .transform => {},
+            .inserted, .removed => if (report.child.id != 0) {
+                self.is_another = true;
+            },
+            .text, .tree, .attribute, .adopted => self.is_another = true,
+        }
         if (self.leavesNone()) if (self.tree.of(report.node)) |boxed| if (!try self.stands(boxed)) return;
         switch (report.reason) {
             .text => try self.textChanged(report.node),
@@ -338,6 +349,7 @@ const Pass = struct {
         const tree = self.tree;
         const at = if (tree.get(index).isFrame()) index else tree.frameOf(index);
         if (at == none) return error.Whole;
+        self.is_another = true;
         if (builtin.mode == .debug) {
             self.rechecks.marks += 1;
             self.rechecks.marked_read += 1;
@@ -841,6 +853,8 @@ const Pass = struct {
         // select's, a details element's: the level as before.
         if (parent_box.node_kind != .element or parent_box.holdsNoBox() or parent_box.style.content_visibility_hidden or parent_box.style.base_select or parent_box.style.details)
             return self.regenerateLevel(p, true);
+        // Which legend of a fieldset is the rendered one may be another now.
+        if (parent_box.html_role == .fieldset and self.isHtml(child, "legend")) return self.regenerateLevel(p, true);
         const part = parent_box.part();
         // The parts of a table stand in it with others: beside one of nobody's, or in the line that one is on.
         if (part == .column_group or (parent_box.kind == .inline_box and self.holdsWrapper(p))) return self.regenerateLevel(p, true);
@@ -912,6 +926,9 @@ const Pass = struct {
             // level: after the last of them.
             if (reader.kind(sibling) == .element and try self.displayOf(sibling) == .contents) return self.regenerateLevel(p, true);
         }
+        // (That one is before them all, wherever it is among them.)
+        const legend = tree.legendOf(p);
+        if (legend != none and (anchor == none or anchor == legend)) return self.regenerateLevel(p, true);
         self.paint_order_stale = true;
         const last = tree.get(p).last_child;
         var builder = self.builder;
@@ -997,6 +1014,8 @@ const Pass = struct {
             return self.regenerateLevel(up, true);
         if (parent_box.kind == .inline_box and self.holdsWrapper(up)) return self.regenerateLevel(up, true);
         const box = tree.get(index);
+        // Another legend may be the rendered one of the fieldset then.
+        if (box.out_of_flow == .legend) return self.regenerateLevel(up, true);
         // Between two texts of a flex container, which are one item then; or between two
         // parts of tables, which are in one then.
         if (!box.inFlow() and parent_box.isItemContainer() and parent_box.flags.level_inline) return self.regenerateLevel(up, true);
@@ -1147,6 +1166,7 @@ const Pass = struct {
             if (builtin.mode == .debug) try self.verifyUnchanged(index);
             return false;
         }
+        self.is_another = true;
         self.rechecks.full += 1;
         // No style now: out of the flat tree, or under display: none.
         const read = (try self.builder.styleOf(node)) orelse return true;
@@ -1161,6 +1181,9 @@ const Pass = struct {
         const old = tree.nodeStyle(index);
         if (new == old) {
             tree.styles.release(self.allocator, new);
+            // (No kept style says where a transform has its box, and the source tells of that apart only where nothing else is another: dom.style.engine
+            // `resolvedStyleWith`.)
+            if (old.transformed) tree.invalidateOverflow(index);
         } else if (structural(tree.get(index), old, new) or
             old.holds != new.holds and tree.hasPositionedIn(index))
         {
@@ -1250,22 +1273,25 @@ const Pass = struct {
                         continue;
                     }
                     const boxed = tree.of(pseudo) orelse {
-                        if (self.isBoxless(index, pseudo, slot)) continue;
+                        if (self.isBoxless(index, pseudo, slot, &value)) {
+                            if (slot == 0 and value.list_style_position == .outside and !std.meta.eql(box_tree.Marker.of(&value), tree.markers.get(index)))
+                                std.debug.panic("html_layout: styleChanged answered unchanged for a list item whose marker is as high as another", .{});
+                            continue;
+                        }
                         std.debug.panic("html_layout: styleChanged answered unchanged for an element whose pseudo-element {d} came", .{slot});
                     };
                     try self.verifyUnchanged(boxed);
                 }
             },
             .backdrop, .before, .after, .marker => {
-                const box = tree.get(index);
-                const has_text = box.first_child != none;
-                const content = self.reader.text(node);
-                if ((content.len > 0) != has_text) {
-                    if (self.ranOutOfMemory()) return;
-                    std.debug.panic("html_layout: styleChanged answered unchanged for a pseudo-element whose text came or went", .{});
+                switch (self.written(index)) {
+                    .as_before => {},
+                    .came_or_went => {
+                        if (self.ranOutOfMemory()) return;
+                        std.debug.panic("html_layout: styleChanged answered unchanged for a pseudo-element whose text came or went", .{});
+                    },
+                    .other => std.debug.panic("html_layout: styleChanged answered unchanged for a pseudo-element whose text changed", .{}),
                 }
-                if (has_text and @as(u64, @bitCast(tree.get(box.first_child).cache.width)) != @as(u64, @bitCast(Box.textHash(content))))
-                    std.debug.panic("html_layout: styleChanged answered unchanged for a pseudo-element whose text changed", .{});
             },
             else => {},
         }
@@ -1302,20 +1328,54 @@ const Pass = struct {
 
     /// A pseudo-element box's generated text (its `content`, read when laid
     /// out): its box comes and goes with it (true), and its width may differ.
+    /// Beside pictures it is boxes of its own, which are made again.
     fn recheckGeneratedText(self: *Pass, index: Index) Error!bool {
+        switch (self.written(index)) {
+            .as_before => return false,
+            .came_or_went => return true,
+            .other => |text| {
+                if (self.tree.get(index).style.picture_count != 0) return true;
+                self.tree.get(text.box).cache.width = text.hash;
+                try self.markLayout(text.box);
+                return false;
+            },
+        }
+    }
+
+    /// What is written in pseudo-element box `index` now, beside what its boxes were made of. They are not its children where it is a table, a flex or a grid
+    /// container: its text is in boxes of nobody's there, and one of white space alone has none (`Builder.wrapParts`, `wrapInlineRuns`).
+    fn written(self: *Pass, index: Index) union(enum) { as_before, came_or_went, other: struct { box: Index, hash: f64 } } {
         const tree = self.tree;
         const box = tree.get(index);
-        const has_text = box.first_child != none;
         const content = self.reader.text(box.node);
-        if ((content.len > 0) != has_text) return true;
-        if (!has_text) return false;
-        const text = tree.get(box.first_child);
-        const hash = Box.textHash(content);
-        // Its bits, not its value: a hash compared as a float could be NaN.
-        if (@as(u64, @bitCast(text.cache.width)) == @as(u64, @bitCast(hash))) return false;
-        text.cache.width = hash;
-        try self.markLayout(box.first_child);
-        return false;
+        const has_box = content.len > 0 and !((box.part().isTabular() or box.isItemContainer()) and isWhite(content));
+        const text = tree.textIn(index);
+        if (has_box != (text != null)) return .came_or_went;
+        const there = text orelse return .as_before;
+        if (saysText(tree, there, content)) return .as_before;
+        return .{ .other = .{ .box = there, .hash = Box.textHash(content) } };
+    }
+
+    /// Whether text box `text` was made from `content`, all that is written in its pseudo-element. (The bits of the two hashes, not their values: a
+    /// hash compared as a float could be NaN.)
+    fn saysText(tree: *const Tree, text: Index, content: []const u8) bool {
+        return @as(u64, @bitCast(tree.get(text).cache.width)) == @as(u64, @bitCast(Box.textHash(content)));
+    }
+
+    /// The marker beside the list item of box `index` is as `style` says, null for none, which may be another than it was: its first line is laid
+    /// out again then.
+    fn recheckMarker(self: *Pass, index: Index, style: ?*const LayoutStyle) Error!void {
+        const tree = self.tree;
+        if (!try tree.setMarker(self.allocator, index, if (style) |its| .of(its) else null)) return;
+        try self.markLayout(index);
+        // (That line may be of the first block of nobody's in it.)
+        var it = tree.children(index);
+        while (it.next()) |child| {
+            const c = tree.get(child);
+            if (!c.inFlow()) continue;
+            if (c.kind == .anonymous_block) try self.markLayout(child);
+            return;
+        }
     }
 
     /// An element's pseudo-elements, which its style report covers too
@@ -1342,24 +1402,26 @@ const Pass = struct {
             if (pseudo.id == 0) {
                 // None now: a box of that kind under the element goes.
                 if (self.hasPseudoBox(index, slot)) return self.regenerateLevel(index, true);
+                if (slot == 0) try self.recheckMarker(index, null);
                 continue;
             }
             if (boxed == null) {
                 // One now with no box: some have none; any other makes one.
-                if (self.isBoxless(index, pseudo, slot)) continue;
-                return self.regenerateLevel(index, true);
+                var style: LayoutStyle = undefined;
+                if (!self.isBoxless(index, pseudo, slot, &style)) return self.regenerateLevel(index, true);
+                if (slot == 0) try self.recheckMarker(index, if (style.list_style_position == .outside) &style else null);
+                continue;
             }
             try self.recheck(pseudo);
         }
     }
 
-    /// Whether `pseudo`, a pseudo-element of box `index`'s element, has no box though it has a style: a ::marker outside of its list item, and in a group of
-    /// columns what is no column.
-    fn isBoxless(self: *Pass, index: Index, pseudo: LayoutNode, slot: usize) bool {
+    /// Whether `pseudo`, a pseudo-element of box `index`'s element, has no box though it has a style, which goes to `style`: a ::marker outside of its list
+    /// item, and in a group of columns what is no column.
+    fn isBoxless(self: *Pass, index: Index, pseudo: LayoutNode, slot: usize, style: *LayoutStyle) bool {
         const in_group = self.tree.get(index).part() == .column_group;
         if (slot != 0 and !in_group) return false;
-        var style: LayoutStyle = undefined;
-        if (!self.reader.style(pseudo, &style) or style.display.box == .none) return false;
+        if (!self.reader.style(pseudo, style) or style.display.box == .none) return false;
         return (slot == 0 and style.list_style_position == .outside) or (in_group and box_tree.Part.ofDisplay(&style.display) != .column);
     }
 
@@ -1602,6 +1664,8 @@ const Pass = struct {
         // Which runs of white space have boxes (box_tree's anonymous blocks).
         if (old.white_space_collapse != new.white_space_collapse) return true;
         if (old.list_style_position != new.list_style_position) return true;
+        // Which pictures it has, and the boxes of those are made from its style (box_tree.Builder.write).
+        if (old.picture_count != 0 or new.picture_count != 0) return true;
         return false;
     }
 
@@ -1975,6 +2039,8 @@ const Pass = struct {
         var builder = self.builder;
         builder.begin(index);
         builder.offered = if (can_reuse) &offered else null;
+        // (Its ::marker says it again, if it has one.)
+        _ = try tree.setMarker(allocator, index, null);
         if (box.node_kind == .element) {
             if (tree.skips(style)) {
                 // No children.
@@ -1986,13 +2052,7 @@ const Pass = struct {
                 try builder.childrenOf(index, node, style);
             }
         } else if (box.node_kind == .before or box.node_kind == .after or box.node_kind == .marker) {
-            // A pseudo-element box: its generated text.
-            const content = self.reader.text(node);
-            if (content.len > 0) {
-                tree.styles.retain(style);
-                const text = try tree.add(allocator, .{ .node = .none, .node_kind = .text, .kind = .text, .style = style, .cache = .{ .width = Box.textHash(content) } });
-                tree.link(index, text);
-            }
+            try builder.write(index);
         }
         // The boxes offered and not linked again - their nodes have another
         // place now - freed with their subtrees.
@@ -2215,7 +2275,7 @@ const Pass = struct {
             // An item: its container is laid out again where it answers one of the
             // container's questions in another way, and else it is as it was. (Its
             // container has heard the new answers when it asks.)
-            if (tree.get(box.parent).isItemContainer()) {
+            if (tree.get(box.parent).isItemContainer() and box.out_of_flow != .legend) {
                 const container = box.parent;
                 if (try flex.answersAsBefore(&self.ctx, x)) {
                     tree.invalidateOverflow(container);

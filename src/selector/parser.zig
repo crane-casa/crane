@@ -724,6 +724,11 @@ pub const PseudoClassKind = union(enum) {
     /// as a list box (HTML 15.5.16; Blink's :-internal-list-box, WebKit's
     /// :not(:-internal-uses-menulist)). Never parsed in author style.
     InternalListBox,
+    /// The same for the margins of quirks mode (HTML 15.3.9; dom/style/margin_quirks.zig), as
+    /// Gecko's :-moz-first-node, :-moz-last-node and :-moz-only-whitespace.
+    InternalFirstInBodyOrCell,
+    InternalLastInCell,
+    InternalBlank,
     Playing,
     Paused,
     Seeking,
@@ -1822,9 +1827,8 @@ pub const Parser = struct {
                 for ([_][]const u8{ "before", "after", "first-line", "first-letter" }) |legacy| {
                     if (std.ascii.eqlIgnoreCase(name, legacy)) return .{ .PseudoElement = PseudoElementSelector.plain(legacy).? };
                 }
-                const kind = simplePseudoClass(name) orelse return error.InvalidSelector;
                 // The UA-only pseudo-classes are unknown to author style.
-                if (kind == .InternalListBox and !self.user_agent) return error.InvalidSelector;
+                const kind = simplePseudoClass(name) orelse (if (self.user_agent) internal_pseudo_classes.get(name) else null) orelse return error.InvalidSelector;
                 // After a pseudo-element in this compound, or in a logical
                 // combination that follows one.
                 const after = after_pseudo_element orelse ctx.after_pseudo_element;
@@ -1910,7 +1914,14 @@ pub const Parser = struct {
         .{ "muted", .Muted },                        .{ "volume-locked", .VolumeLocked },
         .{ "heading", .{ .Heading = 0b111111111 } }, .{ "target", .Target },
         .{ "defined", .Defined },                    .{ "host", .{ .Host = null } },
+    });
+
+    /// Those of a user agent style sheet alone.
+    const internal_pseudo_classes: std.StaticStringMap(PseudoClassKind) = .initComptime([_]struct { []const u8, PseudoClassKind }{
         .{ "-internal-list-box", .InternalListBox },
+        .{ "-internal-first-in-body-or-cell", .InternalFirstInBodyOrCell },
+        .{ "-internal-last-in-cell", .InternalLastInCell },
+        .{ "-internal-blank", .InternalBlank },
     });
 
     /// 3.6.3: "This specification allows any pseudo-element to be followed

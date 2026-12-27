@@ -385,6 +385,8 @@ const Item = struct {
     /// Which of its margins are automatic.
     auto: [4]bool = @splat(false),
     takes: [2]Takes = .{ .{}, .{} },
+    /// How wide its contents are, as the grid was told. (Its record says what it was asked last, which may have been by itself, and for another height.)
+    contents: block.Intrinsic = .{},
     /// How wide it is, is of how high it is, and what it took of the columns before that was
     /// known.
     by_height: bool = false,
@@ -456,7 +458,7 @@ pub fn isByRoom(box: *const Box, s: usize) bool {
 pub fn isStretched(tree: *const Tree, index: Index) bool {
     const box = tree.get(index);
     const style = box.style;
-    if (box.parent == box_tree.none or (style.height.kind != .auto and style.height.kind != .stretch) or box.out_of_flow.isPositioned()) return false;
+    if (box.parent == box_tree.none or (style.height.kind != .auto and style.height.kind != .stretch) or box.out_of_flow.isApart()) return false;
     const container = tree.get(box.parent);
     if (!container.isGridContainer()) return false;
     if (style.height.kind == .stretch) return true;
@@ -560,7 +562,7 @@ const Grid = struct {
         }
         var count: usize = 0;
         var it = tree.children(index);
-        while (it.next()) |child| count += @intFromBool(!tree.get(child).out_of_flow.isPositioned());
+        while (it.next()) |child| count += @intFromBool(!tree.get(child).out_of_flow.isApart());
         self.items = try allocator.alloc(Item, count);
         var in_order = true;
         var at: usize = 0;
@@ -568,7 +570,7 @@ const Grid = struct {
         while (it.next()) |child| {
             // (Nor does a grid cut any of its items off: flex.zig.)
             tree.showAll(child);
-            if (tree.get(child).out_of_flow.isPositioned()) continue;
+            if (tree.get(child).out_of_flow.isApart()) continue;
             _ = try tree.keepItem(ctx.allocator, child);
             self.items[at] = self.describe(child);
             if (self.items[at].order != self.items[0].order) in_order = false;
@@ -655,6 +657,8 @@ const Grid = struct {
                     self.depends = self.depends or item.by_height;
                 } else if (!takes.eql(item.takes[0])) self.moved = true;
                 item.takes[0] = takes;
+                const record = self.ctx.tree.itemOf(item.box).?;
+                item.contents = .{ .min = record.least, .max = record.most };
             },
             .height => {
                 try flex.keepMeasure(self.ctx, item.box, &self.offer, self.measured_width, !self.ctx.measuring);
@@ -1663,12 +1667,13 @@ const Grid = struct {
         // preferred aspect ratio" (6.2), nor of a height that is its area's. (Chrome 160 the
         // same; Firefox 162 and Safari 27.3 hold a stretched width by them, Safari a height too.)
         if (item.fill[s] == .normal and self.sides[s].axis == .columns) own = block.heldByRatio(style, own, s == 0, if (s == 0) height else width, extra[0], extra[1]);
-        const record = tree.itemOf(item.box).?;
         if (s == 0) {
-            const sizes: ?block.Intrinsic = if (box.replaced == .no and block.isHeldByContents(style)) .{ .min = record.least, .max = record.most } else null;
+            // (A table is no narrower than its columns need where it is as high as it will be, and sees to that itself.)
+            const sizes: ?block.Intrinsic = if (box.replaced != .no or !block.isHeldByContents(style) or (measured and !block.isNamed(style.min_width) and !block.isNamed(style.max_width))) null else item.contents;
             return frame + block.within(style, own, area, extra[0], sizes, own);
         }
-        const itself: ?f64 = if (measured and block.isHeldHigh(style) and !std.math.isNan(record.measured.contents)) record.measured.contents else null;
+        const contents = tree.itemOf(item.box).?.measured.contents;
+        const itself: ?f64 = if (measured and block.isHeldHigh(style) and !std.math.isNan(contents)) contents else null;
         return frame + block.withinHeight(style, own, area, extra[1], itself);
     }
 

@@ -190,6 +190,42 @@ fn currentPhase(animation: *const model.Animation, state: *const State) Phase {
     };
 }
 
+/// CSS Contain 2 4.5, 9: "While an element is skipped, CSS transitions and
+/// animations on the element do not update": what `animation` has to tell of its
+/// phase, its turns and its end waits until its owning element is seen again, "similar
+/// to the behavior of transitions/animations when a background tab is brought back to
+/// the foreground". A style is what it is at the time that somebody asks for it, all
+/// the same, and one that a style change event starts there has started.
+///
+/// Blink has Animation::IsInDisplayLockedSubtree (core/animation/animation.cc), Gecko
+/// Animation::UpdateHiddenByContentVisibility (dom/animation/Animation.cpp), WebKit
+/// WebAnimation::isSkippedContentAnimation (animation/WebAnimation.cpp); the three ask
+/// for the element that the style made the animation for, so that one of a ::before is
+/// seen where its element is, and an animation of a script tells everything at once.
+pub fn waitsToBeSeen(animation: *const model.Animation) bool {
+    const state = animation.css orelse return false;
+    const element = (state.owning_element orelse return false).get() orelse return false;
+    // (Where the element is, is looked at only when there is something to tell.)
+    return hasNews(animation, state) and @import("../style/content_visibility.zig").isInSkipped(element);
+}
+
+/// Whether `animation` has something to tell, and its owning element is seen.
+pub fn isToTell(animation: *const model.Animation) bool {
+    const state = animation.css orelse return false;
+    const element = (state.owning_element orelse return false).get() orelse return false;
+    return hasNews(animation, state) and !@import("../style/content_visibility.zig").isInSkipped(element);
+}
+
+/// Whether `update` has an event to queue, but that of a cancel, or `finished` is to be resolved.
+fn hasNews(animation: *const model.Animation, state: *const State) bool {
+    if (state.kind == .animation and animation.hasPendingTask()) return false;
+    const now = currentPhase(animation, state);
+    if (now == .idle) return false;
+    if (now != state.previous_phase) return true;
+    if (now == .active) return state.previous_iteration != if (animation.effectModel()) |effect| effect.computed().current_iteration else null;
+    return animation.playState() == .finished and !animation.finished.isResolved();
+}
+
 /// At each new animation frame for `animation`: compare its phase with the
 /// previous frame's and queue the events the tables give.
 pub fn update(animation: *model.Animation) void {

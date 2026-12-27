@@ -2,7 +2,7 @@
 # Do not hand-edit, and do not run from it: the worklist holds these files too.
 # It is the gate's index of which worklist files are crashtests (MANIFEST.json
 # items.crashtest), judged by the crashtest rule (tools/wpt_progress.py gate_status).
-# 1404 sources, 1404 test URLs
+# 1463 sources, 1463 test URLs
 FileAPI/blob/Blob-stream-byob-crash.html
 FileAPI/blob/Blob-stream-sync-xhr-crash.html
 accessibility/crashtests/activedescendant-crash.html
@@ -64,6 +64,38 @@ accessibility/crashtests/select-in-display-none.html
 accessibility/crashtests/slot-assignment-lockup.html
 accessibility/crashtests/table-ignored-child.html
 accessibility/crashtests/validation-message.html
+css/CSS2/floats-clear/adjoining-float-new-fc-crash.html
+css/CSS2/floats-clear/clearance-containing-fragmented-float-crash.html
+css/CSS2/floats/crashtests/firefox-bug-1904409.html
+css/CSS2/floats/crashtests/firefox-bug-1904419.html
+css/CSS2/floats/crashtests/firefox-bug-1904421.html
+css/CSS2/floats/crashtests/firefox-bug-1904428.html
+css/CSS2/floats/crashtests/firefox-bug-1906768.html
+css/CSS2/floats/crashtests/float-append-child.html
+css/CSS2/floats/crashtests/float-dynamic-change-1.html
+css/CSS2/floats/crashtests/float-dynamic-change-2.html
+css/CSS2/floats/crashtests/float-dynamic-change-3.html
+css/CSS2/floats/crashtests/float-dynamic-change-4.html
+css/CSS2/floats/crashtests/float-dynamic-change-5.html
+css/CSS2/floats/crashtests/float-dynamic-change-6.html
+css/CSS2/floats/crashtests/float-dynamic-change-7.html
+css/CSS2/floats/crashtests/float-dynamic-change-8.html
+css/CSS2/floats/crashtests/float-rewind-parallel-flow-1-crash.html
+css/CSS2/floats/crashtests/float-rewind-parallel-flow-2-crash.html
+css/CSS2/floats/crashtests/float-rewind-parallel-flow-3-crash.html
+css/CSS2/floats/crashtests/huge-width-after-float.html
+css/CSS2/floats/floats-saturated-position-crash.html
+css/CSS2/floats/line-pushed-by-floats-crash.html
+css/CSS2/linebox/crashtests/dir-change-simplifed-crash.html
+css/CSS2/linebox/crashtests/inline-block-baseline-crash.html
+css/CSS2/linebox/soft-wrap-opportunity-after-replaced-content-crash.html
+css/CSS2/linebox/video-needs-layout-crash.html
+css/CSS2/normal-flow/crashtests/block-in-inline-ax-crash.html
+css/CSS2/normal-flow/crashtests/block-in-inline-remove-crash.html
+css/CSS2/replace-root-with-trailing-comment-crash.html
+css/CSS2/text/crashtests/bidi-inline-fragment-oof-crash.html
+css/CSS2/visudet/crashtests/canvas-huge-min-max-sizes.html
+css/CSS2/visufx/crashtests/firefox-bug-1996058.html
 css/css-backgrounds/animations/background-color-animation-backdrop-infinite-duration-crash.html
 css/css-backgrounds/animations/background-color-animation-field-crash.html
 css/css-backgrounds/animations/background-color-animation-non-empty-no-draw-crash.html
@@ -1081,6 +1113,30 @@ html/dom/elements/the-innertext-and-outertext-properties/innertext-optgroup-docu
 html/dom/render-blocking/render-blocking-during-update-the-rendering-crash.html
 html/interaction/focus/focus-after-attach-shadow-crash.html
 html/interaction/focus/focused-element-move-documents-crash.html
+html/rendering/non-replaced-elements/form-controls/select-fixedpos-crash.html
+html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/crashtests/fieldset-middleclick.html
+html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/fieldset-crash.html
+html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/fieldset-dynamic-oof-container-crash.html
+html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/insert-legend-in-multicol-fieldset-crash.html
+html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/legend-sticky-crash.html
+html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/multicol-legend-becomes-floated-crash.html
+html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/second-legend-becomes-rendered-legend-crash.html
+html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/sticky-content-crash.html
+html/rendering/non-replaced-elements/the-frameset-and-frame-elements/frame-no-frameset-crash.html
+html/rendering/non-replaced-elements/the-frameset-and-frame-elements/multicol-table-crash.html
+html/rendering/non-replaced-elements/the-page/crashtests/body-huge-attr-value-crash.html
+html/rendering/replaced-elements/attributes-for-embedded-content-and-images/input-image-content-crash.html
+html/rendering/replaced-elements/attributes-for-embedded-content-and-images/video-inline-size-containment-no-crash.html
+html/rendering/the-details-element/details-autofocus-crash.html
+html/rendering/the-details-element/details-crash.html
+html/rendering/the-details-element/details-display-list-item-crash.html
+html/rendering/the-details-element/empty-crash.html
+html/rendering/the-details-element/firefox-bug-1928736-1-crash.html
+html/rendering/the-details-element/firefox-bug-1928736-2-crash.html
+html/rendering/the-details-element/two-summaries-removal-crash.html
+html/rendering/widgets/button-layout/input-fragmentation-crash.html
+html/rendering/widgets/file-type-label-update-crash.https.html
+html/rendering/widgets/input-checkbox-appearance-none-dynamic-crash.html
 html/semantics/document-metadata/the-base-element/crashtests/base-clone-with-speculation-rules-onerror.html
 html/semantics/document-metadata/the-base-element/crashtests/base-with-speculation-rules-onerror.html
 html/semantics/document-metadata/the-link-element/link-error-handler-triggers-abort-crash.html
@@ -1207,6 +1263,9 @@ html/webappapis/structured-clone/structured-clone-detached-window-crash.html
 navigation-api/navigate-event/navigate-form-onformdata-navigate-crash.html
 navigation-api/navigate-event/potentially-reset-focus-no-document-element-crash.html
 navigation-api/navigate-event/signal-abort-replaceState-crash.html
+quirks/body-fill-html-quirk-intrinsic-crash.html
+quirks/crashtests/list-item-whole-line-quirks-crash.html
+quirks/table-replaced-descendant-percentage-height-crash.html
 resize-observer/multiple-observers-with-mutation-crash.html
 selection/crashtests/find-soft-hyphen-crash.html
 selection/crashtests/find-whole-word-crash.html

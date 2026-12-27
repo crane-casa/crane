@@ -269,7 +269,8 @@ pub fn keepMeasure(ctx: *const block.Context, index: Index, offer: *const block.
         .placed = placed,
         .width = box.width,
         .height = box.height,
-        .contents = if (style_mod.holdsHeight(box.style)) @max(0, box.style.contain_intrinsic_height) else record.contents.height,
+        // (A fieldset's have its legend above them: so high is it of itself, and at the least.)
+        .contents = if (style_mod.holdsHeight(box.style)) @max(0, box.style.contain_intrinsic_height) else record.contents.height + ctx.tree.legendRoom(index),
         .baseline = box.baseline,
     });
 }
@@ -383,7 +384,7 @@ pub fn isMeasuredOtherwise(tree: *const Tree, index: Index) bool {
 pub fn isStretched(tree: *const Tree, index: Index) bool {
     const box = tree.get(index);
     const style = box.style;
-    if (box.parent == box_tree.none or (style.height.kind != .auto and style.height.kind != .stretch) or box.out_of_flow.isPositioned()) return false;
+    if (box.parent == box_tree.none or (style.height.kind != .auto and style.height.kind != .stretch) or box.out_of_flow.isApart()) return false;
     const container = tree.get(box.parent);
     if (!container.isFlexContainer() or container.style.flex_wrap != .nowrap or !Axes.of(container.style).across) return false;
     if (style.height.kind == .stretch) return true;
@@ -594,7 +595,7 @@ const Flex = struct {
         };
         var count: usize = 0;
         var it = tree.children(index);
-        while (it.next()) |child| count += @intFromBool(!tree.get(child).out_of_flow.isPositioned());
+        while (it.next()) |child| count += @intFromBool(!tree.get(child).out_of_flow.isApart());
         self.items = try allocator.alloc(Item, count);
         var in_order = true;
         var i: usize = 0;
@@ -602,7 +603,7 @@ const Flex = struct {
         while (it.next()) |child| {
             // (A container of items cuts none of them off: one that comes from elsewhere may have been.)
             tree.showAll(child);
-            if (tree.get(child).out_of_flow.isPositioned()) continue;
+            if (tree.get(child).out_of_flow.isApart()) continue;
             _ = try tree.keepItem(ctx.allocator, child);
             self.items[i] = self.describe(child);
             if (self.items[i].order != self.items[0].order) in_order = false;
@@ -1638,7 +1639,8 @@ const Flex = struct {
     noinline fn place(self: *Flex, line: *const Line, item: *const Item) void {
         const axes = self.axes;
         const box = self.ctx.tree.get(item.box);
-        const main = if (axes.across) box.width else box.height;
+        // (A fieldset may be higher than it is as an item: it has room for its legend always. The next one is where the item ends, in Chrome 160 and Firefox 162.)
+        const main = if (axes.across) box.width else if (self.ctx.tree.legendRoom(item.box) > 0) item.main + item.frame_height else box.height;
         const cross = if (axes.across) box.height else box.width;
         var margin = item.margin;
         const main_start = axes.mainStart();

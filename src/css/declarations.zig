@@ -89,12 +89,13 @@ pub const Entry = union(enum) {
         };
     }
 
-    /// A declaration of contain-intrinsic-* that says `auto`, by which an element remembers how large it was (CSS Sizing 4 5.2.1), or may say it: it has a function
-    /// in it that is replaced at computed-value time.
+    /// A declaration of contain-intrinsic-* that says `auto`, by which an element remembers how large it was (CSS Sizing 4 5.2.1), or one of content-visibility that
+    /// does, by which it is found at each update whether anybody sees it (CSS Contain 2 4); or one that may say it: it has a function in it that is replaced at
+    /// computed-value time.
     pub fn remembers(self: *const Entry) bool {
         return switch (self.*) {
             .typed => |d| remembering_longhands[@backingInt(d.longhand)] and switch (d.value) {
-                .value => |value| value == .text_values or value == .pending,
+                .value => |value| value == .text_values or value == .pending or (value == .keyword and value.keyword == .auto),
                 .css_wide => false,
             },
             .unparsed => |u| namesRemembered(u.name),
@@ -108,7 +109,7 @@ fn namesAnimation(name: []const u8) bool {
 }
 
 fn namesRemembered(name: []const u8) bool {
-    return std.ascii.startsWithIgnoreCase(name, "contain-intrinsic-");
+    return std.ascii.startsWithIgnoreCase(name, "contain-intrinsic-") or std.ascii.eqlIgnoreCase(name, "content-visibility");
 }
 
 /// `namesRemembered` of each longhand.

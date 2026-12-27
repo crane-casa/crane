@@ -49,6 +49,9 @@ pub const Node = struct {
     moves: platform.BoxTransforms = .{},
     /// ... or half a turn about its middle, however large it is.
     half_turn: bool = false,
+    /// How many values of it changed that a layout reads and that are the same to it here (`list-style` of what is no list item): `styleChanged` says that
+    /// something did.
+    other_values: u32 = 0,
     /// Its round corners (LayoutSource.corners), whatever its style.
     corners: ?platform.BoxCorners = null,
     /// What its clip path leaves (LayoutSource.clipPathAt), of a style that has one, from the corner of its border box.
@@ -519,10 +522,15 @@ pub const TestTree = struct {
         self.lists_read += 1;
         const n = self.nodeOf(node) orelse return 0;
         if (!self.keeps_marks) n.marked = false;
-        for (n.children.items, 0..) |child, i| {
-            if (i < capacity) out[i] = .{ .id = child };
+        // A ::marker is a list item's, which has a box: Crane lists none of an element without one.
+        const has_no_marker = n.kind == .element and self.valueOf(n).display.box == .contents;
+        var count: u32 = 0;
+        for (n.children.items) |child| {
+            if (has_no_marker and kindOf(self, .{ .id = child }) == .marker) continue;
+            if (count < capacity) out[count] = .{ .id = child };
+            count += 1;
         }
-        return @intCast(n.children.items.len);
+        return count;
     }
 
     fn kindOf(context: ?*anyopaque, node: LayoutNode) callconv(.c) platform.LayoutNodeKind {
@@ -690,6 +698,13 @@ pub const TestTree = struct {
         told.tell(told.context, node);
     }
 
+    /// `id` is moved otherwise, together with another value that is the same to the layout: one report, `.style`, is told of both.
+    pub fn movedBeside(self: *TestTree, id: u64, moves: platform.BoxTransforms) void {
+        const n = self.at(id);
+        n.moves = moves;
+        n.other_values += 1;
+    }
+
     /// A node's style - and an element's pseudo-element children's, with
     /// their text - as a number that moves when any moves.
     fn fingerprint(self: *TestTree, n: *const Node) u64 {
@@ -716,6 +731,7 @@ pub const TestTree = struct {
         const value = self.valueOf(n);
         const style_hash = style_mod.hashStyle(&value);
         hasher.update(std.mem.asBytes(&style_hash));
+        hasher.update(std.mem.asBytes(&n.other_values));
         hasher.update(n.text);
     }
 

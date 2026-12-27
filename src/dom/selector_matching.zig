@@ -50,6 +50,7 @@ const focus_matching = @import("focus_matching.zig");
 const custom_elements = @import("custom_elements.zig");
 const target_element = @import("target_element.zig");
 const element_style = @import("style/element_style.zig");
+const margin_quirks = @import("style/margin_quirks.zig");
 const Mentions = @import("style/match_sharing.zig").Mentions;
 const document_internals = @import("document_internals.zig");
 const invariant = @import("invariant");
@@ -3161,6 +3162,14 @@ noinline fn recordPseudoClassRead(reads: *StateReads, node: *NodeBase, kind: Pse
             reads.beyond_path = reads.beyond_path or inspector_probes.active();
             return;
         },
+        // An element that is in no body or cell is none of these, whatever is beside it: so its
+        // parent's name says, which is of the path.
+        .InternalFirstInBodyOrCell => if (margin_quirks.holderOf(node) == .other) return else {
+            reads.beyond_path = true;
+        },
+        .InternalLastInCell => if (margin_quirks.holderOf(node) != .cell) return else {
+            reads.beyond_path = true;
+        },
         else => reads.beyond_path = true,
     }
     switch (kind) {
@@ -3184,6 +3193,8 @@ noinline fn recordPseudoClassRead(reads: *StateReads, node: *NodeBase, kind: Pse
             recordStructure(reads, node, .backward);
         },
         .Empty => recordStructure(reads, node, .empty),
+        .InternalFirstInBodyOrCell, .InternalLastInCell => recordStructure(reads, node, .edge_nodes),
+        .InternalBlank => recordStructure(reads, node, .blank),
         .Has => |list| recordHas(reads, node, list, reads.non_subject != 0),
         else => {},
     }
@@ -3246,7 +3257,7 @@ noinline fn recordAdjacent(reads: *StateReads, subject: Subject, combinator: Com
 
 /// A read of the tree's structure by a style match (element_style.
 /// ElementStyle.Structure).
-const StructureRead = enum { first_child, last_child, forward, backward, direct_adjacent, indirect_adjacent, empty };
+const StructureRead = enum { first_child, last_child, forward, backward, direct_adjacent, indirect_adjacent, empty, edge_nodes, blank };
 
 /// Record on `node`'s parent - or, for :empty, on `node` - that a style
 /// match read its children's structure, as Blink's SelectorChecker sets its
@@ -3256,7 +3267,7 @@ const StructureRead = enum { first_child, last_child, forward, backward, direct_
 /// leaves every change under an element with no style state to the whole
 /// document (invalidation.childListChanged).
 noinline fn recordStructure(reads: *StateReads, node: *NodeBase, read: StructureRead) void {
-    const target = if (read == .empty) node else node.parent_node orelse return;
+    const target = if (read == .empty or read == .blank) node else node.parent_node orelse return;
     // A Document's or a shadow root's children: the invalidation never
     // handles changes there.
     if (target.node_type != ELEMENT_NODE) return;
@@ -3270,6 +3281,8 @@ noinline fn recordStructure(reads: *StateReads, node: *NodeBase, read: Structure
         .direct_adjacent => mark(reads, &state.structure.direct_adjacent),
         .indirect_adjacent => mark(reads, &state.structure.indirect_adjacent),
         .empty => mark(reads, &state.structure.empty),
+        .edge_nodes => mark(reads, &state.structure.edge_nodes),
+        .blank => mark(reads, &state.structure.blank),
     }
 }
 
@@ -5198,6 +5211,10 @@ const Matcher = struct {
             .Heading => |levels| html_pseudo_classes.matches(element, .{ .heading = levels }),
             // The UA sheet's :-internal-list-box (HTML 15.5.16).
             .InternalListBox => selectKindOf(data) == .list_box,
+            // And its quirks sheet's (HTML 15.3.9).
+            .InternalFirstInBodyOrCell => margin_quirks.isFirstInBodyOrCell(node),
+            .InternalLastInCell => margin_quirks.isLastInCell(node),
+            .InternalBlank => margin_quirks.isBlank(node),
         };
     }
 

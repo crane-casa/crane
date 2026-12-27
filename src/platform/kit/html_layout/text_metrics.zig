@@ -342,9 +342,9 @@ pub fn letterLength(text: []const u8) usize {
     return at;
 }
 
-/// CSS Text 3 2.1's text-transform, for ASCII letters (APPROXIMATION: the
-/// full Unicode mappings change few widths): `data` itself for none, else a
-/// copy in `allocator`.
+/// CSS Text 3 2.1's text-transform, for ASCII letters (APPROXIMATION: every
+/// other letter keeps the width of its own case, GitHub #1512): `data` itself
+/// for none, else a copy in `allocator`.
 pub fn transformed(allocator: std.mem.Allocator, data: []const u8, transform: platform.LayoutStyle.TextTransform) std.mem.Allocator.Error![]const u8 {
     if (transform == .none) return data;
     const out = try allocator.dupe(u8, data);

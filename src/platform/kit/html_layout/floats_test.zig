@@ -471,3 +471,255 @@ test "a float before a box with a border or a padding above its contents stands 
         },
     });
 }
+
+test "a float whose margin box has no height takes nothing from the line that it comes in, whose word stays where it is (CSS 2 9.5)" {
+    // (Asked of Safari 27.3 too, as in the random pages: tools/random_pages.zig.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "in a word that fills the line",
+            .page =
+            \\<div t=o style="width:100px">AAA BBBB<div t=f style="float:left;width:5px"></div>BB</div>
+            ,
+            .browser = "o=0,0,100,10 | f=0,0,5,0",
+        },
+        .{
+            .what = "none by the margin above it",
+            .page =
+            \\<div t=o style="width:100px">AAA BBBB<div t=f style="float:left;width:5px;height:10px;margin:-10px 0 0"></div>BB</div>
+            ,
+            .browser = "o=0,0,100,10 | f=0,-10,5,10",
+        },
+        .{
+            .what = "none by the margin below it",
+            .page =
+            \\<div t=o style="width:100px">AAA BBBB<div t=f style="float:left;width:5px;height:10px;margin:0 0 -10px"></div>BB</div>
+            ,
+            .browser = "o=0,0,100,10 | f=0,0,5,10",
+        },
+        .{
+            .what = "at the right",
+            .page =
+            \\<div t=o style="width:100px">AAA BBBB<div t=f style="float:right;width:5px"></div>BB</div>
+            ,
+            .browser = "o=0,0,100,10 | f=95,0,5,0",
+        },
+        .{
+            .what = "two",
+            .page =
+            \\<div t=o style="width:100px">AAA BBB<div t=f style="float:left;width:5px"></div>B<div t=g style="float:left;width:5px"></div>BB</div>
+            ,
+            .browser = "o=0,0,100,10 | f=0,0,5,0 | g=0,0,5,0",
+        },
+    });
+}
+
+test "a box with a formatting context of its own stands beside each float that it reaches down to, and not beside those at its top alone (CSS 2 9.5; GitHub #1819)" {
+    // (Safari 27.3 says the same but where that is said. A sidebar of two floats beside a main column is made so.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "it reaches the lower one, which is wider",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><div t=b style="overflow:hidden;height:40px"></div></div>
+            ,
+            .browser = "c=0,0,400,70 | f=0,0,100,20 | g=0,20,200,50 | b=200,0,200,40",
+        },
+        .{
+            .what = "it ends where the lower one begins",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><div t=b style="overflow:hidden;height:20px"></div></div>
+            ,
+            .browser = "c=0,0,400,70 | f=0,0,100,20 | g=0,20,200,50 | b=100,0,300,20",
+        },
+        .{
+            .what = "it is one px higher than that",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><div t=b style="overflow:hidden;height:21px"></div></div>
+            ,
+            .browser = "c=0,0,400,70 | f=0,0,100,20 | g=0,20,200,50 | b=200,0,200,21",
+        },
+        .{
+            .what = "the lower one is narrower",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:200px;height:20px"></div><div t=g style="float:left;clear:left;width:100px;height:50px"></div><div t=b style="overflow:hidden;height:40px"></div></div>
+            ,
+            .browser = "c=0,0,400,70 | f=0,0,200,20 | g=0,20,100,50 | b=200,0,200,40",
+        },
+        .{
+            .what = "its text makes it so high",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><div t=b style="overflow:hidden;"><span>AAAA</span> <span>AAAA</span> <span>AAAA</span> <span>AAAA</span> <span>AAAA</span> <span>AAAA</span> <span>AAAA</span> <span>AAAA</span> <span>AAAA</span> <span>AAAA</span> <span>AAAA</span> <span>AAAA</span></div></div>
+            ,
+            .browser = "c=0,0,400,70 | f=0,0,100,20 | g=0,20,200,50 | b=100,0,300,20",
+        },
+        .{
+            .what = "its text has room above the lower one, and none beside that",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:100px;height:30px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><div t=b style="overflow:hidden;">AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA</div></div>
+            ,
+            .browser = "c=0,0,400,80 | f=0,0,100,30 | g=0,30,200,50 | b=100,0,300,30",
+        },
+        .{
+            .what = "a width that has no room beside the lower one",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:300px;height:50px"></div><div t=b style="overflow:hidden;height:40px;width:200px"></div></div>
+            ,
+            .browser = "c=0,0,400,110 | f=0,0,100,20 | g=0,20,300,50 | b=0,70,200,40",
+        },
+        .{
+            .what = "it is below them then, and beside a third one there",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:300px;height:50px"></div><div t=h style="float:left;clear:left;width:60px;height:50px"></div><div t=b style="overflow:hidden;height:40px;width:200px"></div></div>
+            ,
+            .browser = "c=0,0,400,120 | f=0,0,100,20 | g=0,20,300,50 | h=0,70,60,50 | b=60,70,200,40",
+        },
+        .{
+            .what = "and that one has a wider one below it",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:300px;height:50px"></div><div t=h style="float:left;clear:left;width:60px;height:10px"></div><div t=k style="float:left;clear:left;width:250px;height:50px"></div><div t=b style="overflow:hidden;height:40px;width:200px"></div></div>
+            ,
+            .browser = "c=0,0,400,170 | f=0,0,100,20 | g=0,20,300,50 | h=0,70,60,10 | k=0,80,250,50 | b=0,130,200,40",
+        },
+        .{
+            .what = "at the right side",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:right;width:100px;height:20px"></div><div t=g style="float:right;clear:right;width:200px;height:50px"></div><div t=b style="overflow:hidden;height:40px"></div></div>
+            ,
+            .browser = "c=0,0,400,70 | f=300,0,100,20 | g=200,20,200,50 | b=0,0,200,40",
+        },
+        // (Safari: 100,0,0,80.)
+        .{
+            .what = "one at each side, the right one begins lower",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:100px;height:60px"></div><div t=e style="float:left;clear:left;width:10px;height:0px"></div><div t=g style="float:right;width:350px;height:30px"></div><div t=b style="overflow:hidden;height:80px"></div></div>
+            ,
+            .browser = "c=0,0,400,140 | f=0,0,100,60 | e=0,60,10,0 | g=50,60,350,30 | b=0,60,50,80",
+        },
+        .{
+            .what = "three steps",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:50px;height:20px"></div><div t=g style="float:left;clear:left;width:100px;height:20px"></div><div t=h style="float:left;clear:left;width:150px;height:50px"></div><div t=b style="overflow:hidden;height:70px"></div></div>
+            ,
+            .browser = "c=0,0,400,90 | f=0,0,50,20 | g=0,20,100,20 | h=0,40,150,50 | b=150,0,250,70",
+        },
+        .{
+            .what = "margins of its own",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><div t=b style="overflow:hidden;height:40px;margin:5px 7px"></div></div>
+            ,
+            .browser = "c=0,0,400,70 | f=0,0,100,20 | g=0,20,200,50 | b=200,5,193,40",
+        },
+        .{
+            .what = "a margin that lies under the floats",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><div t=b style="overflow:hidden;height:40px;margin-left:150px"></div></div>
+            ,
+            .browser = "c=0,0,400,70 | f=0,0,100,20 | g=0,20,200,50 | b=200,0,200,40",
+        },
+        .{
+            .what = "a margin above it, in the first block of a page",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=o><div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><div t=b style="overflow:hidden;height:20px;margin-top:12px"></div></div></div>
+            ,
+            .browser = "c=0,0,400,82 | o=0,12,400,20 | f=0,12,100,20 | g=0,32,200,50 | b=100,12,300,20",
+        },
+        .{
+            .what = "in the middle of its room",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><div t=b style="overflow:hidden;height:40px;width:50px;margin:0 auto"></div></div>
+            ,
+            .browser = "c=0,0,400,70 | f=0,0,100,20 | g=0,20,200,50 | b=275,0,50,40",
+        },
+        .{
+            .what = "a flex container",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><div t=b style="display:flex;height:40px"></div></div>
+            ,
+            .browser = "c=0,0,400,70 | f=0,0,100,20 | g=0,20,200,50 | b=200,0,200,40",
+        },
+        .{
+            .what = "a grid, as high as what is in it",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><div t=b style="display:grid"><div t=i style="height:40px"></div></div></div>
+            ,
+            .browser = "c=0,0,400,70 | f=0,0,100,20 | g=0,20,200,50 | b=200,0,200,40 | i=200,0,200,40",
+        },
+        .{
+            .what = "a table",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><div t=b style="display:table;width:150px"><div style="display:table-row"><div style="display:table-cell;height:40px"></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,70 | f=0,0,100,20 | g=0,20,200,50 | b=200,0,150,40",
+        },
+        .{
+            .what = "a table that has no room beside the lower one",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><div t=b style="display:table;width:250px"><div style="display:table-row"><div style="display:table-cell;height:40px"></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,110 | f=0,0,100,20 | g=0,20,200,50 | b=0,70,250,40",
+        },
+        // (Safari: 100,0,200,100.)
+        .{
+            .what = "a box with a ratio is lower where it is narrower",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:100px;height:140px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><div t=b style="overflow:hidden;aspect-ratio:2"></div></div>
+            ,
+            .browser = "c=0,0,400,190 | f=0,0,100,140 | g=0,140,200,50 | b=200,0,200,100",
+        },
+        .{
+            .what = "what is behind it goes on below it",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><div t=b style="overflow:hidden;height:40px"></div><div t=p style="height:5px"></div></div>
+            ,
+            .browser = "c=0,0,400,70 | f=0,0,100,20 | g=0,20,200,50 | b=200,0,200,40 | p=0,40,400,5",
+        },
+        .{
+            .what = "another one below it is beside the lower one",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><div t=b style="overflow:hidden;height:10px"></div><div t=d style="overflow:hidden;height:30px"></div></div>
+            ,
+            .browser = "c=0,0,400,70 | f=0,0,100,20 | g=0,20,200,50 | b=100,0,300,10 | d=200,10,200,30",
+        },
+        .{
+            .what = "from right to left",
+            .page =
+            \\<div t=c style="display:flow-root;direction:rtl"><div t=f style="float:right;width:100px;height:20px"></div><div t=g style="float:right;clear:right;width:200px;height:50px"></div><div t=b style="overflow:hidden;height:40px;width:50px"></div></div>
+            ,
+            .browser = "c=0,0,400,70 | f=300,0,100,20 | g=200,20,200,50 | b=150,0,50,40",
+        },
+        .{
+            .what = "the first one has no height, and a margin",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:100px;height:0px;margin-bottom:10px"></div><div t=g style="float:left;width:350px;height:50px"></div><div t=b style="overflow:hidden;height:40px"></div></div>
+            ,
+            .browser = "c=0,0,400,60 | f=0,0,100,0 | g=0,10,350,50 | b=350,0,50,40",
+        },
+        .{
+            .what = "it is in a block, and the floats are not",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><div t=n style="padding:5px"><div t=b style="overflow:hidden;height:40px"></div></div></div>
+            ,
+            .browser = "c=0,0,400,70 | f=0,0,100,20 | g=0,20,200,50 | n=0,0,400,50 | b=200,5,195,40",
+        },
+        .{
+            .what = "it is in an inline box",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><span><div t=b style="overflow:hidden;height:40px"></div></span></div>
+            ,
+            .browser = "c=0,0,400,70 | f=0,0,100,20 | g=0,20,200,50 | b=200,0,200,40",
+        },
+        .{
+            .what = "a least height",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:200px;height:50px"></div><div t=b style="overflow:hidden;min-height:40px"></div></div>
+            ,
+            .browser = "c=0,0,400,70 | f=0,0,100,20 | g=0,20,200,50 | b=200,0,200,40",
+        },
+        .{
+            .what = "its contents are higher beside the lower one",
+            .page =
+            \\<div t=c style="display:flow-root"><div t=f style="float:left;width:100px;height:20px"></div><div t=g style="float:left;clear:left;width:240px;height:200px"></div><div t=b style="overflow:hidden;"><span>AAAA</span> <span>AAAA</span> <span>AAAA</span> <span>AAAA</span> <span>AAAA</span> <span>AAAA</span> <span>AAAA</span> <span>AAAA</span> <span>AAAA</span> <span>AAAA</span> <span>AAAA</span> <span>AAAA</span></div></div>
+            ,
+            .browser = "c=0,0,400,220 | f=0,0,100,20 | g=0,20,240,200 | b=100,0,300,20",
+        },
+    });
+}
