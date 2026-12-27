@@ -790,3 +790,124 @@ test "a cookie commit is written on the storage sequence, never on the thread th
     sequence.barrier();
     try testing.expectEqual(@as(usize, 1), try countCookieRecords(browser));
 }
+
+/// A profile's commit timer whose time the test moves.
+const HandTimer = struct {
+    const Post = struct { at_ms: u64, run: *const fn (?*anyopaque) void, data: ?*anyopaque };
+
+    now_ms: u64 = 0,
+    posts: std.ArrayList(Post) = .empty,
+
+    fn timer(self: *HandTimer) storage.profile.CommitTimer {
+        return .{ .context = self, .arm = arm, .cancel = cancel, .post = post };
+    }
+
+    fn arm(_: *anyopaque, _: u64, _: *const fn (?*anyopaque) void, _: ?*anyopaque, _: *const fn (?*anyopaque) void) u64 {
+        return 0;
+    }
+
+    fn cancel(_: *anyopaque, _: u64) bool {
+        return false;
+    }
+
+    fn post(context: *anyopaque, ms: u64, run: *const fn (?*anyopaque) void, data: ?*anyopaque, _: *const fn (?*anyopaque) void) void {
+        const self: *HandTimer = @ptrCast(@alignCast(context));
+        self.posts.append(std.testing.allocator, .{ .at_ms = self.now_ms + ms, .run = run, .data = data }) catch @panic("no memory for a post");
+    }
+
+    fn advance(self: *HandTimer, ms: u64) void {
+        self.now_ms += ms;
+        var i: usize = 0;
+        while (i < self.posts.items.len) {
+            if (self.posts.items[i].at_ms > self.now_ms) {
+                i += 1;
+                continue;
+            }
+            const due = self.posts.orderedRemove(i);
+            due.run(due.data);
+        }
+    }
+};
+
+/// A jar on a profile directory of its own, with a timer that the test moves.
+const TimedJar = struct {
+    tmp: std.testing.TmpDir,
+    directory: []u8,
+    browser: *platform.BrowserPlatform,
+    jar: CookieJar,
+    sequence: storage.StorageSequence,
+    timer: HandTimer = .{},
+
+    fn start(self: *TimedJar) !void {
+        const testing = std.testing;
+        self.* = .{ .tmp = testing.tmpDir(.{}), .directory = undefined, .browser = undefined, .jar = .init(testing.allocator), .sequence = .init(testing.allocator) };
+        const base = try self.tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+        defer testing.allocator.free(base);
+        self.directory = try std.fs.path.join(testing.allocator, &.{ base, "profile" });
+        self.browser = try platform.createBrowserPlatform(testing.allocator, &.{ .profile_dir = platform.Str.from(self.directory) }, no_events);
+        try self.sequence.start();
+        try self.jar.attachProfile(self.browser, self.timer.timer(), &self.sequence);
+    }
+
+    fn stop(self: *TimedJar) void {
+        self.sequence.deinit();
+        self.jar.deinit();
+        platform.destroyBrowserPlatform(self.browser);
+        self.timer.posts.deinit(std.testing.allocator);
+        std.testing.allocator.free(self.directory);
+        self.tmp.cleanup();
+    }
+
+    fn set(self: *TimedJar, name: []const u8, value: []const u8) !void {
+        var cookie = try testCookie(name, value, 3_600_000);
+        defer cookie.deinit();
+        try self.jar.store(cookie);
+    }
+
+    /// How many write transactions there were: each is a job of the storage sequence, which has run all of them now.
+    fn transactions(self: *TimedJar) u64 {
+        self.sequence.barrier();
+        return self.sequence.postedCount();
+    }
+};
+
+test "a cookie is on disk a second after it was set, whether or not the browser ends" {
+    var profile: TimedJar = undefined;
+    try profile.start();
+    defer profile.stop();
+    const before = profile.transactions();
+    try profile.set("login", "1");
+    profile.timer.advance(999);
+    try std.testing.expectEqual(before, profile.transactions());
+    profile.timer.advance(1);
+    try std.testing.expectEqual(before + 1, profile.transactions());
+    try std.testing.expectEqual(@as(usize, 1), try countCookieRecords(profile.browser));
+}
+
+test "the 40 cookies of a page load are one transaction" {
+    var profile: TimedJar = undefined;
+    try profile.start();
+    defer profile.stop();
+    const before = profile.transactions();
+    var name: [8]u8 = undefined;
+    for (0..40) |i| try profile.set(try std.fmt.bufPrint(&name, "c{d}", .{i}), "1");
+    profile.timer.advance(1000);
+    try std.testing.expectEqual(before + 1, profile.transactions());
+    try std.testing.expectEqual(@as(usize, 40), try countCookieRecords(profile.browser));
+}
+
+test "a page that sets a cookie in every task makes one transaction a second" {
+    var profile: TimedJar = undefined;
+    try profile.start();
+    defer profile.stop();
+    const before = profile.transactions();
+    var name: [8]u8 = undefined;
+    var value: [8]u8 = undefined;
+    // Ten seconds of a task each millisecond.
+    for (0..10_000) |i| {
+        try profile.set(try std.fmt.bufPrint(&name, "c{d}", .{i % 7}), try std.fmt.bufPrint(&value, "{d}", .{i}));
+        profile.timer.advance(1);
+    }
+    try std.testing.expectEqual(before + 10, profile.transactions());
+    try std.testing.expectEqual(@as(usize, 7), try countCookieRecords(profile.browser));
+}
