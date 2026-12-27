@@ -146,12 +146,14 @@ pub const Writer = struct {
     stream: ?*runtime.Instance = null,
     closed_promise: js.LazyPromise,
     ready_promise: js.LazyPromise,
+    released: js.LazyPromise.Released = .{ .of = .writer },
     /// The pipe this is the writer of.
     pipe: ?*const js.AlgorithmTrace = null,
 
     pub fn deinit(self: *Writer) void {
         self.closed_promise.deinit();
         self.ready_promise.deinit();
+        self.released.release();
     }
 
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): what
@@ -992,16 +994,14 @@ pub fn writerGetDesiredSize(writer: *Writer) ?f64 {
 }
 
 /// WritableStreamDefaultWriterRelease(writer)
-pub fn writerRelease(realm: Realm, writer_instance: *runtime.Instance) void {
+pub fn writerRelease(writer_instance: *runtime.Instance) void {
     const writer = writerOf(writer_instance).?;
     // Steps 1-3: Assert: stream is not undefined and stream.[[writer]] is writer.
     const stream = streamSlots(writer.stream.?);
     // Step 4: Let releasedError be a new TypeError.
-    const released_error = realm.typeError("Writer was released") catch return;
-    defer js.dispose(released_error);
     // Steps 5-6
-    ensurePromiseRejected(&writer.ready_promise, released_error);
-    ensurePromiseRejected(&writer.closed_promise, released_error);
+    writer.ready_promise.rejectReleased(&writer.released);
+    writer.closed_promise.rejectReleased(&writer.released);
     // Step 7: Set stream.[[writer]] to undefined.
     const stream_instance = writer.stream.?;
     stream.writer = null;
