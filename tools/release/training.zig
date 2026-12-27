@@ -221,6 +221,11 @@ const Visit = struct {
     leaves: bool = false,
 };
 
+/// The group that the counters of a job's process go to; null: they are not kept.
+fn countedIn(job: Job) ?[]const u8 {
+    return if (std.mem.eql(u8, job.group, lists)) null else job.group;
+}
+
 const Runner = struct {
     gpa: Allocator,
     io: Io,
@@ -257,7 +262,7 @@ const Runner = struct {
         // nowhere, and what starts it sees what is called.
         const listed = std.mem.eql(u8, job.group, lists);
         const starts: []const []const u8 = if (listed) try self.callsOf(arena, job.what, if (job.kind == .session) 60_000 else 3_000) else &.{self.options.program};
-        const group: ?[]const u8 = if (listed) null else job.group;
+        const group = countedIn(job);
         const err_path = try std.fmt.allocPrint(arena, "{s}/{d}.err", .{ self.options.work, i });
         defer Io.Dir.cwd().deleteFile(self.io, err_path) catch {};
         switch (job.kind) {
@@ -915,6 +920,15 @@ test "the list has a run for each of the first uses, and one for each training p
     try testing.expectEqual(2 + 2 * documents.len + 2, pages);
     try testing.expectEqual(0, frontOf("at-rest"));
     try testing.expectEqual(null, frontOf("net.html"));
+}
+
+test "what a program does before its first page is in the counts too, and no page is there twice" {
+    const open: @FieldType(Job, "kind") = .{ .open = "about:blank" };
+    for ([_][]const u8{ "at-rest", "first-open", "first-markdown", "client-blank", "visit-first", "leave-first" }) |what|
+        try testing.expectEqualStrings("start", countedIn(.{ .group = lists, .what = what, .kind = open }).?);
+    for ([_][]const u8{ "net.html", "session-shop.html", "dump-markdown" }) |what|
+        try testing.expectEqual(null, countedIn(.{ .group = lists, .what = what, .kind = open }));
+    try testing.expectEqualStrings("own", countedIn(.{ .group = "own", .what = "net.html", .kind = open }).?);
 }
 
 test "a snapshot's first element of a role" {

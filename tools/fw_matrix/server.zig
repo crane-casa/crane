@@ -35,6 +35,10 @@ pub const Options = struct {
     /// were made for this run, which never go into the tree
     /// (tools/release/training.zig).
     also: ?[]const u8 = null,
+    /// A file's answer says when the file was changed and that it is good for
+    /// ten minutes, as a site's host does with its files. Without it nothing
+    /// that is served may be kept: a test asks for its files again.
+    may_be_kept: bool = false,
 };
 
 /// The largest file served.
@@ -467,6 +471,30 @@ test "an overlay: a repository directory answers below its prefix, beside the tr
     const near = try fetchRaw(testing.allocator, server.port(), "GET /crane/todomvcx HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
     defer testing.allocator.free(near);
     try testing.expect(std.mem.startsWith(u8, near, "HTTP/1.1 404 Not Found\r\n"));
+}
+
+test "a file that may be kept says since when it is what it is, and an unchanged one is not sent again" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "page.html", .data = "<!doctype html><p>kept" });
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+    const server = try Server.start(testing.allocator, testing.io, .{ .root = root, .may_be_kept = true });
+    defer server.stop();
+    const first = try fetchRaw(testing.allocator, server.port(), "GET /page.html HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+    defer testing.allocator.free(first);
+    try testing.expectEqualStrings("max-age=600", header(first, "cache-control").?);
+    try testing.expect(std.mem.endsWith(u8, header(first, "last-modified").?, " GMT"));
+    const tag = header(first, "etag").?;
+    try testing.expect(std.mem.endsWith(u8, first, "<!doctype html><p>kept"));
+
+    const question = try std.fmt.allocPrint(testing.allocator, "GET /page.html HTTP/1.1\r\nHost: x\r\nIf-None-Match: {s}\r\nConnection: close\r\n\r\n", .{tag});
+    defer testing.allocator.free(question);
+    const second = try fetchRaw(testing.allocator, server.port(), question);
+    defer testing.allocator.free(second);
+    try testing.expect(std.mem.startsWith(u8, second, "HTTP/1.1 304 Not Modified\r\n"));
+    try testing.expectEqualStrings(tag, header(second, "etag").?);
+    try testing.expect(std.mem.endsWith(u8, second, "\r\n\r\n"));
 }
 
 test "a second directory answers for what the root does not have, and never for what it has" {
