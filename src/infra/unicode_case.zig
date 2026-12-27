@@ -5651,7 +5651,9 @@ test "default case folding expands and excludes normalization and Turkic tailori
     try std.testing.expect(!eqlFold("İ", "i"));
     try std.testing.expect(!eqlFold("å", "a\u{30a}"));
     try std.testing.expect(!eqlFold("s", "ß"));
-    try std.testing.expect(!eqlFold("\xff", "\xff"));
+    // Half of a surrogate pair, which script may write into a name, is itself and no other.
+    try std.testing.expect(eqlFold("a\xed\xa0\x80B", "A\xed\xa0\x80b"));
+    try std.testing.expect(!eqlFold("a\xed\xa0\x80", "a\xed\xb0\x80"));
 }
 
 const folds = [_]Fold{
