@@ -4030,7 +4030,7 @@ pub fn build(b: *std.Build) void {
     const engine_startup_tests = engine.startupTestOptions(b);
     const engine_startup_test_module: ?*std.Build.Module = if (engine_startup_tests) |startup_tests| startup_tests.createModule() else null;
     const no_startup_data = b.addOptions().createModule();
-    const tests_startup_data = engine_startup_test_module orelse no_startup_data;
+    const tests_startup_data = if (engine_startup_tests) |startup_tests| engine_build.Engine.startupOfTests(b, startup_tests, target) else no_startup_data;
     // The startup data every product carries: one module for every products
     // graph, which the engine adapter fills where it makes the rest of its
     // startup data (`addStartupData`, below) - the file its generator wrote

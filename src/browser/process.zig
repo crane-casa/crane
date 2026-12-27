@@ -32,8 +32,9 @@ const engine = @import("engine");
 const host = @import("host");
 const process_start = @import("dom").process_start;
 /// The build graph's own engine startup data (build.zig
-/// ModuleConfig.startup_data): in a test build an options module whose
-/// `path` is the snapshot the graph's generator made; in a products' build
+/// ModuleConfig.startup_data): in a test build a module whose `path` says
+/// where the snapshot is that the graph's generator made
+/// (src/runtime/engine_startup_of_tests.zig); in a products' build
 /// the data built into the program (src/runtime/engine_startup_data.zig:
 /// `embedded`, or `none` saying why there is none; GitHub #211).
 const startup_data = @import("startup_data");
@@ -78,8 +79,9 @@ pub const Error = error{
 pub const OwnSnapshot = union(enum) {
     /// A test build's: the file its build graph's generator made (build.zig
     /// ModuleConfig.startup_data), named by an absolute path - never one
-    /// found from the working directory.
-    file: []const u8,
+    /// found from the working directory. The link says it, and so no
+    /// constant is it (GitHub #1892).
+    file: *const fn () []const u8,
     /// A product's: the snapshot built into the program. Static data in the
     /// program's read-only segment, owned by nobody; the engine borrows it
     /// from the process's start to its end.
@@ -100,8 +102,8 @@ pub const OwnSnapshot = union(enum) {
 /// (GitHub #105). Crane's programs then read the file beside themselves, so a
 /// moved binary lost it (GitHub #211); now each carries its own.
 pub const own_snapshot: OwnSnapshot = own: {
-    // hasdecl: startup_data in the test graph is the engine's test options module (Engine.startupTestOptions), whose generated options are pub: `path`
-    if (@hasDecl(startup_data, "path")) break :own .{ .file = startup_data.path };
+    // hasdecl: startup_data in the test graph is src/runtime/engine_startup_of_tests.zig (engine_build.Engine.startupOfTests), which declares `path` pub
+    if (@hasDecl(startup_data, "path")) break :own .{ .file = &startup_data.path };
     // hasdecl: startup_data in a products' graph is src/runtime/engine_startup_data.zig (engine_build.ProductStartup), which declares `embedded` and `none` pub
     if (@hasDecl(startup_data, "embedded")) {
         break :own if (startup_data.embedded) |bytes| .{ .embedded = bytes } else .{ .absent = startup_data.none };
@@ -109,12 +111,6 @@ pub const own_snapshot: OwnSnapshot = own: {
     // A test graph of an engine with no startup data: an empty options
     // module.
     break :own .{ .absent = "this build's engine starts from no startup data" };
-};
-
-/// A test build's own snapshot file, or null in a products' build.
-pub const build_startup_data: ?[]const u8 = switch (own_snapshot) {
-    .file => |path| path,
-    .embedded, .absent => null,
 };
 
 /// The process, started. Held by the host from `init` to `deinit`.
@@ -337,8 +333,8 @@ fn startEngine(start: *EngineStart, config_path: ?[]const u8) Error!void {
 /// or the process does not start - only a broken build has its own refused.
 fn startOwn(start: *EngineStart, own: OwnSnapshot) Error!void {
     switch (own) {
-        .file => |path| if (!start.offerFile(path)) {
-            log.err("this test build's own snapshot {s} was not taken (unreadable, or refused for the reason above): a test never runs without the snapshot its build made", .{path});
+        .file => |path| if (!start.offerFile(path())) {
+            log.err("this test build's own snapshot {s} was not taken (unreadable, or refused for the reason above): a test never runs without the snapshot its build made", .{path()});
             return error.SnapshotRefused;
         },
         .embedded => |bytes| if (!start.offerEmbedded(bytes)) {
@@ -402,9 +398,8 @@ test "this build's own snapshot is its graph's file in a test build, named by an
     // directory - or, for an engine with no startup data, none and why.
     switch (own_snapshot) {
         .file => |path| {
-            try std.testing.expect(std.fs.path.isAbsolute(path));
-            try std.testing.expect(std.mem.endsWith(u8, path, ".bin"));
-            try std.testing.expectEqualStrings(path, build_startup_data.?);
+            try std.testing.expect(std.fs.path.isAbsolute(path()));
+            try std.testing.expect(std.mem.endsWith(u8, path(), ".bin"));
         },
         .absent => |why| try std.testing.expect(why.len > 0),
         // A test build never embeds its snapshot (build.zig

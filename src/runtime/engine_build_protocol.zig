@@ -293,8 +293,8 @@ pub const StartupRequest = struct {
 /// product of the build: the CLI, the console, the WPT runners, gc_bench,
 /// libcrane.a and the Zig package. Its root, engine-neutral, reads two facts
 /// and, when there is one, the file the adapter embeds; a test build's graph
-/// imports the tests' copy under the same name instead, by path
-/// (`Startup.test_import`).
+/// imports another module under the same name, which says where the tests' copy
+/// is (`Engine.startupOfTests`).
 ///
 /// A program carries what it starts from, as V8's own embedded blob is
 /// compiled into d8 (src/snapshot/mksnapshot.cc WriteSnapshotFileData:
@@ -588,6 +588,28 @@ pub const Engine = struct {
     pub fn startupTestOptions(engine: *const Engine, b: *std.Build) ?*std.Build.Step.Options {
         if (engine.facts.startup == null) return null;
         return b.addOptions();
+    }
+
+    /// What the test graph's browser module imports as "startup_data" (browser
+    /// process.zig): the file whose path `options` gets (`startupTestOptions`),
+    /// by a name that the link finds in an object of its own
+    /// (src/runtime/engine_startup_of_tests.zig says why). `target`: the test
+    /// programs'.
+    pub fn startupOfTests(b: *std.Build, options: *std.Build.Step.Options, target: std.Build.ResolvedTarget) *std.Build.Module {
+        const files = b.addWriteFiles();
+        const said = b.createModule(.{
+            .root_source_file = files.add("startup_data_path.zig",
+                \\export const crane_startup_data_of_tests: [*:0]const u8 = @import("startup").path ++ "";
+                \\
+            ),
+            .target = target,
+            .strip = true,
+        });
+        said.addImport("startup", options.createModule());
+        // Rooted at a copy, as the products' is (`ProductStartup.create`).
+        const module = b.createModule(.{ .root_source_file = files.addCopyFile(b.path("src/runtime/engine_startup_of_tests.zig"), "engine_startup_of_tests.zig") });
+        module.addObject(b.addObject(.{ .name = "startup_data_path", .root_module = said }));
+        return module;
     }
 
     /// The startup data built into every product (`ProductStartup`), made
