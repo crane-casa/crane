@@ -302,12 +302,17 @@ pub const Site = struct {
 
 pub const memory_limit = 48 * 1024 * 1024;
 
+pub const ServerOptions = @FieldType(devtools.Server, "options");
+
 /// A Browser with one tab, the remote end on it - with room for the renderer
 /// that a crashed tab is loaded again in - a client, and a session on the tab.
 pub const Fixture = struct {
     /// Whether the Browser shares its Profile with every renderer of its context; else it
     /// has its state alone, as an embedder's that gives none.
     shares: bool = true,
+    /// The server's options of the same names.
+    unread_limit: ?usize = null,
+    pipe: ?ServerOptions.Pipe = null,
     gpa: replay.LeakChecked = .init,
     arena_state: std.heap.ArenaAllocator = undefined,
     site: *Site = undefined,
@@ -339,7 +344,11 @@ pub const Fixture = struct {
         self.host = try browser_mod.BrowserHost.start(allocator, own);
         errdefer self.host.stop();
         self.tab = try self.host.createTab(.{});
-        self.server = try devtools.Server.start(allocator, .{ .port = 0, .default_host = self.host, .default_profile = if (self.shares) self.profile else null, .renderer_limit = 2, .context_config = config });
+        var options: ServerOptions = .{ .port = 0, .pipe = self.pipe, .default_host = self.host, .default_profile = if (self.shares) self.profile else null, .renderer_limit = 2, .context_config = config };
+        if (@hasField(ServerOptions, "unread_limit")) if (self.unread_limit) |limit| {
+            @field(options, "unread_limit") = limit;
+        };
+        self.server = try devtools.Server.start(allocator, options);
         errdefer self.server.stop();
         const arena = self.arena_state.allocator();
         self.client = try cdp.Client.openWebSocket(allocator, self.server.port, try std.fmt.allocPrint(arena, "/devtools/browser/{s}", .{self.server.browser_id.slice()}), null);
