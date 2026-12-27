@@ -6335,6 +6335,11 @@ fn chooseTurned(f: *Fixture, fuzz: *Fuzz, seed: u64, version: u8, modes: [2]Layo
         node.style.clip_path = false;
         node.corners = null;
         node.style.writing_mode = modes[0];
+        // The left and the right side of a column of items are those of the page, whichever way that lies.
+        switch (node.style.justify_content.position) {
+            .left, .right => node.style.justify_content.position = .start,
+            else => {},
+        }
         // A line of `vertical-lr` is that of any other mode in a mirror where all on it goes by its middle.
         if (modes[0] == .vertical_lr or modes[1] == .vertical_lr) {
             node.style.letters = .mixed;
@@ -6392,7 +6397,7 @@ fn expectTurned(seed: u64, version: u8, modes: [2]LayoutStyle.WritingMode, by: T
             const size = by.size(.{ .width = a.scroll_width, .height = a.scroll_height });
             // (The root's is the window.)
             const is_window = a.client.width == window.width and a.client.height == window.height;
-            const client = if (is_window) by.rectIn(a.client, window) else by.rectIn(a.client, .{ .width = a.offset.width, .height = a.offset.height });
+            const client = if (a.flags.inline_box) a.client else if (is_window) by.rectIn(a.client, window) else by.rectIn(a.client, .{ .width = a.offset.width, .height = a.offset.height });
             break :other_scroll @abs(size.width - b.scroll_width) > 1e-6 or @abs(size.height - b.scroll_height) > 1e-6 or
                 @abs(client.x - b.client.x) > 1e-6 or @abs(client.y - b.client.y) > 1e-6 or @abs(client.width - b.client.width) > 1e-6 or @abs(client.height - b.client.height) > 1e-6;
         } else true) else its != null;

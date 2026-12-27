@@ -35,10 +35,10 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
     if (turn.crosses) {
         const line = known orelse level.usedHeight(ctx, index, available, try lineWithin(ctx, index, own, .{ available.width, available.height }));
         tree.itemOf(own).?.offered = .{ .width = line, .height = width, .definite = !by_contents };
-        _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = if (by_contents) null else width }, .normal);
+        _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = if (by_contents) null else width, .baseline = available.baseline }, .normal);
     } else {
         tree.itemOf(own).?.offered = .{ .width = width, .height = block.optional(known), .definite = known != null };
-        _ = try block.layoutBlockLevel(ctx, own, .{ .width = width, .height = known }, .normal);
+        _ = try block.layoutBlockLevel(ctx, own, .{ .width = width, .height = known, .baseline = available.baseline }, .normal);
     }
     const box = tree.get(own);
     const size = turn.size(.{ .width = box.width, .height = box.height });
@@ -60,7 +60,7 @@ pub noinline fn widths(ctx: *block.Context, index: Index) Allocator.Error!block.
     // Its layout is that of the box around it, which may not be laid out again for a question: it has what it had then.
     const box = tree.get(own);
     const is_current = box.flags.laid_out and !box.flags.needs_layout and !std.math.isNan(box.cache.width);
-    const was: block.Available = .{ .width = box.cache.width, .height = block.numberOrNull(box.cache.height) };
+    const was: block.Available = .{ .width = box.cache.width, .height = block.numberOrNull(box.cache.height), .baseline = box.more.asked };
     const offered, const given = .{ record.offered, record.given };
     record.offered = .{ .by_contents = true };
     defer tree.itemOf(own).?.offered = offered;
@@ -79,7 +79,7 @@ pub noinline fn widths(ctx: *block.Context, index: Index) Allocator.Error!block.
     const question: box_tree.Item.Across = .{ .available_width = 0, .height = line };
     if (!tree.itemOf(own).?.across.isOf(&question)) {
         tree.itemOf(own).?.offered = .{ .width = line, .by_contents = true };
-        _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = null }, .normal);
+        _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = null, .baseline = box.more.asked }, .normal);
         tree.itemOf(own).?.across = .{ .available_width = 0, .height = line, .width = tree.get(own).height };
     }
     var width = tree.itemOf(own).?.across.width;

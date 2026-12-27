@@ -153,6 +153,8 @@ const Item = struct {
     cross: f64 = 0,
     /// How far from the line's side its baseline is, its margin with it.
     baseline: f64 = 0,
+    /// That is from the start of the line, and it stands with those that share their first one.
+    by_first: bool = true,
     /// `visibility: collapse`: it takes no room on its line.
     collapsed: bool = false,
     /// How large across the line is at the least, for the collapsed ones after it
@@ -259,7 +261,7 @@ pub fn keepMeasure(ctx: *const block.Context, index: Index, offer: *const block.
         .height = box.height,
         // (A fieldset's have its legend above them: so high is it of itself, and at the least.)
         .contents = if (style_mod.holdsHeight(box.style)) @max(0, box.style.contain_intrinsic_height) else record.contents.height + ctx.tree.legendRoom(index),
-        .baseline = box.baseline,
+        .baseline = ctx.tree.baselineOf(index),
     });
 }
 
@@ -343,9 +345,10 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     offer.height = block.numberOrNull(box.cache.height);
     offer.quirk_height = quirkHeight(across, offer.height);
     tree.itemOf(index).?.offered = before.given;
+    const baseline = tree.baselineOf(index);
     _ = try block.layoutBlockLevel(ctx, index, offer, .shrink);
     const now = tree.get(index);
-    if (now.width != box.width or now.height != box.height or !box_tree.Item.same(now.baseline, box.baseline)) return false;
+    if (now.width != box.width or now.height != box.height or !box_tree.Item.same(now.baseline, box.baseline) or !box_tree.Item.same(tree.baselineOf(index), baseline)) return false;
     if (tree.itemOf(index).?.lends_line != before.lends_line) return false;
     // The automatic ones are the container's to say.
     now.margin = box.margin;
@@ -717,6 +720,7 @@ const Flex = struct {
                     .height = record.offered.height,
                     .definite = record.offered.definite,
                     .width = item.cross,
+                    .baseline = tree.baselineOf(item.box),
                 };
             },
             .place => self.place(&self.lines.items[self.at_line], item),
@@ -1175,7 +1179,12 @@ const Flex = struct {
     /// Whether the place of `item` across its line is by a line in it, which only a layout of
     /// all that is in it says. In a column it is by the item's edge (`baselineOf`).
     fn isByItsLine(self: *const Flex, item: *const Item) bool {
-        return self.axes.across and (item.place == .first_baseline or item.place == .last_baseline);
+        return (item.place == .first_baseline or item.place == .last_baseline) and (self.axes.across or self.goesDown(item));
+    }
+
+    /// Whether the lines of `item` lie along the items of a column.
+    fn goesDown(self: *const Flex, item: *const Item) bool {
+        return block.crossesLines(self.ctx.tree.get(item.box).style);
     }
 
     /// Whether it is known; if not, `offer` is what it is to be laid out in.
@@ -1201,7 +1210,7 @@ const Flex = struct {
     /// one that the container is asked for, which may be this item's. (Those of a
     /// column's lines are no part of its items' places.)
     fn baselineAsked(self: *const Flex, item: *const Item) box_tree.AskedBaseline {
-        return if (!self.axes.across) self.asked else switch (item.place) {
+        return if (!self.axes.across and !self.goesDown(item)) self.asked else switch (item.place) {
             .first_baseline => .first,
             .last_baseline => .last,
             else => self.asked,
@@ -1469,8 +1478,10 @@ const Flex = struct {
                 largest = @max(largest, outer);
                 continue;
             }
-            const from_start = self.baselineOf(item);
-            if (item.place == .first_baseline) {
+            const stand = self.baselineOf(item);
+            const from_start = stand.at;
+            item.by_first = (item.place == .first_baseline) != stand.is_opposite;
+            if (item.by_first) {
                 item.baseline = from_start;
                 first.add(from_start, outer - from_start);
             } else {
@@ -1548,19 +1559,18 @@ const Flex = struct {
     };
 
     /// How far the baseline of `item`, as it was measured, is from the margin edge that is
-    /// at the start of its line. One with no line in it has it on its bottom border edge; an item
-    /// of a column, whose lines run across that, on its left border edge, whichever way
-    /// they are written (Chrome and Firefox).
-    fn baselineOf(self: *const Flex, item: *const Item) f64 {
+    /// at the start of its line. An item of a column whose lines run across the page, as that of
+    /// its container do, has it on its left border edge (Chrome and Firefox).
+    fn baselineOf(self: *const Flex, item: *const Item) block.Stand {
         const axes = self.axes;
-        const start = item.margin[axes.crossStart()];
-        if (!axes.across) return start + if (axes.cross_far) item.cross else 0;
         const tree = self.ctx.tree;
-        const measured = &tree.itemOf(item.box).?.measured;
-        // (The lines of a container that is written down go by their middles, CSS Writing
-        // Modes 4 4.2.)
-        const own = alongLine(tree.get(item.box).style, measured.baseline, block.edgeBaseline(tree, self.index, measured.height));
-        return start + if (axes.cross_far) measured.height - own else own;
+        const start = item.margin[axes.crossStart()];
+        if (!axes.across and !self.goesDown(item) and !tree.spaceOf(self.index).crosses) return .{ .at = start + if (axes.cross_far) item.cross else 0 };
+        const record = tree.itemOf(item.box).?;
+        const size = if (axes.across) record.measured.height else item.cross;
+        const own = if (axes.across or item.across != .known) record.measured.baseline else record.across.baseline;
+        const stand = block.standOf(tree, self.index, item.box, if (axes.across) .down else .across, own, size);
+        return .{ .at = start + if (axes.cross_far) size - stand.at else stand.at, .is_opposite = stand.is_opposite };
     }
 
     // ------------------------------------------------------------------
@@ -1655,8 +1665,7 @@ const Flex = struct {
             .start => if (item.safe and space < 0) at_start else 0,
             .middle => if (item.safe and space < 0) at_start else space / 2,
             .end => if (item.safe and space < 0) at_start else space,
-            .first_baseline => line.first_baseline.? - item.baseline,
-            .last_baseline => space - (line.last_baseline.? - item.baseline),
+            .first_baseline, .last_baseline => if (item.by_first) line.first_baseline.? - item.baseline else space - (line.last_baseline.? - item.baseline),
         };
         const across_line = line.at + offset + margin[cross_start];
         const on_main = if (axes.main_far) self.main - from_start - main else from_start;

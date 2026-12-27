@@ -120,6 +120,15 @@ pub fn inFixedSubtree(tree: *const Tree, index: Index) bool {
 /// no-quirks mode and the body in quirks mode), scroll* (the scrollable
 /// overflow, at least the client size).
 pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
+    return if (tree.has_turned) turnedMetrics(tree, frame, index) else metricsWhere(false, tree, frame, index);
+}
+
+noinline fn turnedMetrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
+    return metricsWhere(true, tree, frame, index);
+}
+
+/// `is_turned`: some space may lie otherwise than the page. (A script asks for these in loops, and nearly no page has such a space.)
+inline fn metricsWhere(comptime is_turned: bool, tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
     const box = tree.get(index);
     const parent = offsetParent(tree, index);
     // (One in several columns has the size of the rectangle around its pieces, as in Chrome 160 and
@@ -127,8 +136,9 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
     // Safari 27.3: a script that sets something over it by the one, or asks by the other whether
     // all of it is seen, is right. Safari has the size in one column for both, Firefox the first
     // piece for the other.)
-    const space = tree.spaceOf(index);
-    const own_size = space.size(.{ .width = box.width, .height = box.height });
+    const space: Turn = if (is_turned) tree.spaceOf(index) else .{};
+    const laid_out: platform.Size = .{ .width = box.width, .height = box.height };
+    const own_size = if (is_turned) space.size(laid_out) else laid_out;
     var offset: Rect = .{ .width = own_size.width, .height = own_size.height };
     // (It is as large as its lines together.)
     const own = firstOnPage(tree, index);
@@ -154,7 +164,7 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
             // border edge, as Chrome and Safari have it and WPT css/cssom-view/
             // offsetTopLeft-inline-offsetParent.html asks; Firefox has the
             // padding edge (docs/deviations.md).
-            const p_border: [4]f64 = if (pb.kind == .inline_box) @splat(0) else tree.spaceOf(p).sidesOut(f64, tree.edgesOf(p));
+            const p_border: [4]f64 = if (pb.kind == .inline_box) @splat(0) else if (is_turned) tree.spaceOf(p).sidesOut(f64, tree.edgesOf(p)) else pb.edges();
             offset.x = own.x - (its.x + p_border[left]);
             offset.y = own.y - (its.y + p_border[top]);
         }
@@ -165,11 +175,12 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
     const is_window = standsForWindow(tree, frame, index);
     const scroll_container = hasScrollPosition(tree, index);
     const own_client = if (is_window and !scroll_container) Rect{} else clientBox(tree, index);
-    const client: Rect = if (is_window) .{ .width = frame.viewport.width, .height = frame.viewport.height } else space.rectIn(own_client, .{ .width = box.width, .height = box.height });
-    const scroll_size: platform.Size = if (is_window) windowScrollSize(tree, frame, index) else space.size(scrollSize(tree, index, own_client));
+    const client: Rect = if (is_window) .{ .width = frame.viewport.width, .height = frame.viewport.height } else if (is_turned and !isInline(box)) space.rectIn(own_client, laid_out) else own_client;
+    const own_scroll_size = if (is_window) windowScrollSize(tree, frame, index) else scrollSize(tree, index, own_client);
+    const scroll_size = if (is_turned and !is_window) space.size(own_scroll_size) else own_scroll_size;
     const scroll_width, const scroll_height = .{ scroll_size.width, scroll_size.height };
     // (A body that scrolls itself does so in its own box, whatever it says of the window.)
-    const room = if (is_window and scroll_container) space.rectIn(own_client, .{ .width = box.width, .height = box.height }) else client;
+    const room = if (is_window and scroll_container) space.rectIn(own_client, laid_out) else client;
     return .{
         .offset = offset,
         .offset_parent = if (parent) |p| tree.get(p).node else .none,
@@ -206,7 +217,7 @@ pub fn sizes(tree: *const Tree, frame: Frame, index: Index) platform.BoxSize {
     const space = tree.spaceOf(index);
     return .{
         .offset = space.size(size),
-        .client = if (standsForWindow(tree, frame, index)) .{ .width = frame.viewport.width, .height = frame.viewport.height } else space.rectIn(clientBox(tree, index), size),
+        .client = if (standsForWindow(tree, frame, index)) .{ .width = frame.viewport.width, .height = frame.viewport.height } else if (isInline(box)) .{} else space.rectIn(clientBox(tree, index), size),
     };
 }
 

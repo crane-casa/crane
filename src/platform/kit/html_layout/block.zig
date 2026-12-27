@@ -1039,7 +1039,7 @@ fn isOfHeight(box: *const Box) bool {
 }
 
 /// Whether the lines of a box of `style` go down where it stands (turn.zig).
-inline fn crossesLines(style: *const LayoutStyle) bool {
+pub inline fn crossesLines(style: *const LayoutStyle) bool {
     return style.writing_mode != .horizontal_tb and Turn.of(style.writing_mode).crosses;
 }
 
@@ -3470,6 +3470,33 @@ fn isAlongLines(mode: LayoutStyle.WritingMode, axis: Axis) bool {
 pub fn edgeBaseline(tree: *const Tree, container: Index, height: f64) f64 {
     if (tree.get(container).style.letters != .along_lines) return height / 2;
     return if (tree.has_turned and tree.spaceOf(container).overIsLast()) 0 else height;
+}
+
+/// Where an item stands by its baseline among those that it shares one with (CSS Align 3 9): how far that is from its left border edge, or its top one.
+pub const Stand = struct {
+    at: f64,
+    /// Its blocks go the other way than those of what it is in, so that its first line is beside the last one of any other: those that want the one stand
+    /// with those that want the other (9.2, "compatible baseline alignment preferences").
+    is_opposite: bool = false,
+};
+
+/// That of `item`, `size` large on `axis`, in `container`: `own` is its baseline (`Tree.baselineOf`), NaN for none. One without, or whose lines do not lie
+/// along those of the others, has it made of its border box (9.1, "synthesize baselines"): in the middle where lines go by that, and else on the side under
+/// them. (For one whose lines lie across the context "an axis-compatible writing mode must be assumed": along the columns of a grid that is the page's
+/// horizontal one, but where its own letters go by their middle it is that, as in Chrome 160, Firefox 162 and Safari 27.3.)
+pub fn standOf(tree: *const Tree, container: Index, item: Index, axis: Axis, own: f64, size: f64) Stand {
+    const style = tree.get(item).style;
+    const turn: Turn = .of(style.writing_mode);
+    if (turn.crosses == (axis == .across)) {
+        const is_opposite = if (axis == .across) turn.from_right else turn.from_below;
+        if (!std.math.isNan(own)) return .{ .at = if (style_mod.isScrollContainer(style)) @min(@max(0, own), size) else own, .is_opposite = is_opposite };
+        if (style.letters != .along_lines) return .{ .at = size / 2, .is_opposite = is_opposite };
+        const over_is_last = tree.has_turned and turn.within(tree.spaceOf(item)).overIsLast();
+        return .{ .at = if (is_opposite == over_is_last) size else 0, .is_opposite = is_opposite };
+    }
+    if (axis == .down) return .{ .at = edgeBaseline(tree, container, size) };
+    if (style.letters != .along_lines) return .{ .at = size / 2 };
+    return .{ .at = if (tree.spaceOf(container).from_below) 0 else size };
 }
 
 /// Whether a box begins at its right edge, or at its bottom one (CSS Writing Modes 4 6.4).

@@ -827,6 +827,8 @@ pub const Item = struct {
         height: f64 = nan,
         definite: bool = false,
         width: f64 = nan,
+        /// Where its first or its last line is then, where its lines go down (`Tree.baselineOf`).
+        baseline: f64 = nan,
 
         /// Whether it answers what `question` asks, which has no width in it.
         pub fn isOf(self: *const Across, question: *const Across) bool {
@@ -2166,12 +2168,15 @@ pub const Tree = struct {
     }
 
     /// Whether the rendered legend of a fieldset is in box `index`: it is one, or the turned box in one that has the border.
-    pub fn isFieldset(self: *const Tree, index: Index) bool {
-        return switch (self.get(index).html_role) {
-            .fieldset => self.framedIn(index) == none,
-            .turned => self.get(self.get(index).parent).html_role == .fieldset and self.framedIn(self.get(index).parent) == index,
-            else => false,
-        };
+    pub inline fn isFieldset(self: *const Tree, index: Index) bool {
+        const role = self.get(index).html_role;
+        return (role == .fieldset or role == .turned) and self.isFieldsetHere(index);
+    }
+
+    noinline fn isFieldsetHere(self: *const Tree, index: Index) bool {
+        if (self.get(index).html_role == .fieldset) return self.framedIn(index) == none;
+        const around = self.get(index).parent;
+        return self.get(around).html_role == .fieldset and self.framedIn(around) == index;
     }
 
     /// The rendered legend of `index`, a fieldset that has one; `none` for every other box.
@@ -2323,6 +2328,23 @@ pub const Tree = struct {
     pub inline fn framedIn(self: *const Tree, index: Index) Index {
         const own = self.turnedIn(index);
         return if (own != none and turn_mod.framesInside(self.get(index).html_role, self.get(own).style.display.inner, self.get(index).style)) own else none;
+    }
+
+    /// The baseline of box `index` (`Box.baseline`), and of one with other lines than those around it that of what it holds: how far it is from the left
+    /// border edge where they go down there, and from the top one otherwise. NaN for none.
+    pub fn baselineOf(self: *const Tree, index: Index) f64 {
+        const own = self.turnedIn(index);
+        return if (own == none) self.get(index).baseline else self.turnedBaseline(index, own);
+    }
+
+    noinline fn turnedBaseline(self: *const Tree, index: Index, own: Index) f64 {
+        const inside = self.get(own);
+        const turn = self.turnOf(own);
+        const at = turn.rectIn(.{ .y = inside.baseline }, .{ .width = inside.width, .height = inside.height });
+        const box = self.get(index);
+        const border = box.border();
+        // (NaN through all of it, where there is none.)
+        return if (turn.crosses) border[3] + box.padding[3] + inside.x + at.x else border[0] + box.padding[0] + inside.y + at.y;
     }
 
     /// The edges of turned box `index` that has the border (`Box.edges`), and the room of its legend.
