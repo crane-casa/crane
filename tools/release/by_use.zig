@@ -6,12 +6,14 @@
 //! over the program, and the system, which maps 64 KB of a file around each
 //! page that is touched, held 27 MB of it for a browser that did nothing.
 //!
-//! So a list says what runs, and the last link puts it in front: what runs
-//! until the program rests, then what most of the training pages run, then what
-//! some do, and the rest behind them. Inside each group the linker's own order
-//! stands, by the calls that were counted. No function is another one for it,
-//! and none is left out: a list that is old, or is of another engine, costs
-//! memory and nothing else.
+//! So a list says what runs, and the last link puts it in front, in groups:
+//! what runs until the program rests; what a first small page needs beside that,
+//! a client, and the client's first page; then what the training pages run, by
+//! how many of them do; and the rest behind them. A page then finds what it runs
+//! side by side with what every page like it runs, and what only others run does
+//! not lie between. Inside each group the linker's own order stands, by the calls
+//! that were counted. No function is another one for it, and none is left out: a
+//! list that is old, or is of another engine, costs memory and nothing else.
 //!
 //! Chrome orders its Android builds by such a list
 //! (chromium/src/docs/orderfile.md), Firefox has one made from its profile
@@ -23,9 +25,10 @@
 //! program run at all. It names functions, never addresses.
 //!
 //! How the link hears of it: every function has a section of its own in the
-//! objects, and `mark` sets two bits in the flags of the sections of the listed
-//! ones, of the half byte that the format leaves to a system and none uses. A
-//! linker script of three lines (by_use.ld) takes the sections by those bits.
+//! objects, and `mark` writes the group into four bits of the flags of the
+//! sections of the listed ones, of the byte that the format leaves to a system.
+//! A linker script (by_use.ld) takes the sections by those bits, a line for each
+//! group.
 //! The other ways were an order file (`--symbol-ordering-file`), for which Zig's
 //! link step has no word, and which takes the counted calls out of the order;
 //! and the functions' names in the script, 18,000 patterns that the linker
@@ -39,28 +42,75 @@ const counted_profile = @import("counted_profile.zig");
 const taken_symbols = @import("taken_symbols.zig");
 
 /// When a function runs: the earlier, the further in front.
-pub const Use = enum(u2) {
+pub const Use = enum(u4) {
     /// Between the program's start and its rest, its servers waiting for a
     /// client.
     start = 1,
-    /// While most of the training pages are open.
-    often = 2,
-    /// While some of them are, or in an agent's session.
-    some = 3,
+    /// With a first small page, opened in a window or printed by a command.
+    first,
+    /// For a client that opens a page of its own, which is empty still.
+    client,
+    /// For the first small page that a client goes to, looks at and asks.
+    visit,
+    /// When it closes that page and takes its browser context back.
+    leave,
+    /// On three quarters of the training pages, an agent's sessions among them.
+    most,
+    /// On half of them,
+    half,
+    /// on a quarter,
+    quarter,
+    /// on three of them at the least,
+    three,
+    /// on two,
+    two,
+    /// on one.
+    one,
 
-    /// The bits that say so in a section's flags: 22 and 23, of the byte that is
-    /// the system's to give meaning to (`SHF_MASKOS`). by_use.ld names them.
+    pub const count = @typeInfo(Use).@"enum".field_names.len;
+
+    /// How many of them are what one kind of run needs beside the ones in front
+    /// of it: `start` to `leave`. The others say how many pages there are.
+    pub const fronts = 5;
+
+    /// The use of a function that `n` of `pages` run.
+    fn onPages(n: usize, pages: usize) Use {
+        if (n * 4 >= pages * 3) return .most;
+        if (n * 2 >= pages) return .half;
+        if (n * 4 >= pages) return .quarter;
+        return if (n >= 3) .three else if (n == 2) .two else .one;
+    }
+
+    /// What a list says for it. One that was made before there were so many says
+    /// `often` for what two thirds of the pages ran, and `some` for the others.
+    fn ofWord(word: []const u8) ?Use {
+        if (std.mem.eql(u8, word, "often")) return .half;
+        if (std.mem.eql(u8, word, "some")) return .three;
+        return std.meta.stringToEnum(Use, word);
+    }
+
+    /// The bits that say so in a section's flags, of the byte that is the
+    /// system's to give meaning to (`SHF_MASKOS`): those that no system has given
+    /// one. GNU's took 20 (its build notes), 21 (`SHF_GNU_RETAIN`) and 24
+    /// (`SHF_GNU_MBIND`). by_use.ld names them.
+    const bits = [4]u6{ 22, 23, 25, 26 };
+    const mask: u64 = mask: {
+        var all: u64 = 0;
+        for (bits) |bit| all |= 1 << bit;
+        break :mask all;
+    };
+
     fn flags(use: Use) u64 {
-        return @as(u64, @backingInt(use)) << shift;
+        var said: u64 = 0;
+        for (bits, 0..) |bit, i| said |= @as(u64, @backingInt(use) >> @intCast(i) & 1) << bit;
+        return said;
     }
 
     fn of(section_flags: u64) ?Use {
-        const bits: u2 = @truncate(section_flags >> shift);
-        return if (bits == 0) null else @fromBackingInt(@intCast(bits));
+        var said: u4 = 0;
+        for (bits, 0..) |bit, i| said |= @as(u4, @intCast(section_flags >> bit & 1)) << @intCast(i);
+        return if (said == 0 or said > count) null else @fromBackingInt(@intCast(said));
     }
-
-    const shift = 22;
-    const mask: u64 = 0b11 << shift;
 };
 
 /// A function that ran.
@@ -84,21 +134,28 @@ pub const Listed = struct {
     }
 };
 
-/// How many of the runs with a page a function is `often` in, in thirds.
-const often_thirds = 2;
+/// The names of what ran in some runs of the program.
+pub const Runs = struct {
+    /// Those of the runs for the first uses, `start` to `leave`, one run's
+    /// behind another's.
+    fronts: [Use.fronts][]const []const u8 = @splat(&.{}),
+    /// Those of each training page.
+    pages: []const []const []const u8 = &.{},
+};
 
-/// The list of what `at_rest` and `runs` name: the functions that ran until the
-/// program rested, and those that ran with each page. `functions` are those of
-/// the program's own code.
-pub fn listOf(arena: Allocator, functions: *const counted_profile.Functions, at_rest: []const []const u8, runs: []const []const []const u8) Allocator.Error![]const Listed {
+/// The list of what `runs` name. `functions` are those of the program's own
+/// code.
+pub fn listOf(arena: Allocator, functions: *const counted_profile.Functions, runs: Runs) Allocator.Error![]const Listed {
     var count: std.StringArrayHashMapUnmanaged(u32) = .empty;
-    for (runs) |names| for (names) |name| {
+    for (runs.pages) |names| for (names) |name| {
         const entry = try count.getOrPutValue(arena, name, 0);
         entry.value_ptr.* += 1;
     };
     var uses: std.StringArrayHashMapUnmanaged(Use) = .empty;
-    for (count.keys(), count.values()) |name, n| try uses.put(arena, name, if (n * 3 >= runs.len * often_thirds) .often else .some);
-    for (at_rest) |name| try uses.put(arena, name, .start);
+    for (count.keys(), count.values()) |name, n| try uses.put(arena, name, .onPages(n, runs.pages.len));
+    // The first to have it keeps it.
+    var front: u4 = Use.fronts;
+    while (front > 0) : (front -= 1) for (runs.fronts[front - 1]) |name| try uses.put(arena, name, @fromBackingInt(@intCast(front)));
 
     var list: std.ArrayList(Listed) = .empty;
     for (uses.keys(), uses.values()) |name, use| {
@@ -133,7 +190,7 @@ pub fn writeLines(out: *std.Io.Writer, list: []const Listed) std.Io.Writer.Error
 /// What a line of `writeLines` says; its name points into it.
 pub fn parseLine(line: []const u8) error{BadLine}!Listed {
     var parts = std.mem.splitScalar(u8, line, '\t');
-    const use = std.meta.stringToEnum(Use, parts.first()) orelse return error.BadLine;
+    const use = Use.ofWord(parts.first()) orelse return error.BadLine;
     const name = parts.next() orelse return error.BadLine;
     if (name.len == 0) return error.BadLine;
     const place = parts.next() orelse return .{ .use = use, .name = name };
@@ -225,7 +282,7 @@ fn withoutFile(name: []const u8) []const u8 {
 /// How many bytes of machine code are marked for each use, in how many
 /// sections.
 pub const Marked = struct {
-    bytes: [3]u64 = @splat(0),
+    bytes: [Use.count]u64 = @splat(0),
     sections: usize = 0,
 
     /// Adds what is marked in `file`, an object or an archive.
@@ -239,8 +296,11 @@ pub const Marked = struct {
         };
     }
 
-    pub fn of(marked: *const Marked, use: Use) u64 {
-        return marked.bytes[@backingInt(use) - 1];
+    /// Those of the uses from `first` to `last`.
+    pub fn of(marked: *const Marked, first: Use, last: Use) u64 {
+        var sum: u64 = 0;
+        for (marked.bytes[@backingInt(first) - 1 .. @backingInt(last)]) |bytes| sum += bytes;
+        return sum;
     }
 };
 
@@ -323,8 +383,8 @@ pub fn reportText(arena: Allocator, wanted: ?*const Wanted, marked: Marked) Allo
     var text: std.ArrayList(u8) = .empty;
     const found = w.foundCount();
     const percent = if (w.list.len == 0) 0 else 100.0 * @as(f64, @floatFromInt(found)) / @as(f64, @floatFromInt(w.list.len));
-    try text.print(arena, "order by use: {d:.1} percent of the listed functions are in this program, {d} of {d}; in front stand {d:.1} MB that run until it rests, {d:.1} on most pages and {d:.1} on some\n", .{
-        percent, found, w.list.len, megabytes(marked.of(.start)), megabytes(marked.of(.often)), megabytes(marked.of(.some)),
+    try text.print(arena, "order by use: {d:.1} percent of the listed functions are in this program, {d} of {d}; in front stand {d:.1} MB that run until it rests, {d:.1} for a first small page and a client, {d:.1} on half of the pages and {d:.1} on fewer\n", .{
+        percent, found, w.list.len, megabytes(marked.of(.start, .start)), megabytes(marked.of(.first, .leave)), megabytes(marked.of(.most, .half)), megabytes(marked.of(.quarter, .one)),
     });
     if (percent < least_percent) try text.print(arena, too_old[1..] ++ "{d} percent. The engine is another one or too much of Crane has changed since the list was made, which costs memory and nothing else: record the counted profile again, and the list with it (docs/releasing.md, \"The counted profile\")\n", .{least_percent});
     return text.items;
@@ -405,21 +465,29 @@ fn useOf(object: []u8, section: usize) !?Use {
     return Use.of((try sectionsOf(object))[section].sh_flags);
 }
 
-test "a list says what ran until the program rested, on most pages and on some" {
+test "a list says what ran until the program rested, for whom first, and on how many pages" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
     const arena = state.allocator();
-    const functions = try functionsNamed(arena, &.{ "main", "walk__anon_7", "walk__anon_30", "walk__anon_4", "draw" });
-    const list = try listOf(arena, &functions, &.{ "main", "malloc" }, &.{
-        &.{ "main", "walk__anon_30", "draw", "a\tb" },
-        &.{ "main", "walk__anon_30", "sqlite3_step" },
-        &.{ "malloc", "walk__anon_30" },
-        &.{ "walk__anon_30", "draw", "walk__anon_4", "draw.cold" },
+    const functions = try functionsNamed(arena, &.{ "main", "walk__anon_7", "walk__anon_30", "walk__anon_4", "draw", "listen", "ask" });
+    const list = try listOf(arena, &functions, .{
+        .fronts = .{ &.{ "main", "malloc" }, &.{ "main", "draw", "free", "draw" }, &.{ "listen", "malloc", "draw" }, &.{ "ask", "listen" }, &.{ "ask", "close" } },
+        .pages = &.{
+            &.{ "main", "walk__anon_30", "draw", "a\tb", "ask", "half" },
+            &.{ "main", "walk__anon_30", "sqlite3_step", "half" },
+            &.{ "malloc", "walk__anon_30", "half", "two_of_eight" },
+            &.{ "walk__anon_30", "draw", "walk__anon_4", "draw.cold", "half" },
+            &.{ "walk__anon_30", "two_of_eight" },
+            &.{"walk__anon_30"},
+            &.{},
+            &.{},
+        },
     });
     var out: std.Io.Writer.Allocating = .init(arena);
     try writeLines(&out.writer, list);
     // A name that cannot stand in a line is left out: `a\tb`.
-    try testing.expectEqualStrings("start\tmain\t1/1\nstart\tmalloc\noften\twalk__anon_\t3/3\nsome\tdraw\t1/1\nsome\tdraw.cold\nsome\tsqlite3_step\nsome\twalk__anon_\t1/3\n", out.written());
+    try testing.expectEqualStrings("start\tmain\t1/1\nstart\tmalloc\nfirst\tdraw\t1/1\nfirst\tfree\nclient\tlisten\t1/1\nvisit\task\t1/1\nleave\tclose\n" ++
+        "most\twalk__anon_\t3/3\nhalf\thalf\nquarter\ttwo_of_eight\none\tdraw.cold\none\tsqlite3_step\none\twalk__anon_\t1/3\n", out.written());
     var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, out.written(), "\n"), '\n');
     for (list) |f| try testing.expectEqualDeep(f, try parseLine(lines.next().?));
     try testing.expectEqual(null, lines.next());
@@ -433,6 +501,20 @@ test "what a first small page needs, and a client, stands before what the traini
         var line: [32]u8 = undefined;
         from = std.mem.indexOfPos(u8, script, from, try std.fmt.bufPrint(&line, "  .text.{s} : ", .{group})) orelse return error.NoSuchGroup;
     }
+}
+
+test "a function's use is how many of the pages run it" {
+    const uses = [_]Use{ .one, .two, .three, .three, .quarter, .quarter, .quarter, .quarter, .quarter, .half, .half, .half, .half, .half, .most, .most, .most, .most, .most };
+    for (uses, 1..) |use, n| try testing.expectEqual(use, Use.onPages(n, 19));
+    // A quarter of eight pages is two of them.
+    try testing.expectEqual(.quarter, Use.onPages(2, 8));
+    try testing.expectEqual(.one, Use.onPages(1, 8));
+}
+
+test "a list from before there were so many uses is read" {
+    try testing.expectEqual(Use.start, (try parseLine("start\tmain\t1/1")).use);
+    try testing.expectEqual(Use.half, (try parseLine("often\tmalloc")).use);
+    try testing.expectEqual(Use.three, (try parseLine("some\twalk__anon_\t1/3")).use);
 }
 
 test "a line of a list that says nothing is refused" {
@@ -449,10 +531,10 @@ test "the listed functions are marked, and their neighbours are not" {
     const list = [_]Listed{
         .{ .use = .start, .name = "main", .of = 1 },
         .{ .use = .start, .name = "one_of_many" },
-        .{ .use = .often, .name = "malloc" },
-        .{ .use = .often, .name = "walk__anon_", .rank = 1, .of = 2 },
-        .{ .use = .some, .name = "alias_of_main" },
-        .{ .use = .some, .name = "gone", .rank = 4, .of = 5 },
+        .{ .use = .visit, .name = "malloc" },
+        .{ .use = .half, .name = "walk__anon_", .rank = 1, .of = 2 },
+        .{ .use = .one, .name = "alias_of_main" },
+        .{ .use = .one, .name = "gone", .rank = 4, .of = 5 },
     };
     var wanted: Wanted = try .init(arena, &list, &functions);
     const object = try objectWith(arena, 6, 16, &.{
@@ -469,16 +551,17 @@ test "the listed functions are marked, and their neighbours are not" {
     try mark(arena, &wanted, object);
     try testing.expectEqual(Use.start, (try useOf(object, 1)).?);
     try testing.expectEqual(null, try useOf(object, 2));
-    try testing.expectEqual(Use.often, (try useOf(object, 3)).?);
-    try testing.expectEqual(Use.often, (try useOf(object, 4)).?);
+    try testing.expectEqual(Use.half, (try useOf(object, 3)).?);
+    try testing.expectEqual(Use.visit, (try useOf(object, 4)).?);
     try testing.expectEqual(null, try useOf(object, 5));
     try testing.expectEqual(null, try useOf(object, 6));
     try testing.expectEqualSlices(bool, &.{ true, false, true, true, true, false }, wanted.found);
     var marked: Marked = .{};
     try marked.add(object);
-    try testing.expectEqual(16, marked.of(.start));
-    try testing.expectEqual(32, marked.of(.often));
-    try testing.expectEqual(0, marked.of(.some));
+    try testing.expectEqual(16, marked.of(.start, .start));
+    try testing.expectEqual(16, marked.of(.first, .visit));
+    try testing.expectEqual(16, marked.of(.most, .half));
+    try testing.expectEqual(0, marked.of(.quarter, .one));
     try testing.expectEqual(3, marked.sections);
     // Not a byte beside the sections' table has changed.
     const at, const len = try sectionTable(object);
@@ -491,7 +574,7 @@ test "a function of a library that was made anew is known without its file's num
     defer state.deinit();
     const arena = state.allocator();
     const functions = try functionsNamed(arena, &.{});
-    const list = [_]Listed{ .{ .use = .start, .name = "_ZL4initv.llvm.12" }, .{ .use = .often, .name = "_ZL4drawv.llvm.12" } };
+    const list = [_]Listed{ .{ .use = .start, .name = "_ZL4initv.llvm.12" }, .{ .use = .client, .name = "_ZL4drawv.llvm.12" } };
     var wanted: Wanted = try .init(arena, &list, &functions);
     const object = try objectWith(arena, 3, 16, &.{ .{ .name = "_ZL4initv.llvm.99", .section = 1 }, .{ .name = "_ZL4drawv.llvm.12", .section = 2 }, .{ .name = "_ZL4drawv.llvm.13", .section = 3 } });
     try mark(arena, &wanted, object);
@@ -499,7 +582,7 @@ test "a function of a library that was made anew is known without its file's num
     try testing.expect(try wanted.loosen(arena));
     try mark(arena, &wanted, object);
     try testing.expectEqual(Use.start, (try useOf(object, 1)).?);
-    try testing.expectEqual(Use.often, (try useOf(object, 2)).?);
+    try testing.expectEqual(Use.client, (try useOf(object, 2)).?);
     // One of that name is there as it was listed: this is another one.
     try testing.expectEqual(null, try useOf(object, 3));
     try testing.expectEqualSlices(bool, &.{ true, true }, wanted.found);
@@ -519,7 +602,7 @@ test "an archive's objects are marked where they stand" {
         try archive.appendSlice(arena, object);
         if (object.len % 2 == 1) try archive.append(arena, '\n');
     }
-    const list = [_]Listed{.{ .use = .some, .name = "second" }};
+    const list = [_]Listed{.{ .use = .three, .name = "second" }};
     var wanted: Wanted = try .init(arena, &list, &functions);
     const size = archive.items.len;
     try mark(arena, &wanted, archive.items);
@@ -527,20 +610,26 @@ test "an archive's objects are marked where they stand" {
     var marked: Marked = .{};
     try marked.add(archive.items);
     try testing.expectEqual(1, marked.sections);
-    try testing.expectEqual(16, marked.of(.some));
+    try testing.expectEqual(16, marked.of(.three, .three));
     try testing.expectError(error.NotALibrary, mark(arena, &wanted, @constCast("!<thin>\nx")));
 }
 
 test "the linker's script names the bits that a mark sets" {
     const script = @embedFile("by_use.ld");
-    for ([_]Use{ .start, .often, .some }) |use| {
-        var state: std.heap.ArenaAllocator = .init(testing.allocator);
-        defer state.deinit();
-        const low: []const u8 = if (use.flags() & 0x400000 != 0) "0x400000" else "!0x400000";
-        const high: []const u8 = if (use.flags() & 0x800000 != 0) "0x800000" else "!0x800000";
-        const line = try std.fmt.allocPrint(state.allocator(), "  .text.{t} : {{ INPUT_SECTION_FLAGS({s} & {s}) *(.text .text.*) }}\n", .{ use, low, high });
-        try testing.expect(std.mem.indexOf(u8, script, line) != null);
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    var lines: std.ArrayList(u8) = .empty;
+    for (std.enums.values(Use)) |use| {
+        try lines.print(arena, "  .text.{t} : {{ INPUT_SECTION_FLAGS(", .{use});
+        for (Use.bits, 0..) |bit, i| try lines.print(arena, "{s}{s}0x{x}", .{ if (i == 0) "" else " & ", if (use.flags() >> bit & 1 == 1) "" else "!", @as(u64, 1) << bit });
+        try lines.appendSlice(arena, ") *(.text .text.*) }\n");
+        try testing.expectEqual(use, Use.of(use.flags() | elf.SHF_ALLOC | elf.SHF_EXECINSTR).?);
     }
+    const from = std.mem.indexOf(u8, script, "SECTIONS {\n").? + "SECTIONS {\n".len;
+    try testing.expectEqualStrings(lines.items, script[from..std.mem.indexOfPos(u8, script, from, "}\nINSERT BEFORE .text;").?]);
+    // Not a bit of the format's own, nor of one that has a meaning on a system.
+    try testing.expectEqual(null, Use.of(~Use.mask));
     try testing.expectEqual(elf.SHF_MASKOS, elf.SHF_MASKOS | Use.mask);
 }
 
@@ -550,11 +639,11 @@ test "a program says how much of its list it has, and that a list is too old" {
     const arena = state.allocator();
     try testing.expect(std.mem.startsWith(u8, try reportText(arena, null, .{}), "order by use: none, "));
     const functions = try functionsNamed(arena, &.{});
-    const list = [_]Listed{ .{ .use = .start, .name = "a" }, .{ .use = .often, .name = "b" }, .{ .use = .some, .name = "c" }, .{ .use = .some, .name = "d" } };
+    const list = [_]Listed{ .{ .use = .start, .name = "a" }, .{ .use = .first, .name = "b" }, .{ .use = .most, .name = "c" }, .{ .use = .one, .name = "d" } };
     var wanted: Wanted = try .init(arena, &list, &functions);
-    const marked: Marked = .{ .bytes = .{ 6_570_000, 9_560_000, 9_360_000 } };
+    const marked: Marked = .{ .bytes = .{ 3_170_000, 2_900_000, 1_000_000, 1_700_000, 200_000, 5_900_000, 800_000, 1_400_000, 1_300_000, 1_400_000, 4_500_000 } };
     @memcpy(wanted.found, &[_]bool{ true, true, true, false });
-    try testing.expectEqualStrings("order by use: 75.0 percent of the listed functions are in this program, 3 of 4; in front stand 6.6 MB that run until it rests, 9.6 on most pages and 9.4 on some\n", try reportText(arena, &wanted, marked));
+    try testing.expectEqualStrings("order by use: 75.0 percent of the listed functions are in this program, 3 of 4; in front stand 3.2 MB that run until it rests, 5.8 for a first small page and a client, 6.7 on half of the pages and 8.6 on fewer\n", try reportText(arena, &wanted, marked));
     wanted.found[0] = false;
     try testing.expect(std.mem.indexOf(u8, try reportText(arena, &wanted, marked), too_old ++ "75 percent. ") != null);
 }

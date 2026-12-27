@@ -4087,7 +4087,11 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tools/fw_matrix/server.zig"),
             .target = b.graph.host,
             .optimize = .ReleaseSafe,
-        }) }, .{ .name = "counted_bar", .module = counted_bar_module } },
+        }) }, .{ .name = "counted_bar", .module = counted_bar_module }, .{ .name = "cdp_ws", .module = b.createModule(.{
+            .root_source_file = b.path("tools/perf_bench/cdp.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+        }) } },
     });
     const counted_profile_tool = b.addExecutable(.{ .name = "counted_profile", .root_module = counted_profile_module });
     const release_counts, const why_uncounted = releaseCounts(b, target.result, production_build.modes, b.option(
@@ -7480,6 +7484,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "static_server", .module = counted_profile_module.import_table.get("static_server").? },
                 .{ .name = "counted_bar", .module = counted_profile_module.import_table.get("counted_bar").? },
+                .{ .name = "cdp_ws", .module = counted_profile_module.import_table.get("cdp_ws").? },
             },
         }),
     }), b.fmt("tools-{s}", .{name}), null).step);
