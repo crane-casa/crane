@@ -44,8 +44,9 @@
 //!   closes a p element around it, and no button stands inside an open one ("in body", a "button" start tag, closes that). An
 //!   input's type may be any but Image, whose insertion steps ask for its picture. "Create an element for the token" step 13
 //!   gives none of them a form owner here: the form element pointer of a fragment parse is a form around the context element,
-//!   which is in another tree than the parser's own html element. A document's parse has a pointer of its own, so a content
-//!   run takes none of them.
+//!   which is in another tree than the parser's own html element. A document's parse has a pointer of its own: a content run takes
+//!   them where that is null, and none where a form is open (`Base.controls`). Nor does a run take a Radio Button, which
+//!   unchecks the others of its group when it is inserted, and is the last checked one only if each is inserted in its turn.
 //! - Text with no NUL and no CR (newline normalization), character references each ending
 //!   in ";": a named one whose name with its ";" is in the table - the longest match the
 //!   tokenizer could make there (no name runs past a ";") - and numeric ones whose code point
@@ -145,7 +146,7 @@ pub const Spec = struct {
     /// "In body", its start tag: "Set the frameset-ok flag to "not ok"".
     frameset_not_ok: bool = false,
     /// A form-associated element that is no custom element (HTML 4.10.2: button, input and img of those here), which "create an
-    /// element for the token" may give the form of the form element pointer: a content run ends before it.
+    /// element for the token" may give the form of the form element pointer: a content run ends before it where there is one.
     form_associated: bool = false,
     /// The models that take it as a child.
     parents: std.EnumSet(Model) = .empty,
@@ -210,7 +211,7 @@ const supported = blk: {
         for ([_][]const u8{ "a", "b", "code", "em", "i", "s", "small", "strong", "u" }) |name| {
             if (std.mem.eql(u8, entry.name, name)) entry.spec.formatting = true;
         }
-        // (An input of type Hidden leaves the flag as it is, but the flag is a document's: a run never has one.)
+        // (But an input of type Hidden: `scanWith`.)
         for ([_][]const u8{ "li", "dd", "dt", "table", "br", "wbr", "hr", "button", "input", "img" }) |name| {
             if (std.mem.eql(u8, entry.name, name)) entry.spec.frameset_not_ok = true;
         }
@@ -293,6 +294,9 @@ pub const Base = struct {
     /// The list has an `a` element: an `a` start tag runs the adoption agency - it ends the
     /// run.
     open_a: bool = false,
+    /// A control or an image is only inserted here: no form would own it, no button is open that a button's start tag closes, and
+    /// no select, whose own an input is not.
+    controls: bool = true,
 };
 
 /// What `Parser.run` took.
@@ -320,7 +324,8 @@ pub const Parser = struct {
     /// Decoded text and lower-cased names, reserved before a parse and never moved while the
     /// slices into it are alive: a whole parse's are never longer than its input.
     bytes: std.ArrayListUnmanaged(u8) = .empty,
-    /// What a whole parse's list holds that somebody asks of the list and not of its nodes.
+    /// What the list holds that somebody asks of the list and not of its nodes. (Of a run's, what a token that it did not take
+    /// would have brought too.)
     holds: Holds = .{},
 
     pub const Holds = packed struct(u8) {
@@ -543,8 +548,7 @@ pub const Parser = struct {
                 !(extent == .whole and depth == 0 and parent_model == .flow and (spec.parents.contains(.list_items) or spec.parents.contains(.dl_items)))) break :tokens false;
             const is_a = tag == a_tag;
             if (is_a and open_a != 0) break :tokens false;
-            // Whole markup's own: a content run ends before a control or an image.
-            if (spec.form_associated and (extent == .run or (tag == button_tag and open_button != 0))) break :tokens false;
+            if (spec.form_associated and (!base.controls or (tag == button_tag and open_button != 0))) break :tokens false;
             if (extent == .run and spec.formatting) {
                 if (base.formatting) break :tokens false;
                 // The fourth equal entry removes the first from the list, which a run that
@@ -577,11 +581,15 @@ pub const Parser = struct {
                 at = try self.attribute(extent, input, at, first_attribute) orelse break :tokens false;
                 attributes_end = at;
             }
+            var hidden = false;
             if (spec.form_associated) {
                 self.holds.form_associated = true;
                 if (tag == input_tag) switch (inputType(self.attributes.items[first_attribute..])) {
                     .image => break :tokens false,
-                    .radio => self.holds.radio = true,
+                    .radio => if (extent == .run) break :tokens false else {
+                        self.holds.radio = true;
+                    },
+                    .hidden => hidden = true,
                     .other => {},
                 };
             }
@@ -594,7 +602,7 @@ pub const Parser = struct {
                 if (tag == button_tag) open_button += 1;
                 if (spec.formatting) open_formatting += 1;
             }
-            if (spec.frameset_not_ok) frameset_ok = false;
+            if (spec.frameset_not_ok and !hidden) frameset_ok = false;
             try self.add(Node, &self.nodes, .{
                 .kind = .element,
                 .tag = tag,
@@ -773,13 +781,15 @@ pub const Parser = struct {
     }
 };
 
-/// Whether an input with `attributes` is an Image Button, a Radio Button or of any other state: "type" is an enumerated
+const InputType = enum { image, radio, hidden, other };
+
+/// Whether an input with `attributes` is an Image Button, a Radio Button, hidden or of any other state: "type" is an enumerated
 /// attribute, so its keywords match ASCII case-insensitively (HTML 4.10.5, 2.3.3).
-fn inputType(attributes: []const Attribute) enum { image, radio, other } {
+fn inputType(attributes: []const Attribute) InputType {
     for (attributes) |attribute| {
         if (!std.mem.eql(u8, attribute.name, "type")) continue;
-        if (std.ascii.eqlIgnoreCase(attribute.value, "image")) return .image;
-        return if (std.ascii.eqlIgnoreCase(attribute.value, "radio")) .radio else .other;
+        inline for (.{ InputType.image, .radio, .hidden }) |state| if (std.ascii.eqlIgnoreCase(attribute.value, @tagName(state))) return state;
+        break;
     }
     return .other;
 }

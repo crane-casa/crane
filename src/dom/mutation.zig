@@ -1081,7 +1081,8 @@ const InsertSteps = enum {
 ///   on a disconnected node are keyed on kinds the fast parser never makes: track, select,
 ///   option, details, media (and a child of one), selectedcontent and picture. Two of the kinds it makes declare steps of their
 ///   own (GitHub #1972): an img's are for a picture parent, and an input's for an Image Button, which the fast parser does not
-///   make, and for a checked Radio Button that a document or a form holds, which nothing in a new fragment is.
+///   make, and for a checked Radio Button that a document or a form holds, which nothing in a new fragment is. (A content run, whose target may
+///   be in a form of a template's contents, has no Radio Button.)
 /// The steps run once, for the whole subtree, when the fragment's children are inserted in
 /// their target (replace all / pre-insert of the fragment: insert step 7.7 over each child's
 /// shadow-including inclusive descendants), as they do for the full parser's tree.

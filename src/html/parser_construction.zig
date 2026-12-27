@@ -621,8 +621,8 @@ pub const RunPlace = struct {
 /// The nodes a content run's scan lists (TreeBuilder.takeContentRun), made in tree order and
 /// inserted in `place`, with their bases in `made` in the same order. Every step the insertion
 /// modes' rules would run for them, a node at a time, runs here or does nothing for the kinds
-/// a run has (dom.mutation.fast_parser_audited_kinds, but for the controls and the images among them): no custom element,
-/// script or form control is one, and none has steps when the parser pops it
+/// a run has (dom.mutation.fast_parser_audited_kinds): no custom element or
+/// script is among them, no control that a form would own (html_core.parser.fast_fragment `Base.controls`), and none has steps when the parser pops it
 /// (dom.finish_parsing_children).
 ///
 /// A node goes under its parent while neither a document nor a shadow root holds the two
@@ -880,7 +880,9 @@ pub const Births = struct {
         // Under the target while neither of them holds it, else under the first child the run gives
         // it: every other child's tree is one like that. `linksUnder` says no in a shadow root, and
         // for what has steps of its own, so only then is it asked which of the two it was.
-        var links: ?dom.mutation.DetachedCopies = if (connected) null else self.linksUnder(target);
+        // (A form that was asked what it holds hears of each control by itself: `linksUnderUnheard`.)
+        const waited_for = run.holds.form_associated and self.destination.counts.version.forms_watch;
+        var links: ?dom.mutation.DetachedCopies = if (connected or waited_for) null else self.linksUnder(target);
         const held = connected or (links == null and dom.tree_ordered_map.inScope(target));
         for (run.nodes.items) |*node| {
             const base = try self.make(node, run.attributes.items, attribute_run);
