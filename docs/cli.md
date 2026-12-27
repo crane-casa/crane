@@ -71,7 +71,7 @@ const browser = await puppeteer.launch({ executablePath: "/Users/<you>/.local/bi
 
 ### What closes at once, and what a client waits for
 
-A client that closes a tab (`Target.closeTarget`, `page.close()`), disposes of a browser context or ends the browser is not held up by the page: a script that loops, a breakpoint, a dialog, a request to a server that says nothing and a worker that waits all end at once, and an endless chain of promise jobs after a second.
+A client that closes a tab (`Target.closeTarget`, `page.close()`), disposes of a browser context or ends the browser is not held up by the page: a script that loops, a breakpoint, a dialog, a request to a server that says nothing and a worker that waits all end at once, and an endless chain of promise jobs after a second. A client that takes a tab elsewhere (`Page.navigate`, `Page.reload`, a step in its history) is not held up by a dialog or by a script that loops either: the dialog is answered no at once, and the script is stopped after a second.
 
 One thing is not ended: a single call that works inside the browser, such as a sort of many millions of numbers or a key that `crypto.subtle` derives with very many rounds. Crane asks for the script's end for three seconds, and the script ends when that call returns. Until then
 
