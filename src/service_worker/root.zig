@@ -27,7 +27,9 @@
 //! manager are the browser's process's:
 //! - away.zig: a page's process, or one of a site's workers, and the browser's,
 //!   as each has the other; away_messages.zig: what they say; away_host.zig: the
-//!   manager's host that has the workers run in the processes of their sites.
+//!   manager's host that has the workers run in the processes of their sites;
+//!   away_fetch.zig: a fetch of one that a worker in another answers, and
+//!   away_fetches.zig: those of one process.
 //!
 //! - cache/: Cache Storage - a Browser's caches in its store, and the
 //!   steps of CacheStorage's and Cache's members.
@@ -50,6 +52,8 @@ pub const cache = @import("cache/root.zig");
 pub const away = @import("away.zig");
 pub const away_messages = @import("away_messages.zig");
 pub const away_host = @import("away_host.zig");
+pub const away_fetch = @import("away_fetch.zig");
+pub const away_fetches = @import("away_fetches.zig");
 
 pub const Registry = registry.Registry;
 pub const Manager = manager.Manager;

@@ -616,6 +616,31 @@ pub const FetchDispatch = struct {
     /// Handle Fetch step 14: timingInfo's start time - taken before step
     /// 15 waits for an activating worker (fetch's clock, ms).
     timing_start: f64 = 0,
+    /// The fetch is another process's: its number (away_host.zig), by which
+    /// that of the worker hears of it. `request` has no body then. 0: it is not.
+    elsewhere: u64 = 0,
+
+    /// `call`, `request` and `facts`' header value are taken where this
+    /// succeeds.
+    pub fn create(allocator: Allocator, call: *Call, request: *InternalRequest, facts: *Manager.FetchEventFacts, replaces_client_id: []const u8, timing_start: f64) Allocator.Error!*FetchDispatch {
+        const self = try allocator.create(FetchDispatch);
+        errdefer allocator.destroy(self);
+        self.* = .{
+            .allocator = allocator,
+            .call = call,
+            .request = request,
+            .client_id = facts.client_id,
+            .resulting_client_id = facts.resulting_client_id,
+            .replaces_client_id = try allocator.dupe(u8, replaces_client_id),
+            .worker_id = facts.worker_id,
+            .registration_id = facts.registration_id,
+            .soft_update = facts.soft_update,
+            .preload_header = facts.preload_header,
+            .timing_start = timing_start,
+        };
+        facts.preload_header = null;
+        return self;
+    }
 
     pub fn destroy(self: *FetchDispatch) void {
         self.request.deinit();
@@ -2208,11 +2233,94 @@ pub const Manager = struct {
         return self.handleFetch(request, client);
     }
 
+    /// Who answers a fetch: Handle Fetch, up to the fetch event.
+    pub const Decision = union(enum) {
+        /// Handle Fetch returns null.
+        network,
+        /// A static router's cache source does: the call has its answer.
+        cached: *Call,
+        event: FetchEventFacts,
+    };
+
+    /// Create Fetch Event and Dispatch's inputs beside the request.
+    pub const FetchEventFacts = struct {
+        worker_id: u64,
+        registration_id: u64,
+        soft_update: bool,
+        client_id: ?[36]u8,
+        resulting_client_id: ?[36]u8,
+        /// The environment whose thread stands still while a blocking fetch
+        /// waits (`beforeBlockingWait`).
+        blocked: u64,
+        /// The network races the event (13.3.4).
+        race: bool,
+        /// (`FetchDispatch.preload_header`.) OWNED.
+        preload_header: ?[]u8,
+    };
+
+    /// Which kind of client a static import of a module worker belongs to,
+    /// whose request has the destination of a worker's script and is a
+    /// subresource's all the same (Handle Fetch 9 and 10): null for any other.
+    /// The browsers over the destination-only spec test: Gecko
+    /// nsContentUtils::IsNonSubresourceInternalPolicyType excludes
+    /// TYPE_INTERNAL_WORKER_STATIC_MODULE; WebKit
+    /// WebSWServerConnection::createFetchTask uses the existing controller
+    /// when there is no resulting client. All three pass WPT
+    /// dedicated-worker-service-worker-interception (0f26972422).
+    /// Root worker loads are same-origin and/or have a reservation.
+    pub fn moduleClientKind(request: *const InternalRequest) ?registry_mod.EnvironmentKind {
+        if (request.mode != .cors or request.reserved_client != null) return null;
+        return switch (request.destination) {
+            .worker => .dedicated_worker,
+            .sharedworker => .shared_worker,
+            else => null,
+        };
+    }
+
     /// Handle Fetch steps 1-12, on the fetching thread: whether a service
     /// worker handles `request` - and, if one does, Create Fetch Event and
     /// Dispatch begins on the job thread with requestForServiceWorker, and
     /// the call its answer comes on goes back to fetch.
     pub fn handleFetch(self: *Manager, request: *const InternalRequest, client: u64) Allocator.Error!service_worker_fetch.Route.Start {
+        if (self.away) |away| return away.handleFetch(self, request, client);
+        var facts = switch (try self.decideFetch(request, client)) {
+            .network => return .network,
+            .cached => |call| return .{ .call = call },
+            .event => |facts| facts,
+        };
+        defer if (facts.preload_header) |value| self.allocator.free(value);
+        // 3.1-3.2 (HTTP fetch): requestForServiceWorker, for the worker's
+        // thread. A stream body still arriving is teed: its branch is
+        // written to a relay the worker's realm reads (`upload`, the
+        // fetching side's end, which the call carries to the fetch's
+        // driver).
+        var upload: ?service_worker_fetch.Upload = null;
+        errdefer if (upload) |*u| u.abandon();
+        const copy = (try copyRequestForWorker(self.allocator, request, &upload)) orelse return .network;
+        errdefer copy.deinit();
+        const call = try Call.create(self.allocator);
+        errdefer self.allocator.destroy(call);
+        // 14. timingInfo's start time: the coarsened shared current time
+        // (fetch's clock; Resource Timing coarsens on conversion).
+        const dispatch = try FetchDispatch.create(self.allocator, call, copy, &facts, request.replaces_client_id, fetch.algorithms.http_fetch.getCurrentTimeMs());
+        // A fetch that blocks its thread leaves that thread's window data
+        // answerable meanwhile (`beforeBlockingWait`).
+        call.blocking = .{ .context = self, .data = facts.blocked, .before_wait = beforeBlockingWait, .after_wait = afterBlockingWait };
+        // The writer's end goes to the fetching side with the call (this
+        // thread's; Call.upload).
+        call.upload = upload;
+        upload = null;
+        // 17. Create Fetch Event and Dispatch, from step 15, on the job
+        // thread.
+        self.report(.{ .fetch = dispatch });
+        if (facts.race) return .{ .race = call };
+        return .{ .call = call };
+    }
+
+    /// Handle Fetch steps 7 to 13 for `request`, whose client is `client`
+    /// (0: none) or its reserved one: what is reserved and controlled by it
+    /// is so from here on. Of the request's body nothing is read.
+    pub fn decideFetch(self: *Manager, request: *const InternalRequest, client: u64) Allocator.Error!Decision {
         // 7-8. A service worker's own script never comes here (its fetch's
         // service-workers mode is "none"); embed and object are not handled.
         switch (request.destination) {
@@ -2240,21 +2348,8 @@ pub const Manager = struct {
         defer routing.deinit(self.allocator);
         // Handle Fetch 9/10: static worker modules keep the graph's worker
         // destination, but belong to an existing client, not a new reserved
-        // one. Follow the browsers over the destination-only spec test:
-        // Gecko nsContentUtils::IsNonSubresourceInternalPolicyType excludes
-        // TYPE_INTERNAL_WORKER_STATIC_MODULE; WebKit
-        // WebSWServerConnection::createFetchTask uses the existing controller
-        // when there is no resulting client. All three pass WPT
-        // dedicated-worker-service-worker-interception (0f26972422).
-        // Root worker loads are same-origin and/or have a reservation.
-        const module_client_kind: ?registry_mod.EnvironmentKind = if (request.mode == .cors and request.reserved_client == null)
-            switch (request.destination) {
-                .worker => .dedicated_worker,
-                .sharedworker => .shared_worker,
-                else => null,
-            }
-        else
-            null;
+        // one.
+        const module_client_kind = moduleClientKind(request);
         if (request.isNonSubresourceRequest() and module_client_kind == null) {
             // 9. A navigation's or a worker's: its reserved client decides.
             const opaque_reserved = request.reserved_client orelse return .network;
@@ -2373,7 +2468,7 @@ pub const Manager = struct {
                 // or the network.
                 .cache => |name| {
                     if (soft_update) self.report(.{ .soft_update = registration_id });
-                    if (try self.cacheSourceAnswer(&routing, name, request)) |call| return .{ .call = call };
+                    if (try self.cacheSourceAnswer(&routing, name, request)) |call| return .{ .cached = call };
                     return .network;
                 },
                 // 13.3.4. race-network-and-fetch-handler, for a GET: the fetch
@@ -2403,48 +2498,18 @@ pub const Manager = struct {
             self.allocator.free(value);
             preload_header = null;
         };
-        // 3.1-3.2 (HTTP fetch): requestForServiceWorker, for the worker's
-        // thread. A stream body still arriving is teed: its branch is
-        // written to a relay the worker's realm reads (`upload`, the
-        // fetching side's end, which the call carries to the fetch's
-        // driver).
-        var upload: ?service_worker_fetch.Upload = null;
-        errdefer if (upload) |*u| u.abandon();
-        const copy = (try copyRequestForWorker(self.allocator, request, &upload)) orelse return .network;
-        errdefer copy.deinit();
-        const replaces = try self.allocator.dupe(u8, request.replaces_client_id);
-        errdefer self.allocator.free(replaces);
-        const call = try Call.create(self.allocator);
-        errdefer self.allocator.destroy(call);
-        const dispatch = try self.allocator.create(FetchDispatch);
-        dispatch.* = .{
-            .allocator = self.allocator,
-            .call = call,
-            .request = copy,
-            .client_id = client_id,
-            .resulting_client_id = resulting_client_id,
-            .replaces_client_id = replaces,
+        // (It goes with the answer.)
+        defer preload_header = null;
+        return .{ .event = .{
             .worker_id = worker_id,
             .registration_id = registration_id,
             .soft_update = soft_update,
+            .client_id = client_id,
+            .resulting_client_id = resulting_client_id,
+            .blocked = blocked,
+            .race = race,
             .preload_header = preload_header,
-            // 14. timingInfo's start time: the coarsened shared current time
-            // (fetch's clock; Resource Timing coarsens on conversion).
-            .timing_start = fetch.algorithms.http_fetch.getCurrentTimeMs(),
-        };
-        preload_header = null;
-        // A fetch that blocks its thread leaves that thread's window data
-        // answerable meanwhile (`beforeBlockingWait`).
-        call.blocking = .{ .context = self, .data = blocked, .before_wait = beforeBlockingWait, .after_wait = afterBlockingWait };
-        // The writer's end goes to the fetching side with the call (this
-        // thread's; Call.upload).
-        call.upload = upload;
-        upload = null;
-        // 17. Create Fetch Event and Dispatch, from step 15, on the job
-        // thread.
-        self.report(.{ .fetch = dispatch });
-        if (race) return .{ .race = call };
-        return .{ .call = call };
+        } };
     }
 
     /// What Handle Fetch step 13 needs, gathered under the lock and used
@@ -3466,6 +3531,34 @@ pub const Manager = struct {
         return if (environment.kind == .service_worker) environment.service_worker_id else null;
     }
 
+    /// The client `id`, whose fetches its service worker is not asked for, has a
+    /// registration that is stale, as its process says: Handle Fetch step 12.
+    pub fn updateIfStale(self: *Manager, id: u64) void {
+        const registration = registration: {
+            self.lock();
+            defer self.unlock();
+            const environment = self.registry.findEnvironment(id) orelse return;
+            const matched = self.registry.handleFetchSubresource(environment) orelse return;
+            if (!matched.soft_update) return;
+            break :registration matched.worker.registration.id;
+        };
+        self.report(.{ .soft_update = registration });
+    }
+
+    /// What the process of a reserved client's page has of it: it takes it over
+    /// as its document or its script is made. The arena's; null: it has gone.
+    pub fn reservedFacts(self: *Manager, arena: Allocator, id: u64) Allocator.Error!?away_messages.ReservedFacts {
+        self.lock();
+        defer self.unlock();
+        const environment = self.registry.findEnvironment(id) orelse return null;
+        const worker = environment.active_worker;
+        return .{
+            .client_id = environment.client_id,
+            .storage_key = try arena.dupe(u8, environment.storage_key),
+            .controller = if (worker) |its| self.controllerFacts(try WorkerInfo.of(arena, Registry.snapshotWorker(its))) else null,
+        };
+    }
+
     /// Whether the service worker `worker`, or the registration `registration`,
     /// is of `origin`: what a client of that may speak of. One that has gone is
     /// everybody's.
@@ -3610,6 +3703,16 @@ pub const Manager = struct {
         if (started) |its| return self.host.post_message(self, its, message, worker_id, generation);
         message.destroy();
         self.report(.{ .message_done = .{ .worker = worker_id, .generation = generation } });
+    }
+
+    /// `Host.dispatch_fetch`, here. `dispatch` is taken.
+    pub fn fetchHere(self: *Manager, worker_id: u64, dispatch: *FetchDispatch, generation: u64) void {
+        self.lock();
+        defer self.unlock();
+        const started = if (self.findRunning(worker_id)) |entry| entry.started else null;
+        if (started) |its| return self.host.dispatch_fetch(self, its, dispatch, worker_id, generation);
+        dispatch.fail();
+        self.report(.{ .fetch_done = .{ .worker = worker_id, .generation = generation } });
     }
 
     /// `Host.dispatch_functional`, here. `event` is taken.

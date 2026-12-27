@@ -17,6 +17,11 @@ const cookiestore = @import("cookiestore");
 const ipc = @import("ipc");
 const html = @import("html");
 const FunctionalEvent = @import("functional_event.zig").FunctionalEvent;
+const fetch = @import("fetch");
+const away_fetch = @import("away_fetch.zig");
+const Call = fetch.internal.service_worker_fetch.Call;
+const BodyRelay = fetch.internal.service_worker_fetch.BodyRelay;
+const FetchDispatch = manager_mod.FetchDispatch;
 const messages = @import("away_messages.zig");
 const manager_mod = @import("manager.zig");
 const registry_mod = @import("registry.zig");
@@ -33,7 +38,7 @@ const log = std.log.scoped(.service_worker);
 pub const host: manager_mod.Host = .{
     .fetch = @import("run.zig").host.fetch,
     .start = start,
-    .dispatch = dispatch,
+    .dispatch = dispatchLifecycle,
     .post_message = postMessage,
     .dispatch_fetch = dispatchFetch,
     .dispatch_functional = dispatchFunctional,
@@ -76,8 +81,50 @@ pub const ServiceWorkerProcesses = struct {
     relays: std.AutoArrayHashMapUnmanaged(u64, *ServiceWorkerRelay) = .empty,
     /// By the service workers' numbers.
     runs: std.AutoArrayHashMapUnmanaged(u64, *Run) = .empty,
+    /// The fetches of one process that another one's worker answers, by the browser's own numbers.
+    fetches: std.AutoArrayHashMapUnmanaged(u64, Between) = .empty,
+    last_fetch: u64 = 0,
     /// The Manager's lock's: what the processes were told.
     has_registrations: bool = false,
+
+    /// One fetch: of what crosses it has nothing but what came before its worker ran.
+    const Between = struct {
+        allocator: Allocator,
+        /// Who asks, by its process's number, and its own for the fetch.
+        asker: u64,
+        asked_as: u64,
+        /// The client that is reserved for it, the registry's; 0: none.
+        reserved: u64,
+        /// The process of its worker, once that is told of it; 0: not yet.
+        home: u64 = 0,
+        /// The `FromProcess.fetch`, and what came of its body since, until that. OWNED.
+        message: []u8,
+        pieces: std.ArrayListUnmanaged(Piece) = .empty,
+        /// Which of the two bodies may still come.
+        has_request_body: bool,
+        has_answer_body: bool = false,
+        is_answered: bool = false,
+
+        const Piece = struct { bytes: []u8, end: BodyRelay.End };
+
+        fn isDone(self: *const Between) bool {
+            return self.is_answered and !self.has_request_body and !self.has_answer_body;
+        }
+
+        /// A piece of the request's body, whose worker is not there yet: no more than `away_fetch.window` of them come unread.
+        fn keep(self: *Between, said: *const messages.Piece) Allocator.Error!void {
+            const bytes = try self.allocator.dupe(u8, said.bytes);
+            errdefer self.allocator.free(bytes);
+            try self.pieces.append(self.allocator, .{ .bytes = bytes, .end = said.end });
+        }
+
+        fn dropMessage(self: *Between) void {
+            self.allocator.free(self.message);
+            self.message = &.{};
+            for (self.pieces.items) |its| self.allocator.free(its.bytes);
+            self.pieces.clearAndFree(self.allocator);
+        }
+    };
 
     pub fn init(allocator: Allocator) ServiceWorkerProcesses {
         return .{ .allocator = allocator };
@@ -95,6 +142,8 @@ pub const ServiceWorkerProcesses = struct {
         }
         self.runs.deinit(self.allocator);
         self.relays.deinit(self.allocator);
+        for (self.fetches.values()) |*between| between.dropMessage();
+        self.fetches.deinit(self.allocator);
     }
 
     /// The Manager's lock held: `relay`'s process is one of them.
@@ -113,7 +162,25 @@ pub const ServiceWorkerProcesses = struct {
         const homes = self.homes.?;
         homes.lock();
         defer homes.unlock();
-        _ = self.relays.swapRemove(relay.processNumber());
+        const number = relay.processNumber();
+        _ = self.relays.swapRemove(number);
+        // Its fetches go; and those that a worker in it was to answer fail.
+        var i = self.fetches.count();
+        while (i > 0) {
+            i -= 1;
+            const between = self.fetches.values()[i];
+            if (between.asker != number and between.home != number) continue;
+            const its = self.fetches.keys()[i];
+            if (between.asker == number) {
+                if (self.relays.get(between.home)) |home| home.tell(.{ .fetch_cancelled = .{ .asks = false, .number = its } });
+            } else if (self.relays.get(between.asker)) |asker| {
+                const name: messages.FetchName = .{ .asks = true, .number = between.asked_as };
+                if (!between.is_answered) asker.tell(.{ .fetch_answer = .{ .number = between.asked_as, .reserved = null, .answer = .network_error } });
+                if (between.has_answer_body) asker.tell(.{ .body = .{ .of = name, .bytes = "", .end = .errored } });
+                if (between.has_request_body) asker.tell(.{ .fetch_cancelled = name });
+            }
+            self.dropFetch(its);
+        }
     }
 
     /// The Manager's lock held: whether it has any registration.
@@ -180,6 +247,190 @@ pub const ServiceWorkerProcesses = struct {
         self.manager.?.report(.{ .ended = .{ .worker = run.worker, .handle = run } });
     }
 
+    // ------------------------------------------------------------------
+    // Fetches between two processes
+    // ------------------------------------------------------------------
+
+    fn dropFetch(self: *ServiceWorkerProcesses, number: u64) void {
+        var gone = self.fetches.fetchSwapRemove(number) orelse return;
+        gone.value.dropMessage();
+    }
+
+    fn dropIfDone(self: *ServiceWorkerProcesses, number: u64) void {
+        if (self.fetches.getPtr(number)) |between| if (between.isDone()) self.dropFetch(number);
+    }
+
+    /// The Manager's lock not held: `relay`'s process asks for a fetch that the service worker of `facts` answers. `message`: what it said, `new`, whose
+    /// `request` (taken) the Manager has looked at. `reserved`: the registry's environment for its client; 0: none is reserved.
+    pub fn beginFetch(self: *ServiceWorkerProcesses, manager: *Manager, relay: *ServiceWorkerRelay, new: *const messages.NewFetch, message: []const u8, request: *?*fetch.internal.InternalRequest, facts: *Manager.FetchEventFacts, reserved: u64) Allocator.Error!void {
+        const allocator = self.allocator;
+        const homes = self.homes.?;
+        homes.lock();
+        defer homes.unlock();
+        try self.fetches.ensureUnusedCapacity(allocator, 1);
+        const kept = try allocator.dupe(u8, message);
+        errdefer allocator.free(kept);
+        const failing = try allocator.create(Failing);
+        errdefer allocator.destroy(failing);
+        const call = try Call.create(manager.allocator);
+        errdefer manager.allocator.destroy(call);
+        const dispatch = try FetchDispatch.create(manager.allocator, call, request.*.?, facts, new.replaces_client_id, new.timing_start);
+        request.* = null;
+        self.last_fetch += 1;
+        const number = self.last_fetch;
+        self.fetches.putAssumeCapacityNoClobber(number, .{
+            .allocator = allocator,
+            .asker = relay.processNumber(),
+            .asked_as = new.number,
+            .reserved = reserved,
+            .message = kept,
+            .has_request_body = new.request.body == .parts or new.request.body == .stream,
+        });
+        failing.* = .{ .processes = self, .number = number };
+        call.asker_elsewhere = .{ .context = failing, .answered = Failing.answered, .drop = Failing.drop };
+        // (The fetching side's reference: `self.fetches` stands for it.)
+        call.release();
+        dispatch.elsewhere = number;
+        if (facts.race) relay.tell(.{ .fetch_races = new.number });
+        manager.report(.{ .fetch = dispatch });
+    }
+
+    /// A fetch whose worker is never told of it (`FetchDispatch.fail`).
+    const Failing = struct {
+        processes: *ServiceWorkerProcesses,
+        number: u64,
+
+        fn answered(context: *anyopaque, value: Call.Answer) void {
+            const self: *Failing = @ptrCast(@alignCast(context));
+            const processes = self.processes;
+            const number = self.number;
+            processes.allocator.destroy(self);
+            fetch.internal.service_worker_fetch.freeAnswer(value);
+            const homes = processes.homes.?;
+            homes.lock();
+            defer homes.unlock();
+            const between = processes.fetches.get(number) orelse return;
+            if (processes.relays.get(between.asker)) |asker| {
+                asker.tell(.{ .fetch_answer = .{ .number = between.asked_as, .reserved = null, .answer = .network_error } });
+                if (between.has_request_body) asker.tell(.{ .fetch_cancelled = .{ .asks = true, .number = between.asked_as } });
+            }
+            processes.dropFetch(number);
+        }
+
+        fn drop(context: *anyopaque) void {
+            const self: *Failing = @ptrCast(@alignCast(context));
+            self.processes.allocator.destroy(self);
+        }
+    };
+
+    const Told = enum { told, given_up, no_home };
+
+    /// The home of `run`'s worker is told of the fetch `number`, and of what came of its request's body meanwhile.
+    fn tellFetch(self: *ServiceWorkerProcesses, run: *const Run, dispatch: *const FetchDispatch, generation: u64) (Allocator.Error || error{Malformed})!Told {
+        const homes = self.homes.?;
+        homes.lock();
+        defer homes.unlock();
+        const number = dispatch.elsewhere;
+        const between = self.fetches.getPtr(number) orelse return .given_up;
+        const relay = self.relayOf(run) orelse return .no_home;
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        const said = (try ipc.wire.decode(between.message, arena.allocator(), messages.FromProcess)).fetch;
+        relay.tell(.{ .fetch = .{
+            .worker = run.worker,
+            .generation = generation,
+            .number = number,
+            .registration = dispatch.registration_id,
+            .soft_update = dispatch.soft_update,
+            .request = said.request,
+            .client_id = dispatch.client_id,
+            .resulting_client_id = dispatch.resulting_client_id,
+            .replaces_client_id = dispatch.replaces_client_id,
+            .preload_header = dispatch.preload_header,
+            .timing_start = dispatch.timing_start,
+        } });
+        between.home = relay.processNumber();
+        for (between.pieces.items) |its| relay.tell(.{ .body = .{ .of = .{ .asks = false, .number = number }, .bytes = its.bytes, .end = its.end } });
+        between.dropMessage();
+        return .told;
+    }
+
+    /// Whose fetch `of` is, as `from` calls it.
+    fn numberOf(self: *ServiceWorkerProcesses, from: *const ServiceWorkerRelay, of: messages.FetchName) ?u64 {
+        const process = from.processNumber();
+        if (!of.asks) return if ((self.fetches.get(of.number) orelse return null).home == process) of.number else null;
+        for (self.fetches.keys(), self.fetches.values()) |number, *between| if (between.asked_as == of.number and between.asker == process) return number;
+        return null;
+    }
+
+    /// Any of the four: what is of no fetch is of one that has ended meanwhile.
+    pub fn passBody(self: *ServiceWorkerProcesses, from: *ServiceWorkerRelay, said: *const messages.Piece) void {
+        const homes = self.homes.?;
+        homes.lock();
+        defer homes.unlock();
+        const number = self.numberOf(from, said.of) orelse return;
+        const between = self.fetches.getPtr(number).?;
+        if (said.of.asks) {
+            if (said.end != .open) between.has_request_body = false;
+            if (self.relays.get(between.home)) |home| {
+                home.tell(.{ .body = .{ .of = .{ .asks = false, .number = number }, .bytes = said.bytes, .end = said.end } });
+            } else between.keep(said) catch return from.channel.close();
+        } else {
+            if (said.end != .open) between.has_answer_body = false;
+            if (self.relays.get(between.asker)) |asker| asker.tell(.{ .body = .{ .of = .{ .asks = true, .number = between.asked_as }, .bytes = said.bytes, .end = said.end } });
+        }
+        self.dropIfDone(number);
+    }
+
+    pub fn passTaken(self: *ServiceWorkerProcesses, from: *const ServiceWorkerRelay, of: messages.FetchName, bytes: u64) void {
+        const homes = self.homes.?;
+        homes.lock();
+        defer homes.unlock();
+        const number = self.numberOf(from, of) orelse return;
+        const other, const name = self.otherOf(number, of) orelse return;
+        other.tell(.{ .body_taken = .{ .of = name, .bytes = bytes } });
+    }
+
+    /// The other process of the fetch `number`, and what the fetch is called there.
+    fn otherOf(self: *ServiceWorkerProcesses, number: u64, of: messages.FetchName) ?struct { *ServiceWorkerRelay, messages.FetchName } {
+        const between = self.fetches.getPtr(number).?;
+        if (of.asks) return .{ self.relays.get(between.home) orelse return null, .{ .asks = false, .number = number } };
+        return .{ self.relays.get(between.asker) orelse return null, .{ .asks = true, .number = between.asked_as } };
+    }
+
+    pub fn passCancel(self: *ServiceWorkerProcesses, from: *const ServiceWorkerRelay, of: messages.FetchName) void {
+        const homes = self.homes.?;
+        homes.lock();
+        defer homes.unlock();
+        const number = self.numberOf(from, of) orelse return;
+        if (self.otherOf(number, of)) |both| both[0].tell(.{ .fetch_cancelled = both[1] });
+        // Whoever asked wants nothing more of it; whoever answers, nothing of the request's body.
+        if (of.asks) return self.dropFetch(number);
+        self.fetches.getPtr(number).?.has_request_body = false;
+        self.dropIfDone(number);
+    }
+
+    /// `from`, which has the worker, has answered the fetch `number`.
+    pub fn passAnswer(self: *ServiceWorkerProcesses, from: *const ServiceWorkerRelay, arena: Allocator, number: u64, said: *const away_fetch.WireAnswer) Allocator.Error!void {
+        const homes = self.homes.?;
+        const reserved = reserved: {
+            homes.lock();
+            defer homes.unlock();
+            const its = self.numberOf(from, .{ .asks = false, .number = number }) orelse return;
+            break :reserved self.fetches.get(its).?.reserved;
+        };
+        // (Its document or its script is made by this answer: the client is taken over then.)
+        const facts = if (reserved != 0) try self.manager.?.reservedFacts(arena, reserved) else null;
+        homes.lock();
+        defer homes.unlock();
+        const between = self.fetches.getPtr(number) orelse return;
+        if (between.is_answered) return;
+        between.is_answered = true;
+        between.has_answer_body = said.* == .response and said.response.has_body;
+        if (self.relays.get(between.asker)) |asker| asker.tell(.{ .fetch_answer = .{ .number = between.asked_as, .reserved = facts, .answer = said.* } });
+        self.dropIfDone(number);
+    }
+
     /// Say `what` to `run`'s home. False: it has gone, and the Manager hears of that.
     fn tell(run: *const Run, what: ToProcess) bool {
         const self = run.processes orelse return false;
@@ -217,7 +468,7 @@ fn start(manager: *Manager, values: *const manager_mod.WorkerStart) anyerror!Sta
     return .{ .link = null, .handle = run };
 }
 
-fn dispatch(manager: *Manager, started: Started, event: registry_mod.LifecycleEvent, op: u64) void {
+fn dispatchLifecycle(manager: *Manager, started: Started, event: registry_mod.LifecycleEvent, op: u64) void {
     const run: *Run = .of(started);
     if (!ServiceWorkerProcesses.tell(run, .{ .lifecycle = .{ .worker = run.worker, .event = event, .op = op } })) manager.report(.{ .lifecycle_done = .{ .op = op, .failed = true } });
 }
@@ -250,9 +501,20 @@ fn itemsOf(arena: Allocator, items: []const cookiestore.CookieListItem) Allocato
     return said;
 }
 
-fn dispatchFetch(manager: *Manager, _: Started, fetch_dispatch: *manager_mod.FetchDispatch, worker_id: u64, generation: u64) void {
-    fetch_dispatch.fail();
-    manager.report(.{ .fetch_done = .{ .worker = worker_id, .generation = generation } });
+fn dispatchFetch(manager: *Manager, started: Started, dispatch: *FetchDispatch, worker_id: u64, generation: u64) void {
+    const run: *Run = .of(started);
+    const self = run.processes orelse return dispatch.fail();
+    const told = self.tellFetch(run, dispatch, generation) catch return dispatch.fail();
+    switch (told) {
+        .told => dispatch.destroy(),
+        // Nobody asks any more: its event is not fired, and is over (fetch_event.fire).
+        .given_up => {
+            dispatch.destroy();
+            manager.report(.{ .fetch_done = .{ .worker = worker_id, .generation = generation } });
+        },
+        // (The Manager hears of the home's end.)
+        .no_home => dispatch.fail(),
+    }
 }
 
 fn terminate(_: *Manager, started: Started) void {

@@ -10,6 +10,8 @@ const fetch = @import("fetch");
 const registry_mod = @import("registry.zig");
 const manager_mod = @import("manager.zig");
 const run_mod = @import("run.zig");
+const away_fetch = @import("away_fetch.zig");
+const BodyRelay = fetch.internal.service_worker_fetch.BodyRelay;
 const Manager = manager_mod.Manager;
 const Delivery = manager_mod.Delivery;
 const WorkerInfo = manager_mod.WorkerInfo;
@@ -149,6 +151,36 @@ pub const Start = struct {
     }
 };
 
+/// A reserved client, as the process that reserved it hears of it with each answer to its fetch.
+pub const ReservedFacts = struct {
+    client_id: ClientId,
+    /// The one that it was matched by: a realm with another is another client.
+    storage_key: []const u8,
+    controller: ?Controller,
+};
+
+/// Which fetch something is said of (away_fetch.zig).
+pub const FetchName = struct {
+    /// The process asks for it, by a number of its own; else it runs the worker, and the number is the browser's.
+    asks: bool,
+    number: u64,
+};
+
+/// Handle Fetch, for a request of a process.
+pub const NewFetch = struct {
+    number: u64,
+    from: union(enum) {
+        client: Number,
+        reserved: Number,
+    },
+    request: away_fetch.WireRequest,
+    replaces_client_id: []const u8,
+    timing_start: f64,
+};
+
+/// A piece of a request's or a response's body, and whether it is the last.
+pub const Piece = struct { of: FetchName, bytes: []const u8, end: BodyRelay.End };
+
 /// A cookie in the lists of a "cookiechange" event.
 pub const CookieItem = struct { name: []const u8, value: []const u8, has_value: bool };
 
@@ -191,6 +223,14 @@ pub const FromProcess = union(enum) {
         },
         message: ?WireMessage,
     },
+    fetch: NewFetch,
+    /// A client's registration is stale, whose service worker is not asked for what the client fetches (Handle Fetch step 12).
+    stale: Number,
+    body: Piece,
+    /// The reader of a body has taken so many bytes more.
+    body_taken: struct { of: FetchName, bytes: u64 },
+    /// The asker has given up on the fetch, or wants no more of the answer's body; the worker, no more of the request's.
+    fetch_cancelled: FetchName,
 
     /// The answer to `ToProcess.window_data`; null: the client is not enumerable.
     window_data: struct { query: u64, slot: usize, data: ?WindowData },
@@ -207,6 +247,7 @@ pub const FromProcess = union(enum) {
     imported: struct { worker: u64, resource: registry_mod.Resource, checked_network: bool },
     module_script: struct { worker: u64, resource: registry_mod.Resource },
     devtools_attached: struct { worker: u64, attached: bool },
+    fetch_answer: struct { number: u64, answer: away_fetch.WireAnswer },
     /// Client.postMessage(), to the client that the browser calls so (`ClientInfo.environment`).
     post_to_client: struct { worker: u64, client: u64, message: ?WireMessage },
     /// What Clients and WindowClient ask in the service worker whose global `environment` is.
@@ -227,6 +268,13 @@ pub const ToProcess = union(enum) {
     client_message: struct { environment: Number, message: ?WireMessage, origin: []const u8, source: ?WorkerInfo },
     /// A window client's data are wanted.
     window_data: struct { environment: Number, query: u64, slot: usize },
+    /// How its fetch `number` ended.
+    fetch_answer: struct { number: u64, reserved: ?ReservedFacts, answer: away_fetch.WireAnswer },
+    /// The network races the fetch event of its fetch `number` (`Call.race`).
+    fetch_races: u64,
+    body: Piece,
+    body_taken: struct { of: FetchName, bytes: u64 },
+    fetch_cancelled: FetchName,
 
     // -- To a home ------------------------------------------------------------
     start: Start,
@@ -235,6 +283,20 @@ pub const ToProcess = union(enum) {
     lifecycle: struct { worker: u64, event: registry_mod.LifecycleEvent, op: u64 },
     /// Fire a message event. Its end is reported with the `generation`, as that of the next one.
     message: struct { worker: u64, generation: u64, message: ?WireMessage, origin: []const u8, source: manager_mod.MessageSource },
+    /// Fire a fetch event, whose fetch has the browser's number `number`.
+    fetch: struct {
+        worker: u64,
+        generation: u64,
+        number: u64,
+        registration: u64,
+        soft_update: bool,
+        request: away_fetch.WireRequest,
+        client_id: ?ClientId,
+        resulting_client_id: ?ClientId,
+        replaces_client_id: []const u8,
+        preload_header: ?[]const u8,
+        timing_start: f64,
+    },
     /// Fire "cookiechange".
     cookie_change: struct { worker: u64, generation: u64, registration: u64, changed: []const CookieItem, deleted: []const CookieItem },
 };
