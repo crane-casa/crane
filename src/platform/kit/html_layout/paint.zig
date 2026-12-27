@@ -57,6 +57,7 @@ pub const Painter = struct {
     /// Of one line that goes on under some letters, and of one letter.
     gaps: std.ArrayList([2]f64) = .empty,
     outline: glyphs.Outline = .{},
+    cuts: page_text.Cuts,
     /// The document's layout, for the text of a control, and who has the memory of that.
     doc: *DocumentLayout,
     doc_allocator: Allocator,
@@ -424,7 +425,29 @@ pub const Painter = struct {
         const asked: page_text.Asked = .{ .tree = self.tree, .frame = self.frame, .reader = self.reader };
         const font: text_metrics.Font = .of(box.style);
         var text: page_text.Drawn = try .of(asked, index);
+        try self.cutText(index, &text);
         return self.write(&text, &font, box.style, &look);
+    }
+
+    /// Takes away what of `text` is behind a "…" (page_text.zig `Cuts`).
+    fn cutText(self: *Painter, index: Index, text: *page_text.Drawn) Error!void {
+        const cuts = &self.cuts;
+        if (try cuts.blockOf(index)) |block| {
+            const tree = self.tree;
+            // (A block without a node is around the lines of the element that it is in.)
+            const own = if (tree.get(block).node.id == 0 and tree.get(block).parent != box_tree.none) tree.get(block).parent else block;
+            const cuts_off = tree.get(own).style.overflow_x != .visible;
+            if (cuts_off or tree.suppressed.count() != 0) {
+                var look: platform.TextLook = .{};
+                const node = if (tree.get(own).node.id != 0) tree.get(own).node else tree.elementOf(own);
+                if (self.reader.source.textLook) |ask_look| _ = ask_look(self.reader.source.context, node, &look);
+                const place = try self.placeOf(block);
+                const box = tree.get(block);
+                const border = box.border();
+                if (cuts_off and look.ends_cut or look.ends_clamped) try cuts.read(block, place.x + border[3] + box.padding[3], place.x + place.width - border[1] - box.padding[1], cuts_off and look.ends_cut, look.ends_clamped);
+            }
+        }
+        cuts.apply(index, text);
     }
 
     /// `text` with its lines and its shadows, as `look` has it.

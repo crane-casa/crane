@@ -398,6 +398,9 @@ pub fn textLook(source: *Source, picturing: *Picturing, scratch: Allocator, elem
     };
     out.may_embolden = style.keyword(.font_synthesis_weight) != .none;
     out.may_lean = style.keyword(.font_synthesis_style) != .none;
+    // (Of two values the second one is for the end; the words of its own that a page may have there are Firefox's alone, and "…" stands for them.)
+    out.ends_cut = !style.get(.text_overflow).isKeyword(.clip);
+    out.ends_clamped = !style.get(.block_ellipsis).isKeyword(.no_ellipsis);
     try shadowsOf(picturing, scratch, style);
     try linesOf(source, picturing, scratch, element, style, pseudo != null);
     if (picturing.shadows.items.len != 0) {

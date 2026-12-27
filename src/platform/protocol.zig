@@ -3069,6 +3069,10 @@ pub const TextLook = extern struct {
     /// `font-synthesis-weight` and `-style`: letters are made bolder, or lean, where no font has them so.
     may_embolden: bool = true,
     may_lean: bool = true,
+    /// Of a block: a line of it that is longer than the block, which cuts it off, ends with "…" (`text-overflow`); and so does the last line of those that it shows
+    /// (`block-ellipsis`, `-webkit-line-clamp`).
+    ends_cut: bool = false,
+    ends_clamped: bool = false,
 
     pub const Gaps = enum(u8) {
         none,
