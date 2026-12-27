@@ -606,11 +606,13 @@ pub const IDBCursor = struct {
                         // key - the lowest primary key - in both unique
                         // directions.
                         if (self.direction == .prevunique) {
+                            // The transaction's buffers grow with its
+                            // allocator, not with the cursor's.
                             const lower = txn.buffer(.aux_lower);
-                            try keyedBound(lower, alloc, prefix, &.{decoded.index_key});
+                            try keyedBound(lower, txn.gpa(), prefix, &.{decoded.index_key});
                             const upper = txn.buffer(.aux_upper);
-                            try upper.appendSlice(alloc, lower.items);
-                            try toPrefixEnd(upper, alloc);
+                            try upper.appendSlice(txn.gpa(), lower.items);
+                            try toPrefixEnd(upper, txn.gpa());
                             const same_key = backing_store.intersect(base, .{ .lower = lower.items, .upper = upper.items, .upper_open = true });
                             if (txn.first(alloc, same_key, .forward) catch |err| return backing_store.idbError(err)) |lowest| {
                                 defer lowest.deinit(alloc);
