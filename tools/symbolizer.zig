@@ -357,6 +357,10 @@ const Symbolizer = struct {
     arena: Allocator,
     io: Io,
     programs: std.StringHashMapUnmanaged(?*Program) = .empty,
+    /// What was answered, by question. The runtime asks once more for each report, and a
+    /// process of the tests has a thousand that a suppression covers, all at the same few
+    /// places (GitHub #1865).
+    answers: std.StringHashMapUnmanaged([]const u8) = .empty,
 
     fn programOf(self: *Symbolizer, path: []const u8) Allocator.Error!?*Program {
         if (self.programs.get(path)) |known| return known;
@@ -371,6 +375,16 @@ const Symbolizer = struct {
 
     /// The answer to one line, with the empty line that ends it.
     fn answer(self: *Symbolizer, line: []const u8, w: *Io.Writer) (Allocator.Error || Io.Writer.Error)!void {
+        const text = self.answers.get(line) orelse found: {
+            var out: Io.Writer.Allocating = .init(self.arena);
+            self.find(line, &out.writer) catch return error.OutOfMemory;
+            try self.answers.put(self.arena, try self.arena.dupe(u8, line), out.written());
+            break :found out.written();
+        };
+        try w.writeAll(text);
+    }
+
+    fn find(self: *Symbolizer, line: []const u8, w: *Io.Writer) (Allocator.Error || Io.Writer.Error)!void {
         const command = Command.parse(line) orelse return w.writeAll("\n");
         const program = try self.programOf(command.program);
         switch (command.kind) {
