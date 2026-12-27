@@ -4,6 +4,7 @@
 const std = @import("std");
 const testing = std.testing;
 const webdriver = @import("webdriver");
+const give_up = @import("give_up");
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
 /// The path, the body, and lines of the head. An empty body with a "HTTP/1.1 ..." line in the head's place is that answer.
@@ -67,6 +68,7 @@ pub const Client = struct {
         try self.site.start(pages);
         errdefer self.site.stop();
         self.id = (try self.sessions.createSession()).id;
+        try self.expect("null", .POST, "/timeouts", try self.format("{{\"pageLoad\":{d},\"script\":{d}}}", .{ give_up.default_ms, give_up.default_ms }));
     }
 
     pub fn stop(self: *Client) void {
