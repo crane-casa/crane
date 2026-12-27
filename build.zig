@@ -6573,7 +6573,21 @@ pub fn build(b: *std.Build) void {
         // runtime by itself, so it bundles one, as crane does.
         if (shared_c.compilesFull()) report_fixture_exe.bundle_ubsan_rt = true;
         platform_build.installDebugInfo(b, report_fixture_exe, b.addInstallArtifact(report_fixture_exe, .{}));
+        // How a signal ends crane (GitHub #1844), without a browser.
+        const end_fixture = b.addExecutable(.{
+            .name = "cli_end_fixture",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tests/cli/end_fixture.zig"),
+                .target = target,
+                .optimize = .ReleaseSafe,
+                .link_libc = true,
+                .imports = &.{
+                    .{ .name = "orderly_end", .module = b.createModule(.{ .root_source_file = b.path("tools/orderly_end.zig"), .target = target, .optimize = .ReleaseSafe }) },
+                },
+            }),
+        });
         const cli_fixtures_options = b.addOptions();
+        cli_fixtures_options.addOptionPath("end_fixture", end_fixture.getEmittedBin());
         cli_fixtures_options.addOptionPath("crash_fixture", crash_fixtures[0].getEmittedBin());
         cli_fixtures_options.addOptionPath("stripped_crash_fixture", crash_fixtures[1].getEmittedBin());
         cli_fixtures_options.addOptionPath("crash_lines", crash_lines_exe.getEmittedBin());
