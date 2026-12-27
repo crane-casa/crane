@@ -8605,6 +8605,34 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_realm_global_module }), "tools-lint_realm_global", null).step);
 
     // ========================================================================
+    // LINT: a new `inline fn` says why it must be one
+    // ========================================================================
+    // A Debug build pays for each call of one, and gains nothing by it
+    // (GitHub #1813). tools/lint_inline.zig counts them for each file of src/
+    // against tools/inline_baseline.txt, which only goes down (`-- --update`;
+    // `-- --list` prints every one). A function that is inline for its speed
+    // alone is `callconv(hot)` (src/base/invariant.zig); one that must be
+    // inline has a line `// inline: <why>` above it.
+    const lint_inline_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_inline.zig"),
+        // Build-time tool: runs on the host, as codegen does.
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const lint_inline_exe = b.addExecutable(.{ .name = "lint_inline", .root_module = lint_inline_module });
+    const lint_inline = b.addRunArtifact(lint_inline_exe);
+    // It reads src/ and the baseline, which the build graph does not track.
+    lint_inline.has_side_effects = true;
+    lint_inline.setCwd(b.path("."));
+    lint_inline.addPassthruArgs();
+    b.step("lint-inline", "Fail when a file of src/ has more `inline fn` than its baseline without a line `// inline: <why>` above (-- --update after making some plain, -- --list to see them)").dependOn(&lint_inline.step);
+    const lint_inline_check = b.addRunArtifact(lint_inline_exe);
+    lint_inline_check.has_side_effects = true;
+    lint_inline_check.setCwd(b.path("."));
+    lints_step.dependOn(&lint_inline_check.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_inline_module }), "tools-lint_inline", null).step);
+
+    // ========================================================================
     // LINT: a construction that fails frees its object whole
     // ========================================================================
     // WebIDL 3.7.1 makes the object, then runs the constructor steps with it
