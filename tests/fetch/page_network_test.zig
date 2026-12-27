@@ -657,3 +657,34 @@ test "many transfers at once, some of them cancelled at random, and each that en
     }
     try await_("the relay to forget them", rig.relay, nothingUnderWay);
 }
+
+test "the threads of a page's process, its window's and its workers', ask at once, and each is answered" {
+    var rig: Rig = undefined;
+    try rig.init(.{});
+    defer rig.deinit();
+    const Asker = struct {
+        rig: *Rig,
+        /// Those that were answered as they are to be: nothing has a network here.
+        answered: u32 = 0,
+
+        fn run(self: *@This()) void {
+            var request = get("http://127.0.0.1:1/");
+            request.offline = true;
+            for (0..1500) |_| {
+                var ended: network.scheduler.StreamClient.Ended = .{ .at_ns = 0, .requests_sent = 0 };
+                if (self.rig.channel.sendAndWait(&request, null, &ended)) |response| {
+                    var its = response;
+                    its.deinit();
+                } else |err| if (err == error.NetworkUnreachable) {
+                    self.answered += 1;
+                }
+            }
+        }
+    };
+    var askers: [4]Asker = @splat(.{ .rig = &rig });
+    var threads: [askers.len]std.Thread = undefined;
+    for (&threads, &askers) |*thread, *asker| thread.* = try .spawn(.{}, Asker.run, .{asker});
+    for (threads) |thread| thread.join();
+    try testing.expectEqual(ipc.End.open, rig.browser_end.ended.load(.acquire));
+    for (askers) |asker| try testing.expectEqual(1500, asker.answered);
+}
