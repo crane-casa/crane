@@ -134,6 +134,8 @@ pub const Painter = struct {
     }
 
     fn replacedContents(self: *Painter, index: Index) Error!void {
+        // CSS Contain 2 4: "the element skips its contents", a picture's and a frame's too.
+        if (self.tree.get(index).style.content_visibility_hidden) return;
         try self.decorate(index, .contents);
         if (self.tree.get(index).replaced.isControl()) try self.controlText(index);
     }
@@ -222,7 +224,17 @@ pub const Painter = struct {
         // (An anonymous box is no element: nothing is seen of it, but for a picture in what is generated, and the sign for one that is not there.)
         if (box.node.id == 0) return if (box.replaced == .image) self.generatedPicture(index) else if (box.out_of_flow.isFloat()) self.sign(index);
         try self.decorate(index, .box);
-        if (box.style.display.list_item) try self.marker(index);
+        if (box.style.display.list_item) {
+            // (It is in the item, whose clip leaves nothing of one that stands beside it.)
+            if (scroll_mod.shows(self.tree, index, self.tree.sizeOf(index)) != null and box.parent != box_tree.none) {
+                const held = try self.under(index);
+                const all = try self.scratch().alloc(Held, held.len + 1);
+                @memcpy(all[0..held.len], held);
+                all[held.len] = .{ .kind = .clip, .box = index };
+                try self.open(all);
+            }
+            try self.marker(index);
+        }
         if (self.tree.columns.getPtr(index)) |kept| {
             var gaps: std.ArrayList(Rect) = .empty;
             try kept.gaps(self.scratch(), &gaps);
@@ -379,6 +391,7 @@ pub const Painter = struct {
             .box = place,
             .border = box.border(),
             .padding = box.padding,
+            .margin = box.margin,
             .whole = piece.whole,
             .begins = piece.begins,
             .ends = piece.ends,
@@ -520,11 +533,38 @@ pub const Painter = struct {
         return self.to.add(.projection, out);
     }
 
+    /// Of a box in several columns: what is in one of them is seen as far as the piece of the box there goes (CSS Fragmentation 3 5.4, "the box is sliced").
+    noinline fn addClipOfPieces(self: *Painter, index: Index, shows: *const scroll_mod.Shows, pieces: []const Rect) Error!void {
+        const size = self.tree.sizeOf(index);
+        const places = try fragments.placesOf(self.tree, self.frame, index, self.scratch());
+        const count = @min(places.len, pieces.len);
+        try self.to.beginPath();
+        // (How far down the box each begins.)
+        var before: f64 = 0;
+        for (places[0..count]) |place| {
+            // A side that it was cut at is no edge of the box.
+            const above = @max(0, shows.edges.top - before);
+            const below = @max(0, before + place.height - shows.edges.bottom);
+            const clips_down = shows.edges.top != -std.math.inf(f64) or shows.edges.bottom != std.math.inf(f64);
+            const left = @max(place.x + shows.edges.left, self.canvas.x - 1);
+            const right = @min(place.x + place.width - @min(size.width - shows.edges.right, place.width), self.canvas.x + self.canvas.width + 1);
+            const top = if (clips_down) place.y + above else self.canvas.y - 1;
+            const bottom = if (clips_down) place.y + place.height - below else self.canvas.y + self.canvas.height + 1;
+            before += place.height;
+            if (right <= left or bottom <= top) continue;
+            const corners = [4][2]f64{ .{ left, top }, .{ right, top }, .{ right, bottom }, .{ left, bottom } };
+            for (corners, 0..) |corner, i| if (i == 0) try self.to.moveTo(number(corner[0]), number(corner[1])) else try self.to.lineTo(number(corner[0]), number(corner[1]));
+            try self.to.close();
+        }
+        try self.to.add(.clip_path, .{ .path = try self.to.endPath() });
+    }
+
     fn addClip(self: *Painter, index: Index) Error!void {
         const size = self.tree.sizeOf(index);
         const shows = scroll_mod.shows(self.tree, index, size).?;
         const place = try self.placeOf(index);
         const above, _ = self.tree.captionsOf(index);
+        if (self.tree.piecesOf(index)) |pieces| return self.addClipOfPieces(index, &shows, pieces);
         // An axis on which it clips nothing ends where the canvas does.
         const left = @max(place.x + shows.edges.left, self.canvas.x - 1);
         const top = @max(place.y - above + shows.edges.top, self.canvas.y - 1);

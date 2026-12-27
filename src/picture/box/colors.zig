@@ -18,6 +18,12 @@ pub fn of(rgba: Rgba) dl.Color {
 
 /// The used value of a longhand that is a colour.
 pub fn used(style: *const ComputedStyle, longhand: Longhand) dl.Color {
+    const value = style.get(longhand);
+    // One that is made of `currentcolor`, a mixture or a color that begins with it, is made of this element's (CSS Color 5 2, 4.1: such a color inherits as it is said).
+    if (value == .color and value.color != .current and value.color.absolute() == null) if (style.resolvedColor(longhand, style.allocator)) |resolved| {
+        defer resolved.release();
+        if (resolved.absolute()) |rgba| return of(rgba);
+    } else |_| {};
     return of(style.usedColor(longhand));
 }
 

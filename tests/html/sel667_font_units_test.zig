@@ -102,7 +102,7 @@ fn laterFont() !void {
         // A box without a text has the font loaded that a length of it is made of (CSS Fonts 4 5.1).
         \\const bare = document.createElement('style'); bare.textContent = `@font-face { font-family: bare; ${src} } @font-face { font-family: idle; ${src} }`; document.head.append(bare);
         \\const q = make(document.body, 'font: 100px bare, Arial; width: 1ch'); make(document.body, 'font: 100px idle; width: 10px'); for (let n = 0; n < 50 && getComputedStyle(q).width !== '100px'; n++) await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
-        \\step('without a text', getComputedStyle(q).width, '100px'); if ([...document.fonts].map((f) => f.family + ' ' + f.status).join(', ') !== 'bare loaded, idle unloaded') off.push([...document.fonts].map((f) => f.family + ' ' + f.status).join(', '));
+        \\step('without a text', getComputedStyle(q).width, '100px'); if ([...document.fonts].map((f) => f.family + ' ' + f.status).join(', ') !== 'bare loaded, idle unloaded, greek loaded') off.push([...document.fonts].map((f) => f.family + ' ' + f.status).join(', '));
     );
 }
 

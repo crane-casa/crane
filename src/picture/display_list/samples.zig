@@ -496,7 +496,7 @@ fn sheets(b: *Builder) Error!void {
     try b.add(.fill_rect, .{ .rect = .of(60, 60, 30, 30), .paint = plain(red) });
     try b.pop();
     try b.add(.fill_rect, .{ .rect = .of(110, 60, 30, 30), .paint = plain(red) });
-    try b.add(.layer, .{ .bounds = .of(115, 65, 20, 20), .backdrop_filters = try b.filtersOf(&.{.{ .kind = .color_matrix, .numbers = .{ -1, 0, 0, 0, 1, 0, -1, 0, 0, 1, 0, 0, -1, 0, 1, 0, 0, 0, 1, 0 } }}) });
+    try b.add(.layer, .{ .bounds = .of(115, 65, 20, 20), .behind = .{ .rect = .of(115, 65, 20, 20) }, .backdrop_filters = try b.filtersOf(&.{.{ .kind = .color_matrix, .numbers = .{ -1, 0, 0, 0, 1, 0, -1, 0, 0, 1, 0, 0, -1, 0, 1, 0, 0, 0, 1, 0 } }}) });
     try b.pop();
 }
 

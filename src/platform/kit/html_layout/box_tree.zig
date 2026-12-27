@@ -964,6 +964,8 @@ pub const Tree = struct {
     /// What of each box is trimmed (text_trim.zig), in a tree that has `text-box-trim` anywhere: nothing for one that is not in it.
     trims: std.AutoHashMapUnmanaged(Index, text_trim.Sides) = .empty,
     has_trims: bool = false,
+    /// Some box is a run-in (`Builder.runIn`): it may stand in a box that its element is not in, so such a tree is made as a whole for every change.
+    has_run_ins: bool = false,
     breaks_columns: bool = false,
     /// Some box is such a container since the last layout, or is none any more: how many are around another one is asked again (`columns.Kept.around`).
     containers_moved: bool = false,
@@ -1255,6 +1257,7 @@ pub const Tree = struct {
         for (self.grid_lines.values()) |*lines| lines.deinit(allocator);
         self.grid_lines.clearRetainingCapacity();
         self.trims.clearRetainingCapacity();
+        self.has_run_ins = false;
         self.clearColumns(allocator);
         // (`has_columns` stays: the layout that is made now may have them in a size container, which
         // is looked into later, and would be thrown away for them once more: incremental.zig.)
@@ -1836,6 +1839,7 @@ pub const Tree = struct {
             self.containers_moved = true;
         }
         if (style.text_box.trims_start or style.text_box.trims_end) self.has_trims = true;
+        if (style.display.box == .normal and style.display.outer == .run_in) self.has_run_ins = true;
         if (style.column_span or style.break_before != .auto or style.break_after != .auto) self.breaks_columns = true;
         if (style.column_span) {
             const kept = try self.across.getOrPut(allocator, index);
@@ -3569,6 +3573,7 @@ pub const Builder = struct {
         if (box.kind == .text or box.kind == .line_break or box.replaced != .no) return;
         if (box.html_role == .fieldset) tree.raiseLegend(index);
         if (box.part().isTabular()) return self.fixupTable(index);
+        if (tree.has_run_ins and box.isFrame() and !box.isItemContainer()) try self.runIn(index);
         var shape = shapeOf(tree, index);
         if (shape.has_part) {
             try self.wrapParts(index);
@@ -3576,6 +3581,61 @@ pub const Builder = struct {
         }
         if (tree.get(index).isFrame() and shape.has_inline and (shape.has_block or tree.get(index).isItemContainer())) try self.wrapInlineRuns(index);
         setLevelShape(tree, index);
+    }
+
+    /// `display: run-in` of the children of `index` (CSS 2.1 of 2009, 9.2.3; CSS Display 4 2.1 has the same in other words): "1. If the run-in box contains a block box, the run-in box becomes a block
+    /// box. 2. If a sibling block box (that does not float and is not absolutely positioned) follows the run-in box, the run-in box becomes the first inline box of the block box. A run-in cannot run
+    /// in to a block that already starts with a run-in or that itself is a run-in. 3. Otherwise, the run-in box becomes a block box."
+    ///
+    /// (Chrome 160, Firefox 162 and Safari 27.3 have none of it. `display: run-in` is no declaration there.)
+    noinline fn runIn(self: *Builder, index: Index) Allocator.Error!void {
+        const tree = self.tree;
+        const kids = try self.takeChildren(index);
+        const gone = try self.reader.scratch.alloc(bool, kids.len);
+        @memset(gone, false);
+        var i = kids.len;
+        while (i != 0) {
+            i -= 1;
+            if (!isRunIn(tree.get(kids[i])) or !tree.get(kids[i]).inFlow() or tree.get(kids[i]).kind != .inline_box) continue;
+            const into = if (holdsBlock(tree, kids[i])) none else for (kids[i + 1 ..], gone[i + 1 ..]) |next, is_gone| {
+                if (is_gone or !tree.get(next).inFlow() or self.collapsibleWhiteSpace(next, false)) continue;
+                break if (takesRunIn(tree, next)) next else none;
+            } else none;
+            if (into == none) {
+                tree.get(kids[i]).kind = .block;
+                continue;
+            }
+            gone[i] = true;
+            // The lines of what else is in it begin with this.
+            const first = tree.get(into).first_child;
+            const lines = if (first != none and tree.get(first).kind == .anonymous_block) first else into;
+            const own = try self.takeChildren(lines);
+            tree.link(lines, kids[i]);
+            for (own) |child| tree.link(lines, child);
+            if (lines == into) try self.fixupLevel(into);
+        }
+        for (kids, gone) |kid, is_gone| if (!is_gone) tree.link(index, kid);
+    }
+
+    fn isRunIn(box: *const Box) bool {
+        return box.kind != .text and box.node.id != 0 and box.style.display.box == .normal and box.style.display.outer == .run_in and box.style.display.inner == .flow;
+    }
+
+    fn holdsBlock(tree: *const Tree, index: Index) bool {
+        var it = tree.children(index);
+        while (it.next()) |child| {
+            const box = tree.get(child);
+            if (box.inFlow() and (box.isBlockLevel() or box.kind == .inline_box and holdsBlock(tree, child))) return true;
+        }
+        return false;
+    }
+
+    fn takesRunIn(tree: *const Tree, index: Index) bool {
+        const box = tree.get(index);
+        if (box.kind != .block or box.replaced != .no or box.node.id == 0 or isRunIn(box) or box.style.display.inner != .flow or box.html_role == .fieldset or box.html_role.isButton()) return false;
+        var first = box.first_child;
+        if (first != none and tree.get(first).kind == .anonymous_block) first = tree.get(first).first_child;
+        return first == none or !isRunIn(tree.get(first));
     }
 
     const Shape = struct {

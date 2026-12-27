@@ -73,6 +73,7 @@ pub const Bands = struct {
     area: Area,
     /// What a backdrop filter brings in may be outside of the picture: then a larger one is drawn, and its middle taken. So much larger on each side.
     margin: usize,
+    has_backdrops: bool,
     /// How many rows are made at a time, and how many are made already.
     rows: u32,
     made: u32 = 0,
@@ -88,7 +89,7 @@ pub const Bands = struct {
         const reach = try reachOf(allocator, list, area.scale);
         const at_once = if (reach.behind != 0 or reach.own != 0) area.height else @min(rows, area.height);
         const bytes = try allocator.alloc(u8, (area.width + 2 * reach.behind) * (at_once + 2 * reach.behind) * 4);
-        return .{ .allocator = allocator, .list = list, .area = area, .margin = reach.behind, .rows = at_once, .bytes = bytes, .masks = .init(allocator, most_of_masks) };
+        return .{ .allocator = allocator, .list = list, .area = area, .margin = reach.behind, .has_backdrops = reach.has_backdrops, .rows = at_once, .bytes = bytes, .masks = .init(allocator, most_of_masks) };
     }
 
     pub fn deinit(self: *Bands) void {
@@ -112,6 +113,7 @@ pub const Bands = struct {
             var on: Canvas = try .init(self.allocator, .{ .pixels = own, .width = @intCast(width), .height = @intCast(height) });
             defer on.deinit();
             on.margin = @intCast(self.margin);
+            on.has_backdrops = self.has_backdrops;
             const more: f64 = @floatFromInt(self.margin);
             const above: f64 = @floatFromInt(self.made);
             on.setMatrix(&.{ .m = .{ area.scale, 0, more - area.x * area.scale, 0, area.scale, more - area.y * area.scale - above, 0, 0, 1 } });
@@ -136,30 +138,37 @@ fn around(list: *const dl.List, filters: []const dl.Filter, matrix: *const Matri
 }
 
 /// How far around the picture its backdrop filters look, and around itself the filters of a sheet, in pixels: nowhere with most lists.
-fn reachOf(allocator: Allocator, list: *const dl.List, scale: f64) Allocator.Error!struct { behind: usize = 0, own: usize = 0 } {
+fn reachOf(allocator: Allocator, list: *const dl.List, scale: f64) Allocator.Error!struct { behind: usize = 0, own: usize = 0, has_backdrops: bool = false } {
     const t = &list.tables;
     for (t.layer) |*layer| {
         if (layer.backdrop_filters.len != 0 or layer.filters.len != 0) break;
     } else return .{};
     var behind: i32 = 0;
     var its_own: i32 = 0;
-    var outer: std.ArrayList(Matrix) = .empty;
+    const has_backdrops = for (t.layer) |*layer| {
+        if (layer.backdrop_filters.len != 0) break true;
+    } else false;
+    // (What a filter of a sheet asks for, a backdrop filter on that sheet is asked for too.)
+    const Level = struct { matrix: Matrix, more: i32 };
+    var outer: std.ArrayList(Level) = .empty;
     defer outer.deinit(allocator);
-    var now: Matrix = .{ .m = .{ scale, 0, 0, 0, scale, 0, 0, 0, 1 } };
+    var now: Level = .{ .matrix = .{ .m = .{ scale, 0, 0, 0, scale, 0, 0, 0, 1 } }, .more = 0 };
     for (list.commandsOf(list.main)) |command| {
         if (command.op.holds()) try outer.append(allocator, now);
         switch (list.item(command)) {
-            .transform => |m| now = now.multiply(&.of(m.*)),
-            .projection => |p| now = now.multiply(&.projection(p)),
+            .transform => |m| now.matrix = now.matrix.multiply(&.of(m.*)),
+            .projection => |p| now.matrix = now.matrix.multiply(&.projection(p)),
             .layer => |layer| {
-                behind = @max(behind, around(list, dl.some(t.filters, layer.backdrop_filters), &now));
-                its_own = @max(its_own, around(list, dl.some(t.filters, layer.filters), &now));
+                const own = around(list, dl.some(t.filters, layer.filters), &now.matrix);
+                now.more +|= own;
+                if (layer.backdrop_filters.len != 0) behind = @max(behind, now.more +| around(list, dl.some(t.filters, layer.backdrop_filters), &now.matrix));
+                its_own = @max(its_own, own);
             },
             .pop => now = outer.pop().?,
             else => {},
         }
     }
-    return .{ .behind = @intCast(@min(behind, 512)), .own = @intCast(its_own) };
+    return .{ .behind = @intCast(@min(behind, 512)), .own = @intCast(its_own), .has_backdrops = has_backdrops };
 }
 
 test {

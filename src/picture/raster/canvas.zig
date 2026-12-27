@@ -172,6 +172,8 @@ pub const Canvas = struct {
     letter: glyphs.Outline = .{},
     /// So many pixels more has every sheet around what is seen of it: for backdrop filters on it, which bring in what is beside them.
     margin: i32 = 0,
+    /// Whether what is drawn has a backdrop filter, for which some sheets are alone (`dl.Layer.BackdropRoot`).
+    has_backdrops: bool = false,
     /// A row of what the clip leaves of a mask, and one of a paint's colours.
     amounts: []u8 = &.{},
     colors: []Pixel = &.{},
@@ -319,6 +321,7 @@ pub const Canvas = struct {
 
     /// What comes is drawn on a sheet of its own, until the `restore` that goes with this. The filters are borrowed until then.
     pub fn beginLayer(self: *Canvas, how: *const sheets.How) Allocator.Error!void {
+        if (how.root == .alone and !self.has_backdrops) return self.save();
         const clip = self.now.clip;
         const matrix = &self.now.matrix;
         const bounds = Box.ofRect(&how.bounds, matrix).wider(1, 1);
@@ -326,30 +329,50 @@ pub const Canvas = struct {
         var box = sheets.neededFor(how.list, how.filters, matrix, clip.box).wider(self.margin, self.margin).within(bounds);
         // (A shadow that falls so far that all between it and what throws it is larger than any page has nothing to fall from.)
         if (box.width() * box.height() > most_of_sheet) box = clip.box.within(bounds);
-        if (how.backdrop.len != 0) try self.filterUnder(how);
+        const behind: ?Sheet = if (how.backdrop.len != 0) try self.behindOf(how, box) else null;
+        defer if (behind) |sheet| self.allocator.free(sheet.pixels);
         try self.save();
         errdefer self.now = self.stack.pop().?;
         try self.makeRoom(box.width());
         const own = try pixels.alloc(self.allocator, box.width() * box.height());
+        errdefer self.allocator.free(own);
         pixels.set(own, 0);
         self.now.layer = .{ .how = how.*, .clip = clip, .under = self.now.sheet, .matrix = matrix.* };
         self.now.sheet = .{ .box = box, .pixels = own };
         self.now.owns_pixels = true;
         self.now.clip = .{ .box = box };
+        if (behind) |sheet| {
+            const tiles: Tiles = .{ .pixels = sheet.pixels, .box = sheet.box, .repeats = false };
+            self.scan.begin(sheet.box);
+            try self.addRoundRect(&how.behind, .snapped);
+            var brush: Brush = .{ .canvas = self, .source = .{ .instead = &tiles }, .amount = amountOf(1) };
+            try self.scan.finish(.nonzero, &brush);
+        }
     }
 
-    /// What is under a sheet to come changes, within its bounds and the clip.
-    fn filterUnder(self: *Canvas, how: *const sheets.How) Allocator.Error!void {
-        const box = self.seen(&how.bounds);
-        if (box.isEmpty()) return;
-        const other = try sheets.behind(self.allocator, how.list, &self.now.sheet, how.backdrop, &self.now.matrix, box);
-        defer self.allocator.free(other.pixels);
-        const tiles: Tiles = .{ .pixels = other.pixels, .box = other.box, .repeats = false };
-        self.scan.begin(box);
-        try self.addRoundRect(&.{ .rect = how.bounds }, .snapped);
-        // (As far as the sheet itself is seen: Filter Effects 2.)
-        var own: Brush = .{ .canvas = self, .source = .{ .instead = &tiles }, .amount = amountOf(how.opacity) };
-        return self.scan.finish(.nonzero, &own);
+    /// What is behind a sheet to come, which is of `sheet`, its backdrop filters done to it; null where nothing of that is seen.
+    fn behindOf(self: *Canvas, how: *const sheets.How, sheet: Box) Allocator.Error!?Sheet {
+        const rect = &how.behind.rect;
+        const whole = self.onPixels(&.{ .rect = rect.* }, .snapped) orelse Box.ofRect(rect, &self.now.matrix);
+        // The sheets that it looks at, from the one that it lies on to that of the root.
+        var under: std.ArrayList(Sheet) = .empty;
+        defer under.deinit(self.allocator);
+        try under.append(self.allocator, self.now.sheet);
+        var state = &self.now;
+        var i = self.stack.items.len;
+        while (true) {
+            if (state.layer) |*layer| {
+                if (layer.how.root != .passes) break;
+                try under.append(self.allocator, layer.under);
+            }
+            if (i == 0) break;
+            i -= 1;
+            state = &self.stack.items[i];
+        }
+        const all = whole.within(under.items[under.items.len - 1].box);
+        const box = all.within(sheet);
+        if (box.isEmpty() or all.width() * all.height() > most_of_sheet) return null;
+        return try sheets.behind(self.allocator, how.list, under.items, all, how.backdrop, &self.now.matrix, box);
     }
 
     fn finishLayer(self: *Canvas, layer: *const sheets.Layer) Allocator.Error!void {

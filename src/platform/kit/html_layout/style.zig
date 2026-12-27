@@ -184,7 +184,8 @@ pub fn sameStyle(a: *const LayoutStyle, b: *const LayoutStyle) bool {
 fn sameGrid(one: ?*const LayoutGrid, other: ?*const LayoutGrid) bool {
     const a = one orelse return other == null;
     const b = other orelse return false;
-    if (a.area_columns != b.area_columns or a.area_rows != b.area_rows or a.area_count != b.area_count or a.by_columns != b.by_columns or a.dense != b.dense) return false;
+    if (a.area_columns != b.area_columns or a.area_rows != b.area_rows or a.area_count != b.area_count or a.by_columns != b.by_columns or a.dense != b.dense or
+        a.lanes != b.lanes or a.fill_reverse != b.fill_reverse or a.track_reverse != b.track_reverse or a.packs != b.packs or !std.meta.eql(a.tolerance, b.tolerance)) return false;
     for ([_]*const LayoutTracks{ &a.columns, &a.rows }, [_]*const LayoutTracks{ &b.columns, &b.rows }) |x, y| {
         if (x.repeat_first != y.repeat_first or x.repeat_count != y.repeat_count or x.fits != y.fits or x.subgrid != y.subgrid) return false;
         if (!sameItems(x.explicit(), y.explicit()) or !sameItems(x.implicit(), y.implicit()) or !sameItems(x.lineNames(), y.lineNames())) return false;
@@ -206,7 +207,7 @@ fn sameItems(a: anytype, b: @TypeOf(a)) bool {
 /// A copy of `grid`, all of it, for who keeps the style: `freeGrid` lets it go.
 pub fn copyGrid(allocator: std.mem.Allocator, grid: *const LayoutGrid) std.mem.Allocator.Error!*const LayoutGrid {
     const copy = try allocator.create(LayoutGrid);
-    copy.* = .{ .area_columns = grid.area_columns, .area_rows = grid.area_rows, .by_columns = grid.by_columns, .dense = grid.dense };
+    copy.* = .{ .area_columns = grid.area_columns, .area_rows = grid.area_rows, .by_columns = grid.by_columns, .dense = grid.dense, .lanes = grid.lanes, .fill_reverse = grid.fill_reverse, .track_reverse = grid.track_reverse, .packs = grid.packs, .tolerance = grid.tolerance };
     errdefer freeGrid(allocator, copy);
     for ([_]*LayoutTracks{ &copy.columns, &copy.rows }, [_]*const LayoutTracks{ &grid.columns, &grid.rows }) |to, from| {
         to.repeat_first = from.repeat_first;
@@ -298,7 +299,7 @@ pub fn hashStyle(style: *const LayoutStyle) u64 {
     if (style.step_count == 0 and style.grid == null and style.placement == null and style.picture_count == 0) return values;
     var hasher = std.hash.Wyhash.init(values);
     if (style.grid) |grid| {
-        std.hash.autoHash(&hasher, .{ grid.area_columns, grid.area_rows, grid.by_columns, grid.dense });
+        std.hash.autoHash(&hasher, .{ grid.area_columns, grid.area_rows, grid.by_columns, grid.dense, grid.lanes, grid.fill_reverse, grid.track_reverse, grid.packs, grid.tolerance.kind, @as(u64, @bitCast(grid.tolerance.px)), @as(u64, @bitCast(grid.tolerance.percent)) });
         for ([_]*const LayoutTracks{ &grid.columns, &grid.rows }) |tracks| {
             std.hash.autoHash(&hasher, .{ tracks.repeat_first, tracks.repeat_count, tracks.fits, tracks.subgrid, tracks.track_count, tracks.automatic_count });
             for ([_][]const platform.LayoutTrack{ tracks.explicit(), tracks.implicit() }) |list| for (list) |*track| {

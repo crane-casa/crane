@@ -7,6 +7,8 @@ const Allocator = std.mem.Allocator;
 const Error = bytes.Error || Allocator.Error;
 const u16At = bytes.u16At;
 const u32At = bytes.u32At;
+const Feature = @import("substitutes.zig").Feature;
+const isOff = @import("substitutes.zig").isOff;
 
 pub const Ligature = struct { glyph: u16, count: usize };
 
@@ -17,7 +19,8 @@ pub const Ligatures = struct {
     /// (No text font has more than ten.)
     const most = 256;
 
-    pub fn of(allocator: Allocator, gsub: []const u8) Error!Ligatures {
+    /// `asked`: the features that a style says something of (substitutes.zig).
+    pub fn of(allocator: Allocator, gsub: []const u8, asked: []const Feature) Error!Ligatures {
         var lookups: [most]u16 = undefined;
         var count: usize = 0;
         const language = try languageOf(gsub) orelse return .{};
@@ -27,8 +30,10 @@ pub const Ligatures = struct {
             const which = if (i == 0) try u16At(language, 2) else try u16At(language, 4 + 2 * i);
             if (which == 0xFFFF) continue;
             const record = try bytes.some(features, 2 + 6 * @as(usize, which), 6);
-            const is_ours = for ([_]*const [4]u8{ "rlig", "liga", "clig" }) |name| {
-                if (std.mem.eql(u8, record[0..4], name)) break true;
+            const name = record[0..4];
+            const is_plain = std.mem.eql(u8, name, "liga") or std.mem.eql(u8, name, "clig");
+            const is_ours = std.mem.eql(u8, name, "rlig") or (is_plain and !isOff(asked, name)) or for (asked) |*feature| {
+                if (std.mem.eql(u8, &feature.tag, name)) break feature.value != 0 and !isOff(asked, name);
             } else false;
             if (!is_ours) continue;
             const its = try bytes.from(features, try u16At(record, 4));
@@ -71,7 +76,7 @@ pub const Ligatures = struct {
     }
 
     /// Latin's own, or what the font has for every script.
-    fn languageOf(gsub: []const u8) bytes.Error!?[]const u8 {
+    pub fn languageOf(gsub: []const u8) bytes.Error!?[]const u8 {
         const scripts = try bytes.from(gsub, try u16At(gsub, 4));
         var own: ?usize = null;
         var other: ?usize = null;
@@ -120,7 +125,7 @@ pub const Ligatures = struct {
     }
 
     /// The place of a letter in a coverage table.
-    fn covered(table: []const u8, letter: u16) bytes.Error!?usize {
+    pub fn covered(table: []const u8, letter: u16) bytes.Error!?usize {
         const is_runs = switch (try u16At(table, 0)) {
             1 => false,
             2 => true,

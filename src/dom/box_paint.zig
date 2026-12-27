@@ -55,6 +55,8 @@ pub const Picturing = struct {
     images: std.AutoHashMapUnmanaged(*const anyopaque, ?u32) = .empty,
     /// The files that are drawings, read.
     drawings: std.AutoArrayHashMapUnmanaged(*const available_images.Encoded, *DrawingFile) = .empty,
+    /// Those that a style names with an element of them, which is no mask: each is a picture as well.
+    named: std.AutoHashMapUnmanaged(*const svg_resources.Resource, *DrawingFile) = .empty,
     waits: bool = false,
     /// The pictures that files bring with them, by the element that has each: held.
     brought: std.AutoHashMapUnmanaged(*const anyopaque, ?*available_images.Image) = .empty,
@@ -68,6 +70,8 @@ pub const Picturing = struct {
     /// Lets go of the documents that it read.
     pub fn deinit(self: *Picturing) void {
         for (self.drawings.values()) |file| file.document.release();
+        var named = self.named.valueIterator();
+        while (named.next()) |file| file.*.document.release();
         var pictures = self.brought.valueIterator();
         while (pictures.next()) |picture| if (picture.*) |own| own.release();
         var it = self.counted.valueIterator();
@@ -86,6 +90,19 @@ pub const Picturing = struct {
             self.waits = true;
         }
         return if (entry.value_ptr.*.document.get() != null) entry.value_ptr.* else null;
+    }
+
+    /// `resource`, a document that a style of `owner`'s page names an element of, as a picture.
+    fn namedFile(self: *Picturing, resource: *const svg_resources.Resource, owner: *Instance) error{OutOfMemory}!*const DrawingFile {
+        const entry = try self.named.getOrPut(self.keep, resource);
+        if (!entry.found_existing) {
+            errdefer _ = self.named.remove(resource);
+            const own = try self.keep.create(DrawingFile);
+            own.* = .{ .file = null, .owner = owner, .is_read = true };
+            own.document.set(resource.parsed.get());
+            entry.value_ptr.* = own;
+        }
+        return entry.value_ptr.*;
     }
 
     /// The picture in the `data:` address of `element`, an image element of a drawing that is a file, or whose picture is not there yet. BORROWED.
@@ -119,7 +136,8 @@ pub const Picturing = struct {
     }
 
     pub const DrawingFile = struct {
-        file: *const available_images.Encoded,
+        /// Null: somebody else read it.
+        file: ?*const available_images.Encoded,
         owner: *Instance,
         is_read: bool = false,
         document: node_holds.RefHold = .{},
@@ -134,7 +152,7 @@ pub const Picturing = struct {
 
         fn read(context: ?*anyopaque) void {
             const self: *DrawingFile = @ptrCast(@alignCast(context.?));
-            _ = svg_resources.parseDocument(self.owner.ctx.allocator, self.owner, self.owner.ctx, self.file.bytes, self.file.mime, "about:blank", &self.document) catch {};
+            _ = svg_resources.parseDocument(self.owner.ctx.allocator, self.owner, self.owner.ctx, self.file.?.bytes, self.file.?.mime, "about:blank", &self.document) catch {};
         }
     };
 
@@ -220,25 +238,31 @@ pub const Asked = struct {
         box.is_cut = if (what.on_lines) .{ false, !what.ends, false, !what.begins } else .{ !what.begins, false, !what.ends, false };
         box.window = rectOf(what.viewport);
         if (what.scrolled.width > 0) box.scrolled = rectOf(what.scrolled);
-        return .{ .style = style, .box = box, .to = self.to, .scratch = self.scratch, .gap = rectOf(what.gap), .has_edges = what.has_edges, .pictures = .{ .context = @constCast(self), .find = findPicture, .draw = drawPicture }, .filters = .{ .context = self, .find = findFilter } };
+        return .{ .style = style, .box = box, .to = self.to, .scratch = self.scratch, .gap = rectOf(what.gap), .has_edges = what.has_edges, .pictures = .{ .context = @constCast(self), .find = findPicture, .draw = drawPicture }, .filters = .{ .context = self, .find = findFilter }, .masks = .{ .context = self, .find = findMask, .draw = drawMask } };
     }
 
     fn findPicture(context: ?*anyopaque, url: *const css.style_values.ResourceUrl, to: *dl.Builder) box_picture.Error!?box_picture.Picture {
         const self: *const Asked = @ptrCast(@alignCast(context.?));
         const document = documentOf(self.node) orelse return null;
-        const its = resource_loading.pictureOf(document, url.*) orelse return null;
+        const its = resource_loading.pictureOf(document, url.*) orelse {
+            const file = try self.picturing.namedFile(resource_loading.documentOf(document, url) orelse return null, document);
+            return drawn(file);
+        };
         const size = &its.size.metadata;
         if (its.size.vector) {
-            const file = try self.picturing.drawingFile(its.encoded, document) orelse return null;
-            // What its root says (SVG 2 7.12), which the image that a script reads has rounded and filled up.
-            const root = file.root() orelse return null;
-            const natural = layout_source.drawingsSize(root.registeredInstance() orelse return null);
-            return .{ .width = if (natural.has_width) natural.width else null, .height = if (natural.has_height) natural.height else null, .ratio = if (natural.ratio > 0) natural.ratio else null, .what = .{ .drawing = file } };
+            return drawn(try self.picturing.drawingFile(its.encoded, document) orelse return null);
         }
         const image = try self.picturing.decoded(its.encoded, to) orelse return null;
         const width: f64 = @floatFromInt(size.width);
         const height: f64 = @floatFromInt(size.height);
         return .{ .width = width, .height = height, .ratio = if (height > 0) width / height else null, .what = .{ .pixels = .{ .image = image, .width = size.width, .height = size.height } } };
+    }
+
+    /// A picture that is a drawing, as large as its root says (SVG 2 7.12), which the image that a script reads has rounded and filled up.
+    fn drawn(file: *const Picturing.DrawingFile) ?box_picture.Picture {
+        const root = file.root() orelse return null;
+        const natural = layout_source.drawingsSize(root.registeredInstance() orelse return null);
+        return .{ .width = if (natural.has_width) natural.width else null, .height = if (natural.has_height) natural.height else null, .ratio = if (natural.ratio > 0) natural.ratio else null, .what = .{ .drawing = file } };
     }
 
     /// What a `filter` element that the box's style names does to it: in coordinates that begin in the corner of its border box, as in Chrome, Firefox and Safari.
@@ -258,6 +282,28 @@ pub const Asked = struct {
         }, filter) catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
     }
 
+    fn findMask(context: ?*const anyopaque, url: *const css.style_values.ResourceUrl) ?box_picture.Masks.Mask {
+        const self: *const Asked = @ptrCast(@alignCast(context.?));
+        return svg_picture.Painter.maskOf(bridge.getNodeBase(self.node) orelse return null, url);
+    }
+
+    /// What is in a `mask` element, for this box: its lengths are of the border box, as in Chrome, Firefox and Safari, whatever `mask-origin` says.
+    fn drawMask(context: ?*const anyopaque, element: *const anyopaque, to: *dl.Builder) box_picture.Error!void {
+        const self: *const Asked = @ptrCast(@alignCast(context.?));
+        return self.drawMaskAt(@ptrCast(@alignCast(@constCast(element))), to) catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
+    }
+
+    fn drawMaskAt(self: *const Asked, mask: *NodeBase, to: *dl.Builder) Error!void {
+        var of: Referenced = .{ .asked = self };
+        defer of.end();
+        if (!try of.begin(mask)) return;
+        const painter = &of.painter;
+        try to.add(.transform, .translation(number(painter.corner[0]), number(painter.corner[1])));
+        painter.corner = .{ 0, 0 };
+        try painter.maskContents(mask, of.box, of.viewport);
+        try to.pop();
+    }
+
     /// A drawing as an image, as large as `at` (SVG 2 2.6.4): a page of its own, which shows nothing beyond that.
     fn drawPicture(context: ?*anyopaque, of: *const anyopaque, to: *dl.Builder, at: dl.Rect) box_picture.Error!void {
         const self: *const Asked = @ptrCast(@alignCast(context.?));
@@ -273,9 +319,10 @@ pub fn paint(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
     const by = 1 / asked.zoom;
     var what = asked.what.*;
     for ([_]*platform.Rect{ &what.box, &what.whole, &what.viewport, &what.scrolled, &what.gap }) |rect| rect.* = .{ .x = rect.x * by, .y = rect.y * by, .width = rect.width * by, .height = rect.height * by };
-    for (&what.border, &what.padding) |*border, *padding| {
+    for (&what.border, &what.padding, &what.margin) |*border, *padding, *margin| {
         border.* *= by;
         padding.* *= by;
+        margin.* *= by;
     }
     var own = asked.*;
     own.what = &what;
@@ -315,10 +362,19 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
         .edge => try it.side(asked.what.side),
         .column_rule => try it.columnRule(),
         .group => {
+            it.is_root = asked.pseudo == null and isRootElement(asked.node);
+            var sheet: Referenced = .{ .asked = asked };
+            defer sheet.end();
+            if (try sheet.clipSheet(style)) it.cut = sheet.cut();
             const cut = try clip(asked, style);
             return cut + try it.group();
         },
-        .group_end => try it.endGroup(),
+        .group_end => {
+            var sheet: Referenced = .{ .asked = asked };
+            defer sheet.end();
+            if (try sheet.clipSheet(style)) it.cut = sheet.cut();
+            try it.endGroup();
+        },
     }
     return 0;
 }
@@ -362,6 +418,11 @@ fn canvas(asked: *const Asked, style: *const ComputedStyle) Error!void {
         return it.canvas(all);
     }
     return it.canvas(all);
+}
+
+fn isRootElement(element: *Instance) bool {
+    const parent = (bridge.getNodeBase(element) orelse return false).parent_node orelse return false;
+    return parent.node_type == NodeBase.DOCUMENT_NODE;
 }
 
 /// Whether the background of `element` is the page's, and so is not painted in its own box.
@@ -415,7 +476,10 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
     const is_object = data.name.is(.html, "object");
     const is_embed = data.name.is(.html, "embed");
     if (is_object or is_embed or data.name.is(.html, "iframe") or data.name.is(.html, "frame")) {
-        if (asked.picturing.documentIn(asked.node)) |document| return page(asked, style, document);
+        if (asked.picturing.documentIn(asked.node)) |document| {
+            if (is_object or is_embed) if (try embeddedDrawing(asked, style, document)) return;
+            return page(asked, style, document);
+        }
         const picture = if (is_object) image_sources.embeddedPicture(asked.node, .object) else if (is_embed) image_sources.embeddedPicture(asked.node, .embed) else null;
         return filePicture(asked, style, picture orelse return);
     }
@@ -507,6 +571,31 @@ fn documentOf(element: *Instance) ?*Instance {
     return if (node.documentIsLive()) node.documentInstance() else null;
 }
 
+/// A drawing in an object or an embed element, where its place is not all of the content box or its root has another size than that: "the width and height of the embedding" go before what its root
+/// says (SVG 2 8.6), and it is a replaced element with the size that its root says, for `object-fit` and `object-position`. False where it is as any page.
+///
+/// APPROXIMATION: the drawing's own viewport stays the content box for its scripts and its style sheets. (Firefox 162 has this; in Chrome 160 and Safari 27.3 the drawing stands in the corner.)
+fn embeddedDrawing(asked: *const Asked, style: *const ComputedStyle, document: *Instance) Error!bool {
+    const document_node = bridge.getNodeBase(document) orelse return false;
+    const root = document_node.firstElementChild() orelse return false;
+    const data = element_data.ofNode(root) orelse return false;
+    if (!data.name.is(.svg, "svg") or document_node.documentBits().foreign_objects_seen) return false;
+    const natural = layout_source.drawingsSize(root.registeredInstance() orelse return false);
+    const it = asked.styled(style);
+    var by = asked.what.border;
+    for (&by, asked.what.padding) |*side, more| side.* += more;
+    const area = (try it.edge(&by)).rect;
+    if (area.width <= 0 or area.height <= 0) return true;
+    const own: box_picture.Natural = .{ .width = if (natural.has_width) natural.width else null, .height = if (natural.has_height) natural.height else null, .ratio = if (natural.ratio > 0) natural.ratio else null };
+    const place = try it.placeOfObject(area, own);
+    if (std.meta.eql(place, area) and (own.width orelse area.width) == area.width and (own.height orelse area.height) == area.height) return false;
+    var file: Picturing.DrawingFile = .{ .file = null, .owner = asked.node, .is_read = true };
+    file.document.set(document);
+    defer file.document.release();
+    try it.object(.{ .picture = .{ .width = own.width, .height = own.height, .ratio = own.ratio, .what = .{ .drawing = &file } } });
+    return true;
+}
+
 /// The page that a frame shows, in its content box: a list of its own in this one's place, by the same renderer.
 fn page(asked: *const Asked, style: *const ComputedStyle, document: *Instance) Error!void {
     // (As deep as a page may have frames in frames; one that shows itself has an end.)
@@ -576,23 +665,94 @@ fn clip(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
     return by_path + 1;
 }
 
+/// An element of a drawing that a box's style names, for that box: the coordinates of what is in it begin in the corner of the border box (Masking 1 6 and 9), and those of a foreignObject's box
+/// where the drawing's begin.
+const Referenced = struct {
+    asked: *const Asked,
+    drawing: ?*svg_geometry.Drawing = null,
+    painter: svg_picture.Painter = undefined,
+    box: svg_geometry.Rect = .{},
+    viewport: [2]f64 = .{ 0, 0 },
+    clipped: svg_geometry.Drawing.Clipped = undefined,
+    sheet: svg_picture.Painter.ClipSheet = undefined,
+
+    fn begin(self: *Referenced, element: *NodeBase) Error!bool {
+        const asked = self.asked;
+        const its = (try svg_geometry.Drawing.beginAlone(asked.source.allocator, svg_geometry.outermostOf(element) orelse return false, asked.picturing.drawing_host)) orelse return false;
+        self.drawing = its;
+        const box = asked.what.box;
+        self.box = .{ .width = box.width, .height = box.height };
+        self.viewport = .{ box.width, box.height };
+        self.clipped = .{ .box = self.viewport };
+        if (isForeign(asked)) if (bridge.getNodeBase(asked.node)) |node| if (try its.bounds(node, .identity, .{})) |own| {
+            self.box = own.rect();
+            self.viewport = try its.viewportAround(node);
+            self.clipped = .{ .node = node };
+        };
+        self.painter = .{ .drawing = its, .to = asked.to, .scratch = asked.scratch, .corner = .{ box.x - self.box.x, box.y - self.box.y }, .writer = asked.what.letters, .picturing = asked.picturing };
+        return true;
+    }
+
+    /// Whether the clip path of the box is one that no outline can be made of.
+    fn clipSheet(self: *Referenced, style: *const ComputedStyle) Error!bool {
+        const value = style.get(.clip_path);
+        if (value == .keyword or value == .shape) return false;
+        const node = bridge.getNodeBase(self.asked.node) orelse return false;
+        const clip_element = svg_geometry.Drawing.referenced(node, value, .clip_path) orelse return false;
+        if (!try self.begin(clip_element) or self.painter.sheetOfClip(node, value) == null) return false;
+        self.sheet = .{ .painter = &self.painter, .clip = clip_element, .clipped = self.clipped };
+        return true;
+    }
+
+    fn cut(self: *const Referenced) box_picture.Cut {
+        return self.sheet.cut();
+    }
+
+    fn end(self: *Referenced) void {
+        if (self.drawing) |its| its.end();
+    }
+};
+
+fn isForeign(asked: *const Asked) bool {
+    if (asked.pseudo != null) return false;
+    const data = element_data.of(asked.node) orelse return false;
+    return data.name.is(.svg, "foreignObject");
+}
+
 fn clipByPath(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
     const value = style.get(.clip_path);
     if (value == .keyword) return 0;
     const what = asked.what;
     const box = what.box;
     if (value != .shape) {
-        // A `clipPath` element's: its coordinates begin in the corner of the border box (6).
         const node = bridge.getNodeBase(asked.node) orelse return 0;
-        const clip_element = svg_geometry.Drawing.referenced(node, value, .clip_path) orelse return 0;
-        const its = (try svg_geometry.Drawing.beginAlone(asked.source.allocator, svg_geometry.outermostOf(clip_element) orelse return 0, asked.picturing.drawing_host)) orelse return 0;
-        defer its.end();
-        var painter: svg_picture.Painter = .{ .drawing = its, .to = asked.to, .scratch = asked.scratch, .corner = .{ box.x, box.y } };
-        return if (try painter.clipElement(node, value, .{ .box = .{ box.width, box.height } })) 1 else 0;
+        var of: Referenced = .{ .asked = asked };
+        defer of.end();
+        if (!try of.begin(svg_geometry.Drawing.referenced(node, value, .clip_path) orelse return 0)) return 0;
+        if (of.painter.sheetOfClip(node, value) != null) return 0;
+        return if (try of.painter.clipElement(node, value, of.clipped)) 1 else 0;
+    }
+    if (isForeign(asked)) {
+        // What it says is of the drawing's boxes, which are not those of a box in a page (Shapes 1 3, SVG 2 8.10).
+        var of: Referenced = .{ .asked = asked };
+        defer of.end();
+        if (!try of.begin(bridge.getNodeBase(asked.node) orelse return 0)) return 0;
+        var path: canvas_path.Path = .{};
+        defer path.deinit(asked.source.allocator);
+        const rule = try of.drawing.?.basicShape(of.clipped, value.shape, &path);
+        try asked.to.add(.transform, .translation(number(of.painter.corner[0]), number(of.painter.corner[1])));
+        try asked.to.add(.clip_path, .{ .path = try pathOf(asked.to, path.commands.items), .rule = if (rule == .evenodd) .evenodd else .nonzero });
+        try asked.to.add(.transform, .translation(number(-of.painter.corner[0]), number(-of.painter.corner[1])));
+        return 3;
     }
     const all: [4]f64 = @splat(0);
     // Of a CSS box "the used value for fill-box is content-box and for stroke-box and view-box is border-box" (5.1).
     var by = switch (value.shape.box orelse .border_box) {
+        .margin_box => outer: {
+            var negative = what.margin;
+            for (&negative) |*side| side.* = -side.*;
+            break :outer negative;
+        },
         .padding_box => what.border,
         .content_box, .fill_box => inner: {
             var both = what.border;

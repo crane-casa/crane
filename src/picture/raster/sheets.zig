@@ -34,6 +34,8 @@ pub const How = struct {
     mode: dl.Mode = .normal,
     filters: []const dl.Filter = &.{},
     backdrop: []const dl.Filter = &.{},
+    behind: dl.RoundRect = .{},
+    root: dl.Layer.BackdropRoot = .is,
     /// Of which the steps of the filters are, if they have any.
     list: ?*const dl.List = null,
 };
@@ -212,13 +214,43 @@ fn usedOf(sheet: *const Sheet) Box {
     return if (out.isEmpty()) .{} else out;
 }
 
-/// What is under a sheet, as its backdrop filters make it, in `box`.
-pub fn behind(allocator: Allocator, list: ?*const dl.List, under: *const Sheet, filters: []const dl.Filter, matrix: *const Matrix, box: Box) Allocator.Error!Sheet {
-    const made = try filtered(allocator, list, under, filters, matrix, box);
+/// What is behind a sheet, as its backdrop filters make it, in `box`: `under` are the sheets that it sees, the innermost first, and `all` is where of them it looks. "The backdrop image is ...
+/// clipped to the border box", and what a filter asks for beyond that is the same again, turned at the edge (Filter Effects 2 2, the edge mode "mirror"; Chrome 160, Firefox 162 and Safari 27.3).
+pub fn behind(allocator: Allocator, list: ?*const dl.List, under: []const Sheet, all: Box, filters: []const dl.Filter, matrix: *const Matrix, box: Box) Allocator.Error!Sheet {
+    const seen: Sheet = .{ .box = all, .pixels = try pixels.alloc(allocator, all.width() * all.height()) };
+    defer allocator.free(seen.pixels);
+    pixels.set(seen.pixels, 0);
+    var i = under.len;
+    while (i != 0) {
+        i -= 1;
+        const one = &under[i];
+        const both = all.within(one.box);
+        var y = both.top;
+        while (y < both.bottom) : (y += 1) pixels.put(seen.row(y, both.left, both.right), one.row(y, both.left, both.right), null, 65535);
+    }
+    const needed = neededFor(list, filters, matrix, box);
+    const large: Sheet = .{ .box = needed, .pixels = try pixels.alloc(allocator, needed.width() * needed.height()) };
+    defer allocator.free(large.pixels);
+    var y = needed.top;
+    while (y < needed.bottom) : (y += 1) {
+        const from = seen.row(mirrored(y, all.top, all.bottom), all.left, all.right);
+        const row = large.row(y, needed.left, needed.right);
+        if (needed.left >= all.left and needed.right <= all.right) {
+            @memcpy(row, from[@intCast(needed.left - all.left)..@intCast(needed.right - all.left)]);
+        } else for (row, 0..) |*pixel, x| pixel.* = from[@intCast(mirrored(needed.left + @as(i32, @intCast(x)), all.left, all.right) - all.left)];
+    }
+    const made = try filtered(allocator, list, &large, filters, matrix, box);
     defer allocator.free(made.pixels);
     const out: Sheet = .{ .box = box, .pixels = try pixels.alloc(allocator, box.width() * box.height()) };
     pixels.set(out.pixels, 0);
-    var y = made.box.top;
+    y = made.box.top;
     while (y < made.box.bottom) : (y += 1) @memcpy(out.row(y, made.box.left, made.box.right), made.row(y, made.box.left, made.box.right));
     return out;
+}
+
+/// Which of `from` to `to` stands at `at`, where they go on beyond their ends as in mirrors.
+fn mirrored(at: i32, from: i32, to: i32) i32 {
+    const count = to - from;
+    const place = @mod(at - from, 2 * count);
+    return from + if (place < count) place else 2 * count - 1 - place;
 }

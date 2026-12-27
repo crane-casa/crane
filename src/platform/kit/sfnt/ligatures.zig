@@ -12,6 +12,7 @@ const sorting = @import("sorting");
 const bytes = @import("bytes.zig");
 const sfnt = @import("sfnt.zig");
 const lookups = @import("lookups.zig");
+const isOff = @import("letters.zig").isOff;
 
 const Character = @import("pairs.zig").Character;
 
@@ -28,7 +29,7 @@ pub const most_pairs = 1024;
 const most_steps = 2_000_000;
 
 /// The ligatures of `face` between `characters`, which are in their order. `advances`: by glyph, in 1/2048 em.
-pub fn read(arena: Allocator, gpa: Allocator, face: sfnt.Face, num_glyphs: u16, characters: []const Character, advances: anytype) error{OutOfMemory}!Ligatures {
+pub fn read(arena: Allocator, gpa: Allocator, face: sfnt.Face, num_glyphs: u16, characters: []const Character, advances: anytype, features: []const platform.FontFeature) error{OutOfMemory}!Ligatures {
     const table = face.find(tag("GSUB")) orelse return .{};
     const of_glyphs = try gpa.alloc(u16, num_glyphs);
     defer gpa.free(of_glyphs);
@@ -38,7 +39,7 @@ pub fn read(arena: Allocator, gpa: Allocator, face: sfnt.Face, num_glyphs: u16, 
     };
     var reader: Reader = .{ .gpa = gpa, .characters = of_glyphs };
     defer reader.deinit();
-    reader.readTable(table, advances) catch |err| switch (err) {
+    reader.readTable(table, advances, features) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Corrupt, error.TooMuch => return .{},
     };
@@ -61,7 +62,7 @@ const Reader = struct {
         self.words.deinit(self.gpa);
     }
 
-    fn readTable(self: *Reader, table: []const u8, advances: anytype) (bytes.Error || error{ OutOfMemory, TooMuch })!void {
+    fn readTable(self: *Reader, table: []const u8, advances: anytype, features: []const platform.FontFeature) (bytes.Error || error{ OutOfMemory, TooMuch })!void {
         if (try u16At(table, 0) != 1) return;
         var required: std.ArrayList(u16) = .empty;
         defer required.deinit(self.gpa);
@@ -69,7 +70,9 @@ const Reader = struct {
         var all: std.ArrayList(u16) = .empty;
         defer all.deinit(self.gpa);
         try all.appendSlice(self.gpa, required.items);
-        for ([_]u32{ tag("liga"), tag("clig") }) |feature| try lookups.ofFeature(self.gpa, table, tag("latn"), feature, &all);
+        for ([_]u32{ tag("liga"), tag("clig") }) |feature| if (!isOff(features, feature)) try lookups.ofFeature(self.gpa, table, tag("latn"), feature, &all);
+        // (`dlig`, `hlig`: "discretionary-ligatures", "historical-ligatures"; and whatever else one asks for by its name.)
+        for (features) |feature| if (feature.value != 0 and !isOff(features, feature.tag) and feature.tag != tag("rlig") and feature.tag != tag("liga") and feature.tag != tag("clig")) try lookups.ofFeature(self.gpa, table, tag("latn"), feature.tag, &all);
         // (They are applied by their numbers, whichever feature each is of.)
         sorting.stable(u16, all.items, {}, std.sort.asc(u16));
         for (all.items) |number| {

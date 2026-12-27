@@ -49,6 +49,29 @@ pub const Filters = struct {
     }
 };
 
+/// The `mask` elements that a style names (Masking 1 9), of which a layer of a mask can be made.
+pub const Masks = struct {
+    context: ?*const anyopaque = null,
+    /// The element behind an address; null: it is none, and the address may be a picture's.
+    find: *const fn (context: ?*const anyopaque, url: *const css.style_values.ResourceUrl) ?Mask,
+    /// Draws what is in it, for the box that is asked about.
+    draw: *const fn (context: ?*const anyopaque, element: *const anyopaque, to: *dl.Builder) Error!void,
+
+    pub const Mask = struct { element: *const anyopaque, by_alpha: bool };
+    pub const none: Masks = .{ .find = noMask, .draw = noContents };
+
+    fn noMask(_: ?*const anyopaque, _: *const css.style_values.ResourceUrl) ?Mask {
+        return null;
+    }
+    fn noContents(_: ?*const anyopaque, _: *const anyopaque, _: *dl.Builder) Error!void {}
+};
+
+/// A clip path of which no outline can be made, for a text is in it, say, or another clip path (Masking 1 6): what it draws is what stays.
+pub const Cut = struct {
+    context: *const anyopaque,
+    draw: *const fn (context: *const anyopaque, to: *dl.Builder) Error!void,
+};
+
 /// Who asks: for one box, or a piece of it.
 pub const Asked = struct {
     style: *const ComputedStyle,
@@ -58,9 +81,13 @@ pub const Asked = struct {
     scratch: Allocator,
     pictures: Pictures = .none,
     filters: Filters = .none,
+    masks: Masks = .none,
+    cut: ?Cut = null,
     /// It is a control of a form whose look the page leaves to the browser (`appearance: auto`).
     is_native: bool = false,
     is_disabled: bool = false,
+    /// It is the root element's.
+    is_root: bool = false,
     /// Its borders are drawn apart (`edge`).
     has_edges: bool = false,
     /// Where its borders are not seen: behind a legend.
@@ -125,7 +152,15 @@ pub const Asked = struct {
         const own = try shapes.Shapes.of(self);
         const area = own.content.rect;
         if (area.width <= 0 or area.height <= 0) return;
-        const natural = image.natural();
+        const place = try self.placeOfObject(area, image.natural());
+        const is_cut = own.content.isRound() or place.x < area.x or place.y < area.y or place.x + place.width > area.x + area.width + 0.01 or place.y + place.height > area.y + area.height + 0.01;
+        if (is_cut) try self.to.add(.clip_rect, .{ .shape = own.content });
+        try image.draw(self, place);
+        if (is_cut) try self.to.pop();
+    }
+
+    /// Where in `area` something of such a size is.
+    pub fn placeOfObject(self: *const Asked, area: dl.Rect, natural: Natural) Error!dl.Rect {
         const all = [2]f64{ area.width, area.height };
         const fit = self.style.keyword(.object_fit);
         const as_is = images.sizeOf(natural, null, null, all);
@@ -142,11 +177,7 @@ pub const Asked = struct {
         if (position == .image_position and position.image_position.data == .computed) for (&at, &position.image_position.data.computed, 0..) |*to, *offset, axis| {
             to.* = try gradients.offsetOf(self, offset, all[axis] - size[axis]);
         };
-        const place: dl.Rect = .{ .x = @floatCast(area.x + at[0]), .y = @floatCast(area.y + at[1]), .width = @floatCast(size[0]), .height = @floatCast(size[1]) };
-        const is_cut = own.content.isRound() or at[0] < 0 or at[1] < 0 or at[0] + size[0] > all[0] + 0.01 or at[1] + size[1] > all[1] + 0.01;
-        if (is_cut) try self.to.add(.clip_rect, .{ .shape = own.content });
-        try image.draw(self, place);
-        if (is_cut) try self.to.pop();
+        return .{ .x = @floatCast(area.x + at[0]), .y = @floatCast(area.y + at[1]), .width = @floatCast(size[0]), .height = @floatCast(size[1]) };
     }
 
     /// The edge that is so far inside of the border box, with its round corners.
@@ -159,7 +190,7 @@ pub const Asked = struct {
         return effects.open(self);
     }
 
-    /// Before those are closed: what a mask leaves.
+    /// Before those are closed: what a clip path and a mask leave.
     pub fn endGroup(self: *const Asked) Error!void {
         return effects.close(self);
     }

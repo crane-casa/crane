@@ -1594,6 +1594,14 @@ fn fetchSvgDocument(state: *State, occurrence: css.style_values.ResourceUrl, sho
     if (state.document.ctx.documentUrl()) |document_url| {
         if (svg_resources.sameDocument(occurrence.url, document_url)) return;
     }
+    const key = documentKey(occurrence);
+    if (state.auditing and state.svg.find(key) == null) invariant.fail(@src(), "a style names a document that was not asked for: its element was not touched");
+    // A request that could not start stays failed in the cache.
+    _ = try state.svg.getOrStart(state.document, key);
+}
+
+/// The request of the document that `occurrence` names an element of. It borrows its texts.
+fn documentKey(occurrence: css.style_values.ResourceUrl) RequestKey {
     const source = occurrence.source;
     var key: RequestKey = .{
         .url = occurrence.url,
@@ -1605,9 +1613,22 @@ fn fetchSvgDocument(state: *State, occurrence: css.style_values.ResourceUrl, sho
         .origin_clean = if (source) |s| s.origin_clean else true,
     };
     applyModifiers(&key, occurrence.modifiers);
-    if (state.auditing and state.svg.find(key) == null) invariant.fail(@src(), "a style names a document that was not asked for: its element was not touched");
-    // A request that could not start stays failed in the cache.
-    _ = try state.svg.getOrStart(state.document, key);
+    return key;
+}
+
+/// The element of another document that `occurrence` names in a style of `document`, if that is there. BORROWED: `document`'s.
+pub fn elementOf(document: *runtime.Instance, occurrence: *const css.style_values.ResourceUrl, kind: svg_resources.TargetKind) ?*runtime.Instance {
+    const url = occurrence.url;
+    const resource = documentOf(document, occurrence) orelse return null;
+    return resource.lookup(url[(std.mem.indexOfScalar(u8, url, '#') orelse return null) + 1 ..], kind);
+}
+
+/// The other document that `occurrence` names an element of, if it is there.
+pub fn documentOf(document: *runtime.Instance, occurrence: *const css.style_values.ResourceUrl) ?*const svg_resources.Resource {
+    if (!occurrence.valid or occurrence.local_fragment) return null;
+    const state = (hooks.engineOf(document) orelse return null).resourceState() orelse return null;
+    const resource = state.svg.find(documentKey(occurrence.*)) orelse return null;
+    return if (resource.status == .complete) resource else null;
 }
 
 fn fetchImage(state: *State, occurrence: css.style_values.ResourceUrl, shown: *Shown) Allocator.Error!void {

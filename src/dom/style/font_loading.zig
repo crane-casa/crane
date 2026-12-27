@@ -76,11 +76,43 @@ pub const LoadedFont = struct {
     refs: usize = 1,
     metrics: platform.FontMetrics,
     letters: ?*platform.FontLetters,
+    /// Those of the features that some style asks for (`lettersWith`), each by them.
+    featured: std.ArrayList(Featured) = .empty,
     /// The bytes that it was read from, and which face of them, OWNED: what a picture of the page draws its letters from.
     file: []const u8,
     name: []const u8,
     /// Those as one face of OpenType, once a picture asked for it (`fileOf`).
     open_type: ?[]const u8 = null,
+
+    const Featured = struct { features: []const platform.FontFeature, letters: ?*platform.FontLetters };
+    /// (A page has two or three such texts in a font. What asks for one more gets the font's own letters.)
+    const most_featured = 24;
+
+    /// The letters that the font has for a style with `features` (font_features.zig). The file is read again for each such list, once.
+    pub fn lettersWith(self: *LoadedFont, features: []const platform.FontFeature) Allocator.Error!?*platform.FontLetters {
+        if (features.len == 0 or platform.capabilities.font_decoding == .unsupported) return self.letters;
+        next: for (self.featured.items) |*known| {
+            if (known.features.len != features.len) continue;
+            for (known.features, features) |a, b| if (!std.meta.eql(a, b)) continue :next;
+            return known.letters;
+        }
+        if (self.featured.items.len == most_featured) return self.letters;
+        try self.featured.ensureUnusedCapacity(self.allocator, 1);
+        const own = try self.allocator.dupe(platform.FontFeature, features);
+        errdefer self.allocator.free(own);
+        var limits = font_limits;
+        limits.features = own.ptr;
+        limits.feature_count = @intCast(own.len);
+        var decoded = platform.decodeFont(self.allocator, .from(self.file), .from(self.name), limits) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // (It was read before.)
+            else => return self.letters,
+        };
+        defer decoded.deinit(self.allocator);
+        const letters = decoded.takeLetters();
+        self.featured.appendAssumeCapacity(.{ .features = own, .letters = letters });
+        return letters;
+    }
 
     fn make(allocator: Allocator, decoded: *platform.DecodedFont, bytes: []const u8, name: []const u8) Allocator.Error!*LoadedFont {
         const file = try allocator.dupe(u8, bytes);
@@ -101,6 +133,11 @@ pub const LoadedFont = struct {
         self.refs -= 1;
         if (self.refs != 0) return;
         if (self.letters) |letters| letters.deinit();
+        for (self.featured.items) |*known| {
+            if (known.letters) |letters| letters.deinit();
+            self.allocator.free(known.features);
+        }
+        self.featured.deinit(self.allocator);
         if (self.open_type) |data| self.allocator.free(data);
         self.allocator.free(self.file);
         self.allocator.free(self.name);

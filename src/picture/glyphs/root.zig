@@ -8,6 +8,7 @@
 //! | glyf.zig | outlines of TrueType |
 //! | cff.zig | those of PostScript |
 //! | ligatures.zig | one letter for several |
+//! | substitutes.zig | one letter for another, where a style asks for it |
 //! | variations.zig | where a variable font stands, and what that adds to its numbers |
 //! | outline.zig | an outline, and how a bolder and a slanted one is made of it |
 //! | coverage.zig | how much of each pixel an outline covers |
@@ -18,6 +19,7 @@ pub const Font = @import("font.zig").Font;
 pub const Look = @import("outline.zig").Look;
 pub const Outline = @import("outline.zig").Outline;
 pub const Ligature = @import("ligatures.zig").Ligature;
+pub const Feature = @import("substitutes.zig").Feature;
 pub const Mask = @import("coverage.zig").Mask;
 pub const cover = @import("coverage.zig").cover;
 pub const Masks = @import("masks.zig").Masks;

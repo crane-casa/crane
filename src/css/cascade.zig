@@ -1050,6 +1050,8 @@ pub fn declareOver(ctx: Context, rules: *const ComputedStyle, facts: RulesFacts,
     var declared: LonghandSet = .empty;
     var it = own.block.typed();
     while (it.next()) |d| declared.insert(builder.target(d.longhand));
+    // (Whether the box is zoomed is of all that it is in.)
+    if (declared.contains(.zoom)) return null;
     const adjusts = !declared.intersectWith(adjusting).eql(.empty);
     if (adjusts and facts.adjusted) return null;
     if (facts.important) for (matched) |*m| {

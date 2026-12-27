@@ -136,6 +136,7 @@ const Maker = struct {
                 // (How large a blur is where the depth changes nobody says.)
                 .filters = if (!had_depth and self.chance(2)) try self.filters() else .{},
                 .backdrop_filters = if (!had_depth and self.chance(6)) try self.filters() else .{},
+                .behind = if (self.r.boolean()) self.round() else .{ .rect = self.rect() },
             }),
         }
         try self.some(1 + self.r.uintLessThan(usize, 4), now, depth + 1);

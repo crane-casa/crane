@@ -178,37 +178,62 @@ pub fn hasMask(asked: *const Asked) bool {
 
 /// The layers of its mask, each where it is, on the sheet that is open: what is on it then is what stays of the box.
 ///
-/// Each is put on those below it as `mask-composite` says (CSS Masking 1 7.8), of which the lowest one has no use.
-///
-/// APPROXIMATION: a picture counts by its alpha, as `mask-mode: match-source` has it for each that is no `mask` element.
+/// Each is put on those below it as `mask-composite` says (CSS Masking 1 7.8), of which the lowest one has no use. A layer that shows nothing is one all the same: "a mask reference that is an empty
+/// image ..., that fails to download, ... or that cannot be displayed still counts as an image layer of transparent black" (7.1).
 pub fn mask(asked: *const Asked) Error!void {
     const own = try Shapes.of(asked);
     const style = asked.style;
     const given = style.get(.mask_image);
-    var i = layers.count(given);
-    var is_lowest = true;
+    const all = layers.count(given);
+    var i = all;
     while (i != 0) {
         i -= 1;
-        const image = try Image.of(asked, layers.at(given, i)) orelse continue;
+        const value = layers.at(given, i);
+        const element = elementOf(asked, value);
+        const image = if (element == null) try Image.of(asked, value) else null;
         const how = layers.atUsed(style.get(.mask_composite), i);
-        const mode: dl.Mode = if (is_lowest or how != .image_keyword) .normal else switch (how.image_keyword) {
+        const mode: dl.Mode = if (i + 1 == all or how != .image_keyword) .normal else switch (how.image_keyword) {
             .subtract => .source_out,
             .intersect => .source_in,
             .exclude => .xor,
             else => .normal,
         };
-        is_lowest = false;
+        // 7.2: of a `mask` element it says itself what of it counts, and of a picture it is the alpha.
+        const says = layers.atUsed(style.get(.mask_mode), i);
+        const by_alpha = switch (if (says == .image_keyword) says.image_keyword else .match_source) {
+            .alpha => true,
+            .luminance => false,
+            else => if (element) |its| its.by_alpha else true,
+        };
         // (All of the sheet, for what this one has not got goes from those below too.)
-        if (mode != .normal) try asked.to.add(.layer, .{ .bounds = .of(-1e6, -1e6, 2e6, 2e6), .mode = mode });
-        const clip = layers.atUsed(style.get(.mask_clip), i);
-        const shape = if (clip == .image_keyword) switch (clip.image_keyword) {
-            .padding_box => own.padding,
-            .content_box, .fill_box => own.content,
-            else => own.border,
-        } else own.border;
-        try layer(asked, &own, &image, i, null, shape, &mask_layer);
-        if (mode != .normal) try asked.to.pop();
+        const everywhere: dl.Rect = .of(-1e6, -1e6, 2e6, 2e6);
+        const is_apart = mode != .normal or !by_alpha;
+        if (is_apart) try asked.to.add(.layer, .{ .bounds = everywhere, .mode = mode, .filters = if (by_alpha) .{} else try asked.to.filtersOf(&.{.{ .kind = .color_matrix, .numbers = luminance }}) });
+        // (On black, so that what is not there is as dark as black is: the matrix has only the colours then.)
+        if (!by_alpha) try asked.to.add(.fill_rect, .{ .rect = everywhere, .paint = .of(.black) });
+        if (element) |its| {
+            // "mask-position", "mask-size" and "mask-repeat" are not for an element, which says where it is itself (9).
+            try asked.masks.draw(asked.masks.context, its.element, asked.to);
+        } else if (image) |*picture| {
+            const clip = layers.atUsed(style.get(.mask_clip), i);
+            const shape: dl.RoundRect = if (clip == .image_keyword) switch (clip.image_keyword) {
+                .padding_box => own.padding,
+                .content_box, .fill_box => own.content,
+                .no_clip => .{ .rect = everywhere },
+                else => own.border,
+            } else own.border;
+            try layer(asked, &own, picture, i, null, shape, &mask_layer);
+        }
+        if (is_apart) try asked.to.pop();
     }
+}
+
+/// How light a color is, as alpha (Filter Effects 1 9.6, `luminanceToAlpha`).
+const luminance = [20]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.2125, 0.7154, 0.0721, 0, 0 };
+
+fn elementOf(asked: *const Asked, value: Value) ?root.Masks.Mask {
+    const seen = css.image_values.view(value) orelse return null;
+    return if (seen == .url) asked.masks.find(asked.masks.context, &seen.url) else null;
 }
 
 /// The sides of a box are on whole pixels, and what is placed in it is with them.

@@ -569,10 +569,13 @@ pub const Writer = struct {
         var file: platform.FontFile = .{ .data = "" };
         if (!ask_file(self.font_context, face.font, &file)) return null;
         const axes = try self.axesOf(&face.axes);
-        const own = glyphs.Font.open(self.scratch, file.data, file.face, axes) catch |err| switch (err) {
+        var own = glyphs.Font.open(self.scratch, file.data, file.face, axes) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.BadFont => return null,
         };
+        const features = try self.scratch.alloc(glyphs.Feature, face.features.len);
+        for (features, face.features) |*feature, of_it| feature.* = .{ .tag = std.mem.toBytes(std.mem.nativeToBig(u32, of_it.tag)), .value = of_it.value };
+        try own.ask(self.scratch, features);
         const is_moved = !own.place.isOwn();
         const key = if (is_moved) std.hash.Wyhash.hash(file.key, std.mem.sliceAsBytes(own.place.at[0..own.place.count])) | 1 << 63 else file.key;
         // (The axis has made them so where the font has it.)
