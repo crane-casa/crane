@@ -8,6 +8,8 @@
 //! - Each kind of memory outside the heap, refused twenty times: twenty RangeErrors, and nobody is killed.
 //! - A heap that really is full is as before: right after a refusal, by small arrays or by one piece, and while another agent has nothing but refusals.
 //! - For a piece that may be one of the heap's an agent has room past its limit, 1 GiB: until the script goes on, and in one long call no more than once.
+//! - When buffers have all the memory there is for them, V8 has what it needs for itself (GitHub #1955): the digits of a BigInt, the matches of an expression,
+//!   the buffer of a typed array that it kept in its heap. For these it knows no way to go on without: it ends the process, with every page in it.
 //!
 //! What the pieces take is addresses: nobody writes into them.
 
@@ -160,6 +162,44 @@ test "a script that is refused a WebAssembly memory goes on" {
 
 test "a script whose WebAssembly memory cannot grow goes on" {
     try refusedAndGoesOn("kept.push(new WebAssembly.Memory({ initial: 1, maximum: 100 })); ", "kept[0].grow(100)");
+}
+
+/// All memory that there is for buffers: pieces of every size, until there is not a byte left for one more.
+const every_byte = "globalThis.kept = []; for (const size of [2 ** 30, 2 ** 20, 2 ** 12, 64, 1]) try { for (;;) kept.push(new ArrayBuffer(size)); } catch (error) { if (!(error instanceof RangeError)) throw error; } ";
+
+/// `source`'s value is `expected` when buffers have all the memory there is for them, for the page that has them and for one that is made then.
+fn goesOnBesideBuffers(comptime expected: []const u8, comptime source: []const u8) !void {
+    try onThread(struct {
+        fn check() !void {
+            var agent: Agent = undefined;
+            try agent.init(memory_limit);
+            defer agent.deinit();
+            try agent.expect(expected, every_byte ++ "String(" ++ source ++ ")");
+            try onThread(struct {
+                fn check() !void {
+                    var other: Agent = undefined;
+                    try other.init(memory_limit);
+                    defer other.deinit();
+                    try other.expect(expected, "String(" ++ source ++ ")");
+                }
+            }.check);
+            // What they have it from is not for buffers.
+            try agent.expect("refused", "try { new ArrayBuffer(65); 'made' } catch { 'refused' }");
+        }
+    }.check);
+}
+
+test "the digits of a BigInt have their memory when buffers have all of theirs" {
+    try goesOnBesideBuffers("422550200076076467165567735125", "2n ** 100n / 3n");
+}
+
+test "the matches of an expression with many groups have their memory when buffers have all of theirs" {
+    try goesOnBesideBuffers("301", "new RegExp('(a)?'.repeat(300)).exec('aaaa').length");
+}
+
+test "a typed array of a few bytes has its buffer when buffers have all the memory there is for them" {
+    // V8 keeps so small a one in its heap until its buffer is asked for, and cannot say then that there is none.
+    try goesOnBesideBuffers("8 64", "new Uint8Array(8).buffer.byteLength + ' ' + new Float64Array(8).buffer.byteLength");
 }
 
 /// Buffers until one is refused.
