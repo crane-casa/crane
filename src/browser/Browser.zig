@@ -381,6 +381,9 @@ pub const Browser = struct {
     /// The open tabs the host has been told of (`tab_created`), so that
     /// each is told gone (`tab_destroyed`) exactly once.
     known_tabs: std.ArrayListUnmanaged(TabId) = .empty,
+    /// The tabs closed below a script (`closeTabLater`): gone for the host, and
+    /// to go at the loop's next task boundary.
+    closing_tabs: std.ArrayListUnmanaged(TabId) = .empty,
     /// The URL `createTab` is about to navigate the tab it is making to,
     /// for the call that makes it: the host hears its `tab_created` as the
     /// traversable is made, at about:blank, before that navigation starts
@@ -1030,6 +1033,7 @@ pub const Browser = struct {
         }
         self.tabs.deinit(self.allocator);
         self.paused_tabs.deinit(self.allocator);
+        self.closing_tabs.deinit(self.allocator);
         // What the pages' end tells the host from here on reaches nobody.
         self.listeners.deinit(self.allocator);
         self.listeners = .{};
@@ -2289,6 +2293,7 @@ pub const Browser = struct {
     /// answered "stay" (nothing changed).
     pub fn closeTab(self: *Browser, tab: TabId, options: CloseTabOptions) !void {
         const bc = self.openTraversable(tab) orelse return error.NoSuchTab;
+        if (self.belowScript()) return self.closeTabLater(tab, options.prompt_unload);
         const prompt: @import("dom").auxiliary_navigables.Prompt = if (options.prompt_unload) .prompt else .skip;
         if (self.hostContextOf(bc)) |ctx| {
             if (unloadHostPage(ctx, prompt) == .canceled) return error.CloseCanceled;
@@ -2304,6 +2309,56 @@ pub const Browser = struct {
         self.tabGone(tab);
         self.releaseIfNoTabLeft();
     }
+
+    /// Whether a script stands below this call: a session's message runs in the
+    /// debugger's pause, and in a window.open() that waits, which are on that
+    /// script's stack (runtime.BrowserPause).
+    fn belowScript(self: *Browser) bool {
+        const agent = self.agent orelse return false;
+        return engine.hasRunningScript(agent);
+    }
+
+    /// `closeTab` below a script (`belowScript`), which may be of the tab, or
+    /// have been called by one of the tab, and needs its page to return into
+    /// (GitHub #1842). The page is asked now, where it is to be asked, and the
+    /// host hears that the tab is gone, as another tab may stand at the
+    /// breakpoint for as long as it likes; the page goes at the loop's next task
+    /// boundary, where no script stands. window.close() does the same in Chrome
+    /// 160, Firefox 162 and Safari 27.3 (wpt-results/lanes/cmds1/evidence/closes/):
+    /// `closed` is true at once, the script goes on with its page as it was, and
+    /// pagehide and unload come when it has ended.
+    fn closeTabLater(self: *Browser, tab: TabId, asks: bool) !void {
+        if (asks and !self.asksToUnload(tab)) return error.CloseCanceled;
+        const event_loop = self.event_loop orelse return error.NoSuchTab;
+        // What was asked ran script.
+        const bc = self.openTraversable(tab) orelse return;
+        if (std.mem.indexOfScalar(TabId, self.closing_tabs.items, tab) != null) return;
+        try self.closing_tabs.append(self.allocator, tab);
+        bc.is_closing = true;
+        if (self.forgetKnownTab(tab)) self.listeners.emit(.{ .tab_destroyed = .{ .tab = tab } });
+        _ = event_loop.taskSink().postUrgent(.{ .run = closeTabsNow, .drop = dropClosing, .data = self, .source = .internal });
+    }
+
+    /// "Checking if unloading is canceled" for the documents of `tab`, and no
+    /// more: whether it may be closed.
+    pub fn asksToUnload(self: *Browser, tab: TabId) bool {
+        const bc = self.openTraversable(tab) orelse return true;
+        const window: *runtime.Instance = @ptrCast(@alignCast(bc.getActiveWindow() orelse return true));
+        return @import("dom").auxiliary_navigables.definitelyClose(window, .ask) != .canceled;
+    }
+
+    fn closeTabsNow(data: ?*anyopaque) void {
+        const self: *Browser = @ptrCast(@alignCast(data.?));
+        while (self.closing_tabs.items.len > 0) {
+            const tab = self.closing_tabs.items[0];
+            // Gone already: a script below has closed it.
+            self.closeTab(tab, .{}) catch {};
+            _ = self.closing_tabs.orderedRemove(0);
+        }
+    }
+
+    /// The Browser ends first, and every tab with it.
+    fn dropClosing(_: ?*anyopaque) void {}
 
     /// The Browser's last tab is closed: no page is left for its agent to
     /// keep anything of, and what the closed ones held is garbage. Chrome
@@ -2936,7 +2991,9 @@ pub const Browser = struct {
             },
             .navigable_destroyed => {
                 self.forgetWorlds(id);
-                if (self.forgetKnownTab(id)) {
+                if (std.mem.indexOfScalar(TabId, self.closing_tabs.items, id) != null) {
+                    // Told already (`closeTabLater`).
+                } else if (self.forgetKnownTab(id)) {
                     if (self.pausedIndex(id)) |index| _ = self.paused_tabs.orderedRemove(index);
                     self.listeners.emit(.{ .tab_destroyed = .{ .tab = id } });
                     // A tab its page closed (window.close()) that was the

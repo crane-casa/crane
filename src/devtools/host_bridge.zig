@@ -191,6 +191,14 @@ pub fn closeTab(b: *Browser, tab: TabId, prompt_unload: bool) !void {
     return b.closeTraversable(tab);
 }
 
+/// Browser thread. The documents of `tab` are asked whether it may be closed
+/// (beforeunload), and that is all: false when they, or the client, want it to
+/// stay.
+pub fn asksToUnload(b: *Browser, tab: TabId) bool {
+    if (comptime @hasDecl(Browser, "asksToUnload")) return b.asksToUnload(tab);
+    return true;
+}
+
 /// Browser thread. Let a held tab's first navigation start
 /// (Runtime.runIfWaitingForDebugger).
 pub fn releaseTab(b: *Browser, tab: TabId) void {
