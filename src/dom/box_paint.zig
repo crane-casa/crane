@@ -492,10 +492,8 @@ fn bodyForCanvas(source: *Source, root: *Instance, style: *const ComputedStyle) 
             const held = (source.readStyleOf(its, null) catch return its) orelse return its;
             defer held.release();
             // (Nor from one that has no box.)
-            return switch (held.style.get(.display)) {
-                .keyword => |display| if (display == .none or display == .contents or box_picture.isBorderArea(held.style.get(.background_clip))) null else its,
-                else => its,
-            };
+            const box = held.style.display().box;
+            return if (box == .none or box == .contents or box_picture.isBorderArea(held.style.get(.background_clip))) null else its;
         }
     }
     return null;
