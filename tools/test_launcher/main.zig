@@ -421,7 +421,7 @@ const usage =
 ;
 
 /// What a failure in a stripped executable prints after its replay line.
-const stripped_note = "  no line numbers: built without debug information (-Dstrip-tests); `zig build test-launch -Dtest-file=<the test's file>` has them\n";
+const stripped_note = "  no names and no line numbers: built without debug information. `zig build test-launch -j2 -Dtest-file=<the test's file> -Dstrip-tests=false` has them, and takes longer\n";
 
 test "args: options, defaults, and errors" {
     // An arena: a repeatable option's list (--filter) is the arena's.

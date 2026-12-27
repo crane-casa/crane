@@ -3523,12 +3523,17 @@ pub fn build(b: *std.Build) void {
     // -Dstrip-programs: the programs that run Crane, for a machine that only runs
     // them (`checkStrippedPrograms`, `refuseToStripWhatShips`). The thread checker
     // names what it finds, so its builds keep the names.
+    //
+    // A Debug build has none by default where LLVM makes its code: with it a Debug
+    // crane takes half as much work again, and after one changed line more than twice
+    // the work, and it is read only when something crashes (GitHub #1453, #1818).
     const strip_programs_option = b.option(
         bool,
         "strip-programs",
-        "Build the programs that run Crane without debug information: crane, crane-release, wpt-runner, wpt-runner-bug-finding, gc-bench, crane-webdriver, and crane-lib. The compiler does 40 % less work in half of the memory (GitHub #1453). A crash's trace is then bare addresses: build the commit without this option to have the names (docs/building.md, \"A crash of a stripped program\"). Never for what ships, nor to count what ships with: the machine code is not quite the same (default: false)",
-    ) orelse false;
-    const strip_programs = strip_programs_option and !sanitize_thread_option;
+        "Build the programs that run Crane without debug information: crane, crane-release, wpt-runner, wpt-runner-bug-finding, gc-bench, crane-webdriver, and crane-lib. The compiler does much less work in much less memory (GitHub #1453). A crash's trace is then bare addresses: build the commit with -Dstrip-programs=false to have the names (docs/building.md, \"A crash of a stripped program\"). Never for what ships, nor to count what ships with: the machine code is not quite the same (default: true for a Debug build where LLVM makes its code, every target but x86-64; else false)",
+    );
+    const strip_programs = strip_programs_option == true and !sanitize_thread_option;
+    const debug_through_llvm = optimize == .debug and program_in_parts.llvmMakesDebugFor(target.result);
     // -Dchannel: the release channel the crane CLI is built for
     // (tools/crane_channel.zig). A nightly is `crane-nightly` - its binary,
     // its dSYM, its share/ directory and its profile directory named apart
@@ -3540,6 +3545,8 @@ pub fn build(b: *std.Build) void {
         "Release channel of the crane CLI: release (bin/crane) or nightly (bin/crane-nightly, installed beside a release) (default: release)",
     );
     const channel = channel_given orelse .release;
+    // What is built at -Doptimize: a crane made for a channel keeps its names.
+    const strip_debug = (strip_programs_option orelse (debug_through_llvm and channel_given == null)) and !sanitize_thread_option;
     const crane_cli_options = b.addOptions();
     crane_cli_options.addOption([]const u8, "version", crane_version);
     // build.zig.zon's version, which a release's `version` equals.
@@ -3982,7 +3989,7 @@ pub fn build(b: *std.Build) void {
     // `test-launch` runs the test executables alone, without the lints and
     // checks `test` adds; -Dspec and -Dtest-file select them for both.
     const launch: *const TestLaunch = launch: {
-        const strip_tests = b.option(bool, "strip-tests", "Build every test executable without debug information: a third of the size and less memory to compile; a failure's trace has no line numbers (whole runs; not with -Dsanitize-thread)") orelse false;
+        const strip_tests = b.option(bool, "strip-tests", "Build every test executable without debug information: a third of the size and less memory to compile; a failure's trace has no line numbers: build its file alone with them, -Dtest-file=<file> -Dstrip-tests=false (not with -Dsanitize-thread; default: true for a Debug build where LLVM makes its code, every target but x86-64; else false)") orelse (debug_through_llvm and !sanitize_thread_option);
         const many_browsers = b.option(bool, "many-browsers", "The many-Browsers variant: every test runs beside a second, busy Browser on another thread of its process (suites that link the engine)") orelse false;
         const held_loop = b.option(u32, "held-loop", "The held-loop variant: each call that turns a Browser's event loop loses its own time before its first turn, this many milliseconds at most, as on a machine that has none to spare (500 finds every test that reads an answer after a fixed time; suites with a Browser)");
         const test_log_level = b.option(std.log.Level, "test-log-level", "The test executables' log level: compiled and printed while a test runs (default: compiled at info, printed at warn; debug for a local diagnosis)");
@@ -5603,7 +5610,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/lib_exports.zig"),
         .target = target,
         .optimize = optimize,
-        .strip = if (strip_programs) true else null,
+        .strip = if (strip_debug) true else null,
     });
 
     // Add all module imports
@@ -5938,7 +5945,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/webdriver/main.zig"),
             .target = target,
             .optimize = optimize,
-            .strip = if (strip_programs) true else null,
+            .strip = if (strip_debug) true else null,
         }),
     });
 
@@ -6142,7 +6149,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tools/interfaces_main.zig"),
             .target = target,
             .optimize = optimize,
-            .strip = if (strip_programs) true else null,
+            .strip = if (strip_debug) true else null,
             .imports = &.{
                 .{ .name = "interfaces", .module = interfaces_mod },
                 .{ .name = "runtime", .module = runtime_mod },
@@ -6223,7 +6230,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "browser_cli", .module = browserCliModule(b, target, optimize, crane_graph.browser, crane_graph.devtools, crane_graph.platform, crash_handler_mod) },
     };
     const crane_cli_program: CraneProgram = .{ .name = channel.binaryName(), .target = target, .optimize = optimize, .imports = &crane_cli_imports, .full_c = shared_c.compilesFull() };
-    const crane_exe = crane_cli_program.exe(b, &engine, strip_programs);
+    const crane_exe = crane_cli_program.exe(b, &engine, strip_debug);
 
     // The engine's startup data is inside it: the browser module's, written
     // by the engine adapter's generator for this target (its
@@ -7348,7 +7355,7 @@ pub fn build(b: *std.Build) void {
     if (target.result.ofmt != .elf or optimize != .debug) {
         inlined_calls_check.dependOn(&b.addFail("check-inlined-calls: it reads a Debug program that has its debug information in itself, as an ELF file does; a release has other calls").step);
     } else {
-        const counted = if (strip_programs) crane_cli_program.exe(b, &engine, false) else crane_exe;
+        const counted = if (strip_debug) crane_cli_program.exe(b, &engine, false) else crane_exe;
         const check = b.addRunArtifact(inlined_calls_exe);
         check.setName("inlined calls of a Debug crane");
         check.addPrefixedFileArg("--budget=", b.path("tools/inlined_calls_budget.txt"));
@@ -7694,7 +7701,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/comprehensive_test.zig"),
             .target = target,
             .optimize = optimize,
-            .strip = if (strip_programs) true else null,
+            .strip = if (strip_debug) true else null,
             .imports = &.{
                 .{ .name = "crane-specs", .module = crane_specs_mod },
                 .{ .name = "infra", .module = infra_mod },
