@@ -6286,7 +6286,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "fetch", .module = fetch_mod },
         .{ .name = "webdriver", .module = webdriver_mod },
         // Whether this build has the server that a session is a client of.
-        .{ .name = "devtools", .module = devtools_mod },
+        .{ .name = "devtools", .module = crane_graph.devtools },
         // main adopts std.start's Io as the process Io (src/platform/host.zig).
         .{ .name = "host", .module = host_mod },
         // main's first step: engine.initializeBeforeThreadCreation.
