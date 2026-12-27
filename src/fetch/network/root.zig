@@ -80,6 +80,8 @@ pub const NetworkScheduler = scheduler.NetworkScheduler;
 
 // A Browser's network: its connections, TLS options and WebSocket gate.
 pub const NetworkContext = network_context.NetworkContext;
+/// The icons of a browser context's pages that were not there.
+pub const MissingIcons = @import("missing_icons.zig").MissingIcons;
 /// A Browser's fetch observer (NetworkContext.observer).
 pub const observer = @import("observer.zig");
 
