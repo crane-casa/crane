@@ -4,8 +4,9 @@ const std = @import("std");
 const runner_build_mode = @import("tests/wpt_runner/build_mode.zig");
 /// Which tests/<dir>/ directories hold tests no suite runs, std-only and
 /// pinned by `zig build test` (`checkEveryTestDirectoryIsASuite`).
-const program_in_parts = @import("tools/llvm_parts/program_in_parts.zig");
 const test_suites = @import("tools/test_suites.zig");
+/// A Debug program that LLVM gets in parts, each in a process of its own (`compileInParts`).
+const program_in_parts = @import("tools/llvm_parts/program_in_parts.zig");
 
 /// THE BUILD SIDE OF THE ENGINE PROTOCOL (docs/engine-protocol.md, 7b): an engine adapter's build options, its
 /// sources and its link inputs are declared by the adapter, in its own build file, never here (the user,
@@ -3655,7 +3656,7 @@ pub fn build(b: *std.Build) void {
     const strip_programs_option = b.option(
         bool,
         "strip-programs",
-        "Build the programs that run Crane without debug information: crane, crane-release, wpt-runner, wpt-runner-bug-finding, gc-bench, crane-webdriver, and crane-lib. The compiler does much less work in much less memory (GitHub #1453). A crash's trace is then bare addresses: build the commit with -Dstrip-programs=false to have the names (docs/building.md, \"A crash of a stripped program\"). Never for what ships, nor to count what ships with: the machine code is not quite the same (default: true for a Debug build where LLVM makes its code, every target but x86-64; else false)",
+        "Build the programs that run Crane without debug information: crane, crane-release, wpt-runner, wpt-runner-bug-finding, gc-bench, crane-webdriver, and crane-lib. The compiler does much less work in much less memory (GitHub #1453). A crash's trace is then bare addresses: build the commit with -Dstrip-programs=false to have the names (docs/building.md, \"A crash of a stripped program\"). Never for what ships, nor to count what ships with: the machine code is not quite the same (default: true for a Debug build of every target but x86-64 with ELF files, where the compiler has a back end of its own; else false)",
     );
     const strip_programs = strip_programs_option == true and !sanitize_thread_option;
     const debug_through_llvm = optimize == .debug and program_in_parts.llvmMakesDebugFor(target.result);
@@ -4114,7 +4115,7 @@ pub fn build(b: *std.Build) void {
     // `test-launch` runs the test executables alone, without the lints and
     // checks `test` adds; -Dspec and -Dtest-file select them for both.
     const launch: *const TestLaunch = launch: {
-        const strip_tests = b.option(bool, "strip-tests", "Build every test executable without debug information: a third of the size and less memory to compile; a failure's trace has no line numbers: build its file alone with them, -Dtest-file=<file> -Dstrip-tests=false (not with -Dsanitize-thread; default: true for a Debug build where LLVM makes its code, every target but x86-64; else false)") orelse (debug_through_llvm and !sanitize_thread_option);
+        const strip_tests = b.option(bool, "strip-tests", "Build every test executable without debug information: a third of the size and less memory to compile; a failure's trace has no line numbers: build its file alone with them, -Dtest-file=<file> -Dstrip-tests=false (not with -Dsanitize-thread; default: true for a Debug build of every target but x86-64 with ELF files, where the compiler has a back end of its own; else false)") orelse (debug_through_llvm and !sanitize_thread_option);
         const many_browsers = b.option(bool, "many-browsers", "The many-Browsers variant: every test runs beside a second, busy Browser on another thread of its process (suites that link the engine)") orelse false;
         const held_loop = b.option(u32, "held-loop", "The held-loop variant: each call that turns a Browser's event loop loses its own time before its first turn, this many milliseconds at most, as on a machine that has none to spare (500 finds every test that reads an answer after a fixed time; suites with a Browser)");
         const test_log_level = b.option(std.log.Level, "test-log-level", "The test executables' log level: compiled and printed while a test runs (default: compiled at info, printed at warn; debug for a local diagnosis)");
@@ -7567,7 +7568,7 @@ pub fn build(b: *std.Build) void {
     // ========================================================================
     // A Debug program through LLVM in parts
     // ========================================================================
-    const llvm_parts = b.option(u32, "llvm-parts", "In how many parts LLVM gets a Debug program with the browser in it, each in a process of its own (default 4; 0: the compiler gives it the whole program, as it does everywhere else). Only where LLVM makes the code of a Debug build: everywhere but on x86-64 with debug information and without -Dsanitize-thread") orelse 4;
+    const llvm_parts = b.option(u32, "llvm-parts", "In how many parts LLVM gets a Debug program with the browser in it, each in a process of its own (default 4; 0: the compiler gives it the whole program, as it does everywhere else). Only where LLVM makes the code of a Debug build: everywhere but in an x86-64 ELF program with debug information and without -Dsanitize-thread") orelse 4;
     const llvm_parts_module = b.createModule(.{
         .root_source_file = b.path("tools/llvm_parts/main.zig"),
         .target = b.graph.host,
