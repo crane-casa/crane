@@ -1318,12 +1318,13 @@ fn refuseToStripWhatShips(b: *std.Build, step: *std.Build.Step, what: []const u8
 }
 
 /// Under -Dsanitize-thread, fails `step`, one that runs or makes test suites, for
-/// every program with the engine's Zig in it that it makes with the thread checker
-/// and that is no test's: one that the build runs for the file it writes. The
-/// checker is for the tests; the engine's snapshot generator had it too, and took
-/// 19 GB of memory and 17 to 23 minutes in each such build, to run for a fifth of
-/// a second and write the same file (GitHub #1751).
+/// every program that it makes with the tests' thread checker and that is no test's:
+/// one that the build or a test runs for its answer. The checker is for the tests; the
+/// engine's snapshot generator had it too, and took 19 GB of memory and 17 to 23
+/// minutes in each such build, to run for a fifth of a second and write the same file
+/// (GitHub #1751).
 fn checkThreadChecked(b: *std.Build, graph: *ModuleGraph, launch: *const TestLaunch, step: *std.Build.Step) void {
+    const of_tests = modulesOfTests(b, launch);
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
     stack.append(b.allocator, step) catch @panic("OOM");
@@ -1335,8 +1336,10 @@ fn checkThreadChecked(b: *std.Build, graph: *ModuleGraph, launch: *const TestLau
         appendLinked(b, graph, root, &stack);
         // One that nothing asks for its binary makes no code (`addCompileCheck`).
         if (compile.kind != .exe or compile.generated_bin == .none or std.mem.indexOfScalar(*std.Build.Step.Compile, launch.test_exes.items, compile) != null) continue;
-        if (graph.moduleAt(root, "src/dom/root.zig") == null) continue;
-        const checked = threadCheckedModule(graph, root) orelse continue;
+        // One whose own module asks for the checker shows what it finds.
+        const checked = for (graph.of(root)) |module| {
+            if (module.sanitize_thread == true and of_tests.contains(module)) break module;
+        } else continue;
         step.dependOn(&b.addFail(b.fmt("-Dsanitize-thread: `{s}` makes {s} ({s}) with the thread checker, which its module {s} has, and it is no test's program: make it from modules that the tests do not share", .{ step.name, compile.name, moduleRootName(b, root), moduleRootName(b, checked) })).step);
     }
 }
@@ -2666,16 +2669,49 @@ fn addThreadSanitizerFiles(b: *std.Build, launch: *const TestLaunch, run: *std.B
     if (launch.symbolizer) |symbolizer| run.addPrefixedFileArg("--tsan-symbolizer=", symbolizer.getEmittedBin());
 }
 
-fn instrumentForThreadSanitizer(b: *std.Build, launch: *const TestLaunch) void {
-    var seen: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
-    var stack: std.ArrayList(*std.Build.Module) = .empty;
-    for (launch.test_exes.items) |exe| stack.append(b.allocator, exe.root_module) catch @panic("OOM");
-    while (stack.pop()) |module| {
-        if ((seen.getOrPut(b.allocator, module) catch @panic("OOM")).found_existing) continue;
-        if (module.owner != b) continue;
-        module.sanitize_thread = true;
-        for (module.import_table.values()) |imported| stack.append(b.allocator, imported) catch @panic("OOM");
+/// Gives every module of the tests the thread checker, and first every other program
+/// modules of its own. A tool of the build is written with its tests, so both have the
+/// same root module, and with the checker in it the tool costs ten times as much for the
+/// same answer: the one that names the functions of a report did in every process of the
+/// tests that has one. A program with the engine in it has its own modules, or
+/// `checkThreadChecked` names it. One whose own module asks for the checker keeps it.
+fn instrumentForThreadSanitizer(b: *std.Build, engine: *const engine_build.Engine, launch: *const TestLaunch) void {
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step.Compile, void) = .empty;
+    for (launch.test_exes.items) |exe| seen.put(b.allocator, exe, {}) catch @panic("OOM");
+    var copies: std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module) = .empty;
+    for (b.graph.generated_files.items) |owner| {
+        const program = owner.cast(std.Build.Step.Compile) orelse continue;
+        if ((seen.getOrPut(b.allocator, program) catch @panic("OOM")).found_existing) continue;
+        if (program.kind != .exe or program.root_module.owner != b or engine.isLinkedInto(program.root_module)) continue;
+        program.root_module = copyOf(b, &copies, program.root_module);
     }
+    for (modulesOfTests(b, launch).keys()) |module| module.sanitize_thread = true;
+}
+
+/// A module that is as `module` is, with all that it links and compiles; its imports are
+/// copied the same way, one copy per module (`copies`, as `forHost`).
+fn copyOf(b: *std.Build, copies: *std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module), module: *std.Build.Module) *std.Build.Module {
+    if (copies.get(module)) |copy| return copy;
+    const copy = b.createModule(.{});
+    copy.* = module.*;
+    copy.import_table = .empty;
+    copy.cached_graph = .{ .modules = &.{}, .names = &.{} };
+    copies.put(b.allocator, module, copy) catch @panic("OOM");
+    for (module.import_table.keys(), module.import_table.values()) |name, imported| copy.addImport(name, copyOf(b, copies, imported));
+    return copy;
+}
+
+/// The modules of every test program, but for a dependency's.
+fn modulesOfTests(b: *std.Build, launch: *const TestLaunch) std.array_hash_map.Auto(*std.Build.Module, void) {
+    var found: std.array_hash_map.Auto(*std.Build.Module, void) = .empty;
+    for (launch.test_exes.items) |exe| found.put(b.allocator, exe.root_module, {}) catch @panic("OOM");
+    var at: usize = 0;
+    while (at < found.count()) : (at += 1) {
+        for (found.keys()[at].import_table.values()) |imported| {
+            if (imported.owner == b) found.put(b.allocator, imported, {}) catch @panic("OOM");
+        }
+    }
+    return found;
 }
 
 /// Add the `*_test.zig` files under `dir_path` (recursively) to `step`, as ONE
@@ -9806,7 +9842,7 @@ pub fn build(b: *std.Build) void {
     // test-launch and check-tests take the file's suite whatever step it
     // belongs to, so only a file no suite holds leaves them with nothing.
     if (test_file_holder == null) failUnheldTestFile(b, test_selection, spec_filter, &.{ launch.step, launch.check_tests });
-    if (launch.sanitize_thread) instrumentForThreadSanitizer(b, launch);
+    if (launch.sanitize_thread) instrumentForThreadSanitizer(b, &engine, launch);
     finishTestVerify(b, launch);
     checkTestFilters(b, launch);
 
@@ -9950,12 +9986,6 @@ pub fn build(b: *std.Build) void {
     // here, once every step exists.
     checkLaunched(b, launch, test_selection, spec_filter);
 
-    // The thread checker is for the tests: known here, once each module of theirs
-    // has it (instrumentForThreadSanitizer).
-    if (launch.sanitize_thread) {
-        for ([_]*std.Build.Step{ test_step, launch.step, launch.check_tests, test_browser_step, launch.verify.step }) |step| checkThreadChecked(b, &module_graph, launch, step);
-    }
-
     // The kit's system library: whatever is built, its WebSocket check
     // runs with it, as the configure-time warning it replaces did - but for
     // the configuration's own check, which builds nothing.
@@ -9978,6 +10008,12 @@ pub fn build(b: *std.Build) void {
         checkNoneIsWhole(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_check);
     }
     claimMemory(b, &module_graph, &engine, engine_startup_inputs.items);
+
+    // The thread checker is for the tests: known here, once each module of theirs has it
+    // (instrumentForThreadSanitizer) and every program is made as it will be.
+    if (launch.sanitize_thread) {
+        for ([_]*std.Build.Step{ test_step, launch.step, launch.check_tests, test_browser_step, launch.verify.step }) |step| checkThreadChecked(b, &module_graph, launch, step);
+    }
 
     // Every lint is under `lints`, and `test` runs none of them but there:
     // read here, once every step exists.
