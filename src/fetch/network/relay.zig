@@ -223,10 +223,11 @@ pub const NetworkRelay = struct {
 
     // -- The reading thread ---------------------------------------------------
 
-    fn heard(context: *anyopaque, _: *ipc.Channel, message: ipc.Message) ipc.wire.Error!void {
+    fn heard(context: *anyopaque, channel: *ipc.Channel, message: ipc.Message) ipc.wire.Error!void {
         const self: *NetworkRelay = @ptrCast(@alignCast(context));
         defer _ = self.arena.reset(.{ .retain_with_limit = kept_arena });
         const all = try ipc.wire.decode(message.bytes, self.arena.allocator(), FromPage);
+        if ((all == .remembers_preflight) != (message.call != null)) return error.Malformed;
         switch (all) {
             .start => |*said| try self.asked(said),
             .more_body => |said| {
@@ -283,6 +284,12 @@ pub const NetworkRelay = struct {
                 if (said.is_told) if (self.watcher) |watcher| watcher.answered(watcher.context, its.watched, &its.response);
             },
             .forget_preflight => |its| self.context.preflight_cache.clear(.{ .network_partition_key = its.partition, .origin = its.origin, .url = its.url }),
+            .remembers_preflight => |*its| {
+                const request = Relayed.preflighted(self.allocator, self.context, its.url, &its.ask) catch return channel.refuse(.network, message.call.?);
+                defer request.deinit();
+                const is_needed = http_fetch.corsPreflightNeeded(self.allocator, request) catch return channel.refuse(.network, message.call.?);
+                channel.answerWith(.network, message.call.?, bool, !is_needed);
+            },
             .socket => |*said| try self.askedOfSocket(said),
         }
     }
@@ -484,7 +491,7 @@ pub const NetworkRelay = struct {
         defer if (!is_sent) its.destroy();
         if (request.preflight) |*asked_| {
             its.preflight = try Relayed.preflighted(self.allocator, self.context, request.url, asked_);
-            if (!try http_fetch.corsPreflightNeeded(self.allocator, its.preflight.?)) {
+            if (!asked_.goes_out and !try http_fetch.corsPreflightNeeded(self.allocator, its.preflight.?)) {
                 // One has said so, to this page's process or another one.
                 self.sayStored(id, &.{ .status = 204 }, null, "");
                 return false;

@@ -65,6 +65,9 @@ pub const FromPage = union(enum) {
     /// What a CORS preflight of `origin` to `url` allowed is forgotten: the request that it
     /// was for has failed (main fetch 12).
     forget_preflight: struct { partition: []const u8, origin: []const u8, url: []const u8 },
+    /// Whether one to `url` that `ask` stands for is not needed, as an earlier one allowed that
+    /// (`NetworkChannel.remembersPreflight`). The one that is a call: a `bool` answers it.
+    remembers_preflight: struct { url: []const u8, ask: NetworkRequest.PreflightAsk },
     socket: Socket.Ask,
 
     pub const Start = struct {
@@ -289,10 +292,11 @@ pub const Head = struct {
     connection_reused: bool,
     queue_wait_ms: f64,
 
-    // A field that `NetworkResponse` gets has to cross as well.
+    // A field that `NetworkResponse` gets has to cross as well. (`is_clients`: what crosses is
+    // the network's.)
     comptime {
         for (@typeInfo(NetworkResponse).@"struct".field_names) |name| {
-            if (std.mem.eql(u8, name, "allocator") or std.mem.eql(u8, name, "body")) continue;
+            if (std.mem.eql(u8, name, "allocator") or std.mem.eql(u8, name, "body") or std.mem.eql(u8, name, "is_clients")) continue;
             if (!@hasField(Head, name)) @compileError("NetworkResponse." ++ name ++ " does not cross to the page's process: messages.Head has no such field");
         }
     }
@@ -307,6 +311,7 @@ pub const Head = struct {
     /// OWNED, as a response is.
     pub fn toResponse(self: *const Head, allocator: Allocator) Allocator.Error!NetworkResponse {
         var response: NetworkResponse = undefined;
+        response.is_clients = false;
         inline for (@typeInfo(Head).@"struct".field_names) |name| @field(response, name) = if (comptime std.mem.eql(u8, name, "headers")) &.{} else @field(self, name);
         response.allocator = allocator;
         response.body = null;
@@ -397,7 +402,7 @@ test "what a request says is what the browser's process hears" {
         .cache = .{ .partition = "https://a.test", .mode = .no_cache, .credentialed = true, .may_wait = true, .hold = true },
         .password_ask = .{ .partition = "https://a.test", .realm = "r" },
         .proxy_password_for = 3,
-        .preflight = .{ .partition = "https://a.test", .origin = "https://b.test", .method = "PUT", .headers = &.{.{ .name = "x", .value = "y" }}, .includes_credentials = true, .is_always_needed = true },
+        .preflight = .{ .partition = "https://a.test", .origin = "https://b.test", .method = "PUT", .headers = &.{.{ .name = "x", .value = "y" }}, .goes_out = true, .includes_credentials = true, .is_always_needed = true },
         .watched = .{ .request = 1, .tab = 2, .worker = 3 },
     };
     const said: Request = .of(&request);

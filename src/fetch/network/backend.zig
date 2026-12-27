@@ -271,6 +271,9 @@ pub const NetworkRequest = struct {
         includes_credentials: bool,
         /// The use-CORS-preflight flag.
         is_always_needed: bool,
+        /// It goes out whatever is remembered: the page's process has asked for that already, and
+        /// a client has heard of it since (Observer.hears_preflight).
+        goes_out: bool = false,
     };
 
     /// What HTTP-network-or-cache fetch has decided of a request's use of the HTTP cache
@@ -378,6 +381,9 @@ pub const NetworkResponse = struct {
     /// The proxy that asks for a password by it (a 407), as the browser's process calls it to
     /// a page's, which hears nothing else of one.
     asked_by_proxy: u32 = 0,
+    /// A client that held the request answered it (observer.fulfilledResponse): the browser's
+    /// process has not heard of it.
+    is_clients: bool = false,
 
     // === Resource Timing API fields ===
     // All times are in milliseconds after the transfer started, with their

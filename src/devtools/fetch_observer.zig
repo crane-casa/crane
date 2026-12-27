@@ -198,6 +198,7 @@ pub fn observerFor(side: *BrowserSide) observer.Observer {
         .redirect_received = redirectReceived,
         .served_from_cache = servedFromCache,
         .watches = watches,
+        .hears_preflight = hearsPreflight,
         .request_sent = requestSent,
         .response_head_received = responseHeadReceived,
         .response_received = responseReceived,
@@ -564,6 +565,11 @@ fn watches(context: *anyopaque, request: *const InternalRequest) ?fetch.network.
     var buffer: [16]*PageSession = undefined;
     if (sessionsWith(side, who.tab, "Network", &buffer).len == 0) return null;
     return .{ .request = request.request_id, .tab = who.tab, .worker = 0 };
+}
+
+fn hearsPreflight(context: *anyopaque, request: *const InternalRequest) bool {
+    const side = sideOf(context) orelse return false;
+    return fetch_interception.mayHold(side) or watches(context, request) != null;
 }
 
 /// Whether the browser's process says what goes over the network (`watches`).

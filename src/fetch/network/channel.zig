@@ -153,6 +153,15 @@ pub const NetworkChannel = struct {
         _ = self.tell(.{ .forget_preflight = .{ .partition = partition, .origin = origin, .url = url } });
     }
 
+    /// Whether the preflight to `url` that `ask` stands for need not go out, for what an earlier
+    /// one allowed. It waits for the browser's process.
+    pub fn remembersPreflight(self: *NetworkChannel, url: []const u8, ask: *const NetworkRequest.PreflightAsk) bool {
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        // (What cannot be asked for is not remembered.)
+        return self.channel.ask(.network, FromPage, .{ .remembers_preflight = .{ .url = url, .ask = ask.* } }, bool, arena.allocator()) catch false;
+    }
+
     // -- WebSockets -----------------------------------------------------------
 
     /// Ask for the connection of `socket`, which hears of it from here on.

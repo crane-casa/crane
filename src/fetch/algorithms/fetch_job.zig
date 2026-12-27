@@ -732,11 +732,17 @@ pub const FetchJob = struct {
         var headers: std.ArrayList(NetworkRequest.Header) = .empty;
         defer headers.deinit(allocator);
         var cookie_given = request.cookie_given;
+        var gives_password = false;
+        var gives_proxys = false;
         if (overrides.headers) |given| {
             const copies = try allocator.alloc(NetworkRequest.Header, given.len);
             defer allocator.free(copies);
             cookie_given = false;
             for (given, copies) |header, *copy| {
+                // One that the client gives is its own: no password that is remembered takes its
+                // place (`NetworkRequest.password_ask`), and it is none to remember.
+                if (std.ascii.eqlIgnoreCase(header.name, "Authorization")) gives_password = true;
+                if (std.ascii.eqlIgnoreCase(header.name, "Proxy-Authorization")) gives_proxys = true;
                 copy.* = .{ .name = try ownedCopy(allocator, &owned, header.name), .value = try ownedCopy(allocator, &owned, header.value) };
                 if (std.ascii.eqlIgnoreCase(header.name, "Cookie")) cookie_given = true;
             }
@@ -783,6 +789,13 @@ pub const FetchJob = struct {
         request.body = body;
         request.cookie_given = cookie_given;
         request.cookies = facts;
+        if (gives_password) request.password_ask = null;
+        if (gives_proxys) request.proxy_password_for = 0;
+        // What another URL allows is nothing about this one.
+        if (overrides.url != null) if (request.preflight) |ask| {
+            allocator.free(ask.headers);
+            request.preflight = null;
+        };
     }
 
     /// A copy of `text` that `owned` holds.
@@ -907,10 +920,10 @@ pub const FetchJob = struct {
     }
 
     /// The preflight `sent` has an answer, or has failed (null). If it was the browser's
-    /// process that sent it, its observer hears now that it did.
+    /// process that sent it, its observer hears now that it did, unless it has heard so already.
     fn hearPreflight(self: *FetchJob, sent: *const NetworkRequest, answer: ?*const NetworkResponse) void {
         const context = self.request.network orelse return;
-        if (context.channel == null) return;
+        if (context.channel == null or self.preflight != null) return;
         if (answer) |its| if (its.cache_state == .local) return;
         self.observePreflight(sent);
     }
@@ -1593,8 +1606,22 @@ pub const FetchJob = struct {
             const failed = internal_response.networkErrorWith(allocator, .internet_disconnected) catch return FetchError.OutOfMemory;
             return self.mainFetchFetched(failed);
         }
-        const preflight = http_fetch.corsPreflightFetchStart(allocator, self.request) catch |err| {
+        var preflight = http_fetch.corsPreflightFetchStart(allocator, self.request) catch |err| {
             return self.httpFetchFailed(err);
+        };
+        // The browser's process may answer it by what an earlier one allowed. Whoever hears of one
+        // that goes out, or holds it, hears it before that: so that process is asked first.
+        // Elsewhere it is told of once it is known that it went out (`hearPreflight`).
+        var is_told_first = true;
+        if (self.request.network) |context| if (context.channel) |channel| {
+            is_told_first = if (self.observer()) |o| if (o.hears_preflight) |hears| hears(o.context, self.request) else false else false;
+            if (is_told_first) if (preflight.preflight) |*ask| {
+                if (channel.remembersPreflight(preflight.url, ask)) {
+                    http_fetch.freeNetworkRequest(allocator, preflight);
+                    return self.httpNetworkOrCacheFetch();
+                }
+                ask.goes_out = true;
+            };
         };
         self.network_request = preflight;
         self.network_route = http_fetch.routeOf(self.request);
@@ -1602,9 +1629,7 @@ pub const FetchJob = struct {
         self.empty_response_retried = false;
         try self.giveProxyPassword();
         self.network_start_time = http_fetch.getCurrentTimeMs();
-        // (Where the browser's process may answer it by what an earlier one allowed, it is told
-        // of once it is known that it went out: `hearPreflight`.)
-        if (self.request.network == null or self.request.network.?.channel == null) self.observePreflight(&self.network_request.?);
+        if (is_told_first) self.observePreflight(&self.network_request.?);
         // A CORS-preflight request never carries credentials for its server: its
         // credentials mode is "same-origin" and its tainting "cors". (Its proxy's
         // password is the proxy's.)
