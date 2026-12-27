@@ -72,6 +72,14 @@ pub const Headers = struct {
     user: ?[]const u8,
 };
 
+/// Whether `name` is one of the headers that are set here.
+pub fn isHeader(name: []const u8) bool {
+    const prefix = "Sec-Fetch-";
+    if (!std.ascii.startsWithIgnoreCase(name, prefix)) return false;
+    for ([_][]const u8{ "Dest", "Mode", "Site", "User" }) |rest| if (std.ascii.eqlIgnoreCase(name[prefix.len..], rest)) return true;
+    return false;
+}
+
 /// "Append the Fetch metadata headers for a request" given `input`: the
 /// headers to set, or null when none are (step 1).
 pub fn headersFor(allocator: Allocator, input: Input) Allocator.Error!?Headers {
@@ -233,6 +241,11 @@ test "step 1: only a potentially trustworthy current URL gets the headers" {
     }
     // The CURRENT URL decides: a trustworthy first hop redirected to http.
     try testing.expect(try headersFor(testing.allocator, .{ .url_list = &.{ wpt ++ "/a", "http://web-platform.test:8000/b" }, .origin = origin, .mode = .cors, .destination = .empty }) == null);
+}
+
+test "isHeader: the four, in any case, and no other name that begins so" {
+    for ([_][]const u8{ "Sec-Fetch-Dest", "sec-fetch-mode", "SEC-FETCH-SITE", "Sec-Fetch-User" }) |name| try testing.expect(isHeader(name));
+    for ([_][]const u8{ "Sec-Fetch-", "Sec-Fetch", "Sec-Fetch-Users", "Sec-Purpose", "Site", "" }) |name| try testing.expect(!isHeader(name));
 }
 
 test "Sec-Fetch-Dest and Sec-Fetch-Mode spell the destination and mode" {

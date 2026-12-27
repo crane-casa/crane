@@ -6663,6 +6663,7 @@ pub fn build(b: *std.Build) void {
             "tests/wpt_runner/script_deadline.zig",
             "tests/wpt_runner/build_mode.zig",
             "tests/wpt_runner/file_lock.zig",
+            "tests/wpt_runner/server_share.zig",
             "tests/wpt_runner/work_queue.zig",
             "tests/wpt_runner/build_compare.zig",
             "tests/wpt_runner/handle_gate.zig",

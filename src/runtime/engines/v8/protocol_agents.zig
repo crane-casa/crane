@@ -461,10 +461,10 @@ pub const AgentRecord = struct {
     /// regExpBuiltinExecCaptures; v8_wrapper.cpp, PatternMatcher): made on
     /// first use, on the agent's thread; deleted by its end.
     pattern_matcher: ?*ffi.PatternMatcher = null,
-    /// [system_time_zone] The zones of the agent's tabs that a client gave one
-    /// (system_time_zone.zig). The agent's own thread only; ended as the
-    /// agent's end begins (forgetAgent).
-    tab_time_zones: @import("system_time_zone.zig").TabZones = .{},
+    /// [system_time_zone, default_locale] What the agent's tabs have that a client
+    /// gave a zone or a locale (tab_region.zig). The agent's own thread only; ended
+    /// as the agent's end begins (forgetAgent).
+    tab_regions: @import("tab_region.zig").TabRegions = .{},
     /// [repl_mode]: the agent's console session (protocol_repl.Session) - an
     /// inspector of this isolate and one session of it, through which
     /// engine.evaluateReplScript evaluates console input. Made on the
@@ -2876,7 +2876,7 @@ pub fn forgetAgent(agent: *Agent) void {
         record.traced_keys.deinit(record.allocator);
         // No realm is asked for its tab's time zone from here on: the realms'
         // entries are freed before the agent's last calls into script.
-        record.tab_time_zones.end(isolate);
+        record.tab_regions.end(isolate);
     }
     // This isolate's tracker alone: the dispatcher is every agent's. Its
     // listener for promise jobs' exceptions too, before the collections of

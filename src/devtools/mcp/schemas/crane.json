@@ -50,6 +50,10 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "message": {
+            "type": "string",
+            "description": "The Markdown."
+          },
           "url": {
             "type": "string"
           },
@@ -68,9 +72,13 @@
               "content",
               "full"
             ]
+          },
+          "fellBackToFull": {
+            "type": "boolean"
           }
         },
         "required": [
+          "message",
           "url",
           "title",
           "bytes",
@@ -205,6 +213,9 @@
                     "files",
                     "bytes"
                   ]
+                },
+                "reason": {
+                  "type": "string"
                 }
               },
               "required": [
@@ -309,6 +320,10 @@
       "outputSchema": {
         "type": "object",
         "properties": {
+          "message": {
+            "type": "string",
+            "description": "The answer in words: what came, or what the page did meanwhile."
+          },
           "event": {
             "type": [
               "object",

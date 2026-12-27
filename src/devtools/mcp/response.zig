@@ -96,12 +96,20 @@ pub const Response = struct {
     /// matchedStyles: CssFormatter.toJSON, and its pagination when paged.
     css_json: ?std.json.Value = null,
     css_pagination_json: ?std.json.Value = null,
-    /// A Crane tool's structuredContent (its definition's outputSchema, in
-    /// schemas/crane.json): always sent, whatever
-    /// --experimentalStructuredContent says - MCP 2025-06-18 has a tool that
-    /// declares an outputSchema return conforming structuredContent. Chrome's
-    /// tools never set it (GitHub #465, [ruling md1-2]).
-    structured_crane: ?std.json.Value = null,
+    /// Members of structuredContent that a tool of Crane's own has beside the
+    /// ones that every tool has (its definition's outputSchema, in
+    /// schemas/crane.json): with --experimentalStructuredContent, as those, or
+    /// always where they say all that the text does (`always_structured`). A
+    /// client may show its model either part of an answer that has two (GitHub
+    /// #1800, [ruling cmds1-55]).
+    own_members: ?std.json.ObjectMap = null,
+    /// The tool's `own_members` are what its `lines` say, record by record.
+    always_structured: bool = false,
+    /// The tool is one of Crane's own.
+    is_own: bool = false,
+    /// The result's `_meta`: what a program may want to know of the answer, and
+    /// its reader need not.
+    meta: ?std.json.Value = null,
 
     /// A structuredContent member: its name and value.
     pub const Member = struct {
@@ -181,7 +189,8 @@ pub const Response = struct {
         try content.append(self.arena, .{ .text = text });
         try content.appendSlice(self.arena, self.images.items);
         var result: protocol.ToolResult = .{ .content = content.items, .is_error = self.is_error or self.error_message != null };
-        if (session.experimental_structured_content) {
+        // What an outputSchema promises is no failure's: that is told in the text.
+        if (session.experimental_structured_content and !(result.is_error and self.is_own)) {
             // SlimMcpResponse: its text content item (`structuredContent:
             // text`, the `{type: 'text', text}` object); McpResponse: its
             // object.
@@ -191,8 +200,10 @@ pub const Response = struct {
                 try item.put(self.arena, "text", .{ .string = text });
                 break :blk .{ .object = item };
             } else try self.structuredContent(session);
+        } else if (self.always_structured) {
+            if (self.own_members) |members| result.structured = .{ .object = members };
         }
-        if (self.structured_crane) |value| result.structured = value;
+        if (!result.is_error) result.meta = self.meta;
         return result;
     }
 
@@ -203,7 +214,8 @@ pub const Response = struct {
     fn structuredContent(self: *Response, session: *Session) !std.json.Value {
         const a = self.arena;
         var o: std.json.ObjectMap = .empty;
-        if (self.lines.items.len > 0) try o.put(a, "message", .{ .string = try std.mem.join(a, "\n", self.lines.items) });
+        if (self.lines.items.len > 0 and !self.always_structured) try o.put(a, "message", .{ .string = try std.mem.join(a, "\n", self.lines.items) });
+        if (self.own_members) |members| for (members.keys(), members.values()) |name, value| try o.put(a, name, value);
         if (self.wait_result) |result| {
             if (result.navigated_to_url) |url| try o.put(a, "navigatedToUrl", .{ .string = url });
             var opened: std.json.Array = .init(a);

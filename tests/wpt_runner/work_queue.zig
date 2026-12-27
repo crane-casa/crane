@@ -815,9 +815,9 @@ pub fn readStreams(allocator: Allocator, output_dir: []const u8) ![]u8 {
 pub const MergeCounts = struct { records: usize, duplicates: usize, missing: usize };
 
 /// Fold the runners' journals in `output_dir` into `journal_path`: written
-/// whole beside it, then renamed over it. `build`: the run's runner build,
-/// stamped on any record that names none.
-pub fn writeMerged(allocator: Allocator, output_dir: []const u8, total: usize, journal_path: []const u8, build: ?journal.Build) !MergeCounts {
+/// whole beside it, then renamed over it. `build` and `server_places`: the
+/// run's (journal.Record), stamped on any record that has none.
+pub fn writeMerged(allocator: Allocator, output_dir: []const u8, total: usize, journal_path: []const u8, build: ?journal.Build, server_places: ?u32) !MergeCounts {
     var m = try merge(allocator, output_dir, total);
     defer m.deinit();
     const tmp = try std.fmt.allocPrint(allocator, "{s}.merge-tmp", .{journal_path});
@@ -826,6 +826,7 @@ pub fn writeMerged(allocator: Allocator, output_dir: []const u8, total: usize, j
         var out = try journal.Journal.create(allocator, tmp);
         defer out.deinit();
         out.build = build;
+        out.server_places = server_places;
         for (m.records) |rec| try out.record(rec);
     }
     try host.cwd().rename(tmp, host.cwd(), journal_path, host.io());
@@ -1472,7 +1473,7 @@ test "a run's result streams are its runners', one after the other, and a line t
     try testing.expectEqualStrings("{\"test\":\"/a.html\"}\n{\"test\":\"/b.h\n{\"test\":\"/c.html\"}\n", all);
 }
 
-test "the run's journal names its build on every record, the ones the supervisor wrote included" {
+test "the run's journal names its build and its places at the test server on every record, the ones the supervisor wrote included" {
     // A child stamps the records it writes (journal.Journal.build); a CRASH
     // the supervisor journals for a child that died, and the merge, carry the
     // run's build too, so a bug-finding run's journal can never pass for a
@@ -1495,9 +1496,12 @@ test "the run's journal names its build on every record, the ones the supervisor
     }
     const merged = try s.path("journal.jsonl");
     defer testing.allocator.free(merged);
-    const counts = try writeMerged(testing.allocator, out, 2, merged, .bug_finding);
+    const counts = try writeMerged(testing.allocator, out, 2, merged, .bug_finding, 12);
     try testing.expectEqual(@as(usize, 2), counts.records);
     var log = try journal.read(testing.allocator, merged);
     defer log.deinit();
-    for (log.records) |rec| try testing.expectEqual(@as(?journal.Build, .bug_finding), rec.build);
+    for (log.records) |rec| {
+        try testing.expectEqual(@as(?journal.Build, .bug_finding), rec.build);
+        try testing.expectEqual(@as(?u32, 12), rec.server_places);
+    }
 }

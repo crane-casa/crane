@@ -1,9 +1,10 @@
-//! Implementation for the NavigatorOnLine mixin (HTML 8.9.1.5):
+//! Implementation for the NavigatorOnLine mixin (HTML 8.10.1.3):
 //! onLine, shared by Navigator and WorkerNavigator.
 
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
-const reported = @import("html").navigator_reports;
+const html = @import("html");
+const reported = html.navigator_reports;
 const NavigatorOnLine = interfaces.NavigatorOnLine;
 
 pub const State = NavigatorOnLine.State;
@@ -14,9 +15,9 @@ pub const ImplError = error{
 
 pub const InternalState = struct {};
 
-/// onLine (HTML 8.9.1.5), a direct member: a tab's network state as CDP's Network.overrideNetworkState and
-/// emulateNetworkConditions set it, else true.
+/// onLine (HTML 8.10.1.3), a direct member: a tab's network state as CDP's Network.overrideNetworkState and
+/// emulateNetworkConditions set it, in its windows and in its workers (html.emulated_network), else true.
 pub fn direct_onLine(navigator: *const runtime.Instance) bool {
-    const overrides = reported.tabOverrides(navigator.ctx) orelse return true;
-    return !overrides.network_state_offline;
+    if (reported.tabOverrides(navigator.ctx)) |overrides| return !overrides.network_state_offline;
+    return !html.worker_host.isOffLine(navigator.ctx);
 }

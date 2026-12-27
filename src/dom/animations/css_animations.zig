@@ -561,6 +561,7 @@ const Run = struct {
             if (!state.overrides.keyframes) {
                 // An adopted sheet's rule can be found from more than one
                 // tree: the scope is the latest finding's.
+                changed = changed or e.tree_scope != w.tree_scope;
                 e.tree_scope = w.tree_scope;
                 const easing_text = try self.lists.easingText(self.allocator, index);
                 defer self.allocator.free(easing_text);
