@@ -17,6 +17,7 @@
 //! at the LayoutView, which answers the document element).
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const sorting = @import("sorting");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
@@ -280,7 +281,7 @@ const Parts = struct {
     at: usize = 0,
 
     /// Null where the border box has not got it, which is all that most boxes have.
-    inline fn of(tree: *const Tree, index: Index, origin: platform.Point, point: platform.Point) ?Parts {
+    fn of(tree: *const Tree, index: Index, origin: platform.Point, point: platform.Point) callconv(hot) ?Parts {
         const box = tree.get(index);
         const all: platform.Rect = .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height };
         if (tree.piecesOf(index)) |pieces| return .{ .all = .{all}, .each = pieces, .corner = .{ .x = origin.x + box.x, .y = origin.y + box.y }, .point = point };

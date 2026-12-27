@@ -677,7 +677,7 @@ pub const DocumentCounts = struct {
     }
 
     /// Whether the layout has read the labels of a select.
-    pub inline fn readsLabels(self: *const DocumentCounts) bool {
+    pub fn readsLabels(self: *const DocumentCounts) callconv(hot) bool {
         return self.boxed_kinds & select_kind != 0;
     }
 
@@ -1274,7 +1274,7 @@ pub inline fn wrapperLeavesHere(node: *NodeBase) ?bool {
 /// Whether nothing but the wrapper in `slot` leads to that wrapper's node, or ever will: it is in no tree, and that reference is the last
 /// hold of what is below it. A young collection asks, of a wrapper that script has changed (engines/v8/young_nodes.zig `begins`). False
 /// for a node that another has without a hold of its own - an attribute its element, a shadow root or a template's contents their host.
-pub inline fn onlyItsWrapperHolds(slot: *engine.NodeWrapperSlot) bool {
+pub fn onlyItsWrapperHolds(slot: *engine.NodeWrapperSlot) callconv(hot) bool {
     const node = nodeOfWrapperSlot(slot);
     if (node.rc != NodeBase.rc_one or node.subtree_holds != 1 or node.rc_flags.hosted) return false;
     return switch (node.node_type) {

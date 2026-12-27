@@ -32,6 +32,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const platform = @import("platform");
 const sorting = @import("sorting");
 const box_tree = @import("box_tree.zig");
@@ -62,7 +63,7 @@ const least_height = 1;
 
 /// Whether a style makes a block container one of columns: `column-count` or `column-width` is
 /// not `auto` (3.1, 3.2).
-pub inline fn asksFor(style: *const LayoutStyle) bool {
+pub fn asksFor(style: *const LayoutStyle) callconv(hot) bool {
     return style.column_count != 0 or style.column_width == style.column_width;
 }
 

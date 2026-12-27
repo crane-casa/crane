@@ -42,6 +42,7 @@ const std = @import("std");
 const sorting = @import("sorting");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 /// The JavaScript engine protocol: `holdTeardowns`, a TreeStyleReader
@@ -1262,7 +1263,7 @@ pub const StyleEngine = struct {
     }
 
     /// Whether the document was in quirks mode at its last read of a style.
-    pub inline fn inQuirksMode(self: *const StyleEngine) bool {
+    pub fn inQuirksMode(self: *const StyleEngine) callconv(hot) bool {
         return if (self.active) |*active| active.quirks else false;
     }
 
@@ -6623,7 +6624,7 @@ fn inHiddenPicker(parent: *runtime.Instance, child: *NodeBase) bool {
 /// The slot that the user agent has between `node`, an element, and its parent: a details has one for its first summary and one for the rest,
 /// which is ::details-content (HTML 15.5.5), and a select, an optgroup and an option have one or two for all that is in them (15.5.16). Chrome
 /// 160, Firefox 162 and Safari 27.3 have them in a details and in a select; Chrome in an option too, and Chrome and Safari in an optgroup.
-inline fn userAgentSlot(node: *NodeBase) css.cascade.Slot {
+fn userAgentSlot(node: *NodeBase) callconv(hot) css.cascade.Slot {
     const parent = node.parent_node orelse return .none;
     const vtable = (instanceOf(parent) orelse return .none).vtable;
     if (vtable == &interfaces.HTMLDetailsElement.vtable) return if (isFirstSummary(parent, node)) .contents else .block;

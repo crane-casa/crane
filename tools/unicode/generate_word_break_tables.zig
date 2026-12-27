@@ -157,8 +157,10 @@ const header =
 
 const runtime_source =
     \\
+    \\const hot = @import("invariant").hot;
+    \\
     \\/// The class of `cp`: of three steps, none of them a search.
-    \\pub inline fn of(cp: u21) Class {
+    \\pub fn of(cp: u21) callconv(hot) Class {
     \\    if (cp >= 0x20000) return beyond(cp);
     \\    return blocks[middle[first[cp >> 7]][cp >> 4 & 7]][cp & 15];
     \\}

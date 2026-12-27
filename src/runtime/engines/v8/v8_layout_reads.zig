@@ -81,7 +81,7 @@ pub const NodeAnchor = extern struct {
     pub const entry_bit: usize = constant("node_anchor_entry_bit");
     pub const entry_shift = 1;
 
-    pub inline fn isYoung(self: *const NodeAnchor) bool {
+    pub fn isYoung(self: *const NodeAnchor) callconv(hot) bool {
         return self.object & constant("heap_object_tag") != 0;
     }
 
@@ -587,7 +587,7 @@ pub fn Reads(comptime moved: ?Moved) type {
         }
 
         /// (An object's address is a multiple of four, and no more.)
-        inline fn plainAt(address: usize) *align(@sizeOf(u32)) Plain {
+        fn plainAt(address: usize) callconv(hot) *align(@sizeOf(u32)) Plain {
             return @ptrFromInt(address);
         }
 
@@ -599,7 +599,7 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// MainAllocator::AllocateFastUnaligned is the same). 0, with nothing done, for an object with a field, and when the block has no
         /// room for one more, which is also what V8 says when somebody counts or watches what is made (Heap::DisableInlineAllocation,
         /// AllocationObserver): it makes that one itself. Nothing collects.
-        pub inline fn copyPlain(isolate: *Isolate, prepared: *const anyopaque, entry: u32) Tagged {
+        pub fn copyPlain(isolate: *Isolate, prepared: *const anyopaque, entry: u32) callconv(hot) Tagged {
             const area: *YoungArea = @ptrFromInt(@intFromPtr(isolate) + placed("isolate_young_area_offset"));
             const at = area.next;
             const object = objectOfHandle(prepared);
@@ -616,7 +616,7 @@ pub fn Reads(comptime moved: ?Moved) type {
 
         /// `Object::Clone` alone, and of an object with fields as well, as `copyPlain` makes one. 0 also for an object that has properties or
         /// elements of its own: V8 copies those too.
-        pub inline fn copyPrepared(isolate: *Isolate, prepared: *const anyopaque) Tagged {
+        pub fn copyPrepared(isolate: *Isolate, prepared: *const anyopaque) callconv(hot) Tagged {
             const area: *YoungArea = @ptrFromInt(@intFromPtr(isolate) + placed("isolate_young_area_offset"));
             const at = area.next;
             const object = objectOfHandle(prepared);
@@ -638,18 +638,18 @@ pub fn Reads(comptime moved: ?Moved) type {
         }
 
         /// `Object::Wrap` of `object`, an API object that nothing wraps, made a moment ago, with the anchor that V8's table has at `entry`.
-        pub inline fn setTableEntry(object: Tagged, entry: u32) void {
+        pub fn setTableEntry(object: Tagged, entry: u32) callconv(hot) void {
             @as(*align(@sizeOf(u32)) u32, @ptrFromInt(object +% (placed("object_cpp_heap_pointer_offset") - heap_object_tag))).* = entry;
         }
 
         /// Where V8's table of pointers has the anchor of `object`, an API object, living or dead: what `copyPlain` takes.
-        pub inline fn tableEntryOf(object: Tagged) u32 {
+        pub fn tableEntryOf(object: Tagged) callconv(hot) u32 {
             return load(u32, object, placed("object_cpp_heap_pointer_offset") - heap_object_tag);
         }
 
         /// The first of `object`'s words, an API object's: its map, and what stands for its properties and its elements.
         pub const Shape = struct { map: u32, rest: u64 };
-        pub inline fn shapeOf(object: Tagged) Shape {
+        pub fn shapeOf(object: Tagged) callconv(hot) Shape {
             const words: *align(@sizeOf(u32)) const extern struct { map: u32, rest: u64 align(@sizeOf(u32)) } = @ptrFromInt(object -% heap_object_tag);
             return .{ .map = words.map, .rest = words.rest };
         }

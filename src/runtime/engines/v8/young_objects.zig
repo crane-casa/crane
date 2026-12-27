@@ -230,7 +230,7 @@ pub const Names = struct {
 
     /// Whether the wrapper that `record`, one of `cache`'s, was taken for may be young: the next young collection asks about it, and the
     /// record can be named. It may collect.
-    inline fn ready(self: *Names, cache: *WrapperCache, record: *Cell) bool {
+    fn ready(self: *Names, cache: *WrapperCache, record: *Cell) callconv(hot) bool {
         if (!self.shared.armed.*) if (!self.arm(cache, record.instance)) return false;
         const chunk = Chunk.of(record);
         return chunk.number != 0 or self.give(chunk);
@@ -275,7 +275,7 @@ pub fn uninstall(isolate: *ffi.Isolate) void {
 
 /// The object V8 made for the construct call `info` is the wrapper of the object `record` was taken for (`WrapperCache.takeCell`), and
 /// young. False with nothing done: it needs all that stands beside a wrapper.
-pub inline fn takeReceiver(cache: *WrapperCache, info: *const ffi.FunctionCallbackInfo, record: *Cell, made: u32, bits: u32, held: u32) bool {
+pub fn takeReceiver(cache: *WrapperCache, info: *const ffi.FunctionCallbackInfo, record: *Cell, made: u32, bits: u32, held: u32) callconv(hot) bool {
     const names = cache.names orelse return false;
     if (!names.ready(cache, record)) return false;
     // (Read now: `ready` may have collected.)
@@ -285,7 +285,7 @@ pub inline fn takeReceiver(cache: *WrapperCache, info: *const ffi.FunctionCallba
 
 /// A copy of `prepared`, its realm's prepared object of its interface, is the wrapper of the object `record` was taken for, and young. False
 /// as `takeReceiver` says.
-pub inline fn takeCopy(cache: *WrapperCache, prepared: *const ffi.Object, record: *Cell, bits: u32, held: u32) bool {
+pub fn takeCopy(cache: *WrapperCache, prepared: *const ffi.Object, record: *Cell, bits: u32, held: u32) callconv(hot) bool {
     const names = cache.names orelse return false;
     if (!names.ready(cache, record)) return false;
     // (The second may collect too, and has the next collection ask about the copy.)

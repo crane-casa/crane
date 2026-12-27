@@ -7,6 +7,7 @@
 //! here: ideographs, Hiragana and Katakana are each a word as far as they go, which is where most words end that a dictionary finds, and a run of Thai is one.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const classes = @import("word_break_classes.zig");
 
 /// The Word_Break property, with the three classes that ICU chains by themselves.
@@ -33,7 +34,7 @@ const Character = struct {
     class: WordBreakProperty,
     len: u3,
 
-    inline fn at(text: []const u8, pos: usize) Character {
+    fn at(text: []const u8, pos: usize) callconv(hot) Character {
         const byte = text[pos];
         if (byte < 0x80) return .{ .cp = byte, .class = classes.of(byte), .len = 1 };
         return wide(text, pos);
@@ -48,7 +49,7 @@ const Character = struct {
     }
 
     /// WB4: "X (Extend | Format | ZWJ)* → X": it counts as nothing between the ones around it.
-    inline fn isIgnored(self: Character) bool {
+    fn isIgnored(self: Character) callconv(hot) bool {
         return self.class == .Extend or self.class == .Format or self.class == .ZWJ;
     }
 };

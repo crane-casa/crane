@@ -22,6 +22,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 
 const lanes = 32;
 const Block = @Vector(lanes, u8);
@@ -80,7 +81,7 @@ pub const CodePoints = struct {
     /// Where the next one begins.
     at: usize = 0,
 
-    pub inline fn next(self: *CodePoints) ?u21 {
+    pub fn next(self: *CodePoints) callconv(hot) ?u21 {
         if (self.at >= self.bytes.len) return null;
         const byte = self.bytes[self.at];
         if (byte >= 0x80) return self.nextLong();

@@ -48,6 +48,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 
@@ -192,7 +193,7 @@ const Walk = struct {
 
     /// The depth-0 tree's root `root` has been reached: if it is a shadow
     /// root, every item since the tree's first is in a shadow tree.
-    inline fn resolveScope(self: *Walk, root: *NodeBase) void {
+    fn resolveScope(self: *Walk, root: *NodeBase) callconv(hot) void {
         if (!retarget.isShadowRoot(root)) return;
         for (self.path.items()[self.scope_start..]) |*item| item.invocation_target_in_shadow_tree = true;
     }
@@ -387,7 +388,7 @@ noinline fn climbUpTo(walk: *Walk, target: *runtime.Instance, target_node: ?*Nod
 }
 
 /// Steps 6.6 to 6.11 from `target` on, whose item is the path's first. `may_end`: `Special.ends_below`, which is `ends`.
-inline fn climb(walk: *Walk, target: *runtime.Instance, target_node: ?*NodeBase, comptime may_end: bool, ends: *const fn (parent: *runtime.Instance) bool) error{OutOfMemory}!Result {
+fn climb(walk: *Walk, target: *runtime.Instance, target_node: ?*NodeBase, comptime may_end: bool, ends: *const fn (parent: *runtime.Instance) bool) callconv(hot) error{OutOfMemory}!Result {
     const path = walk.path;
     // The loop that every event takes has the walk's functions in it, whoever else calls them.
     const how: std.builtin.CallModifier = if (may_end) .auto else .always_inline;
