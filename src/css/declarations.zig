@@ -15,6 +15,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const properties = @import("properties.zig");
@@ -73,20 +74,20 @@ pub const Says = packed struct(u8) {
 
     pub const all: Says = .{ .loads = true, .animates = true, .remembers = true, .scroll_sides = true };
 
-    pub inline fn isNone(self: Says) bool {
+    pub fn isNone(self: Says) callconv(hot) bool {
         return @as(u8, @bitCast(self)) == 0;
     }
 
-    pub inline fn with(self: Says, more: Says) Says {
+    pub fn with(self: Says, more: Says) callconv(hot) Says {
         return @bitCast(@as(u8, @bitCast(self)) | @as(u8, @bitCast(more)));
     }
 
-    pub inline fn without(self: Says, less: Says) Says {
+    pub fn without(self: Says, less: Says) callconv(hot) Says {
         return @bitCast(@as(u8, @bitCast(self)) & ~@as(u8, @bitCast(less)));
     }
 
     /// What both say.
-    pub inline fn of(self: Says, other: Says) Says {
+    pub fn of(self: Says, other: Says) callconv(hot) Says {
         return @bitCast(@as(u8, @bitCast(self)) & @as(u8, @bitCast(other)));
     }
 };
@@ -97,7 +98,7 @@ pub const Entry = union(enum) {
     custom: Custom,
 
     /// What it may say, by its longhand and by the kind of its value alone: all else it does not.
-    pub inline fn maySay(self: *const Entry) Says {
+    pub fn maySay(self: *const Entry) callconv(hot) Says {
         return switch (self.*) {
             .typed => |*d| switch (d.value) {
                 .value => |*value| longhands_say[@backingInt(d.longhand)].with(values_say[@backingInt(std.meta.activeTag(value.*))]),

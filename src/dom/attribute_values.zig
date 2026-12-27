@@ -546,7 +546,7 @@ pub const Table = struct {
         }
 
         /// The youngest from here on. The place it has.
-        inline fn append(self: *Parking, slot: u32) At {
+        fn append(self: *Parking, slot: u32) callconv(hot) At {
             if (self.len >= max_records) @panic("the parked attribute values have no room");
             const at = self.left;
             const youngest = self.entries[0].older;
@@ -559,7 +559,7 @@ pub const Table = struct {
         }
 
         /// The record at `at` leaves; the others stay where they are. Its slot.
-        inline fn remove(self: *Parking, at: At) u32 {
+        fn remove(self: *Parking, at: At) callconv(hot) u32 {
             if (self.len == 0) @panic("a parked attribute value where none is");
             const entry = self.entries[at];
             self.entries[entry.older].younger = entry.younger;

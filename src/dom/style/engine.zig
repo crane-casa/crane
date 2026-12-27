@@ -2672,7 +2672,7 @@ pub const StyleEngine = struct {
     }
 
     /// A declaration of `document`, whose engine this is, said so.
-    inline fn noteSaid(self: *StyleEngine, document: *runtime.Instance, said: Says) void {
+    fn noteSaid(self: *StyleEngine, document: *runtime.Instance, said: Says) callconv(hot) void {
         if (said.animates) self.noteAnimationDeclaration(document);
         if (said.remembers) self.noteRememberedSizes(document);
     }

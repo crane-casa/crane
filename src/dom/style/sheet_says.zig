@@ -7,6 +7,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const css = @import("css");
 const resource_loading = @import("resource_loading.zig");
 const Rule = @import("rules.zig").Rule;
@@ -40,13 +41,13 @@ fn ofEntry(entry: *const Entry, may: Says) Says {
 
 /// `ofBlock` of `rule`'s, whose declarations are in the sheet's text still: it names no resource, and whether it may have a size remembered was seen when its end was
 /// looked for (css.block_text.laterEnd).
-inline fn ofUnread(rule: *Rule, block: *const DeclarationBlock, open: Says) Says {
+fn ofUnread(rule: *Rule, block: *const DeclarationBlock, open: Says) callconv(hot) Says {
     const left = open.without(.{ .loads = true, .remembers = !block.kind.animated });
     return if (left.isNone()) .{} else css.block_text.says(rule.unreadText(), left);
 }
 
 /// What of `open` `rule` says, a rule in it, or one of the sheet that it imports.
-pub inline fn ofRule(rule: *Rule, open: Says) Says {
+pub fn ofRule(rule: *Rule, open: Says) callconv(hot) Says {
     // (There is no rule in one that is unread: css.block_text.laterEnd.)
     if (rule.data == .style and rule.data.style.block.kind.unread) return ofUnread(rule, &rule.data.style.block, open);
     return ofWhole(rule, open);

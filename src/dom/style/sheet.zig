@@ -50,6 +50,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const css = @import("css");
@@ -582,7 +583,7 @@ pub const SheetRecord = struct {
     }
 
     /// What of `open` a rule of the sheet says. All are asked, until it is known that none does.
-    pub inline fn says(self: *SheetRecord, open: Says) Says {
+    pub fn says(self: *SheetRecord, open: Says) callconv(hot) Says {
         if (builtin.mode != .debug and self.same == null and open.without(self.unsaid).isNone()) return .{};
         return self.ask(open);
     }
