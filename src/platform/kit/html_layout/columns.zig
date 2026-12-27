@@ -844,7 +844,8 @@ pub const Filling = struct {
             const across = if (last == main.last) box_tree.none else units[last].box;
             // (Between two boxes that stand across there may be nothing.)
             if (first != last) {
-                const ends = if (across == box_tree.none) contents.height else units[last].top - self.tree.get(across).margin[top];
+                // (Contents that end above the top of the box are none of its height, but all of them are shared out.)
+                const ends = if (across != box_tree.none) units[last].top - self.tree.get(across).margin[top] else if (contents.height > 0) contents.height else @min(contents.height, units[last - 1].bottom);
                 const row: u32 = @intCast(self.rows.items.len);
                 const count = main.breaks.items.len;
                 self.runner.folds = &.{};
@@ -865,7 +866,8 @@ pub const Filling = struct {
                 is_below_across = false;
             }
             self.height = y;
-            if (across == box_tree.none) return y;
+            // (A box across with a negative margin may end above the top of the first row, or above its own.)
+            if (across == box_tree.none) return @max(0, y);
             if (first != last) self.runner.endRow(units[last].parent, self.runner.ends[last - 1]);
             const box = self.tree.get(across);
             // Its margins are one with nothing but those of another such box right above it.
