@@ -1452,6 +1452,48 @@ fn checkNoneIsWhole(b: *std.Build, graph: *ModuleGraph, engine: *const engine_bu
     if (whole.items.len > 0) check.dependOn(&b.addFail(b.fmt("LLVM makes the code of these Debug programs and libraries, with the browser in them, in one piece (build.zig, compileInParts):{s}", .{whole.items})).step);
 }
 
+/// What each program with the whole browser in it may hold in memory while it is made
+/// (GitHub #1815). The build runs such steps beside each other only where the machine's
+/// memory, or that of `--maxrss`, holds both, and prints an error with both figures when
+/// one took more than it says. The figures are the most that was seen of each kind on
+/// any system in December 2026 and a fifth more. The steps of a program in parts say
+/// theirs where they are made (`compileInParts`). The step that optimizes a release at
+/// its link says none: it takes 18 to 56 GB, as the machine's cores work beside each other
+/// and as the counted profile fits, and runs when the others are over.
+fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath) void {
+    const makers = startupDataMakers(b, startup_inputs);
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
+    while (stack.pop()) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
+        const program = step.cast(std.Build.Step.Compile) orelse continue;
+        const root = program.root_module;
+        appendLinked(b, graph, root, &stack);
+        if (step.max_rss > 0 or makers.contains(step)) continue;
+        // A release's compile is linked by another step, which has the engine.
+        if (!engine.isLinkedInto(root) and program.generated_llvm_bc == .none) continue;
+        if (graph.moduleAt(root, "src/dom/root.zig") == null) continue;
+        const names = root.strip != true;
+        const megabytes: u64 = if (std.mem.endsWith(u8, program.name, "-alone"))
+            // An empty test file: only the start of a program.
+            2_000
+        else if (root.sanitize_thread == true)
+            35_000
+        else if (program.generated_bin == .none and program.generated_llvm_bc == .none)
+            3_500 // its analysis alone
+        else if ((root.optimize orelse .debug) != .debug)
+            if (names) 24_000 else 13_000
+        else if (program_in_parts.byLlvm(program))
+            if (names) 18_000 else 13_000
+        else if (program.kind == .lib)
+            11_000 // the engine's archives are in it
+        else if (names) 7_000 else 6_000;
+        step.max_rss = megabytes * 1_000_000;
+    }
+}
+
 /// `module` as a program built for the host imports it (GitHub #458): the
 /// module itself when it is built for the host already or names no target
 /// (then it takes its importer's), else a copy built for the host whose
@@ -7528,6 +7570,42 @@ pub fn build(b: *std.Build) void {
     }
 
     // ========================================================================
+    // What a build costs as a whole
+    // ========================================================================
+    // tools/build_cost.zig runs a command - a build of Crane - and says how much
+    // memory all of its processes held at one moment and how many instructions
+    // they took: `zig build build-cost -j2 -- --build=check-tests -- zig build check-tests -j2`.
+    // It fails at 12 GB, which every documented build is to stay under (GitHub
+    // #1453, #1815), and against a file of earlier figures at a tenth more.
+    const build_cost_fixture = b.addExecutable(.{ .name = "build_cost_fixture", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/build_cost_fixture.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+    }) });
+    const build_cost_fixture_path = b.addOptions();
+    build_cost_fixture_path.addOptionPath("path", build_cost_fixture.getEmittedBin());
+    const build_cost_module = b.createModule(.{
+        .root_source_file = b.path("tools/build_cost.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        // The C library has the figures of a process on some systems, and on others
+        // the length of the clock's ticks that they are in.
+        .link_libc = true,
+        .imports = &.{.{ .name = "perf_counters", .module = b.createModule(.{
+            .root_source_file = b.path("tools/perf_bench/counters.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+        }) }},
+    });
+    build_cost_module.addOptions("build_cost_fixture", build_cost_fixture_path);
+    const build_cost_run = b.addRunArtifact(b.addExecutable(.{ .name = "build_cost", .root_module = build_cost_module }));
+    build_cost_run.has_side_effects = true;
+    build_cost_run.setCwd(b.path("."));
+    build_cost_run.addPassthruArgs();
+    b.step("build-cost", "Run a build and say how much memory all of its processes held at once and what it took; fails at 12 GB (-- [--build=<name>] [--limit=<bytes>] [--history=<file>] [--against=<file>] -- zig build <step> -j2)").dependOn(&build_cost_run.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = build_cost_module }), "tools-build_cost", null).step);
+
+    // ========================================================================
     // A Debug program through LLVM in parts
     // ========================================================================
     const llvm_parts = b.option(u32, "llvm-parts", "In how many parts LLVM gets a Debug program with the browser in it, each in a process of its own (default 4; 0: the compiler gives it the whole program, as it does everywhere else). Only where LLVM makes the code of a Debug build, on every target but x86-64, and not with -Dsanitize-thread") orelse 4;
@@ -9886,6 +9964,7 @@ pub fn build(b: *std.Build) void {
         compileInParts(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_exe, llvm_parts);
         checkNoneIsWhole(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_check);
     }
+    claimMemory(b, &module_graph, &engine, engine_startup_inputs.items);
 
     // Every lint is under `lints`, and `test` runs none of them but there:
     // read here, once every step exists.
