@@ -288,8 +288,9 @@ const Namer = struct {
             const values = entry.value_ptr.values.items;
             std.mem.sortUnstable(u32, values, self, struct {
                 fn before(namer: *const Namer, a: u32, b: u32) bool {
-                    for ([_][]const u64{ namer.kinds, namer.code }) |of| if (of[a] != of[b]) return of[a] < of[b];
-                    return a < b;
+                    const x = namer.sumOfCode(a);
+                    const y = namer.sumOfCode(b);
+                    return if (x != y) x < y else a < b;
                 }
             }.before);
             for (values, 0..) |value, i| {
@@ -393,13 +394,15 @@ const Namer = struct {
     }
 
     fn sumOfWhatItHas(self: *Namer, of: OfStructure, code: bool) Error!u64 {
-        var is = @max(1, std.hash.Wyhash.hash(5, try self.withNumbers(of.name, false)));
+        const is = @max(1, std.hash.Wyhash.hash(5, try self.withNumbers(of.name, false)));
         if (of.a_type) return sum(is, &.{self.types[of.id]});
-        is = sum(is, &.{self.kinds[of.id]});
-        if (code) {
-            is = sum(is, &.{self.code[of.id]});
-            for (self.namedBy(of.id)) |other| is = sum(is, &.{self.own[other]});
-        }
+        return sum(is, &.{ self.kinds[of.id], if (code) self.sumOfCode(of.id) else 0 });
+    }
+
+    /// Of a function's type and code, with all that the code names.
+    fn sumOfCode(self: *const Namer, value: u32) u64 {
+        var is = sum(self.kinds[value], &.{self.code[value]});
+        for (self.namedBy(value)) |other| is = sum(is, &.{self.own[other]});
         return is;
     }
 

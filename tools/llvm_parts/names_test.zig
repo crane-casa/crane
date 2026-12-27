@@ -463,3 +463,53 @@ test "what is said to be used by nothing is found where a part has it, or others
     }
     try testing.expect(used > 12);
 }
+
+test "structures of one name are told apart by what they have, and by nothing more than it takes" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // By a function that only one of them has; by code; and by whom it calls.
+    const functions = [_]Function{
+        .{ .name = "main.f__struct_10.g", .adds = 1 },
+        .{ .name = "main.f__struct_20.g", .adds = 1 },
+        .{ .name = "main.f__struct_20.h", .adds = 1 },
+        .{ .name = "main.k__struct_30.g", .adds = 1 },
+        .{ .name = "main.k__struct_40.g", .adds = 2 },
+        .{ .name = "main.n__struct_50.g", .calls = 0 },
+        .{ .name = "main.n__struct_60.g", .calls = 1 },
+    };
+    const before: Made = try .of(arena, &functions, 100, 1);
+    // The compiler came to them the other way round.
+    var turned = functions;
+    for (&turned, [_][]const u8{ "main.f__struct_90.g", "main.f__struct_80.g", "main.f__struct_80.h", "main.k__struct_70.g", "main.k__struct_60.g", "main.n__struct_50.g", "main.n__struct_40.g" }) |*f, name| f.name = name;
+    const after: Made = try .of(arena, &turned, 100, 1);
+    for (0..functions.len) |i| try testing.expectEqualStrings(before.names[1 + i], after.names[1 + i]);
+    // A change of the code of one that is told by its functions alone gives it no other name.
+    turned[1].adds = 7;
+    const changed: Made = try .of(arena, &turned, 100, 1);
+    for ([_]usize{ 0, 1, 2 }) |i| try testing.expectEqualStrings(before.names[1 + i], changed.names[1 + i]);
+}
+
+test "the second function of a name has the name for itself once the first is not used any more" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const alone: Made = try .of(arena, &.{ .{ .name = "main.f", .adds = 1 }, .{ .name = "main.g", .calls = 0 } }, 100, 1);
+    const after: Made = try .of(arena, &.{ .{ .name = "main.f", .adds = 5, .left = true }, .{ .name = "main.g", .calls = 2 }, .{ .name = "main.f.2", .adds = 1 } }, 100, 1);
+    try testing.expectEqualStrings("main.f", after.names[3]);
+    try testing.expectEqualSlices(u8, alone.parts[0].text, after.parts[0].text);
+    // Where both are there, they are counted in the order of their code.
+    const functions = [_]Function{ .{ .name = "main.f", .adds = 1 }, .{ .name = "main.f.2", .adds = 2 }, .{ .name = "main.g", .calls = 0 }, .{ .name = "main.h", .calls = 1 } };
+    const one: Made = try .of(arena, &functions, 100, 1);
+    var turned = functions;
+    turned[0].adds = 2;
+    turned[1].adds = 1;
+    turned[2].calls = 1;
+    turned[3].calls = 0;
+    const other: Made = try .of(arena, &turned, 100, 1);
+    try testing.expectEqualStrings(one.names[1], other.names[2]);
+    try testing.expectEqualStrings(one.names[2], other.names[1]);
+    // A name that ends like that and has no first one keeps it.
+    const own: Made = try .of(arena, &.{.{ .name = "main.f.12" }}, 100, 1);
+    try testing.expectEqualStrings("main.f.12", own.names[1]);
+}
