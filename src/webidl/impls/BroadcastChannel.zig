@@ -261,6 +261,7 @@ pub fn call_postMessage(instance: *runtime.Instance, message: runtime.JSValue) a
     const registry = registryOf(instance.ctx) orelse return;
     const storage_key = try source_key.serialize(allocator);
     defer allocator.free(storage_key);
+    dom.storage_checkpoint.flushBeforeTelling(instance.ctx);
     registry.post(.{ .channel = instance }, internal.name, storage_key, &.{
         .serialized = serialized.serialized,
         .origin = source_origin,

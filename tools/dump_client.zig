@@ -8,7 +8,7 @@
 //! until it is ready or `--timeout` has passed; then their documents in order. What only an
 //! embedder can say to a navigation there, a client says here by holding the requests for
 //! documents (Fetch.enable): the Accept of `--html-markdown-negotiate`, and that Markdown
-//! which would be saved is shown.
+//! which would be saved is shown. Their answers say the status that is asked for.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -44,7 +44,7 @@ const Page = struct {
     markdown_source: []const u8 = "converted",
     /// The Markdown version that it links to, a tab of its own. In the run's `pages`.
     alternate: ?*Page = null,
-    /// The answer to its last navigation: its status, whose loader.
+    /// The status of the answer to its last navigation, where that is asked for.
     status: u16 = 0,
     /// The loader of the document that is there, and of one that is on its way. OWNED.
     loader: []const u8 = "",
@@ -111,13 +111,9 @@ const Run = struct {
             const kind = textOf(params, "navigationType");
             if (is(kind, "sameDocument") or is(kind, "historySameDocument")) return;
             page.coming = try self.arena.dupe(u8, textOf(params, "loaderId"));
-        } else if (is(method, "Network.responseReceived")) {
-            if (!is(textOf(params, "type"), "Document") or !is(textOf(params, "frameId"), page.target)) return;
-            const response = member(params, "response") orelse return;
-            page.status = std.math.cast(u16, numberOf(response, "status")) orelse 0;
-        } else if (is(method, "Network.loadingFailed")) {
-            // A document that never comes: a download, a 204.
-            if (is(textOf(params, "requestId"), page.coming)) page.coming = "";
+        } else if (is(method, "Page.frameStoppedLoading")) {
+            // Nothing is on its way any more: that document never comes (a download, a 204).
+            if (is(textOf(params, "frameId"), page.target)) page.coming = "";
         } else if (is(method, "Fetch.requestPaused")) {
             try self.letGoOn(page, params);
         } else if (is(method, "Inspector.targetCrashed")) {
@@ -137,6 +133,7 @@ const Run = struct {
         const id = try self.quoted(textOf(params, "requestId"));
         const is_pages = std.mem.eql(u8, textOf(params, "frameId"), page.target);
         const is_answer = member(params, "responseStatusCode") != null or member(params, "responseErrorReason") != null;
+        if (is_pages and is_answer) page.status = std.math.cast(u16, numberOf(params, "responseStatusCode")) orelse 0;
         if (is_pages and is_answer) if (try self.shown(params)) |headers| {
             page.handed_off = true;
             return self.post(page, "Fetch.continueResponse", try self.print("{{\"requestId\":{s},\"responseCode\":{d},\"responseHeaders\":{s}}}", .{ id, numberOf(params, "responseStatusCode"), headers }));
@@ -219,9 +216,10 @@ const Run = struct {
         } else textOf(try self.ask(null, "Target.createTarget", "{\"url\":\"about:blank\"}"), "targetId");
         page.target = try self.arena.dupe(u8, target);
         page.session = try self.arena.dupe(u8, textOf(try self.ask(null, "Target.attachToTarget", try self.print("{{\"targetId\":\"{s}\",\"flatten\":true}}", .{target})), "sessionId"));
-        for ([_][]const u8{ "Page.enable", "Network.enable", "Inspector.enable" }) |method| _ = try self.ask(page, method, "{}");
+        // (Not Network: a page of many files would tell of each of them, four times over.)
+        for ([_][]const u8{ "Page.enable", "Inspector.enable" }) |method| _ = try self.ask(page, method, "{}");
         _ = try self.ask(page, "Page.setLifecycleEventsEnabled", "{\"enabled\":true}");
-        if (!self.printsMarkdown()) return;
+        if (!self.printsMarkdown() and !self.options.json and !self.options.fail_on_http_error) return;
         const of_answers = "{\"resourceType\":\"Document\",\"requestStage\":\"Response\"}";
         const of_requests = "{\"resourceType\":\"Document\",\"requestStage\":\"Request\"}";
         _ = try self.ask(page, "Fetch.enable", if (page.negotiates) "{\"patterns\":[" ++ of_requests ++ "," ++ of_answers ++ "]}" else "{\"patterns\":[" ++ of_answers ++ "]}");

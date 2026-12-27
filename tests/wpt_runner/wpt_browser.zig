@@ -51,6 +51,7 @@ const clock = @import("clock");
 /// ceiling (script_deadline.zig), when the engine has it.
 const engine = @import("engine");
 const cookiestore = @import("cookiestore");
+const permissions = @import("permissions");
 const runtime = @import("runtime");
 const dom = @import("dom");
 /// The shared workers' manager (html.worker_host.SharedWorkerManager), for
@@ -207,7 +208,10 @@ pub const WptBrowser = struct {
 
         const client = try testdriver_client.Client.create(allocator, browser_instance);
         errdefer client.destroy();
-        if (side_end != null) client.remote.cookies = profile.scope.existing(cookiestore.CookieJar);
+        if (side_end != null) {
+            client.remote.cookies = profile.scope.existing(cookiestore.CookieJar);
+            client.remote.permissions = try profile.scope.of(permissions.BrowserStore);
+        }
 
         self.* = WptBrowser{
             .allocator = allocator,
@@ -530,7 +534,7 @@ pub const WptBrowser = struct {
         // Each test file starts with an empty cookie jar, no permission
         // override and an empty clipboard, as runTest's do.
         self.cookies().clear();
-        resetPermissions(self.browser.scope);
+        self.dropPermissions();
         emptyClipboard(self.browser.scope);
 
         // A fresh top-level traversable for the file, on its initial
@@ -639,7 +643,7 @@ pub const WptBrowser = struct {
 
         self.closeOldWindows();
         self.cookies().clear();
-        resetPermissions(self.browser.scope);
+        self.dropPermissions();
         emptyClipboard(self.browser.scope);
         try self.browser.navigateWithOptions(test_url, .window, .{ .skip_load = true });
         self.sizeTestWindow();
@@ -821,12 +825,18 @@ pub const WptBrowser = struct {
     /// answers once the overrides are gone, this does not wait for the
     /// notifications, which go to the documents of the test that ended.
     pub fn resetPermissions(scope: *runtime.BrowserScope) void {
-        const store = scope.existing(@import("permissions").BrowserStore) orelse return;
+        const store = scope.existing(permissions.BrowserStore) orelse return;
         const batch = store.resetOverrides() catch |err| {
             log.warn("the permission overrides were not reset: {}", .{err});
             return;
         };
         batch.release();
+    }
+
+    /// `resetPermissions` for what this runs, whichever end of a channel its Browser is at.
+    fn dropPermissions(self: *WptBrowser) void {
+        resetPermissions(if (self.side_end != null) self.profile.scope else self.browser.scope);
+        if (self.browser.scope.existing(permissions.BrowserStore)) |copy| if (copy.away) |away| away.catchUp("");
     }
 
     /// Turn the event loop for at most `wait_ms` - waking as soon as the page

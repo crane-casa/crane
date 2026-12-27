@@ -361,7 +361,6 @@ src/html/navigation/joint_history.zig extern.getentropy 1
 src/html/web_locks/registry.zig extern.getentropy 1
 src/html/window/browsing_context.zig clock.@import 1
 src/html/window/browsing_context.zig clock.monotonicNanos 1
-src/html/worker_thread.zig std.Thread.spawn 1
 src/html/workers/worker_navigator.zig builtin.os.tag 1
 src/html/workers/worker_navigator.zig std.Thread.getCpuCount 1
 src/infra/time.zig clock.@import 1
