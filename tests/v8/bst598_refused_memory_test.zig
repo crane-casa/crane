@@ -18,7 +18,8 @@ const test_process = @import("test_process.zig");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
-const ffi = @import("v8").ffi;
+const v8 = @import("v8");
+const ffi = v8.ffi;
 
 const mb = 1024 * 1024;
 
@@ -183,8 +184,8 @@ fn goesOnBesideBuffers(comptime expected: []const u8, comptime source: []const u
                     try other.expect(expected, "String(" ++ source ++ ")");
                 }
             }.check);
-            // What they have it from is not for buffers.
-            try agent.expect("refused", "try { new ArrayBuffer(65); 'made' } catch { 'refused' }");
+            // What they have it from is not for buffers, however small.
+            try agent.expect("0", "let made = 0; for (const size of [1, 8, 64, 65, 2 ** 20]) try { new ArrayBuffer(size); made++; } catch {} String(made)");
         }
     }.check);
 }
@@ -200,6 +201,33 @@ test "the matches of an expression with many groups have their memory when buffe
 test "a typed array of a few bytes has its buffer when buffers have all the memory there is for them" {
     // V8 keeps so small a one in its heap until its buffer is asked for, and cannot say then that there is none.
     try goesOnBesideBuffers("8 64", "new Uint8Array(8).buffer.byteLength + ' ' + new Float64Array(8).buffer.byteLength");
+}
+
+/// The figures of the range of addresses that V8 has for itself.
+fn ownRange() !v8.sandbox_allocator.Stats {
+    var out: v8.sandbox_allocator.Stats = .{};
+    if (!v8.sandbox_allocator_exports.v8_test_SandboxAllocator_OwnStats(&out)) return error.V8HasNoRangeForItself;
+    return out;
+}
+
+test "the memory that V8 has for itself is nothing but addresses until buffers have all of theirs" {
+    try onThread(struct {
+        fn check() !void {
+            var agent: Agent = undefined;
+            try agent.init(memory_limit);
+            defer agent.deinit();
+            try agent.expect("42", "globalThis.kept = []; for (let i = 0; i < 64; i++) kept.push(new ArrayBuffer(2 ** 20), new Uint8Array(8).buffer); 2n ** 100n / 3n; String(6 * 7)");
+            v8.sandbox_allocator_exports.v8_test_SandboxAllocator_ReleaseRetained();
+            const before = try ownRange();
+            // Two gigabytes of them, and not a page that could be written to.
+            try std.testing.expectEqual(@as(u64, 2048), before.reserved_chunks);
+            try std.testing.expectEqual(@as(u64, 0), before.high_water_chunks);
+            try agent.expect("8", every_byte ++ "String(new Uint8Array(8).buffer.byteLength)");
+            const after = try ownRange();
+            try std.testing.expectEqual(@as(u64, 1), after.live_blocks);
+            try std.testing.expectEqual(@as(u64, 1), after.high_water_chunks);
+        }
+    }.check);
 }
 
 /// Buffers until one is refused.
