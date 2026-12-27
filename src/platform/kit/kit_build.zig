@@ -858,11 +858,11 @@ test "the targets that are optimized at link time: all that the release is built
     }
 }
 
-test "the targets whose unoptimized programs get a section for each function: arm64 ELF alone (GitHub #935)" {
+test "the targets whose unoptimized programs get a section for each function: ELF (GitHub #935, #1453)" {
     const Expected = struct { target: []const u8, sections: bool };
     for ([_]Expected{
         .{ .target = "aarch64-linux-gnu.2.31", .sections = true },
-        .{ .target = "x86_64-linux-gnu.2.31", .sections = false },
+        .{ .target = "x86_64-linux-gnu.2.31", .sections = true },
         .{ .target = "aarch64-macos.13.0", .sections = false },
         .{ .target = "x86_64-macos.13.0", .sections = false },
     }) |expected| {
