@@ -28,15 +28,15 @@ test "bst598 full collections: a collection comes at the place that a test names
     for ([_]bool{ true, false, true }) |full| {
         const fulls = try counterOf("full_gc_count");
         const young = try counterOf("minor_gc_count");
-        _ = ffi.v8_test_Isolate_CollectAt(isolate, 3, full);
+        _ = ffi.v8_Isolate_CollectAt(isolate, 3, full);
         for (1..6) |place| {
             // One String is one place.
             const last = ffi.v8_Isolate_CollectionSerial(isolate);
             ffi.v8_String_Dispose(ffi.v8_String_NewFromUtf8(isolate, "text", 4) orelse return error.NoString);
             try testing.expectEqual(place == 3, ffi.v8_Isolate_CollectionSerial(isolate) != last);
         }
-        try testing.expectEqual(@as(u32, 0), ffi.v8_test_Isolate_CollectAt(isolate, 7, true));
-        try testing.expectEqual(@as(u32, 7), ffi.v8_test_Isolate_CollectAt(isolate, 0, false));
+        try testing.expectEqual(@as(u32, 0), ffi.v8_Isolate_CollectAt(isolate, 7, true));
+        try testing.expectEqual(@as(u32, 7), ffi.v8_Isolate_CollectAt(isolate, 0, false));
         try testing.expectEqual(full, try counterOf("full_gc_count") > fulls);
         try testing.expectEqual(!full, try counterOf("minor_gc_count") > young);
     }
@@ -108,7 +108,7 @@ test "bst598 full collections: the first options object that an agent is given i
             \\  return [event, again].every((e) => e.cancelable && e.bubbles && !e.composed && e.detail === 'd') ? 'ok' : 'wrong';
             \\}})()
         , .{place}));
-        if (ffi.v8_test_Isolate_CollectAt(@ptrCast(@alignCast(page.agent)), 0, false) != 0) break;
+        if (ffi.v8_Isolate_CollectAt(@ptrCast(@alignCast(page.agent)), 0, false) != 0) break;
     }
     // What is asked of the maps are some objects that are made to be looked at.
     try testing.expect(place > 4);

@@ -347,6 +347,11 @@ pub fn nextEngineTaskDelay(agent: *Agent) ?u64 {
     return if (ffi.v8_Isolate_NextForegroundTaskDelay(isolateOf(agent), &delay)) delay else null;
 }
 
+/// The adapter's own places (collects.h), counted on the agent's isolate.
+pub fn collectAtPlace(agent: *Agent, place: u32, full: bool) u32 {
+    return ffi.v8_Isolate_CollectAt(isolateOf(agent), place, full);
+}
+
 /// A realm's agent is its isolate (context_manager records it so).
 /// LowMemoryNotification: a full, synchronous collection.
 pub fn requestGarbageCollection(agent: *Agent) void {

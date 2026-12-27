@@ -35649,10 +35649,11 @@ static Isolate* collects(Isolate* isolate) {
 }
 #endif
 
-/// Tests alone: `isolate`, the current one, collects at the `place`th place from here on where this file asks V8 for
-/// memory (collects.h) - everything, or its young generation - and with 0 at none. How many places were left to the one
-/// that it was told before: 0 when that one has come.
-extern "C" uint32_t v8_test_Isolate_CollectAt(Isolate* isolate, uint32_t place, bool full) {
+/// engine.collectAtPlace on V8, and the tests' own: `isolate`, the current one, collects at the `place`th place from here
+/// on where this file asks V8 for memory (collects.h) - everything, or its young generation - and with 0 at none. How many
+/// places were left to the one that it was told before: 0 when that one has come, and always in a build that has none of
+/// collects.h.
+extern "C" uint32_t v8_Isolate_CollectAt(Isolate* isolate, uint32_t place, bool full) {
 #if CRANE_COLLECTS
     auto& told = isolateData(isolate)->collects;
     told.full = full;

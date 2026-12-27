@@ -199,6 +199,10 @@ pub fn nextEngineTaskDelay(_: *Agent) ?u64 {
 }
 
 pub fn requestGarbageCollection(_: *Agent) void {}
+/// It names no places.
+pub fn collectAtPlace(_: *Agent, _: u32, _: bool) u32 {
+    return 0;
+}
 // TODO(protocol): JSGarbageCollect(ctx) once the adapter keeps a context per
 // agent; nothing to hint until then.
 pub fn notifyMemoryPressure(_: *Agent, _: engine.MemoryPressure) void {}
