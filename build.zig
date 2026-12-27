@@ -8851,6 +8851,32 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_code_points_module }), "tools-lint_code_points", null).step);
 
     // ========================================================================
+    // LINT: a number of a client's ends no browser
+    // ========================================================================
+    // `@intFromFloat` and `@intCast` end a safe build on a number that their
+    // type has no room for, and a client of the DevTools protocol, of the MCP
+    // server or of WebDriver can say any (GitHub #1860).
+    // tools/lint_client_numbers.zig fails on either of a client's number. No
+    // baseline and no marker.
+    const lint_client_numbers_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_client_numbers.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const lint_client_numbers_exe = b.addExecutable(.{
+        .name = "lint_client_numbers",
+        .root_module = lint_client_numbers_module,
+    });
+    const lint_client_numbers_step = b.step("lint-client-numbers", "Fail where a client's number becomes a whole one with a conversion that ends the browser: use std.math.lossyCast");
+    const lint_client_numbers = b.addRunArtifact(lint_client_numbers_exe);
+    // It reads src/, which the build graph does not track.
+    lint_client_numbers.has_side_effects = true;
+    lint_client_numbers.setCwd(b.path("."));
+    lint_client_numbers_step.dependOn(&lint_client_numbers.step);
+    lints_step.dependOn(&lint_client_numbers.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_client_numbers_module }), "tools-lint_client_numbers", null).step);
+
+    // ========================================================================
     // LINT: std.heap.page_allocator stays out of src/
     // ========================================================================
     // Zig's page allocator maps whole pages for every allocation: a small

@@ -30,6 +30,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const json_value = @import("json_value.zig");
 const platform = @import("platform");
 const fetch = @import("fetch");
 const session_mod = @import("session.zig");
@@ -969,12 +970,7 @@ fn isNetworkUrl(url: []const u8) bool {
 }
 
 fn int(value: ?std.json.Value) i64 {
-    const v = value orelse return 0;
-    return switch (v) {
-        .integer => |i| i,
-        .float => |f| @intFromFloat(f),
-        else => 0,
-    };
+    return json_value.integer(value) orelse 0;
 }
 
 /// Breakpoint.backendCondition for a logpoint: LOGPOINT_PREFIX, the

@@ -305,12 +305,7 @@ fn formatFrame(arena: Allocator, frame: std.json.ObjectMap) ![]const u8 {
 }
 
 fn number(value: ?std.json.Value) i64 {
-    const v = value orelse return 0;
-    return switch (v) {
-        .integer => |i| i,
-        .float => |f| @intFromFloat(f),
-        else => 0,
-    };
+    return json_value.integer(value) orelse 0;
 }
 
 /// UISourceCode.displayName(): the URL's last path component (with its

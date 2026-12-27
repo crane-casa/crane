@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const json_value = @import("json_value.zig");
 const protocol = @import("protocol.zig");
 const session_mod = @import("session.zig");
 const Session = session_mod.Session;
@@ -579,7 +580,7 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
         const id_value: std.json.Value = if (!session.page_id_routing) .null else arguments.object.get("pageId") orelse return errorResult(arena, try std.fmt.allocPrint(arena, "Input validation error: Invalid arguments for tool {s}: pageId: Invalid input: expected number, received undefined", .{name}));
         const id: ?i64 = if (!session.page_id_routing) null else switch (id_value) {
             .integer => |i| i,
-            .float => |f| if (f == @floor(f) and @abs(f) < 9.0e15) @as(i64, @intFromFloat(f)) else null,
+            .float => |f| if (f == @floor(f) and @abs(f) < 9.0e15) json_value.whole(i64, f) else null,
             else => return errorResult(arena, try std.fmt.allocPrint(arena, "Input validation error: Invalid arguments for tool {s}: pageId: Invalid input: expected number, received {s}", .{ name, jsonTypeName(id_value) })),
         };
         // ToolHandler's page resolution is inside its try: a failure is the
@@ -718,7 +719,12 @@ pub fn boolArg(args: std.json.ObjectMap, key: []const u8) ?bool {
 pub fn timeoutArg(args: std.json.ObjectMap) ?u32 {
     const t = numberArg(args, "timeout") orelse return null;
     if (t <= 0) return null;
-    return @intFromFloat(@min(t, 3_600_000));
+    return json_value.whole(u32, @min(t, 3_600_000));
+}
+
+/// A number of the call's as a whole number of the type `T` (json_value.whole).
+pub fn wholeArg(comptime T: type, args: std.json.ObjectMap, key: []const u8) ?T {
+    return json_value.whole(T, numberArg(args, key) orelse return null);
 }
 
 pub fn numberArg(args: std.json.ObjectMap, key: []const u8) ?f64 {

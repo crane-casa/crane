@@ -10,8 +10,8 @@
 //!     pub fn navigate(session: *PageSession, params: P.navigate.Params, reply: Reply(P.navigate)) !void
 //!
 //! where `P` is the domain's generated namespace (`protocol.Page`). The
-//! dispatcher parses the params into `P.<command>.Params` (unknown fields
-//! ignored, as Chrome's generated parsers do) and answers:
+//! dispatcher reads the params into `P.<command>.Params` as Chrome's generated
+//! parsers do (params.zig) and answers:
 //! - a command the handler module has no function for: -32601
 //!   "'<method>' wasn't found" (crdtp dispatch.cc `MethodNotFound`), unless
 //!   the module declares `dispatchRaw` and takes it (V8's inspector);
@@ -31,6 +31,7 @@ const Allocator = std.mem.Allocator;
 const json_rpc = @import("json_rpc.zig");
 const SessionLink = @import("outbound.zig").SessionLink;
 const protocol = @import("protocol/root.zig");
+const params_reader = @import("params.zig");
 
 pub const Code = json_rpc.Code;
 
@@ -194,7 +195,7 @@ pub fn paramsDecode(comptime Handlers: type, arena: Allocator, command: *const j
                         // same probe finds.
                         if (comptime @hasDecl(H, @tagName(tag))) {
                             const C = @field(P, @tagName(tag));
-                            _ = std.json.parseFromValueLeaky(C.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch return false;
+                            _ = params_reader.read(C.Params, arena, command.params) catch return false;
                         }
                         return true;
                     },
@@ -227,7 +228,7 @@ fn dispatchIn(comptime H: type, comptime domain_name: []const u8, session: anyty
 }
 
 fn invoke(comptime C: type, comptime handler: anytype, session: anytype, arena: Allocator, command: *const json_rpc.Command) void {
-    const params = std.json.parseFromValueLeaky(C.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+    const params = params_reader.read(C.Params, arena, command.params) catch |err| {
         return sendError(session.link, command.id, @backingInt(Code.invalid_params), "Invalid parameters", @errorName(err));
     };
     if (comptime @hasField(@TypeOf(session.*), "arena")) session.arena = arena;

@@ -10,6 +10,7 @@
 //! action opened.
 
 const std = @import("std");
+const json_value = @import("json_value.zig");
 const session_mod = @import("session.zig");
 const Session = session_mod.Session;
 const Page = session_mod.Page;
@@ -71,7 +72,7 @@ pub fn afterAction(ctx: *Context, page: *Page, options: Options, action: anytype
             }
         };
         const cpu_mult = if (page.emulation.cpu_throttling_rate > 1) page.emulation.cpu_throttling_rate else 1;
-        const scaled_nav_timeout: u32 = @intFromFloat(@as(f64, @floatFromInt(navigation_timeout_ms)) * session_mod.Emulation.networkMultiplier(page.emulation.network_conditions) * cpu_mult);
+        const scaled_nav_timeout = json_value.whole(u32, @as(f64, @floatFromInt(navigation_timeout_ms)) * session_mod.Emulation.networkMultiplier(page.emulation.network_conditions) * cpu_mult);
         _ = try session.waitUntil(options.timeout orelse scaled_nav_timeout, Finished{ .w = &watch }, Finished.done);
     }
     if (!watch.dialog_detected and options.wait_for_stable_dom and !page.closed and !page.crashed) try stableDom(ctx, page);

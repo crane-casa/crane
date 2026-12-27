@@ -746,8 +746,8 @@ pub fn getSearchResults(session: *PageSession, params: D.getSearchResults.Params
     const holds = session.states.DOM.searches.get(params.searchId) orelse return session.fail("No search session with given id found");
     const size: i64 = @intCast(holds.len);
     if (params.fromIndex < 0 or params.toIndex > size or params.fromIndex >= params.toIndex) return session.fail("Invalid search result range");
-    const from: usize = @intCast(params.fromIndex);
-    const to: usize = @intCast(params.toIndex);
+    const from = std.math.lossyCast(usize, params.fromIndex);
+    const to = std.math.lossyCast(usize, params.toIndex);
     const out = try session.arena.?.alloc(i64, to - from);
     for (holds[from..to], out) |*hold, *node_id| {
         const node = hold.hold.get() orelse {

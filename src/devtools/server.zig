@@ -44,6 +44,7 @@ const storage_domain = @import("domains/storage.zig");
 const permissions_domain = @import("domains/permissions.zig");
 const downloads_domain = @import("domains/downloads.zig");
 const protocol = @import("protocol/root.zig");
+const params_reader = @import("params.zig");
 const PageSession = @import("page_session.zig").PageSession;
 const fetch_interception = @import("fetch_interception.zig");
 const held_commands = @import("held_commands.zig");
@@ -2250,7 +2251,7 @@ pub const Server = struct {
     fn answerDialog(self: *Server, session: *targets.Session, arena: Allocator, command: *const json_rpc.Command) void {
         _ = self;
         const P = protocol.Page.handleJavaScriptDialog;
-        const params = std.json.parseFromValueLeaky(P.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+        const params = params_reader.read(P.Params, arena, command.params) catch |err| {
             return dispatch.sendError(session.link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
         };
         // Chrome's PageHandler::HandleJavaScriptDialog answers InvalidParams
@@ -2566,8 +2567,8 @@ pub const Server = struct {
                 empty.ok(link, command.id);
                 return true;
             }
-            const params = std.json.parseFromValueLeaky(Pg.navigateToHistoryEntry.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch return false;
-            for (kept.entries, 0..) |e, i| if (@as(i64, @intCast(e.id)) == params.entryId) {
+            const params = params_reader.read(Pg.navigateToHistoryEntry.Params, arena, command.params) catch return false;
+            for (kept.entries, 0..) |e, i| if (e.id == params.entryId) {
                 // The current entry: Chrome's NavigateToExistingPendingEntry
                 // drops it and answers success, the tab still crashed
                 // (result2-chrome-navcurrent.txt). Another: the revive.
@@ -2582,7 +2583,7 @@ pub const Server = struct {
         const page = session.page orelse return false;
         const carried = page.carried orelse return false;
         if (std.mem.eql(u8, method, E.setDeviceMetricsOverride.method)) {
-            const params = std.json.parseFromValueLeaky(E.setDeviceMetricsOverride.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+            const params = params_reader.read(E.setDeviceMetricsOverride.Params, arena, command.params) catch |err| {
                 dispatch.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
                 return true;
             };
@@ -2599,7 +2600,7 @@ pub const Server = struct {
             return true;
         }
         if (std.mem.eql(u8, method, E.setGeolocationOverride.method) or std.mem.eql(u8, method, E.clearGeolocationOverride.method)) {
-            const params = if (std.mem.eql(u8, method, E.setGeolocationOverride.method)) std.json.parseFromValueLeaky(E.setGeolocationOverride.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+            const params = if (std.mem.eql(u8, method, E.setGeolocationOverride.method)) params_reader.read(E.setGeolocationOverride.Params, arena, command.params) catch |err| {
                 dispatch.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
                 return true;
             } else null;
@@ -2608,7 +2609,7 @@ pub const Server = struct {
             return true;
         }
         if (std.mem.eql(u8, method, protocol.Security.setIgnoreCertificateErrors.method)) {
-            const params = std.json.parseFromValueLeaky(protocol.Security.setIgnoreCertificateErrors.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+            const params = params_reader.read(protocol.Security.setIgnoreCertificateErrors.Params, arena, command.params) catch |err| {
                 dispatch.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
                 return true;
             };
@@ -2619,7 +2620,7 @@ pub const Server = struct {
         if (std.mem.eql(u8, method, protocol.Fetch.enable.method) or std.mem.eql(u8, method, protocol.Fetch.disable.method)) {
             const enabling = std.mem.eql(u8, method, protocol.Fetch.enable.method);
             const patterns: ?[]fetch_domain.Pattern = if (enabling) blk: {
-                const params = std.json.parseFromValueLeaky(protocol.Fetch.enable.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+                const params = params_reader.read(protocol.Fetch.enable.Params, arena, command.params) catch |err| {
                     dispatch.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
                     return true;
                 };
@@ -2638,7 +2639,7 @@ pub const Server = struct {
     }
 
     fn handleAuthOf(arena: Allocator, command: *const json_rpc.Command) bool {
-        const params = std.json.parseFromValueLeaky(protocol.Fetch.enable.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch return false;
+        const params = params_reader.read(protocol.Fetch.enable.Params, arena, command.params) catch return false;
         return params.handleAuthRequests orelse false;
     }
 

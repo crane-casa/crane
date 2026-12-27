@@ -22,6 +22,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const json_value = @import("json_value.zig");
 const collectors = @import("collectors.zig");
 const text_util = @import("text.zig");
 
@@ -214,12 +215,7 @@ fn str(value: ?std.json.Value) []const u8 {
 }
 
 fn int(value: ?std.json.Value) i64 {
-    const v = value orelse return 0;
-    return switch (v) {
-        .integer => |i| i,
-        .float => |f| @intFromFloat(f),
-        else => 0,
-    };
+    return json_value.integer(value) orelse 0;
 }
 
 /// A page's NetworkCollector.

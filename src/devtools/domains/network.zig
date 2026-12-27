@@ -15,6 +15,7 @@ const fetch = @import("fetch");
 const interfaces = @import("interfaces");
 const PageSession = @import("../page_session.zig").PageSession;
 const protocol = @import("../protocol/root.zig");
+const params_reader = @import("../params.zig");
 const network_resources = @import("../network_resources.zig");
 const body_text = @import("../body_text.zig");
 const fetch_observer = @import("../fetch_observer.zig");
@@ -159,8 +160,8 @@ fn freeHeaders(session: *PageSession) void {
 /// limit, then the agent on.
 pub fn enable(session: *PageSession, params: N.enable.Params) !N.enable.Result {
     const state = &session.states.Network;
-    const total: u64 = if (params.maxTotalBufferSize) |v| @intCast(@max(v, 0)) else network_resources.default_total_buffer_size;
-    const one: u64 = if (params.maxResourceBufferSize) |v| @intCast(@max(v, 0)) else network_resources.default_resource_buffer_size;
+    const total: u64 = if (params.maxTotalBufferSize) |v| std.math.lossyCast(u64, v) else network_resources.default_total_buffer_size;
+    const one: u64 = if (params.maxResourceBufferSize) |v| std.math.lossyCast(u64, v) else network_resources.default_resource_buffer_size;
     if (state.resources == null) state.resources = NetworkResources.init(session.allocator);
     state.resources.?.setLimits(total, one);
     state.max_post_data_size = network_resources.mostPostData(params.maxPostDataSize, one);
@@ -539,7 +540,7 @@ fn setCookies(link: *SessionLink, jar: *cookiestore.CookieJar, which: SetWhich, 
     const now_ms = @divFloor(platform.wallNow().ns_since_epoch, std.time.ns_per_ms);
     switch (which) {
         .set_cookie => {
-            const param = std.json.parseFromValueLeaky(cookies.Param, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+            const param = params_reader.read(cookies.Param, arena, command.params) catch |err| {
                 dispatch_mod.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
                 return;
             };
@@ -562,7 +563,7 @@ fn setCookies(link: *SessionLink, jar: *cookiestore.CookieJar, which: SetWhich, 
         },
         .set_cookies => {
             const Params = struct { cookies: []const cookies.Param };
-            const params = std.json.parseFromValueLeaky(Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+            const params = params_reader.read(Params, arena, command.params) catch |err| {
                 dispatch_mod.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
                 return;
             };
@@ -621,7 +622,7 @@ pub fn answerWithJar(link: *SessionLink, jar: *cookiestore.CookieJar, method: []
             reply.ok(.{ .cookies = listed });
         },
         .get => {
-            const params = std.json.parseFromValueLeaky(N.getCookies.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+            const params = params_reader.read(N.getCookies.Params, arena, command.params) catch |err| {
                 dispatch_mod.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
                 return true;
             };
@@ -633,7 +634,7 @@ pub fn answerWithJar(link: *SessionLink, jar: *cookiestore.CookieJar, method: []
             reply.ok(.{ .cookies = listed });
         },
         .delete => {
-            const params = std.json.parseFromValueLeaky(N.deleteCookies.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+            const params = params_reader.read(N.deleteCookies.Params, arena, command.params) catch |err| {
                 dispatch_mod.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
                 return true;
             };

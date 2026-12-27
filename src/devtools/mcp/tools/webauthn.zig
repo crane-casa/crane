@@ -268,7 +268,7 @@ fn toJson(arena: Allocator, options: Options, credentials: []const std.json.Valu
 fn writeNumber(w: *std.Io.Writer, value: std.json.Value) !void {
     switch (value) {
         .integer => |i| try w.print("{d}", .{i}),
-        .float => |f| if (f == @floor(f) and @abs(f) < 1e21) try w.print("{d}", .{@as(i64, @intFromFloat(f))}) else try w.print("{d}", .{f}),
+        .float => |f| if (f == @floor(f) and @abs(f) < 1e21) try w.print("{d}", .{std.math.lossyCast(i64, f)}) else try w.print("{d}", .{f}),
         .number_string => |s| try w.writeAll(s),
         else => try w.writeAll("undefined"),
     }
