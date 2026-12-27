@@ -39,7 +39,7 @@ pub fn deinit(instance: *runtime.Instance) void {
     _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
 }
 
-/// Getter for segments
+// not yet: #1465
 pub fn get_segments(instance: *runtime.Instance) anyerror!?runtime.JSValue {
     _ = instance;
     return null;

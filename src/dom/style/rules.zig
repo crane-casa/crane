@@ -1854,12 +1854,13 @@ pub fn parseSheet(options: BuildOptions, text: []const u8, out: *std.ArrayList(*
 
 /// What the rules of a sheet ask of the page, and of its text.
 pub const Asks = struct {
-    /// One may load a resource (resource_loading.ruleMayHaveResources).
-    loads: bool = false,
-    /// One declares a transition or an animation (engine.ruleDeclaresAnimations).
-    animates: bool = false,
+    /// What of `of_each_rule` one says.
+    says: css.declarations.Says = .{},
     /// The text that was given is theirs now: they free it.
     has_text: bool = false,
+
+    /// What a document asks of a sheet when it comes. (The sides of a scroll snap are asked for when something is brought into view.)
+    pub const of_each_rule: css.declarations.Says = .{ .loads = true, .animates = true, .remembers = true };
 };
 
 /// `parseSheet`, and what the rules ask of the page: each is asked when it is made and at hand. Asked when all of a sheet of a thousand were made, they
@@ -1973,8 +1974,8 @@ pub const SheetBuilder = struct {
             return err;
         };
         const asks = self.asks orelse return;
-        if (!asks.loads) asks.loads = @import("resource_loading.zig").ruleMayHaveResources(rule);
-        if (!asks.animates) asks.animates = @import("engine.zig").ruleDeclaresAnimations(rule);
+        const open = Asks.of_each_rule.without(asks.says);
+        if (!open.isNone()) asks.says = asks.says.with(@import("sheet_says.zig").ofRule(rule, open));
     }
 };
 

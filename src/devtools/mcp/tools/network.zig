@@ -19,6 +19,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const fetch = @import("fetch");
 const url_mod = @import("url");
+const json_value = @import("../json_value.zig");
 const registry = @import("../tools.zig");
 const Context = registry.Context;
 const Tool = registry.Tool;
@@ -28,6 +29,7 @@ const Page = session_mod.Page;
 const NetworkMock = session_mod.NetworkMock;
 const Response = @import("../response.zig").Response;
 const network = @import("../network.zig");
+const collectors = @import("../collectors.zig");
 const paths_mod = @import("../paths.zig");
 const console_tools = @import("console.zig");
 const text_util = @import("../text.zig");
@@ -70,6 +72,7 @@ fn listNetworkRequests(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, re
     for (requests[shown.start..shown.end]) |r| {
         const status = try r.statusText(ctx.arena);
         try lines.append(ctx.arena, try network.concise(ctx.arena, r.id, r.method, r.url, status));
+        if (!ctx.session.experimental_structured_content) continue;
         // The list's formatters are made with selectedInDevToolsUI false
         // (no DevTools window selects one); the detailed one leaves it
         // undefined.
@@ -94,7 +97,7 @@ fn getNetworkRequest(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, resp
     }
     // Looked up in McpResponse.handle: its failure is the message alone.
     if (reqid < 0 or reqid != @floor(reqid) or reqid > std.math.maxInt(u32)) return ctx.failPlain("Request not found for selected page", .{});
-    const request = target.network.requests.byId(@intFromFloat(reqid)) orelse return ctx.failPlain("Request not found for selected page", .{});
+    const request = try target.network.requests.copyOf(ctx.arena, json_value.whole(u32, reqid)) orelse return ctx.failPlain("Request not found for selected page", .{});
     const formatted = try detailed(ctx, target, request, .{
         .request = registry.stringArg(args, "requestFilePath"),
         .response = registry.stringArg(args, "responseFilePath"),
@@ -112,7 +115,8 @@ const BodyFiles = struct {
 /// NetworkFormatter.from(request, {fetchData: true, requestFilePath,
 /// responseFilePath}).toStringDetailed().
 /// The detailed section's text and its structuredContent
-/// (toStringDetailed, toJSONDetailed).
+/// (toStringDetailed, toJSONDetailed). `request` is the call's own (`copyOf`):
+/// the page is asked for its bodies.
 const Detailed = struct { text: []const u8, json: std.json.Value };
 
 fn detailed(ctx: *Context, page: *Page, request: *network.Request, files: BodyFiles) !Detailed {
@@ -279,17 +283,26 @@ const BodyRead = union(enum) {
 
 /// #readResponseBody: HTTPResponse.buffer() raced with the timeout - the
 /// body once the load finished (Network.getResponseBody, base64 decoded).
+///
+/// `request`, the call's own, is what has become of it once the load finished.
 fn readResponseBody(ctx: *Context, page: *Page, request: *network.Request) !BodyRead {
     // A redirect's response has no body; a failed load's either.
     if (request.redirected or request.failure != null) return .unavailable;
-    const Finished = struct {
-        r: *network.Request,
-        fn done(self: @This()) bool {
-            return self.r.finished;
-        }
-    };
-    if (!try ctx.session.waitUntil(response_body_timeout_ms, Finished{ .r = request }, Finished.done)) return .timed_out;
-    if (request.failure != null) return .unavailable;
+    if (!request.finished) {
+        const Finished = struct {
+            requests: *collectors.Collector(network.Request),
+            id: u32,
+            /// It has, or it is not kept any more, and nobody will say that it has.
+            fn done(self: @This()) bool {
+                return (self.requests.byId(self.id) orelse return true).finished;
+            }
+        };
+        const requests = &page.network.requests;
+        if (!try ctx.session.waitUntil(response_body_timeout_ms, Finished{ .requests = requests, .id = request.id }, Finished.done)) return .timed_out;
+        // The browser would give what it has of the body, and not say that it is a part.
+        request.* = (try requests.copyOf(ctx.arena, request.id) orelse return .unavailable).*;
+        if (request.failure != null) return .unavailable;
+    }
     const params = try std.fmt.allocPrint(ctx.arena, "{{\"requestId\":{f}}}", .{std.json.fmt(request.request_id, .{})});
     var r = ctx.session.client.call("Network.getResponseBody", params, page.session_id, session_mod.command_timeout_ms) catch |err| switch (err) {
         error.OutOfMemory => return err,

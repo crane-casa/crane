@@ -25,6 +25,7 @@ const kit_build = platform_build.kit;
 const zig_toolchain = @import("tools/zig_toolchain.zig");
 const lint_steps = @import("tools/lint_steps.zig");
 const configure_absence = @import("tools/configure_absence.zig");
+const counted_bar = @import("tools/counted_bar.zig");
 const thread_local_size_scope = @import("tools/thread_local_size_scope.zig");
 const crane_channel = @import("tools/crane_channel.zig");
 
@@ -426,9 +427,15 @@ const TestLaunch = struct {
     /// pattern matches its whole name, `*` any run of characters;
     /// tools/test_launcher/filter.zig). It changes no compile: every test
     /// executable is the one the build's cache already holds, and a suite
-    /// that has no matching test runs nothing and passes.
+    /// that has no matching test runs nothing and passes. A step in which no
+    /// suite has one fails (`checkTestFilters`).
     filters: []const []const u8 = &.{},
+    /// Under -Dtest-filter, what each suite's run says that the patterns took
+    /// there.
+    filter_notes: *std.ArrayList(FilterNote),
 };
+
+const FilterNote = struct { run: *std.Build.Step.Run, suite: []const u8, note: std.Build.LazyPath };
 
 /// `zig build test-verify` (the approved test plan, section 6: Gecko's
 /// test-verify, Chromium's 20x, WebKit's 10x): every test of each named
@@ -649,6 +656,11 @@ fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
     // -Dtest-filter: run-time selection, so the executable stays the cached
     // one.
     for (launch.filters) |pattern| run.addArg(b.fmt("--filter={s}", .{pattern}));
+    if (launch.filters.len != 0) launch.filter_notes.append(b.allocator, .{
+        .run = run,
+        .suite = name,
+        .note = run.addPrefixedOutputFileArg("--filter-note=", "filter-note.txt"),
+    }) catch @panic("OOM");
     // Relative to the repository root, where tests open their fixtures. A
     // variant's results, and a filtered run's, beside the suite's own, never
     // over them:
@@ -2129,6 +2141,71 @@ fn suiteOf(b: *std.Build, step: *std.Build.Step, program: *std.Build.Step.Compil
         else => null,
     } else null;
     return .{ .name = std.mem.cutPrefix(u8, step.name, "test ") orelse step.name, .root = root };
+}
+
+/// Under -Dtest-filter, each step that runs suites ends with an error when no
+/// test of any of them matches (tools/test_launcher/filter_check.zig; GitHub
+/// #1796): it ran nothing, which a green run does not say.
+fn checkTestFilters(b: *std.Build, launch: *const TestLaunch) void {
+    if (launch.filters.len == 0) return;
+    const checker = b.addExecutable(.{
+        .name = "test_filter_check",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/test_launcher/filter_check.zig"),
+            // Build-time tool: runs on the host, as codegen does.
+            .target = b.graph.host,
+            .optimize = .Debug,
+        }),
+    });
+    // The suites below each step, and of each suite a step that has it.
+    const notes = launch.filter_notes.items;
+    const tops = b.top_level_steps.values();
+    const below = b.allocator.alloc([]bool, tops.len) catch @panic("OOM");
+    const step_of = b.allocator.alloc(?[]const u8, notes.len) catch @panic("OOM");
+    @memset(step_of, null);
+    for (tops, below) |top, *has| {
+        has.* = b.allocator.alloc(bool, notes.len) catch @panic("OOM");
+        @memset(has.*, false);
+        var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+        var stack: std.ArrayList(*std.Build.Step) = .empty;
+        stack.append(b.allocator, &top.step) catch @panic("OOM");
+        while (stack.pop()) |step| {
+            if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+            if (step.cast(std.Build.Step.Run)) |run| if (run.producer == launch.launcher) for (notes, 0..) |note, i| if (note.run == run) {
+                has.*[i] = true;
+                if (step_of[i] == null) step_of[i] = top.step.name;
+            };
+            for (step.dependencies.items) |dep| stack.append(b.allocator, dep) catch @panic("OOM");
+        }
+    }
+    // One step may have another one's suites below it, as test-browser has those of test-c-abi, and the patterns mean its own alone: it takes what
+    // that one runs, and not what that one says of the patterns.
+    for (tops, below) |top, has| if (std.mem.indexOfScalar(bool, has, true) != null) {
+        const steps = &top.step.dependencies;
+        var i: usize = 0;
+        while (i < steps.items.len) {
+            const inner = for (tops, below) |other, its| {
+                if (&other.step == steps.items[i] and std.mem.indexOfScalar(bool, its, true) != null) break &other.step;
+            } else {
+                i += 1;
+                continue;
+            };
+            _ = steps.orderedRemove(i);
+            steps.appendSlice(b.allocator, inner.dependencies.items) catch @panic("OOM");
+        }
+    };
+    for (tops, below) |top, has| {
+        if (std.mem.indexOfScalar(bool, has, true) == null) continue;
+        const check = b.addRunArtifact(checker);
+        check.setName(b.fmt("some test of {s} matches -Dtest-filter", .{top.step.name}));
+        check.addArg(b.fmt("--step={s}", .{top.step.name}));
+        for (launch.filters) |pattern| check.addArg(b.fmt("--filter={s}", .{pattern}));
+        for (notes, has, step_of) |note, is_below, other| if (is_below) check.addFileArg(note.note) else if (other) |step| check.addArg(b.fmt("--elsewhere={s}={s}", .{ note.suite, step }));
+        // It looks for the files that the patterns may mean.
+        check.setCwd(b.path("."));
+        check.has_side_effects = true;
+        top.step.dependOn(&check.step);
+    }
 }
 
 /// The impls' shared helpers, each a module of its own beside the impls
@@ -3999,17 +4076,18 @@ pub fn build(b: *std.Build) void {
     };
     // The counted profile of the release programs (GitHub #790): the tool
     // that hands one to the optimizer and makes one, and which it is.
+    const counted_bar_module = b.createModule(.{ .root_source_file = b.path("tools/counted_bar.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     const counted_profile_module = b.createModule(.{
         .root_source_file = b.path("tools/release/counted_profile.zig"),
         .target = b.graph.host,
         .optimize = .ReleaseSafe,
         .link_libc = true,
         // What the training pages are served by.
-        .imports = &.{.{ .name = "static_server", .module = b.createModule(.{
+        .imports = &.{ .{ .name = "static_server", .module = b.createModule(.{
             .root_source_file = b.path("tools/fw_matrix/server.zig"),
             .target = b.graph.host,
             .optimize = .ReleaseSafe,
-        }) }},
+        }) }, .{ .name = "counted_bar", .module = counted_bar_module } },
     });
     const counted_profile_tool = b.addExecutable(.{ .name = "counted_profile", .root_module = counted_profile_module });
     const release_counts, const why_uncounted = releaseCounts(b, target.result, production_build.modes, b.option(
@@ -4347,6 +4425,11 @@ pub fn build(b: *std.Build) void {
                 list.* = .empty;
                 break :test_runs list;
             },
+            .filter_notes = filter_notes: {
+                const list = b.allocator.create(std.ArrayList(FilterNote)) catch @panic("OOM");
+                list.* = .empty;
+                break :filter_notes list;
+            },
             .verify = testVerifySelection(b, build_probe),
             .inputs = inputs: {
                 const tracked = b.allocator.create(ConfigureInputs) catch @panic("OOM");
@@ -4507,6 +4590,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "release_sentry", .module = b.createModule(.{ .root_source_file = b.path("tools/release/sentry.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_notes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/notes.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_changes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/changes.zig"), .target = target, .optimize = optimize }) },
+            .{ .name = "release_suffix_age", .module = b.createModule(.{ .root_source_file = b.path("tools/release/suffix_age.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_scan", .module = b.createModule(.{ .root_source_file = b.path("tools/release/scan.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_panic_sites", .module = b.createModule(.{ .root_source_file = b.path("tools/release/panic_sites.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_signing", .module = b.createModule(.{ .root_source_file = b.path("tools/release/signing.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "crane_channel", .module = release_channel }} }) },
@@ -4525,6 +4609,7 @@ pub fn build(b: *std.Build) void {
                     options.addOptionPath("install_script", b.path("install"));
                     options.addOptionPath("notices", b.path("THIRD_PARTY_NOTICES.md"));
                     options.addOptionPath("zon", b.path("build.zig.zon"));
+                    options.addOptionPath("suffix_list", b.path("src/url/public_suffix_data.zig"));
                     options.addOptionPath("changelog", b.path("CHANGELOG.md"));
                     options.addOptionPath("releasing", b.path("docs/releasing.md"));
                     options.addOptionPath("c_consumer", b.path("examples/c-consumer/main.c"));
@@ -4967,6 +5052,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "host", .module = testing_graph.host },
             .{ .name = "clock", .module = testing_graph.clock },
             .{ .name = "service_worker", .module = testing_graph.service_worker },
+            .{ .name = "storage", .module = testing_graph.storage },
             .{ .name = "html", .module = testing_graph.html },
             .{ .name = "html_core", .module = testing_graph.html_core },
             .{ .name = "runtime", .module = testing_graph.runtime },
@@ -5262,6 +5348,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "storage", .module = testing_graph.storage },
             // infra.tombstones: the slot counts of storage's long-lived maps.
             .{ .name = "infra", .module = testing_graph.infra },
+            .{ .name = "platform", .module = testing_graph.platform },
         };
         if (addTestFilesFromDirCompile(b, test_step, "tests/storage", target, &storage_imports, false, test_selection) catch |err| blk: {
             std.debug.print("Warning: Failed to add storage test files: {}\n", .{err});
@@ -6654,6 +6741,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "release_sentry", .module = b.createModule(.{ .root_source_file = b.path("tools/release/sentry.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_notes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/notes.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_changes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/changes.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
+                .{ .name = "release_suffix_age", .module = b.createModule(.{ .root_source_file = b.path("tools/release/suffix_age.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_scan", .module = b.createModule(.{ .root_source_file = b.path("tools/release/scan.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_panic_sites", .module = b.createModule(.{ .root_source_file = b.path("tools/release/panic_sites.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_signing", .module = b.createModule(.{ .root_source_file = b.path("tools/release/signing.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .imports = &.{.{ .name = "crane_channel", .module = release_tool_channel }} }) },
@@ -6863,7 +6951,21 @@ pub fn build(b: *std.Build) void {
         // runtime by itself, so it bundles one, as crane does.
         if (shared_c.compilesFull()) report_fixture_exe.bundle_ubsan_rt = true;
         platform_build.installDebugInfo(b, report_fixture_exe, b.addInstallArtifact(report_fixture_exe, .{}));
+        // How a signal ends crane (GitHub #1844), without a browser.
+        const end_fixture = b.addExecutable(.{
+            .name = "cli_end_fixture",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tests/cli/end_fixture.zig"),
+                .target = target,
+                .optimize = .ReleaseSafe,
+                .link_libc = true,
+                .imports = &.{
+                    .{ .name = "orderly_end", .module = b.createModule(.{ .root_source_file = b.path("tools/orderly_end.zig"), .target = target, .optimize = .ReleaseSafe }) },
+                },
+            }),
+        });
         const cli_fixtures_options = b.addOptions();
+        cli_fixtures_options.addOptionPath("end_fixture", end_fixture.getEmittedBin());
         cli_fixtures_options.addOptionPath("crash_fixture", crash_fixtures[0].getEmittedBin());
         cli_fixtures_options.addOptionPath("stripped_crash_fixture", crash_fixtures[1].getEmittedBin());
         cli_fixtures_options.addOptionPath("crash_lines", crash_lines_exe.getEmittedBin());
@@ -7025,6 +7127,7 @@ pub fn build(b: *std.Build) void {
             "tests/wpt_runner/script_deadline.zig",
             "tests/wpt_runner/build_mode.zig",
             "tests/wpt_runner/file_lock.zig",
+            "tests/wpt_runner/server_share.zig",
             "tests/wpt_runner/work_queue.zig",
             "tests/wpt_runner/build_compare.zig",
             "tests/wpt_runner/handle_gate.zig",
@@ -7366,13 +7469,20 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = .Debug,
     }) }), "tools-taken_symbols", null).step);
-    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("tools/release/training.zig"),
-        .target = b.graph.host,
-        .optimize = .Debug,
-        .link_libc = true,
-        .imports = &.{.{ .name = "static_server", .module = counted_profile_module.import_table.get("static_server").? }},
-    }) }), "tools-training", null).step);
+    for ([_][]const u8{ "training", "by_use", "first_calls" }) |name| test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path(b.fmt("tools/release/{s}.zig", .{name})),
+            .target = b.graph.host,
+            .optimize = .Debug,
+            .link_libc = true,
+            // Its test watches its own program, by the names of its functions.
+            .strip = if (std.mem.eql(u8, name, "first_calls")) false else null,
+            .imports = &.{
+                .{ .name = "static_server", .module = counted_profile_module.import_table.get("static_server").? },
+                .{ .name = "counted_bar", .module = counted_profile_module.import_table.get("counted_bar").? },
+            },
+        }),
+    }), b.fmt("tools-{s}", .{name}), null).step);
 
     // ========================================================================
     // The thread-local block check
@@ -7617,6 +7727,8 @@ pub fn build(b: *std.Build) void {
             // with merge_gate.
             .{ .name = "cost_rows", .module = b.createModule(.{ .root_source_file = b.path("tools/cost_rows.zig"), .target = target, .optimize = .ReleaseSafe }) },
             .{ .name = "crane_link", .module = crane_link_options.createModule() },
+            // How much of its counted profile a build could use.
+            .{ .name = "counted_bar", .module = b.createModule(.{ .root_source_file = b.path("tools/counted_bar.zig"), .target = target, .optimize = .ReleaseSafe }) },
         },
     });
     const perf_bench_exe = b.addExecutable(.{ .name = "perf_bench", .root_module = perf_bench_module });
@@ -8397,6 +8509,19 @@ pub fn build(b: *std.Build) void {
     b.step("line-break-tables", "Regenerate the pinned Unicode line breaking classes from local inputs").dependOn(&line_break_tables_run.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = line_break_tables_module }), "tools-line_break_tables", null).step);
 
+    // Which characters are a word, for the keys and the double click of a text: the same way.
+    const word_break_tables_module = b.createModule(.{
+        .root_source_file = b.path("tools/unicode/generate_word_break_tables.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const word_break_tables_run = b.addRunArtifact(b.addExecutable(.{ .name = "word_break_tables", .root_module = word_break_tables_module }));
+    word_break_tables_run.setCwd(b.path("."));
+    word_break_tables_run.has_side_effects = true;
+    word_break_tables_run.addPassthruArgs();
+    b.step("word-break-tables", "Regenerate the pinned Unicode word breaking classes from local inputs").dependOn(&word_break_tables_run.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = word_break_tables_module }), "tools-word_break_tables", null).step);
+
     // What the glyphs of the kit's faces cover: the same way, from font files.
     const font_ink_module = b.createModule(.{
         .root_source_file = b.path("tools/fonts/generate_font_ink.zig"),
@@ -8713,6 +8838,66 @@ pub fn build(b: *std.Build) void {
     lint_sorts_step.dependOn(&lint_sorts.step);
     lints_step.dependOn(&lint_sorts.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_sorts_module }), "tools-lint_sorts", null).step);
+
+    // ========================================================================
+    // LINT: a string of script's is read with infra.wtf8, not with std.unicode
+    // ========================================================================
+    // Any 16-bit unit of a script's string may be half of a surrogate pair,
+    // which no UTF-8 can hold, and std.unicode.Utf8Iterator.nextCodepoint ends
+    // the process at one, a release build as well: a page's `bgcolor` closed the
+    // browser (GitHub #1761). tools/lint_code_points.zig counts the uses of
+    // std.unicode's readers in each file of src/ against
+    // tools/code_points_baseline.txt; a use with a `// utf-8: <why>` line above
+    // it is not counted.
+    const lint_code_points_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_code_points.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const lint_code_points_exe = b.addExecutable(.{
+        .name = "lint_code_points",
+        .root_module = lint_code_points_module,
+    });
+    const lint_code_points_step = b.step("lint-code-points", "Fail on one more use in a file of src/ of std.unicode's readers of characters: read a string with infra.wtf8.codePoints (use -- --update after taking some away, -- --list to see them)");
+    const lint_code_points = b.addRunArtifact(lint_code_points_exe);
+    // It reads src/, which the build graph does not track, and writes the
+    // baseline.
+    lint_code_points.has_side_effects = true;
+    lint_code_points.setCwd(b.path("."));
+    lint_code_points.addPassthruArgs();
+    lint_code_points_step.dependOn(&lint_code_points.step);
+    // The check takes no arguments: `zig build test -- <args>` are the tests'.
+    const lint_code_points_check = b.addRunArtifact(lint_code_points_exe);
+    lint_code_points_check.has_side_effects = true;
+    lint_code_points_check.setCwd(b.path("."));
+    lints_step.dependOn(&lint_code_points_check.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_code_points_module }), "tools-lint_code_points", null).step);
+
+    // ========================================================================
+    // LINT: a number of a client's ends no browser
+    // ========================================================================
+    // `@intFromFloat` and `@intCast` end a safe build on a number that their
+    // type has no room for, and a client of the DevTools protocol, of the MCP
+    // server or of WebDriver can say any (GitHub #1860).
+    // tools/lint_client_numbers.zig fails on either of a client's number. No
+    // baseline and no marker.
+    const lint_client_numbers_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_client_numbers.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const lint_client_numbers_exe = b.addExecutable(.{
+        .name = "lint_client_numbers",
+        .root_module = lint_client_numbers_module,
+    });
+    const lint_client_numbers_step = b.step("lint-client-numbers", "Fail where a client's number becomes a whole one with a conversion that ends the browser: use std.math.lossyCast");
+    const lint_client_numbers = b.addRunArtifact(lint_client_numbers_exe);
+    // It reads src/, which the build graph does not track.
+    lint_client_numbers.has_side_effects = true;
+    lint_client_numbers.setCwd(b.path("."));
+    lint_client_numbers_step.dependOn(&lint_client_numbers.step);
+    lints_step.dependOn(&lint_client_numbers.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_client_numbers_module }), "tools-lint_client_numbers", null).step);
 
     // ========================================================================
     // LINT: std.heap.page_allocator stays out of src/
@@ -9099,6 +9284,9 @@ pub fn build(b: *std.Build) void {
     // The generated tables' tools (`addGeneratedTables`): their own tests.
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = module_config.tables.reverse_index_tool }), "tools-reverse_index_table", null).step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = module_config.tables.psl_tool }), "tools-psl_table", null).step);
+    // What makes src/url/public_suffix_data.zig, by hand before each release (docs/releasing.md).
+    const generate_psl_module = b.createModule(.{ .root_source_file = b.path("tools/url/generate_psl.zig"), .target = b.graph.host, .optimize = .Debug });
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = generate_psl_module }), "tools-generate_psl", null).step);
 
     // ========================================================================
     // The code-size report
@@ -9355,13 +9543,12 @@ pub fn build(b: *std.Build) void {
     // This includes:
     // - CLDR v46.0.0 JSON data (~745MB) for internationalization
     // - Unicode data files (UnicodeData.txt, IdnaMappingTable.txt, etc.)
-    // - Public Suffix List (PSL) for domain parsing
     // - IDNA test data for URL conformance tests
     // - Encoding index files for legacy encoding support
     //
     // Run: zig build setup
 
-    const setup_step = b.step("setup", "Download external data files (CLDR, Unicode, PSL, etc.)");
+    const setup_step = b.step("setup", "Download external data files (CLDR, Unicode, etc.)");
 
     const setup_data = b.addSystemCommand(&.{
         "bash", "-c",
@@ -9416,22 +9603,6 @@ pub fn build(b: *std.Build) void {
         \\    echo "    Unicode data downloaded successfully"
         \\else
         \\    echo "==> Unicode data already present"
-        \\fi
-        \\
-        \\# ========================================
-        \\# Public Suffix List (~320KB)
-        \\# ========================================
-        \\PSL_DIR="$DATA_DIR/psl"
-        \\
-        \\if [ ! -f "$PSL_DIR/public_suffix_list.dat" ]; then
-        \\    echo "==> Downloading Public Suffix List..."
-        \\    mkdir -p "$PSL_DIR"
-        \\    
-        \\    curl -sL "https://publicsuffix.org/list/public_suffix_list.dat" -o "$PSL_DIR/public_suffix_list.dat"
-        \\    
-        \\    echo "    PSL downloaded successfully"
-        \\else
-        \\    echo "==> PSL already present"
         \\fi
         \\
         \\# ========================================
@@ -9749,6 +9920,7 @@ pub fn build(b: *std.Build) void {
     if (test_file_holder == null) failUnheldTestFile(b, test_selection, spec_filter, &.{ launch.step, launch.check_tests });
     if (launch.sanitize_thread) instrumentForThreadSanitizer(b, &engine, launch);
     finishTestVerify(b, launch);
+    checkTestFilters(b, launch);
 
     // Every C library each build links is compiled in the mode and with the
     // C sanitizer that build's modes say (build_mode.zig checkCLibraries),
@@ -10515,10 +10687,11 @@ fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Buil
             // C code that calls a function of the program by its name.
             const library = owner.addLibrary(.{ .name = "counted_library", .linkage = .static, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .link_libc = true }) });
             library.root_module.addCSourceFile(.{ .file = owner.path("tests/release/counted_library.c") });
-            const optimized = kit_build.optimizeAtLink(owner, .{ .name = name, .target = module.resolved_target.?.result, .tool = optimizer, .code = &.{compiled.getEmittedLlvmBc()}, .archives = &.{library.getEmittedBin()}, .counts = counts });
+            const optimized = kit_build.optimizeAtLink(owner, .{ .name = name, .target = module.resolved_target.?.result, .tool = optimizer, .code = &.{compiled.getEmittedLlvmBc()}, .archives = &.{library.getEmittedBin()}, .counts = counts, .least_counted_percent = counted_bar.least_percent });
             const exe = owner.addExecutable(.{ .name = name, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .link_libc = true }) });
-            for (optimized.objects) |object| exe.root_module.addObjectFile(object);
             exe.root_module.linkLibrary(library);
+            linkArranged(exe, optimized);
+            for (optimized.objects) |object| exe.root_module.addObjectFile(object);
             return .{ .exe = exe, .optimized = optimized };
         }
     };
@@ -10536,6 +10709,19 @@ fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Buil
     merge.addPrefixedFileArg("--functions=", recording.optimized.functions.?);
     merge.addArgs(&.{ "--target=test", "--commit=none" });
     const profile = merge.addPrefixedOutputFileArg("--out=", "counted.profile");
+    // What runs until it rests, and what with a page: it sums, and its library
+    // does.
+    if (kit_build.arrangesByUse(target.result)) for ([_][]const u8{ "--at-rest=", "--run=" }, [_][]const []const u8{ &.{}, &.{"library"} }) |of, with| {
+        const calls = b.addRunArtifact(tool);
+        calls.addArg("calls");
+        calls.addPrefixedArtifactArg("--program=", recording.exe);
+        merge.addPrefixedFileArg(of, calls.addPrefixedOutputFileArg("--out=", "calls"));
+        // As long as an agent may take in a session (training.zig).
+        calls.addArgs(&.{ "--quiet-ms=60000", "--" });
+        calls.addArgs(with);
+        // What the program prints.
+        _ = calls.captureStdOut(.{});
+    };
     merge.addDirectoryArg(counters);
     // What it says of its work.
     _ = merge.captureStdErr(.{});
@@ -10583,10 +10769,31 @@ fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: Program
         .code = code.items,
         .archives = archives.items,
         .counts = counts,
+        .least_counted_percent = counted_bar.least_percent,
     });
+    linkArranged(exe, optimized);
     for (optimized.objects) |object| exe.root_module.addObjectFile(object);
     platform_build.layOut(exe);
     return .{ exe, optimized };
+}
+
+/// Has `exe` link the archives that `optimized` has marked in the places of its
+/// own, and put what is marked in front (kit_build.zig `Optimized.archives`).
+fn linkArranged(exe: *std.Build.Step.Compile, optimized: kit_build.Optimized) void {
+    const arranged = optimized.archives orelse return;
+    var next: usize = 0;
+    for (exe.root_module.link_objects.items) |*object| {
+        const archive = switch (object.*) {
+            .static_path => true,
+            .other_step => |made| !made.isDynamicLibrary(),
+            .system_lib, .assembly_file, .c_source_file, .c_source_files, .win32_resource_file => false,
+        };
+        if (!archive) continue;
+        object.* = .{ .static_path = arranged[next] };
+        next += 1;
+    }
+    std.debug.assert(next == arranged.len);
+    exe.setLinkerScript(optimized.script.?);
 }
 
 /// Everything `compiled` would link, on `into`, in the order in which Zig puts it
@@ -12027,8 +12234,10 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // The Browser owns the user agent's cookie jar.
     browser_mod.addImport("cookiestore", cookiestore_mod);
     // The Browser hands its profile directory's stores to its storage
-    // (src/browser/profile_stores.zig).
+    // (src/browser/profile_stores.zig), and the directory says which Crane
+    // used it last (build_options.crane_version).
     browser_mod.addImport("storage", storage_mod);
+    browser_mod.addImport("build_options", config.build_options_module);
     browser_mod.addImport("webidl", webidl_mod);
     browser_mod.addImport("dom", dom_mod);
     browser_mod.addImport("html", html_mod);

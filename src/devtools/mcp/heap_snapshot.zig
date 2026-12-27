@@ -4171,6 +4171,7 @@ fn parseSnapshotJson(allocator: Allocator, arena: Allocator, bytes: []const u8) 
     if (first != .object_begin) return error.InvalidSnapshot;
 
     var saw_snapshot = false;
+    // What the file says it has; it has at most one number for each of its bytes.
     var node_count_hint: usize = 0;
     var edge_count_hint: usize = 0;
 
@@ -4187,12 +4188,12 @@ fn parseSnapshotJson(allocator: Allocator, arena: Allocator, bytes: []const u8) 
                     try parseSnapshotHeader(&scanner, arena, &result, &node_count_hint, &edge_count_hint);
                 } else if (std.mem.eql(u8, key, "nodes")) {
                     if (node_count_hint > 0 and result.node_field_count > 0) {
-                        try result.nodes.ensureTotalCapacity(allocator, node_count_hint * result.node_field_count);
+                        try result.nodes.ensureTotalCapacity(allocator, @min(node_count_hint *| result.node_field_count, bytes.len));
                     }
                     try parseU32Array(&scanner, allocator, arena, &result.nodes);
                 } else if (std.mem.eql(u8, key, "edges")) {
                     if (edge_count_hint > 0 and result.edge_fields_count > 0) {
-                        try result.edges.ensureTotalCapacity(allocator, edge_count_hint * result.edge_fields_count);
+                        try result.edges.ensureTotalCapacity(allocator, @min(edge_count_hint *| result.edge_fields_count, bytes.len));
                     }
                     try parseU32Array(&scanner, allocator, arena, &result.edges);
                 } else if (std.mem.eql(u8, key, "locations")) {
@@ -4241,11 +4242,11 @@ fn parseSnapshotHeader(
                 if (std.mem.eql(u8, key, "meta")) {
                     try parseMeta(scanner, arena, result);
                 } else if (std.mem.eql(u8, key, "node_count")) {
-                    node_count_hint.* = @intCast(try nextU64(scanner, arena));
+                    node_count_hint.* = std.math.lossyCast(usize, try nextU64(scanner, arena));
                 } else if (std.mem.eql(u8, key, "edge_count")) {
-                    edge_count_hint.* = @intCast(try nextU64(scanner, arena));
+                    edge_count_hint.* = std.math.lossyCast(usize, try nextU64(scanner, arena));
                 } else if (std.mem.eql(u8, key, "root_index")) {
-                    result.root_index = @intCast(try nextU64(scanner, arena));
+                    result.root_index = std.math.lossyCast(@TypeOf(result.root_index), try nextU64(scanner, arena));
                 } else if (std.mem.eql(u8, key, "extra_native_bytes")) {
                     result.extra_native_bytes = try nextU64(scanner, arena);
                 } else {

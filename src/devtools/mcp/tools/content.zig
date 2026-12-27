@@ -38,7 +38,7 @@ pub const list = [_]Tool{
     // set_page = false: the answer is the Markdown alone, with no emulation
     // or dialog lines before it; blocked while a dialog holds the page.
     .{ .name = "get_page_markdown", .page_tool = true, .blocked_by_dialog = true, .set_page = false, .crane = true, .tells_downloads = false, .run = getPageMarkdown },
-    .{ .name = "list_page_links", .page_tool = true, .blocked_by_dialog = true, .set_page = false, .crane = true, .tells_downloads = false, .run = listPageLinks },
+    .{ .name = "list_page_links", .page_tool = true, .blocked_by_dialog = true, .set_page = false, .crane = true, .always_structured = true, .tells_downloads = false, .run = listPageLinks },
 };
 
 /// maxBytes' default (its definition's): about 25,000 tokens.
@@ -49,7 +49,7 @@ fn getPageMarkdown(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, respon
     const a = ctx.arena;
     const mode = registry.stringArg(args, "mode") orelse "content";
     const fit = std.mem.eql(u8, mode, "content");
-    const max_bytes: u64 = if (registry.numberArg(args, "maxBytes")) |m| @intFromFloat(@max(1, @min(m, 9.0e15))) else default_max_bytes;
+    const max_bytes: u64 = @max(1, registry.wholeArg(u64, args, "maxBytes") orelse default_max_bytes);
     const uid = registry.stringArg(args, "uid");
     const selector = registry.stringArg(args, "selector");
     var backend_node_id: ?i64 = null;
@@ -72,18 +72,22 @@ fn getPageMarkdown(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, respon
     const fell_back = if (result.object.get("fellBackToRaw")) |v| v == .bool and v.bool else false;
     const truncated = if (result.object.get("truncated")) |v| v == .bool and v.bool else false;
 
-    // The text content: the Markdown, nothing else.
+    // The text content: the Markdown, nothing else. A reader that needs one of
+    // the figures has it there ([truncated]).
     try response.lines.append(a, text);
-    var structured: std.json.ObjectMap = .empty;
-    try structured.put(a, "url", .{ .string = try a.dupe(u8, stringField(result, "url")) });
-    try structured.put(a, "title", .{ .string = try a.dupe(u8, stringField(result, "title")) });
-    try structured.put(a, "bytes", .{ .integer = @intCast(text.len) });
-    try structured.put(a, "truncated", .{ .bool = truncated });
+    var figures: std.json.ObjectMap = .empty;
+    try figures.put(a, "url", .{ .string = try a.dupe(u8, stringField(result, "url")) });
+    try figures.put(a, "title", .{ .string = try a.dupe(u8, stringField(result, "title")) });
+    try figures.put(a, "bytes", .{ .integer = @intCast(text.len) });
+    try figures.put(a, "truncated", .{ .bool = truncated });
     // Fit mode that would have removed most of the page fell back to the
     // whole page (#465), and says so.
-    try structured.put(a, "mode", .{ .string = if (fit and !fell_back) "content" else "full" });
-    if (fell_back) try structured.put(a, "fellBackToFull", .{ .bool = true });
-    response.structured_crane = .{ .object = structured };
+    try figures.put(a, "mode", .{ .string = if (fit and !fell_back) "content" else "full" });
+    if (fell_back) try figures.put(a, "fellBackToFull", .{ .bool = true });
+    response.own_members = figures;
+    var meta: std.json.ObjectMap = .empty;
+    try meta.put(a, "io.github.crane-casa/page", .{ .object = figures });
+    response.meta = .{ .object = meta };
 }
 
 /// The page's Markdown as get_page_markdown gives it when nothing is said, for
@@ -120,7 +124,7 @@ fn dumpDocument(ctx: *Context, target: *Page, params_json: []const u8, uid: ?[]c
 fn listPageLinks(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Response) anyerror!void {
     const target = page.?;
     const a = ctx.arena;
-    const max_bytes: u64 = if (registry.numberArg(args, "maxBytes")) |m| @intFromFloat(@max(1, @min(m, 9.0e15))) else default_max_bytes;
+    const max_bytes: u64 = @max(1, registry.wholeArg(u64, args, "maxBytes") orelse default_max_bytes);
     var params: std.Io.Writer.Allocating = .init(a);
     try std.json.Stringify.value(.{
         .format = "links",
@@ -158,7 +162,7 @@ fn listPageLinks(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response
     if (structured.get("robots") == null) try structured.put(a, "robots", .{ .array = .init(a) });
     try structured.put(a, "links", .{ .array = links });
     try structured.put(a, "truncated", .{ .bool = truncated });
-    response.structured_crane = .{ .object = structured };
+    response.own_members = structured;
 }
 
 fn stringField(object: std.json.Value, key: []const u8) []const u8 {

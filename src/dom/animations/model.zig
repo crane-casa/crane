@@ -122,6 +122,13 @@ pub const Effect = struct {
     /// Web Animations 2 the iteration composite operation (kept; applied
     /// with the animated values).
     iteration_accumulate: bool = false,
+    /// Another number for whatever it or its animation was given: keyframes, a
+    /// target, a composition, a timing, a state (`Animation.settle`,
+    /// `registry.effectChanged`). What the time alone moves is its `place`.
+    given: u64 = 0,
+    /// Its `place` that was told last: when it was given something, or in a
+    /// frame (`Animation.timeMoved`).
+    seen_at: Place = .{},
     keyframes: keyframes_mod.List = .{},
     /// The tree scope (opaque, css.cascade.TreeScopeRef.serial) tree-scoped
     /// names in the keyframes' values resolve in: a CSS animation's
@@ -183,16 +190,48 @@ pub const Effect = struct {
         return timing_mod.compute(&self.timing, local, backwards, inclusive);
     }
 
+    /// Where an effect is. The iteration progress, the current iteration and
+    /// the before flag, which its values are taken at (5.3.4), are made of its
+    /// timing, its phase and its active time (4.7.3 to 4.7.8): these are enough,
+    /// where its easing moves with the time. One with steps stands still between
+    /// two of them.
+    pub const Place = struct {
+        phase: timing_mod.Phase = .idle,
+        /// The active time (4.7.2), or what steps make of it. Null: not in effect.
+        at: ?f64 = null,
+        /// The current iteration (4.7.5) of one with steps.
+        iteration: f64 = 0,
+
+        pub fn eql(a: Place, b: Place) bool {
+            return a.phase == b.phase and a.at == b.at and a.iteration == b.iteration;
+        }
+    };
+
+    pub fn place(self: *const Effect) Place {
+        const animation = self.animationModel();
+        const local = if (animation) |a| a.currentTime() else null;
+        const backwards = if (animation) |a| a.playback_rate < 0 else false;
+        const phase = timing_mod.phase(&self.timing, local, backwards, false);
+        const active_time = timing_mod.activeTime(&self.timing, local, phase) orelse return .{ .phase = phase };
+        switch (self.timing.easing.function) {
+            .linear, .cubic => return .{ .phase = phase, .at = active_time },
+            .steps, .points => {
+                const made = timing_mod.compute(&self.timing, local, backwards, false);
+                return .{ .phase = phase, .at = made.progress, .iteration = made.current_iteration orelse 0 };
+            },
+        }
+    }
+
     /// 4.6.6 "in play": in the active phase, and its animation not finished.
     pub fn inPlay(self: *const Effect) bool {
         const animation = self.animationModel() orelse return false;
-        return self.computed().phase == .active and animation.playState() != .finished;
+        return self.place().phase == .active and animation.playState() != .finished;
     }
 
     /// 4.6.6 "current".
     pub fn isCurrent(self: *const Effect) bool {
         const animation = self.animationModel() orelse return false;
-        const the_phase = self.computed().phase;
+        const the_phase = self.place().phase;
         if (the_phase == .active and animation.playState() != .finished) return true;
         if (the_phase == .before and animation.playback_rate > 0) return true;
         if (the_phase == .after and animation.playback_rate < 0) return true;
@@ -202,7 +241,7 @@ pub const Effect = struct {
 
     /// 4.6.6 "in effect": a resolved active time.
     pub fn isInEffect(self: *const Effect) bool {
-        return self.computed().active_time != null;
+        return self.place().at != null;
     }
 };
 
@@ -606,6 +645,29 @@ pub const Animation = struct {
     // ------------------------------------------------------------------
 
     pub fn updateFinishedState(self: *Animation, did_seek: bool, synchronously_notify: bool) void {
+        self.tellFinishedState(self.holdAtItsEnd(did_seek), synchronously_notify);
+    }
+
+    /// Steps 5 and 6, once `holdAtItsEnd` has said whether it is at its end.
+    pub fn tellFinishedState(self: *Animation, current_finished_state: bool, synchronously_notify: bool) void {
+        // 5.
+        if (current_finished_state and !self.finished.isResolved()) {
+            if (synchronously_notify) {
+                // 5.2: cancel a queued microtask and notify now.
+                self.finish_serial +%= 1;
+                self.finish_queued = false;
+                self.finishNotificationSteps();
+            } else if (!self.finish_queued) {
+                self.queueFinishNotification();
+            }
+        }
+        // 6.
+        if (!current_finished_state and self.finished.isResolved()) self.finished.replace(self.instance, .pending);
+    }
+
+    /// Steps 1 to 4, alone where nobody is told of the end yet (css_events.
+    /// `waitsToBeSeen`): the current time goes no further than that. Whether it is there.
+    pub fn holdAtItsEnd(self: *Animation, did_seek: bool) bool {
         // 1.
         const unconstrained = if (did_seek) self.currentTime() else self.currentTimeIgnoringHold();
         // 2.
@@ -626,20 +688,7 @@ pub const Animation = struct {
         // 3.
         self.previous_current_time = self.currentTime();
         // 4.
-        const current_finished_state = self.playState() == .finished;
-        // 5.
-        if (current_finished_state and !self.finished.isResolved()) {
-            if (synchronously_notify) {
-                // 5.2: cancel a queued microtask and notify now.
-                self.finish_serial +%= 1;
-                self.finish_queued = false;
-                self.finishNotificationSteps();
-            } else if (!self.finish_queued) {
-                self.queueFinishNotification();
-            }
-        }
-        // 6.
-        if (!current_finished_state and self.finished.isResolved()) self.finished.replace(self.instance, .pending);
+        return self.playState() == .finished;
     }
 
     fn queueFinishNotification(self: *Animation) void {
@@ -850,9 +899,30 @@ pub const Animation = struct {
     pub fn settle(self: *Animation) void {
         // Every change to an animation ends here: the effect values may
         // have moved (effect_stack.component).
-        registry.valuesChanged(self.instance.ctx);
-        if (self.effectModel()) |effect| registry.targetMoves(effect);
-        const needs_frame = self.hasPendingTask() or self.queued_events > 0 or self.playState() == .running;
+        if (self.effectModel()) |effect| registry.effectChanged(effect) else registry.valuesChanged(self.instance.ctx);
+        self.attend();
+    }
+
+    /// `settle` in a frame, which has given the animation nothing but a time
+    /// (`registry.updateAnimationsAndSendEvents`): the values of one that stands
+    /// still are those of the last frame. (One that is over and fills, or is
+    /// paused, was a change in each frame that its page had for another reason.)
+    pub fn timeMoved(self: *Animation) void {
+        if (self.effectModel()) |effect| {
+            const place = effect.place();
+            if (!place.eql(effect.seen_at)) {
+                effect.seen_at = place;
+                registry.valuesChanged(self.instance.ctx);
+                registry.targetMoves(effect);
+            } else if (registry.of(self.instance.ctx)) |own| @import("effect_stack.zig").assertIndexed(own, self, effect);
+        }
+        self.attend();
+    }
+
+    /// The frames it needs, and whether it stays alive.
+    pub fn attend(self: *Animation) void {
+        const running = self.playState() == .running;
+        const needs_frame = self.hasPendingTask() or self.queued_events > 0 or running;
         const document = self.documentForTiming();
         if (needs_frame) if (document) |d| registry.requestFrameFor(d);
         // A CSS animation that lost its owning element takes its place in
@@ -863,10 +933,12 @@ pub const Animation = struct {
         // Member), until it leaves that set; a CSS animation while its owning
         // element lists it (css_animations; Blink's running_animations_).
         const keep = self.hasPendingTask() or self.queued_events > 0 or self.finish_queued or
-            (self.playState() == .running and document != null) or
+            (running and document != null) or
             (self.isRelevant() and self.targetConnected()) or
             @import("css_transitions.zig").isRunningMember(self) or
-            @import("css_animations.zig").isListedMember(self);
+            @import("css_animations.zig").isListedMember(self) or
+            // And while the page has to hear of it yet (css_events.State.waits).
+            (if (self.css) |state| state.waits else false);
         if (keep == self.kept) return;
         if (!self.instance.ctx.hasEngine()) return;
         // A keep the engine could not record is not taken (lane traceerr1):

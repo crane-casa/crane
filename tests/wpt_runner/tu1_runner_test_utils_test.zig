@@ -9,7 +9,8 @@
 //! (blinkpy/wpt_tests/product.py DesktopProduct.additional_binary_args).
 //!
 //! The runner's Browser is BrowserConfig's defaults otherwise, as crane's
-//! (wpt_browser.zig WptBrowser.init).
+//! (wpt_browser.zig WptBrowser.init) - and of a Profile, as every Browser of
+//! crane's default context is (GitHub #1823).
 
 const std = @import("std");
 const testing = std.testing;
@@ -29,6 +30,20 @@ test "the WPT runner's Browser is launched with the TestUtils switch, and its pa
     const kind = try page.evaluateScriptToString("typeof TestUtils.gc", allocator);
     defer allocator.free(kind);
     try testing.expectEqualStrings("function", kind);
+}
+
+test "the WPT runner's Browser is of a Profile, as the released browser's are: what the Profile owns is in a heap of its own" {
+    // crane's default context has one (tools/browser_cli.zig defaultProfile), so its service workers, shared workers, caches, cookies and storage are the
+    // Profile's, and what crosses from there to a page goes from one heap to another. The runner had none, and what gave a block back to the wrong heap ended
+    // the released browser and no web test (GitHub #1811, #1821).
+    for ([_]bool{ false, true }) |poison_freed_state| {
+        const wb = try WptBrowser.init(testing.allocator, wpt_root, poison_freed_state);
+        defer wb.deinit();
+        const profile = wb.browser.config.profile orelse return error.NoProfile;
+        try testing.expect(profile.scope != wb.browser.scope);
+        if (wb.browser.scope.heap) |heap| try testing.expect(profile.scope.heap != null and profile.scope.heap != heap);
+        try testing.expect(profile.scope.test_utils);
+    }
 }
 
 test "the bug-finding runner's Browser (poisoned frees) is launched with the same switch" {

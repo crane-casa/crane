@@ -40,15 +40,14 @@ pub fn deinit(instance: *runtime.Instance) void {
     _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
 }
 
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+// not yet: #266
 pub fn call_constructor(instance: *runtime.Instance, args: interfaces.VideoFrame.ConstructorArgs) !void {
     _ = instance;
     _ = args;
     // TODO: Implement constructor logic with parameters
 }
 
-/// Getter for format
+// not yet: #266
 pub fn get_format(instance: *runtime.Instance) anyerror!?enums.VideoPixelFormat {
     _ = instance;
     return null;
@@ -66,13 +65,13 @@ pub fn get_codedHeight(instance: *runtime.Instance) anyerror!u32 {
     return error.NotImplemented;
 }
 
-/// Getter for codedRect
+// not yet: #266
 pub fn get_codedRect(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
 }
 
-/// Getter for visibleRect
+// not yet: #266
 pub fn get_visibleRect(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
@@ -102,7 +101,7 @@ pub fn get_displayHeight(instance: *runtime.Instance) anyerror!u32 {
     return error.NotImplemented;
 }
 
-/// Getter for duration
+// not yet: #266
 pub fn get_duration(instance: *runtime.Instance) anyerror!?u64 {
     _ = instance;
     return null;

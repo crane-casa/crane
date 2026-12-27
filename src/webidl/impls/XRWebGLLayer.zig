@@ -40,8 +40,7 @@ pub fn deinit(instance: *runtime.Instance) void {
     _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
 }
 
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+// not yet: #1465
 pub fn call_constructor(instance: *runtime.Instance, session: *runtime.Instance, context: typedefs.XRWebGLRenderingContext, layerInit: webidl.Opt(dictionaries.XRWebGLLayerInit)) !void {
     _ = instance;
     _ = session;
@@ -62,13 +61,13 @@ pub fn get_ignoreDepthValues(instance: *runtime.Instance) anyerror!bool {
     return error.NotImplemented;
 }
 
-/// Getter for fixedFoveation
+// not yet: #1465
 pub fn get_fixedFoveation(instance: *runtime.Instance) anyerror!?f32 {
     _ = instance;
     return null;
 }
 
-/// Getter for framebuffer
+// not yet: #1465
 pub fn get_framebuffer(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
@@ -100,7 +99,7 @@ pub fn call_static_getNativeFramebufferScaleFactor(instance: *runtime.Instance, 
     return error.NotImplemented;
 }
 
-/// Operation: getViewport
+// not yet: #1465
 pub fn call_getViewport(instance: *runtime.Instance, view: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     _ = view;

@@ -168,6 +168,9 @@ pub const InternalState = struct {
     /// The allocator used for this internal state
     allocator: std.mem.Allocator = undefined,
     document: ?same_object.Link = null,
+    /// HTML 4.8.4.3: the element's *dimension attribute source*, where that is a source element of its picture (`dimensionSourceMoved`).
+    /// It is not held: a source that goes is a relevant mutation, which chooses again.
+    dimension_source: ?same_object.Link = null,
     document_abort_pending: ?u64 = null,
     active_fetch: ?*ImageFetch = null,
     event_pending: bool = false,
@@ -719,7 +722,7 @@ pub fn installHooks() void {
     @import("dom").attribute_change_steps.install("img", InternalState.node_steps.attribute_changed.?);
     @import("dom").document_fetches.install(.{ .discard = discardRealm, .prepare_abort = prepareDocumentAbort, .abort = abortDocument });
     // HTML 4.12.5.1.9: an img is an image source for a 2D context.
-    dom.image_sources.installImageElement(imageUsability, shownSize, insteadOfImage, updateTheImageData);
+    dom.image_sources.installImageElement(imageUsability, shownSize, insteadOfImage, updateTheImageData, dimensionSource);
     dom.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
 
@@ -1047,6 +1050,7 @@ fn updateTheImageData(instance: *runtime.Instance) void {
     // still loads, as before - nothing here resumes an update when its
     // document becomes fully active again.
     if (!hasBrowsingContext(instance)) return waitForFullyActive(instance);
+    dimensionSourceMoved(instance);
 
     // Steps 3–7: only a plain src can reuse the document's list before
     // the microtask. A responsive source is still selected after step 8.
@@ -1199,32 +1203,73 @@ const sourceTypeSupported = image_source_selection.sourceTypeSupported;
 fn selectImageSource(instance: *runtime.Instance) ?ImageSource {
     const document = (interfaces.Node.get_ownerDocument(instance) catch null) orelse return null;
     const environment = dom.style.hooks.mediaValues(document);
-    // HTML 4.8.4.3.9 steps 2–5: the first eligible preceding source in a
-    // picture supplies the set. Other images and non-source children do
-    // not stop the scan. WebKit HTMLImageElement::bestFitSourceFromPictureElement
-    // (9009501f68d682d9433641b9b926b083ee073b79) uses this same ordering.
-    if (pictureParent(instance)) |picture| {
-        var child = interfaces.Node.get_firstChild(picture) catch null;
-        while (child) |source| : (child = interfaces.Node.get_nextSibling(source) catch null) {
-            if (source == instance) break;
-            if (!isHtmlElement(source, "source")) continue;
-            const srcset = attributeValue(source, "srcset") orelse continue;
-            var candidates: Srcset = .{ .input = srcset };
-            if (candidates.next() == null) continue; // steps 3–5
-            if (attributeValue(source, "media")) |media| {
-                var query = dom.style.css.media_queries.MediaQueryList.parse(instance.ctx.allocator, media) catch continue;
-                defer query.deinit();
-                if (!query.matches(&environment)) continue;
-            }
-            if (attributeValue(source, "type")) |mime| if (!sourceTypeSupported(instance.ctx.allocator, mime)) continue;
-            // Step 5.9 is the routed PICTURE SOURCE DIMENSION ATTRIBUTES
-            // follow-up: the selected source's width/height needs an owned
-            // node hold and the presentational-hint bridge.
-            return image_source_selection.selectFromAttributes(instance.ctx.allocator, "", srcset, attributeValue(source, "sizes") orelse "", environment);
-        }
-    }
+    if (supplyingSource(instance, &environment)) |source|
+        return image_source_selection.selectFromAttributes(instance.ctx.allocator, "", attributeValue(source, "srcset") orelse "", attributeValue(source, "sizes") orelse "", environment);
     // Step 5.1: reaching the img uses its own attributes and fallback src.
     return image_source_selection.selectFromAttributes(instance.ctx.allocator, attributeValue(instance, "src") orelse "", attributeValue(instance, "srcset") orelse "", attributeValue(instance, "sizes") orelse "", environment);
+}
+
+/// HTML 4.8.4.3.9 steps 2–5: the first eligible preceding source in a
+/// picture supplies the set, or null where the image itself does. Other
+/// images and non-source children do not stop the scan. WebKit
+/// HTMLImageElement::bestFitSourceFromPictureElement
+/// (9009501f68d682d9433641b9b926b083ee073b79) uses this same ordering.
+fn supplyingSource(instance: *runtime.Instance, environment: *const dom.style.css.media_queries.MediaValues) ?*runtime.Instance {
+    const picture = pictureParent(instance) orelse return null;
+    var child = interfaces.Node.get_firstChild(picture) catch null;
+    while (child) |source| : (child = interfaces.Node.get_nextSibling(source) catch null) {
+        if (source == instance) break;
+        if (!isHtmlElement(source, "source")) continue;
+        var candidates: Srcset = .{ .input = attributeValue(source, "srcset") orelse continue };
+        if (candidates.next() == null) continue; // steps 3–5
+        if (attributeValue(source, "media")) |media| {
+            var query = dom.style.css.media_queries.MediaQueryList.parse(instance.ctx.allocator, media) catch continue;
+            defer query.deinit();
+            if (!query.matches(environment)) continue;
+        }
+        if (attributeValue(source, "type")) |mime| if (!sourceTypeSupported(instance.ctx.allocator, mime)) continue;
+        return source;
+    }
+    return null;
+}
+
+/// HTML 4.8.4.3.9 steps 4.1 and 5.12: the image's *dimension attribute source* is the source that supplies the set, where that has a width
+/// or a height, and else the image itself, for which this is null.
+fn chooseDimensionSource(instance: *runtime.Instance) ?*runtime.Instance {
+    const picture = pictureParent(instance) orelse return null;
+    // Few pictures say how large their images are, and the sources of the others are not looked at for it.
+    var child = interfaces.Node.get_firstChild(picture) catch null;
+    while (child) |source| : (child = interfaces.Node.get_nextSibling(source) catch null) {
+        if (source == instance) return null;
+        if (isHtmlElement(source, "source") and hasDimensions(source)) break;
+    } else return null;
+    const document = (interfaces.Node.get_ownerDocument(instance) catch null) orelse return null;
+    const source = supplyingSource(instance, &dom.style.hooks.mediaValues(document)) orelse return null;
+    return if (hasDimensions(source)) source else null;
+}
+
+fn hasDimensions(source: *runtime.Instance) bool {
+    return attributeValue(source, "width") != null or attributeValue(source, "height") != null;
+}
+
+/// The sources of the image are others, or what they say: so may its dimension attribute source be. The specification sets it when it chooses
+/// the source, after the microtask of "update the image data" step 8; here it is set when the update begins, so that a style which the same
+/// task reads has the numbers of the new source, as in Chrome, Firefox and Safari (WPT picture-aspect-ratio.html).
+fn dimensionSourceMoved(instance: *runtime.Instance) void {
+    const source = chooseDimensionSource(instance);
+    const internal = getInternal(instance) orelse made: {
+        if (source == null) return;
+        break :made getOrCreateInternal(instance) catch |err| return log.debug("img: it keeps its own width and height: {s}", .{@errorName(err)});
+    };
+    if (source == null and internal.dimension_source == null) return;
+    internal.dimension_source = if (source) |chosen| .to(chosen) else null;
+    // (The same one may have another width.)
+    dom.style.hintsChanged(instance);
+}
+
+fn dimensionSource(instance: *runtime.Instance) ?*runtime.Instance {
+    const link = (getInternal(instance) orelse return null).dimension_source orelse return null;
+    return if (link.isLive()) link.instance else null;
 }
 
 fn isHtmlElement(instance: *runtime.Instance, local_name: []const u8) bool {
@@ -1386,7 +1431,7 @@ fn breakCurrentRequest(instance: *runtime.Instance, internal: *InternalState, so
     endRequests(instance, internal, .broken);
     internal.current.sourceless = sourceless;
     // It shows its text, or the sign for a picture, from now on (`insteadOfImage`), and showed neither while a source was looked for
-    // (GitHub #1755).
+    // (GitHub #1755). And a script may have asked for the old picture's size since the source is another one (GitHub #1641).
     naturalSizeChanged(instance);
 }
 

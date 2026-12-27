@@ -68,18 +68,22 @@ Shapes are drawn where they stand in `svg`, `g`, `a` and `switch`, and in nothin
 else (GitHub #1574); of a `switch` each child is. There is no `use` and no pattern, so
 a `symbol` and a `pattern` that something in the file names are drawn where they
 stand, which is often where browsers show them, and one that nobody names is not. An
-`svg` in a `foreignObject` is drawn. Text, `use`, embedded images, masks,
-clips, filters and animation are not drawn, nor is what a selector without a class
-says: this is no complete SVG renderer. Scripts never execute and external resources never load. Intrinsic/default sizing follows SVG2 8.12 and CSS Images 3 4.3.
+`svg` in a `foreignObject` is drawn. A path is drawn until the first error in its data
+(`svg_paths.zig`; GitHub #1768). Text, `use`, embedded images, masks, clips, filters
+and animation are not drawn, and a rule is not used whose selector asks for an
+attribute, or for a pseudo-class that is neither `:root` nor `:first-child`: this is
+no complete SVG renderer. Scripts never execute and external resources never load.
+Intrinsic/default sizing follows SVG2 8.12 and CSS Images 3 4.3.
 The interface currently supplies no host viewport, so the fallback is 300x150.
 Style sheets are Crane's own (`svg_styles.zig`; GitHub #1566), and NanoSVG sees
 none: it takes any declaration for an attribute, `class` among them, and would read
-a class that names itself for ever. Which rules an element has, and which of two
-values, is still the library's choice and not CSS's: a rule goes to every class that
-its selector names, and the first of a class counts. An element is given one value
-for each property, and a color in six digits, whatever way it was written in
-(`svg_colors.zig`; GitHub #1575): the library takes `currentColor`, `transparent` or
-`hsl()` for gray. The color behind a `url()` that names nothing is not used.
+a class that names itself for ever. A rule holds for what its whole selector asks for
+(`svg_selectors.zig`; GitHub #1766): names, ids, classes, the root and the first of
+those that stand in an element, and what one stands in or behind. An element is given
+one value for each property, the one that CSS chooses, and a color in six digits,
+whatever way it was written in (`svg_colors.zig`; GitHub #1575): the library takes
+`currentColor`, `transparent` or `hsl()` for gray. The color behind a `url()` that
+names nothing is not used.
 Whoever changes which shapes are drawn, or in which color, counts first what that
 loses: every real drawing at hand, through the program as it ships and the new one
 (`damaged_pictures --say=2`), beside Chrome, Firefox and Safari. A drawing that is
@@ -105,6 +109,9 @@ the library would halve two thousand times, is taken out first. NanoSVG goes on 
 a failed allocation with a null pointer; its malloc does not return then, and it is
 left by a jump. Whoever gives the library something new to do asks first what it costs
 for the longest file that can be written, and counts it.
+Two passes over everything are not made (GitHub #1778): NanoSVG's last one over all
+pixels, which divides for each and gives the empty ones a color, and Expat's, which
+counts the lines of a file that it reads where it lies.
 
 The native context of libjpeg-turbo uses its own malloc/free and is destroyed on
 every return; the returned RGBA8 storage uses the platform caller's allocator.

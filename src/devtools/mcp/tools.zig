@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const json_value = @import("json_value.zig");
 const protocol = @import("protocol.zig");
 const session_mod = @import("session.zig");
 const Session = session_mod.Session;
@@ -62,6 +63,10 @@ pub const Tool = struct {
     /// Crane's own (schemas/crane.json), listed after the copied ones
     /// (GitHub #465: get_page_markdown).
     crane: bool = false,
+    /// Its answer has two parts that say the same, the text and
+    /// structuredContent (Response.own_members). Of any other tool the text is
+    /// the whole answer, unless --experimentalStructuredContent asks for more.
+    always_structured: bool = false,
     /// The answer says which downloads began and ended since the last one
     /// (downloads.zig): not where the answer is a document of its own.
     tells_downloads: bool = true,
@@ -93,6 +98,9 @@ pub const ListOptions = struct {
     category_webauthn: bool = false,
     /// `--screenshotFormat`: take_screenshot's format default (null: png).
     screenshot_format: ?[]const u8 = null,
+    /// `--experimentalStructuredContent`: a tool with an outputSchema promises
+    /// by it that its answers have structuredContent.
+    structured_content: bool = false,
 };
 
 /// chrome-devtools-mcp v1.13.0's default-on tool categories
@@ -178,9 +186,11 @@ pub fn offered(tool: Tool, flags: ListOptions) bool {
 /// pageId (src/tools/ToolDefinition.ts definePageTool, script.ts); the
 /// includePreserved* descriptions name --maxNavigationSaved
 /// (src/tools/console.ts, network.ts). evaluate_script gets the one parameter
-/// Crane adds to a copied tool, its `timeout` (GitHub #708). Mutates
-/// `definition` in place.
+/// Crane adds to a copied tool, its `timeout` (GitHub #708). A tool has its
+/// outputSchema where its answers have structuredContent. Mutates `definition`
+/// in place.
 fn adjustDefinition(arena: Allocator, definition: *std.json.Value, tool: Tool, flags: ListOptions) !void {
+    if (!flags.structured_content and !tool.always_structured) _ = definition.object.orderedRemove("outputSchema");
     const schema = definition.object.getPtr("inputSchema") orelse return;
     if (schema.* != .object) return;
     const properties = schema.object.getPtr("properties") orelse return;
@@ -550,6 +560,8 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
         .file_navigations = session.file_navigations,
     } };
     var response: Response = .init(arena);
+    response.is_own = tool.crane;
+    response.always_structured = tool.always_structured;
     // validateToolFiles, inside ToolHandler's try and before the page is
     // resolved: a refusal is the response's "Error: ..." line.
     if (!try checkFiles(session, arena, tool, arguments)) {
@@ -568,7 +580,7 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
         const id_value: std.json.Value = if (!session.page_id_routing) .null else arguments.object.get("pageId") orelse return errorResult(arena, try std.fmt.allocPrint(arena, "Input validation error: Invalid arguments for tool {s}: pageId: Invalid input: expected number, received undefined", .{name}));
         const id: ?i64 = if (!session.page_id_routing) null else switch (id_value) {
             .integer => |i| i,
-            .float => |f| if (f == @floor(f) and @abs(f) < 9.0e15) @as(i64, @intFromFloat(f)) else null,
+            .float => |f| if (f == @floor(f) and @abs(f) < 9.0e15) json_value.whole(i64, f) else null,
             else => return errorResult(arena, try std.fmt.allocPrint(arena, "Input validation error: Invalid arguments for tool {s}: pageId: Invalid input: expected number, received {s}", .{ name, jsonTypeName(id_value) })),
         };
         // ToolHandler's page resolution is inside its try: a failure is the
@@ -707,7 +719,12 @@ pub fn boolArg(args: std.json.ObjectMap, key: []const u8) ?bool {
 pub fn timeoutArg(args: std.json.ObjectMap) ?u32 {
     const t = numberArg(args, "timeout") orelse return null;
     if (t <= 0) return null;
-    return @intFromFloat(@min(t, 3_600_000));
+    return json_value.whole(u32, @min(t, 3_600_000));
+}
+
+/// A number of the call's as a whole number of the type `T` (json_value.whole).
+pub fn wholeArg(comptime T: type, args: std.json.ObjectMap, key: []const u8) ?T {
+    return json_value.whole(T, numberArg(args, key) orelse return null);
 }
 
 pub fn numberArg(args: std.json.ObjectMap, key: []const u8) ?f64 {

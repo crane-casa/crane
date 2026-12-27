@@ -550,8 +550,8 @@ const Output = struct {
 
     /// Remove every file this run did not write, and the directories left
     /// empty. The top-level `.git` (a worktree's pointer file or a checkout)
-    /// is never touched, nor `performance/` (tools/perf_bench writes it) or
-    /// `frameworks/` (tools/fw_matrix's report).
+    /// is never touched, nor `performance/` (tools/perf_bench writes it),
+    /// `frameworks/` (tools/fw_matrix's report) or `pictures/` (made by hand).
     fn prune(o: *Output) !void {
         var stale: std.ArrayList([]const u8) = .empty;
         var dirs: std.ArrayList([]const u8) = .empty;
@@ -559,7 +559,7 @@ const Output = struct {
         defer walker.deinit();
         while (try walker.next(o.io)) |e| {
             if (e.depth() == 1 and std.mem.eql(u8, e.basename, ".git")) continue;
-            if (e.depth() == 1 and (std.mem.eql(u8, e.basename, performance_dir) or std.mem.eql(u8, e.basename, frameworks_dir))) continue;
+            if (e.depth() == 1 and (std.mem.eql(u8, e.basename, performance_dir) or std.mem.eql(u8, e.basename, frameworks_dir) or std.mem.eql(u8, e.basename, pictures_dir))) continue;
             if (e.kind == .directory) {
                 try dirs.append(o.arena, try o.arena.dupe(u8, e.path));
                 try walker.enter(o.io, e);
@@ -1197,11 +1197,13 @@ pub const performance_dir = "performance";
 /// /frameworks/, likewise: tools/fw_matrix's report, the JS framework
 /// compatibility matrix, published into the same tree.
 pub const frameworks_dir = "frameworks";
+/// /pictures/: pages that Crane draws, beside the three browsers (GitHub #717), committed by hand.
+pub const pictures_dir = "pictures";
 
 /// What a generation's commit stages: everything this generator wrote -
 /// --force, because no ignore rule may decide what ships - but performance/
-/// and frameworks/, which their own tools' publications commit.
-pub const stage_argv = [_][]const u8{ "git", "add", "-A", "--force", "--", ".", ":(exclude)" ++ frameworks_dir, ":(exclude)" ++ performance_dir };
+/// and frameworks/, which their own tools' publications commit, and pictures/.
+pub const stage_argv = [_][]const u8{ "git", "add", "-A", "--force", "--", ".", ":(exclude)" ++ pictures_dir, ":(exclude)" ++ frameworks_dir, ":(exclude)" ++ performance_dir };
 
 fn commitSite(arena: Allocator, io: Io, out: []const u8, summary: Summary) !void {
     Dir.cwd().access(io, try std.fmt.allocPrint(arena, "{s}/.git", .{out}), .{}) catch {
@@ -2040,6 +2042,22 @@ test "site: /performance/ is perf_bench's: a regeneration leaves it alone and ne
     try testing.expect(exists(&f, "out/performance/card.png"));
     // The commit stages everything but performance/.
     try testing.expectEqualStrings(":(exclude)" ++ performance_dir, stage_argv[stage_argv.len - 1]);
+}
+
+test "site: /pictures/ is made by hand: a regeneration leaves it alone and never stages it" {
+    // The pages of pictures that Crane draws (GitHub #717) are committed to the same gh-pages tree, and their addresses are given to people.
+    const gpa = testing.allocator;
+    var f = try Fixture.init(fixture_stream);
+    defer f.deinit();
+    _ = try runFixture(gpa, &f, "out", fixture_worklist);
+    try f.tmp.dir.createDirPath(testing.io, "out/pictures/2026-12-27");
+    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "out/pictures/2026-12-27/index.html", .data = "<!doctype html>pictures" });
+    const s = try runFixture(gpa, &f, "out", fixture_worklist);
+    try testing.expectEqual(@as(usize, 0), s.removed);
+    try testing.expect(exists(&f, "out/pictures/2026-12-27/index.html"));
+    var excluded = false;
+    for (stage_argv) |arg| excluded = excluded or std.mem.eql(u8, arg, ":(exclude)pictures");
+    try testing.expect(excluded);
 }
 
 test "site: /frameworks/ is fw_matrix's: a regeneration leaves it alone and never stages it" {

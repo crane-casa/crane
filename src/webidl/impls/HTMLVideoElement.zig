@@ -266,11 +266,7 @@ pub fn call_cancelVideoFrameCallback(instance: *runtime.Instance, handle: u32) a
     return error.NotImplemented;
 }
 
-/// Picture-in-Picture 4.1, "request Picture-in-Picture". Step 1: "If
-/// Picture-in-Picture support is false, return a promise rejected with
-/// NotSupportedError DOMException" (the binding makes the promise). It is
-/// false where the platform has no window to show a video in, which is what
-/// document.pictureInPictureEnabled says too.
+// spec: "If Picture-in-Picture support is false, throw a NotSupportedError" (Picture-in-Picture 3.2): there is no window to show a video in. (The binding makes the promise.)
 pub fn call_requestPictureInPicture(_: *runtime.Instance) anyerror!runtime.JSValue {
     return error.NotSupportedError;
 }

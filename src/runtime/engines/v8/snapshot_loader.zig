@@ -253,6 +253,17 @@ const snapshot_only_flags = "--hash-seed=0 --predictable";
 /// What it costs is 2 MB of 90 in a tab that is busy with objects it keeps, at a young generation of 24 MB (and 36 of 128 at 96). Pinned by
 /// its effect, tests/v8/node650_fast_growth_test.zig.
 ///
+/// `--minor-gc-task-trigger=0`: V8 posts the task that collects its young
+/// generation with the first object after each collection, and not when that is 80
+/// percent full (15.7.112.43 and 16.0.141.32 src/heap/minor-gc-job.cc GetNextStepSize;
+/// src/flags/flag-definitions.h, minor_gc_task_trigger). The adapter keeps that task and says
+/// when it runs (v8_wrapper.cpp "YOUNG COLLECTIONS BETWEEN TASKS"; GitHub #1382):
+/// when the memory outside V8's heap asks for it, which may be long before - a page
+/// that copies trees has one wrapper for a hundred nodes -, and at V8's own 80 percent,
+/// where the event loop has nothing else to do. Chrome leaves the 80: no memory outside
+/// V8's heap brings a young collection there. Pinned by tests/v8/v8_flags_test.zig, and
+/// by its effect in tests/v8/node650_young_rounds_test.zig.
+///
 /// `measurement_v8_flags` come last: nothing in a default build.
 pub const RUNTIME_V8_FLAGS = "--harmony-shadow-realm" ++
     " --no-handle-weak-ref-weakly-in-minor-gc" ++
@@ -261,6 +272,7 @@ pub const RUNTIME_V8_FLAGS = "--harmony-shadow-realm" ++
     " --max-valid-polymorphic-map-count=10" ++
     " --no-parallel-reclaim-unmodified-wrappers" ++
     " --no-maglev-build-code-on-background --no-maglev-deopt-data-on-background --no-concurrent-sparkplug" ++
+    " --minor-gc-task-trigger=0" ++
     (if (adapter_options.jitless) " --jitless" else "") ++
     memory_pool.flag ++ // -Dv8-memory-pool-timeout-s (memory_pool.zig): empty unless the build gives it
     (if (measurement_v8_flags.len != 0) " " ++ measurement_v8_flags else "");

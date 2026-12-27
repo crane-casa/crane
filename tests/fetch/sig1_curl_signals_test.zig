@@ -107,7 +107,7 @@ test "curl as Crane builds it leaves SIGPIPE's disposition alone in a transfer o
     _ = curl.easy_setopt(handle, curl.c.CURLOPT_OPENSOCKETDATA, @as(*anyopaque, &probe));
 
     // Driven as the network thread drives every transfer (kit/curl multi.zig).
-    const multi = kit.multi.Multi.create() orelse return error.OutOfMemory;
+    const multi = kit.multi.Multi.create(1) orelse return error.OutOfMemory;
     defer multi.destroy();
     try testing.expect(multi.add(handle));
     const waiting: give_up.Deadline = .default();

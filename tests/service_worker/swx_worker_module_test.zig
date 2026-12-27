@@ -102,7 +102,7 @@ fn checkWorkerModules(kind: registry.EnvironmentKind, destination: fetch.interna
     const result = try manager.handleFetch(request, client);
     try testing.expect(result == .call);
     defer result.call.release();
-    try testing.expect((result.call.wait(5000) orelse return error.TimedOut) == .fallback);
+    try testing.expect((result.call.wait(5000, null) orelse return error.TimedOut) == .fallback);
     // Root worker loads have mode same-origin and still need a reservation.
     request.mode = .same_origin;
     try testing.expect(try manager.handleFetch(request, client) == .network);

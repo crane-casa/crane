@@ -168,6 +168,32 @@ test "a collection that is gone is not answered again, and its name leaves the c
     try testing.expect(map.cachedCollectionNames(f.document) <= 17);
 }
 
+// The place of a collection that is gone may be another object's by now. A Debug build asked that one whether its wrapper was gone, and ended where it was of a kind that
+// nobody asks (runtime.dead_objects.lone), a Range for one (GitHub #1631).
+test "a collection whose place another object has is not answered again" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    _ = try f.add(f.body, html_ns, "form", null, "gone");
+    _ = try f.add(f.body, html_ns, "form", null, "gone");
+    const list = (try named(f.document, "gone")).collection;
+    runtime.gc.onObjectFreed(list);
+    var ranges: std.ArrayList(*runtime.Instance) = .empty;
+    defer {
+        for (ranges.items) |range| runtime.Instance.deinit(range);
+        ranges.deinit(testing.allocator);
+    }
+    while (ranges.items.len == 0 or ranges.items[ranges.items.len - 1] != list) {
+        if (ranges.items.len == 100_000) return error.PlaceNotGivenAgain;
+        try ranges.ensureUnusedCapacity(testing.allocator, 1);
+        ranges.appendAssumeCapacity(try interfaces.Document.call_createRange(f.document));
+    }
+    const again = (try named(f.document, "gone")).collection;
+    defer runtime.gc.onObjectFreed(again);
+    try testing.expect(again != list);
+    try testing.expectEqual(@as(usize, 2), try interfaces.HTMLCollection.get_length(again));
+}
+
 test "an img's ID names it only while its name is non-empty, in a kept collection too" {
     var f: Fixture = undefined;
     try f.init();

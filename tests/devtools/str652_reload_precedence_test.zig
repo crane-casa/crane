@@ -58,17 +58,65 @@ test "an address that the user gives for a frame that reloads, while another fra
     try testing.expect(f.site.awaitHeld());
     _ = try f.evaluate("frames[1].location.reload(), ''");
     try testing.expect(f.site.awaitAsked("/g1"));
-    const tree = try f.call("Page.getFrameTree", "{}");
-    const frame = cdp.at(tree, "frameTree.childFrames").?.array.items[1].object.get("frame").?.object.get("id").?.string;
-    const answer = try f.call("Page.navigate", try std.fmt.allocPrint(f.arena_state.allocator(), "{{\"url\":\"{s}/c\",\"frameId\":\"{s}\"}}", .{ f.origin, frame }));
+    const before = f.rec.log.items.len;
+    const answer = try f.rec.result(try addressForSecondFrame(&f));
     try testing.expect(answer.object.get("loaderId") != null);
+    // The address's page is shown while the Back waits. (The answer does not say so:
+    // it comes when the page is ready to be shown. A Back whose page comes in before
+    // it is shown is over first: the next test. A host that was out of memory had it
+    // so once; GitHub #1869.)
+    try awaitShown(&f, before, "/c");
+    try testing.expectEqualStrings("/f2 /c", try f.evaluate(shown));
     f.site.letGo();
     try f.settle();
-    try testing.expectEqualStrings("/f1 /c", try f.evaluate("frames[0].location.pathname + ' ' + frames[1].location.pathname"));
+    try testing.expectEqualStrings("/f1 /c", try f.evaluate(shown));
     // The page that the first frame showed until then is one forward, beside the
     // address (docs/deviations.md, "apply the history step").
     try testing.expectEqualStrings("/pair pair, */pair pair, /pair pair", try f.history());
     try testing.expectEqualStrings("/f1 /g1 /c", try asked(&f));
+}
+
+test "an address that the user gives for a frame, whose page comes behind the one that another frame's Back waits for: the Back is over, and nothing is ahead of the address (GitHub #1869)" {
+    var f: Fixture = .{};
+    try start(&f);
+    defer f.stop();
+    try f.navigate("/pair");
+    try f.run("frames[0].location.href = '/f2'");
+    _ = try asked(&f);
+    f.site.hold("/f1");
+    f.site.holdToo("/c");
+    _ = try f.evaluate("frames[0].history.back(), ''");
+    try testing.expect(f.site.awaitHeld());
+    const command = try addressForSecondFrame(&f);
+    try testing.expect(f.site.awaitAsked("/c"));
+    const before = f.rec.log.items.len;
+    f.site.letGoOf("/f1");
+    try awaitShown(&f, before, "/f1");
+    try testing.expectEqualStrings("/f1 /g1", try f.evaluate(shown));
+    f.site.letGo();
+    try testing.expect((try f.rec.result(command)).object.get("loaderId") != null);
+    try f.settle();
+    try testing.expectEqualStrings("/f1 /c", try f.evaluate(shown));
+    // HTML "clear the forward session history": the page that the first frame showed
+    // before its Back was one forward, until the address took that place.
+    try testing.expectEqualStrings("/pair pair, */pair pair", try f.history());
+    try testing.expectEqualStrings("/f1 /c", try asked(&f));
+}
+
+/// What the two frames of /pair show.
+const shown = "frames[0].location.pathname + ' ' + frames[1].location.pathname";
+
+/// Page.navigate to /c for the second frame of the page, sent: its id.
+fn addressForSecondFrame(f: *Fixture) !i64 {
+    const tree = try f.call("Page.getFrameTree", "{}");
+    const frame = cdp.at(tree, "frameTree.childFrames").?.array.items[1].object.get("frame").?.object.get("id").?.string;
+    return f.rec.send("Page.navigate", try std.fmt.allocPrint(f.arena_state.allocator(), "{{\"url\":\"{s}/c\",\"frameId\":\"{s}\"}}", .{ f.origin, frame }), f.session);
+}
+
+/// Read until a frame is shown the page `path`, since the message `from`.
+fn awaitShown(f: *Fixture, from: usize, path: []const u8) !void {
+    const url = try std.fmt.allocPrint(f.arena_state.allocator(), "{s}{s}", .{ f.origin, path });
+    _ = try f.rec.awaitEvent("Page.frameNavigated", f.session, from, &.{.{ .path = "params.frame.url", .equals = url }});
 }
 
 test "an address that the user gives while a frame's Back waits for its page: the Back goes with the page, as in Chrome" {

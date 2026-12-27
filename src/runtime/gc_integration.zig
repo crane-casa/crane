@@ -1814,6 +1814,9 @@ pub const ExternalMemory = struct {
     /// more now the page made since. Null before the first. It says nothing
     /// once none waits any more, which who is asked for a step knows.
     step_held: ?usize = null,
+    /// `live` when the references of what the last collection found dead had been let go of, or the least since then (`grown`). It says
+    /// nothing of a collection that found no wrapper of a node: a young one that was asked for says so itself (`countsFromHere`).
+    after_collection: usize = 0,
     /// `told` has left the window around what the engine was last told
     /// (`low`..`high`, `report_step` either side): the adapter's next safe
     /// point tells it. Set here, where the figure moves - once per node made
@@ -1926,7 +1929,21 @@ pub const ExternalMemory = struct {
     pub fn collected(self: *ExternalMemory) void {
         self.checkThread();
         self.made = 0;
+        self.countsFromHere();
         self.checkRise();
+    }
+
+    /// What the page makes from here on is what the next collection may find dead (`grown`).
+    pub fn countsFromHere(self: *ExternalMemory) void {
+        self.after_collection = self.live;
+    }
+
+    /// How much more the page's nodes hold than the last collection left, a young one or a full one: what the next one may find dead,
+    /// however the page made it. Asked between two tasks, which is often enough for the least of it.
+    pub fn grown(self: *ExternalMemory) usize {
+        self.checkThread();
+        self.after_collection = @min(self.after_collection, self.live);
+        return self.live - self.after_collection;
     }
 
     inline fn checkRise(self: *ExternalMemory) void {

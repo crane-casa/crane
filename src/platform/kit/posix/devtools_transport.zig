@@ -195,6 +195,24 @@ fn waitReadableOrWoken(fd: c.fd_t, wake: platform.DevtoolsWake) Error!bool {
 
 const Waited = enum { readable, woken, timed_out };
 
+/// Wait, with no timeout, until `fd` takes bytes or its peer has gone (true: a
+/// write says which), or `wake` was woken and `fd` takes none (false).
+fn waitWritableOrWoken(fd: c.fd_t, wake: platform.DevtoolsWake) Error!bool {
+    var poll_fds = [_]c.pollfd{
+        .{ .fd = fd, .events = c.POLL.OUT, .revents = 0 },
+        .{ .fd = fdOf(wake.read), .events = c.POLL.IN, .revents = 0 },
+    };
+    while (true) {
+        if (c.poll(&poll_fds, poll_fds.len, -1) < 0) {
+            const err = lastError();
+            if (err == .INTR) continue;
+            return mapError(err);
+        }
+        if (poll_fds[0].revents != 0) return true;
+        if (poll_fds[1].revents != 0) return false;
+    }
+}
+
 /// Wait until `fd` is readable, `wake` was woken (a wake wins when both
 /// are), or `timeout_ms` passed (-1: never).
 fn waitReadableOrWokenFor(fd: c.fd_t, wake: platform.DevtoolsWake, timeout_ms: c_int) Error!Waited {
@@ -270,17 +288,10 @@ fn readFifoOrWake(fd: c.fd_t, buffer: []u8, wake: platform.DevtoolsWake) Error!?
 
 /// One read of `fd` that cannot block: what has arrived (0: the end), or
 /// null when nothing has and a writer is still there (EAGAIN). O_NONBLOCK
-/// is set for this read only and the flags restored after it: they belong
-/// to the open file description, which another process may share.
+/// is set for this read only (`NeverBlocks`).
 fn readWithoutBlocking(fd: c.fd_t, buffer: []u8) Error!?usize {
-    const flags = c.fcntl(fd, c.F.GETFL);
-    if (flags < 0) return mapError(lastError());
-    const nonblock: c_int = @bitCast(@as(u32, @bitCast(c.O{ .NONBLOCK = true })));
-    const set_here = (flags & nonblock) == 0;
-    if (set_here and c.fcntl(fd, c.F.SETFL, flags | nonblock) < 0) return mapError(lastError());
-    defer if (set_here) {
-        _ = c.fcntl(fd, c.F.SETFL, flags);
-    };
+    const never_blocks: NeverBlocks = try .begin(fd);
+    defer never_blocks.end();
     while (true) {
         const n = c.read(fd, buffer.ptr, buffer.len);
         if (n >= 0) return @intCast(n);
@@ -290,6 +301,28 @@ fn readWithoutBlocking(fd: c.fd_t, buffer: []u8) Error!?usize {
         return mapError(err);
     }
 }
+
+/// A descriptor that has O_NONBLOCK for one read or write. Its flags are given
+/// back after it: they belong to the open file description, which another process
+/// may share.
+const NeverBlocks = struct {
+    fd: c.fd_t,
+    /// To restore; null: it had the flag.
+    flags: ?c_int,
+
+    fn begin(fd: c.fd_t) Error!NeverBlocks {
+        const flags = c.fcntl(fd, c.F.GETFL);
+        if (flags < 0) return mapError(lastError());
+        const nonblock: c_int = @bitCast(@as(u32, @bitCast(c.O{ .NONBLOCK = true })));
+        if (flags & nonblock != 0) return .{ .fd = fd, .flags = null };
+        if (c.fcntl(fd, c.F.SETFL, flags | nonblock) < 0) return mapError(lastError());
+        return .{ .fd = fd, .flags = flags };
+    }
+
+    fn end(self: NeverBlocks) void {
+        if (self.flags) |flags| _ = c.fcntl(self.fd, c.F.SETFL, flags);
+    }
+};
 
 pub fn devtoolsAccept(listener: platform.DevtoolsListener, wake: platform.DevtoolsWake) Error!?platform.DevtoolsStream {
     const fd = fdOf(listener.handle);
@@ -349,9 +382,42 @@ pub fn devtoolsWrite(stream: platform.DevtoolsStream, bytes: platform.Bytes) Err
     }
 }
 
+pub fn devtoolsWriteOrWake(stream: platform.DevtoolsStream, bytes: platform.Bytes, wake: platform.DevtoolsWake) Error!bool {
+    const fd = fdOf(stream.handle);
+    const socket = isSocket(fd);
+    var rest = bytes.slice();
+    while (rest.len > 0) {
+        const n = try writeWithoutBlocking(fd, socket, rest) orelse {
+            if (!try waitWritableOrWoken(fd, wake)) return false;
+            continue;
+        };
+        rest = rest[n..];
+    }
+    return true;
+}
+
+/// One write to `fd` that cannot block: how much has gone, or null when nothing
+/// can.
+fn writeWithoutBlocking(fd: c.fd_t, socket: bool, bytes: []const u8) Error!?usize {
+    // Linux has it for one send. Darwin's send waits in spite of the flag
+    // (measured on macOS 27.3, on a pair of sockets and over TCP).
+    const asks_the_send = is_linux and socket;
+    const never_blocks: ?NeverBlocks = if (asks_the_send) null else try .begin(fd);
+    defer if (never_blocks) |held| held.end();
+    while (true) {
+        const flags = if (asks_the_send) send_flags | c.MSG.DONTWAIT else send_flags;
+        const n = if (socket) c.send(fd, bytes.ptr, bytes.len, flags) else c.write(fd, bytes.ptr, bytes.len);
+        if (n >= 0) return @intCast(n);
+        const err = lastError();
+        if (err == .INTR) continue;
+        if (err == .AGAIN) return null;
+        return error.Io;
+    }
+}
+
 pub fn devtoolsShutdown(stream: platform.DevtoolsStream) void {
-    // SHUT_RDWR ends a read blocked in another thread with 0 on both Linux
-    // and Darwin. On a pipe it fails (ENOTSOCK); a pipe's reader ends when
+    // SHUT_RDWR ends a read blocked in another thread with 0, and a write with
+    // EPIPE, on both Linux and Darwin. On a pipe it fails (ENOTSOCK); a pipe's reader ends when
     // its client closes its end.
     _ = c.shutdown(fdOf(stream.handle), c.SHUT.RDWR);
 }
@@ -395,6 +461,43 @@ test "devtoolsListen binds a free loopback port when asked for 0; a woken wake e
     devtoolsWake(wake);
     try std.testing.expect((try devtoolsAccept(listener, wake)) == null);
     try std.testing.expect((try devtoolsAccept(listener, wake)) == null);
+}
+
+test "devtoolsWriteOrWake writes all to a client that reads, on a socket and on a pipe; to one that does not read it writes what goes, and a wake ends it" {
+    const Client = struct {
+        fn read(fd: c.fd_t, of: usize) void {
+            var buffer: [4096]u8 = undefined;
+            var got: usize = 0;
+            while (got < of) got += devtoolsRead(.{ .handle = fd }, &buffer) catch return;
+        }
+
+        fn wakes(wake: platform.DevtoolsWake) void {
+            devtoolsWake(wake);
+        }
+    };
+    const bytes: []const u8 = &@as([2_000_000]u8, @splat('x'));
+    for ([_]bool{ true, false }) |socket| {
+        // The reading end, and the writing one.
+        var ends: [2]c.fd_t = undefined;
+        try std.testing.expectEqual(@as(c_int, 0), if (socket) c.socketpair(c.AF.UNIX, c.SOCK.STREAM, 0, &ends) else c.pipe(&ends));
+        defer for (ends) |fd| {
+            _ = c.close(fd);
+        };
+        const wake = try devtoolsWakeNew();
+        defer devtoolsWakeClose(wake);
+        const stream: platform.DevtoolsStream = .{ .handle = ends[1] };
+        const reader = try std.Thread.spawn(.{}, Client.read, .{ ends[0], bytes.len });
+        try std.testing.expect(try devtoolsWriteOrWake(stream, .from(bytes), wake));
+        reader.join();
+
+        const waker = try std.Thread.spawn(.{}, Client.wakes, .{wake});
+        try std.testing.expect(!try devtoolsWriteOrWake(stream, .from(bytes), wake));
+        waker.join();
+        // Woken for good, it writes what does not have to wait.
+        var buffer: [65536]u8 = undefined;
+        while (try readWithoutBlocking(ends[0], &buffer)) |_| {}
+        try std.testing.expect(try devtoolsWriteOrWake(stream, .from("last"), wake));
+    }
 }
 
 test {

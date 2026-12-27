@@ -374,8 +374,11 @@ test "Emulation overrides reach the page and a detaching session takes its own a
     const seen = try h.host.evaluate(h.allocator, h.tab, "[innerWidth, innerHeight, matchMedia('(prefers-color-scheme: dark)').matches, navigator.userAgent, navigator.language, navigator.platform, navigator.maxTouchPoints].join('|')", .{}, give_up.hostCall(give_up.default_ms));
     defer seen.deinit(h.allocator);
     try testing.expectEqualStrings("{\"type\":\"string\",\"value\":\"800|600|true|CraneTest/1|de-DE|TestOS|3\"}", seen.json);
-    // A locale other than the default is refused (design R13).
-    try testing.expectError(error.CommandFailed, h.call("Emulation.setLocaleOverride", "{\"locale\":\"fr-FR\"}"));
+    // Its locale is another command's (cmds1_locale_test.zig).
+    _ = try h.call("Emulation.setLocaleOverride", "{\"locale\":\"fr-FR\"}");
+    const number = try h.host.evaluate(h.allocator, h.tab, "(1.5).toLocaleString()", .{}, give_up.hostCall(give_up.default_ms));
+    defer number.deinit(h.allocator);
+    try testing.expectEqualStrings("{\"type\":\"string\",\"value\":\"1,5\"}", number.json);
 }
 
 test "setDeviceMetricsOverride emulates the device's screen, scale and orientation; clearing gives the platform's back" {
@@ -471,8 +474,7 @@ test "navigator.languages is the whole list - the platform's en-US, en with no o
     // NavigatorLanguage::EnsureUpdatedLanguage applies only the override of
     // the context's OWN DevTools session (probe::ApplyAcceptLanguageOverride)
     // - a client that sends setUserAgentOverride to the worker target's
-    // session reaches the worker, which Crane cannot offer until CDP worker
-    // targets land (GH #87). WebDriver BiDi's emulation.setLocaleOverride is
+    // session reaches the worker (cmds1_locale_test.zig). WebDriver BiDi's emulation.setLocaleOverride is
     // another mechanism: HTML's navigator.language step 1 ("WebDriver BiDi
     // emulated language", through the worker's related navigables) reaches
     // workers, as Firefox 161 does, once src/webdriver gains emulation.

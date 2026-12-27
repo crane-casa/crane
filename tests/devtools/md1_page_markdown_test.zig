@@ -71,7 +71,7 @@ fn isError(result: std.json.ObjectMap) bool {
     return e == .bool and e.bool;
 }
 
-test "get_page_markdown is listed after chrome-devtools-mcp's tools, in Crane's content category, read-only, with its output schema" {
+test "get_page_markdown is listed after chrome-devtools-mcp's tools, in Crane's content category, read-only" {
     var h: mcp1.Harness = .{};
     try h.start();
     defer h.stop();
@@ -85,8 +85,6 @@ test "get_page_markdown is listed after chrome-devtools-mcp's tools, in Crane's 
     try testing.expect(annotations.get("readOnlyHint").?.bool);
     const properties = definition.get("inputSchema").?.object.get("properties").?.object;
     for ([_][]const u8{ "pageId", "mode", "uid", "selector", "maxBytes" }) |name| try testing.expect(properties.get(name) != null);
-    const output = definition.get("outputSchema").?.object.get("required").?.array.items;
-    try testing.expectEqual(@as(usize, 5), output.len);
 }
 
 test "get_page_markdown: --no-category-content leaves it out, and a call to it is disabled" {
@@ -99,7 +97,12 @@ test "get_page_markdown: --no-category-content leaves it out, and a call to it i
     try testing.expectEqualStrings("Tool get_page_markdown disabled", (try h.callError("get_page_markdown", "{\"pageId\":1}")).?);
 }
 
-test "get_page_markdown: the live page in content mode by default and in full, with its structuredContent" {
+/// The figures of the answer, which its `_meta` has.
+fn figuresOf(result: std.json.ObjectMap) std.json.ObjectMap {
+    return result.get("_meta").?.object.get("io.github.crane-casa/page").?.object;
+}
+
+test "get_page_markdown: the live page in content mode by default and in full, with its figures" {
     var h: mcp1.Harness = .{};
     try h.start();
     defer h.stop();
@@ -108,16 +111,16 @@ test "get_page_markdown: the live page in content mode by default and in full, w
     const content = try call(&h, "{\"pageId\":1}");
     try testing.expect(!isError(content));
     try testing.expectEqualStrings(content_markdown, textOf(content));
-    const structured = content.get("structuredContent").?.object;
-    try testing.expectEqualStrings(page_url, structured.get("url").?.string);
-    try testing.expectEqualStrings("MD page", structured.get("title").?.string);
-    try testing.expectEqual(@as(i64, content_markdown.len), structured.get("bytes").?.integer);
-    try testing.expect(!structured.get("truncated").?.bool);
-    try testing.expectEqualStrings("content", structured.get("mode").?.string);
+    const figures = figuresOf(content);
+    try testing.expectEqualStrings(page_url, figures.get("url").?.string);
+    try testing.expectEqualStrings("MD page", figures.get("title").?.string);
+    try testing.expectEqual(@as(i64, content_markdown.len), figures.get("bytes").?.integer);
+    try testing.expect(!figures.get("truncated").?.bool);
+    try testing.expectEqualStrings("content", figures.get("mode").?.string);
 
     const full = try call(&h, "{\"pageId\":1,\"mode\":\"full\"}");
     try testing.expectEqualStrings(full_markdown, textOf(full));
-    try testing.expectEqualStrings("full", full.get("structuredContent").?.object.get("mode").?.string);
+    try testing.expectEqualStrings("full", figuresOf(full).get("mode").?.string);
 
     // The live DOM at the moment of the call: script's changes are read.
     try h.evaluateBetweenCalls("document.querySelector('#s p').textContent = 'Changed by script.'");
@@ -132,9 +135,8 @@ test "get_page_markdown: maxBytes cuts the Markdown and says so" {
     try open(&h);
     const capped = try call(&h, "{\"pageId\":1,\"maxBytes\":20}");
     try testing.expectEqualStrings("# Guide\n\n[truncated]\n", textOf(capped));
-    const structured = capped.get("structuredContent").?.object;
-    try testing.expect(structured.get("truncated").?.bool);
-    try testing.expectEqual(@as(i64, 21), structured.get("bytes").?.integer);
+    try testing.expect(figuresOf(capped).get("truncated").?.bool);
+    try testing.expectEqual(@as(i64, 21), figuresOf(capped).get("bytes").?.integer);
     // The schema refuses a cap that is not a positive integer.
     const refused = try call(&h, "{\"pageId\":1,\"maxBytes\":0}");
     try testing.expect(isError(refused));

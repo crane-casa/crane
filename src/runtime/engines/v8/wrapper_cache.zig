@@ -3134,6 +3134,12 @@ pub const WrapperCache = struct {
         return cell;
     }
 
+    /// `entry`, which `takeCell` gave and nothing was written into, is the pool's again. (Its object stays marked as one that was wrapped, which
+    /// keeps no more than its storage: instance_lifecycle.markWrapped.)
+    pub fn putBack(self: *Self, entry: *Cell) void {
+        self.giveBack(entry);
+    }
+
     /// `entry` goes back to the pool: nothing names it any more - not its
     /// instance, not the agent's finalizer queue or holds, not its wrapper's
     /// anchor (the caller let go of a live record's wrapper first, `letGo`;

@@ -39,7 +39,7 @@ pub fn deinit(instance: *runtime.Instance) void {
     _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
 }
 
-/// Getter for node
+// not yet: #1465
 pub fn get_node(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

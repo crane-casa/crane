@@ -342,3 +342,99 @@ test "a page as deep as a box can be takes 3 MB of the stack at the most, and 2 
     }
     try testing.expectEqual(@as(usize, 0), over);
 }
+
+/// How far down the stack a call goes: what is below the frame is written over before it, and
+/// looked at after it.
+const Painted = struct {
+    /// (A test's thread has 8 MB of it.)
+    const size = 6 << 20;
+    /// What the functions here take themselves.
+    const own = 4096;
+    const paint = 0xa5;
+
+    from: usize,
+
+    noinline fn begin() Painted {
+        const out: Painted = .{ .from = @frameAddress() - own };
+        var at = out.from - size;
+        while (at < out.from) : (at += 1) @as(*volatile u8, @ptrFromInt(at)).* = paint;
+        return out;
+    }
+
+    noinline fn used(self: Painted) usize {
+        var at = self.from - size;
+        while (at < self.from and @as(*volatile u8, @ptrFromInt(at)).* == paint) at += 1;
+        return self.from - at;
+    }
+};
+
+/// `stackOfALevel`, of all that a layout does, with the elements in a container of columns that
+/// are as high as all of them: for each of them in one another.
+fn stackInColumns(styles: []const LayoutStyle, beside: bool) !usize {
+    var most: [2]usize = undefined;
+    const depths = [_]usize{ 60, 180 };
+    for (depths, &most) |depth, *out| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var container = test_tree.block();
+        container.column_count = 2;
+        container.column_fill_auto = true;
+        container.height = LayoutLength.fixed(30);
+        var inside = try f.tree.element(body, "div", container);
+        for (0..depth) |i| {
+            if (beside) _ = try f.tree.element(inside, "div", styles[i % styles.len]);
+            inside = try f.tree.element(inside, "div", styles[i % styles.len]);
+        }
+        const text = try f.tree.text(inside, "XX XX XX XX XX");
+        try f.start();
+        const painted: Painted = .begin();
+        _ = try f.rect(text);
+        out.* = painted.used();
+    }
+    // (What the deepest call takes may have nothing to do with how many there are.)
+    return (most[1] -| most[0]) / (depths[1] - depths[0]);
+}
+
+test "what is in columns takes no more of the stack for each box around it than a layout does (GitHub #1372, #830)" {
+    // (A layout has given back what it took for them when it is shared out: columns.zig.)
+    const most: usize = if (builtin.mode == .debug) 3072 else 2048;
+    var high = test_tree.block();
+    high.height = LayoutLength.fixed(5000);
+    const Kind = struct { what: []const u8, styles: []const LayoutStyle, beside: bool = false };
+    const kinds = [_]Kind{
+        .{ .what = "blocks", .styles = &.{test_tree.block()} },
+        .{ .what = "blocks with a height", .styles = &.{high} },
+        .{ .what = "floats", .styles = &.{floated()} },
+        .{ .what = "flex containers of two items", .styles = &.{flex()}, .beside = true },
+        .{ .what = "grid containers", .styles = &.{grid(.block)}, .beside = true },
+        .{ .what = "flex columns", .styles = &.{flexed(.column, .nowrap)}, .beside = true },
+    };
+    var over: usize = 0;
+    for (kinds) |kind| {
+        const bytes = try stackInColumns(kind.styles, kind.beside);
+        std.debug.print("{s} in columns take {d} bytes of the stack each, and {d} are for them\n", .{ kind.what, bytes, most });
+        if (bytes <= most) continue;
+        over += 1;
+    }
+    try testing.expectEqual(@as(usize, 0), over);
+}
+
+test "as many boxes in one another as there can be, all in columns (GitHub #1372, #830)" {
+    var high = test_tree.block();
+    high.height = LayoutLength.fixed(5000);
+    var columns = test_tree.block();
+    columns.column_count = 2;
+    for ([_]LayoutStyle{ test_tree.block(), high, flex(), flexed(.column, .wrap), grid(.block), floated(), test_tree.inlineBlock(), columns }) |style| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const container = try f.tree.element(body, "div", columns);
+        const first = try chain(&f, container, max_depth + 60, style);
+        const last_box = first + max_depth - 2 - above;
+        _ = try f.tree.text(last_box, "XX");
+        try f.start();
+        _ = try f.rect(last_box);
+        try expectNoBox(&f, last_box + 1);
+    }
+}

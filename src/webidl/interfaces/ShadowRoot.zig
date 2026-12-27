@@ -601,6 +601,13 @@ pub const ShadowRoot = struct {
         "call_streamPrependHTML",
     };
 
+    /// Operations whose result is an array or an object that the browser makes
+    /// (by itself or in a promise): an isolated world gets one of its own.
+    pub const made_results = .{
+        .{ "call_elementsFromPoint", .sequence },
+        .{ "call_getAnimations", .sequence },
+    };
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

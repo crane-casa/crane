@@ -55,9 +55,15 @@ typedef enum {
     CRANE_ERR_NO_SUCH_DIALOG = 11,  /* no dialog open in the tab */
     CRANE_ERR_USER_PROMPT_OPEN = 12, /* a dialog opened while the call
                                         waited: answer it, call again */
-    CRANE_ERR_CLOSE_CANCELED = 13   /* crane_tab_close: the page's
+    CRANE_ERR_CLOSE_CANCELED = 13,  /* crane_tab_close: the page's
                                        beforeunload prompt was answered
                                        "stay"; the tab stays open */
+    CRANE_ERR_PROFILE_TOO_NEW = 14  /* crane_browser_create: a newer Crane
+                                       used the profile directory, in a form
+                                       that this one does not know. Nothing
+                                       in it was changed; its file
+                                       CRANE_VERSION says which Crane it
+                                       was */
 } crane_status;
 
 /* When a navigation call returns (BiDi browsingContext.ReadinessState). */
@@ -237,7 +243,10 @@ typedef struct {
     const char *profile_dir;    /* NULL: in memory; a directory: the
                                    Browser's stores persist there, and it
                                    holds it while it lives (a second live
-                                   Browser on it: CRANE_ERR_PROFILE_IN_USE) */
+                                   Browser on it: CRANE_ERR_PROFILE_IN_USE;
+                                   one that a newer Crane used, in a form
+                                   that this one does not know:
+                                   CRANE_ERR_PROFILE_TOO_NEW) */
     const char *user_agent;     /* NULL: Crane's */
     const crane_proxy_t *proxy; /* NULL: system */
     bool accept_insecure_certs;

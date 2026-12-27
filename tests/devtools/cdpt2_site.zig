@@ -110,8 +110,10 @@ pub const Site = struct {
         var output: [8192]u8 = undefined;
         var writer = stream.writer(std.testing.io, &output);
         const out = &writer.interface;
-        try out.print("HTTP/1.1 {d} {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nCache-Control: no-store\r\nX-Site: cdpt2\r\n{s}Connection: close\r\n\r\n", .{
-            page.status, page.reason, page.content_type, page.body.len, page.extra,
+        // Every fetch of it reaches the site; but a page that says no-store is not kept for going back (GitHub #1550).
+        const stored = if (std.mem.eql(u8, path, "/echo") or std.mem.startsWith(u8, page.content_type, "text/html")) "no-cache" else "no-store";
+        try out.print("HTTP/1.1 {d} {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nCache-Control: {s}\r\nX-Site: cdpt2\r\n{s}Connection: close\r\n\r\n", .{
+            page.status, page.reason, page.content_type, page.body.len, stored, page.extra,
         });
         try out.writeAll(page.body);
         try out.flush();

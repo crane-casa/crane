@@ -1,0 +1,78 @@
+a picture | 50, 62, 48
+behind the letter | 0, 62, 48
+between two strings | 74, 86, 48
+two | 70, 82, 48
+two and a string | 82, 94, 48
+without a size of its own | 300, 312, 158
+with a ratio alone | 0, 400, 238
+a width and a height of the pseudo-element | 50, 62, 48
+inline-block | 55, 67, 50
+inline-block with a width and a height | 20, 32, 48
+block | 0, 500, 78
+floated | 50, 12, 30
+absolute | 0, 12, 30
+and its computed width | 50px
+image-set() | 50, 62, 48
+with a text for it | 50, 62, 48
+from right to left | 138, 62, 48
+in the middle | 119, 62, 48
+where there is no room for the letter | 0, 65, 78
+an item of a flex container | 50, 12, 48
+of a size that a rule says | 50, 62, 48
+list-style-image, outside | 0, 12, 48
+::marker, inside | 50, 12, 48
+::marker, inside, with a string | 74, 12, 48
+::marker, outside | 0, 12, 48
+a list item with nothing in it | 0, 12, 78
+a width alone | 50, 62, 158
+a width alone: ::marker, outside | 0, 12, 158
+a width alone: ::marker, inside | 50, 12, 158
+a height alone | 300, 312, 48
+a height alone: ::marker, outside | 0, 12, 48
+a height alone: ::marker, inside | 300, 12, 48
+a width and a ratio | 50, 62, 33
+a width and a ratio: ::marker, outside | 0, 12, 33
+a width and a ratio: ::marker, inside | 50, 12, 33
+without a size of its own | 300, 312, 158
+without a size of its own: ::marker, outside | 0, 12, 158
+without a size of its own: ::marker, inside | 300, 12, 158
+with a ratio alone | 0, 400, 238
+with a ratio alone: ::marker, outside | 0, 12, 30
+a width and a ratio: list-style-image, outside | 0, 12, 33
+a raster | 20, 32, 30
+image-set() with two | 50, 62, 48
+vertical-align: top | 50, 62, 48
+vertical-align: bottom | 50, 62, 48
+vertical-align: -10px | 50, 62, 48
+block, to the right | 0, 200, 78
+block, of a height | 0, 500, 40
+table-cell | 50, 62, 48
+held to a width | 10, 22, 48
+on a line of a height | 50, 62, 80
+where no line ends | 50, 62, 48
+between two words | 0, 36, 78
+a counter before it | 74, 86, 48
+a space behind it | 50, 74, 48
+a summary | 50, 12, 48
+outside, nothing in the item | 0, 12, 78
+outside, white space in the item | 0, 12, 78
+outside, two lines | 0, 12, 78
+outside, from right to left | 188, 12, 48
+outside, a flex container as the item | 0, 12, 30
+outside, an item that clips | 0, 12, 48
+outside, an item of a height | 0, 12, 10
+outside, an item with a padding | 20, 12, 53
+outside, larger letters in the item | 0, 36, 80
+outside, a float before the letter | 30, 12, 48
+outside, a positioned box before the letter | 0, 12, 48
+outside, a block behind the letter | 0, 12, 78
+outside, a marker with a string too | 0, 12, 48
+outside, one that no list-style shows | 0, 12, 78
+a list picture that does not come, of no type | 0, 12, 30
+what is at the picture | t
+at the load event | 62, 20
+a rule that names another one | 50, 62, 48 | 20, 32, 30 | 50, 62, 48
+a string takes its place | 50, 62, 48 | 24, 36, 30 | 50, 62, 48
+it goes, and comes back | 0, 12, 30 | 50, 62, 48 | 0, 12, 30 | 50, 62, 48
+its rule goes | 50, 62, 48 | 0, 12, 30
+what a ResizeObserver hears last | 82

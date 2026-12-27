@@ -68,7 +68,10 @@ const Directories = struct {
     }
 };
 
-fn openPage(config: browser_mod.BrowserConfig) !*Browser {
+/// A Browser that leaves takes nothing of a Profile apart that it is the last holder of: a test that has none keeps none for it.
+fn openPage(given: browser_mod.BrowserConfig) !*Browser {
+    var config = given;
+    config.own_profile = false;
     const browser = try Browser.init(testing.allocator, config);
     errdefer browser.deinit();
     const page = browser.current_context orelse return error.NoPage;
@@ -180,7 +183,7 @@ test "node650: what the Browsers of a Profile stored is in its directory when th
 fn openSite(site: *Site, latency_ms: u32) !*Browser {
     const url = try site.url(testing.allocator, "/b.html");
     defer testing.allocator.free(url);
-    const browser = try Browser.init(testing.allocator, .{ .snapshot_path = "" });
+    const browser = try Browser.init(testing.allocator, .{ .snapshot_path = "", .own_profile = false });
     errdefer browser.deinit();
     try browser.navigate(url, .window);
     const page = browser.current_context orelse return error.NoPage;

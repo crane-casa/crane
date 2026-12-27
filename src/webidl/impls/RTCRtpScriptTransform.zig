@@ -43,6 +43,7 @@ pub fn deinit(instance: *runtime.Instance) void {
 /// Constructor implementation
 /// This is called when the interface is constructed from JavaScript
 /// Note: Use ctx.allocator for all allocations to ensure consistency with deinit
+/// not yet: #267
 pub fn call_constructor(instance: *runtime.Instance, workerOrWorkerAndParameters: typedefs.WorkerOrWorkerAndParameters, options: webidl.Opt(runtime.JSValue), transfer: webidl.Opt([]const runtime.JSValue)) !void {
     _ = instance;
     _ = workerOrWorkerAndParameters;

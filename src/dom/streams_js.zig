@@ -1024,6 +1024,20 @@ pub fn arrayFrom(realm: Realm, values: []const Value) Error!Value {
     return adopt(realm.ctx, array);
 }
 
+/// Streams 7.2.2 and 7.3.2: `instance`'s relevant global object's size function,
+/// which the global object keeps under `key` (engine.globalBuiltinFunction). A
+/// client's isolated world has a global object of its own for each Window, and
+/// its size functions with it, as Blink keeps one for each ScriptState
+/// (ByteLengthQueuingStrategy::GetCachedSizeFunction): the page's cannot cross to
+/// that world, which read null (GitHub #1647). The result is a hold of the
+/// function, which the binding releases, as it does every JSValue a getter
+/// returns.
+pub fn relevantGlobalFunction(instance: *runtime.Instance, key: []const u8, length: u32, function: *const runtime.BuiltinFunction) !runtime.JSValue {
+    const world = if (engine.currentRealm()) |current| engine.worldOf(current) else engine.main_world;
+    const realm = engine.worldRealmFor(instance.ctx, world) orelse instance.ctx;
+    return (try engine.globalBuiltinFunction(realm, key, "size", length, function)).take();
+}
+
 /// HTML "queue a microtask" running `callback(ctx)` - or, when it never runs,
 /// `dropped(ctx)`, so that whatever `ctx` holds is let go either way. A realm
 /// microtask (engine.queueRealmMicrotask): `dropped` runs when the realm ends

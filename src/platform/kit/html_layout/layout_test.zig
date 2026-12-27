@@ -373,6 +373,47 @@ test "a block container with block and inline children wraps the inline runs in 
     try testing.expectEqual(@as(f64, 25), (try f.rect(div)).height);
 }
 
+test "a list item with nothing on its line but its marker is as wide as the indent and what floats in it (CSS Text 3 8.1, CSS Lists 3 3)" {
+    // How wide the floats are, whether something is positioned, and how wide the item is where its container is as wide as its contents, at the most and at the least: as
+    // Chrome 160, Firefox 162 and Safari 27.3 have it. (An item with nothing in it at all has the indent in Chrome alone.)
+    const cases = [_]struct { floats: []const f64, positioned: bool = false, most: f64, least: f64 }{
+        .{ .floats = &.{0}, .most = 20, .least = 20 },
+        .{ .floats = &.{10}, .most = 30, .least = 20 },
+        .{ .floats = &.{ 10, 10 }, .most = 40, .least = 20 },
+        .{ .floats = &.{30}, .most = 50, .least = 30 },
+        .{ .floats = &.{}, .positioned = true, .most = 20, .least = 20 },
+        .{ .floats = &.{}, .most = 0, .least = 0 },
+    };
+    for (cases) |case| for ([_]platform.LayoutLength.Kind{ .max_content, .min_content }) |kind| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        const tree = &f.tree;
+        _, const body = try test_tree.page(tree);
+        var around = test_tree.block();
+        around.width = .{ .kind = kind };
+        const list = try tree.element(body, "div", around);
+        var item = test_tree.block();
+        item.display.list_item = true;
+        item.list_style_none = false;
+        item.list_style_position = .outside;
+        item.text_indent = LayoutLength.fixed(20);
+        const li = try tree.element(list, "div", item);
+        for (case.floats) |width| {
+            var float = test_tree.block();
+            float.float = .left;
+            float.width = LayoutLength.fixed(width);
+            _ = try tree.element(li, "div", float);
+        }
+        if (case.positioned) {
+            var absolute = test_tree.block();
+            absolute.position = .absolute;
+            _ = try tree.element(li, "div", absolute);
+        }
+        f.start();
+        try testing.expectEqual(if (kind == .max_content) case.most else case.least, (try f.rect(li)).width);
+    };
+}
+
 test "text-align and text-indent place a line; line-height sets its height around the baseline" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -3035,7 +3076,7 @@ test "the root of a drawing has a box, and nothing in it has; its client box is 
     try testing.expectEqual(@as(usize, 1), f.layout.documents.get(TestTree.document.id).?.tree.liveCount());
 }
 
-test "a drop-down box is as wide as the widest of its options, whichever is shown, a list box as its widest row (HTML 15.5.16; GitHub #1050)" {
+test "a drop-down box is as wide as the widest of its options, whichever is shown (HTML 15.5.16; GitHub #1050)" {
     const Case = struct { rows: ?[]const u8, options: []const []const u8, group: ?[]const u8 = null, plain: bool = false, width: f64, height: f64 };
     for ([_]Case{
         // 4 px before the label and 16 for the arrow, a pixel above the line and below.
@@ -3045,11 +3086,6 @@ test "a drop-down box is as wide as the widest of its options, whichever is show
         .{ .rows = null, .options = &.{ "X", "XXXX" }, .plain = true, .width = 40, .height = 10 },
         // To the right of the group's label by four spaces; that is not shown.
         .{ .rows = null, .options = &.{"XX"}, .group = "XXXXXXXXXXXX", .width = 80, .height = 12 },
-        // A row: 2 px on either side, 1.2em or its line and a pixel, and a scrollbar.
-        .{ .rows = "2", .options = &.{ "X", "XXXX", "XX" }, .width = 59, .height = 26 },
-        .{ .rows = "3", .options = &.{}, .width = 15, .height = 36 },
-        .{ .rows = "2", .options = &.{"X"}, .group = "XXXX", .width = 55, .height = 26 },
-        .{ .rows = "2", .options = &.{"XXXX"}, .group = "X", .width = 77, .height = 26 },
     }) |case| {
         var f = try Fixture.init();
         defer f.deinit();

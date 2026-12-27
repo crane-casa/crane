@@ -10,8 +10,8 @@
 //! PreferredContentLogicalWidth), a textarea as `cols` of them and a 15 px
 //! scrollbar, `rows` lines high. A field for a date or a time is as wide as
 //! what it says in English and the button of its picker. A drop-down box is as
-//! wide as its widest option's label, 4 px before it and 16 for the arrow, and
-//! a list box as its widest row and a scrollbar (GitHub #1050).
+//! wide as its widest option's label, 4 px before it and 16 for the arrow
+//! (GitHub #1050); a list box has boxes of its own in it (list_box.zig).
 
 const std = @import("std");
 const platform = @import("platform");
@@ -82,6 +82,13 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
     };
     const size = withinLimits(style_mod.bounded(w), style_mod.bounded(h), r, .{ least[0] + edge_h, least[1] + edge_v }, .{ most[0] + edge_h, most[1] + edge_v });
     return .{ @max(0, size[0] - edge_h), @max(0, size[1] - edge_v) };
+}
+
+/// How high a picture is that nothing says a size of, where its place is as wide as what is in it (`contentSize`).
+pub fn ownHeight(natural: *const platform.NaturalSize) f64 {
+    if (natural.has_height) return natural.height;
+    if (natural.ratio > 0) return if (natural.has_width) natural.width / natural.ratio else 0;
+    return 150;
 }
 
 /// What `min-content`, `max-content` and `fit-content` say of the least or the largest
@@ -209,9 +216,9 @@ fn withinLimits(w: f64, h: f64, ratio: f64, least: [2]f64, most: [2]f64) struct 
 /// colour's: the content box's bottom edge. A box to tick has none, and stands on a
 /// line on its own edge (inline.zig `atomicBaseline`). Chrome 159, Firefox 161 and
 /// Safari 27.3 have all of these, but for a pixel or two of a box to tick in the last
-/// two. A text area and a list box: their first line's, which is not where they stand on
-/// a line (`hasRows`).
-pub fn baseline(box: *const Box, own: ?platform.NaturalSize, content_height: f64) ?f64 {
+/// two. A text area: its first line's, which is not where it stands on a line
+/// (block.zig `endsOnEdge`).
+pub fn baseline(box: *const Box, content_height: f64) ?f64 {
     const border = box.border();
     const start = border[style_mod.top] + box.padding[style_mod.top];
     const font = text_metrics.Font.of(box.style);
@@ -224,7 +231,7 @@ pub fn baseline(box: *const Box, own: ?platform.NaturalSize, content_height: f64
             break :blk start + block.belowTop(box.style, content_height - over - under) + over;
         },
         .textarea => start + style_mod.leadingAbove(style_mod.lineHeight(box.style, font) - font.ascent() - font.descent()) + font.ascent(),
-        .select => if (own != null and isListBox(own.?)) start + font.ascent() else start + inTheMiddle(@max(content_height, dropDownHeight(box.style, font)), labelHeight(box.style, font), font),
+        .select => start + inTheMiddle(@max(content_height, dropDownHeight(box.style, font)), labelHeight(box.style, font), font),
         .color => start + content_height,
         else => null,
     };
@@ -244,9 +251,9 @@ fn fieldLine(style: *const platform.LayoutStyle, font: text_metrics.Font) f64 {
 /// How high the line of a text field's text is, in a content box `height` px high.
 /// Where the page says that the field is higher than its line, the line is as high
 /// as its letters ask for, so that these are in the middle whatever its line height
-/// is, to half a pixel; where it is not, or only has a `min-height`, the line is in
-/// the middle and the letters on whole pixels of it, as anywhere
-/// (`style_mod.leadingAbove`). Blink's TextControlInnerEditorElement::
+/// is; where it is not, or only has a `min-height`, the line is in the middle and
+/// the letters where they stand on it (`style_mod.leadingAbove`), which is the same
+/// but for the font's line gap. Blink's TextControlInnerEditorElement::
 /// CreateInnerEditorStyle, which asks the declared height, whatever it is a
 /// percentage of; Gecko and WebKit have the letters in the middle of both.
 pub fn textLine(style: *const platform.LayoutStyle, height: f64, font: text_metrics.Font) f64 {
@@ -268,9 +275,9 @@ fn fileLine(style: *const platform.LayoutStyle, font: text_metrics.Font) [2]f64 
 }
 
 /// How high what a drop-down box says is. (Without the font's line gap, which
-/// `line-height: normal` has.)
+/// `line-height: normal` has: in whole px, as Chrome 160 and Safari 27.3 have the box.)
 fn labelHeight(style: *const platform.LayoutStyle, font: text_metrics.Font) f64 {
-    return if (style.line_height.kind == .normal) font.ascent() + font.descent() else style_mod.lineHeight(style, font);
+    return if (style.line_height.kind == .normal) font.wholeAscent() + font.wholeDescent() else style_mod.lineHeight(style, font);
 }
 
 /// How high a drop-down box is that nothing says the height of.
@@ -303,6 +310,11 @@ noinline fn containedSize(box: *const Box, natural: platform.NaturalSize) platfo
     };
 }
 
+/// In whole px and no less than `width`, which is a number of 32 bits as in Blink: twenty zeros of 11.1 px are 222 px.
+fn whole(width: f64) f64 {
+    return @ceil(@as(f32, @floatCast(width)));
+}
+
 fn uncontained(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize {
     const font = text_metrics.Font.of(box.style);
     const line = style_mod.lineHeight(box.style, font);
@@ -322,7 +334,7 @@ fn uncontained(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize
         // HTML 15.5.3, "converting a character width to pixels".
         .text_input => blk: {
             const average, const widest = font.characterWidths(box.style);
-            break :blk sized(@ceil(natural.width * average + @max(0, widest - average)), field_line);
+            break :blk sized(whole(natural.width * average + @max(0, widest - average)), field_line);
         },
         .date_input => blk: {
             const field = date_fields.all[@trunc(natural.width)];
@@ -333,14 +345,9 @@ fn uncontained(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize
             const over, const under = fileLine(box.style, font);
             break :blk sized(@ceil(34 * font.advance('0')), over + under);
         },
-        .textarea => sized(@ceil(natural.width * font.characterWidths(box.style)[0]) + scrollbar, natural.height * line),
+        .textarea => sized(whole(natural.width * font.characterWidths(box.style)[0]) + scrollbar, natural.height * line),
         // (`labels` has its width.)
-        .select => if (isListBox(natural)) blk: {
-            // CSS Sizing of a row: Blink's `option { min-block-size: 1.2em; padding: 0 2px 1px }`.
-            // (An option's own line, whatever the select's is.)
-            const least = 1.2 * box.style.font_size;
-            break :blk sized(natural.width + scrollbar, natural.height * if (natural.width > 0) @max(font.normalLineHeight(), least) + 1 else least);
-        } else sized(natural.width + @as(f64, if (box.style.appearance_none) 0 else drop_down_start + drop_down_end), dropDownHeight(box.style, font)),
+        .select => sized(natural.width + @as(f64, if (box.style.appearance_none) 0 else drop_down_start + drop_down_end), dropDownHeight(box.style, font)),
         .checkbox, .radio => sized(13, 13),
         .range => sized(129, 16),
         .color => sized(44, 23),
@@ -376,23 +383,11 @@ const file_button_edge = 3;
 const drop_down_start = 4;
 const drop_down_end = 16;
 
-/// Whether `box` shows several lines of its own: a text area, a list box.
-pub fn hasRows(box: *const Box, own: ?platform.NaturalSize) bool {
-    return box.replaced == .textarea or box.replaced == .select and own != null and isListBox(own.?);
-}
-
-/// Whether a select is a list box, of `natural.height` rows; a drop-down box has
-/// 0 (HTML 15.5.16).
-fn isListBox(natural: platform.NaturalSize) bool {
-    return natural.height > 0;
-}
-
 /// How wide the widest of `labels` is, those of the options and groups of the
-/// select `box` as the source says them (LayoutSource.text), in its own font:
-/// in a drop-down box the options' alone, whichever is shown, and no group's,
-/// which only the list shows that it opens (Chrome, Firefox and Safari; HTML
-/// 15.5.16 names both).
-pub fn widthOfLabels(box: *const Box, own: platform.NaturalSize, labels: []const u8, scratch: std.mem.Allocator) std.mem.Allocator.Error!f64 {
+/// drop-down box `box` as the source says them (LayoutSource.text, shownText), in its own font:
+/// the options' alone, whichever is shown, and no group's, which only the list shows
+/// that it opens (Chrome, Firefox and Safari; HTML 15.5.16 names both).
+pub fn widthOfLabels(box: *const Box, labels: []const u8) f64 {
     const style = box.style;
     const font = text_metrics.Font.of(style);
     var widest: f64 = 0;
@@ -400,24 +395,11 @@ pub fn widthOfLabels(box: *const Box, own: platform.NaturalSize, labels: []const
     while (lines.next()) |line| {
         if (line.len == 0) continue;
         const kind = line[0];
-        const label = try text_metrics.transformed(scratch, line[1..], style.text_transform);
-        if (!isListBox(own)) {
-            if (kind == platform.LayoutLabel.group) continue;
-            // One in a group stands to the right of the group's label.
-            const indent: f64 = if (kind == platform.LayoutLabel.option_in_group) font.width("    ") else 0;
-            widest = @max(widest, @ceil(indent + font.widthInWords(label)));
-            continue;
-        }
-        // The rows' own padding; a group's label is bold.
-        widest = @max(widest, switch (kind) {
-            platform.LayoutLabel.group => bold: {
-                var heavier = style.*;
-                heavier.font_weight = 700;
-                break :bold text_metrics.Font.of(&heavier).width(label);
-            },
-            platform.LayoutLabel.option_in_group => 20 + font.width(label) + 2,
-            else => 2 + font.width(label) + 2,
-        });
+        if (kind == platform.LayoutLabel.group) continue;
+        const label = line[1..];
+        // One in a group stands to the right of the group's label.
+        const indent: f64 = if (kind == platform.LayoutLabel.option_in_group) font.width("    ") else 0;
+        widest = @max(widest, @ceil(indent + font.widthInWords(label)));
     }
     return widest;
 }

@@ -112,7 +112,7 @@ pub fn parseByteSize(arena: Allocator, value: []const u8) Allocator.Error!ParseS
         if (!std.math.isFinite(rounded) or rounded > @as(f64, @floatFromInt(std.math.maxInt(u64)))) {
             return .{ .err = try std.fmt.allocPrint(arena, "Invalid byte size: \"{s}\"", .{value}) };
         }
-        return .{ .ok = @intFromFloat(rounded) };
+        return .{ .ok = std.math.lossyCast(u64, rounded) };
     }
     const mult = lookupUnit(unit_str) orelse {
         return .{ .err = try std.fmt.allocPrint(arena, "Unknown unit \"{s}\" in \"{s}\". Supported units: B, KB, KiB, MB, MiB, GB, GiB, TB, TiB.", .{ unit_str, value }) };
@@ -121,7 +121,7 @@ pub fn parseByteSize(arena: Allocator, value: []const u8) Allocator.Error!ParseS
     if (!std.math.isFinite(bytes) or bytes > @as(f64, @floatFromInt(std.math.maxInt(u64)))) {
         return .{ .err = try std.fmt.allocPrint(arena, "Invalid byte size: \"{s}\"", .{value}) };
     }
-    return .{ .ok = @intFromFloat(bytes) };
+    return .{ .ok = std.math.lossyCast(u64, bytes) };
 }
 
 /// Parses an inclusive byte-size range (e.g. "1MB", "1MB-2MB", "-1MB", "1MB-").

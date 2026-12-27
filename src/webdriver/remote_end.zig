@@ -638,7 +638,7 @@ pub const RemoteEnd = struct {
                 const context = self.currentBrowsingContext() orelse return failWith(completion, no_such_window);
                 // Steps 4-6: the window's document-tree child navigable at
                 // that index - a supported property index of the window.
-                const child = self.childAt(context, @intFromFloat(n)) orelse return fail(completion, .no_such_frame, "the window has no child at that index");
+                const child = self.childAt(context, std.math.lossyCast(u32, n)) orelse return fail(completion, .no_such_frame, "the window has no child at that index");
                 self.setCurrent(child);
             },
             // "id represents a web element".
@@ -753,7 +753,7 @@ pub const PendingFind = struct {
             .strategy = strategy,
             .selector = copy,
             .single = single,
-            .deadline_ms = @import("clock").monotonicMillis() + @as(i64, @intCast(implicit_ms)),
+            .deadline_ms = @import("clock").monotonicMillis() +| std.math.lossyCast(i64, implicit_ms),
             .timer = timer,
         };
         remote.finds.append(remote.allocator, self) catch {

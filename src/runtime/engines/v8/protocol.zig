@@ -155,9 +155,11 @@ pub const capabilities: engine.Capabilities = .{
     // heap limit is killed, not the process (memory_limit.zig; GH #418).
     .memory_limit = .native,
     // ICU's default time zone, which V8 reads, is an object that answers for
-    // the isolate that asks (v8_wrapper.cpp SystemTimeZone;
-    // system_time_zone.zig).
+    // the isolate that asks (v8_wrapper.cpp SystemTimeZone; tab_region.zig).
     .system_time_zone = .native,
+    // V8's own setter of one isolate's, which is not public (v8_wrapper.cpp
+    // putRegionInForce; tab_region.zig).
+    .default_locale = .native,
 };
 
 /// Every operation is V8 code: a test binary that compiles them all links V8.
@@ -342,7 +344,17 @@ pub fn runEngineTasks(agent: *Agent) bool {
 }
 pub fn nextEngineTaskDelay(agent: *Agent) ?u64 {
     var delay: u64 = undefined;
-    return if (ffi.v8_Isolate_NextForegroundTaskDelay(isolateOf(agent), &delay)) delay else null;
+    const posted: ?u64 = if (ffi.v8_Isolate_NextForegroundTaskDelay(isolateOf(agent), &delay)) delay else null;
+    // What the agent's last tasks dropped is collected when it has rested (young_rounds.zig). (Not of a killed agent, whose tasks run no
+    // more.)
+    const rest = @import("young_rounds.zig").untilRest(isolateOf(agent)) orelse return posted;
+    if (protocol_agents.memoryLimitExceeded(isolateOf(agent))) return posted;
+    return @min(rest, posted orelse rest);
+}
+
+/// The adapter's own places (collects.h), counted on the agent's isolate.
+pub fn collectAtPlace(agent: *Agent, place: u32, full: bool) u32 {
+    return ffi.v8_Isolate_CollectAt(isolateOf(agent), place, full);
 }
 
 /// A realm's agent is its isolate (context_manager records it so).
@@ -371,7 +383,11 @@ pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
 }
 
 pub fn setSystemTimeZone(agent: *Agent, tab: ?*engine.TabScope, identifier: ?[]const u8) engine.SystemTimeZoneError!void {
-    return @import("system_time_zone.zig").setSystemTimeZone(agent, tab, identifier);
+    return @import("tab_region.zig").setSystemTimeZone(agent, tab, identifier);
+}
+
+pub fn setDefaultLocale(agent: *Agent, tab: ?*engine.TabScope, identifier: ?[]const u8) engine.DefaultLocaleError!void {
+    return @import("tab_region.zig").setDefaultLocale(agent, tab, identifier);
 }
 
 // ============================================================================
@@ -1930,6 +1946,10 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 ///   mark-compact, which brackets the atomic pause (v8_wrapper.cpp
 ///   GCPauses); 0 with no isolate current. The wrapper redesign's baseline
 ///   (tmp/redesign/wrapper-redesign-design.md section 7, P0);
+/// - `full_gcs_by_the_clock`: those of `full_gc_count` that V8 began because
+///   the agent had allocated little for some seconds, whatever its objects hold
+///   (V8's memory reducer; v8_wrapper.cpp isMemoryReducer); 0 but in the
+///   builds that test Crane;
 /// - `minor_gc_count`: the current isolate's young-generation collections
 ///   (scavenges and minor mark-sweeps) since it was made, cumulative - where
 ///   V8 may drop an unmodified node wrapper (design 4.11, P8); 0 with no
@@ -1955,11 +1975,15 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 /// - `node_anchors_registered`: the current isolate's node anchors that name
 ///   a node - those whose wrapper may still live - now;
 /// - `node_anchors_dropped_waiting`: anchors whose wrapper a scavenge
-///   dropped, a node's or any other platform object's, and that wait for
-///   the next wrap of their kind now (v8_wrapper.cpp SpareAnchors);
+///   dropped, a node's or any other platform object's, or that were made
+///   ahead for nodes, and that wait for the next wrap of their kind now
+///   (v8_wrapper.cpp SpareAnchors);
 /// - `node_anchors_made`, `node_anchors_reused`: the current isolate's
 ///   anchors made on the C++ heap so far, of nodes and of other platform
-///   objects, and the wraps that took a dropped wrapper's instead;
+///   objects, and the wraps that took one that waited;
+/// - `young_wrappers`: 1 in a build whose wrappers have no handle of V8's until a
+///   collection finds them alive, 0 with -Dv8-young-objects=false
+///   (engine_build.zig);
 /// - `plain_node_wraps`, `plain_object_wraps`: the current isolate's node
 ///   wrappers made in one entry so far (plain_node_wrap.zig), of the ones
 ///   made, and other platform objects' (plain_object_wrap.zig) - these two,
@@ -1970,6 +1994,14 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 ///   freed without their destruction chain so far (wrapper_cache.zig), and
 ///   `plain_object_runs`, the runs of them that were ended together, counted
 ///   in the builds that test alone;
+/// - `node_wrapper_handles`: the current isolate's node wrappers that got a
+///   handle so far, from the start or from the collection that found them
+///   alive (young_nodes.zig), counted in the builds that test alone;
+/// - `node_wraps_by_calls`: the current isolate's node wrappers that were made and
+///   linked by calls of V8's so far, and not in one step (young_nodes.zig `make`),
+///   counted in the builds that test alone;
+/// - `young_wrapper_places`: how many wrappers of nodes the current isolate's list
+///   of young ones has room for (young_nodes.zig);
 /// - `arrays_on_engine_heap`: the Uint8Arrays of a few bytes that the binding
 ///   made on V8's own heap so far (v8_FunctionCallbackInfo_SetReturnUtf8),
 ///   counted in the builds that test alone;
@@ -2039,6 +2071,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "full_gc_count", .value = @intCast(full_gcs) },
         .{ .name = "full_gc_pause_max_us", .value = @intCast(full_gc_max_us) },
         .{ .name = "full_gc_pause_p95_us", .value = @intCast(full_gc_p95_us) },
+        .{ .name = "full_gcs_by_the_clock", .value = @intCast(ffi.v8_Debug_FullGCsByTheClock(ffi.v8_Isolate_GetCurrent())) },
         .{ .name = "minor_gc_count", .value = @intCast(ffi.v8_Debug_MinorGCCount(ffi.v8_Isolate_GetCurrent())) },
         .{ .name = "node_wrapper_walks", .value = @intCast(walk_counts.walks) },
         .{ .name = "node_wrapper_walk_lookups", .value = @intCast(walk_counts.visit_lookups) },
@@ -2066,10 +2099,14 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "wrapper_cache_pool_bytes", .value = @intCast(@import("wrapper_cache.zig").livePoolBytes()) },
         .{ .name = "node_anchors_made", .value = @intCast(anchors.made) },
         .{ .name = "node_anchors_reused", .value = @intCast(anchors.reused) },
+        .{ .name = "young_wrappers", .value = @intFromBool(@import("young_objects.zig").enabled) },
         .{ .name = "plain_node_wraps", .value = @intCast(anchors.plain_node_wraps) },
         .{ .name = "plain_object_wraps", .value = @intCast(anchors.plain_object_wraps) },
         .{ .name = "plain_object_ends", .value = @intCast(anchors.plain_object_ends) },
         .{ .name = "plain_object_runs", .value = @intCast(anchors.plain_object_runs) },
+        .{ .name = "node_wrapper_handles", .value = @intCast(anchors.node_handles) },
+        .{ .name = "node_wraps_by_calls", .value = @intCast(anchors.node_wraps_here) },
+        .{ .name = "young_wrapper_places", .value = @intCast(@import("node_wrappers.zig").youngPlacesOfCurrent()) },
         .{ .name = "arrays_on_engine_heap", .value = @intCast(ffi.v8_Debug_ArraysOnHeap(ffi.v8_Isolate_GetCurrent())) },
         .{ .name = "node_anchor_weak_ns_max", .value = @intCast(anchors.weak_ns_max) },
         .{ .name = "node_anchor_weak_slots_max", .value = @intCast(anchors.weak_slots_max) },

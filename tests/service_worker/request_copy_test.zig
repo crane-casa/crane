@@ -97,6 +97,13 @@ test "a service worker's copy keeps what its dropped hops made of Sec-Fetch-Site
     const other_copy = (try sw.manager.copyRequestForWorker(allocator, other, null)).?;
     defer other_copy.deinit();
     try std.testing.expectEqual(fetch.internal.SiteRelation.same_site, other_copy.dropped_urls_site);
+    // What a DevTools client gave of its headers is a client's in the copy too (GitHub #1752).
+    try std.testing.expect(!copy.has_client_headers);
+    try other.header_list.append("Cookie", "mine=2");
+    other.has_client_headers = true;
+    const given = (try sw.manager.copyRequestForWorker(allocator, other, null)).?;
+    defer given.deinit();
+    try std.testing.expect(given.has_client_headers and given.header_list.contains("Cookie"));
     // A request with no hops: nothing dropped.
     const single = try InternalRequest.init(allocator, "https://web-platform.test:8443/one");
     defer single.deinit();

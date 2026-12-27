@@ -155,6 +155,13 @@ pub const Cookie = struct {
     /// Whether this is a host-only cookie (no Domain attribute was specified)
     host_only: bool = true,
 
+    /// A cookie of a profile that is for a whole domain which is a public suffix
+    /// now: the list was another one when it was stored. It is kept, and nobody
+    /// is given it (`CookieJar.cookieMatches`; GitHub #1627). Set as the profile
+    /// is read (storage_integration.zig) and never written; "Store a Cookie"
+    /// takes no such cookie.
+    of_a_suffix: bool = false,
+
     /// Whether a Path attribute set the path (layered cookies "has-path
     /// attribute"): a __Host- cookie needs one.
     has_path: bool = false,

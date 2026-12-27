@@ -107,16 +107,16 @@ fn byTheSecondButton() !void {
             \\auxclick plain 55,24 b2/0 d1 mouse 1
             ,
         },
-        // It is no click, so a disabled control does not hold it back (HTML 4.10.18.5;
-        // Chrome. Firefox sends such a control nothing).
+        // It is no click, so a disabled control does not hold it back, nor the auxclick
+        // behind it (HTML 4.10.18.5; Chrome 160 and WebKit 27.2. Firefox 162 sends such a
+        // control neither). The press itself is held back in all three (GitHub #1721).
         .{
             .on = "off",
             .hears =
             \\pointerdown off 55,124 b2/2 d0 mouse 1
-            \\mousedown off 55,124 b2/2 d1
             \\contextmenu off 55,124 b2/2 d0 mouse 1
             \\pointerup off 55,124 b2/0 d0 mouse 1
-            \\mouseup off 55,124 b2/0 d1
+            \\auxclick off 55,124 b2/0 d1 mouse 1
             ,
         },
         // "If event is a contextmenu event ... then let target be the target of userEvent",

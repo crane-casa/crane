@@ -44,7 +44,7 @@ pub fn get_interactionId(instance: *runtime.Instance) anyerror!u64 {
     return error.NotImplemented;
 }
 
-/// Operation: getLargestInteractionContentfulPaint
+// not yet: #1465
 pub fn call_getLargestInteractionContentfulPaint(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

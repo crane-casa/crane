@@ -366,6 +366,7 @@ pub fn get_popover(instance: *runtime.Instance) anyerror!?runtime.DOMString {
 
 /// Getter for editContext
 /// Spec: https://w3c.github.io/edit-context/#dom-htmlelement-editcontext
+/// not yet: #1465
 pub fn get_editContext(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     // EditContext is not yet widely implemented
     // Return null for now
@@ -655,7 +656,7 @@ pub fn set_popover(instance: *runtime.Instance, value: ?runtime.DOMString) anyer
     }
 }
 
-/// Setter for editContext
+// not yet: #1465
 pub fn set_editContext(instance: *runtime.Instance, value: ?*runtime.Instance) anyerror!void {
     // EditContext is not yet widely implemented
     _ = instance;

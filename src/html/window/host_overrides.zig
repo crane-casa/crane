@@ -95,26 +95,35 @@ pub const GeolocationOverride = union(enum) {
     position_unavailable,
 };
 
-/// The name of a time zone that the engine knows (engine.setSystemTimeZone), by
-/// value: a tab's workers have it on threads of their own.
-pub const TimeZoneName = struct {
+/// The name of a time zone (engine.setSystemTimeZone) or of a locale
+/// (engine.setDefaultLocale) as a client gave it, by value: a tab's workers have it on
+/// threads of their own.
+pub const RegionName = struct {
     bytes: [max]u8 = undefined,
     length: u8,
 
-    /// The longest of the IANA names has 32 letters, and the longest offset 12.
-    const max = 64;
+    /// The longest of the IANA names has 32 letters, and the longest offset 12; a
+    /// locale's name has several short parts, and ICU's own room for one is 157.
+    const max = 128;
 
     /// Null for a name that is too long to be one.
-    pub fn of(name: []const u8) ?TimeZoneName {
+    pub fn of(name: []const u8) ?RegionName {
         if (name.len > max) return null;
-        var self: TimeZoneName = .{ .length = @intCast(name.len) };
+        var self: RegionName = .{ .length = @intCast(name.len) };
         @memcpy(self.bytes[0..name.len], name);
         return self;
     }
 
-    pub fn slice(self: *const TimeZoneName) []const u8 {
+    pub fn slice(self: *const RegionName) []const u8 {
         return self.bytes[0..self.length];
     }
+};
+
+/// What a client gave a tab in the place of the machine's (html.emulated_region);
+/// null: the machine's.
+pub const Region = struct {
+    time_zone: ?RegionName = null,
+    locale: ?RegionName = null,
 };
 
 /// One extra header: fetch's (http_fetch.ExtraHeader), which the request
@@ -185,11 +194,12 @@ pub const HostOverrides = struct {
     /// emulation.setGeolocationOverride). Null: no override (use platform).
     geolocation: ?GeolocationOverride = null,
     geolocation_owner: Owner = 0,
-    /// The time zone of the tab's realms and workers (CDP
-    /// Emulation.setTimezoneOverride), which html.emulated_time_zone sets, here
-    /// and where it is asked for. Null: the machine's.
-    time_zone: ?TimeZoneName = null,
+    /// The time zone and the locale of the tab's realms and workers (CDP
+    /// Emulation.setTimezoneOverride and setLocaleOverride), which
+    /// html.emulated_region sets, here and where they are asked for.
+    region: Region = .{},
     time_zone_owner: Owner = 0,
+    locale_owner: Owner = 0,
     /// How many clients of the tab bypass the Content Security Policies of its
     /// documents (CDP Page.setBypassCSP): while one does, a document that is made has
     /// none, and a `<meta>` gives it none.
@@ -335,9 +345,14 @@ pub const HostOverrides = struct {
         return user_agent_mod.reported(self.user_agent != null, self.user_agent_metadata);
     }
 
-    pub fn setTimeZone(self: *HostOverrides, owner: Owner, name: ?TimeZoneName) void {
-        self.time_zone = name;
+    pub fn setTimeZone(self: *HostOverrides, owner: Owner, name: ?RegionName) void {
+        self.region.time_zone = name;
         self.time_zone_owner = if (name != null) owner else 0;
+    }
+
+    pub fn setLocale(self: *HostOverrides, owner: Owner, name: ?RegionName) void {
+        self.region.locale = name;
+        self.locale_owner = if (name != null) owner else 0;
     }
 
     /// Set the navigator online/offline state override. Returns whether the
@@ -526,10 +541,10 @@ pub fn platformLanguages(allocator: Allocator) Allocator.Error!Languages {
 /// by construction: copied on the owner's thread before the worker's thread
 /// starts, read only on the worker's. OWNED; null fields: none.
 ///
-/// No Accept-Language: the worker's requests send the default
+/// No Accept-Language for its requests: they send the default
 /// (user_agent_override.read) and its navigator.languages is the platform's
 /// list (impls/NavigatorLanguage.zig, ruling smalls5-1), as Chrome's are
-/// under the page session's override.
+/// under the page session's override. The worker's own session's holds for both.
 pub const UserAgentSnapshot = struct {
     user_agent: ?[]u8 = null,
     platform: ?[]u8 = null,
@@ -538,24 +553,33 @@ pub const UserAgentSnapshot = struct {
     /// (DedicatedWorker::CreateGlobalScopeCreationParams), which its
     /// navigator.userAgentData reports.
     user_agent_metadata: ?*UserAgentMetadata = null,
+    /// For the opening handshakes of the worker's WebSockets, and nothing else:
+    /// the languages and the extra headers that the tab had then (GitHub #1706).
+    /// In Chrome 160 they carry what the tab has at that moment; what a client
+    /// sets later reaches the sockets of workers made later, as the user agent
+    /// does, and through the worker's own session at once.
+    handshake_accept_language: ?[]u8 = null,
+    handshake_extra_headers: []ExtraHeader = &.{},
 
     /// The override as `overrides` holds it now.
     pub fn of(allocator: Allocator, overrides: *const HostOverrides) Allocator.Error!UserAgentSnapshot {
-        return copyOf(allocator, overrides.user_agent, overrides.platform, overrides.user_agent_metadata);
+        return copyOf(allocator, overrides.user_agent, overrides.platform, overrides.user_agent_metadata, overrides.accept_language, overrides.extra_headers.items);
     }
 
     /// Another snapshot's copy (a nested dedicated worker takes its owner
     /// worker's).
     pub fn clone(self: *const UserAgentSnapshot, allocator: Allocator) Allocator.Error!UserAgentSnapshot {
-        return copyOf(allocator, self.user_agent, self.platform, self.user_agent_metadata);
+        return copyOf(allocator, self.user_agent, self.platform, self.user_agent_metadata, self.handshake_accept_language, self.handshake_extra_headers);
     }
 
-    fn copyOf(allocator: Allocator, user_agent: ?[]const u8, platform: ?[]const u8, metadata: ?*const UserAgentMetadata) Allocator.Error!UserAgentSnapshot {
+    fn copyOf(allocator: Allocator, user_agent: ?[]const u8, platform: ?[]const u8, metadata: ?*const UserAgentMetadata, accept_language: ?[]const u8, extra_headers: []const ExtraHeader) Allocator.Error!UserAgentSnapshot {
         var copy: UserAgentSnapshot = .{};
         errdefer copy.deinit(allocator);
         if (user_agent) |text| copy.user_agent = try allocator.dupe(u8, text);
         if (platform) |text| copy.platform = try allocator.dupe(u8, text);
         if (metadata) |given| copy.user_agent_metadata = try given.clone(allocator);
+        if (accept_language) |text| copy.handshake_accept_language = try allocator.dupe(u8, text);
+        copy.handshake_extra_headers = try copyHeaders(allocator, extra_headers);
         return copy;
     }
 
@@ -568,9 +592,40 @@ pub const UserAgentSnapshot = struct {
         if (self.user_agent) |text| allocator.free(text);
         if (self.platform) |text| allocator.free(text);
         if (self.user_agent_metadata) |given| given.destroy(allocator);
+        if (self.handshake_accept_language) |text| allocator.free(text);
+        freeHeaders(allocator, self.handshake_extra_headers);
         self.* = .{};
     }
 };
+
+/// OWNED, names and values.
+fn copyHeaders(allocator: Allocator, headers: []const ExtraHeader) Allocator.Error![]ExtraHeader {
+    if (headers.len == 0) return &.{};
+    const copy = try allocator.alloc(ExtraHeader, headers.len);
+    var made: usize = 0;
+    errdefer {
+        for (copy[0..made]) |header| {
+            allocator.free(header.name);
+            allocator.free(header.value);
+        }
+        allocator.free(copy);
+    }
+    for (headers, copy) |header, *to| {
+        const name = try allocator.dupe(u8, header.name);
+        errdefer allocator.free(name);
+        to.* = .{ .name = name, .value = try allocator.dupe(u8, header.value) };
+        made += 1;
+    }
+    return copy;
+}
+
+fn freeHeaders(allocator: Allocator, headers: []ExtraHeader) void {
+    for (headers) |header| {
+        allocator.free(header.name);
+        allocator.free(header.value);
+    }
+    if (headers.len > 0) allocator.free(headers);
+}
 
 test "a setter that goes clears only what it set; strings are owned" {
     const allocator = std.testing.allocator;

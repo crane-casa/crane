@@ -61,6 +61,7 @@ const BrowserSide = browser_side.BrowserSide;
 const WorkerDoor = worker_relay.WorkerDoor;
 const observer = fetch.network.observer;
 const InternalRequest = fetch.internal.InternalRequest;
+const MissingIcons = fetch.network.MissingIcons;
 const N = protocol.Network;
 const F = protocol.Fetch;
 
@@ -654,8 +655,9 @@ pub fn letGoWorkerHolds(side: *BrowserSide, session: *PageSession) void {
 /// It also holds what the server's every thread names things by: the
 /// interception job counter (one for the server, as Chrome's is one for the
 /// browser process) and the token source a worker's thread makes its target
-/// id from as it opens (`freshToken`). Refcounted: the server and each
-/// context's WorkerDoor hold it.
+/// id from as it opens (`freshToken`) - and the icons whose lack its clients
+/// have been told of (`icons_told`). Refcounted: the server and each context's
+/// WorkerDoor hold it.
 pub const BrowserFetch = struct {
     /// Thread-safe.
     allocator: Allocator,
@@ -684,10 +686,14 @@ pub const BrowserFetch = struct {
     /// The clock: an enable takes the tick it reads and moves it on; a relay
     /// notes it as it opens.
     clock: u64 = 1,
+    /// The icons that were not there and that the server's clients have been
+    /// told of (fetch_observer.iconToldOf), for all of its browser contexts.
+    /// Locked by itself.
+    icons_told: MissingIcons,
 
     pub fn create(allocator: Allocator, token_high: u64) Allocator.Error!*BrowserFetch {
         const self = try allocator.create(BrowserFetch);
-        self.* = .{ .allocator = allocator, .token_high = token_high };
+        self.* = .{ .allocator = allocator, .token_high = token_high, .icons_told = .init(allocator) };
         return self;
     }
 
@@ -702,6 +708,7 @@ pub const BrowserFetch = struct {
         // none is left; what is (a session that never ended) goes here.
         for (self.entries.items) |*e| e.deinit();
         self.entries.deinit(self.allocator);
+        self.icons_told.deinit();
         self.allocator.destroy(self);
     }
 

@@ -15,6 +15,36 @@ const infra = @import("infra");
 
 pub const Value = std.json.Value;
 
+/// The largest number up to which a double has every whole number (JavaScript's Number.MAX_SAFE_INTEGER). Two of them have a sum in 64 bits.
+const largest_whole = 9007199254740991;
+
+/// `number`, a page's or a client's, as a whole number of the type `T`, without what is behind the point: as far as `T` goes, and
+/// `largest_whole`.
+pub fn whole(comptime T: type, number: f64) T {
+    return std.math.lossyCast(T, std.math.clamp(number, -largest_whole, largest_whole));
+}
+
+/// The whole number that `value` has, or null: it is no number.
+pub fn integer(value: ?Value) ?i64 {
+    return switch (value orelse return null) {
+        .integer => |number| std.math.clamp(number, -largest_whole, largest_whole),
+        .float => |number| whole(i64, number),
+        else => null,
+    };
+}
+
+test "a whole number of a page's or a client's is what a double has exactly, and no more than its type" {
+    try std.testing.expectEqual(3, whole(u32, 3.9));
+    try std.testing.expectEqual(0, whole(u32, -1e308));
+    try std.testing.expectEqual(std.math.maxInt(u32), whole(u32, 1e308));
+    try std.testing.expectEqual(largest_whole, whole(usize, 1e308));
+    try std.testing.expectEqual(-largest_whole, whole(i64, -1e19));
+    try std.testing.expectEqual(null, integer(null));
+    try std.testing.expectEqual(null, integer(.{ .string = "1" }));
+    try std.testing.expectEqual(largest_whole, integer(.{ .integer = std.math.maxInt(i64) }).?);
+    try std.testing.expectEqual(-2, integer(.{ .float = -2.5 }).?);
+}
+
 /// What is in an object or an array; nothing for another value.
 fn inside(value: Value) []const Value {
     return switch (value) {

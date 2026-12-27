@@ -45,19 +45,19 @@ pub fn get_colorTexture(instance: *runtime.Instance) anyerror!*runtime.Instance 
     return error.NotImplemented;
 }
 
-/// Getter for depthStencilTexture
+// not yet: #1465
 pub fn get_depthStencilTexture(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
 }
 
-/// Getter for motionVectorTexture
+// not yet: #1465
 pub fn get_motionVectorTexture(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
 }
 
-/// Getter for imageIndex
+// not yet: #1465
 pub fn get_imageIndex(instance: *runtime.Instance) anyerror!?u32 {
     _ = instance;
     return null;
@@ -75,13 +75,13 @@ pub fn get_colorTextureHeight(instance: *runtime.Instance) anyerror!u32 {
     return error.NotImplemented;
 }
 
-/// Getter for depthStencilTextureWidth
+// not yet: #1465
 pub fn get_depthStencilTextureWidth(instance: *runtime.Instance) anyerror!?u32 {
     _ = instance;
     return null;
 }
 
-/// Getter for depthStencilTextureHeight
+// not yet: #1465
 pub fn get_depthStencilTextureHeight(instance: *runtime.Instance) anyerror!?u32 {
     _ = instance;
     return null;

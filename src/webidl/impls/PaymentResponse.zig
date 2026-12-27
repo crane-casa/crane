@@ -58,31 +58,31 @@ pub fn get_details(instance: *runtime.Instance) anyerror!runtime.JSValue {
     return error.NotImplemented;
 }
 
-/// Getter for shippingAddress
+// not yet: #1465
 pub fn get_shippingAddress(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
 }
 
-/// Getter for shippingOption
+// not yet: #1465
 pub fn get_shippingOption(instance: *runtime.Instance) anyerror!?runtime.DOMString {
     _ = instance;
     return null;
 }
 
-/// Getter for payerName
+// not yet: #1465
 pub fn get_payerName(instance: *runtime.Instance) anyerror!?runtime.DOMString {
     _ = instance;
     return null;
 }
 
-/// Getter for payerEmail
+// not yet: #1465
 pub fn get_payerEmail(instance: *runtime.Instance) anyerror!?runtime.DOMString {
     _ = instance;
     return null;
 }
 
-/// Getter for payerPhone
+// not yet: #1465
 pub fn get_payerPhone(instance: *runtime.Instance) anyerror!?runtime.DOMString {
     _ = instance;
     return null;

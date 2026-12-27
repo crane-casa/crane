@@ -254,10 +254,8 @@ pub fn install(isolate: *ffi.Isolate, state: *State, data: *anyopaque, comptime 
 }
 
 /// Take the callback off `isolate` - before its record goes, which is its
-/// data - and give the agent's grant back. The limit stays where the
-/// callback last put it (heap_limit 0: V8's RemoveNearHeapLimitCallback
-/// restores nothing), so the agent's last collections have the room its
-/// raises gave.
+/// data - and give the agent's grant back. Another one takes its place, which
+/// needs no data, for the agent's last collections (`roomForTheEnd`).
 pub fn uninstall(isolate: *ffi.Isolate, state: *State, comptime agentOf: fn (*anyopaque) Agent) void {
     if (!state.installed) return;
     // A test build checks here, in the middle of the agent's end - its end
@@ -267,9 +265,24 @@ pub fn uninstall(isolate: *ffi.Isolate, state: *State, comptime agentOf: fn (*an
     state.installed = false;
     ffi.v8_Isolate_RemoveCollectionEpilogue(isolate, Callback(agentOf).afterCollection, state.data);
     ffi.v8_Isolate_RemoveNearHeapLimitCallback(isolate, Callback(agentOf).call, 0);
+    ffi.v8_Isolate_AddNearHeapLimitCallback(isolate, roomForTheEnd, null);
     cage_budget.process().reclaimed(state.old_ceiling + state.young_charge);
     state.old_ceiling = 0;
     state.young_charge = 0;
+}
+
+/// The near-heap-limit callback of an agent that ends, there until its isolate
+/// is gone. Its last collections - for its finalizers
+/// (protocol_agents.endAgent), and V8's own as the isolate goes
+/// (Heap::StartTearDown) - can find the heap at its limit: they move the young
+/// objects that live to the old generation, and an agent that its host ended
+/// near its limit, not the callback at it, has had no raise. With nobody to
+/// raise the limit then, V8 ends the process, every tab with it
+/// (src/heap/heap.cc CheckHeapLimitReached, "Reached heap limit"). The agent
+/// runs no script any more, so it takes no more than those collections need,
+/// and its heap goes right after them (GitHub #1854).
+fn roomForTheEnd(_: ?*anyopaque, current_heap_limit: usize, _: usize) callconv(.c) usize {
+    return current_heap_limit +| (raise_step + piece_room);
 }
 
 /// [cage budget] Charge the young generation at `semispace` (V8's figure for

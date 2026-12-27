@@ -5,6 +5,8 @@
 const std = @import("std");
 const testing = std.testing;
 const platform = @import("platform");
+const table_columns = @import("table_columns.zig");
+const test_grid = @import("test_grid.zig");
 const test_tree = @import("test_tree.zig");
 const Fixture = @import("incremental_test.zig").Fixture;
 
@@ -35,6 +37,21 @@ fn laidOutBy(f: *Fixture, node: u64, reason: platform.InvalidationReason) !u64 {
     if (reason == .style) f.restyled(node) else f.mutated(node, reason);
     try f.expectWhole();
     return f.doc().tree.layouts - before;
+}
+
+test "the columns of a table in fixed mode that say that they have no width share all of it where there is no other, and have none beside one that says nothing (CSS 2 17.5.2.1)" {
+    const none: table_columns.Column = .of(null, 0, null, false, true);
+    const automatic: table_columns.Column = .of(null, null, null, false, true);
+    for ([_][2]table_columns.Column{ .{ none, none }, .{ none, automatic } }, [_][2]f64{ .{ 69, 69 }, .{ 0, 138 } }) |asked, wanted| {
+        var list = asked;
+        const columns: table_columns.Columns = .{ .list = &list, .fixed = true, .spacing = 0 };
+        var scratch: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer scratch.deinit();
+        try columns.hear(&.{}, scratch.allocator());
+        var sizes: [2]f64 = undefined;
+        columns.divide(138, &sizes);
+        try testing.expectEqual(wanted, sizes);
+    }
 }
 
 test "a cell that comes to be in a table whose borders do not collapse has its own borders again" {
@@ -348,4 +365,33 @@ test "in quirks mode the pictures of a cell stay on one line, but where the cell
         try f.start();
         try testing.expectEqual(if (mode == .quirks) expected else 50, (try f.rect(cell)).width);
     };
+}
+
+test "a table in a grid is as wide as it was when something beside it is laid out again, where its caption is as wide as a part of its height makes it (GitHub #512)" {
+    // The grid asks the table how wide it is, and then how high. Where that is not known from before, the table is laid out for it, and says of itself how wide it
+    // is with no height.
+    var f = try Fixture.init();
+    defer f.deinit();
+    var grids: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer grids.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var grid = test_tree.block();
+    grid.display.inner = .grid;
+    try testing.expect(try test_grid.declare(grids.allocator(), &grid, "grid-template-columns", "20px"));
+    const around = try f.tree.element(body, "div", grid);
+    const outer = try f.tree.element(around, "div", table());
+    var caption = part(.table_caption);
+    caption.height = LayoutLength.percentage(10);
+    caption.aspect_ratio = 10;
+    _ = try f.tree.element(outer, "div", caption);
+    _ = try f.tree.text(try f.tree.element(outer, "div", part(.table_cell)), "XX XX XX XX XX XX XX");
+    const text = try f.tree.text(try f.tree.element(around, "div", test_tree.block()), "X");
+    try f.start();
+    const before = try f.rect(outer);
+    // Wider than its column, and no wider than its last height makes it.
+    try testing.expect(before.width > 20 and before.width < before.height + 1);
+    // (With more lines, so that the grid hears of it.)
+    f.tree.at(text).text = "XX XX XX";
+    _ = try laidOutBy(&f, text, .text);
+    try testing.expectEqual(before, try f.rect(outer));
 }

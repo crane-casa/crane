@@ -1,0 +1,23 @@
+// Crane supplementary IDL - not in webref.
+// TestUtils.collectAt(): a garbage collection at a place that a test names
+// (GitHub #1662). The TestUtils Standard (specs/whatwg/testutils.md) has gc()
+// alone, a collection between two steps of the page's own. An engine collects
+// where something is allocated and no room is left, in the middle of a native
+// step, once in millions of its calls: a fault that needs one there is found by
+// naming the place.
+//
+// - `place`: the collection comes at the place-th place from this call on where
+//   the binding asks the engine for memory; with 0 at none.
+// - `full`: everything is collected, or the young objects alone.
+// - The answer: how many places were left to the one named before, 0 when that
+//   one has come.
+//
+// Only a build that tests Crane names places (engine.collectAtPlace); in every
+// other the answer is 0. As all of TestUtils it is there only where the realm's
+// Browser enables the testing APIs (BrowserConfig.enable_test_utils: the web
+// test runner's, and crane's --enable-test-utils). Its one user is
+// tests/wpt/crane/resources/bst598-gc-places.js.
+
+partial namespace TestUtils {
+  unsigned long collectAt(unsigned long place, boolean full);
+};

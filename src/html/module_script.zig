@@ -715,8 +715,9 @@ fn fetchAndCreate(env: *const Environment, url: []const u8, module_type: ModuleT
     // worker's static imports) its agent's own fetch observer hears it, and
     // its page's sessions may hold it (lane cdp2 F3c2b, probe8 1b); a
     // window's agent has none, and the Browser's observer is asked.
-    const agent_observer: ?*const ?fetch.network.observer.Observer = if (@import("dom").agent_fetches.of(env.context_instance.ctx)) |fetches| &fetches.observer else null;
-    var fetched = fetch.algorithms.fetch(env.allocator, request, .{ .agent_observer = agent_observer }) catch return null;
+    const fetches = @import("dom").agent_fetches.of(env.context_instance.ctx);
+    const agent_observer: ?*const ?fetch.network.observer.Observer = if (fetches) |f| &f.observer else null;
+    var fetched = fetch.algorithms.fetch(env.allocator, request, .{ .agent_observer = agent_observer, .blocking = if (fetches) |f| f.blocking else null }) catch return null;
     defer fetched.timing_info.deinit();
     const response = fetched.response;
     defer response.deinit();

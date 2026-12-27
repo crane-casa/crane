@@ -26,7 +26,7 @@ fn managerOf(browser: *browser_mod.Browser) !*sw.Manager {
 test "a Browser with no Profile keeps its own service worker manager, its scope the Browser's" {
     var gpa: LeakChecked = .init;
     defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
-    const browser = try browser_mod.Browser.init(gpa.allocator(), .{ .snapshot_path = "" });
+    const browser = try browser_mod.Browser.init(gpa.allocator(), .{ .snapshot_path = "", .own_profile = false });
     defer browser.deinit();
     const manager = try managerOf(browser);
     try testing.expect(manager.scope.? == browser.scope);

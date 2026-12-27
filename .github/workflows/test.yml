@@ -83,9 +83,16 @@ jobs:
           mkdir -p jsengines/v8
           ln -sfn "$HOME/crane-release-assets/v8/16.0.141.32-2/linux-x86_64-static" jsengines/v8/16.0.141.32-2
 
+      # Watched (docs/building.md, "What a step may hold"): it fails when all processes of the build
+      # together hold more than 12 GB at one moment, and names what they were. The figures of each run
+      # that passed stay on the runner. The watcher has a cache of its own: the build that it starts
+      # has the other one.
       - name: zig build test (unit and integration tests, lints, codegen-check)
         shell: bash
-        run: zig build test -j2 -Dtest-binaries=engine --cache-dir "$CRANE_CI_CACHE"
+        run: >-
+          zig build build-cost -j2 --cache-dir "$CRANE_CI_CACHE-watch" --
+          --build=test --history="$HOME/crane-ci-figures.jsonl" --commit="$GITHUB_SHA" --
+          zig build test -j2 -Dtest-binaries=engine --cache-dir "$CRANE_CI_CACHE"
 
       - name: zig build test-browser
         shell: bash
@@ -94,6 +101,10 @@ jobs:
       - name: zig build check-cdp-off
         shell: bash
         run: zig build check-cdp-off -j2 --cache-dir "$CRANE_CI_CACHE"
+
+      - name: zig build check-inlined-calls (a Debug program copies no small function into every caller)
+        shell: bash
+        run: zig build check-inlined-calls -j2 --cache-dir "$CRANE_CI_CACHE"
 
       - name: zig build wpt-runner (the production WPT runner)
         shell: bash

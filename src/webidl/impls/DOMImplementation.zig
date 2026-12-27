@@ -349,6 +349,7 @@ pub fn call_createHTMLDocument(instance: *runtime.Instance, title: webidl.Opt(ru
 /// as simply checking whether the desired objects, attributes, or methods existed.
 /// As such, it is no longer to be used, but continues to exist (and simply returns true)
 /// so that old pages don't stop working.
+/// spec: "The hasFeature() method steps are to return true" (DOM 4.5.1).
 pub fn call_hasFeature(instance: *runtime.Instance) anyerror!bool {
     _ = instance;
     return true;

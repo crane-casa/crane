@@ -19,6 +19,7 @@ const platform = @import("platform");
 const field_caret = @import("field_caret.zig");
 const focus = @import("focus.zig");
 const form_associated = @import("form_associated.zig");
+const option_view = @import("forms/option_view.zig");
 const layout_reads = @import("layout_reads.zig");
 const page_lines = @import("page_lines.zig");
 const scrolling = @import("scrolling.zig");
@@ -105,22 +106,41 @@ pub fn moved(in: *Instance) void {
     };
     const unseen = runtime.BrowserScope.ofInstance(document).of(Unseen) catch return;
     unseen.note(caret);
-    // Whoever asks in this page, or in one around it, is told after it is shown.
+    leaveWord(document);
+    if (isHeard(caret.at.instance)) dom.update_the_rendering.requestFrame(document);
+}
+
+/// Whoever asks where something is in `document`, or in a page around it, is told after something in it has scrolled (`settle`).
+pub fn leaveWord(document: *Instance) void {
     var at: ?*Instance = document;
     while (at) |page| : (at = documentOf(focus.containerOf(page) orelse break)) {
         (dom.refcount.documentCounts(page) orelse break).caret_unseen = true;
     }
-    if (isHeard(caret.at.instance)) dom.update_the_rendering.requestFrame(document);
+}
+
+/// The document that `node` is in the tree of.
+pub fn shownIn(node: *Instance) ?*Instance {
+    const base = dom.instance_bridge.getNodeBase(node) orelse return null;
+    return if (base.is_connected) documentOf(node) else null;
+}
+
+/// Whether `node` is in the tree of `document`, or of a page in it.
+pub fn isShownIn(node: *Instance, document: *Instance) bool {
+    var at = shownIn(node);
+    while (at) |one| : (at = documentOf(focus.containerOf(one) orelse return false)) if (one == document) return true;
+    return false;
 }
 
 /// Somebody asks where something in `document` is, or how far it is scrolled, and `DocumentCounts.caret_unseen` says that a
-/// caret is to be shown first.
+/// caret is to be shown first, or what is chosen in a list box (forms/option_view.zig).
 pub noinline fn settle(document: *Instance) void {
-    const unseen = existing(document) orelse return;
-    if (unseen.settles) return;
+    const carets = existing(document);
+    if (carets) |unseen| if (unseen.settles) return;
+    if (dom.refcount.documentCounts(document)) |counts| counts.caret_unseen = false;
+    option_view.settle(document);
+    const unseen = carets orelse return;
     unseen.settles = true;
     defer unseen.settles = false;
-    if (dom.refcount.documentCounts(document)) |counts| counts.caret_unseen = false;
     while (unseen.take(document)) |caret| show(caret);
 }
 
@@ -132,6 +152,7 @@ fn isUnseen(document: *Instance) bool {
 /// HTML's "update the rendering", before anybody is told of what has scrolled: `settle` where somebody hears of it.
 pub fn settleHeard(document: *Instance) void {
     if (!has_layout or !isUnseen(document)) return;
+    if (option_view.isHeardIn(document)) return settle(document);
     const unseen = existing(document) orelse return;
     for (unseen.carets.items) |caret| {
         if (caret.isIn(document) and isHeard(if (caret.at.isLive()) caret.at.instance else caret.of.instance)) return settle(document);

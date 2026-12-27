@@ -134,6 +134,10 @@ const Lists = struct {
 
 fn template(allocator: Allocator, out: *LayoutTracks, value: []const u8) !void {
     if (std.mem.eql(u8, value, "none")) return;
+    if (std.mem.eql(u8, value, "subgrid")) {
+        out.subgrid = true;
+        return;
+    }
     var lists: Lists = .{};
     try list(allocator, out, &lists, value, false);
     out.tracks = lists.tracks.items.ptr;
