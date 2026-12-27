@@ -113,8 +113,10 @@ pub const CacheRelay = struct {
 
     /// Once the channel runs no more: what the process had is let go, at once or behind what it asked.
     pub fn destroy(self: *CacheRelay) void {
+        // (`release` may be the last.)
+        const allocator = self.allocator;
         var left: @FieldType(CacheRelay, "opened") = .empty;
-        defer left.deinit(self.allocator);
+        defer left.deinit(allocator);
         {
             self.lock();
             defer self.unlock();
