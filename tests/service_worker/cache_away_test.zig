@@ -80,10 +80,11 @@ const Page = struct {
     }
 
     fn put(self: *Page, id: u64, url: []const u8, body: []const u8) !void {
+        var headers = [_]sw.cache.store.Header{ .{ .name = @constCast("X-Kept"), .value = @constCast("yes") }, .{ .name = @constCast("a"), .value = @constCast("") } };
         var operations = [_]cache.calls.Operation{.{
             .kind = .put,
             .request = .{ .url = @constCast(url), .method = @constCast("GET") },
-            .response = .{ .body = @constCast(body) },
+            .response = .{ .body = @constCast(body), .status_message = @constCast("OK"), .headers = &headers },
         }};
         var answer = try self.ask(.{ .batch = .{ .cache = id, .operations = &operations } });
         defer answer.deinit();

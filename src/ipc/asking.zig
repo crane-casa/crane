@@ -387,7 +387,7 @@ pub fn Answerer(comptime service: Service, comptime Question: type, comptime Not
 
         /// What was asked or noted is what no such process says, found out behind `asked`. Any thread.
         pub fn refuse(self: *Self) void {
-            self.channel.refuseMessage();
+            self.channel.refuseMessage(service);
         }
 
         /// No memory for an answer: a page whose promise never settles has no way on, and one
