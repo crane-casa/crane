@@ -3875,6 +3875,7 @@ pub fn build(b: *std.Build) void {
     const valid_specs = [_][]const u8{
         "all",
         "process",
+        "ipc",
         "infra",
         "webidl",
         "dom",
@@ -4631,6 +4632,7 @@ pub fn build(b: *std.Build) void {
         };
     }
     const test_process = test_all or (spec_filter != null and std.mem.eql(u8, spec_filter.?, "process"));
+    const test_ipc = test_all or (spec_filter != null and std.mem.eql(u8, spec_filter.?, "ipc"));
     const test_webidl = test_all or (spec_filter != null and std.mem.eql(u8, spec_filter.?, "webidl"));
     const test_dom = test_all or (spec_filter != null and std.mem.eql(u8, spec_filter.?, "dom"));
     const test_selector = test_all or (spec_filter != null and std.mem.eql(u8, spec_filter.?, "selector"));
@@ -4651,6 +4653,12 @@ pub fn build(b: *std.Build) void {
         const process_tests = b.addTest(.{ .root_module = testing_graph.process });
         const run_process_tests = addSuiteRun(b, launch, process_tests, "src-process", null);
         test_step.dependOn(&run_process_tests.step);
+    }
+
+    if (test_ipc) {
+        const ipc_tests = b.addTest(.{ .root_module = testing_graph.ipc });
+        const run_ipc_tests = addSuiteRun(b, launch, ipc_tests, "src-ipc", null);
+        test_step.dependOn(&run_ipc_tests.step);
     }
 
     if (test_infra) {
@@ -5579,6 +5587,22 @@ pub fn build(b: *std.Build) void {
                     options.addOptionPath(if (mode == .debug) "debug" else "release_safe", fixture.getEmittedBin());
                 }
                 break :stack_overflow_fixtures options.createModule();
+            } },
+            // page_process_test.zig starts it as a page's process (GitHub #691).
+            .{ .name = "page_process_fixture", .module = page_process_fixture: {
+                const options = b.addOptions();
+                const fixture = b.addExecutable(.{
+                    .name = "page_process_fixture",
+                    .root_module = b.createModule(.{
+                        .root_source_file = b.path("tests/platform/page_process_fixture.zig"),
+                        .target = target,
+                        .optimize = .Debug,
+                        .link_libc = true,
+                        .imports = &.{.{ .name = "platform", .module = testing_graph.platform }},
+                    }),
+                });
+                options.addOptionPath("program", fixture.getEmittedBin());
+                break :page_process_fixture options.createModule();
             } },
         };
         if (addTestFilesFromDirCompile(b, test_step, "tests/platform", target, &platform_imports, false, test_selection) catch |err| blk: {
@@ -10316,6 +10340,8 @@ const CraneModules = struct {
     host: *std.Build.Module,
     memory: *std.Build.Module,
     process: *std.Build.Module,
+    /// src/ipc: what the processes of one Crane say to each other.
+    ipc: *std.Build.Module,
     /// src/base/invariant.zig: the checks that name their own site.
     invariant: *std.Build.Module,
     /// src/base/sorting.zig: Crane's own sorts (GitHub #302).
@@ -11979,6 +12005,15 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .mimesniff = mimesniff_mod,
     });
     const platform_mod = platform_binding.facade;
+    // What the browser's process and a page's say to each other (src/ipc; GitHub
+    // #691). It imports the platform alone, so whatever has something to say
+    // to another process may import it.
+    const ipc_mod = graphModule(b, public, "ipc", .{
+        .root_source_file = b.path("src/ipc/root.zig"),
+        .target = target,
+    });
+    ipc_mod.addImport("platform", platform_mod);
+    fetch_mod.addImport("ipc", ipc_mod);
     compression_mod.addImport("platform", platform_mod);
     fetch_mod.addImport("platform", platform_mod);
     // A profile directory's HTTP cache commits on storage's commit timer
@@ -12243,6 +12278,8 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     browser_mod.addImport("html", html_mod);
     // The platform protocol: the Browser's platform state, clock and seed.
     browser_mod.addImport("platform", platform_mod);
+    // A page's process: what the browser keeps of one (page_process.zig).
+    browser_mod.addImport("ipc", ipc_mod);
     // A navigation's URL string is parsed and serialized before it is fetched.
     browser_mod.addImport("basic_parser", url_basic_parser_mod);
     browser_mod.addImport("url_serializer", url_serializer_mod);
@@ -12293,6 +12330,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     });
     if (config.cdp) {
         devtools_mod.addImport("platform", platform_mod);
+        devtools_mod.addImport("ipc", ipc_mod); // the page half of a session in a page's process (GitHub #691)
         devtools_mod.addImport("browser", browser_mod);
         devtools_mod.addImport("html", html_mod);
         // Network.emulateNetworkConditionsByRule's urlPattern (lane mcp4 F1).
@@ -12417,6 +12455,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .host = host_mod,
         .memory = memory_mod,
         .process = process_mod,
+        .ipc = ipc_mod,
         .invariant = invariant_mod,
         .sorting = sorting_mod,
         .calculation = calculation_mod,

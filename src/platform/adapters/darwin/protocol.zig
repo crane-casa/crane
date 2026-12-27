@@ -41,6 +41,8 @@ const devtools_transport_built_in = builtin.os.tag != .ios and for (platform_opt
     if (std.mem.eql(u8, capability, "devtools_transport")) break false;
 } else true;
 const devtools_transport = if (devtools_transport_built_in) posix else headless;
+/// 6.13: an app of iOS starts no process of its own.
+const page_processes = if (builtin.os.tag != .ios) posix else headless;
 const brotli = @import("kit_brotli");
 const inflate = @import("kit_inflate");
 const memory_store = @import("kit_memory_store");
@@ -213,6 +215,8 @@ pub const protocol = struct {
         // The remote debugging transport (6.12): kit/posix's loopback
         // listener and inherited pipes.
         if (devtools_transport_built_in) c.devtools_transport = .native;
+        // A process for each page (6.13): kit/posix. iOS starts none.
+        if (builtin.os.tag != .ios) c.page_processes = .native;
         // kit/memory_clipboard per Browser (D2, the user 2026-11-09), as
         // headless Chrome's. Deviation: nothing leaves the Browser and nothing
         // another application copies arrives.
@@ -553,4 +557,13 @@ pub const protocol = struct {
     pub const devtoolsTlsRead = devtools_transport.devtoolsTlsRead;
     pub const devtoolsTlsWrite = devtools_transport.devtoolsTlsWrite;
     pub const devtoolsTlsClose = devtools_transport.devtoolsTlsClose;
+    pub const startPageProcess = page_processes.startPageProcess;
+    pub const inheritedPageChannel = page_processes.inheritedPageChannel;
+    pub const waitPageProcess = page_processes.waitPageProcess;
+    pub const killPageProcess = page_processes.killPageProcess;
+    pub const newPageChannelPair = page_processes.newPageChannelPair;
+    pub const pageChannelRead = page_processes.pageChannelRead;
+    pub const pageChannelWrite = page_processes.pageChannelWrite;
+    pub const pageChannelShutdown = page_processes.pageChannelShutdown;
+    pub const pageChannelClose = page_processes.pageChannelClose;
 };

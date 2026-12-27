@@ -1,0 +1,755 @@
+//! The channel between the browser's process and a page's: one stream of bytes,
+//! cut into messages, both ways (GitHub #691).
+//!
+//! What crosses is a SERVICE's: the network's requests, the cookies, a DevTools
+//! session's messages. Each service has a number, types of its own and one
+//! listener at either end, and knows nothing of the others. All of them share the one stream,
+//! so what a page said first is heard first, whichever services the two messages
+//! are for: a cookie that a script sets is in the jar before the request that the
+//! same script starts asks for it. (Chrome gives each interface a pipe of its own
+//! and has to tie together the ones whose order matters: Mojo's associated
+//! interfaces; Firefox's IPDL protocols of one toplevel actor share a channel, and
+//! so do WebKit's message receivers of one connection.)
+//!
+//! Two kinds of saying:
+//! - a MESSAGE (`send`, `tell`) goes one way and has no answer;
+//! - a CALL (`call`, `ask`) waits for one, and only a page's process makes any: a script that reads
+//!   `document.cookie` stands still until the browser has said what is in it. The
+//!   browser never waits for a page, whatever it does - a page that does not
+//!   answer would hold up everybody else's. A call from the browser's side is a bug and
+//!   ends the process that tries it.
+//!
+//! The threads. One thread reads (`run`): the page's process gives its first
+//! thread to it, the browser one thread for each page's process. It hands each
+//! message to its service's listener, one after the other, and a listener
+//! never blocks: it posts, publishes, or answers what it can say at once. Any thread
+//! sends. In the page's process a send waits until the system has taken the message,
+//! as any write does. In the browser's it never waits: what the system does not
+//! take at once stands in a queue that a thread of the channel empties, made when it
+//! is first needed, and a page's process that lets more than `most_waiting` stand
+//! there does not read any more and is cut off.
+//!
+//! The end. When the other process goes, or says what is no message, or `close` is
+//! called: every call that waits fails with `error.Gone`, every listener hears `over`
+//! once on the reading thread, and from then on a send does nothing and answers false.
+//! A page's process that hears it ends at once: nobody is left whose page it runs.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const invariant = @import("invariant");
+const platform = @import("platform");
+const wire = @import("wire.zig");
+
+const log = std.log.scoped(.ipc);
+
+/// Whose a message is. The numbers are both ends' own: they are one program.
+pub const Service = enum(u16) {
+    /// The page's process itself: what it is given at its start, and its tabs.
+    process,
+    /// The remote end's page half: sessions, their messages, what the targets do.
+    devtools,
+    network,
+    cookies,
+    local_storage,
+    indexed_db,
+    cache_storage,
+    permissions,
+    web_locks,
+    broadcast_channel,
+    blob_urls,
+    downloads,
+    /// Shared and service workers, and the message ports that lead out of a process.
+    workers,
+
+    pub const count = @typeInfo(Service).@"enum".field_names.len;
+};
+
+/// Which end this is.
+pub const Side = enum { browser, page };
+
+/// The longest message: Chrome's limit for one of Mojo's (mojo/core/configuration.h
+/// max_message_num_bytes, 256 MB). What may be longer goes in pieces.
+pub const max_frame: usize = 256 << 20;
+
+/// How much may wait in the browser for a page's process to read it.
+pub const most_waiting: usize = 512 << 20;
+
+/// What the reading thread reads into, at first and again behind a longer message.
+const usual_buffer: usize = 64 * 1024;
+
+pub const CallId = enum(u64) { none = 0, _ };
+
+/// One message for a service, on the channel's reading thread.
+pub const Message = struct {
+    /// BORROWED for the listener's call.
+    bytes: []const u8,
+    /// Who waits for an answer (`Channel.answer`); null: nobody.
+    call: ?CallId,
+};
+
+/// Who hears a service's messages, at one end.
+pub const Listener = struct {
+    context: *anyopaque,
+    /// A message. `error.Malformed`: the other end said what no such process says,
+    /// and the channel is over.
+    heard: *const fn (context: *anyopaque, channel: *Channel, message: Message) wire.Error!void,
+    /// Nothing comes any more, and nothing goes out. Once.
+    over: ?*const fn (context: *anyopaque, channel: *Channel) void = null,
+};
+
+/// Why a channel is over (`Channel.ended`).
+pub const End = enum(u8) {
+    /// It is not.
+    open,
+    /// The other end closed: its process has gone, as a rule.
+    gone,
+    /// The other end said what is no message.
+    malformed,
+    /// The other end did not read (`most_waiting`).
+    stuck,
+    /// This end closed it.
+    closed,
+};
+
+const Kind = enum(u8) {
+    message,
+    call,
+    answer,
+    /// There is no answer: nobody hears that service there, or it could not say.
+    refusal,
+};
+
+const Header = extern struct {
+    length: u32,
+    service: u16,
+    kind: u8,
+    reserved: u8 = 0,
+    call: u64,
+};
+
+comptime {
+    std.debug.assert(@sizeOf(Header) == 16);
+}
+
+fn futexIo() std.Io {
+    return std.Io.Threaded.global_single_threaded.io();
+}
+
+fn lock(mutex: *std.Io.Mutex) void {
+    std.Io.Threaded.mutexLockUncancelable(mutex);
+}
+
+fn unlock(mutex: *std.Io.Mutex) void {
+    std.Io.Threaded.mutexUnlock(mutex);
+}
+
+pub const Channel = struct {
+    /// Thread-safe.
+    allocator: Allocator,
+    side: Side,
+    stream: platform.PageChannel,
+    refs: std.atomic.Value(u32) = .init(1),
+    /// Written before `run` alone (`listen`).
+    listeners: [Service.count]?Listener = @splat(null),
+    ended: std.atomic.Value(End) = .init(.open),
+
+    // -- Sending: under `sending` ------------------------------------------
+    sending: std.Io.Mutex = .init,
+    /// The browser's: what the system has not taken yet, oldest first.
+    queue: std.Deque(Waiting) = .empty,
+    waiting_bytes: usize = 0,
+    /// Set with the end: nothing is queued or written from then on.
+    sends_nothing: bool = false,
+    writer: ?platform.Thread = null,
+    /// Bumped by each message that is queued, and by the end: what the writer waits on.
+    writer_wake: std.atomic.Value(u32) = .init(0),
+
+    // -- Calls: under `calling` --------------------------------------------
+    calling: std.Io.Mutex = .init,
+    calls: std.AutoHashMapUnmanaged(u64, *Call) = .empty,
+    last_call: u64 = 0,
+    answers_nothing: bool = false,
+
+    /// Messages written and read, for counts.
+    sent: std.atomic.Value(u64) = .init(0),
+    heard: std.atomic.Value(u64) = .init(0),
+
+    const Waiting = struct {
+        /// OWNED.
+        bytes: []u8,
+        written: usize = 0,
+    };
+
+    /// A call that waits, on its caller's stack.
+    const Call = struct {
+        /// The caller's: used on the reading thread while the caller stands still.
+        allocator: Allocator,
+        done: std.atomic.Value(u32) = .init(0),
+        result: CallError![]u8 = error.Gone,
+
+        fn settle(self: *Call, result: CallError![]u8) void {
+            self.result = result;
+            // The caller may be on its way with its stack once it reads this.
+            const word = &self.done;
+            word.store(1, .release);
+            futexIo().futexWake(u32, &word.raw, 1);
+        }
+    };
+
+    pub const CallError = error{
+        OutOfMemory,
+        /// The other process has gone, or went while it was asked.
+        Gone,
+        /// Nobody hears that service there, or it could not answer.
+        Refused,
+    };
+
+    /// `stream` is the channel's from here on, and closed with its last reference.
+    pub fn create(allocator: Allocator, stream: platform.PageChannel, side: Side) Allocator.Error!*Channel {
+        const self = try allocator.create(Channel);
+        self.* = .{ .allocator = allocator, .side = side, .stream = stream };
+        return self;
+    }
+
+    pub fn retain(self: *Channel) *Channel {
+        _ = self.refs.fetchAdd(1, .monotonic);
+        return self;
+    }
+
+    pub fn release(self: *Channel) void {
+        if (self.refs.fetchSub(1, .acq_rel) != 1) return;
+        self.close();
+        if (self.writer) |writer| platform.joinThread(writer);
+        while (self.queue.popFront()) |waiting| self.allocator.free(waiting.bytes);
+        self.queue.deinit(self.allocator);
+        self.calls.deinit(self.allocator);
+        platform.pageChannelClose(self.stream);
+        self.allocator.destroy(self);
+    }
+
+    /// `listener` hears `service`'s messages at this end. Before `run`.
+    pub fn listen(self: *Channel, service: Service, listener: Listener) void {
+        self.listeners[@backingInt(service)] = listener;
+    }
+
+    /// End the channel from this side. Any thread; `run` returns soon after.
+    pub fn close(self: *Channel) void {
+        self.finish(.closed);
+    }
+
+    pub fn isOver(self: *const Channel) bool {
+        return self.ended.load(.acquire) != .open;
+    }
+
+    fn finish(self: *Channel, end: End) void {
+        // The first reason stands.
+        _ = self.ended.cmpxchgStrong(.open, end, .acq_rel, .acquire);
+        platform.pageChannelShutdown(self.stream);
+        {
+            lock(&self.sending);
+            defer unlock(&self.sending);
+            self.sends_nothing = true;
+        }
+        self.wakeWriter();
+    }
+
+    fn wakeWriter(self: *Channel) void {
+        _ = self.writer_wake.fetchAdd(1, .release);
+        futexIo().futexWake(u32, &self.writer_wake.raw, 1);
+    }
+
+    // ------------------------------------------------------------------
+    // Sending
+    // ------------------------------------------------------------------
+
+    /// Say `bytes` (BORROWED) to `service` at the other end. False when the channel is over:
+    /// nobody hears it. Any thread.
+    pub fn send(self: *Channel, service: Service, bytes: []const u8) bool {
+        return self.write(.message, service, .none, bytes);
+    }
+
+    /// `send` of one value.
+    pub fn tell(self: *Channel, service: Service, comptime T: type, value: T) bool {
+        var writer: wire.Writer = .init(self.allocator);
+        defer writer.deinit();
+        writer.put(T, value) catch {
+            // Half of what is said is worse than none: the two ends would go on with
+            // two pictures of the page.
+            log.err("no memory to say a {s} to the other process", .{@tagName(service)});
+            self.finish(.closed);
+            return false;
+        };
+        return self.send(service, writer.bytes.items);
+    }
+
+    /// Answer `call`, once, now or later, from any thread.
+    pub fn answer(self: *Channel, service: Service, call_id: CallId, bytes: []const u8) void {
+        _ = self.write(.answer, service, call_id, bytes);
+    }
+
+    pub fn answerWith(self: *Channel, service: Service, call_id: CallId, comptime T: type, value: T) void {
+        var writer: wire.Writer = .init(self.allocator);
+        defer writer.deinit();
+        writer.put(T, value) catch return self.refuse(service, call_id);
+        self.answer(service, call_id, writer.bytes.items);
+    }
+
+    /// There is no answer to `call`: its caller hears `error.Refused`.
+    pub fn refuse(self: *Channel, service: Service, call_id: CallId) void {
+        _ = self.write(.refusal, service, call_id, "");
+    }
+
+    fn write(self: *Channel, kind: Kind, service: Service, call_id: CallId, payload: []const u8) bool {
+        invariant.assert(payload.len <= max_frame, @src());
+        const header: Header = .{ .length = @intCast(payload.len), .service = @backingInt(service), .kind = @backingInt(kind), .call = @backingInt(call_id) };
+        const head = std.mem.asBytes(&header);
+        const total = head.len + payload.len;
+        lock(&self.sending);
+        if (self.sends_nothing) {
+            unlock(&self.sending);
+            return false;
+        }
+        _ = self.sent.fetchAdd(1, .monotonic);
+        var written: usize = 0;
+        if (self.queue.len == 0) {
+            written = platform.pageChannelWrite(self.stream, .from(head), .from(payload), self.side == .page) catch {
+                unlock(&self.sending);
+                self.finish(.gone);
+                return false;
+            };
+            if (written == total) {
+                unlock(&self.sending);
+                return true;
+            }
+        }
+        const kept = self.keep(head, payload, written);
+        const too_much = self.waiting_bytes > most_waiting;
+        unlock(&self.sending);
+        if (!kept or too_much) {
+            log.warn("a page's process is cut off: {s}", .{if (kept) "it does not read what it is told" else "no memory for what it is told"});
+            self.finish(.stuck);
+            return false;
+        }
+        self.wakeWriter();
+        return true;
+    }
+
+    /// `sending` held: what is left of a message behind its first `written` bytes joins the
+    /// queue, and the writer is there to write it. False: no memory, or no thread.
+    fn keep(self: *Channel, head: []const u8, payload: []const u8, written: usize) bool {
+        const rest = self.allocator.alloc(u8, head.len + payload.len - written) catch return false;
+        const of_head = head[@min(written, head.len)..];
+        @memcpy(rest[0..of_head.len], of_head);
+        @memcpy(rest[of_head.len..], payload[written -| head.len..]);
+        self.queue.pushBack(self.allocator, .{ .bytes = rest }) catch {
+            self.allocator.free(rest);
+            return false;
+        };
+        self.waiting_bytes += rest.len;
+        if (self.writer == null) {
+            self.writer = platform.spawnThread(.{ .name = .from("crane-page-out"), .stack_size = 512 * 1024 }, writerMain, self) catch return false;
+        }
+        return true;
+    }
+
+    fn writerMain(context: ?*anyopaque) callconv(.c) void {
+        const self: *Channel = @ptrCast(@alignCast(context.?));
+        while (true) {
+            const woken = self.writer_wake.load(.acquire);
+            lock(&self.sending);
+            const over = self.sends_nothing;
+            // It stays the queue's first until it is written, so that nothing overtakes it.
+            const first: ?Waiting = if (self.queue.len == 0) null else self.queue.at(0);
+            unlock(&self.sending);
+            if (over) return;
+            const waiting = first orelse {
+                futexIo().futexWaitTimeout(u32, &self.writer_wake.raw, woken, .none) catch {};
+                continue;
+            };
+            const taken = platform.pageChannelWrite(self.stream, .from(waiting.bytes), .empty, true) catch 0;
+            if (taken != waiting.bytes.len) return self.finish(.gone);
+            lock(&self.sending);
+            _ = self.queue.popFront();
+            self.waiting_bytes -= waiting.bytes.len;
+            unlock(&self.sending);
+            self.allocator.free(waiting.bytes);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Calls
+    // ------------------------------------------------------------------
+
+    /// Say `bytes` to `service` in the browser's process and wait for its answer, which is OWNED by
+    /// `allocator`. A page's process alone, and any thread of it but the one that
+    /// reads: it would wait for itself.
+    pub fn call(self: *Channel, service: Service, bytes: []const u8, allocator: Allocator) CallError![]u8 {
+        if (self.side == .browser) invariant.fail(@src(), "the browser does not wait for a page");
+        var waiting: Call = .{ .allocator = allocator };
+        const id = id: {
+            lock(&self.calling);
+            defer unlock(&self.calling);
+            if (self.answers_nothing) return error.Gone;
+            self.last_call += 1;
+            try self.calls.put(self.allocator, self.last_call, &waiting);
+            break :id self.last_call;
+        };
+        if (!self.write(.call, service, @fromBackingInt(id), bytes)) {
+            // Unless the end has settled it meanwhile, nobody does.
+            if (self.takeCall(id)) |_| return error.Gone;
+        }
+        while (waiting.done.load(.acquire) == 0) {
+            futexIo().futexWaitTimeout(u32, &waiting.done.raw, 0, .none) catch {};
+        }
+        return waiting.result;
+    }
+
+    /// `call` of one value, answered with another, whose parts stand in `arena`.
+    pub fn ask(self: *Channel, service: Service, comptime Question: type, question: Question, comptime Answer: type, arena: Allocator) CallError!Answer {
+        var writer: wire.Writer = .init(self.allocator);
+        defer writer.deinit();
+        try writer.put(Question, question);
+        const bytes = try self.call(service, writer.bytes.items, arena);
+        return wire.decode(bytes, arena, Answer) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            // The browser is the same program: it does not answer so.
+            error.Malformed => invariant.fail(@src(), "the browser's answer is none of its question's"),
+        };
+    }
+
+    fn takeCall(self: *Channel, id: u64) ?*Call {
+        lock(&self.calling);
+        defer unlock(&self.calling);
+        return (self.calls.fetchRemove(id) orelse return null).value;
+    }
+
+    // ------------------------------------------------------------------
+    // Reading
+    // ------------------------------------------------------------------
+
+    /// Read until the end, on the calling thread: the channel's. When it returns every
+    /// waiting call has failed and every listener has heard `over`.
+    pub fn run(self: *Channel) void {
+        const end = self.readAll();
+        self.finish(end);
+        // The calls first: a listener's end may wait for a thread that stands in one.
+        var left: std.AutoHashMapUnmanaged(u64, *Call) = .empty;
+        {
+            lock(&self.calling);
+            defer unlock(&self.calling);
+            self.answers_nothing = true;
+            std.mem.swap(@TypeOf(left), &left, &self.calls);
+        }
+        var each = left.valueIterator();
+        while (each.next()) |waiting| waiting.*.settle(error.Gone);
+        left.deinit(self.allocator);
+        for (self.listeners) |maybe| if (maybe) |listener| if (listener.over) |over| over(listener.context, self);
+    }
+
+    fn readAll(self: *Channel) End {
+        var buffer = self.allocator.alloc(u8, usual_buffer) catch return .closed;
+        defer self.allocator.free(buffer);
+        var have: usize = 0;
+        while (true) {
+            const got = platform.pageChannelRead(self.stream, buffer[have..]) catch return .gone;
+            if (got == 0) return .gone;
+            have += got;
+            var at: usize = 0;
+            var wants: usize = @sizeOf(Header);
+            while (have - at >= @sizeOf(Header)) {
+                const header = std.mem.bytesToValue(Header, buffer[at..][0..@sizeOf(Header)]);
+                if (header.length > max_frame) return self.refusedMessage("longer than any may be");
+                wants = @sizeOf(Header) + header.length;
+                if (have - at < wants) break;
+                self.dispatch(header, buffer[at + @sizeOf(Header) ..][0..header.length]) catch |err| switch (err) {
+                    error.Malformed => return self.refusedMessage("none of its service's"),
+                    error.OutOfMemory => return .closed,
+                };
+                at += wants;
+                wants = @sizeOf(Header);
+            }
+            have -= at;
+            std.mem.copyForwards(u8, buffer[0..have], buffer[at..][0..have]);
+            // Room for the message that has begun. It grows with what has come, never
+            // to a length that is only said: a page's process that says 256 MB and
+            // sends none costs nothing.
+            if (wants > buffer.len and have == buffer.len) {
+                buffer = self.allocator.realloc(buffer, @min(wants, buffer.len * 2)) catch return .closed;
+            } else if (have == 0 and buffer.len > usual_buffer) {
+                buffer = self.allocator.realloc(buffer, usual_buffer) catch buffer;
+            }
+        }
+    }
+
+    fn refusedMessage(self: *const Channel, what: []const u8) End {
+        log.warn("the {s} said what is no message: {s}", .{ if (self.side == .browser) "page's process" else "browser", what });
+        return .malformed;
+    }
+
+    fn dispatch(self: *Channel, header: Header, payload: []const u8) wire.Error!void {
+        const service = std.enums.fromInt(Service, header.service) orelse return error.Malformed;
+        const kind = std.enums.fromInt(Kind, header.kind) orelse return error.Malformed;
+        _ = self.heard.fetchAdd(1, .monotonic);
+        switch (kind) {
+            .message, .call => {
+                // The browser makes no calls, and a page's process numbers each of its.
+                if (kind == .call and (self.side == .page or header.call == 0)) return error.Malformed;
+                if (kind == .message and header.call != 0) return error.Malformed;
+                const id: CallId = @fromBackingInt(header.call);
+                const listener = self.listeners[header.service] orelse {
+                    if (kind == .call) self.refuse(service, id);
+                    return;
+                };
+                try listener.heard(listener.context, self, .{ .bytes = payload, .call = if (kind == .call) id else null });
+            },
+            .answer, .refusal => {
+                if (self.side == .browser) return error.Malformed;
+                const waiting = self.takeCall(header.call) orelse return error.Malformed;
+                if (kind == .refusal) return waiting.settle(error.Refused);
+                waiting.settle(waiting.allocator.dupe(u8, payload));
+            },
+        }
+    }
+};
+
+// ============================================================================
+// Tests: both ends in one process, each on a thread of its own
+// ============================================================================
+
+const testing = std.testing;
+
+/// Two joined channels and the threads that read them.
+const Two = struct {
+    browser: *Channel,
+    page: *Channel,
+    threads: [2]std.Thread = undefined,
+
+    fn init() !Two {
+        const ends = try platform.newPageChannelPair();
+        const browser: *Channel = try .create(testing.allocator, ends[0], .browser);
+        errdefer browser.release();
+        return .{ .browser = browser, .page = try .create(testing.allocator, ends[1], .page) };
+    }
+
+    fn run(self: *Two) !void {
+        for (&self.threads, [_]*Channel{ self.browser, self.page }) |*thread, channel| thread.* = try .spawn(.{}, Channel.run, .{channel});
+    }
+
+    fn deinit(self: *Two) void {
+        self.page.close();
+        for (self.threads) |thread| thread.join();
+        self.page.release();
+        self.browser.release();
+    }
+};
+
+/// Answers each call with what it was asked, and keeps the messages.
+const Echo = struct {
+    mutex: std.Io.Mutex = .init,
+    messages: std.ArrayList([]u8) = .empty,
+    bytes: std.atomic.Value(usize) = .init(0),
+    over: std.atomic.Value(u32) = .init(0),
+
+    fn listener(self: *Echo) Listener {
+        return .{ .context = self, .heard = hear, .over = isOver };
+    }
+
+    fn hear(context: *anyopaque, channel: *Channel, message: Message) wire.Error!void {
+        const self: *Echo = @ptrCast(@alignCast(context));
+        if (std.mem.eql(u8, message.bytes, "nonsense")) return error.Malformed;
+        if (message.call) |id| {
+            if (std.mem.eql(u8, message.bytes, "refuse")) return channel.refuse(.cookies, id);
+            return channel.answer(.cookies, id, message.bytes);
+        }
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        const copy = try testing.allocator.dupe(u8, message.bytes);
+        errdefer testing.allocator.free(copy);
+        try self.messages.append(testing.allocator, copy);
+        _ = self.bytes.fetchAdd(message.bytes.len, .release);
+    }
+
+    fn isOver(context: *anyopaque, _: *Channel) void {
+        const self: *Echo = @ptrCast(@alignCast(context));
+        _ = self.over.fetchAdd(1, .release);
+    }
+
+    fn waitBytes(self: *Echo, bytes: usize) void {
+        while (self.bytes.load(.acquire) < bytes) std.Thread.yield() catch {};
+    }
+
+    fn deinit(self: *Echo) void {
+        for (self.messages.items) |message| testing.allocator.free(message);
+        self.messages.deinit(testing.allocator);
+    }
+};
+
+test "a call is answered with what the browser says, from any thread, and a message has no answer" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    var echo: Echo = .{};
+    defer echo.deinit();
+    var two: Two = try .init();
+    two.browser.listen(.cookies, echo.listener());
+    try two.run();
+    {
+        defer two.deinit();
+        try testing.expect(two.page.send(.cookies, "one"));
+        const Asker = struct {
+            fn ask(channel: *Channel, number: u32, failed: *std.atomic.Value(bool)) void {
+                var buffer: [64]u8 = undefined;
+                for (0..200) |i| {
+                    const said = std.fmt.bufPrint(&buffer, "asker {d}, question {d}", .{ number, i }) catch unreachable;
+                    const answered = channel.call(.cookies, said, testing.allocator) catch return failed.store(true, .release);
+                    defer testing.allocator.free(answered);
+                    if (!std.mem.eql(u8, said, answered)) failed.store(true, .release);
+                }
+            }
+        };
+        var failed: std.atomic.Value(bool) = .init(false);
+        var askers: [4]std.Thread = undefined;
+        for (&askers, 0..) |*asker, i| asker.* = try .spawn(.{}, Asker.ask, .{ two.page, @as(u32, @intCast(i)), &failed });
+        for (askers) |asker| asker.join();
+        try testing.expect(!failed.load(.acquire));
+        // What was said first is heard first, a call or a message.
+        try testing.expectEqualStrings("one", echo.messages.items[0]);
+        try testing.expectError(error.Refused, two.page.call(.cookies, "refuse", testing.allocator));
+        // Nobody listens to it.
+        try testing.expectError(error.Refused, two.page.call(.permissions, "?", testing.allocator));
+        try testing.expect(two.page.send(.permissions, "?"));
+    }
+    try testing.expectEqual(1, echo.over.load(.acquire));
+}
+
+test "values of the services' own types, both ways" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const Question = union(enum) { sum: struct { a: u32, b: u32 }, name };
+    const Counter = struct {
+        fn hear(_: *anyopaque, channel: *Channel, message: Message) wire.Error!void {
+            var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+            defer arena_state.deinit();
+            switch (try wire.decode(message.bytes, arena_state.allocator(), Question)) {
+                .sum => |sum| channel.answerWith(.cookies, message.call orelse return error.Malformed, u64, @as(u64, sum.a) + sum.b),
+                .name => channel.answerWith(.cookies, message.call orelse return error.Malformed, []const u8, "counter"),
+            }
+        }
+    };
+    var two: Two = try .init();
+    two.browser.listen(.cookies, .{ .context = undefined, .heard = Counter.hear });
+    try two.run();
+    defer two.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try testing.expectEqual(4_294_967_296, try two.page.ask(.cookies, Question, .{ .sum = .{ .a = 4_294_967_295, .b = 1 } }, u64, arena));
+    try testing.expectEqualStrings("counter", try two.page.ask(.cookies, Question, .name, []const u8, arena));
+}
+
+test "the browser says 20 MB to a page's process that does not read yet, and does not wait for it" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    var echo: Echo = .{};
+    defer echo.deinit();
+    var two: Two = try .init();
+    two.page.listen(.network, echo.listener());
+    const piece = try testing.allocator.alloc(u8, 1 << 20);
+    defer testing.allocator.free(piece);
+    // Nobody reads either end: what is said here and not taken by the system waits.
+    for (0..20) |i| {
+        @memset(piece, @intCast(i));
+        try testing.expect(two.browser.send(.network, piece));
+    }
+    try testing.expect(two.browser.send(.network, "the last"));
+    try testing.expect(two.browser.waiting_bytes > 10 << 20);
+    try two.run();
+    defer two.deinit();
+    echo.waitBytes((20 << 20) + "the last".len);
+    lock(&echo.mutex);
+    defer unlock(&echo.mutex);
+    try testing.expectEqual(21, echo.messages.items.len);
+    for (echo.messages.items[0..20], 0..) |message, i| {
+        try testing.expectEqual(1 << 20, message.len);
+        try testing.expect(std.mem.allEqual(u8, message, @intCast(i)));
+    }
+    try testing.expectEqualStrings("the last", echo.messages.items[20]);
+}
+
+test "the end of one process fails the other's calls, tells its services once, and nothing is said any more" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const Silent = struct {
+        asked: std.atomic.Value(u32) = .init(0),
+        fn hear(context: *anyopaque, _: *Channel, _: Message) wire.Error!void {
+            const self: *@This() = @ptrCast(@alignCast(context));
+            _ = self.asked.fetchAdd(1, .release);
+        }
+    };
+    var silent: Silent = .{};
+    var echo: Echo = .{};
+    defer echo.deinit();
+    var two: Two = try .init();
+    two.browser.listen(.cookies, .{ .context = &silent, .heard = Silent.hear });
+    two.page.listen(.cookies, echo.listener());
+    try two.run();
+    const Asker = struct {
+        fn ask(channel: *Channel, result: *Channel.CallError![]u8) void {
+            result.* = channel.call(.cookies, "never answered", testing.allocator);
+        }
+    };
+    var result: Channel.CallError![]u8 = "";
+    const asker: std.Thread = try .spawn(.{}, Asker.ask, .{ two.page, &result });
+    while (silent.asked.load(.acquire) == 0) try std.Thread.yield();
+    two.browser.close();
+    asker.join();
+    try testing.expectError(error.Gone, result);
+    for (two.threads) |thread| thread.join();
+    try testing.expectEqual(1, echo.over.load(.acquire));
+    try testing.expect(!two.page.send(.cookies, "too late"));
+    try testing.expect(!two.browser.send(.cookies, "too late"));
+    try testing.expectError(error.Gone, two.page.call(.cookies, "too late", testing.allocator));
+    try testing.expectEqual(End.closed, two.browser.ended.load(.acquire));
+    try testing.expectEqual(End.gone, two.page.ended.load(.acquire));
+    two.page.release();
+    two.browser.release();
+}
+
+test "a page's process that says what is no message is cut off" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const good: Header = .{ .length = 4, .service = @backingInt(Service.cookies), .kind = @backingInt(Kind.message), .call = 0 };
+    var no_service = good;
+    no_service.service = Service.count;
+    var no_kind = good;
+    no_kind.kind = 4;
+    var too_long = good;
+    too_long.length = max_frame + 1;
+    var an_answer = good;
+    an_answer.kind = @backingInt(Kind.answer);
+    an_answer.call = 1;
+    var no_caller = good;
+    no_caller.kind = @backingInt(Kind.call);
+    var from_a_message = good;
+    from_a_message.call = 7;
+    for ([_]Header{ no_service, no_kind, too_long, an_answer, no_caller, from_a_message }) |bad| {
+        var echo: Echo = .{};
+        defer echo.deinit();
+        const ends = try platform.newPageChannelPair();
+        const browser: *Channel = try .create(testing.allocator, ends[0], .browser);
+        defer browser.release();
+        browser.listen(.cookies, echo.listener());
+        defer platform.pageChannelClose(ends[1]);
+        _ = try platform.pageChannelWrite(ends[1], .from(std.mem.asBytes(&good)), .from("good"), true);
+        _ = try platform.pageChannelWrite(ends[1], .from(std.mem.asBytes(&bad)), .from("evil"), true);
+        browser.run();
+        try testing.expectEqual(End.malformed, browser.ended.load(.acquire));
+        try testing.expectEqual(1, echo.messages.items.len);
+        try testing.expectEqual(1, echo.over.load(.acquire));
+    }
+    // A service's own word for it does the same.
+    var echo: Echo = .{};
+    defer echo.deinit();
+    var two: Two = try .init();
+    two.browser.listen(.cookies, echo.listener());
+    try two.run();
+    try testing.expect(two.page.send(.cookies, "nonsense"));
+    for (two.threads) |thread| thread.join();
+    try testing.expectEqual(End.malformed, two.browser.ended.load(.acquire));
+    two.page.release();
+    two.browser.release();
+}

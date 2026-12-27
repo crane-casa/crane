@@ -49,6 +49,17 @@ pub const devtoolsTlsAccept = devtools_transport.devtoolsTlsAccept;
 pub const devtoolsTlsRead = devtools_transport.devtoolsTlsRead;
 pub const devtoolsTlsWrite = devtools_transport.devtoolsTlsWrite;
 pub const devtoolsTlsClose = devtools_transport.devtoolsTlsClose;
+/// A process for a page, and the channel to it (protocol 6.13).
+const page_processes = @import("page_processes.zig");
+pub const startPageProcess = page_processes.startPageProcess;
+pub const inheritedPageChannel = page_processes.inheritedPageChannel;
+pub const waitPageProcess = page_processes.waitPageProcess;
+pub const killPageProcess = page_processes.killPageProcess;
+pub const newPageChannelPair = page_processes.newPageChannelPair;
+pub const pageChannelRead = page_processes.pageChannelRead;
+pub const pageChannelWrite = page_processes.pageChannelWrite;
+pub const pageChannelShutdown = page_processes.pageChannelShutdown;
+pub const pageChannelClose = page_processes.pageChannelClose;
 
 const log = std.log.scoped(.platform);
 
