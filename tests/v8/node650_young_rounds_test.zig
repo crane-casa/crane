@@ -96,6 +96,25 @@ test "node650: a young collection has its turn when the event loop is about to w
     }
 }
 
+test "node650: a young collection has its turn between two tasks of a loop that never waits, when the young generation is 80 percent full" {
+    var page = try Page.make();
+    defer page.end();
+    try loopWaits(&page);
+    try collected(&page);
+    for (0..3) |_| {
+        try collected(&page);
+        const capacity = ffi.v8_Isolate_YoungSemispace(isolateOf(&page));
+        const before = collections(&page);
+        try garbage(&page, capacity / 100 * 50);
+        while (engine.runEngineTasks(page.agent)) {}
+        try testing.expectEqual(before, collections(&page));
+        try garbage(&page, capacity / 100 * 36);
+        try testing.expectEqual(before, collections(&page));
+        while (engine.runEngineTasks(page.agent)) {}
+        try testing.expectEqual(before + 1, collections(&page));
+    }
+}
+
 test "node650: a loop that waits at each of its turns asks V8 how full its young generation is once for so much that script made" {
     var page = try Page.make();
     defer page.end();
