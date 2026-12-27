@@ -132,6 +132,9 @@ const FromPage = union(enum) {
     },
     /// Whether what changes is to be said (`Changed`). Not answered.
     hear: bool,
+    /// Nothing is asked: its answer, `Answer.set`, comes behind whatever was said before it
+    /// (`CookieChannel.catchUp`).
+    catch_up,
 };
 
 const Answer = union(enum) {
@@ -249,6 +252,14 @@ pub const CookieChannel = struct {
             // The process ends now.
             else => error.BrowserGone,
         };
+    }
+
+    /// What this process has set is in the browser's jar, and what has changed in that by now is
+    /// known here: for who reads or changes that jar himself, beside the channel.
+    pub fn catchUp(self: *CookieChannel) void {
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        _ = self.ask(.catch_up, arena.allocator()) catch return;
     }
 
     /// http_integration.generateCookieHeader for script. OWNED.
@@ -522,6 +533,7 @@ pub const CookieRelay = struct {
                 error.SecurityError => .not_secure,
                 else => |other| return other,
             } },
+            .catch_up => return .{ .set = .done },
             // These ask nothing.
             .hear, .line => return error.Unexpected,
         }
