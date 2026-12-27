@@ -41,11 +41,12 @@ By hand, before and after: the release's own counted profile, the measurements a
 - **A million damaged pictures of each format** have ended nothing at `<sha>` ([how](#damaged-pictures)).
 - **What is open against each library has been read** since the last release, and nothing in it that a page can reach is left as it is ([the lists](#what-is-open-against-each-library)).
 - **V8 is the newest of its branch:** `crane_release engine-age` says so ([Which V8, and how old](#which-v8-and-how-old)).
-- **Random pages stand where two browsers have them** (GitHub #1540): `zig build random-pages -j2`, then for each `--parts` of 1, 2 and 3 `random_pages --chrome=<binary> --firefox=<binary> --crane=<the release crane> --font=tests/wpt/fonts/Ahem.ttf --out=<dir> --cases=5000 --seed=<n>`, some seconds each. It ends with 1 where Chrome and Firefox agree on the boxes of a page and Crane has others, and its report has the smallest page of each kind: each of those has its issue before the release.
+- **Random pages stand where the browsers that agree have them** (GitHub #1540): `zig build random-pages -j2`, then for each `--parts` of 1 to 5 `random_pages --chrome=<binary> --firefox=<binary> --safari=<program> --crane=<the release crane> --font=tests/wpt/fonts/Ahem.ttf --out=<dir> --cases=5000 --seed=<n>`, some seconds each. It ends with 1 where Chrome, Firefox and Safari agree on the boxes of a page and Crane has others, and its report has the smallest page of each kind: each of those has its issue before the release. (`--safari` names a program that shows the page whose path it is given in the WebKit of a Mac, and prints the text of `#said`: the head of tools/random_pages.zig. Without it the check is of the other two alone, and the release notes say so.)
 - **No issue of the milestone `X.Y` is open** (`step green`).
 - **Main is green at `<sha>`:** its Test Suite on GitHub (`step green`; a run of an earlier commit counts when documents alone differ, because a run takes up to three hours), its merge's gates (`merge_gate` for the last merge), and the release smoke (`zig build crane-release -j2 -Dcpu=apple_m1`, then `crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>'` prints exactly `<html><head></head><body>42</body></html>`; AGENTS.md "The release crane runs before every merge").
 - **Code freeze:** once the last change for the release has merged, the release's own counted profile is recorded on that commit ([The counted profile](#the-counted-profile); 25 minutes on the pool, and an hour of gates for the commit). One commit pins it, gives build.zig.zon the version `X.Y.Z`, and brings the pages of the release with their placeholders. The profile decides how fast the program is, so nothing is measured before it. The first five steps are done at this commit: the rehearsal shows the release's page with the placeholders in it.
 - **Then the release numbers, measured at the release commit:** main's head is now the release commit `<sha>`, and nothing else merges until it is tagged. **Release numbers are always measured at the release commit** (the user, 2026-12-15 5:10 AM ET): a fresh WPT generation of `<sha>` (`zig build wpt-progress -j2`, `gh-pages` pushed) and a fresh performance round of `<sha>` (the performance site), after the freeze and before tagging - never an earlier generation's or round's. For 0.1.0 also the Lightpanda per-area comparison at that generation (the user's 0.1 goal, 2026-10-20). Their numbers fill the `{{GEN_*}}`, `{{LP_*}}` and `{{PERF_*}}` placeholders of README.md, CHANGELOG.md and crane-www in one final docs commit, which is the commit tagged (`step numbers`). WPT subtests are the WPT files' alone: Crane's own tests (`tests/wpt/crane/`) are reported apart and never added to them.
+- **The list of public suffixes was made anew** before the freeze ([The list of public suffixes](#the-list-of-public-suffixes)); the nightly's log says how old it is.
 
 ## Versions
 
@@ -73,7 +74,7 @@ A patch release must rebuild from tags alone, years later, after any third-party
 
 | Dependency | Pinned as | Held for a patch release by |
 | :--- | :--- | :--- |
-| curl (Crane's fork) | build.zig.zon `git+https://github.com/crane-casa/curl#<commit>`, content hash (`15853ffdb35c` since GitHub #1633 let an upload go on beside a request that waits on its connection; `f868d7bc94a0` from GitHub #1590, which backported the order in which a transfer ends in upstream curl; `033241cd4c3a` from GitHub #479, which fixed failed lookups in curl's DNS cache; `56d4348939b9` from GitHub #203, which backported upstream curl's busy-loop fix for paused transfers; `e3e1c4a9cfc9` from GitHub #230, which dropped the package's dead brotli dependency) | tag `crane-X.Y.Z` on crane-casa/curl (a branch can be force-pushed; a tag keeps the commit reachable) |
+| curl (Crane's fork) | build.zig.zon `git+https://github.com/crane-casa/curl#<commit>`, content hash (`c2730e5bbf73` since GitHub #1681 let a Browser say which connections it keeps; `4ca800708b1d` from GitHub #1669, which settled what becomes of a request whose connection ends; `15853ffdb35c` from GitHub #1633, which let an upload go on beside a request that waits on its connection; `f868d7bc94a0` from GitHub #1590, which backported the order in which a transfer ends in upstream curl; `033241cd4c3a` from GitHub #479, which fixed failed lookups in curl's DNS cache; `56d4348939b9` from GitHub #203, which backported upstream curl's busy-loop fix for paused transfers; `e3e1c4a9cfc9` from GitHub #230, which dropped the package's dead brotli dependency) | tag `crane-X.Y.Z` on crane-casa/curl (a branch can be force-pushed; a tag keeps the commit reachable) |
 | The list of refused keys ([below](#the-refused-keys)) | [`cert_verify_proc_blocklist.inc`](../src/platform/kit/curl/boringssl/cert_verify_proc_blocklist.inc), Chromium's file at `c80ad2f090de` of its main branch, December 26, 2026 | the copy |
 | nghttp2 (Crane's fork) | `git+https://github.com/crane-casa/nghttp2#<commit>` (`c62429a6f83c`) | tag `crane-X.Y.Z` on crane-casa/nghttp2 |
 | BoringSSL | release asset of crane-casa/boringssl `source-5b83e5d1abf0`, content hash | that release (Crane's own mirror of googlesource's archive, GitHub #209); never re-uploaded |
@@ -82,9 +83,10 @@ A patch release must rebuild from tags alone, years later, after any third-party
 | dav1d, and NASM, which assembles its x86-64 code while Crane is built and is in no program that is shipped | the projects' release archives, `downloads.videolan.org/pub/videolan/dav1d/1.5.5/dav1d-1.5.5.tar.xz` and `www.nasm.us/pub/nasm/releasebuilds/2.16.03/nasm-2.16.03.tar.xz`, content hashes | the mirror |
 | zlib (Chromium's, packaged by Crane) | `git+https://github.com/crane-casa/zlib#<commit>` (`9628bb5222ed`), content hash: Chromium's zlib at `2ca6c6d74020` | tag `crane-X.Y.Z` on crane-casa/zlib |
 | curl's own packages - allyourcodebase's zlib, zstd, openssl, mbedtls and boringssl, and what those pull in (OpenSSL's source, nasm, patch, googletest) - which `--fetch=all` fetches though no build compiles one (Crane links its own zlib, BoringSSL and Mbed TLS) | curl's build.zig.zon | the mirror |
-| The counted profile ([below](#the-counted-profile)) | release asset of [crane-casa/build-files](https://github.com/crane-casa/build-files), `counted-profile-2`, content hash; a build with `-Dcounted-profile=none` does without | that release, never replaced |
+| The counted profile ([below](#the-counted-profile)) | release asset of [crane-casa/build-files](https://github.com/crane-casa/build-files), `counted-profile-5`, content hash; a build with `-Dcounted-profile=none` does without | that release, never replaced |
 | V8 16.0.141.32 with ICU (Chrome 160) | `jsengines/v8/16.0.141.32-2` on each host, `~/crane-release-assets/v8/16.0.141.32-2/<target>-static` on the release hosts; built by [`scripts/build-v8.sh`](../scripts/build-v8.sh) from tag 16.0.141.32 (`01ea1430edb0`) with [Crane's patches](building-v8.md#cranes-patches), depot_tools pinned at `c4cdaeebba9b` | crane-casa/crane release `v8-prebuilt-16.0.141.32-2`, frozen: `build-v8.yml` refuses to replace an asset, so a rebuild is a new number (the script's `V8_BUILD`), tag and directory |
 | The profiles that V8's archives are compiled with (GitHub #51): V8's own of its builtins and Chrome's of the C++, below | names and SHA-256 in [`scripts/build-v8.sh`](../scripts/build-v8.sh); fetched from Google's public buckets by its `profile` step | not mirrored: counts that steer the compiler, of which no byte is in an archive, and which Crane does not pass on. The release hosts keep what they fetched; a file that Google has deleted ends the rebuilding of that archive, not its use |
+| Mozilla's Public Suffix List ([below](#the-list-of-public-suffixes)) | [`src/url/public_suffix_data.zig`](../src/url/public_suffix_data.zig), with its version and its commit at the top | the file itself, which a build reads and fetches nothing for |
 | Zig 0.17.1 | [`tools/zig_toolchain.zig`](../tools/zig_toolchain.zig), `~/crane-toolchains/zig-0.17.1` | crane-casa/crane release `toolchain-zig-0.17.1`: ziglang.org's four archives, unchanged, never replaced. (v0.1.0 and the nightlies before it build from `toolchain-zig-0.17.1-dev.77c319a0f0`, which stays) |
 | test262, ECMA-262's own tests ([building-v8.md](building-v8.md)): only a build with `-Dtest262` fetches it | `git+https://github.com/tc39/test262#<commit>`, the revision that the linked V8's DEPS names, content hash | the mirror |
 | WPT (Crane's fork, tests only) | the `tests/wpt` gitlink | tag `crane-X.Y.Z` on crane-casa/wpt |
@@ -322,6 +324,10 @@ The release crane is optimized with a count of how often each block of its own c
 
 **What it is recorded on.** The pages of [`tests/profile`](../tests/profile/README.md), the TodoMVC apps of the framework matrix, and a list of web platform tests. None of them is a page of the performance suite, so a published figure is what a page gets that nobody trained on.
 
+**What a Linux profile says besides: which functions run when** (GitHub #1704). From its start until it rests, its servers waiting for a client, the release crane runs some 4,000 of its 137,000 functions, 7 MB of 90. The linker had them all over the program. The system maps 64 KB of a file around each page that a process touches, so a browser that did nothing held 27 MB of its code in memory. The profile ends in a list of the functions that run until the program rests, of those that run while most of the training pages are open, and of those that run with some, the engine's and the C libraries' among them. The optimizer's step marks them in what the last link takes ([`by_use.zig`](../tools/release/by_use.zig)), and a linker script of three lines puts them in front, in that order. No function is another one for it.
+
+`record-profile` makes the list as well: it opens the recording program with nothing, with each page of `tests/profile` and with an agent's session, and sees which functions are called at all ([`first_calls.zig`](../tools/release/first_calls.zig)). macOS has no such list: Zig's linker for it takes no script, and what macOS says that a process holds leaves out the pages that it has from a file. To see what a program holds: `crane --remote-debugging-port=0 --mcp-port=0`, and the line of its file that is `r-xp` in `/proc/<pid>/smaps`.
+
 **Recording one**, on a host that runs the target's programs, from the commit it is for, with the flags that the release tool gives the target's build ([`tools/release/targets.zig`](../tools/release/targets.zig) `zigArgs`):
 
 ```bash
@@ -352,7 +358,44 @@ An asset is never replaced: another profile is another number. One a day would b
 | a day old, a dozen lanes' work | 91 % | 0.912 |
 | a week old | 41 % | 0.986 |
 
-Each release build writes how much of the profile its program still has beside it (`zig-out/bin/crane.counted`) and names the functions that weigh the most among those that lost their counts. Below 75 % it says so in capitals, and so do the daily performance check and the notes of a nightly built that way. It never stops a build, a merge or a nightly: an old profile costs speed and nothing else. `zig build check-counted-profile` is the same as a check: it fails below 75 %.
+Each release build writes how much of the profile its program still has beside it (`zig-out/bin/crane.counted`) and names the functions that weigh the most among those that lost their counts. Below 90 % ([`tools/counted_bar.zig`](../tools/counted_bar.zig), one number for all who ask) it says so in capitals, and so do the notes of a nightly built that way. It never stops a build, a merge or a nightly. An old profile costs speed, and it can cost the build more: with 78 % of its counts left, one release took up to 15 GB more memory and 60 % more time than with a profile of its own code, 42 GB and 13 minutes at the link in place of 28 GB and 8. One small function was copied into 1,083 places there ([#1841](https://github.com/crane-casa/crane/issues/1841)). `zig build check-counted-profile` is the same as a check: it fails below 90 %.
+
+**An aged profile looks like a regression** (GitHub #1703). On December 26, 2026 the day's main could use 80.5 % of a profile that was one day old, and 65 tests took over 5 % more CPU cycles than the day before. The same commit with a fresh profile took 3.2 % fewer cycles over the whole suite, and 11 of the 65 were left. So a profile is recorded for each batch of changes, on its final tree, and pinned before the next nightly; and slow rows of a build under the bar are the profile's until a build with a fresh one has them too. `perf_bench` reads the share from the report beside the binary (`crane.counted`): it stands in every row of the journal (`engine.counted`), in the daily check beside its alert, and on the performance page.
+
+### The form of a profile
+
+A profile directory outlives the program: the next version opens it, and after `--rollback` the version before does. What is out does not learn any more, so the new version has to keep to what the old one can take ([a lesson](lessons/testing-go-back-after-the-new-version-has-written.md)). In this order:
+
+1. **A record keeps its form.** A new field stands at its end, and the old version has to read past it.
+2. **Else the record gets another key**, one that the version before does not look at. It is not there then for the older one. That is right for a cache, whose entries a page fetches again (Cache Storage, GitHub #1697), and wrong for what cannot be had again.
+3. **Else the number goes up:** `form` in [`src/browser/profile_stores.zig`](../src/browser/profile_stores.zig), which a profile says in its file `CRANE_VERSION` (GitHub #1699). Each Crane that knows only a lower number stays away from the profile and says why. Without that it would delete the cookies that it cannot read, and open databases empty. Whoever goes back needs another directory then, so the release's notes say it under "Breaking".
+
+0.1.0 looks at no number. It is of form 1, and so is 0.2.0. `step check` tries it before each release's page says that both versions use one directory: there, back and there again, and each of them writes.
+
+### The list of public suffixes
+
+Mozilla's [Public Suffix List](https://publicsuffix.org/) says which hosts are one site: `a.example.com` and `b.example.com` are, two customers of a shared host are not. Cookies, `SameSite` and the partitions of storage go by it, and the cookie standard asks for a recent one (RFC 6265bis, 8.9). Crane compiles it in: [`src/url/public_suffix_data.zig`](../src/url/public_suffix_data.zig), with its version and its commit at the top. From November 8, 2025 to December 23, 2026, 797 rules came and 129 went (GitHub #1627).
+
+It is made anew before the freeze of each release, as a change with its own gates:
+
+```bash
+curl -fsSL -o tmp/public_suffix_list.dat https://publicsuffix.org/list/public_suffix_list.dat
+zig run tools/url/generate_psl.zig -- tmp/public_suffix_list.dat src/url/public_suffix_data.zig
+rm tmp/public_suffix_list.dat
+```
+
+The tool refuses a list that is cut off, and writes a rule with letters outside ASCII as hosts are sent (`xn--55qx5d.cn`). `tests/url/nightly1_suffix_list_test.zig` holds the file to publicsuffix.org's own test vectors. It names some rules that came and two that went, and one of those can change again.
+
+The nightly says each night how old the list is, and raises an ALERT when it is more than 60 days ([`tools/release/suffix_age.zig`](../tools/release/suffix_age.zig)).
+
+**A newer list and a profile directory that an older Crane wrote** (GitHub #1628). A new rule cuts a host's pages into more sites, and one that goes joins them:
+
+- A page that is not inside another site's page finds its `localStorage`, its databases and its caches again, under the name that they had (`StorageKey.keptName`, [`src/storage/standard.zig`](../src/storage/standard.zig)). The older Crane finds them there too, after a `--rollback`.
+- A page inside another site's page has the storage of the site that the new list gives, and that is empty at first. The older one was of several sites together.
+- A cookie for a whole domain that is a public suffix now is sent to nobody. It stays in the profile until it runs out.
+- A partitioned cookie is of the site at the top, and is not found under another one.
+
+The last lines are of the list of what runs when: how many of its functions the program has, and how much of its code stands in front. **A list is old when the engine is another one**, whose functions have other names, and it grows old as Crane changes, more slowly than the counts do: it asks for a function's name, not for its shape. Below 75 % the report says `THE LIST IS TOO OLD`, and `check-counted-profile` fails. Until the profile is recorded again the program is laid out by what the list still knows, which costs memory and nothing else. With a profile that has no list the report says that there is none.
 
 ### The release notes
 
@@ -406,7 +449,7 @@ The nightly of 2026-12-26 (5789253c5), with 104 GB free on the Linux host when i
 
 It was published after 49 minutes, and held the Linux host for 41 of them and the Mac for 46. Beside the lanes' builds the same work took 93 minutes on 2026-12-25 (a dry run of dd86baa82). One build after another, as it was until that day, the nightly held the Linux host for 2 hours 16 minutes and the Mac for 79, and the night before the Linux host for 3 hours 34.
 
-What is kept free is at least a twentieth more than the most that a build of its kind has held in any run (`tests/release/targets_test.zig` has the most of each). The same build holds more on one day than on another: the macos-x86_64 library took 13,309 MB, 16,904 MB and 14,843 MB in three runs of 2026-12-25 and 12-26.
+What is kept free is at least a twentieth more than the most that a build of its kind has held in any run (`tests/release/targets_test.zig` has the most of each). The same build holds more on one day than on another: the macos-x86_64 library took 13,309 MB, 16,904 MB and 14,843 MB in three runs of 2026-12-25 and 12-26. The two Linux programs held 38,774 MB (x86_64) and 47,618 MB (arm64) in a dry run later on 2026-12-26, and the arm64 one 53,115 MB in a build on an arm64 host, so 42 and 55 GB are kept free for them now.
 
 ### Dry runs keep their assets apart
 

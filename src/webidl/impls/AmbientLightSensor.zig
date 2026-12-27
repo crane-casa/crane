@@ -22,7 +22,6 @@ pub fn call_constructor(instance: *runtime.Instance, _: webidl.Opt(dictionaries.
 }
 
 // spec: "The result of invoking get value from latest reading" (Generic Sensor API 8.13): null for a sensor that is not activated, and none is (html.sensors).
-
 pub fn get_illuminance(instance: *runtime.Instance) anyerror!?f64 {
     _ = instance;
     return null;

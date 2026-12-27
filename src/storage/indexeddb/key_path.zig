@@ -109,12 +109,12 @@ pub const extractKey = extractKeyOwned;
 ///
 /// An identifier consists of IdentifierStart followed by IdentifierPart*.
 pub fn isValidIdentifier(str: []const u8) bool {
-    const view = std.unicode.Wtf8View.init(str) catch return false;
-    var points = view.iterator();
-    const identifiers = @import("infra").unicode_identifiers;
-    const first = points.nextCodepoint() orelse return false;
+    const infra = @import("infra");
+    const identifiers = infra.unicode_identifiers;
+    var points = infra.wtf8.codePoints(str);
+    const first = points.next() orelse return false;
     if (!identifiers.isIdentifierStart(first)) return false;
-    while (points.nextCodepoint()) |point| {
+    while (points.next()) |point| {
         if (!identifiers.isIdentifierPart(point)) return false;
     }
     return true;

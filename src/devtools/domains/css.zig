@@ -1278,6 +1278,7 @@ pub fn setStyleSheetText(session: *PageSession, params: C.setStyleSheetText.Para
 fn setInlineStyleText(session: *PageSession, element: *runtime.Instance, text: []const u8) !void {
     // SetElementStyleAction: an action of the DOM agent's history.
     var editor = try dom_domain.editorOf(session);
+    defer editor.history.done();
     editor.setAttribute(element, "style", text) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return session.fail("Could not set the style attribute"),
@@ -1610,7 +1611,7 @@ pub fn forcePositionTryOption(session: *PageSession, params: C.forcePositionTryO
     _ = try dom_domain.elementNamed(session, params.nodeId);
     if (params.index) |index| if (index < 0) return session.failWithCode(.invalid_params, "Index must be non-negative");
     const st = &session.states.CSS;
-    if (params.index) |index| try st.position_try.put(session.allocator, params.nodeId, @intCast(index)) else _ = st.position_try.swapRemove(params.nodeId);
+    if (params.index) |index| try st.position_try.put(session.allocator, params.nodeId, std.math.lossyCast(u32, index)) else _ = st.position_try.swapRemove(params.nodeId);
     return .{};
 }
 

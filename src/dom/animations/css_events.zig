@@ -53,6 +53,9 @@ pub const State = struct {
     /// play state, script overrides and list membership. OWNED; null for a
     /// CSS transition.
     css_animation: ?*@import("css_animations.zig").CssAnimation = null,
+    /// It has something to tell, and nobody sees its element (`waitsToBeSeen`), as the last frame found it. The page hears of it yet, so it stays alive, and with it what a
+    /// script gave it, though its element may have it no more among those that run.
+    waits: bool = false,
 };
 
 pub fn destroy(allocator: Allocator, state: *State) void {
@@ -94,6 +97,7 @@ pub fn attach(animation: *model.Animation, kind: Kind, element: ?*runtime.Instan
 pub fn detach(animation: *model.Animation) void {
     const state = animation.css orelse return;
     state.owning_element = null;
+    state.waits = false;
 }
 
 /// An event's composite-order key, captured when it is queued (Web
@@ -173,16 +177,16 @@ pub fn canceled(animation: *model.Animation) void {
     state.canceled_active_time = timing_mod.activeTime(&both, local, the_phase) orelse 0;
 }
 
-/// The phase now (CSS Animations 2 5.1; CSS Transitions 2 5.1 "the
-/// transition phase").
-fn currentPhase(animation: *const model.Animation, state: *const State) Phase {
-    const effect = animation.effectModel() orelse {
+/// The phase now, of an animation whose effect's is `of_effect`, null without
+/// one (CSS Animations 2 5.1; CSS Transitions 2 5.1 "the transition phase").
+fn currentPhase(animation: *const model.Animation, state: *const State, of_effect: ?timing_mod.Phase) Phase {
+    const phase = of_effect orelse {
         const current = animation.currentTime() orelse return .idle;
         return if (current < 0) .before else .after;
     };
     if (state.kind == .transition and animation.hasPendingTask() and
         (state.previous_phase == .idle or state.previous_phase == .pending)) return .pending;
-    return switch (effect.computed().phase) {
+    return switch (phase) {
         .idle => .idle,
         .before => .before,
         .active => .active,
@@ -190,15 +194,78 @@ fn currentPhase(animation: *const model.Animation, state: *const State) Phase {
     };
 }
 
+/// CSS Contain 2 4.5, 9: "While an element is skipped, CSS transitions and
+/// animations on the element do not update": what `animation` has to tell of its
+/// phase, its turns and its end waits until its owning element is seen again, "similar
+/// to the behavior of transitions/animations when a background tab is brought back to
+/// the foreground". A style is what it is at the time that somebody asks for it, all
+/// the same, and one that a style change event starts there has started.
+///
+/// Blink has Animation::IsInDisplayLockedSubtree (core/animation/animation.cc), Gecko
+/// Animation::UpdateHiddenByContentVisibility (dom/animation/Animation.cpp), WebKit
+/// WebAnimation::isSkippedContentAnimation (animation/WebAnimation.cpp); the three ask
+/// for the element that the style made the animation for, so that one of a ::before is
+/// seen where its element is, and an animation of a script tells everything at once.
+///
+/// `at`: what `ask` says of it now.
+pub fn waitsToBeSeen(animation: *const model.Animation, at: ?timing_mod.Computed) bool {
+    const state = animation.css orelse return false;
+    const element = (state.owning_element orelse return false).get() orelse return false;
+    // (Where the element is, is looked at only when there is something to tell.)
+    return hasNews(animation, state, at) and isSkipped(element);
+}
+
+/// Whether nobody sees `element` for being in what an element around it skips. One that has left the document with that element is skipped no more, though the two
+/// are as they were: it is seen by nobody again, and what waited for that waited for ever.
+fn isSkipped(element: *runtime.Instance) bool {
+    const node = @import("../instance_bridge.zig").getNodeBase(element) orelse return false;
+    return node.is_connected and @import("../style/content_visibility.zig").isInSkipped(element);
+}
+
+/// `waitsToBeSeen`, kept for `Animation.attend`.
+pub fn noteWaits(animation: *model.Animation, at: ?timing_mod.Computed) bool {
+    const state = animation.css orelse return false;
+    state.waits = waitsToBeSeen(animation, at);
+    return state.waits;
+}
+
+/// Whether `animation` has something to tell, and its owning element is seen.
+pub fn isToTell(animation: *const model.Animation) bool {
+    const state = animation.css orelse return false;
+    const element = (state.owning_element orelse return false).get() orelse return false;
+    return hasNews(animation, state, ask(animation)) and !isSkipped(element);
+}
+
+/// Whether `update` has an event to queue, but that of a cancel, or `finished` is to be resolved.
+fn hasNews(animation: *const model.Animation, state: *const State, at: ?timing_mod.Computed) bool {
+    if (state.kind == .animation and animation.hasPendingTask()) return false;
+    const now = currentPhase(animation, state, if (at) |found| found.phase else null);
+    if (now == .idle) return false;
+    if (now != state.previous_phase) return true;
+    if (now == .active) return state.previous_iteration != if (at) |found| found.current_iteration else null;
+    return animation.playState() == .finished and !animation.finished.isResolved();
+}
+
+/// Where the effect of `animation` is now, null without one. A frame asks each animation
+/// once, for whether it has to wait and for what it tells (GitHub #1598).
+pub fn ask(animation: *const model.Animation) ?timing_mod.Computed {
+    return if (animation.effectModel()) |effect| effect.computed() else null;
+}
+
 /// At each new animation frame for `animation`: compare its phase with the
 /// previous frame's and queue the events the tables give.
 pub fn update(animation: *model.Animation) void {
+    if (animation.css != null) updateAt(animation, ask(animation));
+}
+
+/// The same for who has asked. `at`: what `ask` says of it now.
+pub fn updateAt(animation: *model.Animation, at: ?timing_mod.Computed) void {
     const state = animation.css orelse return;
     // CSS Animations 2: only when the animation has no pending task.
     if (state.kind == .animation and animation.hasPendingTask()) return;
     const previous = state.previous_phase;
-    const now = currentPhase(animation, state);
-    const iteration = if (animation.effectModel()) |effect| effect.computed().current_iteration else null;
+    const now = currentPhase(animation, state, if (at) |found| found.phase else null);
+    const iteration = if (at) |found| found.current_iteration else null;
     defer {
         state.previous_phase = now;
         state.previous_iteration = iteration;

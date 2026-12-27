@@ -6,31 +6,21 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const wtf8 = @import("infra").wtf8;
 
-/// String.prototype.length of UTF-8 `text` (invalid UTF-8: its bytes).
-pub fn codeUnits(text: []const u8) usize {
-    const view = std.unicode.Utf8View.init(text) catch return text.len;
-    var it = view.iterator();
-    var units: usize = 0;
-    while (it.nextCodepoint()) |cp| units += if (cp >= 0x10000) 2 else 1;
-    return units;
-}
+/// String.prototype.length of `text`.
+pub const codeUnits = wtf8.codeUnitLength;
 
 /// The longest prefix of `text` of at most `max` code units that does not
 /// split a surrogate pair.
 fn prefixUnits(text: []const u8, max: usize) []const u8 {
-    const view = std.unicode.Utf8View.init(text) catch return text[0..@min(max, text.len)];
-    var it = view.iterator();
+    var it = wtf8.codePoints(text);
     var units: usize = 0;
-    var end: usize = 0;
-    while (it.nextCodepointSlice()) |slice| {
-        const cp = std.unicode.utf8Decode(slice) catch 0;
-        const width: usize = if (cp >= 0x10000) 2 else 1;
-        if (units + width > max) break;
-        units += width;
-        end = it.i;
+    while (true) {
+        const end = it.at;
+        units += if ((it.next() orelse return text) >= 0x10000) 2 else 1;
+        if (units > max) return text[0..end];
     }
-    return text[0..end];
 }
 
 pub const TruncateOptions = struct {

@@ -11,6 +11,7 @@ const std = @import("std");
 pub const string = @import("string.zig");
 pub const wtf8 = @import("wtf8.zig");
 pub const unicode_case = @import("unicode_case.zig");
+pub const letter_case = @import("letter_case.zig");
 pub const code_point = @import("code_point.zig");
 pub const bytes = @import("bytes.zig");
 pub const list = @import("list.zig");

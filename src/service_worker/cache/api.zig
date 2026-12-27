@@ -790,9 +790,13 @@ fn addRequests(cache_object: *runtime.Instance, handle: CacheHandle, requests: [
     }
     // 5.1-5.4. Each request, made anew with Request's constructor: its URL
     // must be http(s); requestList keeps its request.
-    const objects = try allocator.alloc(*runtime.Instance, requests.len);
+    const Made = struct { object: *runtime.Instance, generation: u64 };
+    const objects = try allocator.alloc(Made, requests.len);
     defer allocator.free(objects);
     var made: usize = 0;
+    // Nothing script can see holds one, as nothing holds the Request that fetch() makes of it: they go when this call does. (With a
+    // wrapper that nobody held they were the collector's, in the middle of the call, and the signal of one with its abort reason.)
+    defer for (objects[0..made]) |one| one.object.releaseIfUnwrapped(one.generation);
     const stored = try allocator.alloc(records.StoredRequest, requests.len);
     var stored_made: usize = 0;
     defer {
@@ -801,13 +805,7 @@ fn addRequests(cache_object: *runtime.Instance, handle: CacheHandle, requests: [
     }
     for (requests) |info| {
         const object = try interfaces.Request.call_constructor(realm, info, webidl.Opt(dictionaries.RequestInit).notPassed());
-        // Wrapped at once: fetch() is handed it, and the collector owns it.
-        const wrapper = engine.retainValue(realm, runtime.JSValue.fromInstance(object)) catch |err| {
-            object.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(object));
-            return err;
-        };
-        wrapper.release();
-        objects[made] = object;
+        objects[made] = .{ .object = object, .generation = runtime.SlabAllocator.generationOf(object) };
         made += 1;
         const request: *InternalRequest = @ptrCast(@alignCast(dom.fetch_objects.requestOf(object) orelse return error.TypeError));
         if (!isHttpScheme(request.currentUrl())) return error.TypeError;
@@ -819,8 +817,8 @@ fn addRequests(cache_object: *runtime.Instance, handle: CacheHandle, requests: [
     stored_made = 0;
     defer op.release();
     // 5.6. Fetch each; its response checked, then its body read.
-    for (objects[0..made], 0..) |object, index| {
-        const fetched = interfaces.WindowOrWorkerGlobalScope.call_fetch(global, .{ .request = object }, webidl.Opt(dictionaries.RequestInit).notPassed()) catch |err| {
+    for (objects[0..made], 0..) |one, index| {
+        const fetched = interfaces.WindowOrWorkerGlobalScope.call_fetch(global, .{ .request = one.object }, webidl.Opt(dictionaries.RequestInit).notPassed()) catch |err| {
             op.failWith(err);
             break;
         };

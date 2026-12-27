@@ -5,18 +5,22 @@
 //! A node's one wrapper per agent lives in the node itself: its
 //! engine.NodeWrapperSlot (8 bytes of its NodeBase, reached only through
 //! runtime.lifetime.slotOf) holds a `v8::TracedReference<v8::Object>` - Blink's
-//! `ScriptWrappable::wrapper_` (a TraceWrapperV8Reference). The wrapper has no
-//! internal field: it points at a NodeAnchor on its agent's C++ heap through
-//! `v8::Object::Wrap` (v8_wrapper.cpp, "Node wrappers on the agent's C++
-//! heap"), which holds the slot. The slot's ADDRESS is still the handle every
-//! borrower of the node's wrapper gets (`wrapperOf`), read as P2's in-place
-//! Global was. A node wrapper never enters the WrapperCache.
+//! `ScriptWrappable::wrapper_` (a TraceWrapperV8Reference) - from the first
+//! collection on that finds the wrapper alive. Until then the slot leads to a
+//! word of the wrapper's anchor that has its address (young_nodes.zig). The
+//! wrapper has no internal field: it points at a NodeAnchor on its agent's C++
+//! heap through `v8::Object::Wrap` (v8_wrapper.cpp, "Node wrappers on the
+//! agent's C++ heap"), which holds the slot. The slot's ADDRESS is the handle
+//! every borrower of the node's wrapper gets (`wrapperOf`), read as P2's
+//! in-place Global was, whichever of the two it has. A node wrapper never
+//! enters the WrapperCache.
 //!
 //! - **Wrap** (`adopt`, from WrapperCache.set): the count first
 //!   (runtime.lifetime.wrapperAcquired), then the anchor, the Wrap, the slot
 //!   and the anchor registry (design 4.2). The binding's `box` holds the
 //!   wrapper strongly until `arm` disposes it - or, while the node has a
-//!   pending-activity keep, a root on its anchor holds it from `arm` on.
+//!   pending-activity keep, a root on its anchor holds it from `arm` on. Most
+//!   are made in fewer steps, with no box (plain_node_wrap.zig).
 //! - **Unwrap**: `Object::Unwrap` under the node anchors' tag, the anchor's
 //!   slot, the node (runtime.lifetime.targetOfSlot), its instance
 //!   (`instanceOfSlot`; design 4.3).
@@ -27,8 +31,9 @@
 //!   release recorded - no V8 call, no count change, no free. A
 //!   young-generation collection that drops an unmodified wrapper lets the
 //!   reference go itself, from its roots handler (v8_wrapper.cpp
-//!   NodeWrapperRootsHandler, plain_node_wrap.zig `dropped`), and records only
-//!   what may be the last hold of its node's tree.
+//!   NodeWrapperRootsHandler, plain_node_wrap.zig `dropped`; a young one's:
+//!   young_nodes.zig `judge`), and records only what may be the last hold of
+//!   its node's tree.
 //!   After the collection, at the agent's safe point (v8_wrapper.cpp
 //!   `runQueuedFinalizers`, never inside the collector: lane v8up's
 //!   finalizer queue, which the releases join where the collection records
@@ -99,13 +104,14 @@ const wrapper_trace_check = @import("adapter_options").wrapper_trace_check;
 pub const counts_live = @import("builtin").mode == .debug;
 
 /// engine.NodeWrapperSlot on V8: one `v8::TracedReference<v8::Object>`, whose
-/// one word this is.
+/// one word this is, or what reads as one.
 pub const NodeWrapperSlot = extern struct {
     /// The TracedReference's slot pointer (V8's `internal::Address*`, a
     /// TracedNode): null for a node with no wrapper in this agent. Written by
-    /// V8 (v8_NodeWrapper_Attach, v8_NodeWrapper_End), and by `collected`
-    /// alone in Zig - raw, in a collection's atomic pause, for a TracedNode V8
-    /// frees itself there.
+    /// V8 (v8_NodeWrapper_Attach, v8_NodeWrapper_End), and in Zig by
+    /// `collected` - raw, in a collection's atomic pause, for a TracedNode V8
+    /// frees itself there - and by young_nodes.zig, for a wrapper with no
+    /// TracedNode: the word of its anchor that has its address.
     handle: ?*anyopaque = null,
 
     pub const empty: NodeWrapperSlot = .{};
@@ -117,8 +123,8 @@ pub const NodeWrapperSlot = extern struct {
 
 /// The slot's wrapper as the `Global<Object>*` every borrower holds - the
 /// slot's own address, read as a Global is (v8_wrapper.cpp: a TracedReference
-/// and a Global are both one IndirectHandleBase word, and a borrower only
-/// reads it) - BORROWED, or null for an empty slot. Valid while the node
+/// and a Global are both one IndirectHandleBase word, a young wrapper's slot is
+/// as they are, and a borrower only reads it) - BORROWED, or null for an empty slot. Valid while the node
 /// lives and the slot is not emptied: take a reference of your own (a Local,
 /// a clone) before anything that can collect. Never disposed, armed or
 /// tagged.
@@ -219,10 +225,12 @@ pub const DroppedSlots = extern struct {
     }
 };
 
-/// The capacity `Registry.released` keeps after a drain empties it: P2 kept
-/// its high-water mark (24 B times the most wrappers one collection found)
-/// for the agent's life (design 7 P4, "From P2's measurements").
+/// The least capacity that `Registry.released` has behind a drain, and the most: half a megabyte (`Registry.shrinkReleased`).
 const released_floor = 64;
+const most_kept_released = 512 * 1024 / @sizeOf(Released);
+
+/// How many bytes of room the lists of an agent have when it is worth a turn of a resting loop to give them back (`hasRoomToGive`).
+const room_to_give = 64 * 1024;
 
 /// A node's pending-activity keeps (engine.keepPlatformObjectAlive), counted.
 const Keep = struct {
@@ -255,6 +263,12 @@ pub const Registry = struct {
     /// counted in Debug builds alone).
     left_in_place: u64 = 0,
     released: std.ArrayListUnmanaged(Released) = .empty,
+    /// The most that waited in it since a drain last left it empty, and how many the next collection is likely to write: as many as the last,
+    /// or an eighth less than before (`shrinkReleased`).
+    most_released: usize = 0,
+    released_need: usize = 0,
+    /// The wrappers that no collection has seen, which have no handle of V8's.
+    young: @import("young_nodes.zig").Young = .{},
     /// The young collection's under way (v8_Isolate_SetDroppedSlots).
     dropped_slots: DroppedSlots = .{},
     /// How many the last young collection dropped: what the next one's block
@@ -346,19 +360,27 @@ pub const Registry = struct {
     /// The dead wrapper's reference on `target`, `instance`'s counted object,
     /// waits for the agent's safe point (`drain`). Inside a collection.
     pub fn record(self: *Registry, target: *anyopaque, instance: *runtime.Instance) void {
-        self.released.append(self.allocator, .{
+        const len = self.released.items.len;
+        if (len == self.released.capacity) {
+            @branchHint(.unlikely);
+            self.expectDropped(@max(released_floor, len / 2, self.released_need -| len));
+            if (len == self.released.capacity) {
+                self.lost_releases += 1;
+                return;
+            }
+        }
+        self.released.appendAssumeCapacity(.{
             .target = target,
             .instance = instance,
             .generation = runtime.SlabAllocator.generationOf(instance),
-        }) catch {
-            self.lost_releases += 1;
-        };
+        });
     }
 
     /// Room in `released` for `more`. A list that grows by itself copies itself at each step, and Zig fills each block it
     /// gets and each it gives back: 200 bytes of memory were written for each of these 24, for a hundred thousand of them a
-    /// collection. Their number is known here, and the block is written once, by who has something to write.
-    fn reserveReleased(self: *Registry, more: usize) void {
+    /// collection. Here the block is written by who has something to write, and what is never written holds no memory. A young collection
+    /// knows how many there will be.
+    pub fn expectDropped(self: *Registry, more: usize) void {
         const len = self.released.items.len;
         if (self.released.capacity - len >= more) return;
         const block = rawSlice(Released, self.allocator, len + more) orelse return;
@@ -376,7 +398,7 @@ pub const Registry = struct {
         const block = dropped.block();
         const slots = dropped.taken();
         self.last_dropped = slots.len;
-        self.reserveReleased(slots.len);
+        self.expectDropped(slots.len);
         const before = self.released.items.len;
         for (slots, 0..) |slot, i| {
             // The nodes, and then their Instances, whose addresses the nodes say: each was last touched when it was made, tens
@@ -396,6 +418,7 @@ pub const Registry = struct {
     /// lets go of first, and then this one is the last (dom.refcount_teardown.releaseDead). No V8 call, no free.
     fn letStandingGo(self: *Registry, from: usize) void {
         const items = self.released.items;
+        self.most_released = @max(self.most_released, items.len);
         var to = from;
         for (items[from..], from..) |released, i| {
             if (items.len - i > 8) @prefetch(items[i + 8].target, .{ .rw = .write });
@@ -492,6 +515,7 @@ pub const Registry = struct {
     /// can run what wraps and collects, whose weak processing appends here.
     /// Whether it was a step, and those that are left wait for the next.
     fn letGoOf(self: *Registry, from: usize, until: usize, queue: ?*runtime.gc.DeferredTeardown, at: At) bool {
+        self.most_released = @max(self.most_released, self.released.items.len);
         const went = runtime.lifetime.releaseDead(self.released.items[from..until], &.{
             .queue = queue,
             .in_callback = at == .callback,
@@ -644,12 +668,44 @@ pub const Registry = struct {
         self.judged = .{ .fresh = fresh, .waiting = waiting, .callback = innermost };
     }
 
-    /// The list a drain emptied keeps a small capacity, not its high water.
+    /// The list that a drain emptied keeps its room, so that the next collection writes where this one did: with none, as it was until GitHub
+    /// #1417, its pages came from the system at each collection and went back behind it. As much as the page's collections need, and not the
+    /// high water, 24 bytes for each of the most wrappers that one collection ever found (design 7 P4); some find little between two that find
+    /// much, so a need is forgotten slowly. When the agent rests, all of it goes (`giveRoomBack`).
+    ///
+    /// Not a long one (`most_kept_released`). A page that makes three hundred thousand nodes from one full collection to the next has eight
+    /// megabytes of them, which are in use from that collection to the agent's next safe point, and would be held until the next. So they go,
+    /// and the next list is asked for in one piece as long as this one was (`record`), and not a block for each step in which it grows.
     fn shrinkReleased(self: *Registry) void {
-        if (self.released.items.len != 0 or self.released.capacity <= released_floor) return;
+        if (self.released.items.len != 0) return;
+        self.released_need = @max(self.most_released, self.released_need - self.released_need / 8);
+        self.most_released = 0;
+        const room = if (self.released_need > most_kept_released) released_floor else @max(released_floor, self.released_need);
+        if (self.released.capacity <= room * 4) return;
+        self.setReleasedRoom(room);
+    }
+
+    /// `released`, which is empty, has room for `room`.
+    fn setReleasedRoom(self: *Registry, room: usize) void {
         freeRaw(Released, self.allocator, self.released.allocatedSlice());
         self.released = .empty;
-        self.released.ensureTotalCapacityPrecise(self.allocator, released_floor) catch {};
+        // (Its pages are the system's until something is written there: `expectDropped`.)
+        const block = rawSlice(Released, self.allocator, room) orelse return;
+        self.released = .fromOwnedSlice(block);
+        self.released.items.len = 0;
+    }
+
+    /// Whether the lists of an agent that rests have room that is worth it.
+    pub fn hasRoomToGive(self: *const Registry) bool {
+        const released = if (self.released.items.len == 0) self.released.capacity else 0;
+        return released * @sizeOf(Released) + self.young.roomToGive() >= room_to_give;
+    }
+
+    /// The agent rests, or memory is short: its lists have no more room than what is in them needs, until a collection has more to write.
+    pub fn giveRoomBack(self: *Registry) void {
+        self.released_need = 0;
+        if (self.released.items.len == 0 and self.released.capacity > released_floor) self.setReleasedRoom(released_floor);
+        self.young.giveRoomBack(self.allocator);
     }
 
     /// Every node wrapper's reference goes, its anchor's slot cleared and the
@@ -664,14 +720,18 @@ pub const Registry = struct {
             if (entry.root) |root| ffi.v8_NodeWrapper_Unroot(root);
             entry.root = null;
         }
+        self.young.apart();
         ffi.v8_NodeWrappers_EndAll(self.isolate, self, &endedCallback);
+        self.young.ended();
         while (self.released.pop()) |released| releaseOne(released);
         @import("external_memory.zig").releasesDone(self.isolate);
         if (counts_live and self.live != 0) log.err("{d} node wrapper(s) still live after the agent's end", .{self.live});
     }
 
     fn deinit(self: *Registry) void {
-        self.released.deinit(self.allocator);
+        self.young.deinit(self.allocator);
+        freeRaw(Released, self.allocator, self.released.allocatedSlice());
+        self.released = .empty;
         self.keeps.deinit(self.allocator);
         self.visited.deinit(self.allocator);
         self.traced.deinit(self.allocator);
@@ -688,13 +748,13 @@ pub const Registry = struct {
 
 /// `n` of `T`, unwritten and unfilled (std.mem.Allocator.alloc fills what it answers, and `free` what it takes, in a build with
 /// safety on). Null without memory. For `freeRaw`.
-fn rawSlice(comptime T: type, allocator: std.mem.Allocator, n: usize) ?[]T {
+pub fn rawSlice(comptime T: type, allocator: std.mem.Allocator, n: usize) ?[]T {
     const bytes = std.math.mul(usize, n, @sizeOf(T)) catch return null;
     const block = allocator.rawAlloc(bytes, .of(T), @returnAddress()) orelse return null;
     return @as([*]T, @ptrCast(@alignCast(block)))[0..n];
 }
 
-fn freeRaw(comptime T: type, allocator: std.mem.Allocator, block: []T) void {
+pub fn freeRaw(comptime T: type, allocator: std.mem.Allocator, block: []T) void {
     if (block.len != 0) allocator.rawFree(std.mem.sliceAsBytes(block), .of(T), @returnAddress());
 }
 
@@ -761,6 +821,7 @@ fn ensureRegistry(isolate: *ffi.Isolate) error{ OutOfMemory, NoIsolateRecord }!*
     registry.* = .{ .isolate = isolate, .allocator = alloc, .holds = protocol_agents.teardownHoldsOf(isolate) };
     if (!ffi.v8_Isolate_SetNodeWrappers(isolate, registry, &collected, &plain_node_wrap.dropped, &drainCallback, &endCallback, &instanceOfSlotC)) return error.NoIsolateRecord;
     ffi.v8_Isolate_SetDroppedSlots(isolate, &registry.dropped_slots, &makeRoomForDropped, &judgeCallback);
+    registry.young.install(registry);
     _ = ffi.v8_Isolate_SetNodeWrapperTracing(isolate, &traceAnchor, &traceKeeps, &markedCallback, if (wrapper_trace_check) &checkWalk else null, &traceHolder);
     return registry;
 }
@@ -1061,6 +1122,7 @@ pub fn nodeDestroyed(instance: *runtime.Instance) void {
     if (isolate == null) log.err("a node wrapper ended with no isolate to sever it in", .{});
     // The last element may have been made by this one, a document.
     if (isolate) |i| plain_node_wrap.forgetMade(i);
+    if (registry) |r| r.young.apart();
     ffi.v8_NodeWrapper_End(isolate, @ptrCast(slot));
     if (registry) |r| {
         if (counts_live) r.live -= 1;
@@ -1398,6 +1460,12 @@ pub fn walkCountsOfCurrent() struct { walks: u64 = 0, visit_lookups: u64 = 0, ho
     const isolate = ffi.v8_Isolate_GetCurrent() orelse return .{};
     const registry = registryOf(isolate) orelse return .{};
     return .{ .walks = registry.walks, .visit_lookups = registry.visit_lookups, .holder_traces = registry.holder_traces, .check_failures = registry.trace_check_failures };
+}
+
+/// How many the current isolate's list of young wrappers has room for (engine.diagnosticCounters).
+pub fn youngPlacesOfCurrent() usize {
+    const isolate = ffi.v8_Isolate_GetCurrent() orelse return 0;
+    return (registryOf(isolate) orelse return 0).young.room;
 }
 
 /// engine.releaseNodeWrappers: `isolate`'s agent will run no more script.

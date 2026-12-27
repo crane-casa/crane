@@ -77,6 +77,9 @@ const StubHost = struct {
         _ = .{ self, tab };
         return false;
     }
+    pub fn postSessionMessageBesideDialogs(self: *StubHost, ctx: ?*anyopaque, run: RunFn, drop: DropFn) bool {
+        return self.post(ctx, run, drop);
+    }
     pub fn postSessionMessageUrgent(self: *StubHost, ctx: ?*anyopaque, run: RunFn, drop: DropFn) bool {
         return self.post(ctx, run, drop);
     }
@@ -95,6 +98,12 @@ const StubHost = struct {
 pub fn postSessionMessage(host: *BrowserHost, ctx: ?*anyopaque, run: RunFn, drop: DropFn) bool {
     if (comptime @hasDecl(BrowserHost, "postSessionMessage")) return host.postSessionMessage(ctx, run, drop);
     return host.post(ctx, run, drop);
+}
+
+/// `postSessionMessage` for a message that an open dialog does not hold up,
+/// for it asks nothing of the page (BrowserHost's of the same name).
+pub fn postSessionMessageBesideDialogs(host: *BrowserHost, ctx: ?*anyopaque, run: RunFn, drop: DropFn) bool {
+    return host.postSessionMessageBesideDialogs(ctx, run, drop);
 }
 
 /// `postSessionMessage` for a message that starts a navigation, which
@@ -189,6 +198,14 @@ pub fn closeTab(b: *Browser, tab: TabId, prompt_unload: bool) !void {
     // Today's traversable view (Browser.zig "The host's view of its
     // top-level traversables") closes without a prompt.
     return b.closeTraversable(tab);
+}
+
+/// Browser thread. The documents of `tab` are asked whether it may be closed
+/// (beforeunload), and that is all: false when they, or the client, want it to
+/// stay.
+pub fn asksToUnload(b: *Browser, tab: TabId) bool {
+    if (comptime @hasDecl(Browser, "asksToUnload")) return b.asksToUnload(tab);
+    return true;
 }
 
 /// Browser thread. Let a held tab's first navigation start

@@ -315,16 +315,19 @@ const Around = struct {
         return if (self.stylesHear()) self.document else null;
     }
 
-    /// Debug: no step changed what this says and returned that it did not act.
-    fn stands(self: *const Around) void {
+    /// Debug: no step changed what this says and returned that it did not act. `owed`: the parent's children changed steps are still to
+    /// run, once for all that comes and goes. What the links note for them (`use_ids_moved`) stands until then, and no longer.
+    fn stands(self: *const Around, owed: bool) void {
         if (!node_steps.auditingNow()) return;
         const document = self.document orelse return;
+        const now = document.documentBits().*;
         // What the static lists count on is no step's to say, and has changed where `listsHoldEach` was called.
         var seen = self.seen;
-        seen.tree_lists = document.documentBits().tree_lists;
-        seen.detached_tree_lists = document.documentBits().detached_tree_lists;
-        if (@as(u64, @bitCast(document.documentBits().*)) != @as(u64, @bitCast(seen)))
-            invariant.fail(@src(), "a step gave the document a fact it had not (NodeBase.DocumentBits) and returned that it did not act: the steps after it were not asked for it");
+        seen.tree_lists = now.tree_lists;
+        seen.detached_tree_lists = now.detached_tree_lists;
+        seen.use_ids_moved = now.use_ids_moved and (owed or seen.use_ids_moved);
+        inline for (comptime std.meta.fieldNames(NodeBase.DocumentBits)) |name| if (@field(now, name) != @field(seen, name))
+            invariant.fail(@src(), "a step changed " ++ name ++ " of the document (NodeBase.DocumentBits) and returned that it did not act: the steps after it were not asked for it");
     }
 };
 
@@ -1537,7 +1540,7 @@ fn insertWithBuffer(
     // Step 9: Run the children changed steps for parent - for a clone's detached copies the clone's
     // own, after the parent's last child (childrenCopied).
     if (steps != .cloned_detached) {
-        if (node_steps.runChildrenChangedIn(parent_node, .inserted, around.seen)) post_connection_due = true else around.stands();
+        if (node_steps.runChildrenChangedIn(parent_node, .inserted, around.seen)) post_connection_due = true else around.stands(false);
     }
 
     // Steps 10-12: Post-connection steps
@@ -2001,11 +2004,12 @@ fn dropChildren(parent: *NodeBase, replacement: ?*NodeBase) DOMException!bool {
         }
         unlinkRemoved(child, parent, &around, if (styles) |*list| list else null, .dropped);
         if (asks.keyed) leaveMaps(child, parent);
-        if (node_steps.auditingNow()) auditDropped(child, parent, connected, &around);
+        if (node_steps.auditingNow()) auditDropped(child, parent, connected, children == .quiet, &around);
         dropped.take(child, weight, document.counts);
     }
     if (acted) around = .of(parent);
     if (children == .quiet) runQuietSteps(parent, .removed, &around);
+    if (node_steps.auditingNow()) around.stands(false);
     if (refcount.treeChecksOn()) refcount.checkAround(parent);
     return true;
 }
@@ -2079,7 +2083,7 @@ fn markConnected(root: *NodeBase, end: ?*const NodeBase, connected: bool) void {
 
 /// Debug: every step of "remove" that `dropChildren` left out for `child` finds nothing to do. (The form owners' is not run:
 /// what it would do is what the tests of a kept form owner look for.)
-fn auditDropped(child: *NodeBase, parent: *NodeBase, parent_connected: bool, around: *const Around) void {
+fn auditDropped(child: *NodeBase, parent: *NodeBase, parent_connected: bool, owed: bool, around: *const Around) void {
     removingSlotSteps(child, parent, around);
     var node: ?*NodeBase = child;
     while (node) |current| : (node = nextLightInTree(current, child)) {
@@ -2087,7 +2091,7 @@ fn auditDropped(child: *NodeBase, parent: *NodeBase, parent_connected: bool, aro
         // A style that went with its element was marked removed: the one step that acts, on nothing anybody has.
         invariant.assert(!acted or current.child_facts.styled, @src());
     }
-    around.stands();
+    around.stands(owed);
 }
 
 /// `root`'s subtree, just unlinked from `parent`, leaves its tree scope's maps.
@@ -2510,7 +2514,7 @@ fn removeHeldMoving(
     }
 
     // Step 17: Run the children changed steps for parent
-    if (node_steps.runChildrenChangedIn(parent_node, .removed, around.seen)) around = .of(parent_node) else around.stands();
+    if (node_steps.runChildrenChangedIn(parent_node, .removed, around.seen)) around = .of(parent_node) else around.stands(false);
 
     if (refcount.treeChecksOn()) {
         refcount.checkAround(@ptrCast(parent));
@@ -2672,7 +2676,7 @@ const Coming = struct {
             _ = node_steps.runChildrenChanged(parent, .inserted);
         } else {
             if (self.children == .quiet) runQuietSteps(parent, .inserted, around);
-            if (node_steps.auditingNow()) auditInserted(node, parent, self.children, around);
+            if (node_steps.auditingNow()) auditInserted(node, parent, self.children, false, around);
         }
         if (self.customs) oweReactions(node, .connected);
         if (refcount.treeChecksOn()) refcount.checkAround(parent);
@@ -2758,7 +2762,7 @@ const Going = struct {
         if (self.own == .quiet) _ = if (self.leaf) node_steps.runRemovingFor(node, parent, self.attributes, around.seen) else runRemovingStepsOf(node, parent, around);
         if (self.children == .quiet and !self.another_comes) runQuietSteps(parent, .removed, around);
         if (self.customs) oweReactions(node, .disconnected);
-        if (node_steps.auditingNow()) auditRemoved(node, parent, self.own, self.children, around);
+        if (node_steps.auditingNow()) auditRemoved(node, parent, self.own, self.children, self.another_comes, around);
         if (refcount.treeChecksOn()) {
             refcount.checkAround(parent);
             refcount.checkAround(node);
@@ -3181,7 +3185,7 @@ fn placeNodes(nodes: []const *NodeBase, parent: *NodeBase, child: ?*NodeBase, co
             acted = true;
             around = .of(parent);
             if (styles != null) styles = stylesOf(parent, &around);
-        } else if (node_steps.auditingNow()) auditInserted(node, parent, .quiet, &around);
+        } else if (node_steps.auditingNow()) auditInserted(node, parent, .quiet, children == .quiet, &around);
     }
     // Step 9.
     if (nodes.len != 0) {
@@ -3190,6 +3194,7 @@ fn placeNodes(nodes: []const *NodeBase, parent: *NodeBase, child: ?*NodeBase, co
             _ = node_steps.runChildrenChanged(parent, .inserted);
         } else if (children == .quiet) {
             runQuietSteps(parent, .inserted, &around);
+            if (node_steps.auditingNow()) around.stands(false);
         } else if (node_steps.auditingNow()) invariant.assert(!node_steps.runChildrenChangedIn(parent, .inserted, around.seen), @src());
     }
     if (read.customs) for (nodes) |node| oweReactions(node, .connected);
@@ -3310,7 +3315,7 @@ fn insertChildrenWith(buffer: *[most_direct_nodes]*NodeBase, fragment: *NodeBase
         if (inspector_probes.active()) inspector_probes.willRemoveDOMNode(node);
         unlinkRemoved(node, fragment, &within, null, .remover);
         if (left == .quiet) runQuietSteps(fragment, .removed, &within);
-        if (node_steps.auditingNow()) auditRemoved(node, fragment, .none, left, &within);
+        if (node_steps.auditingNow()) auditRemoved(node, fragment, .none, left, false, &within);
     }
     if (left == .quiet) {
         // What a step has just given the old document goes along like every other fact.
@@ -3656,7 +3661,7 @@ fn putText(parent: *NodeBase, place: *const TextPlace, text: *NodeBase) void {
         leftTree(old, parent);
         leafLeaves(old, parent, .none);
         if (place.children == .quiet and !node_steps.oneChildrenRunDoes(parent)) runQuietSteps(parent, .removed, around);
-        if (node_steps.auditingNow()) auditRemoved(old, parent, .none, place.children, around);
+        if (node_steps.auditingNow()) auditRemoved(old, parent, .none, place.children, place.children == .quiet and node_steps.oneChildrenRunDoes(parent), around);
         if (refcount.treeChecksOn()) refcount.checkAround(old);
     }
     invariant.assert(around.isNamedBy(text) and text.parent_node == null, @src());
@@ -3672,7 +3677,7 @@ fn putText(parent: *NodeBase, place: *const TextPlace, text: *NodeBase) void {
     leafJoins(text, parent, connected, .none);
     if (inspector_probes.active()) inspector_probes.didInsertDOMNode(text);
     if (place.children == .quiet) runQuietSteps(parent, .inserted, around);
-    if (node_steps.auditingNow()) auditInserted(text, parent, place.children, around);
+    if (node_steps.auditingNow()) auditInserted(text, parent, place.children, false, around);
     if (refcount.treeChecksOn()) refcount.checkAround(parent);
 }
 
@@ -3699,7 +3704,7 @@ pub fn setDataDirectly(node: *NodeBase, string: anytype) error{AskGeneric}!void 
     if (inspector_probes.active()) inspector_probes.characterDataModified(instance);
     if (node_steps.auditingNow()) {
         if (node.parent_node) |parent| if (children == .none) invariant.assert(!node_steps.runChildrenChangedIn(parent, .replaced_data, around.seen), @src());
-        around.stands();
+        around.stands(false);
     }
 }
 
@@ -3716,7 +3721,7 @@ fn putString(parent: *NodeBase, place: *const TextPlace, string: anytype) error{
     if (place.children == .quiet) runQuietSteps(parent, .inserted, around);
     if (node_steps.auditingNow()) {
         if (place.children == .none) invariant.assert(!node_steps.runChildrenChangedIn(parent, .inserted, around.seen), @src());
-        around.stands();
+        around.stands(false);
     }
 }
 
@@ -3855,8 +3860,8 @@ const CountedRange = struct {
     }
 };
 
-/// Debug: every step of "insert" that a direct insertion left out finds nothing to do.
-fn auditInserted(node: *NodeBase, parent: *NodeBase, children: node_steps.Telling, around: *const Around) void {
+/// Debug: every step of "insert" that a direct insertion left out finds nothing to do. `owed`: as `Around.stands` has it.
+fn auditInserted(node: *NodeBase, parent: *NodeBase, children: node_steps.Telling, owed: bool, around: *const Around) void {
     // "Insert" steps 7.4 to 7.6, where the document says that no slot is there. The agents were told.
     if (!around.seen.shadow_trees_seen) insertionSlotSteps(node, parent, around);
     var walk: tree_helpers.ShadowIncludingWalk = .init(node);
@@ -3867,16 +3872,16 @@ fn auditInserted(node: *NodeBase, parent: *NodeBase, children: node_steps.Tellin
     }
     formSubtreeMovedIn(around.seen.form_owners_seen, node, null, parent);
     if (children == .none) invariant.assert(!node_steps.runChildrenChangedIn(parent, .inserted, around.seen), @src());
-    around.stands();
+    around.stands(owed);
 }
 
-/// Debug: every step of "remove" that a direct removal left out finds nothing to do.
-fn auditRemoved(node: *NodeBase, parent: *NodeBase, own: node_steps.Telling, children: node_steps.Telling, around: *const Around) void {
+/// Debug: every step of "remove" that a direct removal left out finds nothing to do. `owed`: as `Around.stands` has it.
+fn auditRemoved(node: *NodeBase, parent: *NodeBase, own: node_steps.Telling, children: node_steps.Telling, owed: bool, around: *const Around) void {
     formSubtreeMovedIn(around.seen.form_owners_seen, node, parent, null);
     if (!around.seen.shadow_trees_seen) removingSlotSteps(node, parent, around);
     if (own == .none) invariant.assert(!runRemovingStepsOf(node, parent, around), @src());
     if (children == .none) invariant.assert(!node_steps.runChildrenChangedIn(parent, .removed, around.seen), @src());
-    around.stands();
+    around.stands(owed);
 }
 
 // ============================================================================

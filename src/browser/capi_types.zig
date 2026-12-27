@@ -36,6 +36,7 @@ pub const Status = enum(c_int) {
     /// crane_tab_close with prompt_unload: the page's beforeunload prompt
     /// was answered "stay", and the tab stays open (GitHub #538).
     close_canceled = 13,
+    profile_too_new = 14,
 };
 
 pub const Readiness = enum(c_int) { none = 0, interactive = 1, complete = 2 };
@@ -175,8 +176,9 @@ pub const BrowserOptions = extern struct {
     struct_size: u32,
     /// The Browser's profile directory (BrowserConfig.profile_dir): its
     /// stores persist there, and the Browser holds it for its life - a
-    /// second live Browser on it is CRANE_ERR_PROFILE_IN_USE. NULL: in
-    /// memory, nothing written to disk.
+    /// second live Browser on it is CRANE_ERR_PROFILE_IN_USE. One that a newer
+    /// Crane used, in a form that this one does not know, is
+    /// CRANE_ERR_PROFILE_TOO_NEW. NULL: in memory, nothing written to disk.
     profile_dir: ?[*:0]const u8 = null,
     user_agent: ?[*:0]const u8 = null,
     proxy: ?*const Proxy = null,

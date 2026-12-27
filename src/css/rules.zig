@@ -23,6 +23,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const wtf8 = @import("infra").wtf8;
 const Allocator = std.mem.Allocator;
 const tokenizer = @import("tokenizer.zig");
 const Tokenizer = tokenizer.Tokenizer;
@@ -1821,14 +1822,10 @@ const Serializer = struct {
         const a = self.allocator;
         const decoded = try tokenizer.decode(a, raw);
         defer a.free(decoded);
-        const view = std.unicode.Utf8View.init(decoded) catch {
-            try self.out.appendSlice(a, decoded);
-            return;
-        };
-        var it = view.iterator();
+        var it = wtf8.codePoints(decoded);
         var index: usize = 0;
         var first: u21 = 0;
-        while (it.nextCodepoint()) |c| : (index += 1) {
+        while (it.next()) |c| : (index += 1) {
             if (index == 0) first = c;
             if (c == 0) {
                 try self.out.appendSlice(a, "\u{FFFD}");
@@ -1855,13 +1852,8 @@ const Serializer = struct {
         const text = try tokenizer.decode(a, raw);
         defer a.free(text);
         try self.out.append(a, '"');
-        const view = std.unicode.Utf8View.init(text) catch {
-            try self.out.appendSlice(a, text);
-            try self.out.append(a, '"');
-            return;
-        };
-        var it = view.iterator();
-        while (it.nextCodepoint()) |c| {
+        var it = wtf8.codePoints(text);
+        while (it.next()) |c| {
             if (c == 0) {
                 try self.out.appendSlice(a, "\u{FFFD}");
             } else if ((c >= 0x1 and c <= 0x1F) or c == 0x7F) {

@@ -258,6 +258,41 @@ test "a grid container says its tracks, their lines and its areas, an item where
     }
 }
 
+test "a box says how many columns what is in it is in and how wide they are, and any box what it asks of a break between two (CSS Multicol 1 3, 7; CSS Fragmentation 3 3; GitHub #1372)" {
+    const page = try Page.open("<!DOCTYPE html><div id=c style=\"columns: 100px 3; column-gap: 7px; column-fill: auto; orphans: 3; widows: 4\">" ++
+        "<p id=p style=\"break-before: column; break-after: avoid; break-inside: avoid; column-span: all\">x</p>" ++
+        "<p id=q style=\"break-before: always; page-break-after: always; page-break-inside: avoid\">x</p>" ++
+        "<p id=r style=\"break-before: avoid-column; break-after: avoid-page; break-inside: avoid-page\">x</p></div>" ++
+        "<div id=n style=\"column-width: 2em; font-size: 20px\"></div><div id=m style=\"column-count: 0; column-gap: 5px\"></div>");
+    defer page.close();
+    const Length = platform.LayoutLength;
+    const container = try page.style(try page.id("c"));
+    try testing.expectEqual([2]f64{ 3, 100 }, [2]f64{ @floatFromInt(container.column_count), container.column_width });
+    try testing.expectEqual(Length.fixed(7), container.column_gap);
+    try testing.expect(container.column_fill_auto and !container.column_span and !container.avoids_break);
+    const paragraph = try page.style(try page.id("p"));
+    try testing.expectEqual([2]platform.LayoutStyle.ColumnBreak{ .always, .avoid }, [2]platform.LayoutStyle.ColumnBreak{ paragraph.break_before, paragraph.break_after });
+    try testing.expect(paragraph.avoids_break and paragraph.column_span);
+    // The two are inherited, and nothing else is.
+    try testing.expectEqual([2]u16{ 3, 4 }, [2]u16{ paragraph.orphans, paragraph.widows });
+    try testing.expect(paragraph.column_count == 0 and std.math.isNan(paragraph.column_width) and !paragraph.column_fill_auto);
+    // A break of pages is none of columns, but one of all types is, and one that is not wanted anywhere (CSS Fragmentation 4 3.1).
+    const pages = try page.style(try page.id("q"));
+    try testing.expectEqual([2]platform.LayoutStyle.ColumnBreak{ .always, .auto }, [2]platform.LayoutStyle.ColumnBreak{ pages.break_before, pages.break_after });
+    try testing.expect(pages.avoids_break);
+    const by_type = try page.style(try page.id("r"));
+    try testing.expectEqual([2]platform.LayoutStyle.ColumnBreak{ .avoid, .auto }, [2]platform.LayoutStyle.ColumnBreak{ by_type.break_before, by_type.break_after });
+    try testing.expect(!by_type.avoids_break);
+    // `normal` is 1em between columns; and none of these is in a box that says nothing.
+    const by_width = try page.style(try page.id("n"));
+    try testing.expectEqual(@as(u32, 0), by_width.column_count);
+    try testing.expectEqual(@as(f64, 40), by_width.column_width);
+    try testing.expectEqual(Length.fixed(20), by_width.column_gap);
+    const none = try page.style(try page.id("m"));
+    try testing.expect(none.column_count == 0 and std.math.isNan(none.column_width));
+    try testing.expectEqual([2]u16{ 2, 2 }, [2]u16{ none.orphans, none.widows });
+}
+
 test "the revision's tree part moves with a mutation, its document part with a style sheet that reaches all of it, neither with a read" {
     const page = try Page.open("<!doctype html><body><div id=t>x</div></body>");
     defer page.close();

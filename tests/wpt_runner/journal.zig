@@ -256,6 +256,13 @@ pub const Record = struct {
     /// gate not having run (build_compare.zig `HeapRungs`).
     heap_rung: ?HeapRung = null,
 
+    /// How many files at once, of all the runs on the host, could have the
+    /// test server hand their pages' messages about while this one ran
+    /// (server_share.zig, `--server-places`); 0: as many as there were. Null
+    /// in journals written before the field, when it was as many as there
+    /// were. `Journal.record` stamps its own number on a record that has none.
+    server_places: ?u32 = null,
+
     /// True when the file ran in crashtest mode (`MANIFEST.json` `items.crashtest`,
     /// `wpt_browser.zig` `runCrashtest`): it has no subtests, so `status == .ok`
     /// with `passed == 0` is a full pass and does not trigger `--retry-failures`.
@@ -432,6 +439,7 @@ pub fn writeRecord(w: *std.Io.Writer, rec: Record) !void {
     }
     if (rec.build) |b| try w.print(",\"build\":\"{s}\"", .{b.toString()});
     if (rec.heap_rung) |r| try w.print(",\"heap_rung\":\"{t}\"", .{r});
+    if (rec.server_places) |n| try w.print(",\"server_places\":{d}", .{n});
     if (rec.crashtest) try w.writeAll(",\"crashtest\":true");
     if (rec.retry_skipped) try w.print(",\"retry_skipped\":\"{s}\"", .{retry_skipped_marker});
     if (rec.retry) |r| {
@@ -455,6 +463,8 @@ pub const Journal = struct {
     /// The build this process is (`Build`), stamped on every record that
     /// names none - the supervisor's CRASH and TIMEOUT records included.
     build: ?Build = null,
+    /// This run's `Record.server_places`, stamped the same way.
+    server_places: ?u32 = null,
 
     /// Start a fresh journal, discarding any previous run at this path.
     pub fn create(allocator: Allocator, path: []const u8) !Journal {
@@ -512,6 +522,7 @@ pub const Journal = struct {
         self.line.clearRetainingCapacity();
         var stamped = rec;
         if (stamped.build == null) stamped.build = self.build;
+        if (stamped.server_places == null) stamped.server_places = self.server_places;
         try writeRecord(&self.line.writer, stamped);
         try self.file.writeStreamingAll(host.io(), self.line.written());
     }
@@ -711,6 +722,10 @@ pub fn parseLines(allocator: Allocator, bytes: []const u8) !Log {
             },
             .heap_rung = switch (obj.get("heap_rung") orelse .null) {
                 .string => |r| HeapRung.fromString(r),
+                else => null,
+            },
+            .server_places = switch (obj.get("server_places") orelse .null) {
+                .integer => |n| std.math.cast(u32, n),
                 else => null,
             },
         });
@@ -1461,6 +1476,32 @@ test "a journal stamps its build on every record it writes, the supervisor's CRA
     var log = try read(allocator, path);
     defer log.deinit();
     for (log.records) |rec| try std.testing.expectEqual(@as(?Build, .bug_finding), rec.build);
+}
+
+test "a run's journal says how many files at once could send by the test server (GitHub #1580)" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir_path = try tmp.dir.realPathFileAlloc(std.testing.io, ".", allocator);
+    defer allocator.free(dir_path);
+    const path = try std.fs.path.join(allocator, &.{ dir_path, "run.jsonl" });
+    defer allocator.free(path);
+    {
+        var j = try Journal.create(allocator, path);
+        defer j.deinit();
+        // The supervisor's own record, and one from before the field.
+        try j.record(.{ .index = 0, .path = "a.html", .status = .crash });
+        j.server_places = 0;
+        try j.record(.{ .index = 1, .path = "b.html", .status = .ok });
+        j.server_places = 12;
+        try j.record(.{ .index = 2, .path = "c.html", .status = .ok });
+        // A record of another run, read and written again (the merge of the runners' journals), keeps its own.
+        try j.record(.{ .index = 3, .path = "d.html", .status = .ok, .server_places = 6 });
+    }
+    var log = try read(allocator, path);
+    defer log.deinit();
+    try std.testing.expectEqual(@as(usize, 4), log.records.len);
+    for (log.records, [_]?u32{ null, 0, 12, 6 }) |rec, places| try std.testing.expectEqual(places, rec.server_places);
 }
 
 test "a build's wire name is the one build_mode.zig gives it" {

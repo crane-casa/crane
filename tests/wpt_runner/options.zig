@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const config = @import("config.zig");
+const server_share = @import("server_share.zig");
 const stall_watchdog = @import("stall_watchdog.zig");
 
 /// Command-line options
@@ -151,6 +152,10 @@ pub const Options = struct {
     /// a fresh one; 0, the default, is no limit (a child runs until the queue
     /// is drained or it dies).
     files_per_runner: usize = 0,
+    /// `--server-places=N`: how many files at once, of all the runs on the
+    /// host, have the test server hand their messages about
+    /// (server_share.zig); 0: as many as there are.
+    server_places: u32 = server_share.places,
     /// `--capabilities`: print what this runner supports and exit, so a script
     /// can tell a runner with the shared queue from a frozen one without it.
     capabilities: bool = false,
@@ -310,6 +315,9 @@ pub const ChildRun = struct {
     /// A child of the shared queue; null for a static child (a repeat
     /// series, whose runner may be a frozen one that knows no queue).
     queue: ?Queue = null,
+    /// Whether the child is this very runner, which knows every option that
+    /// this one does. A child of the shared queue always is.
+    this_runner: bool = false,
 
     pub const Queue = struct { path: []const u8, runner: u32, spawn: u32 };
 };
@@ -318,7 +326,8 @@ pub const ChildRun = struct {
 /// options every runner's child has always taken (a frozen runner from before
 /// `--repeat` runs as a repeat child); a child of the shared queue adds its
 /// queue, runner and spawn, and the run's `--stop-file` and
-/// `--files-per-runner`. Neither gets the supervisor's own: no `--parallel`,
+/// `--files-per-runner`. A child that is this very runner has the run's
+/// `--server-places`. Neither gets the supervisor's own: no `--parallel`,
 /// `--repeat*`, `--load`, `--retry-failures`, `--resume`, and never the
 /// supervisor's `--journal=` - the child's journal is `run.journal`. Strings
 /// are allocated in `arena`.
@@ -344,6 +353,7 @@ pub fn childArgv(arena: std.mem.Allocator, options: Options, run: ChildRun) ![]c
         if (options.handle_baseline) |p| try argv.append(arena, try std.fmt.allocPrint(arena, "--handle-baseline={s}", .{p}));
         if (options.files_per_runner > 0) try argv.append(arena, try std.fmt.allocPrint(arena, "--files-per-runner={d}", .{options.files_per_runner}));
     }
+    if ((run.queue != null or run.this_runner) and options.server_places != server_share.places) try argv.append(arena, try std.fmt.allocPrint(arena, "--server-places={d}", .{options.server_places}));
     return argv.toOwnedSlice(arena);
 }
 
@@ -460,6 +470,8 @@ pub fn parseArgsDiagnosed(allocator: std.mem.Allocator, args: []const []const u8
             options.resume_run = true;
         } else if (std.mem.startsWith(u8, arg, "--files-per-runner=")) {
             options.files_per_runner = std.fmt.parseInt(usize, arg["--files-per-runner=".len..], 10) catch 0;
+        } else if (std.mem.startsWith(u8, arg, "--server-places=")) {
+            options.server_places = std.fmt.parseInt(u32, arg["--server-places=".len..], 10) catch server_share.places;
         } else if (std.mem.eql(u8, arg, "--capabilities")) {
             options.capabilities = true;
         } else if (std.mem.startsWith(u8, arg, "-")) {
@@ -1045,7 +1057,7 @@ test "the shared queue's options: a child's queue, runner and spawn; the stop fi
 
 test "a queue child's command line names its queue, runner, spawn, stop file and file limit; a static child's (a frozen runner's) does not" {
     const testing = std.testing;
-    var options = try parseArgs(testing.allocator, &.{ "--parallel=5", "--resume", "--stop-file=o/STOP", "--files-per-runner=40", "--quiet" });
+    var options = try parseArgs(testing.allocator, &.{ "--parallel=5", "--resume", "--stop-file=o/STOP", "--files-per-runner=40", "--server-places=0", "--quiet" });
     defer options.deinit();
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -1059,7 +1071,7 @@ test "a queue child's command line names its queue, runner, spawn, stop file and
         .heartbeat = "o/journal.shard2.jsonl.heartbeat",
         .queue = .{ .path = "o/queue.txt", .runner = 2, .spawn = 7 },
     });
-    const want = [_][]const u8{ "--queue=o/queue.txt", "--runner=2", "--spawn=7", "--stop-file=o/STOP", "--files-per-runner=40" };
+    const want = [_][]const u8{ "--queue=o/queue.txt", "--runner=2", "--spawn=7", "--stop-file=o/STOP", "--server-places=0", "--files-per-runner=40" };
     for (want) |w| {
         const found = for (queued) |arg| {
             if (std.mem.eql(u8, arg, w)) break true;
@@ -1073,6 +1085,10 @@ test "a queue child's command line names its queue, runner, spawn, stop file and
     // knows none of the queue's options - gets the old command line exactly.
     const static = try childArgv(arena.allocator(), options, .{ .exe = "r", .worklist = "w", .start_index = 0, .journal = "j", .output_dir = "o", .heartbeat = "h" });
     try testing.expectEqual(@as(usize, 8), static.len);
+    // One that is this very runner has the run's places at the test server too.
+    const own = try childArgv(arena.allocator(), options, .{ .exe = "r", .worklist = "w", .start_index = 0, .journal = "j", .output_dir = "o", .heartbeat = "h", .this_runner = true });
+    try testing.expectEqual(@as(usize, 9), own.len);
+    try testing.expectEqualStrings("--server-places=0", own[8]);
 }
 
 test "a queue child names its report after its runner's journal and its spawn: a runner's children do not overwrite each other's" {

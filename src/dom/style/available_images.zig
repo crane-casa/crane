@@ -68,19 +68,10 @@ const image_limits: platform.ImageLimits = .{ .max_dimension = 1 << 15, .max_pix
 /// The response ends with this: the image has its body's bytes, and no copy
 /// of them, a photograph's being megabytes.
 pub fn decodeResponse(response: *const fetch.internal.InternalResponse, element: *runtime.Instance) ?*Image {
-    if (platform.capabilities.image_decoding == .unsupported) return null;
-    if (response.response_type == .@"error") return null;
-    const body = response.body orelse return null;
     const allocator = runtime.allocatorOf(element);
-    var supplied = fetch.internal.mime.extractMimeType(allocator, &response.header_list) catch return null;
-    defer if (supplied) |*mime| mime.deinit();
-    // MIME Sniffing §5.2: inspect at most the resource header (1445 bytes).
-    const header = body.getBytes()[0..@min(body.getBytes().len, 1445)];
-    var computed = (mimesniff.sniffInImageContext(allocator, supplied, header) catch return null) orelse return null;
-    defer computed.deinit();
-    const mime = mimesniff.serializeMimeTypeToBytes(allocator, computed) catch return null;
+    const mime, const size = readHeader(response, allocator) orelse return null;
     defer allocator.free(mime);
-    const size = platform.decodeImageMetadata(platform.Str.from(mime), platform.Bytes.from(body.getBytes()), image_limits) catch return null;
+    const body = response.body.?;
     const encoded = if (runtime.isScopeAllocator(element, body.allocator)) taken: {
         const bytes = body.takeBytes() catch return null;
         break :taken Encoded.of(allocator, bytes, mime) catch {
@@ -98,9 +89,47 @@ pub fn decodeResponse(response: *const fetch.internal.InternalResponse, element:
         .encoded = encoded,
         // HTML decode() step 2.3: "decoding does not need to be performed
         // for this image (for example because it is a vector graphic)".
-        .vector = std.mem.eql(u8, essenceOf(mime), "image/svg+xml"),
+        .vector = isVector(mime),
         .memory = &runtime.BrowserScope.ofInstance(element).dom_memory,
     }) catch null;
+}
+
+/// The type of the image that `response` brought, as MIME Sniffing determines it, OWNED, and what the platform reads in its header; null where it
+/// brought none that the platform can decode.
+fn readHeader(response: *const fetch.internal.InternalResponse, allocator: Allocator) ?struct { []const u8, platform.ImageMetadata } {
+    if (platform.capabilities.image_decoding == .unsupported) return null;
+    if (response.response_type == .@"error") return null;
+    const body = response.body orelse return null;
+    var supplied = fetch.internal.mime.extractMimeType(allocator, &response.header_list) catch return null;
+    defer if (supplied) |*mime| mime.deinit();
+    // MIME Sniffing §5.2: inspect at most the resource header (1445 bytes).
+    const header = body.getBytes()[0..@min(body.getBytes().len, 1445)];
+    var computed = (mimesniff.sniffInImageContext(allocator, supplied, header) catch return null) orelse return null;
+    defer computed.deinit();
+    const mime = mimesniff.serializeMimeTypeToBytes(allocator, computed) catch return null;
+    const size = platform.decodeImageMetadata(platform.Str.from(mime), platform.Bytes.from(body.getBytes()), image_limits) catch {
+        allocator.free(mime);
+        return null;
+    };
+    return .{ mime, size };
+}
+
+/// How large an image is, for who keeps nothing else of it.
+pub const Size = struct {
+    metadata: platform.ImageMetadata,
+    /// An SVG: no resolution of a raster is its natural one.
+    vector: bool,
+};
+
+/// How large the image is that `response` brought (`decodeResponse`); null where there is none.
+pub fn sizeOfResponse(response: *const fetch.internal.InternalResponse, allocator: Allocator) ?Size {
+    const mime, const metadata = readHeader(response, allocator) orelse return null;
+    defer allocator.free(mime);
+    return .{ .metadata = metadata, .vector = isVector(mime) };
+}
+
+fn isVector(mime: []const u8) bool {
+    return std.mem.eql(u8, essenceOf(mime), "image/svg+xml");
 }
 
 /// A MIME type's type and subtype (Crane passes a serialized MIME type).
@@ -671,9 +700,10 @@ pub const Loader = struct {
         initiator: fetch.internal.InitiatorType,
         cors: CorsSetting = .none,
         referrer_policy: fetch.internal.ReferrerPolicy = .empty,
-        /// HTML image buttons return without replacing their image for an
-        /// empty or unparsable src. SVG ImageLoader replaces it and reports
-        /// an asynchronous error (SVG 2 §16.1.7 invalid references).
+        /// What an address that cannot be parsed does besides taking the
+        /// image away: nothing for an image button and a poster frame. SVG
+        /// ImageLoader reports an asynchronous error (SVG 2 §16.1.7 invalid
+        /// references).
         invalid_source: enum { ignore, queue_error } = .ignore,
         /// Fire load or error at the element when the image is in. A video's
         /// poster frame fires neither (HTML 4.8.9 "determine the element's
@@ -811,6 +841,13 @@ pub const Loader = struct {
                 if (self.image) |old| old.release();
                 self.image = null;
                 self.queueOutcome(null);
+            } else if (self.forget()) {
+                // The element names no image any more, so it shows none (GitHub #1641). HTML says it of a video ("If url is failure, then
+                // return. There is no poster frame.") and of an img, whose request is broken then; of an image button it says only what is
+                // fetched. Its old picture would stand for an address that the page has taken back, and nothing would ever take it away:
+                // so the button has its text, as one that never had a picture. Chrome 160 and Firefox 162 show none of the three; Safari
+                // 27.3 goes on showing each of them.
+                if (self.changed) |changed| changed(self.element);
             }
             return;
         };

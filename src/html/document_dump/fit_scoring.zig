@@ -73,7 +73,7 @@ pub const Scorer = struct {
     pub fn init(allocator: Allocator, root: *NodeBase, styles: *dom.style.engine.TreeStyleReader) !Scorer {
         var self: Scorer = .{};
         errdefer self.deinit(allocator);
-        var open: std.ArrayList(struct { node: *NodeBase, stats: Stats, link: bool }) = .empty;
+        var open: std.ArrayList(struct { node: *NodeBase, stats: Stats, link: bool, shown: bool = true }) = .empty;
         defer open.deinit(allocator);
         var links_open: u32 = 0;
         var walk = flat_tree.Walk.init(allocator, root);
@@ -86,13 +86,14 @@ pub const Scorer = struct {
                     try open.append(allocator, .{ .node = node, .stats = .{}, .link = false });
                     continue;
                 };
-                const hidden = invisible(styles, element);
-                if (hidden) walk.skip();
+                const seen = seenOf(styles, element);
+                if (seen == .nothing) walk.skip();
                 const link = isLink(element);
                 if (link) links_open += 1;
-                try open.append(allocator, .{ .node = node, .stats = .{}, .link = link });
+                try open.append(allocator, .{ .node = node, .stats = .{}, .link = link, .shown = seen == .whole });
             },
             .text => |node| {
+                if (open.items.len > 0 and !open.items[open.items.len - 1].shown) continue;
                 const element = instanceOf(node) orelse continue;
                 const data = dom.character_data.dataOf(element) orelse continue;
                 var n: u32 = 0;
@@ -173,21 +174,24 @@ fn isLink(element: *runtime.Instance) bool {
     return dom.element_data.hasAttribute(data, "href");
 }
 
-/// What counts no text: the elements every mode leaves out, `aria-hidden`,
-/// and computed `display: none` or `visibility: hidden | collapse`
-/// (markdown.zig's own rules).
-fn invisible(styles: *dom.style.engine.TreeStyleReader, element: *runtime.Instance) bool {
-    const names = dom.node_creation.elementNames(element) orelse return true;
+/// What of an element a reader sees (markdown.zig's own rules): nothing of
+/// those that every mode leaves out, of `aria-hidden` and `display: none`, and
+/// of one that is `visibility: hidden | collapse` what is visible in it.
+const Seen = enum { whole, elements_in_it, nothing };
+
+fn seenOf(styles: *dom.style.engine.TreeStyleReader, element: *runtime.Instance) Seen {
+    const names = dom.node_creation.elementNames(element) orelse return .nothing;
     const ns = names.namespace orelse "";
-    if (std.mem.eql(u8, ns, "http://www.w3.org/2000/svg")) return true;
+    if (std.mem.eql(u8, ns, "http://www.w3.org/2000/svg")) return .nothing;
     for ([_][]const u8{ "script", "style", "template", "noscript", "head", "title", "select", "textarea", "button", "canvas", "object", "embed", "audio", "video", "map" }) |n| {
-        if (std.mem.eql(u8, names.local_name, n)) return true;
+        if (std.mem.eql(u8, names.local_name, n)) return .nothing;
     }
-    const data = dom.element_data.of(element) orelse return false;
-    if (std.ascii.eqlIgnoreCase(dom.element_data.getAttributeValue(data, "aria-hidden", null), "true")) return true;
-    const held = (styles.computedStyle(element) catch return false) orelse return false;
+    const data = dom.element_data.of(element) orelse return .whole;
+    if (std.ascii.eqlIgnoreCase(dom.element_data.getAttributeValue(data, "aria-hidden", null), "true")) return .nothing;
+    const held = (styles.computedStyle(element) catch return .whole) orelse return .whole;
     defer held.release();
-    return held.style.display().box == .none or held.style.keyword(.visibility) != .visible;
+    if (held.style.display().box == .none) return .nothing;
+    return if (held.style.keyword(.visibility) == .visible) .whole else .elements_in_it;
 }
 
 /// Kept by fit mode whatever their score: the page's content landmarks

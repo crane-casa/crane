@@ -2172,6 +2172,23 @@ pub const Element = struct {
         "call_streamAfterHTML",
     };
 
+    /// Operations whose result is an array or an object that the browser makes
+    /// (by itself or in a promise): an isolated world gets one of its own.
+    pub const made_results = .{
+        .{ "call_getAnimations", .sequence },
+        .{ "call_getBoxQuads", .sequence },
+        .{ "call_focusableAreas", .sequence },
+        .{ "call_scroll", .dictionary },
+        .{ "call_scroll__1", .dictionary },
+        .{ "call_scrollBy", .dictionary },
+        .{ "call_scrollBy__1", .dictionary },
+        .{ "call_getAttributeNames", .sequence },
+        .{ "call_scrollTo", .dictionary },
+        .{ "call_scrollTo__1", .dictionary },
+        .{ "call_getRegionFlowRanges", .sequence },
+        .{ "call_scrollIntoView", .dictionary },
+    };
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

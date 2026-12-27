@@ -30,6 +30,8 @@
 //!   last icon link does not bring back the default `/favicon.ico`.
 //! - Every icon fetch: destination "image", no-cors (or the crossorigin
 //!   attribute's mode), credentials included, after load.
+//! - An icon that a server answered with 404 or 410 is not asked for again by
+//!   its browser context, below the same site at the top (GitHub #1678).
 //! - CDP: both kinds carry `is_favicon`, which fetch_observer reports as
 //!   type "Other", initiator "other", after Page.loadEventFired (Chrome 158).
 //!
@@ -277,6 +279,12 @@ const IconLoad = struct {
     /// load (the user's ruling icon2-8): `.waiting_idle` until the event loop
     /// starts an idle period, `.task_queued` until that period's task runs.
     default_state: enum { none, waiting_idle, task_queued } = .none,
+    /// The document was reloaded past the cache, and its icons are asked for
+    /// so too (`reloadedPastCache`).
+    past_cache: bool = false,
+    /// The site at the top that the icons are asked for below: where the ones
+    /// that are not there are remembered (`missingIcons`). OWNED.
+    site: ?[]u8 = null,
     document_abort_pending: bool = false,
     destroying: bool = false,
 
@@ -314,7 +322,16 @@ const IconLoad = struct {
         self.terminateActiveFetch();
         self.clearCandidates();
         self.candidates.deinit(self.allocator);
+        if (self.site) |site| self.allocator.free(site);
         self.allocator.destroy(self);
+    }
+
+    /// The icons that were not there for the pages of this document's browser
+    /// context (fetch.network.MissingIcons); null where none is remembered.
+    fn missingIcons(self: *const IconLoad) ?*fetch.network.MissingIcons {
+        if (self.site == null) return null;
+        const network = dom.browser_state.networkOf(self.realm) orelse return null;
+        return &network.missing_icons;
     }
 };
 
@@ -426,6 +443,17 @@ pub fn onDocumentLoaded(document: *runtime.Instance) void {
     const load = getOrCreateLoad(document) orelse return;
     load.allow_default_fallback = true;
     queueRefreshTask(load);
+}
+
+/// `document`, whose load is over, was reloaded past the cache
+/// (browser/cache_reload.zig): what it asks for after its load event goes past
+/// it too, and an icon that was not there is asked for once more - Chrome's
+/// ContentFaviconDriver::DidStartNavigation keeps the page's URL for the same
+/// (`bypass_cache_page_url_`). Called before `onDocumentLoaded`.
+pub fn reloadedPastCache(document: *runtime.Instance) void {
+    if (!document.ctx.hasEngine() or !isTopLevel(document)) return;
+    const load = getOrCreateLoad(document) orelse return;
+    load.past_cache = true;
 }
 
 /// Called from `HTMLLinkElement` on insertion, removal, or icon-relevant
@@ -905,7 +933,7 @@ fn isHttpScheme(url: []const u8) bool {
 fn desiredIconSize(document: *runtime.Instance) u32 {
     const values = dom.style.hooks.mediaValues(document);
     const dpr: f64 = if (values.resolution > 0) values.resolution else 1.0;
-    const px = @as(u32, @intFromFloat(@round(16.0 * dpr)));
+    const px = std.math.lossyCast(u32, @round(16.0 * dpr));
     return @max(px, 16);
 }
 
@@ -954,7 +982,8 @@ fn startNextCandidate(load: *IconLoad) void {
             return;
         }
         // Candidate could not start (e.g. default /favicon.ico silently skipped
-        // by CSP or allocation error): advance to next candidate if any.
+        // by CSP, an icon known not to be there, or allocation error): advance
+        // to next candidate if any.
         load.next_candidate += 1;
     }
     load.clearCandidates();
@@ -1000,6 +1029,17 @@ fn startCandidateFetch(load: *IconLoad, cand: *const Candidate) !?*AsyncFetch {
         }
     }
 
+    // An icon that was not there is not asked for again, but by a reload past
+    // the cache (GitHub #1678; fetch.network.MissingIcons says for whom).
+    if (load.site == null) if (request.network_partition_key) |site| {
+        // No page comes back to an opaque origin's.
+        if (!fetch.internal.request_client.isOpaqueTopLevelSite(site)) load.site = try allocator.dupe(u8, site);
+    };
+    if (load.past_cache) request.cache_mode = .reload;
+    if (load.missingIcons()) |missing| {
+        if (load.past_cache) missing.forget(load.site.?, cand.url) else if (missing.has(load.site.?, cand.url)) return null;
+    }
+
     request_owned = false;
     return try AsyncFetch.start(allocator, request, .{}, dom.agent_fetches.of(load.realm), load.client());
 }
@@ -1029,6 +1069,9 @@ fn fetchDone(context: *anyopaque, outcome: fetch.algorithms.FetchError!fetch.alg
         defer result.deinit();
         const response = result.response;
         if (response.response_type == .@"error") break :blk false;
+        if (fetch.network.MissingIcons.notThere(response.status)) if (load.missingIcons()) |missing| {
+            _ = missing.note(load.site.?, load.candidates.items[load.next_candidate].url);
+        };
         break :blk fetch.internal.isOkStatus(response.status);
     };
 

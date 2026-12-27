@@ -15,6 +15,11 @@ Three more came from the fuzz's second generator (percentages, min/max, line-hei
 A seventh was no cache input but a threshold: the fragment list is compacted once 1,024 of its slots are garbage, and compaction moved only the boxes with fragments, so a box with none kept a start past the new end and the next overflow read sliced out of bounds. The Zig fuzz's thirty steps never reached 1,024; the script fuzz's 150 did, on one seed in several runs (fix: a box with no fragments points nowhere; the fuzz lowers the threshold, `Tree.compact_at`, so it compacts every round).
 The generator itself had an eighth: it inserted children before a `::before` and after an `::after`, a tree Crane never lists - a fuzz must generate only inputs the real source can produce, or its differences are its own.
 
+Two more on 2026-12-26, each the first time that a rule read another box's style:
+9. A block read the alignment of the box that it is in (GitHub #1489), which may be an inline box; and a restyled inline box marked no block in it, "for an inline box places none" (fix: it marks them where its alignment is another one).
+10. A box that is stretched down in the body of a page without a doctype read how high the html element and the body let it be (GitHub #1746). That is in nothing that the box is offered, and only the ones in the flow were known to ask (fix: every stretched box is laid out again in such a page).
+Neither was drawn in 24,000 rounds of all kinds. One round in 37 had such an alignment, and no round changed the html element or the body. **When a rule begins to read the style of another box: find who marks its readers (`Pass.restyle`), and give the random test a version that changes that very box.**
+
 **What Happened**: stylerecalc1's forced-read fuzz (tests/html/stylerecalc1_forced_read_test.zig, "seeds 1-48"), written for the style engine, mutates and reads geometry; with the verifier on it panicked in seven of its seed groups within its first run. Each panic message carried the path and both trees' levels at the difference, which named the cause.
 
 **Fix**:

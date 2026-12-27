@@ -46,13 +46,13 @@ pub fn get_visibilityState(instance: *runtime.Instance) anyerror!enums.XRVisibil
     return error.NotImplemented;
 }
 
-/// Getter for frameRate
+// not yet: #1465
 pub fn get_frameRate(instance: *runtime.Instance) anyerror!?f32 {
     _ = instance;
     return null;
 }
 
-/// Getter for supportedFrameRates
+// not yet: #1465
 pub fn get_supportedFrameRates(instance: *runtime.Instance) anyerror!?runtime.JSValue {
     _ = instance;
     return null;
@@ -148,7 +148,7 @@ pub fn get_onframeratechange(instance: *runtime.Instance) anyerror!typedefs.Even
     return error.NotImplemented;
 }
 
-/// Getter for domOverlayState
+// not yet: #1465
 pub fn get_domOverlayState(instance: *runtime.Instance) anyerror!?dictionaries.XRDOMOverlayState {
     _ = instance;
     return null;
@@ -166,13 +166,13 @@ pub fn get_depthDataFormat(instance: *runtime.Instance) anyerror!enums.XRDepthDa
     return error.NotImplemented;
 }
 
-/// Getter for depthType
+// not yet: #1465
 pub fn get_depthType(instance: *runtime.Instance) anyerror!?enums.XRDepthType {
     _ = instance;
     return null;
 }
 
-/// Getter for depthActive
+// not yet: #1465
 pub fn get_depthActive(instance: *runtime.Instance) anyerror!?bool {
     _ = instance;
     return null;

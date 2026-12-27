@@ -166,6 +166,7 @@ pub const McpServer = struct {
             .categories = options.categories,
             .category_webauthn = options.category_webauthn,
             .screenshot_format = options.screenshot_format,
+            .structured_content = options.experimental_structured_content,
         });
         errdefer allocator.free(tools_json);
         // The input schemas each call is checked against.
@@ -379,12 +380,14 @@ pub const Stdio = struct {
         return self.inbox.next(null);
     }
 
-    /// Write one message and its newline.
+    /// Write one message and its newline. error.Stopped: the server ends, and
+    /// the client does not read (GitHub #1872).
     pub fn write(self: *Stdio, message: []const u8) !void {
         std.Io.Threaded.mutexLockUncancelable(&self.writing);
         defer std.Io.Threaded.mutexUnlock(&self.writing);
-        try platform.devtoolsWrite(self.pipe.write, platform.Bytes.from(message));
-        try platform.devtoolsWrite(self.pipe.write, platform.Bytes.from("\n"));
+        for ([_][]const u8{ message, "\n" }) |bytes| {
+            if (!try platform.devtoolsWriteOrWake(self.pipe.write, platform.Bytes.from(bytes), self.wake)) return error.Stopped;
+        }
     }
 
     pub const too_long = "\x00too long";
@@ -463,11 +466,8 @@ pub fn serveStdio(allocator: Allocator, devtools: *DevtoolsServer, stdio: *Stdio
     defer waits.end();
     while (stdio.next()) |line| {
         defer allocator.free(line);
-        if (std.mem.eql(u8, line, Stdio.to_tell)) {
-            try tellAll(allocator, server, stdio, &subscriber, &listens);
-            continue;
-        }
-        try serveLine(allocator, server, stdio, &waits, line);
+        const served = if (std.mem.eql(u8, line, Stdio.to_tell)) tellAll(allocator, server, stdio, &subscriber, &listens) else serveLine(allocator, server, stdio, &waits, line);
+        served catch |err| return if (err == error.Stopped) {} else err;
     }
 }
 

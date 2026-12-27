@@ -458,3 +458,52 @@ test "in a page with no doctype the height of a picture in percent is of the fir
         },
     });
 }
+
+test "what `stretch` says of a cell counts for nothing when the cell is asked how wide it is: its row has no height yet (CSS Tables 3 3.8; GitHub #512)" {
+    // Chrome 160's, and Firefox 162 and Safari 27.3 have the same widths where the cell has no height; Safari does not ask for one that is a length either (0 and 0
+    // for 40 and 240), and Firefox leaves `c` as high as the cell says.
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "its height",
+            .page =
+            \\<div t=t style="display:table;height:80px"><div t=d style="display:table-cell;height:stretch"><div t=c style="height:100%;aspect-ratio:2"></div></div></div>
+            ,
+            .browser = "t=0,0,0,80 | d=0,0,0,80 | c=0,0,160,80",
+        },
+        .{
+            .what = "its height, beside a least one in pixels",
+            .page =
+            \\<div t=t style="display:table;height:80px"><div t=d style="display:table-cell;height:stretch;min-height:50px"><div t=c style="float:left;height:100%;aspect-ratio:2"></div></div></div>
+            ,
+            .browser = "t=0,0,0,80 | d=0,0,0,80 | c=0,0,160,80",
+        },
+        .{
+            .what = "its least one",
+            .page =
+            \\<div t=t style="display:table;height:80px"><div t=d style="display:table-cell;height:20px;min-height:stretch"><div t=c style="height:100%;aspect-ratio:2"></div></div></div>
+            ,
+            .browser = "t=0,0,40,80 | d=0,0,40,80 | c=0,0,160,80",
+        },
+        .{
+            .what = "its largest one",
+            .page =
+            \\<div t=t style="display:table;height:80px"><div t=d style="display:table-cell;height:120px;max-height:stretch"><div t=c style="float:left;height:100%;aspect-ratio:2"></div></div></div>
+            ,
+            .browser = "t=0,0,240,120 | d=0,0,240,120 | c=0,0,240,120",
+        },
+        .{
+            .what = "in a table that a grid makes as high as its row",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:20px;height:90px;width:200px"><div t=t style="display:table"><div t=d style="display:table-cell;height:20px;min-height:stretch"><div t=c style="float:left;height:100%;aspect-ratio:2"></div></div></div></div>
+            ,
+            .browser = "g=0,0,200,90 | t=0,0,40,90 | d=0,0,40,90 | c=0,0,180,90",
+        },
+        .{
+            .what = "lengths do count",
+            .page =
+            \\<div t=t style="display:table;height:80px"><div t=d style="display:table-cell;height:20px;min-height:50px"><div t=c style="height:100%;aspect-ratio:2"></div></div></div>
+            ,
+            .browser = "t=0,0,100,80 | d=0,0,100,80 | c=0,0,160,80",
+        },
+    });
+}

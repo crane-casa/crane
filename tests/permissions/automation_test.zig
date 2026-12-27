@@ -1,7 +1,7 @@
 //! Permissions B.1.1 "Set Permission" step 4: the names WebDriver's set
 //! permission converts to a permission descriptor (GitHub #205). They are the
-//! names permissions.query supports plus the clipboard permissions the
-//! Browser's store holds a state for, which permissions.query keeps refusing.
+//! names permissions.query supports, the clipboard's two among them since
+//! GitHub #1679.
 const std = @import("std");
 const permissions = @import("permissions");
 
@@ -14,11 +14,11 @@ test "set permission accepts every name permissions.query supports" {
     }
 }
 
-test "set permission accepts clipboard-read and clipboard-write, which permissions.query refuses" {
-    for ([_][]const u8{ "clipboard-read", "clipboard-write" }) |name| {
+test "set permission accepts clipboard-read, clipboard-write and local-network-access, as permissions.query does" {
+    for ([_][]const u8{ "clipboard-read", "clipboard-write", "local-network-access" }) |name| {
         const accepted = permissions.automation.setPermissionName(name) orelse return error.TestExpectedAcceptedName;
         try std.testing.expectEqualStrings(name, accepted.toString());
-        try std.testing.expectEqual(null, permissions.query.supportedName(name));
+        try std.testing.expectEqual(accepted, permissions.query.supportedName(name));
     }
 }
 

@@ -2466,6 +2466,18 @@ pub fn returnsNewObject(comptime Interface: type, comptime fn_name: []const u8) 
     return false;
 }
 
+/// What the browser makes as the result of operation `fn_name` of `Interface`
+/// (codegen's `made_results`): an array or an object, by itself or in a promise,
+/// that another world gets one of its own of (protocol_worlds.
+/// resultAcrossWorlds; GitHub #1647). `.value` for every other operation.
+pub fn madeResult(comptime Interface: type, comptime fn_name: []const u8) @import("protocol_worlds.zig").Made {
+    if (!@hasDecl(Interface, "made_results")) return .value;
+    inline for (Interface.made_results) |row| {
+        if (comptime std.mem.eql(u8, row[0], fn_name)) return row[1];
+    }
+    return .value;
+}
+
 pub fn returnsByteString(comptime Interface: type, comptime name: []const u8) bool {
     if (!@hasDecl(Interface, "byte_string_returns")) return false;
     inline for (Interface.byte_string_returns) |member| {
@@ -5674,13 +5686,13 @@ pub fn V8Interface(comptime Interface: type) type {
                     result_owned.* = true;
                     return @ptrCast(held_objects.make(isolate, prepared, of) orelse return null);
                 },
-                .instance => |made| return binding_plumbing.finishOperation(anyerror!*runtime.Instance, false, raw_info, instance, made, allocator, isolate, frame, result_owned, comptime returnsNewObject(Interface, modes.fn_name)),
+                .instance => |made| return binding_plumbing.finishOperation(anyerror!*runtime.Instance, false, raw_info, instance, made, allocator, isolate, frame, result_owned, comptime returnsNewObject(Interface, modes.fn_name), .value),
             };
 
             // The result's cleanup and conversion depend on its type alone:
             // binding_plumbing.finishOperation, shared by every operation
             // that returns a `ReturnType`.
-            return binding_plumbing.finishOperation(ReturnType, comptime returnsByteString(Interface, modes.fn_name), raw_info, instance, zig_result, allocator, isolate, frame, result_owned, comptime returnsNewObject(Interface, modes.fn_name));
+            return binding_plumbing.finishOperation(ReturnType, comptime returnsByteString(Interface, modes.fn_name), raw_info, instance, zig_result, allocator, isolate, frame, result_owned, comptime returnsNewObject(Interface, modes.fn_name), comptime madeResult(Interface, modes.fn_name));
         }
 
         /// Register a method on the prototype template using generated callback:

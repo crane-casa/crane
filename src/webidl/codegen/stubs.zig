@@ -15,7 +15,8 @@
 //! reads (`call_`, `get_`, `set_`, static ones included) and whose body is
 //! only `_ = <expr>;` discards and one `return error.NotImplemented;`.
 //! Comments are not statements. A placeholder value or an empty body is not a
-//! stub here (GitHub #223).
+//! stub here: `zig build lint-impls` has each say whose answer it is (GitHub
+//! #223).
 //!
 //! A NotImplemented on one branch is refused (`Partial`; GitHub #222): the
 //! member would be on the object, and answer with an error that no

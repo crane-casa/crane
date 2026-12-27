@@ -49,27 +49,8 @@ pub const Taken = struct {
 
     /// Reads `file`: an archive's every object, or one object.
     pub fn add(self: *Taken, arena: Allocator, file: []const u8) Error!void {
-        if (!std.mem.startsWith(u8, file, archive_magic)) return if (isObject(file)) self.addObject(arena, file) else error.NotALibrary;
-        var at = archive_magic.len;
-        while (at < file.len) {
-            if (file.len - at < @sizeOf(MemberHead)) return error.NotALibrary;
-            const head = std.mem.bytesToValue(MemberHead, file[at..][0..@sizeOf(MemberHead)]);
-            if (!std.mem.eql(u8, &head.end, "`\n")) return error.NotALibrary;
-            const size = std.fmt.parseInt(usize, std.mem.trim(u8, &head.size, " "), 10) catch return error.NotALibrary;
-            at += @sizeOf(MemberHead);
-            if (size > file.len - at) return error.NotALibrary;
-            var member = file[at..][0..size];
-            // BSD's archives write a long name before the member, and count it.
-            if (std.mem.startsWith(u8, &head.name, "#1/")) {
-                const len = std.fmt.parseInt(usize, std.mem.trim(u8, head.name[3..], " "), 10) catch return error.NotALibrary;
-                if (len > member.len) return error.NotALibrary;
-                member = member[len..];
-            }
-            // The archive's own index of symbols, and what another compiler
-            // wrote beside its objects, are none.
-            if (isObject(member)) try self.addObject(arena, member);
-            at += size + size % 2;
-        }
+        var objects = try objectsIn(file);
+        while (try objects.next()) |object| try self.addObject(arena, object);
     }
 
     /// The next of the names that the optimizer is told to keep for the
@@ -130,6 +111,48 @@ pub const Taken = struct {
                 try self.functions.put(arena, symbol.name, {});
             },
         };
+    }
+};
+
+/// The objects in `file`: an archive's, one after the other, or the one object
+/// that it is.
+pub fn objectsIn(file: []const u8) error{NotALibrary}!Objects {
+    if (std.mem.startsWith(u8, file, archive_magic)) return .{ .file = file, .at = archive_magic.len };
+    return if (isObject(file)) .{ .file = file, .alone = true } else error.NotALibrary;
+}
+
+pub const Objects = struct {
+    file: []const u8,
+    at: usize = 0,
+    alone: bool = false,
+
+    pub fn next(self: *Objects) error{NotALibrary}!?[]const u8 {
+        const file = self.file;
+        if (self.alone) {
+            if (self.at == file.len) return null;
+            self.at = file.len;
+            return file;
+        }
+        while (self.at < file.len) {
+            if (file.len - self.at < @sizeOf(MemberHead)) return error.NotALibrary;
+            const head = std.mem.bytesToValue(MemberHead, file[self.at..][0..@sizeOf(MemberHead)]);
+            if (!std.mem.eql(u8, &head.end, "`\n")) return error.NotALibrary;
+            const size = std.fmt.parseInt(usize, std.mem.trim(u8, &head.size, " "), 10) catch return error.NotALibrary;
+            self.at += @sizeOf(MemberHead);
+            if (size > file.len - self.at) return error.NotALibrary;
+            var member = file[self.at..][0..size];
+            // BSD's archives write a long name before the member, and count it.
+            if (std.mem.startsWith(u8, &head.name, "#1/")) {
+                const len = std.fmt.parseInt(usize, std.mem.trim(u8, head.name[3..], " "), 10) catch return error.NotALibrary;
+                if (len > member.len) return error.NotALibrary;
+                member = member[len..];
+            }
+            self.at += size + size % 2;
+            // The archive's own index of symbols, and what another compiler
+            // wrote beside its objects, are none.
+            if (isObject(member)) return member;
+        }
+        return null;
     }
 };
 

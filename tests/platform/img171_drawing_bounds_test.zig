@@ -200,10 +200,20 @@ fn openTransforms(count: usize) anyerror!Text {
     return text;
 }
 
+/// Symbols, and as many names that the file refers to, half of them none of a symbol's.
+fn manyNames(count: usize) anyerror!Text {
+    var text = try begin(10, 10);
+    errdefer text.deinit(testing.allocator);
+    for (0..count) |i| try text.print(testing.allocator, "<symbol id=\"s{d}\"/><use href=\"#s{d}\"/>", .{ i, 2 * i });
+    try text.appendSlice(testing.allocator, seen);
+    return text;
+}
+
 test "what a drawing says is read once, however often its parts name each other" {
     try expectNoSquare(manyClasses, 1_000);
     try expectNoSquare(longStyle, 1_000);
     try expectNoSquare(openTransforms, 3_000);
+    try expectNoSquare(manyNames, 2_000);
 }
 
 test "gradients that are looked for too often are not drawn, and are looked for no more" {
@@ -272,6 +282,61 @@ test "what the XML parser does for each tag is the drawing's work, whether the t
         try append(&many, "<style/></svg>", 1);
         try testing.expectError(error.Corrupt, svg.metadata(many.items, checks.limits));
     }
+}
+
+test "the names in a file are gathered as a part of the drawing's work" {
+    // They are gathered for a symbol that has a name itself. The tags of this file take nearly all that it may, 2^28 steps and 64 for each of its bytes, for the
+    // document type declares 4,000 attributes for each; a megabyte of names is more than is left.
+    var declared: Text = .empty;
+    defer declared.deinit(testing.allocator);
+    try append(&declared, "<!ATTLIST x", 1);
+    for (0..4_000) |i| try declared.print(testing.allocator, " a{d} CDATA #IMPLIED", .{i});
+    try append(&declared, ">", 1);
+    for ([_][]const u8{ "<symbol/>", "<symbol id=\"a\"/>" }, [_]bool{ true, false }) |symbol, whole| {
+        errdefer std.debug.print("{s}\n", .{symbol});
+        var text = try unseen(declared.items, "u", "<x/>", 21_000);
+        defer text.deinit(testing.allocator);
+        text.shrinkRetainingCapacity(text.items.len - "</svg>".len);
+        try append(&text, "#b ", 350_000);
+        try text.appendSlice(testing.allocator, symbol);
+        try append(&text, "</svg>", 1);
+        const allowed = (1 << 28) + 64 * text.items.len;
+        const tags = 21_000 * (20 + 4 * 4_000);
+        try testing.expect(tags < allowed and tags + 16 * text.items.len > allowed);
+        if (whole) try expectWhole(text.items) else try testing.expectError(error.Corrupt, draw(text.items));
+    }
+}
+
+test "what the rules of a sheet ask of each element is the drawing's work, whether it is drawn or not" {
+    // Each part of a selector is held against each element: of these files, none larger than 200 KB, that would be hundreds of millions of times.
+    for ([_][]const u8{ "*>", "g ", ".a~", "*,", "x:first-child+" }) |part| {
+        errdefer std.debug.print("{s}\n", .{part});
+        for ([_]usize{ 20, 20_000 }) |count| {
+            var text = try begin(10, 10);
+            defer text.deinit(testing.allocator);
+            try append(&text, "<style>", 1);
+            for (0..5_000) |_| try text.appendSlice(testing.allocator, part);
+            try append(&text, "x{fill:lime}</style><mask>", 1);
+            try append(&text, "<x/>", count);
+            try append(&text, "</mask>" ++ seen, 1);
+            if (count == 20) try expectWhole(text.items) else try testing.expectError(error.Corrupt, draw(text.items));
+        }
+    }
+    // What stands in itself keeps what is known of each part, and that is the drawing's memory.
+    try expectNoSquare(manyParts, 500);
+}
+
+/// One selector of so many parts, and a hundred groups in each other.
+fn manyParts(count: usize) anyerror!Text {
+    var text = try begin(10, 10);
+    errdefer text.deinit(testing.allocator);
+    try append(&text, "<style>", 1);
+    for (0..count) |_| try text.appendSlice(testing.allocator, "g ");
+    try append(&text, "{fill:red}</style>", 1);
+    try append(&text, "<g>", 100);
+    try append(&text, "</g>", 100);
+    try append(&text, seen, 1);
+    return text;
 }
 
 test "the text of an entity is no more than ten times the file, or eight megabytes" {
@@ -394,11 +459,12 @@ fn bars() !Text {
 }
 
 test "the rows of a drawing are as NanoSVG's own loop draws them, to the pixel" {
-    // (What it drew of the same files, before Crane had a loop of its own; as 2,105 drawings of WPT and of real pages, which are not here.)
+    // (What it drew of the same files, before Crane had a loop of its own; as 2,105 drawings of WPT and of real pages, which are not here. But for the empty
+    // pixels, which the library gives the color of those beside them.)
     inline for (.{
-        .{ star, .{ "evenodd", "#f00" }, 0x869806283b3ed3c8 },
-        .{ star, .{ "nonzero", "#00f" }, 0xfecdcd93d0d073f4 },
-        .{ bars, .{}, 0x3aa9958bba6724e2 },
+        .{ star, .{ "evenodd", "#f00" }, 0x9df5244011ad52ad },
+        .{ star, .{ "nonzero", "#00f" }, 0x23a383d182eef1ab },
+        .{ bars, .{}, 0x6515008fab9f67c5 },
     }) |case| {
         var text: Text = try @call(.auto, case[0], case[1]);
         defer text.deinit(testing.allocator);
@@ -419,7 +485,6 @@ test "an edge that is almost level breaks no drawing" {
     try testing.expectEqual(platform.ImageDecodeStatus.complete, image.status);
     for (0..10) |y| for (0..10) |x| {
         const pixel = image.pixels.slice()[(y * 10 + x) * 4 ..][0..4].*;
-        // (Beside what is drawn the library leaves its color, with nothing of it to be seen.)
-        if (y < 5) try testing.expectEqual(@as(u8, 0), pixel[3]) else try testing.expectEqual([4]u8{ 255, 0, 0, 255 }, pixel);
+        try testing.expectEqual(if (y < 5) [4]u8{ 0, 0, 0, 0 } else [4]u8{ 255, 0, 0, 255 }, pixel);
     };
 }

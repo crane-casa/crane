@@ -87,7 +87,7 @@ pub const Param = struct {
         const v = self.sourcePort orelse return null;
         return switch (v) {
             .integer => |i| i,
-            .float => |f| if (@abs(f) < 1e15) @intFromFloat(f) else std.math.maxInt(i64),
+            .float => |f| std.math.lossyCast(i64, f),
             else => null,
         };
     }
@@ -565,9 +565,7 @@ fn topLevelSiteOf(arena: Allocator, text: []const u8) !?[]const u8 {
 }
 
 fn secondsToMillis(seconds: f64) i64 {
-    const ms = seconds * 1000.0;
-    if (ms >= @as(f64, @floatFromInt(std.math.maxInt(i64)))) return std.math.maxInt(i64);
-    return @intFromFloat(@trunc(ms));
+    return std.math.lossyCast(i64, seconds * 1000.0);
 }
 
 /// HttpUtil::IsControlChar.

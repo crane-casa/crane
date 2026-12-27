@@ -23,6 +23,8 @@ const element_data = @import("../element_data.zig");
 const attribute_names = @import("../attribute_names.zig");
 const details_contents = @import("../details_contents.zig");
 const NodeBase = @import("../node_base.zig").NodeBase;
+const layout_source = @import("../layout_source.zig");
+const available_images = @import("available_images.zig");
 pub const font_loading = @import("font_loading.zig");
 pub const svg_resources = @import("svg_resources.zig");
 const animated_resources = @import("animated_resources.zig");
@@ -330,15 +332,20 @@ pub const KeyContext = struct {
 /// the document's ResourceFetcher, in Gecko one of its load group. One that a
 /// frame of a loaded page finds holds nothing, nor does a data: URL, whose bytes
 /// the page has (Blink's ResourceFetcher makes it at once,
-/// CreateResourceForStaticData).
+/// CreateResourceForStaticData), but for a picture that has a place in the page:
+/// that is as large as it is by the load event, in all three (Entry.sized).
 pub const LoadDelay = struct {
     /// Null when nothing is held back.
     document: ?*runtime.Instance = null,
     generation: u64 = 0,
 
     pub fn begin(self: *LoadDelay, document: *runtime.Instance, url: []const u8) void {
+        if (!std.mem.startsWith(u8, url, "data:")) self.beginFor(document);
+    }
+
+    fn beginFor(self: *LoadDelay, document: *runtime.Instance) void {
         const lifecycle = @import("../document_lifecycle.zig");
-        if (self.document != null or std.mem.startsWith(u8, url, "data:") or !lifecycle.loadUnderWay(document)) return;
+        if (self.document != null or !lifecycle.loadUnderWay(document)) return;
         self.* = .{ .document = document, .generation = runtime.SlabAllocator.generationOf(document) };
         lifecycle.delayLoadEvent(document);
     }
@@ -367,13 +374,20 @@ pub fn holdsLoad(document: *runtime.Instance) bool {
 /// A cache entry is address-stable while an asynchronous fetch refers to it.
 pub const Entry = struct {
     key: RequestKey,
-    status: enum { pending, complete, failed } = .pending,
+    /// `wanted`: a layout asked how large it is before the rendering step that asks for it (`sizeOfPicture`).
+    status: enum { wanted, pending, complete, failed } = .pending,
+    /// How large the image is that it brought, whatever its status says (as for an img); null where there is none, or none that the platform can read.
+    size: ?available_images.Size = null,
+    /// The pseudo-elements that a layout found without this picture, by their numbers (dom.layout_source.idOf): it hears of them when it comes.
+    waiting: std.AutoArrayHashMapUnmanaged(u64, void) = .empty,
     handle: ?*fetch.algorithms.AsyncFetch = null,
     /// Non-owning back link to the document that owns this entry. Its
     /// generation fences forced teardown; no fetch keeps a document alive.
     document: ?*runtime.Instance = null,
     document_generation: u64 = 0,
     abort_marked: bool = false,
+    /// It was asked for as a picture in generated content or as a list's marker, which has room in the page (generated_pictures.zig).
+    sized: bool = false,
     delay: LoadDelay = .{},
 
     /// CSS Values 4 §4.5.4, fetch a style resource, steps 2–8. URL
@@ -404,7 +418,7 @@ pub const Entry = struct {
         // sheet's referrer and response policy. The empty policy defers to
         // the client's policy container, as for stylesheet @imports.
         if (self.key.referrer) |referrer| try request.setReferrerUrl(referrer);
-        self.delay.begin(document, self.key.url);
+        if (self.sized) self.delay.beginFor(document) else self.delay.begin(document, self.key.url);
         errdefer self.delay.end();
         owned = false;
         self.handle = try fetch.algorithms.AsyncFetch.start(allocator, request, .{}, @import("../agent_fetches.zig").of(document.ctx), .{
@@ -439,6 +453,23 @@ pub const Entry = struct {
         };
         defer result.deinit();
         self.status = if (result.response.response_type != .@"error" and fetch.internal.isOkStatus(result.response.status)) .complete else .failed;
+        const document = self.document orelse return;
+        if (self.key.destination != .image) return;
+        self.size = available_images.sizeOfResponse(result.response, runtime.allocatorOf(document));
+        if (self.size != null) self.tellLayout(document);
+    }
+
+    /// The picture is there: what `document`'s layout has without it is read again, and an update of the rendering looks at what moved.
+    fn tellLayout(self: *Entry, document: *runtime.Instance) void {
+        if (self.waiting.count() == 0) return;
+        for (self.waiting.keys()) |number| {
+            const resolved = layout_source.resolve(document, .{ .id = number }) orelse continue;
+            if (!isElementIn(instance_bridge.getNodeBase(resolved.node) orelse continue, document)) continue;
+            if (@import("element_style.zig").existingOf(resolved.node)) |state| state.layout.markPseudo(@tagName(resolved.pseudo));
+            layout_source.changed(resolved.node, .style);
+        }
+        self.waiting.clearRetainingCapacity();
+        @import("../update_the_rendering.zig").boxesMayMove(document);
     }
 
     fn finished(context: *anyopaque) void {
@@ -459,6 +490,7 @@ pub const Entry = struct {
     fn deinit(self: *Entry, allocator: Allocator) void {
         self.cancel();
         self.key.deinit(allocator);
+        self.waiting.deinit(allocator);
         allocator.destroy(self);
     }
 };
@@ -962,7 +994,8 @@ fn blockNamesResource(block: *const css.declarations.DeclarationBlock) bool {
     return false;
 }
 
-fn entryNamesResource(entry: *const css.declarations.Entry) bool {
+/// Whether a declaration names a resource. (`css.declarations.Entry.maySay` has the kinds of value that may.)
+pub fn entryNamesResource(entry: *const css.declarations.Entry) bool {
     return switch (entry.*) {
         .typed => |*declaration| switch (declaration.value) {
             .css_wide => false,
@@ -1027,35 +1060,21 @@ pub fn insertionSteps(node: *NodeBase) bool {
 /// actual rules and cascade decide which URLs are used at the rendering
 /// opportunity.
 pub fn sheetMayHaveResources(record: *@import("sheet.zig").SheetRecord) bool {
-    if (record.text) |text| if (sheetTextNamesResource(text)) return true;
-    if (record.rules) |rules| for (rules.items) |rule| {
-        if (ruleMayHaveResources(rule)) return true;
-    };
-    return false;
+    return @import("sheet_says.zig").ofSheet(record, .{ .loads = true }).loads;
 }
 
-pub fn ruleMayHaveResources(rule: *@import("rules.zig").Rule) bool {
-    switch (rule.data) {
-        .font_face => return true,
-        .import => |*import| if (import.child) |child| {
-            if (sheetMayHaveResources(child)) return true;
-        },
+/// Whether `rule` names a resource by what it is, beside its declarations.
+pub fn ruleNamesResource(rule: *const @import("rules.zig").Rule) bool {
+    return switch (rule.data) {
+        .font_face => true,
         // What a var() stands for where nothing else is said: the initial value
         // of a registered property, the default of a custom function's parameter.
-        .property => |registration| if (registration.initial_text) |text| {
-            if (namesResource(text)) return true;
-        },
+        .property => |registration| if (registration.initial_text) |text| namesResource(text) else false,
         .function => |*function| for (function.definition.parameters) |*parameter| {
-            if (parameter.default) |value| if (customNamesResource(value)) return true;
-        },
-        else => {},
-    }
-    // (One whose declarations are in the sheet's text still loads nothing: css.block_text.laterEnd.)
-    if (rule.blockPlace()) |block| if (blockNamesResource(block)) return true;
-    if (rule.children()) |children| for (children.items) |child| {
-        if (ruleMayHaveResources(child)) return true;
+            if (parameter.default) |value| if (customNamesResource(value)) break true;
+        } else false,
+        else => false,
     };
-    return false;
 }
 
 /// The properties whose pictures `selectElementResources` asks for, and the shorthands that they are written in.
@@ -1300,6 +1319,8 @@ const Shown = struct {
     selection: *ResourceSelection,
     element: *runtime.Instance,
     known: ?bool = null,
+    /// What is asked for now has room in the page (Entry.sized).
+    sized: bool = false,
 
     fn is(self: *Shown) Allocator.Error!bool {
         if (self.known) |known| return known;
@@ -1404,18 +1425,29 @@ fn selectStyleResources(state: *State, style: *const css.computed_style.Computed
     // utf-8.html?include=css's border-image-source, list-style-image and
     // cursor rows pass in each (wpt.fyi 2358bd4835).
     try fetchStyleImage(state, style.get(.border_image_source), .no_cors, .include, shown);
-    if (style.display().list_item) try fetchStyleImage(state, style.get(.list_style_image), .no_cors, .include, shown);
+    if (style.display().list_item) {
+        shown.sized = true;
+        defer shown.sized = false;
+        try fetchStyleImage(state, style.get(.list_style_image), .no_cors, .include, shown);
+    }
     const cursor = style.get(.cursor);
     if (cursor == .cursor) for (cursor.cursor.candidates) |candidate| {
         try fetchStyleImage(state, candidate.image, .no_cors, .include, shown);
     };
     const content = style.get(.content);
     if (content == .content) {
+        shown.sized = true;
+        defer shown.sized = false;
         // Content 3: the optional slash-delimited alternative is text for
         // accessibility, not part of the visual replacement sequence.
         const visual_end = content.content.alternate orelse content.content.items.len;
         for (content.content.items[0..visual_end]) |item| {
             if (item.kind != .image) continue;
+            // An image-set() has one candidate asked for.
+            if (item.image) |image| {
+                try fetchStyleImage(state, image, .no_cors, .include, shown);
+                continue;
+            }
             for (item.resource_urls) |occurrence| {
                 if (isSimpleImageOccurrence(item.text, occurrence.range)) try fetchImage(state, occurrence, shown);
             }
@@ -1530,9 +1562,8 @@ pub fn fetchReferencedImage(element: *runtime.Instance, href: []const u8, cors: 
         },
         .use_credentials => key.mode = .cors,
     }
-    const cached = try state.cache.getOrPut(key);
-    if (cached.found_existing) return;
-    cached.entry.start(document, .image) catch |err| switch (err) {
+    const entry = (try state.cache.toStart(key)) orelse return;
+    entry.start(document, .image) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {}, // A failed request stays failed in this document's cache.
     };
@@ -1595,16 +1626,18 @@ fn fetchChosenCandidates(state: *State, value: css.style_values.Value, mode: fet
     switch (value) {
         .layers => |layers| for (layers.items) |item| try fetchChosenCandidates(state, item, mode, credentials, shown),
         .image => |image| switch (image.data) {
-            .image_set => |set| {
-                const scale = hooks.mediaValues(state.document).resolution;
-                if (!(std.math.isFinite(scale) and scale > 0)) return;
-                const chosen = css.image_values.select(set.candidates, scale, platform_image_types) orelse return;
-                try fetchStyleImage(state, set.candidates[chosen].image, mode, credentials, shown);
-            },
+            .image_set => |set| if (chosenOf(state.document, &set)) |chosen| try fetchStyleImage(state, chosen.image, mode, credentials, shown),
             else => {},
         },
         else => {},
     }
+}
+
+/// The candidate of `set` that `document` shows.
+pub fn chosenOf(document: *runtime.Instance, set: *const css.image_values.Set) ?*const css.image_values.Candidate {
+    const scale = hooks.mediaValues(document).resolution;
+    if (!(std.math.isFinite(scale) and scale > 0)) return null;
+    return &set.candidates[css.image_values.select(set.candidates, scale, platform_image_types) orelse return null];
 }
 
 /// CSS Images 4 §2.4 step 1: a candidate whose type() names a format the
@@ -1625,6 +1658,22 @@ fn platformSupportsImageType(_: *const anyopaque, mime: []const u8) bool {
 /// with `credentials` (step 4: "no-cors" takes "include").
 fn fetchImageWith(state: *State, occurrence: css.style_values.ResourceUrl, mode: fetch.internal.RequestMode, credentials: fetch.internal.CredentialsMode, shown: *Shown) Allocator.Error!void {
     if (!occurrence.valid or occurrence.local_fragment or !try shown.is()) return;
+    const key = imageKey(occurrence, mode, credentials);
+    const entry = (try state.cache.toStart(key)) orelse {
+        // (Something else has it as its background, say, for which the load waited only where its bytes are not in its address.)
+        if (shown.sized) if (state.cache.entries.get(key)) |asked| if (asked.status == .pending) asked.delay.beginFor(state.document);
+        return;
+    };
+    if (state.auditing) invariant.fail(@src(), "a style uses an image that was not asked for: its element was not touched");
+    entry.sized = shown.sized;
+    entry.start(state.document, .css) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {}, // A failed request stays failed in this document's cache.
+    };
+}
+
+/// The request of the image that `occurrence` names. It borrows its texts.
+fn imageKey(occurrence: css.style_values.ResourceUrl, mode: fetch.internal.RequestMode, credentials: fetch.internal.CredentialsMode) RequestKey {
     const source = occurrence.source;
     // CSS Values 4 §4.5.4 steps 2–8. Step 1's resolution is already in
     // the parsed occurrence: never resolve against a later document base.
@@ -1638,13 +1687,20 @@ fn fetchImageWith(state: *State, occurrence: css.style_values.ResourceUrl, mode:
     };
     // Step 5: the url()'s request modifier steps.
     applyModifiers(&key, occurrence.modifiers);
-    if (state.auditing and state.cache.entries.get(key) == null) invariant.fail(@src(), "a style uses an image that was not asked for: its element was not touched");
-    const cached = try state.cache.getOrPut(key);
-    if (cached.found_existing) return;
-    cached.entry.start(state.document, .css) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => {}, // A failed request stays failed in this document's cache.
-    };
+    return key;
+}
+
+/// How large the picture is that `occurrence` names, in the `content` of a pseudo-element of `state`'s document or as the marker of a list item (generated_pictures.
+/// zig). Null while it is not there: the layout is told of `reader`, the pseudo-element's number (dom.layout_source.idOf), when it comes. That may be before the rendering
+/// step that asks for it (`fetchImageWith`), which a layout does not: script reads a page behind what it wrote.
+pub fn sizeOfPicture(state: *State, occurrence: css.style_values.ResourceUrl, reader: u64) Allocator.Error!?available_images.Size {
+    if (!occurrence.valid or occurrence.local_fragment) return null;
+    const cached = try state.cache.getOrPut(imageKey(occurrence, .no_cors, .include));
+    const entry = cached.entry;
+    if (!cached.found_existing) entry.status = .wanted;
+    if (entry.size) |size| return size;
+    if (entry.status == .wanted or entry.status == .pending) try entry.waiting.put(state.allocator, reader, {});
+    return null;
 }
 
 pub const Cache = struct {
@@ -1665,8 +1721,15 @@ pub const Cache = struct {
         return self.entries.count();
     }
 
-    /// The caller starts a request only when found_existing is false.
-    /// Both pending and completed entries are reusable.
+    /// The entry of `key` for the caller to start; null where somebody did. Both pending and completed entries are reusable.
+    pub fn toStart(self: *Cache, key: RequestKey) Allocator.Error!?*Entry {
+        const cached = try self.getOrPut(key);
+        if (cached.found_existing and cached.entry.status != .wanted) return null;
+        cached.entry.status = .pending;
+        return cached.entry;
+    }
+
+    /// The entry of `key`, a new one where there was none.
     pub fn getOrPut(self: *Cache, key: RequestKey) Allocator.Error!struct { entry: *Entry, found_existing: bool } {
         if (self.entries.get(key)) |entry| return .{ .entry = entry, .found_existing = true };
         const entry = try self.allocator.create(Entry);

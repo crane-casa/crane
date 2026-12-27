@@ -323,13 +323,14 @@ test "what is kept free for a build is a twentieth more than the most that one o
     // most of the nightlies and dry runs of 2026-12-24 to 12-26, with V8 15.7
     // and with 16.0, and the programs with a count of how often each block runs
     // (GitHub #790), which the optimizer has beside the whole program at its
-    // link. A Mac's program is made in one part since GitHub #1394. The same
+    // link. The arm64 one held its most in a build on an arm64 host, whose
+    // threads made all eight parts at once. A Mac's program is made in one part since GitHub #1394. The same
     // build holds a little more on one day than on the other, so a figure that
     // only just covers the last one would warn at the next.
     const Held = struct { target: []const u8, program_mb: u64, library_mb: u64 };
     for ([_]Held{
-        .{ .target = "linux-x86_64", .program_mb = 28_037, .library_mb = 21_902 },
-        .{ .target = "linux-arm64", .program_mb = 33_788, .library_mb = 33_554 },
+        .{ .target = "linux-x86_64", .program_mb = 38_774, .library_mb = 21_902 },
+        .{ .target = "linux-arm64", .program_mb = 53_115, .library_mb = 33_554 },
         .{ .target = "macos-arm64", .program_mb = 25_864, .library_mb = 25_456 },
         .{ .target = "macos-x86_64", .program_mb = 14_819, .library_mb = 16_904 },
     }) |held| {

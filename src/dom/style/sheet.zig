@@ -50,6 +50,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const css = @import("css");
@@ -57,6 +58,8 @@ const selector = @import("selector");
 const rules_mod = @import("rules.zig");
 const inspector_probes = @import("../inspector_probes.zig");
 const resource_loading = @import("resource_loading.zig");
+const sheet_says = @import("sheet_says.zig");
+const Says = sheet_says.Says;
 const KeptUrl = @import("../kept_url.zig").KeptUrl;
 
 const DeclarationBlock = css.declarations.DeclarationBlock;
@@ -154,14 +157,8 @@ pub const SheetRecord = struct {
     /// "constructor document" (a raw back link with its generation).
     constructed: bool = false,
     disallow_modification: bool = false,
-    /// Every rule in it was asked, and none can load a resource (`mayLoad`),
-    /// none declares a transition or an animation (`mayAnimate`), none has a size
-    /// remembered (`mayRemember`), or none sets a scroll-margin or a scroll-padding
-    /// (`maySetScrollSides`).
-    loads_nothing: bool = false,
-    animates_nothing: bool = false,
-    remembers_nothing: bool = false,
-    no_scroll_sides: bool = false,
+    /// What no rule in it says, every one having been asked (`says`).
+    unsaid: Says = .{},
     constructor_document: ?*runtime.Instance = null,
     constructor_document_generation: u64 = 0,
     mode: ParseMode = .{},
@@ -389,8 +386,8 @@ pub const SheetRecord = struct {
         for (self.import_slots.items) |slot| if (slot) |r| r.unref();
         self.import_slots.deinit(self.allocator);
         if (self.rules) |*list| {
+            @import("font_loading.zig").disconnectRules(list.items);
             for (list.items) |r| {
-                @import("font_loading.zig").disconnectRule(r);
                 r.parent_sheet = null;
                 r.unref();
             }
@@ -406,7 +403,7 @@ pub const SheetRecord = struct {
     /// sheet go: "Set the CSS style sheet's parent CSS style sheet, owner
     /// node and owner CSS rule to null." The caller then drops its hold.
     pub fn detach(self: *SheetRecord) void {
-        if (self.rules) |list| for (list.items) |rule| @import("font_loading.zig").disconnectRule(rule);
+        if (self.rules) |list| @import("font_loading.zig").disconnectRules(list.items);
         self.owner_node = null;
         self.owner_rule = null;
     }
@@ -435,10 +432,7 @@ pub const SheetRecord = struct {
 
     /// What the sheet contributes changed.
     pub fn changed(self: *SheetRecord) void {
-        self.loads_nothing = false;
-        self.animates_nothing = false;
-        self.remembers_nothing = false;
-        self.no_scroll_sides = false;
+        self.unsaid = .{};
         self.dropEdits();
         self.tellOfChange();
     }
@@ -468,10 +462,7 @@ pub const SheetRecord = struct {
     }
 
     fn askAlone(self: *SheetRecord, rule: *Rule) void {
-        if (self.loads_nothing and @import("resource_loading.zig").ruleMayHaveResources(rule)) self.loads_nothing = false;
-        if (self.animates_nothing and @import("engine.zig").ruleDeclaresAnimations(rule)) self.animates_nothing = false;
-        if (self.remembers_nothing and @import("engine.zig").ruleRemembers(rule)) self.remembers_nothing = false;
-        if (self.no_scroll_sides and @import("engine.zig").ruleSetsScrollSides(rule)) self.no_scroll_sides = false;
+        if (!self.unsaid.isNone()) self.unsaid = self.unsaid.without(sheet_says.ofRule(rule, self.unsaid));
     }
 
     /// `changed` where a rule went, and nothing came: deleteRule(). `rule` is that
@@ -585,26 +576,27 @@ pub const SheetRecord = struct {
             self.compiled = null;
         }
         self.dropCompiled();
-        to.loads_nothing = self.loads_nothing;
-        to.animates_nothing = self.animates_nothing;
-        to.remembers_nothing = self.remembers_nothing;
-        to.no_scroll_sides = self.no_scroll_sides;
+        to.unsaid = self.unsaid;
         if (self.namespaces) |map| map.release();
         self.namespaces = null;
         self.namespaces_version = 0;
     }
 
-    /// Whether a rule of the sheet may load a resource. All are asked, until it
-    /// is known that none does.
-    pub fn mayLoad(self: *SheetRecord) bool {
-        if (self.same) |same| return same.says(.mayLoad);
-        if (self.loads_nothing) {
-            if (builtin.mode == .debug and self.isSmall() and @import("resource_loading.zig").sheetMayHaveResources(self)) invariant.fail(@src(), "a sheet that is said to load nothing may");
-            return false;
-        }
-        if (@import("resource_loading.zig").sheetMayHaveResources(self)) return true;
-        self.loads_nothing = self.keepsAnswers();
-        return false;
+    /// What of `open` a rule of the sheet says. All are asked, until it is known that none does.
+    pub fn says(self: *SheetRecord, open: Says) callconv(hot) Says {
+        if (builtin.mode != .debug and self.same == null and open.without(self.unsaid).isNone()) return .{};
+        return self.ask(open);
+    }
+
+    fn ask(self: *SheetRecord, open: Says) Says {
+        if (self.same) |same| return same.says(open);
+        const known = open.of(self.unsaid);
+        if (builtin.mode == .debug and self.isSmall() and !sheet_says.ofSheet(self, known).isNone()) invariant.fail(@src(), "a rule says what every rule of its sheet is said not to");
+        const left = open.without(known);
+        if (left.isNone()) return .{};
+        const found = sheet_says.ofSheet(self, left);
+        if (self.keepsAnswers()) self.unsaid = self.unsaid.with(left.without(found));
+        return found;
     }
 
     /// Whether what no rule does is kept: not while it is said of the text, which is not read as the rules will be (a name with an escape in it), and
@@ -619,43 +611,9 @@ pub const SheetRecord = struct {
         return if (self.rules) |list| list.items.len <= 64 else true;
     }
 
-    /// Whether a rule of the sheet declares a transition or an animation, as
-    /// `mayLoad`.
-    pub fn mayAnimate(self: *SheetRecord) bool {
-        if (self.same) |same| return same.says(.mayAnimate);
-        if (self.animates_nothing) {
-            if (builtin.mode == .debug and self.isSmall() and @import("engine.zig").sheetDeclaresAnimations(self)) invariant.fail(@src(), "a sheet that is said to animate nothing does");
-            return false;
-        }
-        if (@import("engine.zig").sheetDeclaresAnimations(self)) return true;
-        self.animates_nothing = self.keepsAnswers();
-        return false;
-    }
-
-    /// Whether a rule of the sheet has an element remember how large it was
-    /// (remembered_sizes.zig), as `mayLoad`.
-    pub fn mayRemember(self: *SheetRecord) bool {
-        if (self.same) |same| return same.says(.mayRemember);
-        if (self.remembers_nothing) {
-            if (builtin.mode == .debug and self.isSmall() and @import("engine.zig").sheetRemembers(self)) invariant.fail(@src(), "a sheet that is said to have no size remembered does");
-            return false;
-        }
-        if (@import("engine.zig").sheetRemembers(self)) return true;
-        self.remembers_nothing = self.keepsAnswers();
-        return false;
-    }
-
-    /// Whether a rule of the sheet sets a scroll-margin or a scroll-padding, as
-    /// `mayLoad`.
-    pub fn maySetScrollSides(self: *SheetRecord) bool {
-        if (self.same) |same| return same.says(.maySetScrollSides);
-        if (self.no_scroll_sides) {
-            if (builtin.mode == .debug and self.isSmall() and @import("engine.zig").sheetSetsScrollSides(self)) invariant.fail(@src(), "a sheet that is said to set no scroll margin does");
-            return false;
-        }
-        if (@import("engine.zig").sheetSetsScrollSides(self)) return true;
-        self.no_scroll_sides = self.keepsAnswers();
-        return false;
+    /// Whether a rule of the sheet may load a resource.
+    pub fn mayLoad(self: *SheetRecord) bool {
+        return self.says(.{ .loads = true }).loads;
     }
 
     /// The media changed (the owner's media attribute, MediaList).
@@ -788,8 +746,8 @@ pub const SheetRecord = struct {
     /// the old rules lose their parent sheet.
     pub fn setRules(self: *SheetRecord, new_rules: std.ArrayList(*Rule), asks: rules_mod.Asks) void {
         if (self.rules) |*list| {
+            @import("font_loading.zig").disconnectRules(list.items);
             for (list.items) |r| {
-                @import("font_loading.zig").disconnectRule(r);
                 r.parent_sheet = null;
                 r.unref();
             }
@@ -808,8 +766,7 @@ pub const SheetRecord = struct {
     /// @import's sheet comes later: `mayLoad`.)
     fn noteAsks(self: *SheetRecord, asks: rules_mod.Asks) void {
         const certain = self.text == null and self.import_slots.items.len == 0;
-        self.loads_nothing = certain and !asks.loads;
-        self.animates_nothing = certain and !asks.animates;
+        self.unsaid = if (certain) rules_mod.Asks.of_each_rule.without(asks.says) else .{};
     }
 
     /// How many CSS rules the sheet has. Those of a text that several sheets
@@ -2158,11 +2115,47 @@ const Compiler = struct {
 
 /// The steps that file a rule in its bucket (`Contents.file`).
 const Filing = struct {
+    /// The class that a rule is filed under: of those of its subject compound the one that the fewest rules are filed under so far, the first of those that are as many.
+    /// Tools that write style sheets put one class in front of every rule (`.dir.r1`, `.dir.r2`), and each element has it: under that one all of the rules would be tried
+    /// on every element (GitHub #1597). So does WebKit (RuleSet::addRule, by rulesCountForName; RuleSet.cpp, read for the design). Gecko and Blink take the last class of
+    /// the compound (Stylo's find_bucket, Blink's ExtractBucketingValues), which helps where the common one is written first and not where it is written last.
+    const RarestClass = struct {
+        name: ?[]const u8 = null,
+        /// How many rules are filed under `name`; null while there was no other to compare it with.
+        filed: ?usize = null,
+
+        const Map = std.StringHashMapUnmanaged(std.ArrayList(u32));
+
+        /// In a sheet of no more rules than these the first class is taken, uncounted: a component's own sheet has some tens of rules and one element or two to ask
+        /// them, and there the counting takes longer than what it saves. (Of a public component library's button, 31 rules in each component's own `<style>`: 6 in a
+        /// hundred of all the instructions of a component that comes into the page.)
+        const few_rules = 50;
+
+        fn meet(self: *RarestClass, contents: *const Contents, map: *const Map, class: []const u8) void {
+            const known = self.name orelse {
+                self.name = class;
+                return;
+            };
+            if (contents.rules.items.len <= few_rules) return;
+            const before = self.filed orelse filedUnder(contents, map, known);
+            const now = filedUnder(contents, map, class);
+            self.* = if (now < before) .{ .name = class, .filed = now } else .{ .name = known, .filed = before };
+        }
+
+        /// (A name that is too long for `lower` counts as one that no rule is filed under, in a sheet whose names are folded.)
+        fn filedUnder(contents: *const Contents, map: *const Map, class: []const u8) usize {
+            var lower: [64]u8 = undefined;
+            const key = if (contents.folds and class.len <= lower.len) std.ascii.lowerString(&lower, class) else class;
+            return if (map.getPtr(key)) |list| list.items.len else 0;
+        }
+    };
+
     /// File rule `index` under its subject compound's most selective simple
     /// selector: dedicated pseudo-class buckets (:autofill, :focus/:focus-visible,
     /// :root) first (at most one element per document matches them, matching
-    /// Blink's RuleSet::AddRule and WebKit's RuleSet::addRule), else ID, class,
-    /// attribute name, type, :link/:visited/:any-link, or universal.
+    /// Blink's RuleSet::AddRule and WebKit's RuleSet::addRule), else ID, class
+    /// (`RarestClass`), attribute name, type, :link/:visited/:any-link, or
+    /// universal.
     fn bucket(contents: *Contents, index: u32, rule: *RuleData) Allocator.Error!void {
         const a = contents.allocator;
         const b = &contents.buckets;
@@ -2174,23 +2167,23 @@ const Filing = struct {
             if (!isGenerated(name)) return;
             // The subject compound's most selective key, in the element
             // rules' order: ID, class, attribute name, type.
+            const g = &b.generated;
             var id: ?[]const u8 = null;
-            var class: ?[]const u8 = null;
+            var class: RarestClass = .{};
             var attribute: ?[]const u8 = null;
             var tag: ?[]const u8 = null;
             for (complex.compound.simple_selectors) |*simple| switch (simple.*) {
                 .Id => |sel| id = id orelse sel.id,
-                .Class => |sel| class = class orelse sel.class_name,
+                .Class => |sel| class.meet(contents, &g.class, sel.class_name),
                 .Attribute => |sel| if (sel.namespace == .none) {
                     attribute = attribute orelse sel.lower_name;
                 },
                 .Type => |sel| tag = tag orelse sel.lower_name,
                 else => {},
             };
-            const g = &b.generated;
             g.filed += 1;
             const key: ?struct { map: *std.StringHashMapUnmanaged(std.ArrayList(u32)), value: []const u8 } =
-                if (id) |k| .{ .map = &g.id, .value = try contents.nameKey(k) } else if (class) |k| .{ .map = &g.class, .value = try contents.nameKey(k) } else if (attribute) |k| .{ .map = &g.attribute, .value = k } else if (tag) |k| .{ .map = &g.tag, .value = k } else null;
+                if (id) |k| .{ .map = &g.id, .value = try contents.nameKey(k) } else if (class.name) |k| .{ .map = &g.class, .value = try contents.nameKey(k) } else if (attribute) |k| .{ .map = &g.attribute, .value = k } else if (tag) |k| .{ .map = &g.tag, .value = k } else null;
             const found = key orelse {
                 if (sharedArgumentKey(&complex.compound)) |shared| return fileByArgumentKey(contents, index, shared, true);
                 const types = argumentTypes(&complex.compound);
@@ -2203,7 +2196,7 @@ const Filing = struct {
             return slot.value_ptr.append(a, index);
         }
         var id: ?[]const u8 = null;
-        var class: ?[]const u8 = null;
+        var class: RarestClass = .{};
         var attribute: ?[]const u8 = null;
         var tag: ?[]const u8 = null;
         var has_focus = false;
@@ -2213,7 +2206,7 @@ const Filing = struct {
         var in_svg = false;
         for (complex.compound.simple_selectors) |*simple| switch (simple.*) {
             .Id => |s| id = id orelse s.id,
-            .Class => |s| class = class orelse s.class_name,
+            .Class => |s| class.meet(contents, &b.class, s.class_name),
             .Attribute => |s| if (s.namespace == .none) {
                 attribute = attribute orelse s.lower_name;
             },
@@ -2235,7 +2228,7 @@ const Filing = struct {
         if (has_focus) return b.focus.append(a, index);
         if (has_root) return b.root.append(a, index);
         const target: ?struct { map: *std.StringHashMapUnmanaged(std.ArrayList(u32)), key: []const u8, kind: BucketKey.Kind } =
-            if (id) |k| .{ .map = &b.id, .key = k, .kind = .id } else if (class) |k| .{ .map = &b.class, .key = k, .kind = .class } else if (attribute) |k| .{ .map = &b.attribute, .key = k, .kind = .attribute } else if (tag) |k| .{ .map = &b.tag, .key = k, .kind = .tag } else null;
+            if (id) |k| .{ .map = &b.id, .key = k, .kind = .id } else if (class.name) |k| .{ .map = &b.class, .key = k, .kind = .class } else if (attribute) |k| .{ .map = &b.attribute, .key = k, .kind = .attribute } else if (tag) |k| .{ .map = &b.tag, .key = k, .kind = .tag } else null;
         // Bucket coverage (`Cover`): never for a scoped rule, whose match
         // needs its scoping roots.
         const t = target orelse {

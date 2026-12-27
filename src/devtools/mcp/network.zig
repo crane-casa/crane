@@ -22,6 +22,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const json_value = @import("json_value.zig");
 const collectors = @import("collectors.zig");
 const text_util = @import("text.zig");
 
@@ -214,12 +215,7 @@ fn str(value: ?std.json.Value) []const u8 {
 }
 
 fn int(value: ?std.json.Value) i64 {
-    const v = value orelse return 0;
-    return switch (v) {
-        .integer => |i| i,
-        .float => |f| @intFromFloat(f),
-        else => 0,
-    };
+    return json_value.integer(value) orelse 0;
 }
 
 /// A page's NetworkCollector.
@@ -471,9 +467,10 @@ pub fn concise(arena: Allocator, id: u32, method: []const u8, url: []const u8, s
 pub fn conciseJson(arena: Allocator, id: ?u32, method: []const u8, url: []const u8, status: []const u8) !std.json.Value {
     var o: std.json.ObjectMap = .empty;
     if (id) |n| try o.put(arena, "requestId", .{ .integer = n });
-    try o.put(arena, "method", .{ .string = method });
-    try o.put(arena, "url", .{ .string = url });
-    try o.put(arena, "status", .{ .string = status });
+    // Copies: the request may be gone before the answer is written.
+    try o.put(arena, "method", .{ .string = try arena.dupe(u8, method) });
+    try o.put(arena, "url", .{ .string = try arena.dupe(u8, url) });
+    try o.put(arena, "status", .{ .string = try arena.dupe(u8, status) });
     return .{ .object = o };
 }
 

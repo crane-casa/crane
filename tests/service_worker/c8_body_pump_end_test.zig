@@ -154,7 +154,7 @@ test "an opaque body's pump that is its body's last reader hears the end: the re
         source.finish();
 
         // The page's reader drains the relay: the whole body, closed.
-        const collected = try relay.collect(a, 1000);
+        const collected = try relay.collect(a, 1000, null);
         defer a.free(collected);
         try testing.expectEqualStrings("all of it", collected);
         relay_end = relay.end;

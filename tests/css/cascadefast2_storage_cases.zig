@@ -10,7 +10,8 @@
 //! parent, pseudo-elements, registered custom properties, `all`, revert,
 //! revert-layer, logical longhands and the adjustments between values.
 //! Changed since: the automatic minimum sizes, which are told as 0px but for
-//! an item's (GitHub #1377).
+//! an item's (GitHub #1377), and the intrinsic sizes of an element with
+//! content-visibility: auto, which all say auto (GitHub #1396).
 const std = @import("std");
 const css = @import("css");
 const support = @import("vars2_support.zig");

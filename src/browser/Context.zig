@@ -1893,6 +1893,10 @@ pub const Context = struct {
     /// history and WindowProxy record across every Window its loads make.
     /// OWNED; null for a worker page, or when no record could be made.
     traversable: ?*anyopaque = null,
+    /// What ends the page's realm with the page (`deinit`): its closing and its
+    /// Browser's end say so first, for neither may come below a script, and the
+    /// engine refuses one that does by its name (engine.WindowRealmEnd).
+    end: engine.WindowRealmEnd = .global_detached,
 
     /// Make the page's realm in `agent` and give it what a page's Window has.
     /// Every realm of the page - this one and each later document's - is
@@ -2594,7 +2598,7 @@ pub const Context = struct {
             // counts (the Browser's end aborts again: no-op).
             dom_mod.document_fetches.abortAll(realm);
             dom_mod.unloading_cleanup.run(realm);
-            engine.destroyWindowRealm(realm, .global_detached);
+            engine.destroyWindowRealm(realm, self.end);
             self.realm = null;
         }
         // The traversable goes once every Window it showed is gone: it frees

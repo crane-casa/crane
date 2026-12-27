@@ -44,8 +44,8 @@ const default_navigation_timeout_ms: u32 = 10_000;
 fn resizePage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Response) anyerror!void {
     const target = page.?;
     // The schema made both positive integers.
-    const width: i64 = @intFromFloat(registry.numberArg(args, "width") orelse 0);
-    const height: i64 = @intFromFloat(registry.numberArg(args, "height") orelse 0);
+    const width = registry.wholeArg(i64, args, "width") orelse 0;
+    const height = registry.wholeArg(i64, args, "height") orelse 0;
     const window_id = windowIdOf(ctx, target) catch |err| switch (err) {
         error.OutOfMemory => return err,
         else => null,
@@ -102,8 +102,8 @@ fn listPages(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *R
 
 fn selectPage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Response) anyerror!void {
     _ = page;
-    const id = registry.numberArg(args, "pageId") orelse return ctx.fail("Input validation error: Invalid arguments for tool select_page: pageId: Invalid input: expected number, received undefined", .{});
-    const target = ctx.session.pageById(@intFromFloat(id)) orelse return ctx.fail("No page found", .{});
+    const id = registry.wholeArg(i64, args, "pageId") orelse return ctx.fail("Input validation error: Invalid arguments for tool select_page: pageId: Invalid input: expected number, received undefined", .{});
+    const target = ctx.session.pageById(id) orelse return ctx.fail("No page found", .{});
     try emulateFocus(ctx, target);
     ctx.session.select(target);
     response.include_pages = true;
@@ -115,8 +115,8 @@ fn selectPage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *
 
 fn closePage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Response) anyerror!void {
     _ = page;
-    const id = registry.numberArg(args, "pageId") orelse return ctx.fail("Input validation error: Invalid arguments for tool close_page: pageId: Invalid input: expected number, received undefined", .{});
-    const target = ctx.session.pageById(@intFromFloat(id)) orelse return ctx.fail("No page found", .{});
+    const id = registry.wholeArg(i64, args, "pageId") orelse return ctx.fail("Input validation error: Invalid arguments for tool close_page: pageId: Invalid input: expected number, received undefined", .{});
+    const target = ctx.session.pageById(id) orelse return ctx.fail("No page found", .{});
     const live = try ctx.session.livePages(ctx.arena);
     if (live.len == 1) {
         try response.line("{s}", .{close_page_error});
@@ -259,9 +259,10 @@ fn handleDialog(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response:
 }
 
 /// McpPage.init({emulateFocus: true}): focused-page emulation, asked once
-/// per page; a failure is retried by the next page tool.
+/// per page; a failure is retried by the next page tool. So is a page that
+/// stands in a dialog, which would answer once that is gone.
 pub fn emulateFocus(ctx: *Context, page: *Page) !void {
-    if (page.focus_emulated) return;
+    if (page.focus_emulated or page.dialog != null) return;
     page.focus_emulated = true;
     var r = ctx.session.client.call("Emulation.setFocusEmulationEnabled", "{\"enabled\":true}", page.session_id, session_mod.command_timeout_ms) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,

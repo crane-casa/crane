@@ -131,7 +131,7 @@ pub fn get_value(instance: *runtime.Instance) anyerror!runtime.DOMString {
     return (try interfaces.Node.get_textContent(instance)) orelse .empty;
 }
 
-/// Getter for willValidate
+// spec: false for what is no "candidate for constraint validation" (HTML 4.10.21.3): an output is no submittable element.
 pub fn get_willValidate(instance: *runtime.Instance) anyerror!bool {
     _ = instance;
     // HTML 4.10.18 and 4.10.21.1: this is not a submittable element.

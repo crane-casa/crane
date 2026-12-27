@@ -11,7 +11,7 @@ const runtime = @import("runtime");
 pub const Message = struct {
     /// Whose rule it is about: a security policy's, or neither that nor the network's.
     source: enum { security, other },
-    level: enum { info, @"error" },
+    level: enum { info, warning, @"error" },
     text: []const u8,
     /// What the message is about, or where it comes from: a resource's URL, or a script's or a document's with the line there, from 1. ""
     /// and 0 for what is not known.

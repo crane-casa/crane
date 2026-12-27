@@ -1,5 +1,6 @@
 //! Encoding §§7.5–7.6 incremental codecs for the native transform algorithms.
 const std = @import("std");
+const infra = @import("infra");
 const invariant = @import("invariant");
 const encoding = @import("encoding.zig");
 pub const Error = error{ OutOfMemory, InvalidData };
@@ -15,11 +16,10 @@ pub const Encoder = struct {
     pub fn push(self: *Encoder, input: []const u8, final: bool) Error![]u8 {
         if (self.finished) return error.InvalidData;
         errdefer self.finished = true;
-        const view = std.unicode.Wtf8View.init(input) catch return error.InvalidData;
-        var iter = view.iterator();
+        var points = infra.wtf8.codePoints(input);
         var output: std.ArrayList(u8) = .empty;
         defer output.deinit(self.allocator);
-        while (iter.nextCodepoint()) |point| {
+        while (points.next()) |point| {
             // §7.6 convert code unit to scalar value, step 1. A non-trailing
             // item is restored and processed again after emitting U+FFFD.
             if (self.leading_surrogate) |leading| {

@@ -56,13 +56,13 @@ pub fn get_firstRenderTime(instance: *runtime.Instance) anyerror!typedefs.DOMHig
     return error.NotImplemented;
 }
 
-/// Getter for lastPaintedElement
+// not yet: #1465
 pub fn get_lastPaintedElement(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
 }
 
-/// Getter for rootElement
+// not yet: #1465
 pub fn get_rootElement(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

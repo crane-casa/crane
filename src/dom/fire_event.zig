@@ -36,6 +36,8 @@ pub const Implementation = struct {
     /// set: `window` is a Window, and its associated Document is the event's
     /// target while the Window's listeners run (DOM dispatch steps 5, 6.3).
     dispatch_trusted_legacy_target_override: *const fn (window: *runtime.Instance, event: *runtime.Instance) anyerror!bool,
+    /// `dispatch_trusted` whose way up ends below the first parent of which `ends` says yes (`dispatchTrustedUpTo`).
+    dispatch_trusted_up_to: *const fn (target: *runtime.Instance, event: *runtime.Instance, ends: *const fn (parent: *runtime.Instance) bool) anyerror!bool,
     /// `dispatch_trusted` reaching only the listeners of isolated world
     /// `world` (engine.WorldId; the main world is 0): a user agent's error
     /// report (`dispatchTrustedInWorld`).
@@ -130,6 +132,13 @@ pub fn reportWorldOf(realm: runtime.Context) u32 {
 pub fn dispatchTrustedInWorld(target: *runtime.Instance, event: *runtime.Instance, world: u32) !bool {
     const impl = implementation.get() orelse return error.NotSupported;
     return impl.dispatch_trusted_in_world(target, event, world);
+}
+
+/// Dispatch `event` at `target` with isTrusted true, on a path that ends below the first of its parents of which `ends` says yes: that one and what is above it
+/// hear nothing, and are not in `composedPath()`. A press on what is in a disabled control is sent so (html/user_input.zig `dispatchPress`; GitHub #1721).
+pub fn dispatchTrustedUpTo(target: *runtime.Instance, event: *runtime.Instance, ends: *const fn (parent: *runtime.Instance) bool) !bool {
+    const impl = implementation.get() orelse return error.NotSupported;
+    return impl.dispatch_trusted_up_to(target, event, ends);
 }
 
 /// Dispatch `event` at the Window `window` with isTrusted true and the

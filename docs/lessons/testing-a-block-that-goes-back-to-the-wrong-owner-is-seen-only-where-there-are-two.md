@@ -20,5 +20,8 @@ web platform tests run in Browsers that have no Profile.
 - In a page test the Browser gets a Profile (`Profile.create`, `.profile = profile`): then the two heaps are there, and a wrong owner is a panic with the place
   (tests/html/bst598_answer_owners_test.zig, which does with an answer whatever a page can do with one).
 
+**Status** (2026-12-26): a page test has the two heaps by itself now, and so have the web platform tests (GitHub #1823): a Browser that a test gives no Profile
+has one of its own (`BrowserConfig.own_profile`). A test of a Browser that is of none says `.own_profile = false`. A unit test still has to be given the two.
+
 **Takeaway**: **Ask of every test of something that crosses from one owner to another: would it fail if the block went back to the wrong one? With one allocator
 on both sides the answer is no.**

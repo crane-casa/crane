@@ -1,61 +1,30 @@
 //! Implementation for InputDeviceCapabilities interface
+//!
+//! https://wicg.github.io/input-device-capabilities/#the-inputdevicecapabilities-interface
 
-const std = @import("std");
-const runtime = @import("runtime");
-const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
 const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
+const dom = @import("dom");
+const interfaces = @import("interfaces");
+const runtime = @import("runtime");
 const webidl = @import("webidl");
 const InputDeviceCapabilities = interfaces.InputDeviceCapabilities;
 
 pub const State = InputDeviceCapabilities.State;
 
-pub const ImplError = error{
-    NotImplemented,
-};
+pub const InternalState = dom.dictionary_event.DictionaryObject(InputDeviceCapabilities, dictionaries.InputDeviceCapabilitiesInit);
+pub const initOwn = InternalState.initOwn;
+pub const deinitOwn = InternalState.deinitOwn;
 
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
-}
-
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
 pub fn call_constructor(instance: *runtime.Instance, deviceInitDict: webidl.Opt(dictionaries.InputDeviceCapabilitiesInit)) !void {
-    _ = instance;
-    _ = deviceInitDict;
-    // TODO: Implement constructor logic with parameters
+    return InternalState.keep(instance, deviceInitDict);
 }
 
-/// Getter for firesTouchEvents
+/// "Indicates whether this device dispatches touch events."
 pub fn get_firesTouchEvents(instance: *runtime.Instance) anyerror!bool {
-    _ = instance;
-    return error.NotImplemented;
+    return InternalState.get(instance, .firesTouchEvents);
 }
 
-/// Getter for pointerMovementScrolls
+/// "Indicates whether the pointer's movement scrolls".
 pub fn get_pointerMovementScrolls(instance: *runtime.Instance) anyerror!bool {
-    _ = instance;
-    return error.NotImplemented;
+    return InternalState.get(instance, .pointerMovementScrolls);
 }

@@ -379,13 +379,7 @@ fn modifierBit(key: []const u8) u8 {
     return 0;
 }
 
-fn utf16Length(text: []const u8) usize {
-    const view = std.unicode.Utf8View.init(text) catch return text.len;
-    var it = view.iterator();
-    var n: usize = 0;
-    while (it.nextCodepoint()) |cp| n += if (cp >= 0x10000) 2 else 1;
-    return n;
-}
+const utf16Length = @import("infra").wtf8.codeUnitLength;
 
 /// chrome-devtools-mcp's invalidKeyMessage.
 pub fn invalidKeyMessage(arena: Allocator, key: []const u8) ![]const u8 {
@@ -410,9 +404,8 @@ pub const Parsed = union(enum) {
 pub fn parseKey(arena: Allocator, input: []const u8) !Parsed {
     var result: std.ArrayList(*const KeyDefinition) = .empty;
     var key: std.ArrayList(u8) = .empty;
-    const view = std.unicode.Utf8View.init(input) catch return .{ .invalid = try std.fmt.allocPrint(arena, "Key {s} could not be parsed.", .{input}) };
-    var it = view.iterator();
-    while (it.nextCodepointSlice()) |ch| {
+    var it = @import("infra").wtf8.codePoints(input);
+    while (it.nextBytes()) |ch| {
         if (std.mem.eql(u8, ch, "+") and key.items.len > 0) {
             const d = definition(key.items) orelse return .{ .invalid = try invalidKeyMessage(arena, key.items) };
             try result.append(arena, d);

@@ -51,13 +51,13 @@ pub fn get_ordered(instance: *runtime.Instance) anyerror!bool {
     return error.NotImplemented;
 }
 
-/// Getter for maxPacketLifeTime
+// not yet: #267
 pub fn get_maxPacketLifeTime(instance: *runtime.Instance) anyerror!?u16 {
     _ = instance;
     return null;
 }
 
-/// Getter for maxRetransmits
+// not yet: #267
 pub fn get_maxRetransmits(instance: *runtime.Instance) anyerror!?u16 {
     _ = instance;
     return null;
@@ -75,7 +75,7 @@ pub fn get_negotiated(instance: *runtime.Instance) anyerror!bool {
     return error.NotImplemented;
 }
 
-/// Getter for id
+// not yet: #267
 pub fn get_id(instance: *runtime.Instance) anyerror!?u16 {
     _ = instance;
     return null;

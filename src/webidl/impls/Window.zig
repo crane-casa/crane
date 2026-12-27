@@ -2160,7 +2160,7 @@ pub fn get_speechSynthesis(instance: *runtime.Instance) anyerror!*runtime.Instan
     return error.NotImplemented;
 }
 
-/// Getter for fence
+// spec: null for a window that is in no fenced frame (Fenced Frame 2.6), and there is none.
 pub fn get_fence(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
@@ -2382,7 +2382,10 @@ fn pixels(length: f64) i32 {
 /// associated with doc." The viewport is innerWidth x innerHeight: a
 /// top-level traversable's window as the platform (window_rect_changed) or a
 /// host's override reports it (src/browser/viewport.zig, which asks for the
-/// frame). The first run for a document records its size, firing nothing.
+/// frame). The first run for a document records its size, firing nothing -
+/// unless the viewport was changed while it was there: a client changes the size
+/// of a page that has drawn no frame yet (BrowsingContext.resized_from; GitHub
+/// #1689).
 fn resizeStep(document: *runtime.Instance, frame: @import("dom").update_the_rendering.Frame) void {
     _ = frame;
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
@@ -2393,13 +2396,27 @@ fn resizeStep(document: *runtime.Instance, frame: @import("dom").update_the_rend
     const size = read orelse return;
     const seen = internal.resize_seen;
     internal.resize_seen = size;
-    const last = seen orelse return;
+    const from = if (internal.browsing_context.parent == null) internal.browsing_context.resized_from else null;
+    if (from != null) internal.browsing_context.resized_from = null;
+    const last = seen orelse if (from) |before| [2]i32{ before.width, before.height } else return;
     if (last[0] == size[0] and last[1] == size[1]) return;
     // Its rules may be others for it: this update's style step finds them,
     // and starts the transitions they bring.
     if (@import("dom").style.engine.engineOf(document)) |engine_of| engine_of.viewportMoved();
     // "Fire an event named resize": an Event, not bubbling, not cancelable.
+    const generation = runtime.SlabAllocator.generationOf(window);
     @import("dom").navigables.fireSimpleEvent(window, "resize");
+    // Step 2: "If the VisualViewport associated with doc has had its scale,
+    // width, or height properties changed since the last time these steps were
+    // run, fire an event named resize at the VisualViewport." It is as large as
+    // the viewport. (On a phone that a host has the tab emulate its scale can
+    // change by itself, where one device is exactly larger than the other: not
+    // told.) Nobody listens to one that no script has asked for. Its listener
+    // may have ended the Window.
+    if (runtime.SlabAllocator.generationOf(window) != generation) return;
+    const state = window.getState(State);
+    const visual = state.own.cached_visualViewport orelse return;
+    if (@import("dom").same_object_cache.liveChild(visual, state.own.cached_visualViewport_generation)) @import("dom").navigables.fireSimpleEvent(visual, "resize");
 }
 
 /// The viewport size this run of the resize steps compares, or null when it
@@ -2664,7 +2681,7 @@ pub fn get_launchQueue(instance: *runtime.Instance) anyerror!*runtime.Instance {
     return error.NotImplemented;
 }
 
-/// Getter for portalHost
+// spec: null for a window that is in no portal (Portals 4.2), and there is none.
 pub fn get_portalHost(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
@@ -3730,8 +3747,7 @@ fn scrollViewportBy(instance: *runtime.Instance, dx: f64, dy: f64) !runtime.JSVa
     return scrollViewportTo(instance, current[0] + normalizeNonFinite(dx), current[1] + normalizeNonFinite(dy));
 }
 
-/// Operation: releaseEvents
-/// Per spec: Legacy no-op method for backwards compatibility.
+// spec: "The captureEvents() and releaseEvents() methods must do nothing" (HTML 16.3.3).
 pub fn call_releaseEvents(instance: *runtime.Instance) anyerror!void {
     _ = instance;
     // No-op per spec
@@ -5409,8 +5425,7 @@ pub fn call_cancelIdleCallback(instance: *runtime.Instance, handle: u32) anyerro
     entry.end();
 }
 
-/// Operation: captureEvents
-/// Per spec: Legacy no-op method for backwards compatibility.
+// spec: "The captureEvents() and releaseEvents() methods must do nothing" (HTML 16.3.3).
 pub fn call_captureEvents(instance: *runtime.Instance) anyerror!void {
     _ = instance;
     // No-op per spec
