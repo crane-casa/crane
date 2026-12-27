@@ -21,7 +21,9 @@
 //!     masked); each section of each segment (a zero-fill section holds no
 //!     bytes); a segment without sections; the indirect symbol table; every
 //!     __LINKEDIT blob a load command names (function starts, chained
-//!     fixups, the exports trie...). LEFT OUT of the verdict: LC_UUID, the
+//!     fixups, the exports trie...). LEFT OUT of the verdict: LC_UUID, an
+//!     object's __DWARF sections (as .debug_* are on ELF: Zig names one of its
+//!     own files there by a sum that is another in every compile), the
 //!     code signature and the debug map's object entries.
 //!   * ELF: the ELF header (e_shoff masked: the section header table
 //!     follows the debug sections, so it moves with them) and the program
@@ -278,12 +280,14 @@ fn parseMachO(gpa: std.mem.Allocator, bytes: []const u8) ParseError!Parsed {
                     const flags = try int(u32, bytes, at + 64);
                     const offset = try int(u32, bytes, at + 48);
                     if (isZeroFill(flags) or offset == 0) continue;
+                    const segment = try fixedName(bytes, at + 16);
                     try regions.append(gpa, .{
-                        .segment = try fixedName(bytes, at + 16),
+                        .segment = segment,
                         .name = try fixedName(bytes, at),
                         .offset = offset,
                         .size = try int(u64, bytes, at + 40),
-                        .role = .compared,
+                        // An object's own debug information; a linked program has none of it.
+                        .role = if (std.mem.eql(u8, segment, "__DWARF")) .left_out else .compared,
                         .address = try int(u64, bytes, at + 32),
                     });
                 }
@@ -963,6 +967,22 @@ test "the format is read from the magic: Mach-O 64, ELF64, or neither" {
     // A 32-bit ELF (class 1) is neither.
     try testing.expectEqual(@as(?Format, null), formatOf("\x7fELF\x01\x01\x01"));
     try testing.expectError(error.NotAnObjectFile, parse(testing.allocator, "not an executable"));
+}
+
+test "Mach-O: the debug information of an object is left out" {
+    const bytes = try testMachO(testing.allocator, .{});
+    defer testing.allocator.free(bytes);
+    const data: [16]u8 = "__DATA".* ++ @as([10]u8, @splat(0));
+    const dwarf: [16]u8 = "__DWARF".* ++ @as([9]u8, @splat(0));
+    while (std.mem.indexOf(u8, bytes, &data)) |at| bytes[at..][0..16].* = dwarf;
+    var parsed = try parse(testing.allocator, bytes);
+    defer parsed.deinit(testing.allocator);
+    var found = false;
+    for (parsed.regions) |r| if (std.mem.eql(u8, r.segment, "__DWARF")) {
+        try testing.expectEqual(.left_out, r.role);
+        found = true;
+    };
+    try testing.expect(found);
 }
 
 test "Mach-O: the regions are the header, each section, the symbol and string tables and the signature" {
