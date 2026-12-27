@@ -746,6 +746,22 @@ fn traverseToKey(instance: *runtime.Instance, key: []const u8, info: runtime.JSV
     // exists, then return a navigation API method tracker-derived result for
     // navigation's upcoming traverse API method trackers[key]."
     if (upcomingTracker(internal, &tracker_key)) |existing| return derivedResult(instance, internal, existing.tracker);
+    // STATED DEVIATION (docs/deviations.md; GitHub #1896): so it does when a traversal to that entry is on its way whose navigate event has been fired: this call asks for what that one does.
+    // By the letter a second traversal is appended, which finds its entry the active one and settles nothing (12.3, "that previous traversal will have dealt with apiMethodTracker already": but
+    // that one had looked for its tracker as it fired its event). The promises then never settle, and step 6 gives them to every later traversal to the entry, which goes nowhere. Chrome 160
+    // rejects them with an InvalidStateError, or fulfils them where the call came a task later; in Firefox 162 they never settle. A call before the event has the promises of the traversal in
+    // every browser, and one after it means the same.
+    if (traversalOnItsWay(internal, scope, destination)) |record| {
+        const tracker = internal.ongoing_tracker orelse made: {
+            // It was asked for by history.back(), or the user: nobody had promises of it.
+            const made = try newTracker(instance, internal, .undefined);
+            made.pending = false;
+            internal.ongoing_tracker = made;
+            record.tracker = made;
+            break :made made;
+        };
+        return derivedResult(instance, internal, tracker);
+    }
     // Steps 7-8: the upcoming traverse API method tracker.
     const tracker = try addUpcomingTraverseTracker(instance, internal, tracker_key, info);
     tracker.held = true;
@@ -776,6 +792,20 @@ fn traverseToKey(instance: *runtime.Instance, key: []const u8, info: runtime.JSV
     return derivedResult(instance, internal, tracker);
 }
 
+/// The ongoing navigate event, where it is that of a traversal to `destination` in this document which has not come there, and will.
+fn traversalOnItsWay(internal: *InternalState, scope: navigation_entries.Scope, destination: *const joint_history.Entry) ?*EventRecord {
+    const record = internal.ongoing_event orelse return null;
+    if (record.navigation_type != .traverse or !record.same_document or record.handlers_run) return null;
+    const entry = dom.navigation_objects.destinationEntry(record.destination) orelse return null;
+    if (dom.navigation_history_entries.entryId(entry) != destination.id or signalAborted(record)) return null;
+    return switch (record.interception_state) {
+        // Its precommit handlers are awaited, or its resumption is the next to run.
+        .intercepted, .committed => record,
+        .none => if (html_core.navigation.apply_history_step.takesTo(scope.navigable, destination.id)) record else null,
+        .scrolled, .finished => null,
+    };
+}
+
 /// The key checks a navigation API traversal hands the queued traversal
 /// (dom.history_traversal.ApiTraversal): rejecting queues the
 /// InvalidStateError task. Null out of memory - nothing is rejected then.
@@ -790,7 +820,7 @@ fn apiTraversalOf(navigation: *runtime.Instance, tracker: *Tracker) ?dom.history
         .allocator = internal.allocator,
         .kind = .active_target,
     };
-    return .{ .key = key, .context = check, .reject = &ActiveTargetCheck.rejectLater, .drop = &ActiveTargetCheck.dropContext };
+    return .{ .key = key, .context = check, .waits = &ActiveTargetCheck.waits, .reject = &ActiveTargetCheck.rejectLater, .drop = &ActiveTargetCheck.dropContext };
 }
 
 /// "Perform a navigation API traversal" steps 12.2-12.3, decided by the
@@ -878,6 +908,15 @@ const ActiveTargetCheck = struct {
     fn drop(data: ?*anyopaque) void {
         const self: *ActiveTargetCheck = @ptrCast(@alignCast(data orelse return));
         self.allocator.destroy(self);
+    }
+
+    /// dom.history_traversal.ApiTraversal.waits. (Of a Navigation that is gone nobody knows, and the traversal goes on as it was asked.)
+    fn waits(context: *anyopaque) bool {
+        const self: *ActiveTargetCheck = @ptrCast(@alignCast(context));
+        if (runtime.SlabAllocator.generationOf(self.navigation) != self.generation) return true;
+        const internal = getInternal(self.navigation) orelse return true;
+        for (internal.upcoming.items) |tracker| if (tracker == self.tracker) return true;
+        return false;
     }
 
     /// dom.history_traversal.ApiTraversal.reject: the global task, queued on
@@ -1435,6 +1474,11 @@ fn fireTraverseHook(window: *runtime.Instance, entry_id: u64, user_involvement: 
     const target = targetOf(window) orelse return true;
     const instance = target.instance;
     const internal = target.internal;
+    // STATED DEVIATION (docs/deviations.md; GitHub #1896): an intercepted navigation that has not finished ends here, as at any other navigate event ("fire a push/replace/reload navigate event" step
+    // 2). The text has no such step for a traversal, and asserts that there is no ongoing API method tracker (the inner algorithm's step 2): the one that was there lost its promises, which
+    // never settled. In Chrome 160 and Firefox 162 it is aborted: `finished` is rejected with an AbortError, `committed` too where the page had not come there yet. (One that nobody intercepted
+    // is a fetch, which "apply the history step" step 8.4 ends.)
+    if (internal.ongoing_event) |ongoing| if (ongoing.interception_state != .none) informAboutAbortingNavigation(instance, internal);
     const s = scopeOf(instance, internal) orelse return true;
     const destination_she = s.history.entryById(entry_id) orelse return true;
     // Steps 5-7: the destination's entry, when the entry list has it, and
