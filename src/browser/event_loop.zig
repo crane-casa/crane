@@ -2303,7 +2303,7 @@ pub const EventLoop = struct {
     fn nextFrameAfterLastRendering(self: *const Self) i64 {
         var until: i64 = 0;
         for (self.frame_clocks.items) |frames| {
-            until = @max(until, frames.nextRefreshAtOrAfter(frames.last_render_opportunity_ns + 1));
+            until = @max(until, frames.nextRefreshAfterLast());
         }
         return until;
     }

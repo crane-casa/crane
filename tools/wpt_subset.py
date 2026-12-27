@@ -78,14 +78,9 @@ INCLUDE = [
     ('html/dom/',             'Document/Element interfaces, attribute reflection'),
     ('html/syntax/',          'HTML parsing'),
     ('html/the-xhtml-syntax/', 'XHTML parsing and named character references'),
-    # Of html/rendering/, whose files compare pictures or ask for a renderer's sizes, those that read the styles that a table's
-    # attributes and the user agent's sheet give it (15.3.8; #1374, #1375).
-    ('html/rendering/non-replaced-elements/tables/table-border-attributes-computed-style.html', 'computed styles of a table and its cells; no picture'),
-    ('html/rendering/non-replaced-elements/tables/table-border-color-not-inherited.html', 'computed styles of a table and its cells; no picture'),
-    ('html/rendering/non-replaced-elements/tables/table-bordercolor-default.html', 'computed styles of a table and its cells; no picture'),
-    ('html/rendering/non-replaced-elements/tables/table-rules-computed-style.html', 'computed styles of a table and its cells; no picture'),
-    ('html/rendering/non-replaced-elements/tables/table-ua-stylesheet.html', 'computed styles of a table and its cells; no picture'),
-    ('html/rendering/replaced-elements/attributes-for-embedded-content-and-images/img-empty-alt-replaced.html', 'the height of pictures that did not load: nothing with an empty alternative text, and else its text (#1505)'),
+    # In since December 2026: its files ask what the style sheet of 15.3 gives an element, how large it is and where, which the layout says
+    # (GitHub #53, #512, #1432, #1732).
+    ('html/rendering/', 'the Rendering section of HTML: the user agent\'s style sheet, sizes that attributes give, tables, fieldsets, fields, pictures and drawings'),
     ('html/interaction/focus/', 'focus, autofocus and sequential navigation; the tentative files that depend on a grid or a visual order are out below'),
     ('html/semantics/interactive-elements/', 'dialog, details and summary'),
 
@@ -245,6 +240,7 @@ INCLUDE = [
     # December 2026), by the user's line of 2026-11-01: a ratified specification that at least one browser ships.
     # What no browser passes any of is out by name at the end of EXCLUDE, and so is a file that asks a pixel. The
     # parsing/ entries above count theirs first.
+    ('css/CSS2/', 'CSS 2: blocks, lines, floats, margins, tables and positioned boxes, and the computed values of its properties'),
     ('css/css-align/', 'alignment in blocks, flex containers and grids, and of absolutely positioned boxes: where the boxes are'),
     ('css/css-backgrounds/', 'borders, radii and backgrounds: their animations and what script reads of them, no pixels'),
     ('css/css-break/', 'boxes that are broken into columns: their rectangles and what is at a point'),
@@ -657,12 +653,7 @@ INCLUDE = [
     ('editing/',              'editing commands, DOM mutations and input events'),
     # GitHub #1342: what the user puts in, as React hears it. The rest of uievents/ presses keys and a mouse at places of a page.
     ('uievents/textInput/',   'the textInput event, before the text that the user puts in'),
-    ('quirks/classname-query-after-sibling-adoption.html', 'quirks-mode class-name matching after adoption'),
-    ('quirks/blocks-ignore-line-height.html', 'how high a line without text is in quirks mode and in limited quirks mode (#1434)'),
-    ('quirks/table-cell-nowrap-minimum-width-calculation.html', 'how wide a cell with nowrap and a width is in quirks mode (#512)'),
-    ('quirks/hashless-hex-color/', 'quirks-mode CSS color parsing'),
-    ('quirks/unitless-length/', 'quirks-mode CSS length parsing'),
-    ('quirks/supports.html',   'quirks-mode CSS.supports and conditional declaration parsing'),
+    ('quirks/',               'quirks mode: class names, colors and lengths, and how high lines, cells and what has a height in percent are (#1434, #512, #1746)'),
 
     # --- Scripting and the event loop. -------------------------------------
     ('html/webappapis/timers/',                   'setTimeout/setInterval and their clamping'),
@@ -1162,7 +1153,6 @@ EXCLUDE = [
 
     # Anything that needs layout or paint. Crane is the web platform; the host
     # supplies pixels.
-    ('html/rendering/',                         'rendering'),
     ('/canvas/',                                'graphics'),
 
     # 2026-10-21 proposal: exclude measured boxes and coordinate hit-testing,
@@ -2142,14 +2132,6 @@ EXCLUSION_EXCEPTIONS = {
        for name in ('drawing.style.letterSpacing.change.font', 'drawing.style.letterSpacing.measure', 'drawing.style.measure.direction',
                     'drawing.style.measure.rtl.text', 'drawing.style.measure.textAlign', 'drawing.style.wordSpacing.change.font',
                     'drawing.style.wordSpacing.measure', 'measure.fontBoundingBox.ahem', 'measure.width.empty', 'measure.width.nullCharacter')},
-    # What a table's attributes make of its computed styles (#1374, #1375).
-    'html/rendering/non-replaced-elements/tables/table-border-attributes-computed-style.html': 'html/rendering/',
-    'html/rendering/non-replaced-elements/tables/table-border-color-not-inherited.html': 'html/rendering/',
-    'html/rendering/non-replaced-elements/tables/table-bordercolor-default.html': 'html/rendering/',
-    'html/rendering/non-replaced-elements/tables/table-rules-computed-style.html': 'html/rendering/',
-    'html/rendering/non-replaced-elements/tables/table-ua-stylesheet.html': 'html/rendering/',
-    # How high a picture is that did not load (#1505).
-    'html/rendering/replaced-elements/attributes-for-embedded-content-and-images/img-empty-alt-replaced.html': 'html/rendering/',
     # The tracks of a grid beside those of grid lanes, which are out: every browser passes it.
     'css/css-grid/grid-lanes/grid-lanes-grid-template-columns-computed-withcontent.html': 'css/css-grid/grid-lanes/',
 }

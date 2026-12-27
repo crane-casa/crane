@@ -4320,7 +4320,7 @@ pub fn call_createTreeWalker(instance: *runtime.Instance, root: *runtime.Instanc
 /// Spec: https://html.spec.whatwg.org/multipage/dom.html#dom-document-getelementsbyname
 ///
 /// HTML's live NodeList contains HTML elements with an identical name.
-/// A fresh list owns the query string; root retention is a refcount follow-up.
+/// A fresh list owns the query string, and keeps the document (NodeList's `trace`).
 /// The same list for the same argument while it lives (node_lists
 /// elementsByNameFor: "the user agent may return the same as the object
 /// returned by the earlier call").

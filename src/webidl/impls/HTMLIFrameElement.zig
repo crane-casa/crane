@@ -11723,7 +11723,7 @@ pub fn set_srcdoc(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrDOMS
 /// The attributes `iframeAttributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps). `name` is none: it initializes the navigable
 /// target name only at creation (HTML 7.3.1.3 steps 4-6). Chrome and Safari preserve an existing target name on mutation; Firefox
 /// synchronizes it (name-attribute.window.js).
-const Stepped = enum { sandbox, loading, srcdoc, src };
+const Stepped = enum { sandbox, loading, srcdoc, src, marginheight, marginwidth };
 
 /// dom.attribute_change_steps for iframe elements (HTML §4.8.5):
 ///
@@ -11738,8 +11738,10 @@ const Stepped = enum { sandbox, loading, srcdoc, src };
 ///   "When an iframe element's sandbox attribute is set or changed while it
 ///   has a non-null content navigable, the user agent must parse the
 ///   sandboxing directive"; removal clears it).
+/// - marginheight and marginwidth say the margins of the page in it (15.3.2).
 fn iframeAttributeChangeSteps(element: *runtime.Instance, name: Stepped, _: ?[]const u8, value: ?[]const u8) void {
     const internal = getInternal(element) orelse return;
+    if (name == .marginheight or name == .marginwidth) return dom_module.navigables.frameMarginsChanged(internal.integration);
     if (name == .sandbox) {
         if (value) |v| internal.integration.setSandbox(v) else internal.integration.clearSandbox();
         return;

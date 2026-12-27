@@ -25,8 +25,8 @@ pub const Positions = std.AutoArrayHashMapUnmanaged(u64, platform.Point);
 /// containers in its containing block chain are scrolled by.
 pub fn moved(tree: *const Tree, positions: *const Positions, index: Index) platform.Point {
     var sum: platform.Point = .{};
-    var at = tree.containingBlock(index);
-    while (at != box_tree.none) : (at = tree.containingBlock(at)) {
+    var at = tree.scrolledIn(index);
+    while (at != box_tree.none) : (at = tree.scrolledIn(at)) {
         const own = positionOf(tree, positions, at);
         sum.x += own.x;
         sum.y += own.y;
@@ -45,8 +45,8 @@ pub fn positionOf(tree: *const Tree, positions: *const Positions, index: Index) 
 /// (CSSOM View 1 "scroll an element" steps 2-3): to the left of the origin where
 /// it is right-to-left, and up from it where it is a flex container that begins at
 /// its bottom (`fragments.scrollsTo`).
-pub fn clamped(tree: *Tree, frame: fragments.Frame, index: Index, point: platform.Point) platform.Point {
-    const width, const height, const client = fragments.scrollingArea(tree, frame, index);
+pub fn clamped(tree: *Tree, index: Index, point: platform.Point) platform.Point {
+    const width, const height, const client = fragments.scrollingArea(tree, index);
     const max_x = @max(0, width - client.width);
     const max_y = @max(0, height - client.height);
     const min_x = if (fragments.scrollsTo(.left, tree, index)) 0 - max_x else 0;
@@ -70,12 +70,12 @@ pub fn shows(tree: *const Tree, index: Index, size: platform.Size) ?Shows {
     var out: Shows = .{ .edges = .{ .left = -end, .top = -end, .right = end, .bottom = end }, .scroll_container = fragments.isScrollContainer(tree, index) };
     if (out.scroll_container) {
         const top, const right, const bottom, const left = box.border();
-        out.edges = .{ .left = left, .top = top, .right = size.width - right, .bottom = size.height - bottom };
+        out.edges = .{ .left = left, .top = top + tree.legendRoom(index), .right = size.width - right, .bottom = size.height - bottom };
     }
     const clips_x, const clips_y = fragments.clipsAt(tree, index);
     if (!out.scroll_container and !clips_x and !clips_y) return null;
     if (clips_x or clips_y) {
-        const edge = fragments.clipEdge(box, size);
+        const edge = fragments.clipEdge(tree, index, size);
         if (clips_x) out.edges = .{ .left = @max(out.edges.left, edge.left), .top = out.edges.top, .right = @min(out.edges.right, edge.right), .bottom = out.edges.bottom };
         if (clips_y) out.edges = .{ .left = out.edges.left, .top = @max(out.edges.top, edge.top), .right = out.edges.right, .bottom = @min(out.edges.bottom, edge.bottom) };
     }

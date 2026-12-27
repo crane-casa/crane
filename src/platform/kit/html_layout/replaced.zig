@@ -84,6 +84,13 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
     return .{ @max(0, size[0] - edge_h), @max(0, size[1] - edge_v) };
 }
 
+/// How high a picture is that nothing says a size of, where its place is as wide as what is in it (`contentSize`).
+pub fn ownHeight(natural: *const platform.NaturalSize) f64 {
+    if (natural.has_height) return natural.height;
+    if (natural.ratio > 0) return if (natural.has_width) natural.width / natural.ratio else 0;
+    return 150;
+}
+
 /// What `min-content`, `max-content` and `fit-content` say of the least or the largest
 /// width (`axis` 0) or height (1) of a replaced box: the size that it has there with
 /// nothing said of that, by its other one and the limits of that (CSS Sizing 3 5.1: "its

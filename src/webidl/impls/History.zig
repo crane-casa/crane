@@ -692,7 +692,9 @@ fn sharedPushReplaceState(instance: *runtime.Instance, data: runtime.JSValue, ur
     // Step 3: "Let serializedData be StructuredSerializeForStorage(data)."
     // Rethrown: a DataCloneError not yet thrown is the binding's to throw.
     var serialized = try navigation_entries.serialize(engine.currentRealm() orelse window.ctx, allocator, data);
-    errdefer serialized.deinit(allocator);
+    // This call's, until step 10 hands it over (GitHub #1833).
+    var handed_over = false;
+    errdefer if (!handed_over) serialized.deinit(allocator);
 
     // Step 4: "Let newURL be document's URL."
     const document_url = try documentUrl(document, allocator);
@@ -760,7 +762,8 @@ fn sharedPushReplaceState(instance: *runtime.Instance, data: runtime.JSValue, ur
 
     // Step 10: "Run the URL and history update steps given document and
     // newURL, with serializedData set to serializedData and historyHandling
-    // set to historyHandling."
+    // set to historyHandling." They take the state, and let go of it too where they fail.
+    handed_over = true;
     try urlAndHistoryUpdate(internal, still, window, new_url, serialized, handling, true, false);
 }
 

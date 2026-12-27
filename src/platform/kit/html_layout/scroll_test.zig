@@ -318,3 +318,67 @@ test "what ends where a scroll container begins, or a hair beyond, is out of rea
         try testing.expectEqual([2]f64{ 50, 10 }, [2]f64{ metrics.scroll_width, metrics.scroll_height });
     }
 }
+
+test "what stands left of a moved box with no size, or above it, is more to scroll for the boxes around it (CSS Overflow 3 3.3; GitHub #513)" {
+    // Chrome 160, Firefox 162 and Safari 27.3 but where a row says more. (The places are ones whose sums end a hair beside the box's edge, or on it.)
+    const Row = struct { x: f64, y: f64, width: f64, height: f64, visible: [2]f64, scrolls: [2]f64 };
+    for ([_]Row{
+        // (Firefox has as much to scroll in the scroller too.)
+        .{ .x = -5, .y = 62, .width = 5, .height = 2, .visible = .{ 40, 64 }, .scrolls = .{ 40, 50 } },
+        .{ .x = 10, .y = -2, .width = 80, .height = 2, .visible = .{ 90, 50 }, .scrolls = .{ 40, 50 } },
+        .{ .x = -2, .y = 62, .width = 5, .height = 2, .visible = .{ 40, 64 }, .scrolls = .{ 40, 64 } },
+        .{ .x = 10, .y = 62, .width = 5, .height = 2, .visible = .{ 40, 64 }, .scrolls = .{ 40, 64 } },
+    }) |row| for ([_]f64{ 0, 3.02, 20.67, 0.7 }) |from| for ([_]bool{ false, true }) |scrolls| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var style = if (scrolls) scroller(40, 50) else sized(40, 50);
+        style.position = .relative;
+        style.margin = @splat(LayoutLength.fixed(from));
+        const box = try f.tree.element(body, "div", style);
+        var own = sized(0, 0);
+        own.position = .relative;
+        own.holds = .transformable;
+        own.stacks = true;
+        own.transformed = true;
+        const moved = try f.tree.element(box, "div", own);
+        var inner = placed(.absolute, row.x, row.y);
+        inner.width = LayoutLength.fixed(row.width);
+        inner.height = LayoutLength.fixed(row.height);
+        _ = try f.tree.element(moved, "div", inner);
+        try f.start();
+        const metrics = f.layout.layoutBox(TestTree.document, .{ .id = box }).?;
+        const wanted = if (scrolls) row.scrolls else row.visible;
+        try testing.expectApproxEqAbs(wanted[0], metrics.scroll_width, 1e-9);
+        try testing.expectApproxEqAbs(wanted[1], metrics.scroll_height, 1e-9);
+    };
+}
+
+test "what stands above a moved box with no size is reached to the left of a box that is scrolled there (CSS Overflow 3 2.3; GitHub #513)" {
+    // 60x50 in Chrome 160, Firefox 162 and Safari 27.3.
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var style = scroller(40, 50);
+    style.position = .relative;
+    style.direction = .rtl;
+    const box = try f.tree.element(body, "div", style);
+    var lower = test_tree.block();
+    lower.direction = .rtl;
+    lower.padding[0] = LayoutLength.fixed(20);
+    const between = try f.tree.element(box, "div", lower);
+    var own = sized(0, 0);
+    own.direction = .rtl;
+    own.position = .relative;
+    own.holds = .transformable;
+    own.stacks = true;
+    own.transformed = true;
+    const moved = try f.tree.element(between, "div", own);
+    var above = placed(.absolute, -60, -2);
+    above.width = LayoutLength.fixed(5);
+    above.height = LayoutLength.fixed(2);
+    _ = try f.tree.element(moved, "div", above);
+    try f.start();
+    const metrics = f.layout.layoutBox(TestTree.document, .{ .id = box }).?;
+    try testing.expectEqual([2]f64{ 60, 50 }, [2]f64{ metrics.scroll_width, metrics.scroll_height });
+}
