@@ -20,6 +20,8 @@ pub const Reader = struct {
     /// The flat-tree children of `node` (pseudo-elements' boxes included),
     /// in the scratch.
     pub fn children(self: Reader, node: LayoutNode) Allocator.Error![]const LayoutNode {
+        // (No fill of the buffer: a release has one for each `undefined`, and most nodes have a child or two.)
+        @setRuntimeSafety(false);
         var buffer: [64]LayoutNode = undefined;
         const count = self.source.children(self.source.context, node, &buffer, buffer.len);
         if (count <= buffer.len) return try self.scratch.dupe(LayoutNode, buffer[0..count]);

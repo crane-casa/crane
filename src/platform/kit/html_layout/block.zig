@@ -2026,7 +2026,13 @@ pub const Stack = struct {
     /// `child`, which has its place, gives the box its baseline: the first that
     /// has one, or the last.
     fn takeBaseline(self: *Stack, tree: *const Tree, child: Index, asked: box_tree.AskedBaseline) void {
-        if (self.baseline != null and asked == .first) return;
+        if (asked != .last_line) {
+            // (Of itself, which `baselineGiven` says too: nothing else is asked of most blocks.)
+            const box = tree.get(child);
+            if (std.math.isNan(box.baseline) or (asked == .first and self.baseline != null)) return;
+            self.baseline = box.y + box.baseline;
+            return;
+        }
         if (baselineGiven(tree, child, asked)) |b| self.baseline = tree.get(child).y + b;
     }
 };
@@ -2208,7 +2214,7 @@ const Children = struct {
         // Whether it is cut off is asked again whenever its parent is laid out.
         if (available.clamp != null) ctx.tree.get(self.child).flags.beside_floats = true;
         if (!self.stack.last_collapsed) {
-            self.trailing_through.clearRetainingCapacity();
+            if (self.trailing_through.items.len != 0) self.trailing_through.clearRetainingCapacity();
         } else if (ctx.tree.get(index).style.margin_trim_block_end) try self.trailing_through.append(ctx.allocator, self.child);
     }
 

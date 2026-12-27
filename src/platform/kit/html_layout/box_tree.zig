@@ -2625,6 +2625,8 @@ pub const Builder = struct {
 
     /// `node`'s style read value by value, and the kept one equal to it.
     fn readStyle(self: *Builder, node: LayoutNode) Allocator.Error!?*const LayoutStyle {
+        // (No fill of the thousand bytes that `Reader.style` writes: a release has one for each `undefined`.)
+        @setRuntimeSafety(false);
         var computed: LayoutStyle = undefined;
         if (!self.reader.style(node, &computed)) return null;
         return try self.tree.styles.intern(self.allocator, &computed);
