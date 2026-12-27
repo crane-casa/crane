@@ -299,7 +299,8 @@ const Run = struct {
             .networkidle => .networkIdle,
         };
         if (!page.reached.contains(milestone) and !page.reached.contains(.load)) return false;
-        if (milestone == .networkIdle and !page.reached.contains(.networkIdle)) return false;
+        // (The window's own about:blank asks the network for nothing, and so nobody says that it is idle.)
+        if (milestone == .networkIdle and !page.reached.contains(.networkIdle) and !std.mem.eql(u8, page.requested, "about:blank")) return false;
         const selector = wanted orelse return true;
         if (page.matches) return true;
         const answer = self.ask(page, "Runtime.evaluate", try self.print("{{\"returnByValue\":true,\"expression\":{s}}}", .{try self.quoted(try self.print("document.querySelector({s}) !== null", .{try self.quoted(selector)}))})) catch |err| return if (err == error.PageCrashed) true else err;
