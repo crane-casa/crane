@@ -300,12 +300,13 @@ const Maker = struct {
                 const has_dashes = self.chance(3);
                 const join: dl.Join = if (has_curves) .bevel else if (has_dashes and self.r.boolean()) .miter else if (has_dashes) .bevel else self.r.enumValue(dl.Join);
                 const dashes: dl.Range = if (has_dashes) try b.numbersOf(&.{ self.number(1, 6), self.number(1, 6) }) else .{};
+                const cap = self.r.enumValue(dl.Cap);
                 try b.add(.stroke_path, .{
                     .path = try self.linePath(has_curves),
                     .paint = try self.paint(),
                     .width = self.number(0.3, if (has_curves) 3 else 6),
-                    .cap = self.r.enumValue(dl.Cap),
-                    .join = join,
+                    .cap = cap,
+                    .join = if (join == .round and cap == .butt) .bevel else join,
                     .miter_limit = self.number(1, 10),
                     .dashes = dashes,
                     .dash_offset = self.number(-5, 5),
