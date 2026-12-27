@@ -377,7 +377,7 @@ pub const CookieRelay = struct {
                 error.SecurityError => .not_secure,
                 else => |other| return other,
             } },
-            .hear => unreachable,
+            .hear => invariant.fail(@src(), "it asks nothing"),
         }
     }
 

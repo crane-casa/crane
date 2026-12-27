@@ -2555,7 +2555,7 @@ pub const Server = struct {
         const context = self.contextOfSide(side) orelse return dropEvent(event);
         if (context.disposed) return dropEvent(event);
         switch (event) {
-            .process_gone => unreachable,
+            .process_gone => invariant.fail(@src(), "it was handled above"),
             .log => |l| self.writeLog(context, l.tab, l.text),
             .tab_created => |e| self.addTab(context, e.tab, e.opened_by, e.has_opener, false, e.held),
             .tab_destroyed => |e| if (self.pageTargetOf(context, e.tab)) |t| self.removeTarget(t, true),

@@ -116,12 +116,12 @@ pub const RemoteRenderer = struct {
 
     /// Which session a line is, and which markers are out. Any thread.
     lines_lock: std.Io.Mutex = .init,
-    lines: std.AutoHashMapUnmanaged(Line, Waiting) = .empty,
+    lines: std.AutoArrayHashMapUnmanaged(Line, Waiting) = .empty,
     last_line: Line = 0,
     /// Its workers that have not ended, by its own numbers for them, each a reference. The
     /// channel's thread's.
-    workers: std.AutoHashMapUnmanaged(u64, *WorkerRelay) = .empty,
-    markers: std.AutoHashMapUnmanaged(u64, *std.atomic.Value(bool)) = .empty,
+    workers: std.AutoArrayHashMapUnmanaged(u64, *WorkerRelay) = .empty,
+    markers: std.AutoArrayHashMapUnmanaged(u64, *std.atomic.Value(bool)) = .empty,
 
     const Relayed = struct {
         cookies: *cookiestore.CookieRelay,
@@ -268,8 +268,7 @@ pub const RemoteRenderer = struct {
     fn dropLines(self: *RemoteRenderer) void {
         while (true) {
             lock(&self.lines_lock);
-            var each = self.lines.iterator();
-            const found = if (each.next()) |entry| self.lines.fetchRemove(entry.key_ptr.*).?.value.link else null;
+            const found = if (self.lines.pop()) |last| last.value.link else null;
             unlock(&self.lines_lock);
             (found orelse return).release();
         }
@@ -293,7 +292,7 @@ pub const RemoteRenderer = struct {
 
     fn dropLine(self: *RemoteRenderer, line: Line) void {
         lock(&self.lines_lock);
-        const found = self.lines.fetchRemove(line);
+        const found = self.lines.fetchSwapRemove(line);
         unlock(&self.lines_lock);
         if (found) |waiting| waiting.value.link.release();
     }
@@ -396,7 +395,7 @@ pub const RemoteRenderer = struct {
     pub fn forgetMarker(self: *RemoteRenderer, number: u64) void {
         lock(&self.lines_lock);
         defer unlock(&self.lines_lock);
-        _ = self.markers.remove(number);
+        _ = self.markers.swapRemove(number);
     }
 
     // ------------------------------------------------------------------
@@ -414,7 +413,7 @@ pub const RemoteRenderer = struct {
                 lock(&self.lines_lock);
                 defer unlock(&self.lines_lock);
                 // Its watch may be over.
-                if (self.markers.fetchRemove(number)) |marker| marker.value.store(true, .release);
+                if (self.markers.fetchSwapRemove(number)) |marker| marker.value.store(true, .release);
             },
             .tab_made => |e| self.post(.{ .tab_made = .{ .tab = e.tab, .made = e.made } }),
             .tab_created => |e| self.post(.{ .tab_created = .{ .tab = e.tab, .opened_by = e.opened_by, .has_opener = e.has_opener, .held = e.held } }),
@@ -445,7 +444,7 @@ pub const RemoteRenderer = struct {
                 const relay = relay: {
                     lock(&self.lines_lock);
                     defer unlock(&self.lines_lock);
-                    break :relay (self.workers.fetchRemove(worker) orelse return error.Malformed).value;
+                    break :relay (self.workers.fetchSwapRemove(worker) orelse return error.Malformed).value;
                 };
                 // (The event has the reference.)
                 self.postOfWorker(relay, .{ .destroyed = relay });
@@ -485,10 +484,9 @@ pub const RemoteRenderer = struct {
         self.workers = .empty;
         unlock(&self.lines_lock);
         defer workers.deinit(self.allocator);
-        var each = workers.valueIterator();
-        while (each.next()) |relay| {
-            if (was_crash) relay.*.closed_by_devtools.store(true, .release);
-            self.postOfWorker(relay.*, .{ .destroyed = relay.* });
+        for (workers.values()) |relay| {
+            if (was_crash) relay.closed_by_devtools.store(true, .release);
+            self.postOfWorker(relay, .{ .destroyed = relay });
         }
     }
 
@@ -562,8 +560,7 @@ pub const RemoteRenderer = struct {
                 buffer[0..32].* = relay.target_id.?.text;
                 params.requestId = buffer[0..32];
             }
-            var each = self.lines.valueIterator();
-            while (each.next()) |waiting| {
+            for (self.lines.values()) |waiting| {
                 if (!waiting.hears_network) continue;
                 if (if (watched.tab != 0) waiting.tab != watched.tab else waiting.worker != watched.worker) continue;
                 links.append(arena, waiting.link) catch return;
@@ -599,7 +596,7 @@ pub const RemoteRenderer = struct {
         lock(&self.lines_lock);
         defer unlock(&self.lines_lock);
         const waiting = self.lines.get(line) orelse return null;
-        if (waiting.once) _ = self.lines.remove(line) else _ = waiting.link.retain();
+        if (waiting.once) _ = self.lines.swapRemove(line) else _ = waiting.link.retain();
         return waiting.link;
     }
 
