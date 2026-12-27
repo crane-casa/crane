@@ -74,6 +74,14 @@ pub const Known = struct {
         self.entries.deinit(allocator);
     }
 
+    /// Nobody is asked what a style has from here on, so nothing is known of it when it is asked for again.
+    fn forget(self: *Known, allocator: Allocator) void {
+        if (self.entries.count() == 0) return;
+        self.deinit(allocator);
+        self.entries = .empty;
+        self.room = few;
+    }
+
     /// Lets go of what no layout has: a page has some dozen lists of fonts, and one that makes them without end keeps none of the old. (What a layout has stays,
     /// since it knows its fonts by their address.)
     fn thin(self: *Known, allocator: Allocator) Allocator.Error!void {
@@ -163,8 +171,8 @@ fn setOf(node: *NodeBase) ?*Set {
 /// (Without memory for them the texts are as wide as in the next font of the list.)
 pub fn fill(node: *NodeBase, style: *const ComputedStyle, out: *LayoutStyle) void {
     const set = setOf(node) orelse return;
-    // (Most pages have no font of their own.)
-    if (set.members.items.len == 0) return;
+    // (Most pages have no font of their own. A layout is told of the next one by what its texts have, and they have none now, whatever one like it had before.)
+    if (set.members.items.len == 0) return set.layout_fonts.forget(set.allocator);
     const view = css.font_request.fromComputed(style) orelse return;
     const named = for (view.families) |family| {
         if (family == .named) break true;
