@@ -70,9 +70,9 @@ Medians of five starts, small pages, each of a site of its own, all processes of
 | a new tab until its page asks for something, ms | 7.2 | 5.9 | 23 | 66 | 66 |
 | reading `document.cookie`, microseconds | 0.57 | 0.15 | 1.70 | not asked | not asked |
 | `fetch()` of 200 bytes from the same machine, microseconds | 87 | 109 | 1,180 | not asked | not asked |
-| a page of 181 files, millions of instructions, the system's among them | 448 | 567, to be 505 | 4,379 | 13,832 | 3,222 (Crane there 505) |
+| a page of 181 files, millions of instructions, the system's among them | 436 | 455 | 4,379 | 13,832 | 3,222 (Crane there 505) |
 
-"Copied" is what the trial is to show: it is worked out from the contents of the waiting process's memory. The page keeps the last answer to `document.cookie`, with the browser's word when it is no longer true. A third of what the 181 files cost more was the DevTools events that `--dump-dom` asked for and did not need; two loops over single bytes were most of the rest.
+"Copied" is what the trial is to show: it is worked out from the contents of the waiting process's memory.
 
 ## The pieces
 
