@@ -138,6 +138,29 @@ test "where memory is out, Linux ends a page's process before the browser's" {
     try testing.expect(try std.fmt.parseInt(i32, said, 10) >= 300);
 }
 
+test "a browser that was updated while it runs starts its pages from the program that it is" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const folder = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(folder);
+    // As the installer has it: a link to the version that is current.
+    const program = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, fixture, testing.allocator);
+    defer testing.allocator.free(program);
+    try tmp.dir.symLink(testing.io, program, "crane", .{});
+    const link = try std.fs.path.join(testing.allocator, &.{ folder, "crane" });
+    defer testing.allocator.free(link);
+    const process = try platform.startPageProcess(&.{ .program = .from(link), .arguments = .from(&.{platform.Str.from("again")}) });
+    defer platform.pageChannelClose(process.channel);
+    defer _ = platform.waitPageProcess(process.id);
+    var buffer: [32]u8 = undefined;
+    try testing.expectEqual(2, try platform.pageChannelRead(process.channel, buffer[0..2]));
+    try tmp.dir.deleteFile(testing.io, "crane");
+    try tmp.dir.symLink(testing.io, "/usr/bin/false", "crane", .{});
+    try say(process.channel, "go");
+    try testing.expectEqualStrings("same", try readAll(process.channel, &buffer));
+}
+
 test "a program that is not there is an error, and starts nothing" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     try testing.expectError(error.NotFound, platform.startPageProcess(&.{ .program = .from("/nowhere/at/all") }));

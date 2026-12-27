@@ -132,22 +132,28 @@ extern "c" fn posix_spawnattr_setflags(attributes: *SpawnRecord, flags: c_short)
 extern "c" fn posix_spawnattr_setsigmask(attributes: *SpawnRecord, mask: *const c.sigset_t) c_int;
 extern "c" fn posix_spawn(pid: *c.pid_t, path: [*:0]const u8, actions: *const SpawnRecord, attributes: *const SpawnRecord, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8) c_int;
 
+/// macOS, <libproc.h>: the path of a process's program; 0 where it has none any more.
+extern "c" fn proc_pidpath(pid: c_int, buffer: *anyopaque, size: u32) c_int;
+/// <sys/proc_info.h> PROC_PIDPATHINFO_MAXSIZE; more is refused.
+const darwin_most_path = 4 * 1024;
+
 /// <spawn.h>: the child's signal mask is the one given.
 const spawn_set_sigmask: c_short = 0x0008;
 /// macOS: nothing is open in the child but what the actions name.
 const spawn_cloexec_default: c_short = if (is_darwin) 0x4000 else 0;
 
-/// This program's own file. Linux: the link that names the very file the process
-/// was started from, though another stands under its name by now - a browser that
-/// was updated while it runs starts its pages from the program that it is. macOS
-/// has no such link: the name is all there is, and the first message's build id
-/// tells a program that is another one by now (browser page process start).
+/// This program's own file: the very one that the process was started from, though another
+/// stands under its name by now. A browser that was updated while it runs starts its pages from
+/// the program that it is (the installer keeps that one until the next: docs/install.md).
+/// Linux has a link that names it, and macOS says where it is now, not which link it was started
+/// by. (The first message's build id tells a program that is another one all the same.)
 fn ownProgram(buffer: []u8) Error![:0]const u8 {
     if (is_linux) return "/proc/self/exe";
     if (is_darwin) {
-        var size: u32 = @intCast(buffer.len);
-        if (c._NSGetExecutablePath(buffer.ptr, &size) != 0) return error.OutOfMemory;
-        return std.mem.sliceTo(@as([*:0]const u8, @ptrCast(buffer.ptr)), 0);
+        const length = proc_pidpath(c.getpid(), buffer.ptr, @intCast(@min(buffer.len, darwin_most_path)));
+        if (length <= 0 or length >= buffer.len) return error.NotFound;
+        buffer[@intCast(length)] = 0;
+        return buffer[0..@intCast(length) :0];
     }
     return error.NotSupported;
 }
