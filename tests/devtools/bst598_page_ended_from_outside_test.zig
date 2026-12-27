@@ -57,9 +57,8 @@ fn expectNoCrash(two: *ends.Two, from: usize) !void {
 fn expectHistory(two: *ends.Two, current: i64, comptime paths: []const []const u8) !void {
     const history = try two.mine.call("Page.getNavigationHistory", "{}");
     const entries = history.object.get("entries").?.array.items;
-    // The tab began at about:blank.
-    try testing.expectEqual(paths.len + 1, entries.len);
-    for (paths, entries[1..]) |path, entry| try testing.expect(std.mem.endsWith(u8, entry.object.get("url").?.string, path));
+    try testing.expectEqual(paths.len, entries.len);
+    for (paths, entries) |path, entry| try testing.expect(std.mem.endsWith(u8, entry.object.get("url").?.string, path));
     try testing.expectEqual(current, history.object.get("currentIndex").?.integer);
 }
 
@@ -74,7 +73,7 @@ test "a page that does not answer goes where its client sends the tab" {
         _ = try two.mine.call("Page.navigate", try two.format("{{\"url\":\"{s}/plain?again\"}}", .{two.origin}));
         try two.mine.loaded();
         try testing.expectEqualStrings("?again", try two.mine.evaluate("location.search"));
-        try expectHistory(&two, 3, &.{ "/plain", "/next", "/plain?again" });
+        try expectHistory(&two, 2, &.{ "/plain", "/next", "/plain?again" });
         try expectNoCrash(&two, from);
         // The script of the first heard that it was to stop, and the process is the same.
         if (hang == .loop) try testing.expectEqual(process, try two.processOf(two.mine.target)) else try two.untilGone(process);
@@ -93,7 +92,7 @@ test "a page that does not answer is loaded again" {
         _ = try two.mine.rec.awaitEvent("Target.targetInfoChanged", "", from, &.{.{ .path = "params.targetInfo.targetId", .equals = two.mine.target }});
         try two.mine.loaded();
         try testing.expectEqualStrings("/next", try two.mine.evaluate("location.pathname"));
-        try expectHistory(&two, 2, &.{ "/plain", "/next" });
+        try expectHistory(&two, 1, &.{ "/plain", "/next" });
         try expectNoCrash(&two, from);
         if (hang == .loop) try testing.expectEqual(process, try two.processOf(two.mine.target)) else try two.untilGone(process);
     }
@@ -109,12 +108,12 @@ test "a page that does not answer goes back in its tab's history" {
         const from = two.mine.rec.log.items.len;
         // The browser knows the history of a page that does not answer.
         const history = try two.mine.call("Page.getNavigationHistory", "{}");
-        const first = history.object.get("entries").?.array.items[1].object.get("id").?.integer;
+        const first = history.object.get("entries").?.array.items[0].object.get("id").?.integer;
         _ = try two.mine.call("Page.navigateToHistoryEntry", try two.format("{{\"entryId\":{d}}}", .{first}));
         _ = try two.mine.rec.awaitEvent("Target.targetInfoChanged", "", from, &.{.{ .path = "params.targetInfo.targetId", .equals = two.mine.target }});
         try two.mine.loaded();
         try testing.expectEqualStrings("/plain", try two.mine.evaluate("location.pathname"));
-        try expectHistory(&two, 1, &.{ "/plain", "/next" });
+        try expectHistory(&two, 0, &.{ "/plain", "/next" });
         try expectNoCrash(&two, from);
         if (hang != .loop) try two.untilGone(process);
     }

@@ -657,7 +657,16 @@ pub const Described = struct {
     };
 
     /// `NavigationEntryRecord`.
-    pub const Record = struct { id: u64, title: []const u8, transition: NavigationEntryRecord.Transition, user_typed_url: []const u8 };
+    pub const Record = struct {
+        id: u64,
+        title: []const u8,
+        transition: NavigationEntryRecord.Transition,
+        user_typed_url: []const u8,
+
+        fn of(record: *const NavigationEntryRecord) Record {
+            return .{ .id = record.id, .title = record.title, .transition = record.transition, .user_typed_url = record.user_typed_url };
+        }
+    };
 
     fn of(entry: *const Entry, arena: Allocator) Allocator.Error!Described {
         return .{
@@ -683,7 +692,7 @@ pub const Described = struct {
             .protect_url = entry.protect_url,
             .keepable_response = entry.keepable_response,
             .persisted_user_state = entry.persisted_user_state,
-            .record = if (entry.navigation_entry) |record| .{ .id = record.id, .title = record.title, .transition = record.transition, .user_typed_url = record.user_typed_url } else null,
+            .record = if (entry.navigation_entry) |*record| .of(record) else null,
             .not_restored_reasons = if (entry.not_restored_reasons) |*reasons| reasons else null,
         };
     }
@@ -2805,6 +2814,19 @@ pub const JointHistory = struct {
             if (entry.pending or !self.outlivesDocument(entry.navigable)) continue;
             try entries.append(arena, try .of(entry, arena));
             if (entry.step <= self.current_step) current_step = @max(current_step orelse 0, entry.step);
+        }
+        // The browser's record of a step goes on with another entry of it where the entry that has it
+        // goes with its frame (`handOnRecord`).
+        all = self.entries.all();
+        while (all.next()) |entry| {
+            if (entry.pending or entry.navigation_entry == null or self.outlivesDocument(entry.navigable)) continue;
+            var others = self.entries.ofStep(entry.step);
+            const heir = while (others.next()) |other| {
+                if (other.navigation_entry == null and self.outlivesDocument(other.navigable)) break other;
+            } else continue;
+            for (entries.items) |*described| if (described.id == heir.id) {
+                described.record = .of(&entry.navigation_entry.?);
+            };
         }
         var nested: std.ArrayListUnmanaged(Description.DescribedNested) = .empty;
         for (self.entries.states.keys()) |state| for (self.entries.nestedIn(state)) |record| {
