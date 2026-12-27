@@ -988,6 +988,7 @@ pub const Filling = struct {
         var folds: std.ArrayList(f64) = .empty;
         try folds.append(self.list.scratch, room);
         var rests = own - room;
+        var is_leaping = true;
         while (true) {
             const begins = folds.items.len * per;
             const next = self.roomIn(self.at_fold + @as(u32, @intCast(folds.items.len)));
@@ -997,6 +998,30 @@ pub const Filling = struct {
             _ = try runner.fillRow(row, first, last, room, from, count);
             const own_height = &folds.items[folds.items.len - 1];
             const filled = runner.filled.items[@min(begins, runner.filled.items.len)..];
+            // Those of many are full: as many as what is left would fill half of, or all of it where enough was tried, are counted at once.
+            // (Things higher than their columns take fewer than that: then it is one after the other from the last that has something.)
+            if (is_leaping and runner.used <= begins) {
+                is_leaping = false;
+                folds.shrinkRetainingCapacity(@max(1, (runner.used + per - 1) / per) - 1);
+                if (folds.items.len == 0) try folds.append(self.list.scratch, room);
+                rests = own;
+                for (folds.items) |full| rests -= full;
+                continue;
+            }
+            const more = evenly(filled, per) / most / @as(f64, if (runner.isSpent()) 1 else 2);
+            if (is_leaping and more >= 2 and rests > next and folds.items.len < most_folds) {
+                var leap: usize = @intFromFloat(@min(more, most_folds));
+                own_height.* = most;
+                rests -= most;
+                while (leap > 1 and folds.items.len < most_folds - 1) : (leap -= 1) {
+                    const after = self.roomIn(self.at_fold + @as(u32, @intCast(folds.items.len)));
+                    if (rests <= after) break;
+                    const full = @min(@max(least_height, after), @max(least_height, rests));
+                    try folds.append(self.list.scratch, full);
+                    rests -= full;
+                }
+                continue;
+            }
             own_height.* = @min(most, if (fills) (if (contents.definite) most else longest(filled)) else @max(tallest, evenly(filled, per)));
             for (0..most_tries) |_| {
                 _ = try runner.fillRow(row, first, last, room, from, count);

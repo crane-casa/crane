@@ -725,7 +725,8 @@ pub const Runner = struct {
         const lines = &self.list.runs.items[units[i].link];
         const all = lines.units.len;
         const own = lines.from(i);
-        if (all < 2 or own == all or (own + 1 < all and units[lines.units[own + 1]].kind == .line) or lines.units[0] < fresh) return null;
+        // (One with nothing on it is not counted with them, and those behind it have no place yet.)
+        if (all < 2 or own == all or lines.units[own] != i or (own + 1 < all and units[lines.units[own + 1]].kind == .line) or lines.units[0] < fresh) return null;
         var above = @min(own, all -| lines.widows);
         while (above > 0 and units[lines.units[above]].kind != .line) above -= 1;
         if (above > 0 and above >= lines.orphans) return self.before(lines.units[above]);
@@ -986,7 +987,8 @@ const Walk = struct {
         // (No box that is all here is parted later for what comes after it, but between two that are in it.)
         switch (unit.kind) {
             .begin, .solid, .frame => if (here.y > unit.marginKept() + tiny and !unit.stays) self.offer(.{ .unit = i, .appeal = unit.appeal }),
-            .line => if (runner.amongLines(i, self.fresh)) |place| self.offer(place),
+            // (None is at the top of a column: the next one would begin with the same line, and end there too.)
+            .line => if (runner.amongLines(i, self.fresh)) |place| if (runner.places[place.unit].y > tiny) self.offer(place),
             else => {},
         }
         if (unit.kind == .begin and unit.how == .row) try self.items.append(runner.list.scratch, .{ .begin = i, .early = self.early });
