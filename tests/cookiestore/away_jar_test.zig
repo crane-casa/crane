@@ -122,6 +122,7 @@ test "whoever hears a page's jar is told of what anybody changed that script may
     var told: Told = .{};
     var hearer: cookiestore.jar.Hearer = .{ .hook = .{ .callback = Told.changed, .context = &told } };
     two.away.hear(&hearer);
+    two.away.wantsChanges(true);
 
     _ = try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, "one=1; Path=/p; SameSite=Lax", "/", secure);
     // Its own change was said before the answer to it.
@@ -134,8 +135,10 @@ test "whoever hears a page's jar is told of what anybody changed that script may
     try expectHeader(&two.away, .{ .host = "www.example.com" }, "");
     try testing.expectEqualStrings("changed one=1 of www.example.com/p lax;deleted one= of www.example.com/p unset;", told.text[0..told.len]);
 
-    two.away.stopHearing(&hearer);
+    // Nobody listens any more, and nothing is said.
+    two.away.wantsChanges(false);
     _ = try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, "late=1", "/", secure);
+    two.away.stopHearing(&hearer);
     try testing.expectEqual(2, told.changes.load(.acquire));
 }
 

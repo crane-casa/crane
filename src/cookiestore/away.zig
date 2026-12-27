@@ -279,7 +279,7 @@ pub const CookieChannel = struct {
         };
     }
 
-    /// Whether somebody in this process hears the jar.
+    /// Whether a script of this process hears the jar (CookieJar.wantsChanges).
     pub fn hear(self: *CookieChannel, somebody: bool) void {
         _ = self.channel.tell(.cookies, FromPage, .{ .hear = somebody });
     }

@@ -228,8 +228,6 @@ pub const CookieJar = struct {
     pub fn hear(self: *Self, hearer: *Hearer) void {
         std.Io.Threaded.mutexLockUncancelable(&self.hearers_mutex);
         defer std.Io.Threaded.mutexUnlock(&self.hearers_mutex);
-        // (The browser's process never waits for this one, so the lock may be held across it.)
-        if (self.hearers == null) if (self.away) |away| away.hear(true);
         hearer.next = self.hearers;
         self.hearers = hearer;
     }
@@ -248,7 +246,6 @@ pub const CookieJar = struct {
                 }
             }
             hearer.next = null;
-            if (self.hearers == null) if (self.away) |away| away.hear(false);
         }
         // A call another thread began before the unlink ends first.
         while (hearer.calls.load(.acquire) != 0) std.Thread.yield() catch {};
@@ -290,6 +287,12 @@ pub const CookieJar = struct {
             hearer.hook.callback(hearer.hook.context, change_type, cookie);
             _ = hearer.calls.fetchSub(1, .acq_rel);
         }
+    }
+
+    /// Whether anybody behind the hearers listens at all: in a page's process, whether the
+    /// browser's is to say what changes (`away`). Nothing where the cookies are here.
+    pub fn wantsChanges(self: *Self, wanted: bool) void {
+        if (self.away) |away| away.hear(wanted);
     }
 
     /// The browser's process says that a cookie changed there (`away`): the hearers here are
