@@ -11,6 +11,10 @@ const u32At = bytes.u32At;
 /// 0: off. 1: on, or the first of several forms, and so on.
 pub const Feature = struct { tag: [4]u8, value: u32 };
 
+/// What a text has without asking, as kit/sfnt/substitutes.zig has it.
+const by_themselves = [_]Feature{ .{ .tag = "ccmp".*, .value = 1 }, .{ .tag = "rlig".*, .value = 1 }, .{ .tag = "liga".*, .value = 1 }, .{ .tag = "clig".*, .value = 1 }, .{ .tag = "calt".*, .value = 1 } };
+const most_features = 64;
+
 /// Whether the last word of `features` on `tag` is no.
 pub fn isOff(features: []const Feature, tag: *const [4]u8) bool {
     var i = features.len;
@@ -28,7 +32,12 @@ pub const Substitutes = struct {
     const Subtable = struct { lookup: u16, data: []const u8, alternate: u32 };
     const most = 256;
 
-    pub fn of(allocator: Allocator, gsub: []const u8, features: []const Feature) Error!Substitutes {
+    pub fn of(allocator: Allocator, gsub: []const u8, said: []const Feature) Error!Substitutes {
+        var both: [by_themselves.len + most_features]Feature = undefined;
+        @memcpy(both[0..by_themselves.len], &by_themselves);
+        const said_count = @min(said.len, most_features);
+        @memcpy(both[by_themselves.len..][0..said_count], said[0..said_count]);
+        const features = both[0 .. by_themselves.len + said_count];
         const Asked = struct { lookup: u16, value: u32 };
         var asked: [most]Asked = undefined;
         var count: usize = 0;
