@@ -407,6 +407,9 @@ pub const DatabaseRelay = struct {
         writes: ?ipc.asking.Id = null,
         /// What the definitions are once that is written.
         next: ?Definitions = null,
+        /// The page has done with it before it heard what came of the write: its connection was closed
+        /// by force.
+        is_left: bool = false,
 
         fn told(context: *anyopaque, note: server_mod.Note) void {
             const self: *Transaction = @ptrCast(@alignCast(context));
@@ -418,6 +421,7 @@ pub const DatabaseRelay = struct {
             const job = self.job orelse return;
             self.job = null;
             self.relay.settle(self, job.take());
+            if (self.is_left) self.relay.dropTransaction(self);
         }
 
         /// Whether it may read and write in the store `store`.
@@ -450,6 +454,7 @@ pub const DatabaseRelay = struct {
             };
             if (first.job) |job| {
                 job.wait();
+                first.is_left = false;
                 Transaction.written(first);
             }
             self.dropTransaction(first);
@@ -490,9 +495,7 @@ pub const DatabaseRelay = struct {
             },
             .finish => |number| {
                 const transaction = self.transactions.get(number) orelse return;
-                // What is being written cannot be taken back, and no such process tries.
-                if (transaction.job != null) return error.Malformed;
-                self.dropTransaction(transaction);
+                if (transaction.job != null) transaction.is_left = true else self.dropTransaction(transaction);
             },
             .acknowledge => |change| self.acknowledge(change),
             .contend_waiting => self.server.contendWaiting(),
@@ -545,7 +548,8 @@ pub const DatabaseRelay = struct {
         };
         connection.uses += 1;
         found.value_ptr.* = transaction;
-        try self.tryStart(transaction);
+        // (From here on it is the server's too, and goes as any other.)
+        self.tryStart(transaction) catch |err| self.refuse(err);
     }
 
     /// Whether `transaction` can start now, which its page then hears.

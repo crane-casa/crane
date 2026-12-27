@@ -283,7 +283,7 @@ test "a transaction reads another process's records in pieces, both ways, throug
         while (try walk.next(testing.allocator)) |entry| {
             defer testing.allocator.free(entry.value);
             if (last) |key| {
-                try testing.expectEqual(if (direction == .forward) .lt else .gt, std.mem.order(u8, key, entry.key));
+                try testing.expectEqual(if (direction == .forward) std.math.Order.lt else .gt, std.mem.order(u8, key, entry.key));
                 testing.allocator.free(key);
             }
             last = entry.key;
@@ -345,7 +345,7 @@ test "a page's process that is killed leaves nothing of its transaction, and the
     testing.allocator.free(proceed.local);
     if (!home.awaitAcknowledgements(last.database, last.id)) last.advance();
     try testing.expect(!home.awaitCloses(last.database, last.id));
-    theirs.close();
+    theirs.closePending();
     last.advance();
     try testing.expectEqual(1, home.deleteDatabase(last.database, null).old_version);
     last.done();
@@ -430,19 +430,22 @@ test "a page's process that says what no such process says is ended, and the oth
         const s: u64, const t: u64 = .{ 1, 2 };
         key.clearRetainingCapacity();
         const allocator = testing.allocator;
+        var changes: [1]backing_store.Change = undefined;
         const question: away.Question = switch (i) {
             // A write of a transaction that only reads.
             0 => question: {
                 try backing_store.recordPrefix(&key, allocator, db, s);
                 try key.append(allocator, 1);
-                break :question .{ .write = .{ .transaction = number, .ranges = &.{}, .changes = &.{.{ .key = key.items, .value = key.items }} } };
+                changes[0] = .{ .key = key.items, .value = key.items };
+                break :question .{ .write = .{ .transaction = number, .ranges = &.{}, .changes = &changes } };
             },
             // Another store's records, read and written; another database's.
             1, 2, 3 => question: {
                 try backing_store.recordPrefix(&key, allocator, if (i == 3) db + 1 else db, if (i == 3) s else t);
                 try backing_store.appendKey(&key, allocator, idb.IDBKey.number(1));
                 if (i != 2) break :question .{ .get = .{ .transaction = number, .key = key.items } };
-                break :question .{ .write = .{ .transaction = number, .ranges = &.{}, .changes = &.{.{ .key = key.items, .value = key.items }} } };
+                changes[0] = .{ .key = key.items, .value = key.items };
+                break :question .{ .write = .{ .transaction = number, .ranges = &.{}, .changes = &changes } };
             },
             // A range that goes on into the next store, and the directory.
             4 => question: {
@@ -453,11 +456,13 @@ test "a page's process that says what no such process says is ended, and the oth
             // The database's own row, and a definition that is none.
             6 => question: {
                 try backing_store.databaseKey(&key, allocator, db);
-                break :question .{ .write = .{ .transaction = number, .ranges = &.{}, .changes = &.{.{ .key = key.items, .value = key.items }} } };
+                changes[0] = .{ .key = key.items, .value = key.items };
+                break :question .{ .write = .{ .transaction = number, .ranges = &.{}, .changes = &changes } };
             },
             7 => question: {
                 try backing_store.storeSchemaKey(&key, allocator, db, s);
-                break :question .{ .write = .{ .transaction = number, .ranges = &.{}, .changes = &.{.{ .key = key.items, .value = key.items }} } };
+                changes[0] = .{ .key = key.items, .value = key.items };
+                break :question .{ .write = .{ .transaction = number, .ranges = &.{}, .changes = &changes } };
             },
             // A deletion of what others have open.
             else => question: {
