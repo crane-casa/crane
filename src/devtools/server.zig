@@ -2109,7 +2109,7 @@ pub const Server = struct {
                         if (t.context == c and s.auto_attach.filter.matches(.worker)) tabs.append(self.allocator, .{ .tab = t.tab, .count = 1 }) catch {};
                         // A page session waits for its origin's service
                         // workers too (pageHasOriginOf).
-                        if (s.kind == .page and t.context == c and s.auto_attach.filter.matches(.service_worker)) {
+                        if (s.kind == .page and mayRunServiceWorkersOf(c, t) and s.auto_attach.filter.matches(.service_worker)) {
                             if (worker_relay.originOf(t.url)) |o| origins.append(self.allocator, o) catch {};
                         }
                     },
@@ -3709,11 +3709,17 @@ pub const Server = struct {
     fn pageHasOriginOf(s: *targets.Session, target: *targets.Target) bool {
         if (s.kind != .page) return false;
         const page = s.target orelse return false;
-        if (page.context != target.context) return false;
+        if (!mayRunServiceWorkersOf(target.context, page)) return false;
         const relay = target.relay orelse return false;
         const worker_origin = relay.origin() orelse return false;
         const page_origin = worker_relay.originOf(page.url) orelse return false;
         return std.mem.eql(u8, worker_origin, page_origin);
+    }
+
+    /// Whether the service workers of `page`'s origin run in the renderer `context`: they do in the page's own, and where pages
+    /// have processes in one of their site's workers (GitHub #691).
+    fn mayRunServiceWorkersOf(context: *targets.Context, page: *const targets.Target) bool {
+        return page.context == context or (context.workers != 0 and page.context.group() == context.group());
     }
 
     /// After `page` committed a document (Chromium's FrameAutoAttacher::
@@ -4095,7 +4101,7 @@ const WorkerEventTask = struct {
     }
 };
 
-/// A site's shared workers want a process of their own, or need theirs no more
+/// A site's shared and service workers want a process of their own, or need theirs no more
 /// (html.worker_processes, GitHub #691).
 const WorkersTask = struct {
     /// Compared alone (Server.contextOfWorkers).
@@ -4118,10 +4124,12 @@ const WorkersTask = struct {
         switch (self.what) {
             .start => {
                 const renderer = server.anotherRenderer(context) catch |err| {
-                    log.warn("devtools: no process for a site's shared workers: {t}", .{err});
+                    log.warn("devtools: no process for a site's workers: {t}", .{err});
                     return self.processes.failed(self.home);
                 };
                 renderer.workers = self.home;
+                // Before it has a worker: which of them wait for the sessions of pages in other processes.
+                server.updateWorkerHolds();
                 if (!renderer.side.remote.?.beWorkersHome(self.home)) letGo(server, renderer);
                 server.keepOneReady();
             },

@@ -7,6 +7,7 @@ const std = @import("std");
 const testing = std.testing;
 const give_up = @import("give_up");
 const platform = @import("platform");
+const cdp = @import("cdp_client.zig");
 const ends = @import("bst598_page_ends.zig");
 const events = @import("page_events.zig");
 const Page = ends.Page;
@@ -203,6 +204,58 @@ test "a service worker's routes answer the pages of every process, from the brow
     }
     // No worker ran for any of it.
     try testing.expectEqual(null, try home(&two));
+}
+
+/// `page`'s session on the worker that its site gets, whose script has not run yet: it waits for the client.
+fn heldWorker(page: *Page, from: usize) ![]const u8 {
+    const event = page.rec.at(try page.rec.awaitEvent("Target.attachedToTarget", page.session, from, &.{.{ .path = "params.targetInfo.type", .equals = "service_worker" }}));
+    try testing.expect(cdp.at(event, "params.waitingForDebugger").?.bool);
+    return cdp.stringAt(event, "params.sessionId").?;
+}
+
+test "the clients of a site's pages have its service worker before its script runs, in whichever process that is, and one of them ends it" {
+    if (!ends.supported) return error.SkipZigTest;
+    var two: ends.Two = .{};
+    try two.startWith(&site);
+    defer two.stop();
+    const one = &two.mine;
+    const other = &two.other;
+    const auto_attach = "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true,\"filter\":[{\"type\":\"service_worker\"}]}";
+    for ([_]*Page{ one, other }) |page| _ = try page.call("Target.setAutoAttach", auto_attach);
+    const from = [_]usize{ one.rec.log.items.len, other.rec.log.items.len };
+    const registered = try one.send("Runtime.evaluate", "{\"expression\":\"navigator.serviceWorker.register('/worker.js').then(() => 'registered')\",\"awaitPromise\":true}");
+    const sessions = [_][]const u8{ try heldWorker(one, from[0]), try heldWorker(other, from[1]) };
+    // It goes on when both have said so. (Its script says `more` before anything else.)
+    for ([_]*Page{ one, other }, sessions) |page, session| {
+        const seen = try page.rec.result(try page.rec.send("Runtime.evaluate", "{\"expression\":\"typeof more\"}", session));
+        try testing.expectEqualStrings("undefined", cdp.stringAt(seen, "result.value").?);
+        try testing.expectEqual(null, one.rec.responseIndex(registered));
+        _ = try page.rec.result(try page.rec.send("Runtime.runIfWaitingForDebugger", "{}", session));
+    }
+    try testing.expectEqualStrings("registered", cdp.stringAt(try one.rec.result(registered), "result.value").?);
+    try testing.expectEqualStrings("/ activated /worker.js", try other.evaluate("navigator.serviceWorker.getRegistration().then(" ++ activated ++ ").then(() => " ++ known ++ ")"));
+
+    // A page that comes to the site later has it as it runs; one that leaves has it no more.
+    var third = try two.connect();
+    defer third.close();
+    try third.open("/plain");
+    _ = try third.call("Target.setAutoAttach", auto_attach);
+    const later = third.rec.at(try third.rec.awaitEvent("Target.attachedToTarget", third.session, 0, &.{.{ .path = "params.targetInfo.type", .equals = "service_worker" }}));
+    try testing.expect(!cdp.at(later, "params.waitingForDebugger").?.bool);
+    _ = try third.call("Page.navigate", "{\"url\":\"about:blank\"}");
+    _ = try third.rec.awaitEvent("Target.detachedFromTarget", third.session, 0, &.{.{ .path = "params.sessionId", .equals = cdp.stringAt(later, "params.sessionId").? }});
+
+    // A client closes it: each hears so once, and the next event starts another, which is held as this one was.
+    const target = cdp.stringAt(later, "params.targetInfo.targetId").?;
+    const closed = [_]usize{ one.rec.log.items.len, other.rec.log.items.len };
+    _ = try other.rec.result(try other.rec.send("Target.closeTarget", try two.format("{{\"targetId\":\"{s}\"}}", .{target}), ""));
+    for ([_]*Page{ one, other }, closed, sessions) |page, after, session| {
+        _ = try page.rec.awaitEvent("Target.targetDestroyed", "", after, &.{.{ .path = "params.targetId", .equals = target }});
+        try testing.expectEqual(1, page.rec.countEvents("Target.detachedFromTarget", page.session, after, &.{.{ .path = "params.sessionId", .equals = session }}));
+    }
+    try testing.expectEqualStrings("/ activated /worker.js", try one.evaluate(known));
+    _ = try one.evaluate("navigator.serviceWorker.getRegistration().then((r) => { r.active.postMessage(1); return 'said'; })");
+    for ([_]*Page{ one, other }, closed) |page, after| _ = try page.rec.result(try page.rec.send("Runtime.runIfWaitingForDebugger", "{}", try heldWorker(page, after)));
 }
 
 test "a page that registered a service worker goes, and the site has it still" {
