@@ -128,6 +128,13 @@ pub fn sizeOfResponse(response: *const fetch.internal.InternalResponse, allocato
     return .{ .metadata = metadata, .vector = isVector(mime) };
 }
 
+/// The bytes of that image, OWNED, for who draws it when somebody asks (GitHub #717); null where there is none, or no memory for it.
+pub fn encodedOf(response: *const fetch.internal.InternalResponse, allocator: Allocator) ?*Encoded {
+    const mime, _ = readHeader(response, allocator) orelse return null;
+    defer allocator.free(mime);
+    return Encoded.create(allocator, response.body.?.getBytes(), mime) catch null;
+}
+
 fn isVector(mime: []const u8) bool {
     return std.mem.eql(u8, essenceOf(mime), "image/svg+xml");
 }

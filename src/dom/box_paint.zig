@@ -14,6 +14,8 @@ const clip_shapes = @import("clip_shapes.zig");
 const element_data = @import("element_data.zig");
 const image_sources = @import("image_sources.zig");
 const layout_source = @import("layout_source.zig");
+const available_images = @import("style/available_images.zig");
+const resource_loading = @import("style/resource_loading.zig");
 const style_engine = @import("style/engine.zig");
 const svg_geometry = @import("svg_geometry.zig");
 const svg_picture = @import("svg_picture.zig");
@@ -46,20 +48,39 @@ pub const Picturing = struct {
         const size = @as(usize, source.width) * source.height * 4;
         if (size == 0 or source.pixels.len < size) return null;
         // (They are lent for this call alone.)
-        const pixels = try self.keep.dupe(u8, source.pixels[0..size]);
+        entry.value_ptr.* = try listed(source.width, source.height, try self.keep.dupe(u8, source.pixels[0..size]), source.alpha == .premultiplied, to);
+        return entry.value_ptr.*;
+    }
+
+    /// The image of a file, decoded.
+    fn decoded(self: *Picturing, file: *const available_images.Encoded, to: *dl.Builder) error{ OutOfMemory, TooLarge }!?u32 {
+        const entry = try self.images.getOrPut(self.keep, file);
+        if (entry.found_existing) return entry.value_ptr.*;
+        entry.value_ptr.* = null;
+        const its = file.decode(self.keep) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return null,
+        };
+        const pixels = @constCast(its.pixels.slice());
+        if (pixels.len == 0 or pixels.len < @as(usize, its.width) * its.height * 4) return null;
+        entry.value_ptr.* = try listed(its.width, its.height, pixels, false, to);
+        return entry.value_ptr.*;
+    }
+
+    /// Its number in the list, which has `pixels` from here on.
+    fn listed(width: u32, height: u32, pixels: []u8, premultiplied: bool, to: *dl.Builder) error{ OutOfMemory, TooLarge }!u32 {
         var is_opaque = true;
+        const size = @as(usize, width) * height * 4;
         var at: usize = 0;
         while (at < size) : (at += 4) {
             const alpha = pixels[at + 3];
             if (alpha == 255) continue;
             is_opaque = false;
-            if (source.alpha == .premultiplied) for (pixels[at..][0..3]) |*part| {
+            if (premultiplied) for (pixels[at..][0..3]) |*part| {
                 part.* = image_sources.unpremultiply(part.*, alpha);
             };
         }
-        const index = try to.picture(.{ .width = source.width, .height = source.height, .pixels = pixels, .is_opaque = is_opaque });
-        entry.value_ptr.* = index;
-        return index;
+        return to.picture(.{ .width = width, .height = height, .pixels = pixels, .is_opaque = is_opaque });
     }
 };
 
@@ -83,8 +104,24 @@ pub const Asked = struct {
         box.whole = rectOf(what.whole);
         box.is_cut = if (what.on_lines) .{ false, !what.ends, false, !what.begins } else .{ !what.begins, false, !what.ends, false };
         box.window = rectOf(what.viewport);
-        return .{ .style = style, .box = box, .to = self.to, .scratch = self.scratch };
+        return .{ .style = style, .box = box, .to = self.to, .scratch = self.scratch, .pictures = .{ .context = @constCast(self), .find = findPicture, .draw = drawPicture } };
     }
+
+    fn findPicture(context: ?*anyopaque, url: *const css.style_values.ResourceUrl, to: *dl.Builder) box_picture.Error!?box_picture.Picture {
+        const self: *const Asked = @ptrCast(@alignCast(context.?));
+        const node = bridge.getNodeBase(self.node) orelse return null;
+        const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return null;
+        const its = resource_loading.pictureOf(document, url.*) orelse return null;
+        // (A drawing is to come.)
+        if (its.size.vector) return null;
+        const image = try self.picturing.decoded(its.encoded, to) orelse return null;
+        const size = &its.size.metadata;
+        const width: f64 = @floatFromInt(size.width);
+        const height: f64 = @floatFromInt(size.height);
+        return .{ .width = width, .height = height, .ratio = if (height > 0) width / height else null, .what = .{ .pixels = .{ .image = image, .width = size.width, .height = size.height } } };
+    }
+
+    fn drawPicture(_: ?*anyopaque, _: *const anyopaque, _: *dl.Builder, _: dl.Rect) box_picture.Error!void {}
 };
 
 /// How many commands are open (`LayoutSource.paint`).
