@@ -5772,6 +5772,10 @@ test "a fuzz round that once had a box without an end (version 47): a float stan
     try fuzzRoundWith(0x37b6df32f051c2e0, 47, .{ .marks = false, .changes = 1 });
 }
 
+test "a fuzz round that once read a box that was gone (version 46): a positioned box in a box across the columns of a container that is in the columns of another one (GitHub #1372)" {
+    try fuzzRoundWith(0xdf1d8b8ebdab6c2e, 46, .{ .marks = true, .changes = 40 });
+}
+
 test "what stands in the columns of a container is known until something in it is another one: a change beside it shares nothing out again (GitHub #1372)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -5958,6 +5962,42 @@ test "columns are as high as a positioned box in them is now, though a change el
         f.restyled(item);
         try f.expectWhole();
         try testing.expectEqual(10 + high, (try f.rect(below)).y);
+    }
+}
+
+test "a positioned box in a box across the columns of a container in other columns is laid out before these are filled: nothing is read of it that is gone (GitHub #1372)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var columns = sized(test_tree.block(), 400, null);
+    columns.column_count = 2;
+    columns.column_gap = LayoutLength.fixed(0);
+    const outer = try f.tree.element(body, "div", columns);
+    columns.width = .{};
+    const middle = try f.tree.element(outer, "div", columns);
+    // The middle one's own layout has this box as a row of its own: what is in it is parted by the outer one alone.
+    var spans = test_tree.block();
+    spans.column_span = true;
+    const across = try f.tree.element(middle, "div", spans);
+    var holds = sized(test_tree.block(), null, 10);
+    holds.position = .relative;
+    const holder = try f.tree.element(across, "div", holds);
+    // (As wide as it says: one that is as wide as its contents is laid out again for any change in it.)
+    var absolute = sized(test_tree.block(), 20, null);
+    absolute.position = .absolute;
+    absolute.inset[0] = LayoutLength.fixed(0);
+    const menu = try f.tree.element(holder, "i", absolute);
+    // A block in an inline box has a line to itself: the list of these names it.
+    const line = try f.tree.element(menu, "span", test_tree.inlineBox());
+    var items: [3]u64 = undefined;
+    for (&items) |*item| item.* = try f.tree.element(line, "p", sized(test_tree.block(), 10, 40));
+    try f.start();
+    try f.expectWhole();
+    for (items) |item| {
+        f.tree.remove(item);
+        f.removed(line, item);
+        f.tree.free(item);
+        try f.expectWhole();
     }
 }
 
