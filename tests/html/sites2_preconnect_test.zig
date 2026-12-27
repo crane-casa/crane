@@ -70,10 +70,20 @@ const Site = struct {
 fn pageWith(markup: []const u8) !*Browser {
     const browser = try Browser.init(testing.allocator, .{ .snapshot_path = "" });
     errdefer browser.deinit();
-    const url = "http://page.sites2.test/";
+    try load(browser, "http://page.sites2.test/", markup);
+    return browser;
+}
+
+fn load(browser: *Browser, url: []const u8, markup: []const u8) !void {
     try browser.navigateWithOptions(url, .window, .{ .skip_load = true });
     try (browser.current_context orelse return error.NoPage).loadHTML(markup, .{ .base_url = url });
-    return browser;
+}
+
+/// The page asks for a style sheet of `site`.
+fn askFor(browser: *Browser, site: *const Site, cross: bool) !void {
+    var buffer: [512]u8 = undefined;
+    const page = browser.current_context orelse return error.NoPage;
+    try page.runScript(try std.fmt.bufPrint(&buffer, "{{ const sheet = document.createElement('link'); sheet.rel = 'stylesheet'; sheet.href = 'http://127.0.0.1:{d}/a.css'; if ({}) sheet.crossOrigin = ''; document.head.append(sheet); }}", .{ site.listener.port(), cross }));
 }
 
 fn until(browser: *Browser, site: *const Site, wanted: Site.Had) !void {
@@ -96,9 +106,30 @@ test "a link to preconnect makes the connection, and the page's first request th
         const browser = try pageWith(try std.fmt.bufPrint(&buffer, "<!doctype html><link rel=icon href=data:,><link rel='dns-prefetch PreConnect' href='http://127.0.0.1:{d}/not-asked-for'{s}>", .{ site.listener.port(), cross }));
         defer browser.deinit();
         try until(browser, &site, .{ .connections = before.connections + 1, .requests = before.requests });
-        const page = browser.current_context orelse return error.NoPage;
-        try page.runScript(try std.fmt.bufPrint(&buffer, "{{ const sheet = document.createElement('link'); sheet.rel = 'stylesheet'; sheet.href = 'http://127.0.0.1:{d}/a.css'; if ('{s}') sheet.crossOrigin = ''; document.head.append(sheet); }}", .{ site.listener.port(), cross }));
+        try askFor(browser, &site, cross.len != 0);
         try until(browser, &site, .{ .connections = before.connections + 1, .requests = before.requests + 1 });
+    }
+}
+
+test "the connection is not one for a request with the other credentials mode, nor for a page of another site" {
+    var site: Site = undefined;
+    try site.start();
+    defer site.stop();
+    for ([_]bool{ false, true }) |cross| {
+        errdefer std.debug.print("crossorigin: {}\n", .{cross});
+        const before = site.had();
+        var buffer: [512]u8 = undefined;
+        const markup = try std.fmt.bufPrint(&buffer, "<!doctype html><link rel=icon href=data:,><link rel=preconnect href='http://127.0.0.1:{d}/'{s}>", .{ site.listener.port(), if (cross) " crossorigin" else "" });
+        const browser = try pageWith(markup);
+        defer browser.deinit();
+        try until(browser, &site, .{ .connections = before.connections + 1, .requests = before.requests });
+        try askFor(browser, &site, !cross);
+        try until(browser, &site, .{ .connections = before.connections + 2, .requests = before.requests + 1 });
+        // The other site's page has neither: it makes one ahead, as the first did, and its request goes out on that.
+        try load(browser, "http://other-page.test/", markup);
+        try until(browser, &site, .{ .connections = before.connections + 3, .requests = before.requests + 1 });
+        try askFor(browser, &site, cross);
+        try until(browser, &site, .{ .connections = before.connections + 3, .requests = before.requests + 2 });
     }
 }
 

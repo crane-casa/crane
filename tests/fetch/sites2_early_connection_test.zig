@@ -15,6 +15,7 @@ const kit = @import("kit_curl_share");
 const http2 = @import("platform_options").http2;
 const h2 = @import("net2_h2_server.zig");
 const KeepAliveServer = @import("keep_alive_server.zig").KeepAliveServer;
+const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
 const Agent = struct {
     context: network.NetworkContext,
@@ -47,8 +48,12 @@ const Agent = struct {
     /// `count` GETs of `url` at a time, each answered with 200.
     fn get(self: *Agent, url: []const u8, comptime count: usize) !void {
         const request = self.requestFor(url, .no);
+        try self.send(&request, count);
+    }
+
+    fn send(self: *Agent, request: *const NetworkRequest, count: usize) !void {
         var answered: Answered = .{};
-        for (0..count) |_| _ = try self.scheduler.start(testing.allocator, &request, Answered.one, &answered);
+        for (0..count) |_| _ = try self.scheduler.start(testing.allocator, request, Answered.one, &answered);
         const waiting: give_up.Deadline = .default();
         while (answered.all < count) {
             if (!waiting.on("the answers")) return error.NoAnswer;
@@ -160,10 +165,8 @@ test "a request that comes while the connection is being made waits for it and m
     }
 }
 
-test "a connection ahead that cannot be made holds nobody up, and one is not another site's nor another credentials mode's" {
+test "a connection ahead that cannot be made holds nobody up" {
     if (!kit.trust.enabled) return error.SkipZigTest;
-    const server = try KeepAliveServer.start(testing.allocator, 1);
-    defer server.stop();
     var agent: Agent = undefined;
     try agent.start();
     defer agent.stop();
@@ -187,15 +190,139 @@ test "a connection ahead that cannot be made holds nobody up, and one is not ano
         clock.sleep(std.time.ns_per_ms);
     }
     try testing.expectEqual(Agent.Answered{ .all = 1, .ok = 0 }, answered);
+}
 
+test "a connection ahead is for the requests with its key alone: its page's site, its credentials and its proxy" {
+    if (!kit.trust.enabled) return error.SkipZigTest;
+    const a: network.network_context.ConnectionKey = .{ .partition = "http://a.test", .credentials = true };
+    for ([_]network.network_context.ConnectionKey{ a, .{ .partition = "http://b.test", .credentials = true }, .{ .partition = "http://a.test", .credentials = false }, .{ .partition = null, .credentials = true } }, 0..) |key, i| {
+        errdefer std.debug.print("key {d}\n", .{i});
+        const server = try KeepAliveServer.start(testing.allocator, 1);
+        defer server.stop();
+        var agent: Agent = undefined;
+        try agent.start();
+        defer agent.stop();
+        // A request with the same key waits for it, on any machine.
+        agent.context.keeping.early_wait_ns = std.time.ns_per_hour;
+        var buffer: [64]u8 = undefined;
+        const url = try server.url(&buffer, "/");
+        var early = agent.requestFor(url, .connection);
+        early.connection_key = a;
+        try agent.scheduler.startEarly(&early);
+        if (i != 0) try untilIs("the connection", &server.accepted, 1);
+        var request = agent.requestFor(url, .no);
+        request.connection_key = key;
+        try agent.send(&request, 1);
+        try testing.expectEqual(@as(u32, if (i == 0) 1 else 2), server.accepted.load(.acquire));
+    }
+
+    // One to the site itself, and one to the proxy that the site is reached through.
+    const site = try KeepAliveServer.start(testing.allocator, 1);
+    defer site.stop();
+    const proxy = try KeepAliveServer.start(testing.allocator, 1);
+    defer proxy.stop();
+    var agent: Agent = undefined;
+    try agent.start();
+    defer agent.stop();
+    var buffers: [2][64]u8 = undefined;
+    const url = try site.url(&buffers[0], "/");
+    try agent.startEarly(url, .connection);
+    try untilIs("the connection", &site.accepted, 1);
+    var through = agent.requestFor(url, .no);
+    through.proxy = .{ .url = try proxy.url(&buffers[1], "") };
+    try agent.send(&through, 1);
+    try testing.expectEqual(@as(u32, 0), site.asked.load(.acquire));
+    try testing.expectEqual(@as(u32, 1), proxy.asked.load(.acquire));
+    try testing.expectEqual(@as(u32, 1), proxy.accepted.load(.acquire));
+    // The proxy's is there for the next early one, which makes none.
+    var early = through;
+    early.early = .connection;
+    try agent.scheduler.startEarly(&early);
+    try agent.send(&through, 1);
+    try testing.expectEqual(@as(u32, 1), proxy.accepted.load(.acquire));
+    // And the site's is there for who goes there directly.
+    try agent.get(url, 1);
+    try testing.expectEqual(@as(u32, 1), site.accepted.load(.acquire));
+}
+
+test "a connection ahead to an address that its page may not reach is not kept, whoever could use it" {
+    if (!kit.trust.enabled) return error.SkipZigTest;
+    const server = try KeepAliveServer.start(testing.allocator, 1);
+    defer server.stop();
+    var agent: Agent = undefined;
+    try agent.start();
+    defer agent.stop();
     var buffer: [64]u8 = undefined;
     const url = try server.url(&buffer, "/");
-    var with_credentials = agent.requestFor(url, .connection);
-    with_credentials.connection_key = .{ .partition = "http://a.test", .credentials = true };
-    try agent.scheduler.startEarly(&with_credentials);
+    var early = agent.requestFor(url, .connection);
+    early.reach = .public_alone;
+    try agent.scheduler.startEarly(&early);
     try untilIs("the connection", &server.accepted, 1);
+    try untilIs("the connection's end", &server.open, 0);
     try agent.get(url, 1);
     try testing.expectEqual(@as(u32, 2), server.accepted.load(.acquire));
+}
+
+test "a page has twenty connections made ahead at a time" {
+    if (!kit.trust.enabled) return error.SkipZigTest;
+    // Takes a connection, and never answers its handshake.
+    const Silent = struct {
+        listener: LoopbackListener,
+        streams: [64]std.Io.net.Stream = undefined,
+        accepted: std.atomic.Value(u32) = .init(0),
+
+        fn run(self: *@This()) void {
+            while (self.listener.accept()) |stream| {
+                const n = self.accepted.load(.acquire);
+                self.streams[n] = stream;
+                self.accepted.store(n + 1, .release);
+            }
+        }
+    };
+    var server: Silent = .{ .listener = try LoopbackListener.open(.{}) };
+    const thread = try std.Thread.spawn(.{}, Silent.run, .{&server});
+    var over = false;
+    defer if (!over) {
+        server.listener.stop();
+        thread.join();
+        server.listener.close();
+    };
+    var agent: Agent = undefined;
+    try agent.start();
+    defer agent.stop();
+    var buffer: [64]u8 = undefined;
+    const url = try std.fmt.bufPrint(&buffer, "https://127.0.0.1:{d}/", .{server.listener.port()});
+    // Each has a site of its own, so that none is one too many for its own.
+    for (0..50) |i| {
+        var name: [32]u8 = undefined;
+        var early = agent.requestFor(url, .connection);
+        early.connection_key = .{ .partition = try std.fmt.bufPrint(&name, "http://a{d}.test", .{i}), .credentials = true };
+        try agent.scheduler.startEarly(&early);
+    }
+    try untilIs("the connections", &server.accepted, 20);
+    // Another page of the Browser has as many of its own.
+    var other = NetworkScheduler.init(testing.allocator);
+    defer other.deinit();
+    var early = agent.requestFor(url, .connection);
+    early.connection_key = .{ .partition = "http://other.test", .credentials = true };
+    try other.startEarly(&early);
+    try untilIs("the other page's", &server.accepted, 21);
+    server.listener.stop();
+    thread.join();
+    for (server.streams[0..server.accepted.load(.acquire)]) |stream| stream.close(testing.io);
+    server.listener.close();
+    over = true;
+    try testing.expectEqual(@as(u32, 21), server.accepted.load(.acquire));
+    // Once those are over there is room again.
+    const next = try KeepAliveServer.start(testing.allocator, 1);
+    defer next.stop();
+    const next_url = try next.url(&buffer, "/");
+    const waiting: give_up.Deadline = .default();
+    while (next.accepted.load(.acquire) == 0) {
+        if (!waiting.on("room")) return error.TestUnexpectedResult;
+        try agent.startEarly(next_url, .connection);
+        clock.sleep(std.time.ns_per_ms);
+    }
 }
 
 test "an address is looked up ahead, and no connection made" {
