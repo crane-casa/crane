@@ -425,6 +425,16 @@ test "a list says what ran until the program rested, on most pages and on some" 
     try testing.expectEqual(null, lines.next());
 }
 
+test "what a first small page needs, and a client, stands before what the training pages run" {
+    const script = @embedFile("by_use.ld");
+    var from: usize = 0;
+    for ([_][]const u8{ "start", "first", "client", "visit", "leave", "most" }) |group| {
+        errdefer std.debug.print("no group of functions for `{s}` behind the ones in front of it\n", .{group});
+        var line: [32]u8 = undefined;
+        from = std.mem.indexOfPos(u8, script, from, try std.fmt.bufPrint(&line, "  .text.{s} : ", .{group})) orelse return error.NoSuchGroup;
+    }
+}
+
 test "a line of a list that says nothing is refused" {
     for ([_][]const u8{ "", "start", "start\t", "never\tmain", "start\tmain\t0/1", "start\tmain\t2/1", "start\tmain\t1", "start\tmain\t1/1\t" }) |line|
         try testing.expectError(error.BadLine, parseLine(line));
