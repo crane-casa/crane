@@ -213,6 +213,11 @@ const Namer = struct {
             seen[value] = true;
             try next.append(self.memory, @intCast(value));
         };
+        // What a debugger is told names some too, and they are in the part of who tells it.
+        for (0..self.splitter.metadata.at.items.len) |node| if (try self.splitter.valueInMetadata(node)) |value| {
+            if (value >= seen.len) return error.Malformed;
+            try self.reach(seen, &next, @intCast(value));
+        };
         while (next.pop()) |value| {
             if (value < named.len) {
                 living[value] = true;

@@ -1125,6 +1125,14 @@ pub const Splitter = struct {
         return abbreviation;
     }
 
+    /// The value that metadata `node` is, when it is one.
+    pub fn valueInMetadata(self: *Splitter, node: usize) Error!?u64 {
+        _ = try self.readMetadata(self.metadata.at.items[node]);
+        const values = self.entry.items;
+        if (values[0] != records.metadata_code.value) return null;
+        return if (values.len > 2) values[2] else error.Malformed;
+    }
+
     /// The same for one of the metadata, without what other parts say of the program: its
     /// enumerations are in the first part, and a variable where it is defined.
     fn readNode(self: *Splitter, node: u32) Error!u64 {
@@ -1136,6 +1144,8 @@ pub const Splitter = struct {
             var kept: usize = 1;
             for (values[1..]) |one_more| {
                 const part_of_it = if (self.variable_of.get(one_more -| 1)) |variable| self.named.items[variable].part else nowhere;
+                // One that no part has, because nothing uses it or another is there for it, is in no list.
+                if (part_of_it == as_another) continue;
                 if (part_of_it != self.number and (part_of_it < self.parts or self.number != 0)) continue;
                 values[kept] = one_more;
                 kept += 1;

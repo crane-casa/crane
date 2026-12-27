@@ -997,7 +997,7 @@ pub const Checker = struct {
                 },
                 else => if (numbers.part) |part| {
                     if (self.variables != null and placeOf(part.metadata, i) == self.variables.?) {
-                        if (record.code != of_metadata.tuple or !self.isListOfItsVariables(values)) return .{ "the list of the variables is another", i };
+                        if (record.code != of_metadata.tuple or !try self.isListOfItsVariables(values)) return .{ "the list of the variables is another", i };
                         i += 1;
                         continue;
                     }
@@ -1021,18 +1021,22 @@ pub const Checker = struct {
         return self.had[of] == self.parts and (self.defined_by[of] == self.parts or !self.named.items[of].defined);
     }
 
-    /// Whether `list` has those of the unit's variables that the part defines, in their order,
-    /// and in the first part those too that no part does.
-    fn isListOfItsVariables(self: *const Checker, list: []const u64) bool {
-        var at: usize = 0;
+    /// Whether `list` has each of the unit's variables that the part defines, and in the
+    /// first part those too that no part does, and nothing twice. Their order says nothing:
+    /// a part has them by their names, not as the compiler came to them.
+    fn isListOfItsVariables(self: *const Checker, list: []const u64) !bool {
+        var listed: std.AutoHashMapUnmanaged(u64, void) = .empty;
+        defer listed.deinit(self.gpa);
+        for (list) |one_more| if ((try listed.getOrPut(self.gpa, one_more)).found_existing) return false;
+        var its: usize = 0;
         for (self.all_variables) |one_more| {
             const of = self.variable_of.get(one_more -% 1);
             const named = of != null and self.named.items[of.?].defined and self.named.items[of.?].name.length > 0;
             if (if (named) self.defined_by[of.?] != self.parts else self.parts != 1) continue;
-            if (at >= list.len or list[at] != one_more) return false;
-            at += 1;
+            if (!listed.contains(one_more)) return false;
+            its += 1;
         }
-        return at == list.len;
+        return its == list.len;
     }
 
     /// The body of the file's function `of`, which both have entered, record for record.
