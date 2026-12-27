@@ -24,7 +24,8 @@ pub const Stroke = struct {
         if (gaps == .dotted and width > 3) {
             // From the middle of a dot to that of the next one.
             const count = @max(1, @round(length / (2 * width)));
-            return .{ .dash = 0, .gap = length / count, .round = true };
+            // (A hair less, so that the last one is on the line and not at its end.)
+            return .{ .dash = 0, .gap = length / count * (if (closed) 1 else 1 - 1e-6), .round = true };
         }
         const dash = if (gaps == .dotted) width else if (width >= 3) 2 * width else 3 * width;
         const gap = if (gaps == .dotted or width >= 3) width else 2 * width;
