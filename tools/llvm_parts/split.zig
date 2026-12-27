@@ -502,14 +502,36 @@ pub const Splitter = struct {
         if (self.names == null) return error.UnknownTable;
         try self.deal();
         try self.arrange();
-        try self.mine.types.init(arena, self.types.at.items.len);
-        try self.mine.groups.init(arena, self.groups.at.items.len);
-        try self.mine.lists.init(arena, self.lists.at.items.len);
-        try self.mine.globals.init(arena, self.named.items.len);
-        try self.mine.constants.init(arena, self.constants.at.items.len);
-        try self.mine.texts.init(arena, self.texts.items.len);
-        try self.mine.metadata.init(arena, self.metadata.at.items.len);
+        try self.readyForParts();
         return self;
+    }
+
+    /// Another that makes parts of the same file, beside this one in another thread: it reads what
+    /// this one has learnt, and has all that a part is made with for itself.
+    pub fn beside(self: *const Splitter, arena: Allocator) Error!Splitter {
+        var other = self.*;
+        other.arena = arena;
+        other.out = .{ .gpa = arena };
+        other.counts = .{};
+        other.text = .empty;
+        other.together = .empty;
+        other.waiting = .empty;
+        other.stack = .empty;
+        other.fields = .empty;
+        other.entry = .empty;
+        try other.readyForParts();
+        return other;
+    }
+
+    fn readyForParts(self: *Splitter) Error!void {
+        self.mine = .{};
+        try self.mine.types.init(self.arena, self.types.at.items.len);
+        try self.mine.groups.init(self.arena, self.groups.at.items.len);
+        try self.mine.lists.init(self.arena, self.lists.at.items.len);
+        try self.mine.globals.init(self.arena, self.named.items.len);
+        try self.mine.constants.init(self.arena, self.constants.at.items.len);
+        try self.mine.texts.init(self.arena, self.texts.items.len);
+        try self.mine.metadata.init(self.arena, self.metadata.at.items.len);
     }
 
     /// Part `number`, until the next one is made.

@@ -482,11 +482,50 @@ pub const Checker = struct {
     /// The first fault of `part` as the next of the file's parts.
     pub fn next(self: *Checker, part: Part) !?Fault {
         const number = self.parts;
-        const wrong = (if (number == 0) try self.readFile() else null) orelse wrong: {
-            self.parts += 1;
-            break :wrong try self.checkPart(&part) orelse return null;
-        };
+        if (number == 0) if (try self.read()) |fault| return fault;
+        return self.compare(number, part);
+    }
+
+    /// Learns the file. What is wrong with it, or with the names that the parts are to have.
+    pub fn read(self: *Checker) !?Fault {
+        const wrong = try self.readFile() orelse return null;
+        return .{ .part = 0, .what = wrong[0], .at = wrong[1] };
+    }
+
+    /// The first fault of `part` as that of this number. The file was read.
+    pub fn compare(self: *Checker, number: usize, part: Part) !?Fault {
+        self.parts = number + 1;
+        const wrong = try self.checkPart(&part) orelse return null;
         return .{ .part = number, .what = wrong[0], .at = wrong[1] };
+    }
+
+    /// Makes this one another that compares parts with the file that `first` has read, beside it in
+    /// another thread. It has what it notes of a part for itself, and stays where it is.
+    pub fn beside(self: *Checker, first: *const Checker, gpa: Allocator) !void {
+        self.* = first.*;
+        self.gpa = gpa;
+        self.memory = .init(gpa);
+        const arena = self.memory.allocator();
+        self.places = .empty;
+        self.own_bodies = .empty;
+        self.told = .empty;
+        self.whole.arena = arena;
+        self.whole.fields = .empty;
+        try self.noteNothing(arena);
+    }
+
+    fn noteNothing(self: *Checker, arena: Allocator) !void {
+        self.defined = try arena.alloc(u32, self.named.items.len);
+        @memset(self.defined, 0);
+        self.had = try arena.alloc(usize, self.named.items.len);
+        @memset(self.had, 0);
+        self.defined_by = try arena.alloc(usize, self.named.items.len);
+        @memset(self.defined_by, 0);
+    }
+
+    /// Takes what the parts that `other` compared define.
+    pub fn join(self: *Checker, other: *const Checker) void {
+        for (self.defined, other.defined) |*times, more| times.* += more;
     }
 
     /// What no part has, or two have, once every part was compared.
@@ -525,8 +564,8 @@ pub const Checker = struct {
             try self.whole.enter(item.block);
         } else items.pass(item.block);
         if (self.names.len != self.named.items.len) return .{ "the parts have other names than the file", 0 };
-        const read = [_]usize{ self.types.items.len, self.groups.items.len, self.lists.items.len, self.named.items.len + self.constants.items.len };
-        for (read, [_][]const u32{ self.alike.types, self.alike.groups, self.alike.lists, self.alike.values }) |is, said| if (is != said.len) return .{ "the file has other tables than was said", said.len };
+        const were = [_]usize{ self.types.items.len, self.groups.items.len, self.lists.items.len, self.named.items.len + self.constants.items.len };
+        for (were, [_][]const u32{ self.alike.types, self.alike.groups, self.alike.lists, self.alike.values }) |is, said| if (is != said.len) return .{ "the file has other tables than was said", said.len };
         if (self.alike.living.len != 0 and self.alike.living.len != self.named.items.len) return .{ "the file has other tables than was said", self.alike.living.len };
         var each: std.StringHashMapUnmanaged(void) = .empty;
         try each.ensureTotalCapacity(arena, @intCast(self.names.len));
@@ -545,12 +584,7 @@ pub const Checker = struct {
             }
             if (name.len > 0 and each.getOrPutAssumeCapacity(name).found_existing) return .{ "two things have one name", i };
         }
-        self.defined = try arena.alloc(u32, self.named.items.len);
-        @memset(self.defined, 0);
-        self.had = try arena.alloc(usize, self.named.items.len);
-        @memset(self.had, 0);
-        self.defined_by = try arena.alloc(usize, self.named.items.len);
-        @memset(self.defined_by, 0);
+        try self.noteNothing(arena);
         return null;
     }
 

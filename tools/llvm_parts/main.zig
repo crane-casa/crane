@@ -141,13 +141,18 @@ pub fn main(init: std.process.Init) !void {
     const worth: u32 = @intCast(@min(parts.items.len, @max(1, text.len / least)));
     if (worth > 1) {
         var splitter = split.Splitter.init(arena, padded, worth) catch |err| fail(refused, .{err});
-        // Each part takes the memory of the one before.
-        splitter.out.gpa = std.heap.smp_allocator;
         var checker: check.Checker = .init(std.heap.smp_allocator, padded, try splitter.namesOfAll(), splitter.alike);
-        for (parts.items[0..worth], sums.items[0..worth], 0..) |path, sum, number| {
-            const part = splitter.part(@intCast(number)) catch |err| fail(refused, .{err});
-            if (try checker.next(part)) |fault| fail(no_part, .{ fault.part, fault.what, fault.at });
-            try writePart(io, path, sum, part.text);
+        if (try checker.read()) |fault| fail(no_part, .{ fault.part, fault.what, fault.at });
+        // Each thread makes a part and compares it, and then the next one that nobody has.
+        var makers: [most_threads]PartMaker = undefined;
+        const beside = makers[0..@min(worth, @max(1, std.Thread.getCpuCount() catch 1), most_threads)];
+        var next: std.atomic.Value(u32) = .init(0);
+        for (beside) |*maker| maker.* = .{ .io = io, .splitter = &splitter, .checker = &checker, .next = &next, .paths = parts.items[0..worth], .sums = sums.items[0..worth] };
+        for (beside[1..]) |*maker| maker.thread = try .spawn(.{}, PartMaker.run, .{maker});
+        beside[0].run();
+        for (beside) |*maker| {
+            if (maker.thread) |thread| thread.join();
+            checker.join(&maker.own);
         }
         if (checker.end()) |fault| fail(no_part, .{ fault.part, fault.what, fault.at });
     } else {
@@ -162,6 +167,43 @@ pub fn main(init: std.process.Init) !void {
     try Io.Dir.cwd().deleteFile(io, whole);
     if (inputs_path) |path| try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = try rule(arena, inputs) });
 }
+
+/// More than this many beside each other wait for the memory.
+const most_threads = 8;
+
+/// One of the threads that make the parts of a file.
+const PartMaker = struct {
+    io: Io,
+    /// What was learnt of the file, once for all of them.
+    splitter: *const split.Splitter,
+    checker: *const check.Checker,
+    next: *std.atomic.Value(u32),
+    paths: []const []const u8,
+    sums: []const []const u8,
+    own: check.Checker = undefined,
+    thread: ?std.Thread = null,
+
+    fn run(self: *PartMaker) void {
+        self.make() catch |err| fail(refused, .{err});
+    }
+
+    fn make(self: *PartMaker) !void {
+        const gpa = std.heap.smp_allocator;
+        var arena_state: std.heap.ArenaAllocator = .init(gpa);
+        defer arena_state.deinit();
+        var splitter = try self.splitter.beside(arena_state.allocator());
+        // Each part takes the memory of the one before.
+        splitter.out.gpa = gpa;
+        try self.own.beside(self.checker, gpa);
+        while (true) {
+            const number = self.next.fetchAdd(1, .monotonic);
+            if (number >= self.paths.len) return;
+            const part = try splitter.part(number);
+            if (try self.own.compare(number, part)) |fault| fail(no_part, .{ fault.part, fault.what, fault.at });
+            try writePart(self.io, self.paths[number], self.sums[number], part.text);
+        }
+    }
+};
 
 fn writePart(io: Io, path: []const u8, sum_path: []const u8, text: []const u8) !void {
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = text });
