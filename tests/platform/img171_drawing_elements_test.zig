@@ -15,6 +15,12 @@ const nothing: Box = @splat(0);
 
 /// `content` in a picture of 40 by 40 has all its lime in `box`, and nothing of another color; and it is the same whatever was in memory before.
 fn expectBox(content: []const u8, box: Box) !void {
+    return expectBoxNear(content, box, 255, 0);
+}
+
+/// The same, where a pixel has `least` for its alpha or more (the edge of a curve covers a part of one, and what covers less than a half is not looked at), and
+/// each side of the box may be `away`: how the library joins two lines is not what every test asks.
+fn expectBoxNear(content: []const u8, box: Box, least: u8, away: usize) !void {
     const text = try std.mem.concat(testing.allocator, u8, &.{ head, content, "</svg>" });
     defer testing.allocator.free(text);
     errdefer std.debug.print("{s}\n", .{content});
@@ -25,10 +31,12 @@ fn expectBox(content: []const u8, box: Box) !void {
     for (0..40) |y| for (0..40) |x| {
         const pixel = image.pixels.slice()[(y * 40 + x) * 4 ..][0..4].*;
         if (pixel[3] < 128) continue;
-        try testing.expectEqual([4]u8{ 0, 255, 0, 255 }, pixel);
+        try testing.expectEqual([3]u8{ 0, 255, 0 }, pixel[0..3].*);
+        try testing.expect(pixel[3] >= least);
         is = .{ @min(is[0], x), @min(is[1], y), @max(is[2], x + 1), @max(is[3], y + 1) };
     };
-    try testing.expectEqual(box, if (is[2] == 0) nothing else is);
+    if (is[2] == 0) is = nothing;
+    for (box, is) |want, side| if (@max(want, side) - @min(want, side) > away) return testing.expectEqual(box, is);
 }
 
 const at_home: Box = .{ 0, 0, 10, 10 };
@@ -111,6 +119,86 @@ test "a transform in a style is written as CSS has it, and takes the place of th
     for ([_][]const u8{ "translate()", "translate(20,10)", "translate(20px 10px)", "translate(20px),translate(0px,10px)", "translate(20px) foo", "translate (20px)", "translate(20px,10px,5px)", "matrix(1 0 0 1 20 10)", "rotate(90)", "rotate(180deg,10,10)", "scale(2px)" }) |wrong| {
         var content: [300]u8 = undefined;
         try expectBox(try std.fmt.bufPrint(&content, "<style>.a{{transform:translate(0,20px);transform:{s}}}</style><rect width=\"10\" height=\"10\" fill=\"lime\" class=\"a\"/>", .{wrong}), .{ 0, 20, 10, 30 });
+    }
+}
+
+test "a path is drawn until the first error in its data, and no farther" {
+    // (SVG 2, 9.5.4. A line of ten pixels, so that the box says which parts of it are there.)
+    const Case = struct { []const u8, Box };
+    for ([_]Case{
+        .{ "M5 5h20B 0 v20", .{ 5, 0, 25, 10 } },
+        .{ "M5 5h20b 0 v20", .{ 5, 0, 25, 10 } },
+        .{ "M5 5h20 x v20", .{ 5, 0, 25, 10 } },
+        .{ "M5 5h20#90 v20", .{ 5, 0, 25, 10 } },
+        .{ "M5 5h20 v", .{ 5, 0, 25, 10 } },
+        .{ "M5 5h20 v z", .{ 5, 0, 25, 10 } },
+        .{ "M5 5h20 l10", .{ 5, 0, 25, 10 } },
+        .{ "M5 5h20 l10 0 5", .{ 5, 0, 35, 10 } },
+        .{ "M5 5h20 l0 10 0", .{ 5, 0, 30, 15 } },
+        .{ "M5 5h20 l0 10 0 x", .{ 5, 0, 30, 15 } },
+        .{ "M5 5h20 v10 10 x", .{ 5, 0, 30, 25 } },
+        .{ "M5 5h20 v10,,10", .{ 5, 0, 30, 15 } },
+        .{ "M5 5h20,v20", .{ 5, 0, 30, 25 } }, // (Firefox takes the comma for an error.)
+        .{ "M5 5h20 , v20", .{ 5, 0, 30, 25 } }, // (Firefox takes the comma for an error.)
+        .{ "M5 5h20,,v20", .{ 5, 0, 25, 10 } },
+        .{ "M,5 5h20", nothing },
+        .{ "M5,,5h20", nothing },
+        .{ "M5 5,h20", .{ 5, 0, 25, 10 } }, // (Firefox takes the comma for an error.)
+        .{ "M5 5,20 5", .{ 5, 0, 20, 10 } },
+        .{ "M5 5 25 5", .{ 5, 0, 25, 10 } },
+        .{ "M5 5h20v2e1", .{ 5, 0, 30, 25 } },
+        .{ "M5 5h20v2e", .{ 5, 0, 30, 10 } },
+        .{ "M5 5h20v20.", .{ 5, 0, 25, 10 } },
+        .{ "M5 5h20v.2e2", .{ 5, 0, 30, 25 } },
+        .{ "M5 5h20v+20", .{ 5, 0, 30, 25 } },
+        .{ "M5 5h20v++20", .{ 5, 0, 25, 10 } },
+        .{ "M5 5h20v2-0", .{ 5, 0, 30, 10 } },
+        .{ "M5 5h1.0.19e2", .{ 5, 0, 25, 10 } },
+        .{ "h20 M5 5h20", nothing },
+        .{ "x M5 5h20", nothing },
+        .{ " ,M5 5h20", nothing },
+        .{ "M5 5h20zv20", .{ 0, 0, 25, 25 } },
+        .{ "M5 5h20z v20 h5", .{ 0, 0, 25, 30 } },
+        .{ "M5 5h20z 5 5", .{ 5, 0, 25, 10 } },
+        .{ "M5 5h20Z20", .{ 5, 0, 25, 10 } },
+        .{ "M5 5h20a5 5 0 0 0 0 20", .{ 5, 0, 25, 30 } },
+        .{ "M5 5h20a5 5 0 000 20", .{ 5, 0, 25, 30 } },
+        .{ "M5 5h20a5 5 0 01 0 20", .{ 5, 0, 40, 30 } },
+        .{ "M5 5h20a5 5 0 2 0 0 20", .{ 5, 0, 25, 10 } },
+        .{ "M5 5h20a5 5 0 0 0 0", .{ 5, 0, 25, 10 } },
+        .{ "M5 5h20a5 5 0 1.0 0 0 20", .{ 5, 0, 25, 10 } },
+        .{ "M5 5h20a5,5,0,0,0,0,20", .{ 5, 0, 25, 30 } },
+        .{ "M5 5h20a-5 5 0 0 0 0 20", .{ 5, 0, 25, 30 } },
+        .{ "M5 5h20c0 5 0 10 0", .{ 5, 0, 25, 10 } },
+        .{ "M5 5h20c0 5 0 10 0 20 1", .{ 5, 0, 30, 25 } },
+        .{ "M5 5h20s0 10 0 20 q0 0", .{ 5, 0, 30, 25 } },
+        .{ "M5 5h20t0 10 0", .{ 5, 0, 30, 15 } },
+        .{ "M5 5h20 NaN v20", .{ 5, 0, 25, 10 } },
+        .{ "M5 5h20 v20px", .{ 5, 0, 30, 25 } },
+        .{ "M5 5h20 v20;", .{ 5, 0, 30, 25 } },
+        .{ "M5 5h20 v20%", .{ 5, 0, 30, 25 } },
+        .{ "M 5 5 M 25", nothing },
+        .{ "M5 5h20m0 5 0 20 1", .{ 5, 0, 30, 30 } },
+        .{ "M5 5h20a5 5 0 00.5 20", .{ 5, 0, 26, 30 } },
+        .{ "M5 5h20a5 5 0 0,1,.5 20", .{ 5, 0, 40, 30 } },
+        .{ "M5 5h20a5. 5 0 0 0 0 20", .{ 5, 0, 25, 10 } },
+        .{ "M5 5h20a5 5 0 0 0 0. 20", .{ 5, 0, 25, 10 } },
+        .{ "M5 5h20a5 5 30.5.0 0 0 20", .{ 5, 0, 25, 10 } },
+        .{ "M5 5h20a5 5 0 00-.5 20", .{ 5, 0, 25, 30 } },
+        .{ "M5 5h20z,v20", .{ 5, 0, 25, 10 } },
+        .{ "M5 5h20 v-.5", .{ 5, 0, 30, 10 } },
+        .{ "M5 5h20 v2.5.5", .{ 5, 0, 30, 10 } },
+        .{ "M5 5h20 v2.5.", .{ 5, 0, 30, 10 } },
+        .{ "M5 5h20 v.", .{ 5, 0, 25, 10 } },
+        .{ "M5 5h20 v-", .{ 5, 0, 25, 10 } },
+        .{ "m5 5 20 0", .{ 5, 0, 25, 10 } },
+        .{ "M5 5h20V25H5V5", .{ 0, 0, 30, 30 } },
+        .{ "M5 5h2E1v20", .{ 5, 0, 30, 25 } },
+        .{ "M5 5h20\nv20\t", .{ 5, 0, 30, 25 } },
+    }) |case| {
+        var content: [300]u8 = undefined;
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        try expectBoxNear(try std.fmt.bufPrint(&content, "<path fill=\"none\" stroke=\"lime\" stroke-width=\"10\" d=\"{s}\"/>", .{case[0]}), case[1], 128, 1);
     }
 }
 

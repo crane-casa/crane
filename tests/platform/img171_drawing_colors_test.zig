@@ -96,6 +96,29 @@ test "a color is what CSS says, for a fill, in a style and in a gradient, and wh
     }
 }
 
+test "what nothing is drawn on has no color, and what is covered in part has all of its own" {
+    // A square whose right and lower edges cover a half of their pixels.
+    for ([_][]const u8{ "", " fill-opacity=\".5\"" }) |opacity| {
+        const text = try std.fmt.allocPrint(testing.allocator, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\"><path fill=\"#0f8\"{s} d=\"M5 5h9.5v9.5H5z\"/></svg>", .{opacity});
+        defer testing.allocator.free(text);
+        const image = try svg.decode(testing.allocator, text, checks.limits);
+        defer image.free(testing.allocator);
+        const pixels = image.pixels.slice();
+        var covered: usize = 0;
+        for (0..20 * 20) |i| {
+            const pixel = pixels[i * 4 ..][0..4].*;
+            errdefer std.debug.print("pixel {d}, {d} of {s}\n", .{ i % 20, i / 20, text });
+            if (pixel[3] == 0) try testing.expectEqual(Color{ 0, 0, 0, 0 }, pixel) else {
+                covered += 1;
+                try testing.expectEqual([2]u8{ 0, 255 }, pixel[0..2].*);
+                // (The alpha is worked into it, cut off, and taken out again.)
+                try testing.expect(pixel[2] <= 0x88 and pixel[2] >= 0x88 - 1 - 255 / @as(u16, pixel[3]));
+            }
+        }
+        try testing.expectEqual(10 * 10, covered);
+    }
+}
+
 test "a gradient is named with quotes or without" {
     const Case = struct { []const u8, Color };
     for ([_]Case{

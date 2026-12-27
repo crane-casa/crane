@@ -104,8 +104,10 @@ struct crane_svg {
     double tag_steps;
     /* How many gradients the library has in its list, which it goes along from one end. */
     double gradients;
-    /* What the drawing has cost until now, and may (`spend`). */
-    double steps, most_steps;
+    /* What the drawing has cost until now, and may (`spend`); how long its file is, and
+     * whether the names in it have been gathered (`is_shown`). */
+    double steps, most_steps, length;
+    int names;
     jmp_buf jump;
 };
 
@@ -242,12 +244,21 @@ static int is_group(const char *name) {
 /* What stands in these is shown by something else, a symbol by a `use` and a pattern
  * by a paint. There is neither here, and where something in the file has the name of
  * one it is drawn where it stands, as the library has it: that is often the same
- * place. One that nobody names is shown nowhere. (Less than 0: no memory.) */
+ * place. One that nobody names is shown nowhere. The names are gathered when the first
+ * is asked for, from the whole file. (Less than 0: the reader has stopped.) */
 static int is_shown(struct crane_svg *self, const char *name, const char **attr) {
+    const char *id = NULL;
     if (strcmp(name, "symbol") && strcmp(name, "pattern")) return 0;
-    for (size_t i = 0; attr[i]; i += 2)
-        if (!strcmp(attr[i], "id")) return crane_svg_is_named(self->styles, attr[i + 1]);
-    return 0;
+    for (size_t i = 0; attr[i]; i += 2) if (!strcmp(attr[i], "id")) id = attr[i + 1];
+    if (!id) return 0;
+    if (!self->names && !spend(self, text_steps * self->length)) {
+        stop(self, CRANE_CORRUPT);
+        return -1;
+    }
+    self->names = 1;
+    const int named = crane_svg_is_named(self->styles, id);
+    if (named < 0) stop(self, CRANE_OOM);
+    return named;
 }
 
 static int is_shape(const char *name) {
@@ -283,11 +294,22 @@ static int is_gradient(const char *name) {
     return !strcmp(name, "linearGradient") || !strcmp(name, "radialGradient") || !strcmp(name, "stop");
 }
 
+/* Which rules hold for an element goes by those that it stands in and behind, drawn or
+ * not, so each is looked at. */
+static int spend_rules(struct crane_svg *self, const char *qualified, const char **attr) {
+    const double steps = crane_svg_element_steps(self->styles, attr);
+    if (steps == 0) return 1;
+    if (!spend(self, steps)) stop(self, CRANE_CORRUPT);
+    else if (!crane_svg_element(self->styles, qualified, attr)) stop(self, CRANE_OOM);
+    else return 1;
+    return 0;
+}
+
 static void start(void *user, const char *qualified, const char **attr) {
     struct crane_svg *self = user;
     const char *name = svg_name(qualified);
     ++self->depth;
-    if (!spend_tag(self, attr)) return;
+    if (!spend_tag(self, attr) || !spend_rules(self, qualified, attr)) return;
     if (!self->root) {
         if (!name || strcmp(name, "svg")) return stop(self, CRANE_CORRUPT);
         self->root = 1;
@@ -298,7 +320,6 @@ static void start(void *user, const char *qualified, const char **attr) {
     const int hidden = self->hidden != 0, group = name && is_group(name), gradient = name && is_gradient(name);
     if (!hidden && !group) {
         const int shown = name ? is_shown(self, name, attr) : 0;
-        if (shown < 0) return stop(self, CRANE_OOM);
         if (shown) return;
         self->hidden = self->depth;
         self->foreign = name && !strcmp(name, "foreignObject");
@@ -326,6 +347,7 @@ static void end(void *user, const char *qualified) {
     struct crane_svg *self = user;
     /* An empty element ends even where its beginning has stopped the reader. */
     if (self->failure) return;
+    crane_svg_element_end(self->styles);
     if (!self->hidden) {
         /* (A symbol or a pattern that is shown has nothing that would end.) */
         if (is_group(svg_name(qualified))) {
@@ -357,7 +379,13 @@ static int read_xml(struct crane_svg *self, const unsigned char *data, size_t le
     do {
         int n = length > INT_MAX ? INT_MAX : (int)length;
         int final = length == (size_t)n;
-        if (XML_Parse(self->xml, (const char *)data, n, final) == XML_STATUS_ERROR)
+        /* Expat reads a file where it lies as well, and goes over it once more then to count
+         * its lines, for a question that nobody asks here. Of a buffer of its own it does
+         * not count the last part: that was a tenth of all work of a real drawing. */
+        void *const part = XML_GetBuffer(self->xml, n);
+        if (!part) return CRANE_OOM;
+        memcpy(part, data, (size_t)n);
+        if (XML_ParseBuffer(self->xml, n, final) == XML_STATUS_ERROR)
             return self->failure ? self->failure :
                 XML_GetErrorCode(self->xml) == XML_ERROR_NO_MEMORY ? CRANE_OOM : CRANE_CORRUPT;
         data += n;
@@ -377,6 +405,7 @@ struct crane_svg *crane_svg_open(struct crane_svg_styles *styles, int sheets, co
     memset(self, 0, sizeof(*self));
     self->styles = styles;
     self->most_steps = most_steps;
+    self->length = (double)length;
     crane_codec_escape_to(&self->jump);
     if (setjmp(self->jump)) return NULL;
     self->svg = nsvg__createParser();
@@ -699,6 +728,18 @@ static int shape_gradient(struct crane_svg *self, NSVGshape *shape, float invers
     return 1;
 }
 
+/* The colors without their alpha, which has been worked into them. The library divides
+ * for each pixel that is not empty, also for a covered one, whose color is what it was;
+ * and it goes over the picture once more and gives each empty pixel the color of those
+ * beside it. That was a fifth of all work of a real drawing. */
+static void colors_apart(unsigned char *pixels, size_t count) {
+    for (; count; --count, pixels += 4) {
+        const int alpha = pixels[3];
+        if (alpha == 0 || alpha == 255) continue;
+        for (int i = 0; i < 3; ++i) pixels[i] = (unsigned char)(pixels[i] * 255 / alpha);
+    }
+}
+
 int crane_svg_render(struct crane_svg *self, unsigned char *pixels, int width, int height, double most_steps) {
     if (!width || !height) return CRANE_COMPLETE;
     NSVGshape *const shapes = self->svg->image->shapes;
@@ -731,6 +772,6 @@ int crane_svg_render(struct crane_svg *self, unsigned char *pixels, int width, i
             if (order == NSVG_PAINT_STROKE && shape->stroke.type != NSVG_PAINT_NONE && !raster_draw(self, shape, 1)) return CRANE_CORRUPT;
         }
     }
-    nsvg__unpremultiplyAlpha(pixels, width, height, width * 4);
+    colors_apart(pixels, (size_t)width * (size_t)height);
     return CRANE_COMPLETE;
 }
