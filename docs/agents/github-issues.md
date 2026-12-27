@@ -20,34 +20,29 @@ echo '{"issue_field_values":[{"field_id":37195766,"value":"High"}]}' |
 
 `milestone` is the milestone's number (`gh api 'repos/crane-casa/crane/milestones?state=open' --jq '.[]|"\(.number) \(.title)"'`), field 37195766 is Priority. Quote `'labels[]=...'`: zsh reads the brackets as a pattern.
 
-Done when the issue has a type, a kind label where the type alone does not say it, an area label, a Priority and, unless it is `upstream`, an open milestone.
+Done when the issue has a type, a kind label where the type alone does not say it, an area label, a Priority and, where the table below gives it one, an open milestone.
 
 ## Which milestone
 
-Ask it of each issue before filing, and name the reason in the table that puts it into the current version. 0.2 is to be finished, so the question is not "is it a bug?" but "does the version keep its promise without it?" (the user, 2026-12-24, after 0.2 had grown to 259 open issues).
+**None, for most** (the user, 2026-12-27: "I think our milestones should be focused around features ... there should be a backlog of issues not always tied to a milestone"). Version 0.3 had 441 open issues that day, 82 of them features, and said nothing about what comes first.
 
-**The current version, 0.2**, when one of these holds:
-
-| Reason | What it means |
+| What it is | Milestone |
 |---|---|
-| `promise` | A page has a layout: things stand where the browsers put them (Chrome, Firefox and Safari where they agree) and can be clicked, typed into and selected. Real sites come up with their pictures. The commands that Playwright and Puppeteer send do what those clients expect of them. A logout forgets, and a public page does not reach the local network. A page, an agent or a client meets the fault. |
-| `holds` | It holds up a merge or a release: a crash, a leak, a use-after-free, a flaky test, a gate, the installer, the nightly. |
-| `worse` | It worked, was faster or was smaller in an earlier build. |
-| `site` | It is what makes one of the five real sites of 0.2 slow or wrong (#447, #500, #1121, #263, #416), or it is a picture's speed, or one of the eight widest gaps to Chrome. |
-| `inwork` | A lane repairs it with what it has open, and it lands in a day or two. |
+| A piece of one of the version's goals: its parent is one of them | that version's |
+| Critical: a page or a client can crash or end the browser, data is lost, a security hole, or it worked in the last release and does not now | the current version's, and it is repaired at once |
+| A feature that a version is to be known for | that version's, as a goal of its own; five at most |
+| Everything else, bugs, speed and tooling too | none: the backlog |
 
-**Another version**, otherwise:
+- **The goals of 0.3** (January 27, 2027): each page in a process of its own (#691), screenshots and PDF (#717), speed: ahead of Chrome, Firefox and Safari in Speedometer 3.1 (#1965), and small jobs.
+- **When it is fixed** an issue gets the milestone of the version that it ships in, whatever it had before. So a version's closed issues are what it brought, and the release notes are made of them.
+- **The backlog** is `is:open no:milestone -label:upstream`, by Priority. Three lanes of ten work on it at all times.
+- **0.2 is frozen** (the user, 2026-12-25: "freeze"): what crashes, loses data or got worse goes in, and nothing else, until it is out.
 
-| Version | What goes there |
-|---|---|
-| 0.3 | Performance. A new ability that nothing of today waits for. A fault in a feature that few pages have, met by nobody yet: read in the specification or found by a test. Windows. Inner refactoring and test tooling. |
-| 0.4 | An application that embeds Crane, its C interface, a native renderer, decoders, Apple's JavaScript engine. |
-| 0.5 | The large web APIs: WebGL, WebGPU, WebRTC, Web Audio, HTTP/3. |
-| 0.6 | More than one process. |
+## Is it an issue?
 
-**0.2 is frozen from December 27, 2026** (the user, 2026-12-25: "freeze"). From then on a new issue goes into 0.2 for three reasons only: it crashes, it loses data, or it got worse than in an earlier build. Everything else, also what somebody could repair in an hour, goes to 0.3 or later, and nobody works on it before 0.2 is out. What stands in 0.2 already stays and is finished.
+A **bug** is filed when somebody or something meets it, and the body says who: a real page, a failing web test, a crash, a leak or a flake that was seen, a client or an agent, a slowdown that was measured, a security hole, a user. In the week before December 27, 2026 this project opened 1,302 issues and closed 1,000; of 100 that were fixed, 11 named a page or a person. What was only read in the code or in a specification is one line in the integrator's notes, with the file; it becomes an issue when somebody meets it.
 
-In doubt between two, the later one: an issue moves forward when somebody meets it. Look at the milestones again once a day, at the issues opened since the last look.
+Work that a lane begins still has its issue first (AGENTS.md).
 
 ## The body forms
 
@@ -130,3 +125,4 @@ Area labels, at least one (an issue about the project's own `tooling` or `docs` 
 - **Never a closed milestone** (2026-12-19): a version that has shipped takes nothing more; a fix belongs to the version being worked on.
 - **Priority, parents, blockers and types** (2026-12-22): 359 issues were open, 325 of them in Backlog with nothing to say which comes next, no parent, no blocker and no type, and only 35 of the 251 in 0.2 were defects. The count alone said that the project was falling behind.
 - **At most 72 characters** (2026-12-22): 259 of those titles were longer, half of them with the figures in it.
+- **Milestones for features, a backlog for the rest** (2026-12-27): a milestone of hundreds of issues sets no order. A fixed share for the backlog, because "when there is time left" is never.
