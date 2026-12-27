@@ -174,6 +174,16 @@ pub const Profile = struct {
         return self;
     }
 
+    /// The Profile of its own that a Browser of `config` has (BrowserConfig
+    /// .own_profile), named there: the caller's, until the Browser holds it too.
+    /// Null: `config` names one, or asks for none.
+    pub fn ofItsOwn(allocator: std.mem.Allocator, config: *@import("Browser.zig").BrowserConfig) !?*Profile {
+        if (!config.own_profile or config.profile != null) return null;
+        const profile = try create(allocator, .{ .profile_dir = config.profile_dir, .enable_test_utils = config.enable_test_utils });
+        config.profile = profile;
+        return profile;
+    }
+
     /// Whether `dir` names this Profile's own profile directory: a Browser
     /// made with the Profile may name it, or none (Browser.init).
     pub fn hasDirectory(self: *const Profile, dir: []const u8) bool {

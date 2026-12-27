@@ -66,7 +66,7 @@ fn leftWithACommit() !void {
     try testing.expect(try says(browser, lib, "ready"));
     try testing.expect(try says(browser, "ask((async () => { const q = indexedDB.open('d', 1); q.onupgradeneeded = () => q.result.createObjectStore('s'); globalThis.db = await settled(q); return 'open'; })())", "asked"));
     try until(browser, "answer", "open");
-    browser.scope.existing(storage.StorageSequence).?.post(&held.job);
+    browser.scope.profile.?.existing(storage.StorageSequence).?.post(&held.job);
     try testing.expect(try says(browser,
         \\log = []; addEventListener('pagehide', () => { const t = db.transaction('s', 'readwrite'), s = t.objectStore('s');
         \\  for (let i = 1; i <= 3; i++) s.put(i, i).onsuccess = () => log.push('put ' + i); t.oncomplete = () => log.push('complete'); t.commit(); }, { once: true });

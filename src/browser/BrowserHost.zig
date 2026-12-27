@@ -332,9 +332,13 @@ pub const BrowserHost = struct {
     /// until this returns: Browser.init runs while the caller waits). The
     /// allocator must be thread-safe. Returns once the Browser is up, or with
     /// Browser.init's error.
-    pub fn start(allocator: std.mem.Allocator, config: BrowserConfig) !*BrowserHost {
+    pub fn start(allocator: std.mem.Allocator, given: BrowserConfig) !*BrowserHost {
         const self = try allocator.create(BrowserHost);
         errdefer allocator.destroy(self);
+        // Named here, where a DevTools server finds it (`config`).
+        var config = given;
+        const own_profile = try @import("Profile.zig").Profile.ofItsOwn(allocator, &config);
+        defer if (own_profile) |profile| profile.release();
         self.* = .{ .allocator = allocator, .config = config };
         self.thread = try platform.spawnThread(.{ .name = .from("crane-browser"), .stack_size = stack_size, .qos = .user_interactive }, threadMain, self);
         self.started.wait();
