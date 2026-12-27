@@ -203,30 +203,32 @@ test "a page with more :has() arguments than are known apart has each of them re
 }
 
 /// In the first of the frames `step()` changes the elements, their names, texts and sheets, and reads a style or a size now and then. The sheets' arguments are
-/// few, so that one stands in several rules, at several places.
+/// few, so that one stands in several rules, at several places. Most pages have a rule or two, for
+/// elements with a name: where many are, one of them restyles what another one forgets, and no page says so.
 const random_page =
     \\{ let seed = @SEED@; const next = (n) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % n; }, one = (list) => list[next(list.length)];
     \\
 ++ two_frames ++
     \\const tags = ['div', 'p', 'b', 'i'], classes = ['a', 'b', 'c', 'd'], sheets = [];
-    \\const simple = () => one(['.a', '.b', '.c', '.d', '[data-q]', 'p', 'b', 'i', '*', ':first-child', ':last-child', ':empty', ':not(.a)', ':nth-child(2)', '.a.b', 'p.c', ':is(.a, .d)', ':only-child', 'b:not(:empty)', 'div', ':checked', ':first-of-type', '[data-q="2"]']);
-    \\const relative = () => one(['', '', '', '> ', '> ', '+ ', '~ ']) + simple() + (next(3) ? '' : one([' ', ' > ', ' + ', ' ~ ']) + simple());
-    \\const args = Array.from({ length: 5 }, () => relative() + (next(4) ? '' : ', ' + relative()));
+    \\const few = next(4), named = () => one(['.a', '.b', '.c', '.d', '[data-q]', 'p', 'b', 'i', 'div', 'p.c', ':is(.a, .d)']), simple = () => few && next(5) ? named() : one(['.a', '.b', '.c', '.d', '[data-q]', 'p', 'b', 'i', '*', ':first-child', ':last-child', ':empty', ':not(.a)', ':nth-child(2)', '.a.b', 'p.c', ':is(.a, .d)', ':only-child', 'b:not(:empty)', 'div', ':checked', ':first-of-type', '[data-q="2"]']);
+    \\const relative = () => one(['', '', '> ', '> ', '+ ', '~ ', '~ ']) + simple() + (next(3) ? '' : one([' ', ' > ', ' + ', ' ~ ']) + simple());
+    \\const args = Array.from({ length: few ? 2 : 5 }, () => relative() + (next(4) ? '' : ', ' + relative()));
     \\const has = () => { const h = `:has(${one(args)})`; return one([h, h, h, `:not(${h})`, `:not(${h})`, `:is(${h}, .d)`, `:where(:not(${h}))`, `:nth-child(1 of ${h})`, `:nth-last-child(odd of :not(${h}))`, h + `:not(:has(${one(args)}))`]); };
+    \\const nth = () => one(['', named()]) + `:nth-${one(['', 'last-'])}child(${one(['1', '2', 'odd', 'even'])} of ${one([named(), `:not(${named()})`, has(), `:not(${has()})`])})`;
     \\const compound = () => next(3) ? simple() : (next(2) ? simple() : '') + has();
-    \\const selector = (shadow) => { let s; do { s = compound(); for (let k = next(3); k > 0; k--) s += one([' ', ' ', ' > ', ' + ', ' ~ ']) + compound(); } while (!s.includes(':has')); if (shadow) { const at = next(6); if (at === 0) return `:host(${has()})`; if (at === 1) return `:host(${has()}) ${simple()}`; if (at === 2) return `::slotted(${has()})`; if (at === 3) return `:host:has(${one(args)}) ${simple()}`; if (at === 4) return `:host:has(${one(args)})`; } return s + one(['', '', '', '', '::before', '::after']); };
+    \\const selector = (shadow) => { let s; if (!shadow && !next(4)) return nth() + one([' ', ' > ', ' + ', ' ~ ']) + named() + one(['', ' ', ' > ']).replace(/.+/, (c) => c + named()); if (!shadow && next(2)) return simple() + has() + one([' ', ' ', ' > ', ' + ', ' ~ ']) + simple(); do { s = compound(); for (let k = next(3); k > 0; k--) s += one([' ', ' ', ' > ', ' + ', ' ~ ']) + compound(); } while (!s.includes(':has')); if (shadow) { const at = next(6); if (at === 0) return `:host(${has()})`; if (at === 1) return `:host(${has()}) ${simple()}`; if (at === 2) return `::slotted(${has()})`; if (at === 3) return `:host:has(${one(args)}) ${simple()}`; if (at === 4) return `:host:has(${one(args)})`; } return s + one(['', '', '', '', '::before', '::after']); };
     \\const value = () => next(9), rule = (shadow) => { const s = selector(shadow); return s + (s.endsWith('::before') || s.endsWith('::after') ? ` { content: '${value()}' }` : one([` { color: rgb(${value()}, 0, 0) }`, ` { margin-left: ${value()}px }`, ` { --v: ${value()} }`, ` { margin-left: ${value()}px }`])); };
-    \\const text = (shadow) => Array.from({ length: 1 + next(3) }, () => rule(shadow)).join(' ');
+    \\const text = (shadow) => Array.from({ length: few ? 1 : 1 + next(3) }, () => rule(shadow)).join(' ');
     \\const name = (e) => { e.className = next(4) ? one(classes) + (next(3) ? '' : ' ' + one(classes)) : ''; };
-    \\const tree = (d) => { if (!next(12)) { const i = doc.createElement('input'); i.type = 'checkbox'; if (next(2)) i.setAttribute('checked', ''); return i; } const e = doc.createElement(one(tags)); if (next(2)) name(e); if (!next(5)) e.dataset.q = 1 + next(2); if (!next(3)) e.append('x'); for (let k = d ? next(4) : 0; k > 0; k--) e.append(tree(d - 1)); return e; };
+    \\const tree = (d) => { if (!next(12)) { const i = doc.createElement('input'); i.type = 'checkbox'; if (next(2)) i.setAttribute('checked', ''); return i; } const e = doc.createElement(one(tags)); if (next(2)) name(e); if (!next(5)) e.dataset.q = 1 + next(2); if (!next(3)) e.append('x'); for (let k = d ? next(6) : 0; k > 0; k--) e.append(tree(d - 1)); return e; };
     \\const put = (into, shadow) => { const s = doc.createElement('style'); s.textContent = text(shadow); into.append(s); sheets.push(s); };
-    \\doc.head.append(doc.createElement('style')); doc.head.firstChild.textContent = 'div { display: block }' + (next(2) ? ' p { transition: opacity 1s }' : ''); for (let k = 0; k < 3; k++) put(doc.head, false);
-    \\for (let k = 0; k < 6; k++) doc.body.append(tree(3));
+    \\doc.head.append(doc.createElement('style')); doc.head.firstChild.textContent = 'div { display: block }' + (next(2) ? ' p { transition: opacity 1s }' : ''); for (let k = 0; k < (few ? 1 + next(2) : 3); k++) put(doc.head, false);
+    \\for (let k = 0; k < 6; k++) doc.body.append(tree(2));
     \\for (const e of [...doc.body.children].slice(0, 3)) if (e.localName === 'div' || e.localName === 'p') { const r = e.attachShadow({ mode: 'open', clonable: true }); r.append(tree(2), doc.createElement('slot'), tree(2)); put(r, true); }
     \\const some = () => { const list = all(doc).filter((e) => e.localName !== 'html' && e.localName !== 'head' && e.localName !== 'input' && e.localName !== 'slot'); return one(list); };
     \\const change = [ (e) => name(e), (e) => name(e), (e) => name(e), (e) => e.classList.toggle(one(classes)), (e) => { if (e.dataset.q) delete e.dataset.q; else e.dataset.q = 1 + next(2); }, (e) => e.append(tree(1)), (e) => e.insertBefore(tree(2), e.firstChild), (e) => e.insertBefore(tree(0), one([null, ...e.childNodes])),
     \\  (e) => { if (e !== doc.body && !e.shadowRoot) e.remove(); }, (e) => { if (e !== doc.body && !e.shadowRoot) e.remove(); }, (e) => { const into = some(); if (e !== doc.body && !e.contains(into) && !e.shadowRoot) into.append(e); }, (e) => { if (e !== doc.body) e.textContent = one(['', '', 'y']); }, (e) => { const t = [...e.childNodes].find((n) => n.nodeType === 3); if (t) t.data = one(['', 'z']); else e.prepend('w'); },
-    \\  () => { const list = all(doc).filter((e) => e.localName === 'input'); if (list.length) { const i = one(list); i.checked = !i.checked; i.toggleAttribute('checked', i.checked); } }, () => { if (!next(3)) { const s = one(sheets); if (s.isConnected) s.textContent = text(s.getRootNode() !== doc); } }, () => { if (!next(4)) put(doc.head, false); } ];
+    \\  () => { const list = all(doc).filter((e) => e.localName === 'input'); if (list.length) { const i = one(list); i.checked = !i.checked; i.toggleAttribute('checked', i.checked); } }, () => { if (!next(3)) { const s = one(sheets); if (s.isConnected) s.textContent = text(s.getRootNode() !== doc); } }, () => { if (!few && !next(4)) put(doc.head, false); } ];
     \\globalThis.last = []; globalThis.step = () => { last = []; for (let k = 1 + next(3); k > 0; k--) { const at = next(change.length); last.push(at); change[at](some()); switch (next(6)) { case 0: own.getComputedStyle(some()).color; break; case 1: doc.body.offsetHeight; break; case 2: own.getComputedStyle(some(), '::before').content; break; } } };
     \\globalThis.sheetsNow = () => sheets.filter((x) => x.isConnected).map((x) => (x.getRootNode() === doc ? '' : 'in a tree ') + x.textContent).join(' | '); globalThis.size = () => { if (next(2)) doc.body.offsetHeight; }; read(own); }
 ;
