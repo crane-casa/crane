@@ -29,13 +29,12 @@ pub const Picture = struct {
 /// What is seen of `document` in `area`, a part of its page in the coordinates of its viewport; null where no window shows it, or no renderer draws it.
 pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator) (Allocator.Error || platform.Error)!?Picture {
     if (platform.capabilities.layout == .unsupported) return null;
+    if (!isShown(document)) return null;
     const browser = layout_reads.shownDocument(document, .place) orelse return null;
     const source = platform_state.layoutSourceOf(document.ctx) orelse return null;
     // (A page in a page's picture is the outer one's: its own element asks for it.)
     if (source.picturing != null) return null;
     const id = dom.layout_source.nodeId(document);
-    // The layout first, whose styles have a reader of their own; and then one reader for the looks of all boxes.
-    _ = platform.boxSize(browser, id, id);
     var keep: std.heap.ArenaAllocator = .init(allocator);
     errdefer keep.deinit();
     var picturing: dom.box_paint.Picturing = .{ .keep = keep.allocator(), .drawing_host = &layout_reads.drawing_host, .documentIn = &focus.contentDocumentOf };
@@ -59,6 +58,16 @@ pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator
     }
     const list = to.finish(.{ .x = @floatCast(area.width), .y = @floatCast(area.height) }) catch return error.OutOfMemory;
     return .{ .list = list, .keep = keep };
+}
+
+/// Whether a window shows `document` and a renderer lays it out, which it has done then, with the styles of all its boxes: they have a reader of their own, and those of a picture
+/// another.
+pub fn isShown(document: *runtime.Instance) bool {
+    if (platform.capabilities.layout == .unsupported) return false;
+    const browser = layout_reads.shownDocument(document, .place) orelse return false;
+    const id = dom.layout_source.nodeId(document);
+    _ = platform.boxSize(browser, id, id);
+    return true;
 }
 
 /// `picture` of `area` as pixels, `scale` of them to a CSS pixel: red, green, blue and alpha of each, not multiplied with it, rows from the top. OWNED.

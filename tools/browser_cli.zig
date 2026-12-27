@@ -2170,6 +2170,7 @@ pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Optio
             try err_out.print("{s}: {s}: HTTP status {d}\n", .{ program, page.requested, status });
         }
         if (options.screenshot) |path| if (page == &pages[0]) {
+            if (!crashed) browser_mod.page_picture.settle(browser, tab) catch {};
             browser_mod.page_picture.writeTraversable(browser, tab, path, allocator, .{ .mime_type = pictureType(path) }) catch |err| {
                 try err_out.print("{s}: --screenshot={s}: {t}\n", .{ program, path, err });
                 code = 1;
