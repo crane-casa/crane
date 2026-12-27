@@ -20,29 +20,15 @@ const query = @import("query.zig");
 /// content/browser/devtools/protocol/browser_handler.cc
 /// PermissionDescriptorToPermissionType).
 ///
-/// Crane's set is the same rule: the names permissions.query supports, plus
-/// the clipboard permissions the Browser's store holds a state for although
-/// permissions.query refuses their names (Firefox and Safari do;
-/// query.supportedName). clipboard-read is the state Clipboard's read()
-/// and readText() consult first ([ruling clip1-1] R3: Chrome's
-/// CLIPBOARD_READ_WRITE, Gecko's site permission "clipboard-read"). Chrome
-/// takes both clipboard names: clipboard-read as CLIPBOARD_READ_WRITE and
-/// clipboard-write as CLIPBOARD_SANITIZED_WRITE. Firefox refuses both (they
-/// are not in its enum), and Safari's remote end sets no permission but
-/// storage-access (WebKit UIProcess/Automation/BidiPermissionsAgent.cpp).
-/// Chrome's other names (sensors, idle-detection, window-management,
-/// local-fonts, nfc, background-*) are features Crane keeps no permission
-/// state for, so they stay refused, as in Firefox.
+/// Crane's set is the same rule: the names permissions.query answers for
+/// (query.supports). Chrome's other names (sensors, idle-detection,
+/// window-management, local-fonts, nfc, background-*) are features Crane keeps
+/// no permission state for, so they stay refused, as in Firefox.
 ///
-/// ClipboardPermissionDescriptor's members (allowWithoutGesture, and
-/// Chrome's allowWithoutSanitization) are not modelled: no reader of the
-/// store tells those descriptors apart, because the clipboard-write state
-/// decides no write ([ruling clip1-8]).
+/// ClipboardPermissionDescriptor's allowWithoutGesture, and Chrome's
+/// allowWithoutSanitization, are not read here: what is set is the one state
+/// that each of the clipboard's permissions has, and nothing makes a page read
+/// or write without the user (query.resultState).
 pub fn setPermissionName(name: []const u8) ?types.PermissionName {
-    if (query.supportedName(name)) |supported| return supported;
-    const parsed = types.PermissionName.fromString(name) orelse return null;
-    return switch (parsed) {
-        .clipboard_read, .clipboard_write => parsed,
-        else => null,
-    };
+    return query.supportedName(name);
 }
