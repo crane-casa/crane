@@ -1205,6 +1205,18 @@ pub inline fn closeCursor(cursor: *StoreCursor) void {
     return impl.closeCursor(cursor);
 }
 
+/// Whether `compactStore` waits for the transactions that read: no, or for as long as a commit may take.
+pub const StoreReaders = enum(u8) { now, wait };
+
+/// Give back the room that a store has taken on the disk to write what it has, and needs no more. The commits do so by themselves; but none
+/// can while a transaction reads that began before it, and what an earlier Browser left is there until somebody asks. True when `store`
+/// takes no more than it should (any more), and for one in memory; false when a transaction that reads needs it still: then ask again when
+/// it is over. Null: every store of the Browser's profile, those that it has not opened too, which may take as long as they are large.
+/// Nothing that was committed is lost, whenever the process ends. Any thread that may write to the store.
+pub inline fn compactStore(browser: *BrowserPlatform, store: ?*Store, readers: StoreReaders) bool {
+    return impl.compactStore(browser, store, readers);
+}
+
 /// Bytes the store uses, for Storage 6. Any thread.
 pub inline fn storeSize(store: *Store) StoreError!u64 {
     return impl.storeSize(store);
