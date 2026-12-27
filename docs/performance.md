@@ -2918,6 +2918,22 @@ Safari has another version. Where the time is off by more than 3 in 100, the wee
 shows memory and instructions alone. A sentence of its own the week has in `remark.txt` beside its journal in linux-1's store.
 No person has to touch the Mac for any of it.
 
+**Speedometer 3.1** (the user, December 27, 2026, 12:23 PM ET: "I would like to track our speedometer 3.1 state in all
+future performance reports"; GitHub #1173). A round runs the benchmark after the suite, whole and unchanged: WebKit's
+own copy at commit 1386415be8fe (branch `release/3.1`, 2-clause BSD), outside the repository. One run is the benchmark
+as its page makes it: a new browser with a new profile, all 20 default tests, ten times over; five runs of each
+browser, the order turned round after each. No debugger is connected while it runs: the page's address says when it is
+over. One more iteration counts the elements after each step, so that a browser that leaves work out is seen. Crane is
+measured every day, Chrome and Firefox when a figure of theirs no longer stands: the browser, the benchmark or the
+machine is another one. On a Mac, Safari beside them, its engine in the web view that the week uses; there the page
+stands in a frame of ours for all four, because nothing else gets the figures out of the view.
+Each measurement is a file of its own, `<round>.jsonl` in linux-1's store beside the rounds' (`speedometer/linux`,
+`speedometer/macos`), one line for each browser with every iteration's number (`tools/perf_bench/speedometer.zig`).
+`perf_bench report --speedometer=<that store>` puts the section under the four first charts: the score, the script's
+part and the part that ends once the page is drawn, and every test. Crane lays a page out and does not paint it, so the
+script's part is the fair comparison, and the section says so. A file that does not read is named in the report's log
+and left out.
+
 **When other work ran beside a round** (GitHub #1503). The page is made anew every hour from the rounds' journals, so
 nothing that is written into it by hand stays. What it is to say of one day stands in the round's directory on linux-1,
 in `remark.txt`: the day on the first line (`2026-12-25`), below it a sentence for a reader who knows nothing of how the
