@@ -86,17 +86,19 @@ jobs:
       # Watched (docs/building.md, "What a step may hold"): it fails when all processes of the build
       # together hold more than 12 GB at one moment, and names what they were. The figures of each run
       # that passed stay on the runner. The watcher has a cache of its own: the build that it starts
-      # has the other one.
+      # has the other one. -Dstrip-tests: without debug information, a third of the size and less
+      # memory. The trace of a failure has no line numbers then: build its file alone with them,
+      # -Dtest-file=<file> -Dstrip-tests=false.
       - name: zig build test (unit and integration tests, lints, codegen-check)
         shell: bash
         run: >-
           zig build build-cost -j2 --cache-dir "$CRANE_CI_CACHE-watch" --
           --build=test --history="$HOME/crane-ci-figures.jsonl" --commit="$GITHUB_SHA" --
-          zig build test -j2 -Dtest-binaries=engine --cache-dir "$CRANE_CI_CACHE"
+          zig build test -j2 -Dstrip-tests -Dtest-binaries=engine --cache-dir "$CRANE_CI_CACHE"
 
       - name: zig build test-browser
         shell: bash
-        run: zig build test-browser -j2 --cache-dir "$CRANE_CI_CACHE"
+        run: zig build test-browser -j2 -Dstrip-tests --cache-dir "$CRANE_CI_CACHE"
 
       - name: zig build check-cdp-off
         shell: bash
