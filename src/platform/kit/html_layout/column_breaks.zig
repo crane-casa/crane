@@ -966,6 +966,17 @@ const Walk = struct {
             runner.far[i] = .{ .row = here.row, .column = here.column };
             runner.stuck_from[i] = @intCast(runner.stuck.items.len);
         }
+        if (unit.kind == .solid and unit.floats_below > 0) {
+            const low = end.down(unit.floats_below);
+            try runner.floats.append(runner.list.scratch, .{ .y = unit.bottom + unit.floats_below, .place = low });
+            try runner.fill(low);
+            runner.holds(unit.parent, low);
+            // (They are parted as little as the box is, and stick out of the column as that would.)
+            if (low.y > runner.heightAt(low) + tiny and !runner.is_placing) {
+                runner.ends[i] = low;
+                try runner.sticks(i, low);
+            }
+        }
         // For what is below a box that began in another column no place in it is one for a break any more.
         if (unit.kind == .end) {
             if (unit.link < self.fresh) self.early.appeal = .none else if (self.units[unit.link].how == .row) self.leaveItem(unit.link);
