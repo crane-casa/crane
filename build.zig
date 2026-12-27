@@ -7842,6 +7842,14 @@ pub fn build(b: *std.Build) void {
     }) });
     test_step.dependOn(&addSuiteRun(b, launch, test_suites_tests, "tools-test_suites", null).step);
 
+    // tools/runner_globals.zig: which global variables each test executable's
+    // runner compares (RunnerGlobals), std-only.
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/runner_globals.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    }) }), "tools-runner_globals", null).step);
+
     // tools/lint_steps.zig: which steps `lints` must run (checkLints), std-only.
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("tools/lint_steps.zig"),
