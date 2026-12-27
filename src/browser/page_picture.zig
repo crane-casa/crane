@@ -2,6 +2,7 @@
 //! (html.page_picture). On the Browser's thread, between tasks.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const html = @import("html");
 const interfaces = @import("interfaces");
 const platform = @import("platform");
@@ -40,9 +41,22 @@ pub fn ofTraversable(browser: *Browser, id: u64, allocator: Allocator, request: 
     return file.slice();
 }
 
-/// `ofTraversable` into the file `path`.
+/// `ofTraversable` into the file `path`. Debug builds: where its name ends with `.cdl` the display list that a picture is drawn from, for whoever repairs or measures what draws it
+/// (src/picture/AGENTS.md).
 pub fn writeTraversable(browser: *Browser, id: u64, path: []const u8, allocator: Allocator, request: Request) anyerror!void {
+    if (builtin.mode == .debug and std.mem.endsWith(u8, path, ".cdl")) return writeList(browser, id, path, allocator, request);
     const file = try ofTraversable(browser, id, allocator, request);
     defer allocator.free(file);
     try platform.writeFileAtomic(.from(path), .from(file));
+}
+
+fn writeList(browser: *Browser, id: u64, path: []const u8, allocator: Allocator, request: Request) anyerror!void {
+    const window = browser.traversableWindow(id) orelse return error.NoDocument;
+    const area: platform.Rect = request.area orelse .{ .width = @floatFromInt(try interfaces.Window.get_innerWidth(window)), .height = @floatFromInt(try interfaces.Window.get_innerHeight(window)) };
+    var picture = (try html.page_picture.of(try interfaces.Window.get_document(window), area, allocator)) orelse return error.NoDocument;
+    defer picture.deinit();
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try platform.display_list.file.write(&picture.list.list, &out.writer);
+    try platform.writeFileAtomic(.from(path), .from(out.written()));
 }

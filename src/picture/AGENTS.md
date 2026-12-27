@@ -19,4 +19,5 @@ this file says what is particular here.
 - **The plain drawer is what is right** (`plain/`): slow, short, written as the specifications say. A part that draws is held to it, on the ten samples and on random lists. Where the two differ, find out which is wrong before you change either.
 - **A list may come from a stranger.** `check` stands between a file and everybody else; who reads a checked list asks nothing twice. A font's bytes and a picture's are a stranger's always.
 - **The judge says whether a change is better**: `zig build picture-judge`, then `picture_judge score --references=<folder>` (`tools/picture_judge/main.zig` has the rest). A number that got worse is a reason to stop.
+- **The list of a real page**: `crane --screenshot=<file>.cdl <address>` in a Debug build writes it, and `picture_judge draw` reads it.
 - `CRANE_PICTURES=<folder>` before the plain drawer's tests has them write the ten samples as pictures. Look at them.
