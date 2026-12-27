@@ -211,16 +211,10 @@ pub const CrashKeep = struct {
             return null;
         };
         defer cookies.deinit(from.allocator);
+        // (A jar keeps a copy of what it is given.)
         for (cookies.items) |*c| {
-            const copy = c.clone(allocator) catch {
-                c.deinit();
-                continue;
-            };
-            c.deinit();
-            jar.store(copy) catch {
-                var lost = copy;
-                lost.deinit();
-            };
+            defer c.deinit();
+            jar.store(c.*) catch {};
         }
         return jar;
     }
@@ -969,11 +963,7 @@ pub const JarTask = struct {
         defer into.unlock();
         for (cookies.items) |*c| {
             defer c.deinit();
-            const copy = c.clone(into.allocator) catch continue;
-            into.store(copy) catch {
-                var lost = copy;
-                lost.deinit();
-            };
+            into.store(c.*) catch {};
         }
     }
 
