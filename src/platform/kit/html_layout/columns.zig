@@ -464,7 +464,8 @@ pub const Filling = struct {
     /// met, or that of the container that it was met in, and how far down it is in the one column.
     const Placed = struct { box: Index, holder: Index, around: u32, flow: u32, met: u32, y: f64 };
 
-    /// `counts_placed`: its columns may be as high as the positioned boxes in them ask for. These have their places before, by `ctx` if this is its layout.
+    /// `counts_placed`: its columns may be as high as the positioned boxes in them ask for. These have their places before, by `ctx` if this is its layout, or
+    /// that of a container around it.
     /// `is_inner`: `List.is_inner`.
     fn init(self: *Filling, tree: *Tree, scratch: Allocator, index: Index, how: struct { counts_placed: bool = false, is_inner: bool = false }, ctx: ?*block.Context) Allocator.Error!void {
         self.* = .{ .tree = tree, .index = index, .shape = tree.columns.getPtr(index).?.shape, .list = try .of(tree, scratch, index, how.is_inner), .runner = undefined, .rows = .empty };
@@ -472,12 +473,13 @@ pub const Filling = struct {
         self.runner = try .of(&self.list);
         self.runner.per_fold = self.shape.count;
         self.runner.work = &self.work;
-        try self.takeIn();
+        try self.takeIn(ctx);
         if (how.counts_placed) try self.takeInside(ctx);
     }
 
-    /// The containers that the list has since, too.
-    fn takeIn(self: *Filling) Allocator.Error!void {
+    /// The containers that the list has since, too. (The positioned boxes in one of them have their places from its own layout, but for those in a box that
+    /// stands across its columns: that is a row of its own there, and is parted with what is in it here alone.)
+    fn takeIn(self: *Filling, ctx: ?*block.Context) Allocator.Error!void {
         const boxes = self.list.inner.items;
         const had = self.inner.len;
         if (had == boxes.len) return;
@@ -485,7 +487,7 @@ pub const Filling = struct {
         @memcpy(all_inner[0..had], self.inner);
         // (Each runner has its list beside it, which stays where it is.)
         for (all_inner[0..had]) |*inner| inner.runner.list = &inner.list;
-        for (all_inner[had..], boxes[had..]) |*inner, box| try inner.init(self.tree, self.list.scratch, box, .{ .counts_placed = true, .is_inner = true }, null);
+        for (all_inner[had..], boxes[had..]) |*inner, box| try inner.init(self.tree, self.list.scratch, box, .{ .counts_placed = true, .is_inner = true }, ctx);
         self.inner = all_inner;
         self.runner.inner = all_inner;
         self.counts(self.runner.work);
@@ -581,7 +583,7 @@ pub const Filling = struct {
             try self.takeMetIn(&self.inner[n], self.list.inner_units.items[n], ctx);
             if (self.inside.count() == had) continue;
             try self.takePlaced(ctx);
-            try self.takeIn();
+            try self.takeIn(ctx);
         }
         try self.runner.grow();
     }
@@ -1603,7 +1605,7 @@ const Moving = struct {
         try filling.stitch(last);
         const here = filling.inAll(begins);
         const id = filling.flowOfPlaced(index) orelse try filling.list.putPositioned(index, corner);
-        try filling.takeIn();
+        try filling.takeIn(null);
         // (Its insets are of its holder as high as all of that comes to. But an area of a grid is none higher for a break in another.)
         const more = if (inset[bottom].kind == .auto or filling.isInArea(index, holder)) 0 else self.grownBy(holder);
         if (self.tree.get(index).style.height.kind == .auto and inset[top].kind != .auto) filling.list.grow(id, more);
@@ -1626,7 +1628,7 @@ const Moving = struct {
         defer self.slide = .{};
         const rooms = try filling.roomsFor(begins.column, self.tree.get(index).height);
         const id = filling.flowOfPlaced(index) orelse try filling.list.putPositioned(index, corner);
-        try filling.takeIn();
+        try filling.takeIn(null);
         try filling.runner.runPositioned(id, begins, rooms);
         try self.flow(id);
         return true;
