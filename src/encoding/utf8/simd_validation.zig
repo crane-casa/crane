@@ -2,6 +2,7 @@
 //! byte that is not ASCII, and takes everything after that byte by byte: a script of a megabyte with one "…" near its start cost five instructions a byte.)
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const ascii = @import("ascii.zig");
 
 /// Whether `bytes` are valid UTF-8: std.unicode.utf8ValidateSlice's answer.
@@ -16,7 +17,7 @@ pub fn utf8ValidateSlice(bytes: []const u8) bool {
 }
 
 /// The length of the sequence of two to four bytes that `bytes` begin with (Unicode, table 3-7, "Well-Formed UTF-8 Byte Sequences"); null where it is not one.
-inline fn sequenceLength(bytes: []const u8) ?usize {
+fn sequenceLength(bytes: []const u8) callconv(hot) ?usize {
     const lead = bytes[0];
     const length: usize, const lowest: u8, const highest: u8 = switch (lead) {
         0xC2...0xDF => .{ 2, 0x80, 0xBF },

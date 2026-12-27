@@ -3,6 +3,7 @@
 const std = @import("std");
 const invariant = @import("invariant");
 const builtin = @import("builtin");
+const hot = invariant.hot;
 
 /// How many of `bytes` are ASCII before the first that is not.
 pub fn countAsciiPrefix(bytes: []const u8) usize {
@@ -22,7 +23,7 @@ pub fn countAsciiPrefix(bytes: []const u8) usize {
 }
 
 /// Whether sixteen bytes are all ASCII, by the shortest way that the processor has: the bits of their signs in a register, or the largest of them.
-pub inline fn allAscii(lanes: @Vector(16, u8)) bool {
+pub fn allAscii(lanes: @Vector(16, u8)) callconv(hot) bool {
     const high: @Vector(16, u8) = @splat(0x80);
     return if (comptime builtin.cpu.arch == .x86_64) @as(u16, @bitCast(lanes >= high)) == 0 else @reduce(.Max, lanes) < 0x80;
 }
