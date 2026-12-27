@@ -48,7 +48,7 @@ src/platform/kit/                    Crane's reusable implementations, one modul
     sfnt/       web fonts in Zig: Crane's sanitizer (OTS's checks) and reader for sfnt,
                 collections, WOFF and WOFF2 - every built-in platform runs it (decision 20)
     inflate/    a zlib inflater (image_decoding/png.zig's image data, WOFF's tables)
-    image_encoding/   the built-in image encoder: PNG in Zig over std.compress.flate - every
+    image_encoding/   the built-in image encoders: PNG in Zig, JPEG and WebP over kit/image_codecs - every
                 built-in platform runs it (the integrator, 2026-11-12, D1's pattern)
 ```
 
@@ -65,7 +65,7 @@ dynamically link out to existing capabilities on the platform. For example, the 
 Crane's default platforms, darwin and linux - what Crane's own browser (the release console) and the
 production WPT runner compile in - therefore carry built-in implementations of the capabilities every
 browser ships: image decoding through kit/image_decoding (D1), image encoding through
-kit/image_encoding (PNG, which HTML requires) and the clipboard through kit/memory_clipboard per
+kit/image_encoding (PNG, which HTML requires, JPEG and WebP) and the clipboard through kit/memory_clipboard per
 Browser (D2), as the testing platform does. Linking one out to the OS
 (ImageIO, the system pasteboard) is that adapter's later choice, made in its link plan (section 10).
 
@@ -330,7 +330,7 @@ system state (defaults allowed), console output.
 | `downloads` | native: the files of 6.5 that are written a piece at a time (GitHub #707) | native (same) | native (same) | HTML "handle as a download": the request is made (download the hyperlink steps 9-10), then the download is canceled by the user agent (step 5.2) - nothing is saved. Where it is supported a client or the host still says whether a download is kept, and where (html.downloads.Store) |
 | `font_decoding` | native (CoreText after kit/sfnt, decision 20) | native (kit/sfnt; fontconfig loaded at run time for installed faces) | native (kit/sfnt; fixed installed faces) | no web font loads (CSS Font Loading 2.2 step 5.2's failure); no face has metrics, so cap/rcap/ex/ch/ic take CSS Values 4's fallbacks; the system font keywords take CSS Fonts 4 2.7's initial values |
 | `image_decoding` | native: kit/image_decoding (PNG, BMP, GIF, ICO; vendored JPEG, WebP, AVIF and SVG), built in (D1, the user 2026-11-09); ImageIO (decision 19) if the adapter links out later | native: kit/image_decoding, built in (D1); the system libpng, libjpeg-turbo, libwebp, libavif if the adapter links out later | native: kit/image_decoding | every image is broken: "update the image data" fires error |
-| `image_encoding` | native: kit/image_encoding (PNG), built in (the integrator 2026-11-12, D1's pattern); ImageIO (CGImageDestination) if the adapter links out later | native: kit/image_encoding, built in; libpng if the adapter links out later | native: kit/image_encoding | every serialization of a bitmap as a file is null (HTML 4.12.5.5's encoder error): toDataURL "data:,", toBlob's callback gets null |
+| `image_encoding` | native: kit/image_encoding (PNG, JPEG, WebP), built in (the integrator 2026-11-12, D1's pattern); ImageIO (CGImageDestination) if the adapter links out later | native: kit/image_encoding, built in; libpng if the adapter links out later | native: kit/image_encoding | every serialization of a bitmap as a file is null (HTML 4.12.5.5's encoder error): toDataURL "data:,", toBlob's callback gets null |
 | `webcodecs`, `media_capabilities`, `encrypted_media` | unsupported | unsupported | unsupported | NotSupportedError |
 | `camera`, `microphone` | unsupported until built (AVFoundation) | unsupported | native (fake devices) | enumerateDevices() empty; getUserMedia NotFoundError |
 | `screen_capture` | unsupported | unsupported | unsupported | getDisplayMedia NotAllowedError |
@@ -1250,7 +1250,7 @@ clipboard-write, geolocation, and the rest.
 CommonCrypto and SecKey where they cover an algorithm, kit/crypto for the rest; the clipboard, built in
 today (kit/memory_clipboard per Browser, D2) and the system pasteboard if the adapter links out later;
 image decoding, built in today (kit/image_decoding, D1) and ImageIO if the adapter links out later;
-image encoding, built in today (kit/image_encoding: PNG) and ImageIO if the adapter links out later;
+image encoding, built in today (kit/image_encoding: PNG, JPEG, WebP) and ImageIO if the adapter links out later;
 media decoding, built in today (kit/media_decoding: WAV linear PCM, D4) and AVFoundation if the adapter
 links out later; the OS permission system (section 8); native system alerts and pickers over the key window; screen,
 reachability, memory pressure and app lifecycle observed and reported as events. Built so far of the
@@ -1265,7 +1265,7 @@ BoringSSL for TLS (kit/curl, static, as on every platform since queue 276), mbed
 distro CA bundle; the clipboard, built in today (kit/memory_clipboard per Browser, D2), and the system
 clipboard through X11 or Wayland when a display is present (loaded at run time) if the adapter links
 out later; image decoding, built in today (kit/image_decoding, D1); image encoding, built in today
-(kit/image_encoding: PNG); media decoding, built in today (kit/media_decoding: WAV linear PCM, D4);
+(kit/image_encoding: PNG, JPEG, WebP); media decoding, built in today (kit/media_decoding: WAV linear PCM, D4);
 memory pressure observed by polling, as WebKit and Firefox do on Linux (Chromium has no monitor on
 desktop Linux): one thread per Browser reads MemTotal and MemAvailable from /proc/meminfo every 5 s,
 every 1 s at warning or above, and posts when the level changes - warning at 90 % of memory used,
@@ -1287,7 +1287,7 @@ figures then decide alone.
 | font_decoding | kit/sfnt for web fonts, in Zig (decision 20), and a fixed table of installed faces (src/platform/adapters/testing/fonts.zig): Times New Roman (serif), Arial (sans-serif, system-ui, cursive, fantasy, and every system font keyword at no preferred size), Courier New (monospace), read from macOS's copies, and WPT's Ahem; one regular face each; no emoji, math, fangsong or ui-* face. No font file is in Crane. Results do not depend on the machine's fonts. |
 | image_decoding | kit/image_decoding, as darwin and linux (D1): Zig decoders in src/platform/kit/image_decoding/ (decisions 19, 19a, 19c): PNG, BMP, GIF and ICO (GitHub #1502); kit/image_codecs adds pinned libjpeg-turbo 3.1.3 (including partial rows and EXIF orientation), libwebp (lossy, lossless, transparency, an animation's first frame), an AVIF reader in Zig over pinned dav1d 1.5.5 (8 to 12 bits, every form of the colour planes, opacity, grids, cut, turned and mirrored pictures, a sequence's first frame) - the memory of both libraries is the caller's too - and Expat 2.9.0 + NanoSVG for SVG. Returned pixels belong to the caller. SVG is a rasterizer, not a complete browser renderer: text, filters, masks, embedded resources and full CSS/layout remain unsupported; no scripts or external requests run. The README records exact pins, licences and coverage. Results do not depend on machine image libraries. |
 | image_decoding | kit/image_decoding, as darwin and linux (D1): Zig decoders in src/platform/kit/image_decoding/ (decisions 19, 19a, 19c): PNG, BMP and GIF; kit/image_codecs adds pinned libjpeg-turbo 3.1.3 (including partial rows and EXIF orientation), libwebp (lossy, lossless, transparency, an animation's first frame), an AVIF reader in Zig over pinned dav1d 1.5.5 (8 to 12 bits, every form of the colour planes, opacity, grids, cut, turned and mirrored pictures, a sequence's first frame) - the memory of both libraries is the caller's too - and Expat + NanoSVG for SVG. Returned pixels belong to the caller. SVG is a rasterizer, not a complete browser renderer: text, filters, masks, embedded resources and full CSS/layout remain unsupported; no scripts or external requests run. The README records exact pins, licences and coverage. Results do not depend on machine image libraries. |
-| image_encoding | kit/image_encoding, as darwin and linux: PNG in Zig (src/platform/kit/image_encoding/png.zig: colour type 6, 8 bits, adaptive per-row filters, zlib level 6 through std.compress.flate, sRGB and pHYs 96 dpi chunks). The file belongs to the caller. Other types (image/jpeg, image/webp) are UnsupportedFormat, so Crane writes PNG; image/jpeg is queued. |
+| image_encoding | kit/image_encoding, as darwin and linux: PNG in Zig (src/platform/kit/image_encoding/png.zig: colour type 6, or 2 where every pixel is opaque, 8 bits, a filter for the rows of a photograph and none for those of a page, deflated by deflate.zig, sRGB and pHYs 96 dpi chunks), JPEG through libjpeg-turbo (baseline, tables of its own, 96 dpi; the colours at full size from quality 0.9 on) and WebP through libwebp (lossless at quality 1). The file belongs to the caller. Any other type is UnsupportedFormat, so Crane writes PNG. |
 | host names (no capability: 6.7's transport) | Names under .test (RFC 6761 reserves them for tests) are answered at once by the platform, in front of the machine's resolver: there is no such host (src/platform/adapters/testing/host_lookup.c, the test executable's getaddrinfo). A page the tests name so still fetches its default /favicon.ico, and a slow lookup held a Browser's virtual clock still (GitHub #734). Every other name is the machine's to answer. `testNameLookups` counts both. |
 | camera, microphone | one fake camera "fake_video_0" (640x480, 30 fps) and one fake microphone "fake_audio_0" (48 kHz mono); precedent Chrome's FakeVideoCaptureDeviceFactory, Gecko's MediaEngineFake, WebKit's MockRealtimeMediaSourceCenter |
 | os_permissions | governs no descriptor: Crane's store answers, and a request in the prompt state grants camera and microphone (the fake devices) and denies everything else (decision 9); tests script anything else with `test_driver.set_permission`, which writes the store |

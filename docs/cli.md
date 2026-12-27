@@ -85,6 +85,7 @@ A client gets all that it asks for, at its own pace: a heap snapshot of any size
 
 ```bash
 crane --dump-dom https://example.com                      # the HTML, as Chrome's headless --dump-dom
+crane --screenshot=page.png https://example.com            # a picture of what the window shows, as Chrome's headless --screenshot
 crane --html-dump=markdown https://example.com            # the page as Markdown
 crane --html-dump=markdown --html-markdown-mode=fit URL   # the main content only
 crane --html-dump=markdown,links --html-markdown-mode=fit URL   # content and every link, one load
