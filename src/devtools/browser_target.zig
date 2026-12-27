@@ -544,6 +544,9 @@ pub const TargetDomain = struct {
         CloseTabTask.postAt(side, target.tab, .task_boundary, false);
         server.abortScript(target.context, target.tab);
         server.watchAbort(target.context, target.tab);
+        // Asked, its script may not stop: V8 can have taken the check for that out of a loop
+        // (GitHub #1613). Then its process is ended (GitHub #691).
+        server.watchClosing(target.context, target.tab);
         return .{ .success = true };
     }
 
@@ -798,9 +801,16 @@ const CreateTabTask = struct {
         const side = context.side;
         var owned_history = history;
         if (side.remote) |remote| {
-            // TODO(#691, the end of a page): the crashed tab's history goes with it.
-            if (owned_history) |*h| h.deinit(side.allocator);
-            return remote.tell(.{ .create_tab = .{ .tab = tab, .url = url, .background = background, .hold = hold } });
+            defer if (owned_history) |*h| h.deinit(side.allocator);
+            var arena_state: std.heap.ArenaAllocator = .init(side.allocator);
+            defer arena_state.deinit();
+            return remote.tell(.{ .create_tab = .{
+                .tab = tab,
+                .url = url,
+                .background = background,
+                .hold = hold,
+                .restores = if (owned_history) |*h| .{ .history = try h.describe(arena_state.allocator()), .current = current } else null,
+            } });
         }
         const task = side.allocator.create(CreateTabTask) catch |err| {
             if (owned_history) |*h| h.deinit(side.allocator);
@@ -971,6 +981,52 @@ pub const CloseTabTask = struct {
         const side = task.side;
         side.allocator.destroy(task);
         side.release();
+    }
+};
+
+/// Page.close, on the tab's thread behind what its sessions have sent it: the tab closes, its
+/// documents asked first (beforeunload).
+pub const PageCloseTask = struct {
+    side: *browser_side.BrowserSide,
+    tab: host_bridge.TabId,
+    after: After,
+
+    /// Run on the same thread once the tab has closed, or stays for its user; `drop` instead where
+    /// the thread's Browser has ended.
+    pub const After = struct { context: ?*anyopaque, run: host_bridge.RunFn, drop: host_bridge.DropFn };
+
+    pub fn post(side: *browser_side.BrowserSide, tab: host_bridge.TabId, after: After) void {
+        const task = side.allocator.create(PageCloseTask) catch return after.drop(after.context);
+        task.* = .{ .side = side.retain(), .tab = tab, .after = after };
+        _ = host_bridge.postSessionMessage(side.host, task, run, drop);
+    }
+
+    /// The tab closes as soon as it can: which of the lanes that goes by.
+    pub fn close(side: *browser_side.BrowserSide, b: *host_bridge.Browser, tab: host_bridge.TabId) CloseTabTask.At {
+        // A script below stands in window.open() for the tab, or is the tab's own: it
+        // ends first (GitHub #1245). The debugger's pause in the tab ends with it.
+        const at: CloseTabTask.At = if (host_bridge.endOpenWaits(b, tab)) .task_boundary else .session_message;
+        CloseTabTask.postAt(side, tab, at, true);
+        return at;
+    }
+
+    fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {
+        const task: *PageCloseTask = @ptrCast(@alignCast(context.?));
+        const it = task.*;
+        it.side.allocator.destroy(task);
+        defer it.side.release();
+        _ = switch (close(it.side, b, it.tab)) {
+            .task_boundary => it.side.host.postUrgent(it.after.context, it.after.run, it.after.drop),
+            .session_message => host_bridge.postSessionMessageUrgent(it.side.host, it.after.context, it.after.run, it.after.drop),
+        };
+    }
+
+    fn drop(context: ?*anyopaque) void {
+        const task: *PageCloseTask = @ptrCast(@alignCast(context.?));
+        const it = task.*;
+        it.side.allocator.destroy(task);
+        it.after.drop(it.after.context);
+        it.side.release();
     }
 };
 

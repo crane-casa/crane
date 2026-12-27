@@ -1251,7 +1251,7 @@ fn emitBrowserPaused(side: *BrowserSide, entry: *const BrowserInterceptor, who: 
         .request_id = idText(id, &id_buffer),
         .frame_id = &frame_buffer,
         .resource_type = interceptionTypeOf(request),
-        .network_id = if (fetch_observer.networkWatched(side, who.tab)) fetch_observer.requestIdTextFor(side.token, request.request_id, &network_buffer) else null,
+        .network_id = if (fetch_observer.networkWatched(side, who.tab)) fetch_observer.requestIdTextFor(side.own_token, request.request_id, &network_buffer) else null,
     }) catch return;
     sayPaused(entry.link, params, network_request);
 }

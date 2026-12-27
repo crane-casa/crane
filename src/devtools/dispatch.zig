@@ -243,6 +243,8 @@ fn invoke(comptime C: type, comptime handler: anytype, session: anytype, arena: 
         2 => {
             const result = handler(session, params) catch |err| return sendHandlerError(session.link, &session.failure, command.id, err);
             const reply: Reply(C) = .{ .link = session.link.retain(), .id = command.id };
+            // hasdecl: a page's session, of whose state its browser keeps something, declares it pub.
+            if (comptime @hasDecl(@TypeOf(session.*), "beforeAnswer")) session.beforeAnswer(C.method);
             reply.ok(result);
         },
         3 => {

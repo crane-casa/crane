@@ -71,6 +71,8 @@ pub const State = struct {
     /// On the stack of `passToInspector`.
     const Dispatching = struct {
         outer: ?*Dispatching,
+        /// Whether the command may change what the browser keeps of the session (`Kept`).
+        changes: bool,
         answered: bool = false,
         /// The session ended meanwhile, and is freed: a detach is one of the
         /// messages that a pause runs.
@@ -91,18 +93,23 @@ fn sessionStartedLive(session: *PageSession) void {
     const browser = session.browser orelse return;
     const agent = browser.agent orelse return;
     const channel = channelOf(session);
-    // A session its tab's crash carried here (GH #420): it takes up its
+    // A session that a page before this one had in the tab (GH #420): it takes up its
     // saved state - Runtime enabled again tells executionContextsCleared and
     // the tab's realms, made known to the inspector first as Runtime.enable
     // makes them.
-    if (comptime @hasDecl(engine, "inspectorConnectWithState")) if (session.carried) |carried| if (carried.Runtime.state) |saved| {
-        if (frames.navigable(session, session.tab)) |top| contexts.registerTree(session, top);
-        session.states.Runtime.inspector = engine.inspectorConnectWithState(agent, contexts.groupOf(session), channel, saved) catch |err| blk: {
-            log.warn("devtools: no inspector session for a page session carried across a crash: {}", .{err});
-            break :blk null;
-        };
-        return;
-    };
+    if (comptime @hasDecl(engine, "inspectorConnectWithState")) {
+        var arena_state = std.heap.ArenaAllocator.init(session.allocator);
+        defer arena_state.deinit();
+        const saved = if (session.kept.get(.Runtime, arena_state.allocator())) |kept| kept.state else "";
+        if (saved.len > 0) {
+            if (frames.navigable(session, session.tab)) |top| contexts.registerTree(session, top);
+            session.states.Runtime.inspector = engine.inspectorConnectWithState(agent, contexts.groupOf(session), channel, saved) catch |err| blk: {
+                log.warn("devtools: no inspector session for a page session that goes on: {}", .{err});
+                break :blk null;
+            };
+            return;
+        }
+    }
     session.states.Runtime.inspector = engine.inspectorConnect(agent, contexts.groupOf(session), channel) catch |err| blk: {
         log.warn("devtools: no inspector session for a page session: {}", .{err});
         break :blk null;
@@ -199,7 +206,10 @@ fn sendToClient(context: ?*anyopaque, message: []const u8) void {
         if (std.mem.indexOfScalar(i64, s.waiting.items, id)) |i| {
             _ = s.waiting.swapRemove(i);
             if (s.leaving) return refuseWaiting(session, id);
-        } else if (s.dispatching) |command| command.answered = true;
+        } else if (s.dispatching) |command| {
+            command.answered = true;
+            if (command.changes) session.changed(.Runtime);
+        }
     } else if (s.held != null and holdContext(session, message)) return;
     session.sendRaw(message);
 }
@@ -277,7 +287,7 @@ fn passToInspectorLive(session: *PageSession, method: []const u8, raw: []const u
     const s = &session.states.Runtime;
     const inspector = s.inspector orelse return false;
     if (@hasDecl(engine, "inspectorCanDispatch") and !engine.inspectorCanDispatch(method)) return false;
-    var command: State.Dispatching = .{ .outer = s.dispatching };
+    var command: State.Dispatching = .{ .outer = s.dispatching, .changes = session.keeper != null and !onlyAsks(method) };
     s.dispatching = &command;
     engine.inspectorDispatch(inspector, raw);
     if (command.ended) return true;
@@ -289,6 +299,16 @@ fn passToInspectorLive(session: *PageSession, method: []const u8, raw: []const u
 /// The Runtime methods that may be answered later, once a promise settles.
 fn awaits(method: []const u8) bool {
     inline for (.{ "Runtime.evaluate", "Runtime.callFunctionOn", "Runtime.awaitPromise", "Runtime.runScript" }) |name| {
+        if (std.mem.eql(u8, method, name)) return true;
+    }
+    return false;
+}
+
+/// The Runtime methods that change nothing of the session's own: a client's pages are
+/// spoken to by these.
+fn onlyAsks(method: []const u8) bool {
+    if (awaits(method)) return true;
+    inline for (.{ "Runtime.getProperties", "Runtime.releaseObject", "Runtime.releaseObjectGroup", "Runtime.compileScript", "Runtime.globalLexicalScopeNames", "Runtime.queryObjects", "Runtime.getHeapUsage", "Runtime.getIsolateId" }) |name| {
         if (std.mem.eql(u8, method, name)) return true;
     }
     return false;
@@ -361,24 +381,23 @@ pub const DevtoolsThread = struct {
 };
 
 // ============================================================================
-// Across a renderer's crash (GH #420; page_domains.Carried)
+// What the browser keeps for the tab's next page (GH #420, #691; page_domains.Kept)
 // ============================================================================
 
 /// The engine's inspector session's state (engine.inspectorSessionState:
 /// V8InspectorSession::state() - Runtime, Debugger, Profiler and
 /// HeapProfiler, what is enabled, bindings, breakpoints), which the session
-/// on the tab's new Browser connects with (`sessionStartedLive`), as Chrome
-/// hands a new renderer the session's state cookie. OWNED.
-pub const Carry = struct { state: ?[]u8 = null };
+/// on the tab's next page connects with (`sessionStartedLive`), as Chrome
+/// hands a new renderer the session's state cookie. Empty: a new session's.
+pub const Kept = struct { state: []const u8 = "" };
 
-pub fn carryOut(session: *PageSession, carry: *Carry) void {
+pub fn keep(session: *PageSession, arena: Allocator) Allocator.Error!Kept {
     if (comptime have_sessions and @hasDecl(engine, "inspectorSessionState")) {
-        const inspector = session.states.Runtime.inspector orelse return;
-        carry.state = engine.inspectorSessionState(inspector, session.allocator) catch null;
+        const inspector = session.states.Runtime.inspector orelse return .{};
+        return .{ .state = engine.inspectorSessionState(inspector, arena) catch return error.OutOfMemory };
     }
+    return .{};
 }
 
-pub fn freeCarry(allocator: Allocator, carry: *Carry) void {
-    if (carry.state) |s| allocator.free(s);
-    carry.* = .{};
-}
+/// `sessionStarted` has taken it up already.
+pub fn restore(_: *PageSession, _: *const Kept) void {}

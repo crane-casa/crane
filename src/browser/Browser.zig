@@ -2035,6 +2035,13 @@ pub const Browser = struct {
         return history.save(allocator);
     }
 
+    /// Traversable `id`'s session history as it is, BORROWED; null where there is no such tab, or no
+    /// memory. (One that has gone nowhere yet gets its own now: the page that it shows is an entry.)
+    pub fn sessionHistory(self: *Browser, id: u64) ?*html_mod.navigation.joint_history.JointHistory {
+        const bc = self.openTraversable(id) orelse return null;
+        return bc.ensureHistoryEntries(&historyDocumentInfo) catch null;
+    }
+
     /// The browser prunes traversable `id`'s history to its current step
     /// (Chrome's NavigationController::PruneAllButLastCommitted, CDP's
     /// Page.resetNavigationHistory): joint_history.pruneAllButCurrent. False
