@@ -878,7 +878,9 @@ fn writeSpeed(w: W, arena: Allocator, s: *const speedometer.Shown, on_mac: bool)
     if (older.items.len > 0) try w.print(" The figures of {s} are of round {d}L.", .{ try std.mem.join(arena, " and ", older.items), round });
     try w.writeAll(" The benchmark is <code>");
     try html.text(w, s.now.benchmark.commit[0..@min(12, s.now.benchmark.commit.len)]);
-    try w.writeAll("</code>.</p>\n<div class=\"table-wrap\"><table class=\"listing tests\"><thead><tr><th scope=\"col\">Test, milliseconds</th>");
+    try w.writeAll("</code>.</p>\n");
+    for (who) |l| if (l.web_view) try w.print("<p class=\"cap\">{s}&rsquo;s figures are those of its engine in a web view of the system.</p>\n", .{l.engine.name.label()});
+    try w.writeAll("<div class=\"table-wrap\"><table class=\"listing tests\"><thead><tr><th scope=\"col\">Test, milliseconds</th>");
     for (parts) |part| for (who) |l| try w.print("<th scope=\"col\">{s}<br><small>{s}</small></th>", .{ l.engine.name.label(), partWord(part) });
     try w.writeAll("</tr></thead><tbody>\n");
     const row = try arena.alloc(?f64, who.len);
