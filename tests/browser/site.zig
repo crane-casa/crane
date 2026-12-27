@@ -86,7 +86,9 @@ pub const Site = struct {
         var content: std.Io.Writer.Allocating = .init(self.allocator);
         defer content.deinit();
         try page.write(&content.writer, .{ .body = body, .cookie = cookie, .target = target, .head = head });
-        try out.print("HTTP/1.1 {d} {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nCache-Control: no-store\r\nConnection: close\r\n", .{ page.status, reason(page.status), page.content_type, content.written().len });
+        // Every fetch of it reaches the site; but a page that says no-store is not kept for going back (GitHub #1550).
+        const stored = if (std.mem.startsWith(u8, page.content_type, "text/html")) "no-cache" else "no-store";
+        try out.print("HTTP/1.1 {d} {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nCache-Control: {s}\r\nConnection: close\r\n", .{ page.status, reason(page.status), page.content_type, content.written().len, stored });
         if (page.location) |location| try out.print("Location: {s}\r\n", .{location});
         if (page.set_cookie) |set_cookie| try out.print("Set-Cookie: {s}\r\n", .{set_cookie});
         try out.writeAll("\r\n");

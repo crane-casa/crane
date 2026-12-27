@@ -102,7 +102,7 @@ pub const Site = struct {
         var output: [2048]u8 = undefined;
         var writer = stream.writer(std.testing.io, &output);
         const out = &writer.interface;
-        try out.print("HTTP/1.1 {s}\r\nContent-Type: text/html\r\nContent-Length: {d}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", .{ status, body.len });
+        try out.print("HTTP/1.1 {s}\r\nContent-Type: text/html\r\nContent-Length: {d}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n", .{ status, body.len });
         try out.writeAll(body);
         try out.flush();
     }

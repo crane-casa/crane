@@ -60,13 +60,13 @@ pub fn skipsNow(element: *runtime.Instance, style: *const ComputedStyle) bool {
     };
 }
 
-/// Whether `element`, whose `content-visibility` says `auto`, is not relevant to the user, as far as its document was looked at. Where nothing in that ever says `auto`
-/// to a layout nobody looks, and it is.
+/// Whether `element`, whose `content-visibility` says `auto`, is not relevant to the user, as far as its document was looked at: one that no layout has read yet is not.
+/// (Chrome 160, Firefox 162 and Safari 27.3 have a layout before they answer for its text. Crane answers as if.)
 pub fn isIrrelevant(element: *runtime.Instance) bool {
     if (@import("platform").capabilities.layout == .unsupported) return false;
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return false;
-    const sizes = @import("engine.zig").rememberedSizes(document) orelse return false;
-    return sizes.relevances != 0 and sizes.isSkipped(@import("../layout_source.zig").nodeId(element).id);
+    const sizes = @import("engine.zig").rememberedSizes(document) orelse return true;
+    return sizes.isSkipped(@import("../layout_source.zig").nodeId(element).id);
 }
 
 /// Whether `element` is in the contents of one whose `content-visibility` says `auto` and that is not relevant to the user.
@@ -74,13 +74,12 @@ pub fn isInIrrelevant(element: *runtime.Instance) bool {
     if (@import("platform").capabilities.layout == .unsupported) return false;
     const engine = @import("engine.zig");
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return false;
+    // (Without the sizes no rule and no style attribute of the document ever said `auto`: StyleEngine.noteSaid.)
     const sizes = engine.rememberedSizes(document) orelse return false;
-    if (sizes.relevances == 0) return false;
     var at = engine.flatTreeParentElement(element);
     while (at) |around| : (at = engine.flatTreeParentElement(around)) {
-        const its = sizes.elements.getPtr(@import("../layout_source.zig").nodeId(around).id) orelse continue;
-        if (!its.relevance.isSkipped()) continue;
-        // (Its style may be another one since a layout read it.)
+        if (!sizes.isSkipped(@import("../layout_source.zig").nodeId(around).id)) continue;
+        // (No layout has read it, or its style may be another one since.)
         const held = (engine.computedStyle(around, null) catch null) orelse continue;
         defer held.release();
         if (skipsNow(around, held.style)) return true;

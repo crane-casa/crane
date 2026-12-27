@@ -1077,8 +1077,8 @@ pub fn styleEnded(element: *runtime.Instance, state: *element_style.ElementStyle
         set.removed = true;
         ask = true;
     }
-    if (!ask) return;
-    registry_mod.requestFrameFor((interfaces.Node.get_ownerDocument(element) catch null) orelse return);
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
+    if (ask) registry_mod.requestFrameFor(document) else registry_mod.mayBeSeen(document);
 }
 
 /// The CSS transitions `document` times whose owning element left the

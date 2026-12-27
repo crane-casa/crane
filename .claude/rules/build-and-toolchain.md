@@ -41,9 +41,9 @@ the `-j` you pass with that host's fair share of root compiles, which it sizes f
 builds sharing the host. So `-j2` is the Mac's hard cap, and on macos-1/macos-3 it is only a request (the user,
 2026-11-01: a fixed `-j2` left a quiet 64 GB host idle). `build.zig` installs
 19 artifacts, and every one that embeds the tree is a separate root-module
-analysis of ~1M lines at ~6 GB of RAM each, three at a time by default. One
-bare build is 18 GB; one bare build plus two agents doing the same on a 32 GB
-machine is swap, which is what a load average of 68 looked like on 2026-09-22.
+analysis of ~1M lines at ~3 GB of RAM each, and a release's link takes 20 to 56 GB. One
+bare build with several of them beside each other, plus two agents doing the same on a
+32 GB machine, is swap, which is what a load average of 68 looked like on 2026-09-22.
 `wpt-runner` builds the single executable the WPT loop uses; `-j2` caps the
 concurrent root compiles for `test`, which has many. The `wpt` step
 (`zig build wpt -j2 -- <path>`) builds `wpt_runner` and runs it - it used to
@@ -117,25 +117,30 @@ What v0.1.0 and the nightlies up to December 2026 were built with stays publishe
 
 ### A lane's tests run where there is room, without debug information
 
-The compiler's fast back end is for x86-64 Linux; on arm64 Linux and on macOS a
-debug program goes through LLVM, which spends nine tenths of its time on the
-debug information. So a test program is built without it there
-(`-Dstrip-tests`, which the hosts' own `zig` adds by itself since 2026-12-24).
-The hosts' records of December 23 and 24, for the one program `tests-html`:
+The hosts' own `zig` builds every test program without debug information
+(`-Dstrip-tests`, since 2026-12-24). Such a program goes through LLVM on every
+system, in four parts, each in a process of its own (docs/building.md, "A Debug
+build in parts"). The compiler has a faster back end of its own for x86-64 Linux,
+and only a program that keeps its debug information gets it: without it that back
+end can take a wrong branch (GitHub #1861).
 
-| Where | With debug information | Without |
+`check-tests -Dspec=html` after one changed function, all processes of the build
+together (December 26 and 27, 2026):
+
+| Where | Time | Memory |
 |---|---|---|
-| x86-64 Linux | 77 seconds, 6 GB | the same time, 3 GB |
-| a Mac | 11 to 19 minutes, 18 GB | 83 to 154 seconds, 4 to 9 GB |
-| arm64 Linux | 21 to 26 minutes, 23 GB | 141 to 154 seconds, 12 GB |
+| x86-64 Linux, `-j4` | 2.8 minutes | 10.8 GB |
+| a Mac, `-j2` | 71 seconds | 3.4 GB |
+| arm64 Linux, `-j2` | 2.6 minutes | 6.4 GB |
 
 - `crane-remote.sh` sends a lane's test job to x86-64 Linux where a slot is free
   and the load allows it, then to arm64 Linux, then to a Mac. What counts for a
   hand-in is still one run on x86-64 Linux, or the batch's own whole run.
 - A failing test still says its name, its seed and its message. For its line
-  numbers build its one file: `zig build test-launch -Dtest-file=<file>`, on
-  x86-64 Linux only. `CRANE_OWN_OS=1` before a command holds it on the system
-  that it names: its own code changed, or a failure was seen there.
+  numbers build its one file with them, on any system: `zig build test-launch
+  -Dtest-file=<file> -Dstrip-tests=false` (2 to 3 minutes, 6 to 9 GB).
+  `CRANE_OWN_OS=1` before a command holds it on the system that it names: its own
+  code changed, or a failure was seen there.
 - A batch runs everything on macOS, and under the thread checks, once for all
   its members. A lane needs neither for its hand-in.
 - Release programs, thread-checked builds and measurements cost LLVM's price
