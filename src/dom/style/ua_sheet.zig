@@ -73,6 +73,16 @@ pub fn build() void {
     built = buildWith(allocator) catch null;
 }
 
+/// The process has started: its Browsers have the UA sheets.
+pub fn expect() void {
+    build();
+}
+
+/// Whether they are there.
+pub fn areMade() bool {
+    return built != null;
+}
+
 /// Free them (Process.deinit).
 pub fn release() void {
     const s = built orelse return;
