@@ -916,7 +916,7 @@ pub const Server = struct {
         var i: usize = 0;
         while (i < self.page_watches.items.len) {
             const w = &self.page_watches.items[i];
-            // Its process was ended for it, and it goes on when that is heard (`rendererCrashed`).
+            // Its process was ended for it: the rest is for when that is heard (`rendererCrashed`).
             if (w.ended) {
                 i += 1;
                 continue;
@@ -2927,6 +2927,8 @@ pub const Server = struct {
         context.crashed = true;
         if (self.beginsAgain(context)) return;
         const end: browser_side.CrashKeep.End = if (keep) |k| k.end else .{};
+        // Whatever its pages had time for is over: the next page has its own.
+        self.dropWatches(context);
         // A navigation that had not reached the page, or had no answer yet: Chrome's
         // browser carries it out, whatever becomes of the page (page_handler.cc
         // PageHandler::Navigate). Once: the second time it waits with the rest.
@@ -3041,11 +3043,6 @@ pub const Server = struct {
     /// devtools_session.cc kTargetClosedMessage). No other browser ends a page for a navigation:
     /// Chrome 160 answers the command and stays, Firefox 162 and Safari 27.3 never answer (GitHub #691).
     fn goOnElsewhere(self: *Server, target: *targets.Target) void {
-        var i: usize = 0;
-        while (i < self.page_watches.items.len) {
-            const w = self.page_watches.items[i];
-            if (w.context == target.context and w.tab == target.tab) self.dropWatch(i) else i += 1;
-        }
         var navigations: std.ArrayListUnmanaged(Again) = .empty;
         defer navigations.deinit(self.allocator);
         defer for (navigations.items) |n| self.allocator.free(n.raw);

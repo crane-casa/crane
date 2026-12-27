@@ -2,7 +2,7 @@
 //! goes on, the browser takes more, and the ended tab comes back when it is loaded again.
 //!
 //! Chrome 160.0.8195.19 on Linux (raw CDP): `Inspector.targetCrashed` on each session of the page, then `Target.targetCrashed` to whoever hears of
-//! targets, "killed" with 9 and 15 for SIGKILL and SIGTERM, "crashed" with the signal's number for SEGV, ABRT, BUS, ILL and TRAP, and with 5 for
+//! targets, "killed" with 9 and 15 for SIGKILL and SIGTERM (which a page's process here leaves to the browser), "crashed" with the signal's number for SEGV, ABRT, BUS, ILL and TRAP, and with 5 for
 //! `Page.crash` and for a heap that is full. What the page was asked before stays without an answer until the tab is loaded again, and is
 //! "Target crashed" then. Firefox 162.0.2 (WebDriver BiDi) says that the tab is at about:blank; Safari 27.3 ends its driver's session, and with it
 //! the client's way to every other page.
@@ -68,8 +68,8 @@ fn endsAlone(way: Way) !void {
 }
 
 test "a page that the system ends, ends alone" {
+    // (SIGTERM is the browser's to answer: src/platform/kit/posix/page_processes.zig.)
     try endsAlone(.{ .how = .{ .signal = .KILL }, .status = "killed", .code = 9 });
-    try endsAlone(.{ .how = .{ .signal = .TERM }, .status = "killed", .code = 15 });
 }
 
 test "a page with a fault, ends alone" {

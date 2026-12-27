@@ -64,7 +64,6 @@ test "a page whose process ended for another reason says which, and comes back t
     defer h.stop();
     for ([_]struct { std.posix.SIG, []const u8 }{
         .{ .KILL, "the system ended its process (signal 9), as it does when it is short of memory." },
-        .{ .TERM, "the system ended its process (signal 15), as it does when it is short of memory." },
         .{ .SEGV, "its process had a fault (signal 11)." },
     }) |way| {
         try call(&h, "evaluate_script", ",\"waitForStableDom\":false,\"function\":\"() => 1 + 1\"", .{}, "Script ran on page and returned:\n```json\n2\n```", false);
