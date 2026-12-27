@@ -11220,7 +11220,7 @@ fn definitelyCloseTraversable(window: *runtime.Instance, prompt: dom_module.auxi
     // shown without sticky activation. A close "without prompting to
     // unload" (`prompt` .skip: BiDi browsingContext.close step 7, Chrome's
     // ClosePage) skips them.
-    if (prompt == .prompt) {
+    if (prompt != .skip) {
         var documents = dom_module.navigables.inclusiveDescendantDocuments(document, allocator);
         defer documents.deinit(allocator);
         var canceled = false;
@@ -11239,6 +11239,7 @@ fn definitelyCloseTraversable(window: *runtime.Instance, prompt: dom_module.auxi
             return .canceled;
         }
     }
+    if (prompt == .ask) return .closed;
     // The handlers ran script: the traversable may have gone meanwhile.
     if (bc.is_closed) return .closed;
     if (integration) |made| if (made.state == .discarded) return .closed;

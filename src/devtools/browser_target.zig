@@ -900,10 +900,20 @@ pub const CloseTabTask = struct {
         const prompt_unload = task.prompt_unload;
         side.allocator.destroy(task);
         defer side.release();
+        // It stands at a breakpoint, with its script below this: it is asked
+        // now, as Chrome asks it, and closes as Target.closeTarget closes it.
+        // Its sessions end, and the pause with them, and it closes once its
+        // script has ended (GitHub #1842).
+        if (host_bridge.standsAtBreakpoint(b, tab)) {
+            if (prompt_unload and !host_bridge.asksToUnload(b, tab)) return;
+            browser_side.TabClosesTask.post(side, tab);
+            return postAt(side, tab, .task_boundary, false);
+        }
         host_bridge.closeTab(b, tab, prompt_unload) catch |err| switch (err) {
             // Gone already, or never made (a cancelled createTarget whose
-            // making failed): nothing to close. Or the user stays.
-            error.NoSuchTab, error.CloseCanceled => {},
+            // making failed): nothing to close. Or the user stays. Or there is
+            // no memory for it, and it stays.
+            error.NoSuchTab, error.CloseCanceled, error.OutOfMemory => {},
         };
     }
 
