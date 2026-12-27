@@ -36,8 +36,10 @@ const Page = struct {
     /// OWNED; empty: none was made.
     session: []const u8 = "",
     target: []const u8 = "",
-    /// Its navigation failed, by the network's name for it or DevTools'. OWNED.
+    /// Its navigation failed, by the network's name for it or DevTools', or its process
+    /// ended. OWNED.
     failure: ?[]const u8 = null,
+    crashed: bool = false,
     /// The answer to its last navigation: its status, whose loader.
     status: u16 = 0,
     /// The loader of the document that is there, and of one that is on its way. OWNED.
@@ -60,12 +62,23 @@ const Run = struct {
     /// Every answer, for what is read of them: they go with the run.
     answers: std.ArrayListUnmanaged(Response) = .empty,
 
+    fn pageOf(self: *const Run, session: []const u8) ?*Page {
+        return for (self.pages) |*page| {
+            if (page.session.len != 0 and std.mem.eql(u8, page.session, session)) break page;
+        } else null;
+    }
+
     fn onEvent(context: *anyopaque, method: []const u8, params: Value, session: []const u8) void {
         const self: *Run = @ptrCast(@alignCast(context));
-        const page = for (self.pages) |*page| {
-            if (page.session.len != 0 and std.mem.eql(u8, page.session, session)) break page;
-        } else return;
+        const page = self.pageOf(session) orelse return;
         self.heard(page, method, params) catch {};
+    }
+
+    /// A page whose process has gone answers nothing: nobody waits for it.
+    fn fateOf(context: *anyopaque, session: []const u8) devtools.mcp.client.Fate {
+        const self: *const Run = @ptrCast(@alignCast(context));
+        const page = self.pageOf(session) orelse return .open;
+        return if (page.crashed) .crashed else .open;
     }
 
     /// An event of `page`'s. The top frame's id is its target's.
@@ -101,7 +114,8 @@ const Run = struct {
             // A document that never comes: a download, a 204.
             if (is(textOf(params, "requestId"), page.coming)) page.coming = "";
         } else if (is(method, "Inspector.targetCrashed")) {
-            page.failure = "crashed";
+            page.crashed = true;
+            page.failure = "its process ended (crashed or killed)";
         } else if (is(method, "Page.javascriptDialogOpening")) {
             // Nobody is there to answer: as headless Chrome's own handler does.
             var buffer: [40]u8 = undefined;
@@ -144,7 +158,11 @@ const Run = struct {
     }
 
     fn navigate(self: *Run, page: *Page) !void {
-        const response = try self.call(page, "Page.navigate", try self.print("{{\"url\":{s}}}", .{try self.quoted(page.requested)}));
+        const response = self.call(page, "Page.navigate", try self.print("{{\"url\":{s}}}", .{try self.quoted(page.requested)})) catch |err| return switch (err) {
+            // Said where the event was heard.
+            error.PageCrashed => {},
+            else => err,
+        };
         // The one thing that it refuses: "Cannot navigate to invalid URL".
         const answer = response.result() orelse {
             page.failure = "net::ERR_INVALID_URL";
@@ -167,7 +185,7 @@ const Run = struct {
         if (milestone == .networkIdle and !page.reached.contains(.networkIdle)) return false;
         const selector = self.options.wait_selector orelse return true;
         if (page.matches) return true;
-        const answer = try self.ask(page, "Runtime.evaluate", try self.print("{{\"returnByValue\":true,\"expression\":{s}}}", .{try self.quoted(try self.print("document.querySelector({s}) !== null", .{try self.quoted(selector)}))}));
+        const answer = self.ask(page, "Runtime.evaluate", try self.print("{{\"returnByValue\":true,\"expression\":{s}}}", .{try self.quoted(try self.print("document.querySelector({s}) !== null", .{try self.quoted(selector)}))})) catch |err| return if (err == error.PageCrashed) true else err;
         // Its own error is the selector's.
         if (member(answer, "exceptionDetails") != null) return error.InvalidSelector;
         const value = member(member(answer, "result") orelse return false, "value") orelse return false;
@@ -194,7 +212,7 @@ const Run = struct {
                 for (self.pages) |*page| page.timed_out = !try self.ready(page);
                 return;
             }
-            _ = try self.client.pump(@intCast(@min(left, turn_ms) * std.time.ns_per_ms));
+            _ = try self.client.pumpNext(@intCast(@min(left, turn_ms) * std.time.ns_per_ms));
         }
     }
 
@@ -223,7 +241,11 @@ const Run = struct {
             .links = @tagName(o.html_markdown.links),
             .images = @tagName(o.html_markdown.images),
         });
-        const response = try self.call(page, "Crane._craneDumpDocument", text.written());
+        const response = self.call(page, "Crane._craneDumpDocument", text.written()) catch |err| switch (err) {
+            // It ended after it was ready.
+            error.PageCrashed => return .{ .refused = err },
+            else => return err,
+        };
         const result = response.result() orelse return .{ .refused = refusalOf(response.errorMessage() orelse "") };
         return .{ .dump = .{ .text = textOf(result, "text"), .fell_back_to_raw = isTrue(result, "fellBackToRaw"), .truncated = isTrue(result, "truncated"), .url = textOf(result, "url") } };
     }
@@ -307,7 +329,7 @@ pub fn run(allocator: Allocator, program: []const u8, options: *const Options, s
     const pages = try arena.alloc(Page, urls.len);
     for (pages, urls) |*page, url| page.* = .{ .requested = url };
     var self: Run = .{ .arena = arena, .client = .{ .allocator = allocator, .link = link }, .options = options, .pages = pages };
-    self.client.sink = .{ .context = &self, .on_event = Run.onEvent };
+    self.client.sink = .{ .context = &self, .on_event = Run.onEvent, .fate = Run.fateOf };
     defer for (self.answers.items) |*answer| answer.deinit();
 
     for (pages, 0..) |*page, i| try self.open(page, i == 0);
