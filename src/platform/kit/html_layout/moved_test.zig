@@ -53,6 +53,29 @@ fn move(f: *Fixture, node: u64, to: platform.BoxTransforms) void {
     _ = f.layout.invalidate(TestTree.document, .{ .id = node }, .transform, .none);
 }
 
+test "what a transformed box holds beside its place counts nothing for a scroll size, wherever on the page that is (CSS Overflow 3 3.3; GitHub #513)" {
+    // The box in it ends where it begins, and a sum of tenths may say a hair behind that.
+    var heights: [4]f64 = undefined;
+    for (&heights, [_]f64{ 0, 66.1, 45.2, 12.3 }) |*height, from| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var scrolls = sized(200, 20);
+        scrolls.overflow_x, scrolls.overflow_y = .{ .auto, .auto };
+        const around = try f.tree.element(body, "div", scrolls);
+        var place = sized(0, 0);
+        place.margin[3] = LayoutLength.fixed(from);
+        const box = try f.tree.element(around, "div", transformed(place));
+        var beside = sized(9.9, 39);
+        beside.position = .absolute;
+        beside.inset[3] = LayoutLength.fixed(-9.9);
+        _ = try f.tree.element(box, "i", beside);
+        try f.start();
+        height.* = f.layout.layoutBox(TestTree.document, .{ .id = around }).?.scroll_height;
+    }
+    for (heights) |height| try testing.expectEqual(@as(f64, 20), height);
+}
+
 test "a transform moves a box and what is in it, lays nothing out, and is asked for once until it changes" {
     var f = try Fixture.init();
     defer f.deinit();

@@ -1159,7 +1159,9 @@ noinline fn seenFrom(tree: *const Tree, origin: Reach, index: Index, comptime ne
     const own_top = if (near == .up) @min(0, ownNear(.up, tree, index, Near.up.contentsOf(tree, index))) else 0;
     const moved = tree.relativeOffsetOf(index);
     const rect = moved_mod.reachOf(tree, index, origin[0] + c.x + moved.x, origin[1] + c.y + moved.y, .{ .x = own_left, .y = own_top, .width = own_right - own_left, .height = own_bottom - own_top });
-    return if (rect.width > 0 and rect.height > 0) rect else unseen;
+    // (What ends where the box begins may end a hair behind that, by the sums that its place is made of.)
+    const hair = 1.0 / 1024.0;
+    return if (rect.width > hair and rect.height > hair) rect else unseen;
 }
 
 /// To the right of everything, and ends to the left of it (`no_near`, `nowhere`).

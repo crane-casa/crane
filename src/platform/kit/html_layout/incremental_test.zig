@@ -5557,6 +5557,37 @@ test "a positioned box is where the columns around have it, though the container
     }
 }
 
+test "columns are shared out by a table's rows as they are now, though the box around that is only seen elsewhere from now on, and another change has them laid out first (GitHub #1372)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var columns = sized(test_tree.block(), 100, null);
+    columns.column_count = 2;
+    columns.column_gap = LayoutLength.fixed(0);
+    const container = try f.tree.element(body, "div", columns);
+    _ = try f.tree.element(container, "p", sized(test_tree.block(), null, 10));
+    const around = try f.tree.element(container, "div", test_tree.block());
+    // (In a table of nobody's, and what is in it in a cell of nobody's, which is another box when the text is another one.)
+    var rows = test_tree.block();
+    rows.display = .{ .box = .internal, .internal = .table_row_group };
+    const group = try f.tree.element(around, "div", rows);
+    const text = try f.tree.text(group, "X");
+    var deep = try f.tree.element(body, "div", test_tree.block());
+    for (0..8) |_| deep = try f.tree.element(deep, "div", test_tree.block());
+    try f.start();
+    try f.expectWhole();
+    try testing.expectEqual(Rect{ .x = 50, .y = 0, .width = 10, .height = 10 }, try f.rect(group));
+    // The deepest one is climbed from first, up to the page's body.
+    f.tree.at(deep).style.height = LayoutLength.fixed(5);
+    f.restyled(deep);
+    f.tree.at(around).style.stacks = true;
+    f.restyled(around);
+    f.tree.at(text).text = "XX";
+    f.mutated(text, .text);
+    try f.expectWhole();
+    try testing.expectEqual(Rect{ .x = 50, .y = 0, .width = 20, .height = 10 }, try f.rect(group));
+}
+
 test "balanced columns are as high as a positioned box in them asks for, when that one has changed alone (GitHub #1372)" {
     var f = try Fixture.init();
     defer f.deinit();
