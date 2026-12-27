@@ -50,6 +50,22 @@ test "the link line of a glibc target names glibc's split libraries: a system cc
     try testing.expectEqualStrings("-framework Security\n", try bundle.linkLine(a, "macos", "none", &.{}, &.{"Security"}));
 }
 
+test "the link line of a Mac names the system's C++ ABI library beside its C++ library: that one does not pass everything on" {
+    // The engine's archive for a Mac has a C++ library and no ABI library below
+    // it. `/usr/lib/libc++.1.dylib` passes on what the system's libc++abi has,
+    // but for `__cxa_rethrow_primary_exception`, and a system cc looks for it
+    // (Crane's own link leaves out the code that calls it).
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectEqualStrings("-lc++.1 -lc++abi -framework Security\n", try bundle.linkLine(a, "macos", "none", &.{"c++.1"}, &.{"Security"}));
+    // Each once, and only beside the C++ library.
+    try testing.expectEqualStrings("-lc++abi -lc++.1\n", try bundle.linkLine(a, "macos", "none", &.{ "c++abi", "c++.1" }, &.{}));
+    try testing.expectEqualStrings("-framework Security\n", try bundle.linkLine(a, "macos", "none", &.{}, &.{"Security"}));
+    // Not on Linux, whose archive has both inside.
+    try testing.expectEqualStrings("-lgcc_s -lm -lpthread -ldl -lrt\n", try bundle.linkLine(a, "linux", "gnu", &.{"gcc_s"}, &.{}));
+}
+
 test "the target comes as Zig's triple: its OS and ABI tags, versions dropped" {
     // build.zig passes the library's target whole (std.Target.zigTriple) and decides
     // nothing about it (lint-build): the tool reads the tags it needs.

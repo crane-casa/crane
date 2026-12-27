@@ -8,9 +8,10 @@
 //! The user's definition of the shipped binary (2026-11-26): "Default build
 //! of crane bin should include all external libs statically compiled into
 //! crane". So a release binary may load only what every machine of its
-//! system has - the C library and, on macOS, the system frameworks - and
-//! `check` fails on anything else (the nightly of 2026-11-27 loaded the
-//! system's libsqlite3 on all four targets; its audit allowlisted it).
+//! system has - the C library and, on macOS, the C++ library and the system
+//! frameworks - and `check` fails on anything else (the nightly of 2026-11-27
+//! loaded the system's libsqlite3 on all four targets; its audit allowlisted
+//! it).
 //!
 //! And a Linux release binary runs on every distribution whose glibc is at
 //! least the release's stated floor: `check` fails when the binary requires
@@ -250,7 +251,13 @@ const glibc_sonames = [_][]const u8{
 /// Whether a binary of `format` may load `name` and still be "all external
 /// libs statically compiled": glibc's own libraries (ELF), or, on macOS,
 /// the system's C library (libSystem), the Objective-C runtime the system
-/// frameworks need (libobjc) and the system frameworks themselves.
+/// frameworks need (libobjc), the system frameworks themselves, and the
+/// system's C++ runtime (libc++.1). V8 has no C++ ABI library of its own on
+/// a Mac since 16.0 and takes the system's, and Crane links V8 as it is
+/// (docs/building-v8.md, "Stock V8"). Every macOS has that library, in the
+/// cache that each process shares, and Crane's own C++ library is linked in
+/// all the same. On Linux a C++ runtime is a distribution's, and no program
+/// of Crane's loads one.
 pub fn isSystemLibrary(format: Format, name: []const u8) bool {
     switch (format) {
         .elf => {
@@ -260,6 +267,7 @@ pub fn isSystemLibrary(format: Format, name: []const u8) bool {
         .macho => {
             if (std.mem.eql(u8, name, "/usr/lib/libSystem.B.dylib")) return true;
             if (std.mem.eql(u8, name, "/usr/lib/libobjc.A.dylib")) return true;
+            if (std.mem.eql(u8, name, "/usr/lib/libc++.1.dylib")) return true;
             const frameworks = "/System/Library/Frameworks/";
             return std.mem.startsWith(u8, name, frameworks) and std.mem.indexOf(u8, name, ".framework/") != null;
         },

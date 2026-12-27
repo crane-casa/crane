@@ -367,7 +367,13 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
     if (asked.pseudo != null) return generated(asked, style);
     const data = element_data.of(asked.node) orelse return;
     if (data.name.is(.svg, "svg")) return drawing(asked);
-    if (data.name.is(.html, "iframe") or data.name.is(.html, "frame") or data.name.is(.html, "object") or data.name.is(.html, "embed")) if (asked.picturing.documentIn(asked.node)) |document| return page(asked, style, document);
+    const is_object = data.name.is(.html, "object");
+    const is_embed = data.name.is(.html, "embed");
+    if (is_object or is_embed or data.name.is(.html, "iframe") or data.name.is(.html, "frame")) {
+        if (asked.picturing.documentIn(asked.node)) |document| return page(asked, style, document);
+        const picture = if (is_object) image_sources.embeddedPicture(asked.node, .object) else if (is_embed) image_sources.embeddedPicture(asked.node, .embed) else null;
+        return filePicture(asked, style, picture orelse return);
+    }
     if (data.name.is(.html, "video")) return filePicture(asked, style, image_sources.posterOf(asked.node) orelse return);
     if (data.name.is(.html, "input")) return filePicture(asked, style, image_sources.buttonPicture(asked.node) orelse return missing(asked, style, image_sources.buttonInstead(asked.node)));
     const is_image = data.name.is(.html, "img");
