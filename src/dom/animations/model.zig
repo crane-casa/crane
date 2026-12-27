@@ -645,7 +645,11 @@ pub const Animation = struct {
     // ------------------------------------------------------------------
 
     pub fn updateFinishedState(self: *Animation, did_seek: bool, synchronously_notify: bool) void {
-        const current_finished_state = self.holdAtItsEnd(did_seek);
+        self.tellFinishedState(self.holdAtItsEnd(did_seek), synchronously_notify);
+    }
+
+    /// Steps 5 and 6, once `holdAtItsEnd` has said whether it is at its end.
+    pub fn tellFinishedState(self: *Animation, current_finished_state: bool, synchronously_notify: bool) void {
         // 5.
         if (current_finished_state and !self.finished.isResolved()) {
             if (synchronously_notify) {

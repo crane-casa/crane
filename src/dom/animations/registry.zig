@@ -575,18 +575,20 @@ pub fn updateAnimationsAndSendEvents(document: *runtime.Instance, frame: update_
         const animation = hooks.animationOf(instance) orelse continue;
         if (animation.documentForTiming() != document) continue;
         animation.runPendingTasks();
-        if (@import("css_events.zig").waitsToBeSeen(animation)) {
+        const is_finished = animation.holdAtItsEnd(false);
+        // (Nothing moves its time from here on.)
+        const at = if (animation.css != null) @import("css_events.zig").ask(animation) else null;
+        if (@import("css_events.zig").waitsToBeSeen(animation, at)) {
             some_wait = true;
-            _ = animation.holdAtItsEnd(false);
             animation.settle();
             continue;
         }
-        animation.updateFinishedState(false, false);
+        animation.tellFinishedState(is_finished, false);
         if (animation.css != null) {
             // CSS Transitions 1 section 5: a finished transition moves to
             // the completed transitions before its events are fired.
             @import("css_transitions.zig").completeIfFinished(animation);
-            @import("css_events.zig").update(animation);
+            @import("css_events.zig").updateAt(animation, at);
         }
         animation.timeMoved();
     }
@@ -638,9 +640,12 @@ pub fn commitPendingAnimations(document: *runtime.Instance) void {
         // its events are queued now and dispatched at the next "update
         // animations and send events" (Blink's event delegate sees the phase
         // change when the start time is set, PendingAnimations::Update).
-        if (animation.css != null) if (@import("css_events.zig").waitsToBeSeen(animation)) {
-            if (registry.entryFor(document)) |entry| entry.some_wait = true;
-        } else @import("css_events.zig").update(animation);
+        if (animation.css != null) {
+            const at = @import("css_events.zig").ask(animation);
+            if (@import("css_events.zig").waitsToBeSeen(animation, at)) {
+                if (registry.entryFor(document)) |entry| entry.some_wait = true;
+            } else @import("css_events.zig").updateAt(animation, at);
+        }
         animation.settle();
     }
 }
