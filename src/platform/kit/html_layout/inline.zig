@@ -250,6 +250,7 @@ pub const Collector = struct {
             inside.width = self.container_width;
             inside.floats = null;
             inside.clamp = null;
+            inside.trims = .{};
             return .float;
         }
         // Inline flow content takes its place and fragments from this
@@ -670,6 +671,8 @@ pub const Line = struct {
     /// `width` does not have.
     behind: f64 = 0,
     at_edges: AtEdges = .empty,
+    /// How much of its height `text-box-trim` takes at its top and at its bottom: the container begins, and ends, that much within it.
+    cut: [2]f64 = .{ 0, 0 },
 };
 
 /// Lay out block container `index`'s inline content in `available`: its line
@@ -967,6 +970,14 @@ const Breaker = struct {
     indent: f64 = 0,
     /// What the lines so far come to.
     result: Lines = .{},
+    /// What is asked of the first line and of the last one (`text-box-trim`), each until that has its place.
+    trims: box_tree.Trims = .{},
+    /// How much of the block's own letters' line is over the edge that the first line begins at, until that has its place: a float is beside what is below it.
+    /// The float itself stays in the block: its "outer top may not be higher than the top of its containing block" (CSS 2 9.5.1 rule 4), so a picture there begins with the letters.
+    /// (Safari 27.3. Chrome 160 and Firefox 162 have it where the line began before, above the block, and WPT css/css-inline/text-box-trim/out-of-flow-002.html with them.)
+    lead: f64 = 0,
+    /// The end of the last piece that makes a line, where that matters for them.
+    last: usize = 0,
     /// The same with the blocks among them, and the container's own top margin,
     /// which the first one's may be a part of.
     stack: block.Stack,
@@ -1011,7 +1022,43 @@ const Breaker = struct {
             .parent_top = parent_top,
             .paragraphs = collector.paragraphs.items,
         };
+        if (collector.available.trims.any()) self.beginTrimmed(collector.pieces.items, style);
         try self.lines.ensureTotalCapacity(self.allocator, 4);
+    }
+
+    noinline fn beginTrimmed(self: *Breaker, pieces: []const Piece, style: *const LayoutStyle) void {
+        self.trims = self.available.trims;
+        if (self.trims.start) self.lead = self.strut.above - Font.of(style).over(style.text_box_over);
+        if (!self.trims.end) return;
+        self.last = pieces.len;
+        while (self.last > 0 and pieces[self.last - 1].kind != .block and !shows(self.ctx.tree, &pieces[self.last - 1])) self.last -= 1;
+    }
+
+    /// `line`, which is seen and ends before piece `end`, begins and ends with its letters where that is asked of it (CSS Inline 3 6.2): "trim the block-start side of the first
+    /// formatted line to the specified metric of its root inline box", whatever else makes the line high, and likewise its end. Where the line ends in the block. (A line lower than its
+    /// letters grows to them, as in Chrome 160 and Firefox 162: "to the specified metric". Safari 27.3 takes from a line, and gives nothing. A box at the top of the line goes with that
+    /// in the two, which is above the block then; Safari holds it to the block's edge.)
+    noinline fn trimmed(self: *Breaker, line: *Line, end: usize) f64 {
+        const style = self.ctx.tree.get(self.index).style;
+        const font = Font.of(style);
+        if (self.trims.start) {
+            const cut = line.baseline - font.over(style.text_box_over);
+            line.top -= cut;
+            line.cut[0] = cut;
+            self.result.lines_end -= cut;
+            if (self.result.baseline) |*baseline| baseline.* -= cut;
+            self.trims.start = false;
+            self.lead = 0;
+        }
+        const bottom_edge = line.top + line.height;
+        // (The last one that a line-clamp container shows is the last: what it cuts off keeps its place.)
+        const is_clamped = if (self.available.clamp) |clamp| clamp.left == 0 else false;
+        if (!self.trims.end or (end < self.last and !is_clamped)) return bottom_edge;
+        self.trims.end = false;
+        const cut = line.height - line.baseline - font.under(style.text_box_under);
+        line.cut[1] = cut;
+        self.result.lines_end -= cut;
+        return bottom_edge - cut;
     }
 
     /// Every line has its height: what stands on it has its place, and the inline
@@ -1051,9 +1098,9 @@ const Breaker = struct {
         const list = try general.alloc(columns.LineBox, self.lines.items.len);
         errdefer general.free(list);
         for (list, self.lines.items) |*own, *line| own.* = .{
-            .top = line.top,
-            .bottom = line.top + line.height,
-            .baseline = if (line.visible) line.baseline else std.math.nan(f64),
+            .top = line.top + line.cut[0],
+            .bottom = line.top + line.height - line.cut[1],
+            .baseline = if (line.visible) line.baseline - line.cut[0] else std.math.nan(f64),
             .block = if (line.block) pieces[line.start].box else box_tree.none,
         };
         try self.ctx.tree.keepLineBoxes(general, self.index, list);
@@ -1063,7 +1110,7 @@ const Breaker = struct {
     /// box's top, and that reaches `reach` down from there: its left edge and
     /// right edge, from that content box.
     fn band(self: *const Breaker, y: f64, reach: f64) struct { f64, f64 } {
-        return bandAt(self.available, self.width, reach, y, self.from_right);
+        return bandAt(self.available, self.width, @max(0, reach - self.lead), y, self.from_right);
     }
 
     /// Where the line after `piece`, which ends a line, starts at the
@@ -1532,8 +1579,8 @@ const Breaker = struct {
                 line.room = own_right - own_left;
                 line.width = measure(on_line, own_left + from);
             };
+            if (line.visible and self.trims.any()) y = self.trimmed(&line, end) else y += line.height;
             try self.lines.append(self.allocator, line);
-            y += line.height;
             if (floats_wait) for (on_line) |*p| {
                 if (self.isWaitingFloat(p)) try self.placeFloat(p, y);
             };
@@ -1565,6 +1612,10 @@ const Breaker = struct {
     fn placeBlock(self: *Breaker, child: Index, at: usize) Allocator.Error!void {
         var available = self.available;
         available.width = self.width;
+        // (Its own first line is the first here, and its last one the last: a block in an inline box is as one beside it.)
+        available.trims = .{ .start = self.trims.start, .end = self.trims.end and at + 1 >= self.last };
+        self.trims.start = false;
+        self.lead = 0;
         if (try self.meetsEnd()) available.clamp = null;
         try block.placeChild(self.ctx, child, &available, self.parent_top, &self.stack);
         self.available.bfc_y = available.bfc_y;
@@ -2238,8 +2289,9 @@ fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: 
                 continue;
             }
             const font = Font.of(b.style);
-            const ascent = font.ascent();
-            const descent = font.descent();
+            // (An inline box is as high as its `text-box-trim` says, wherever it stands, and what it is in no lower: CSS Inline 3 6.2. A text has the style of the box that it is in.)
+            const ascent = font.over(if (b.kind == .inline_box and b.style.text_box_trim_start) b.style.text_box_over else .text);
+            const descent = font.under(if (b.kind == .inline_box and b.style.text_box_trim_end) b.style.text_box_under else .text);
             // A text stands where the inline box around it does.
             const on = if (b.kind == .inline_box) box_index else b.parent;
             const baseline = if (on != box_tree.none and tree.get(on).kind == .inline_box) inline_baseline: {

@@ -315,6 +315,17 @@ pub const More = packed struct(u8) {
     sized: bool = false,
 };
 
+/// The sides at which the first and the last line of a box end with their letters (`text-box-trim`, CSS Inline 3 6.2).
+pub const Trims = packed struct(u8) {
+    start: bool = false,
+    end: bool = false,
+    _: u6 = 0,
+
+    pub fn any(self: Trims) bool {
+        return self.start or self.end;
+    }
+};
+
 /// Which of the baselines of what is in a box is its own (CSS Align 3 9.1).
 pub const AskedBaseline = enum(u2) {
     first,
@@ -1013,6 +1024,9 @@ pub const Tree = struct {
     /// The room between floats of each box that was laid out in one (block.zig
     /// `besideFloats`; `Flags.beside_floats`): it is laid out again when that is another one.
     rooms: std.AutoArrayHashMapUnmanaged(Index, RoomBeside) = .empty,
+    /// The boxes whose first line, or whose last one, a box around them has end with its letters (`Flags.beside_floats` of each): laid out again where that asks
+    /// for something else, or for nothing.
+    trimmed: std.AutoArrayHashMapUnmanaged(Index, Trims) = .empty,
     /// The rectangle of an inline box without the lines that the blocks in it
     /// have to themselves, for one that has such a line (`Flags.block_line`):
     /// there it has no box of its own (CSS 2 9.2.1.1), though its rectangle and
@@ -1159,6 +1173,7 @@ pub const Tree = struct {
         self.content_shifts.deinit(allocator);
         self.legend_rooms.deinit(allocator);
         self.rooms.deinit(allocator);
+        self.trimmed.deinit(allocator);
         self.line_areas.deinit(allocator);
         self.suppressed.deinit(allocator);
         self.lefts.deinit(allocator);
@@ -1223,6 +1238,7 @@ pub const Tree = struct {
         self.content_shifts.clearRetainingCapacity();
         self.legend_rooms.clearRetainingCapacity();
         self.rooms.clearRetainingCapacity();
+        self.trimmed.clearRetainingCapacity();
         self.line_areas.clearRetainingCapacity();
         self.suppressed.clearRetainingCapacity();
         self.lefts.clearRetainingCapacity();
@@ -1616,7 +1632,10 @@ pub const Tree = struct {
         if (box.flags.block_line) _ = self.line_areas.swapRemove(index);
         if (box.more.contents_shifted) _ = self.content_shifts.swapRemove(index);
         if (box.html_role == .fieldset) _ = self.legend_rooms.swapRemove(index);
-        if (box.flags.beside_floats) _ = self.rooms.swapRemove(index);
+        if (box.flags.beside_floats) {
+            _ = self.rooms.swapRemove(index);
+            _ = self.trimmed.swapRemove(index);
+        }
         // `keepItem` made room.
         if (self.itemOf(index) != null) {
             self.free_items.appendAssumeCapacity(box.fragment_start - 1);
@@ -2132,6 +2151,15 @@ pub const Tree = struct {
     /// `rooms` of `index`; null for a box that stands beside no float.
     pub fn setRoom(self: *Tree, allocator: Allocator, index: Index, room: ?RoomBeside) Allocator.Error!void {
         if (room) |one| try self.rooms.put(allocator, index, one) else _ = self.rooms.swapRemove(index);
+    }
+
+    /// `trimmed` of `index`: nothing for any other box.
+    pub fn trimsOf(self: *const Tree, index: Index) Trims {
+        return if (self.trimmed.count() == 0) .{} else self.trimmed.get(index) orelse .{};
+    }
+
+    pub fn setTrimmed(self: *Tree, allocator: Allocator, index: Index, trims: Trims) Allocator.Error!void {
+        if (trims.any()) try self.trimmed.put(allocator, index, trims) else _ = self.trimmed.swapRemove(index);
     }
 
     /// The rendered legend of fieldset `index` goes before all that is before it: "that element is expected to be the first child box" (HTML 15.3.12).
@@ -3879,5 +3907,7 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.caption_bottom = parent.caption_bottom;
     style.orphans = parent.orphans;
     style.widows = parent.widows;
+    style.text_box_over = parent.text_box_over;
+    style.text_box_under = parent.text_box_under;
     return style;
 }

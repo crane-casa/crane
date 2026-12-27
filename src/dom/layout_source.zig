@@ -2356,7 +2356,7 @@ pub const layout_longhands = [_]Longhand{
     .grid_row_start,       .grid_row_end,        .grid_column_start,       .grid_column_end,
     .column_count,         .column_width,        .column_fill,             .column_span,
     .break_before,         .break_after,         .break_inside,            .orphans,
-    .widows,               .font_size_adjust,
+    .widows,               .font_size_adjust,    .text_box_trim,           .text_box_edge,
 } ++ longhands_of_own_fonts;
 
 /// What a font of the page's own goes by, beside what every text does (style/layout_fonts.zig).
@@ -2856,6 +2856,7 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         .last => .last,
         else => .auto,
     };
+    if (computed.hasOwn(.text_box_trim) or computed.hasOwn(.text_box_edge)) textBox(computed, out);
     out.appearance_none = computed.keyword(.appearance) == .none;
     out.table_layout_fixed = computed.keyword(.table_layout) == .fixed;
     try inColumns(computed, calculations, out);
@@ -2897,6 +2898,36 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         out.steps = calculations.steps.items.ptr;
         out.step_count = @intCast(calculations.steps.items.len);
     }
+}
+
+/// `text-box-trim` and `text-box-edge` (CSS Inline 3 6.2, 6.3). One edge alone is both where it can be, and else `text` below (css/inline_values.zig keeps what the page
+/// left out as left out); `alphabetic` alone is `text alphabetic`.
+fn textBox(computed: Read, out: *LayoutStyle) void {
+    const trim = computed.keyword(.text_box_trim);
+    out.text_box_trim_start = trim == .trim_start or trim == .trim_both;
+    out.text_box_trim_end = trim == .trim_end or trim == .trim_both;
+    // (Also of one that says nothing of the first: a box around it may ask it of its lines.)
+    const over, const under = switch (computed.get(.text_box_edge)) {
+        .keyword => |k| if (k == .alphabetic) .{ .text, k } else .{ k, k },
+        .text_values => |both| .{ both.items[0].keyword, both.items[1].keyword },
+        else => .{ .text, .text },
+    };
+    out.text_box_over = textEdge(over);
+    out.text_box_under = switch (textEdge(under)) {
+        .cap, .ex => .text,
+        else => |own| own,
+    };
+}
+
+fn textEdge(keyword: css.style_values.Keyword) platform.TextEdge {
+    return switch (keyword) {
+        .cap => .cap,
+        .ex => .ex,
+        .alphabetic => .alphabetic,
+        .ideographic => .ideographic,
+        .ideographic_ink => .ideographic_ink,
+        else => .text,
+    };
 }
 
 /// A flex container's axes, and how it places its items (CSS Flexbox 1 5, 8).
