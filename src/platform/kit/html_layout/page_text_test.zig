@@ -314,6 +314,30 @@ test "what comes behind a text that ends with a line break and spaces which coll
     try testing.expectEqual(Found{ lower, 2 }, try at(&f, box, 200, top + 45));
 }
 
+test "the space before a letter that is not shown is one with the space that the next text begins with (GitHub #1512)" {
+    var f = try open();
+    defer f.deinit();
+    // (Under `lowercase` this source shows nothing for an "\u{E9}": test_tree.zig `shownTextOf`.)
+    var style = blockOf(300);
+    style.text_transform = .lowercase;
+    const box = try f.tree.element(3, "div", style);
+    var lines: [3]u64 = undefined;
+    var texts: [3]u64 = undefined;
+    for (&lines, &texts, [_][]const u8{ "a \u{E9}", "a \u{E9}\u{E9}", "a\u{E9} " }) |*line, *text, before| {
+        line.* = try f.tree.element(box, "p", style);
+        _ = try f.tree.text(try f.tree.element(line.*, "b", spanOf(style)), before);
+        text.* = try f.tree.text(line.*, " bc");
+    }
+    try f.start();
+    // "a bc", of 10 px each.
+    for (texts, lines) |text, line| for ([_]struct { usize, f64 }{ .{ 1, 20 }, .{ 2, 30 }, .{ 3, 40 } }) |row| {
+        errdefer std.debug.print("{d} of {d}\n", .{ row[0], text });
+        const place = try of(&f, text, row[0]);
+        try testing.expectEqual(row[1], place.caret.x);
+        try testing.expectEqual(Found{ text, row[0] }, try at(&f, line, row[1] + 1, place.caret.y + 5));
+    };
+}
+
 test "a line that begins farther to the right than the one before it ends is a line of its own" {
     var f = try open();
     defer f.deinit();
