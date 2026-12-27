@@ -68,6 +68,9 @@ pub const Profile = struct {
         /// ask for the same, or Browser.init refuses them
         /// (error.ProfileTestUtilsDiffers), as with `profile_dir`.
         enable_test_utils: bool = false,
+        /// Whether it hears from the system that memory runs short
+        /// (platform.BrowserOptions.watches_memory). A test that says so itself wants no other word.
+        watches_memory: bool = true,
     };
 
     /// The version of the Crane that used the profile directory last, as it says
@@ -121,7 +124,7 @@ pub const Profile = struct {
         // hears of the system's memory is for the Profile's thread, which
         // is the scope's earlier supplement for that: it ends later.
         const thread = try scope.of(profile_thread.ProfileThread);
-        const store_platform = html.platform_state.createWith(scope, &.{ .profile_dir = if (profile_dir) |dir| platform.Str.from(dir) else null }, .{ .context = thread, .post = hearEvent }) catch |err| return switch (err) {
+        const store_platform = html.platform_state.createWith(scope, &.{ .profile_dir = if (profile_dir) |dir| platform.Str.from(dir) else null, .watches_memory = options.watches_memory }, .{ .context = thread, .post = hearEvent }) catch |err| return switch (err) {
             // Another live Profile (or Browser) holds the profile directory.
             error.Busy => error.ProfileInUse,
             else => err,

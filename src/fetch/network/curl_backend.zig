@@ -537,7 +537,7 @@ pub const LibcurlBackend = struct {
         }
 
         // Headers (slist is stored in ctx and freed via slist_free_all in deinit)
-        // Note: curl_slist_append copies the strings, so we can free header_z after append
+        // (curl keeps copies of the lines.)
         //
         // The request's header list is the whole of what is sent: libcurl
         // adds headers of its own to a request with a body - a Content-Type
@@ -577,19 +577,12 @@ pub const LibcurlBackend = struct {
         for (request.headers) |header| {
             if (std.ascii.eqlIgnoreCase(header.name, "accept")) has_accept = true;
             if (std.ascii.eqlIgnoreCase(header.name, "proxy-authorization")) {
-                const line = try std.fmt.allocPrintSentinel(ctx.allocator, "{s}: {s}", .{ header.name, header.value }, 0);
-                defer ctx.allocator.free(line);
-                ctx.proxy_header_list = curl.slist_append(ctx.proxy_header_list, line.ptr);
+                ctx.proxy_header_list = try withLine(ctx.allocator, ctx.proxy_header_list, header);
                 continue;
             }
             if (std.ascii.eqlIgnoreCase(header.name, "content-type")) has_content_type = true;
             if (std.ascii.eqlIgnoreCase(header.name, "content-length")) has_content_length = true;
-            const header_z = if (header.value.len == 0)
-                try std.fmt.allocPrintSentinel(ctx.allocator, "{s};", .{header.name}, 0)
-            else
-                try std.fmt.allocPrintSentinel(ctx.allocator, "{s}: {s}", .{ header.name, header.value }, 0);
-            defer ctx.allocator.free(header_z);
-            ctx.header_list = curl.slist_append(ctx.header_list, header_z.ptr);
+            ctx.header_list = try withLine(ctx.allocator, ctx.header_list, header);
         }
         if (!has_accept) ctx.header_list = curl.slist_append(ctx.header_list, "Accept:");
         if (request.body != null) {
@@ -1362,6 +1355,21 @@ pub const Transfer = struct {
 // =============================================================================
 // Curl Callbacks
 // =============================================================================
+
+/// `list` with the line of `header`, as curl wants it: a header with no value is `name;`, for
+/// `name:` would take it out.
+fn withLine(allocator: Allocator, list: ?*curl.curl_slist, header: NetworkRequest.Header) error{OutOfMemory}!*curl.curl_slist {
+    const between = if (header.value.len == 0) ";" else ": ";
+    const len = header.name.len + between.len + header.value.len;
+    var room: [512]u8 = undefined;
+    const line = if (len < room.len) room[0 .. len + 1] else try allocator.alloc(u8, len + 1);
+    defer if (len >= room.len) allocator.free(line);
+    @memcpy(line[0..header.name.len], header.name);
+    @memcpy(line[header.name.len..][0..between.len], between);
+    @memcpy(line[len - header.value.len .. len], header.value);
+    line[len] = 0;
+    return curl.slist_append(list, line[0..len :0].ptr) orelse error.OutOfMemory;
+}
 
 /// Write callback - called when response body data is received
 fn writeCallback(data: [*]u8, size: usize, nmemb: usize, userdata: *anyopaque) callconv(.c) usize {

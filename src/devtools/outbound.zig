@@ -32,6 +32,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const dom = @import("dom");
 const runtime = @import("runtime");
+const NetworkRequest = @import("fetch").network.NetworkRequest;
 
 fn futexIo() std.Io {
     return std.Io.Threaded.global_single_threaded.io();
@@ -400,6 +401,9 @@ pub const SessionLink = struct {
         /// The other process answers Network.getCookies `command` for `urls`: the cookies
         /// are there. BORROWED for the call.
         cookies_of: *const fn (context: *anyopaque, line: u64, command: i64, urls: []const []const u8, top_level_url: ?[]const u8) void,
+        /// `say`, of the event of a request that is held, which the jar's cookies go with: the
+        /// other process has them (paused_cookies.zig). BORROWED for the call.
+        say_paused: *const fn (context: *anyopaque, line: u64, message: []const u8, waiting: *const NetworkRequest) void,
         /// The other process has the network, and tells the session what goes over it.
         hears_network: *const fn (context: *anyopaque, line: u64, hears: bool) void,
     };
@@ -447,6 +451,16 @@ pub const SessionLink = struct {
     /// session has ended. A tracking link forgets the id a response answers
     /// (`expected`); an ended link forgets nothing.
     pub fn send(self: *SessionLink, message: []u8) void {
+        self.sendAbout(message, null);
+    }
+
+    /// `send` of a Fetch.requestPaused, whose request is `waiting`.
+    pub fn sendPaused(self: *SessionLink, message: []u8, waiting: *const NetworkRequest) void {
+        // (In one process they are in the event.)
+        self.sendAbout(message, if (waiting.cookies != null) waiting else null);
+    }
+
+    fn sendAbout(self: *SessionLink, message: []u8, waiting: ?*const NetworkRequest) void {
         if (self.ended.load(.acquire)) {
             self.allocator.free(message);
             return;
@@ -457,7 +471,7 @@ pub const SessionLink = struct {
         if (self.speaks_for.load(.acquire)) |scope| if (self.speaks_on == std.Thread.getCurrentId()) dom.storage_checkpoint.flushIn(scope);
         if (self.away) |away| {
             defer self.allocator.free(message);
-            return away.say(away.context, away.line, message);
+            return if (waiting) |request| away.say_paused(away.context, away.line, message, request) else away.say(away.context, away.line, message);
         }
         if (self.tracks) if (responseId(message)) |id| self.answered(id);
         self.outbound.pushLinked(&self.ended, message);
