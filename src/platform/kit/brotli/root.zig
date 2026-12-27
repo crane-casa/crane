@@ -1,8 +1,10 @@
-//! Incremental RFC 7932 contexts backed by the pinned Google Brotli C library.
+//! Incremental RFC 7932 contexts: the decoder is Crane's own (decode.zig),
+//! the encoder the pinned Google Brotli C library's.
 //! Like Chromium's net/filter/brotli_source_stream.cc, expose consumption and
 //! terminal state; Compression Streams owns its stricter trailing-data policy.
 const std = @import("std");
 const platform = @import("platform");
+const decode = @import("kit_brotli_decode");
 // brotli/decode.h and encode.h, translated by build.zig (addCImport).
 const c = @import("brotli_c");
 
@@ -35,12 +37,8 @@ const Memory = struct {
         // for these C-callback shims only): in safe builds - ReleaseSafe is
         // the production build - Allocator.alloc fills every block with
         // `undefined` (std/mem/Allocator.zig:326) and Allocator.free fills
-        // it again (:475), a write over the decoder's whole ring buffer or
-        // window per response that the plain malloc Brotli gets from libcurl
-        // on main never makes. Brotli initialises what it reads, as it must
-        // with malloc. Measured: 125 of the tip's 2,695 busy samples were
-        // that fill under Memory.free (macOS sample, fetch.loopback-br's
-        // body, chat.local). The allocator still sees every block, and a
+        // it again (:475). Brotli initialises what it reads, as it must
+        // with malloc. The allocator still sees every block, and a
         // leak check still counts it (the test in kit/inflate/zlib.zig).
         // Alignment `.@"1"` routes the buffer to the `.bytes` partition while
         // the aligned interior pointer satisfies Brotli's 16-byte alignment.
@@ -67,40 +65,31 @@ const Memory = struct {
     }
 };
 
-const Decoder = struct { memory: Memory, state: *c.BrotliDecoderState };
 const Encoder = struct { memory: Memory, state: *c.BrotliEncoderState };
 
-/// All allocations, including the C context, belong to allocator.
+/// All allocations belong to `allocator`.
 pub fn createBrotliDecoder(allocator: std.mem.Allocator) platform.CodecError!*platform.BrotliDecoder {
-    const self = try allocator.create(Decoder);
+    const self = try allocator.create(decode.Decoder);
     errdefer allocator.destroy(self);
-    self.memory = .{ .allocator = allocator };
-    self.state = c.BrotliDecoderCreateInstance(Memory.alloc, Memory.free, &self.memory) orelse return error.OutOfMemory;
-    // RFC 7932: do not enable BROTLI_DECODER_PARAM_LARGE_WINDOW (Compression §3).
+    self.* = try .init(allocator);
     return @ptrCast(self);
 }
 
 pub fn destroyBrotliDecoder(handle: *platform.BrotliDecoder) void {
-    const self: *Decoder = @ptrCast(@alignCast(handle));
-    c.BrotliDecoderDestroyInstance(self.state);
-    self.memory.allocator.destroy(self);
+    const self: *decode.Decoder = @ptrCast(@alignCast(handle));
+    const allocator = self.allocator;
+    self.deinit();
+    allocator.destroy(self);
 }
 
 pub fn decompressBrotli(handle: *platform.BrotliDecoder, input: platform.Bytes, output: []u8) platform.CodecError!platform.CodecProgress {
-    const self: *Decoder = @ptrCast(@alignCast(handle));
-    var available_in = input.len;
-    var next_in: [*c]const u8 = input.ptr;
-    var available_out = output.len;
-    var next_out: [*c]u8 = output.ptr;
-    const result = c.BrotliDecoderDecompressStream(self.state, &available_in, &next_in, &available_out, &next_out, null);
-    if (self.memory.failed) return error.OutOfMemory;
-    const status: platform.CodecStatus = switch (result) {
-        c.BROTLI_DECODER_RESULT_SUCCESS => .finished,
-        c.BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT => .need_input,
-        c.BROTLI_DECODER_RESULT_NEEDS_MORE_OUTPUT => .need_output,
-        else => return if (self.memory.failed) error.OutOfMemory else error.InvalidData,
-    };
-    return .{ .consumed = input.len - available_in, .produced = output.len - available_out, .status = status };
+    const self: *decode.Decoder = @ptrCast(@alignCast(handle));
+    const progress = try self.decompress(input.slice(), output);
+    return .{ .consumed = progress.consumed, .produced = progress.produced, .status = switch (progress.status) {
+        .finished => .finished,
+        .need_input => .need_input,
+        .need_output => .need_output,
+    } };
 }
 
 pub fn createBrotliEncoder(allocator: std.mem.Allocator) platform.CodecError!*platform.BrotliEncoder {
@@ -142,4 +131,8 @@ pub fn compressBrotli(handle: *platform.BrotliEncoder, input: platform.Bytes, ou
     else
         .need_input;
     return .{ .consumed = input.len - available_in, .produced = output.len - available_out, .status = status };
+}
+
+test {
+    _ = @import("compare_test.zig");
 }
