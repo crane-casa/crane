@@ -21,7 +21,6 @@ const List = @import("hook.zig").List;
 
 const Value = js.Value;
 const Realm = js.Realm;
-const Deferred = js.Deferred;
 const InternalPromise = runtime.InternalPromise;
 
 // ============================================================================
@@ -126,8 +125,7 @@ pub const Controller = struct {
 
     allocator: std.mem.Allocator,
     /// The controller these are the slots of: the owner of [[finishPromise]]
-    /// and of the reason its steps carry (js.slot.finish_promise,
-    /// js.slot.finish_reason).
+    /// and of the reason its steps carry (js.slot.finish_reason).
     instance: *runtime.Instance,
     /// Kept by a traced edge (js.slot.stream), as the stream keeps this.
     stream: *runtime.Instance,
@@ -135,21 +133,22 @@ pub const Controller = struct {
     transformer: ?Transformer,
     /// What `transformer` runs with when it is script's own.
     script: JsTransformer = .{},
-    /// [[finishPromise]], traced from the controller (Deferred.traceFrom):
-    /// "if it is not undefined, return it" reads it settled too.
-    finish_promise: ?Deferred = null,
+    /// [[finishPromise]]: "if it is not undefined, return it" reads it settled
+    /// too. No page has it - an abort or a cancel hands on a promise of its
+    /// own - and a close, which most transforms end with, needs no engine's.
+    finish_promise: ?js.LazyPromise = null,
 
     pub fn deinit(self: *Controller) void {
         clearAlgorithms(self);
-        if (self.finish_promise) |d| d.deinit();
+        if (self.finish_promise) |*finish| finish.deinit();
     }
 
-    /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): a pending
-    /// [[finishPromise]]'s capability (lane leak2), and what the algorithms
-    /// run with, traced from the controller.
+    /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): what
+    /// [[finishPromise]] keeps (lane leak2), and what the algorithms run with,
+    /// traced from the controller.
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const self = controllerOf(instance) orelse return;
-        if (self.finish_promise) |*finish| finish.traceCapability(tracer);
+        if (self.finish_promise) |*finish| finish.trace(tracer);
         if (self.transformer) |transformer| if (transformer.vtable.trace) |trace| trace(transformer.ctx, tracer);
     }
 };
@@ -608,19 +607,19 @@ fn writeFailed(reaction: *InternalPromise.Reaction, reason: runtime.JSValue) voi
 /// TransformStreamDefaultSinkAbortAlgorithm(stream, reason)
 fn sinkAbort(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance, reason: Value) js.Error!Value {
     const stream_instance: *runtime.Instance = @ptrCast(@alignCast(ctx.?));
-    return finishWith(realm, stream_instance, .abort, reason);
+    return (try finishWith(realm, stream_instance, .abort, reason)).read();
 }
 
 /// TransformStreamDefaultSinkCloseAlgorithm(stream)
 fn sinkClose(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!js.Promised {
     const stream_instance: *runtime.Instance = @ptrCast(@alignCast(ctx.?));
-    return .{ .promise = try finishWith(realm, stream_instance, .close, null) };
+    return .{ .lazy = try finishWith(realm, stream_instance, .close, null) };
 }
 
 /// TransformStreamDefaultSourceCancelAlgorithm(stream, reason)
 fn sourceCancel(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance, reason: Value) js.Error!Value {
     const stream_instance: *runtime.Instance = @ptrCast(@alignCast(ctx.?));
-    return finishWith(realm, stream_instance, .cancel, reason);
+    return (try finishWith(realm, stream_instance, .cancel, reason)).read();
 }
 
 /// TransformStreamDefaultSourcePullAlgorithm(stream)
@@ -637,16 +636,13 @@ const FinishKind = enum { abort, close, cancel };
 
 /// The three algorithms that settle controller.[[finishPromise]]: the sink's
 /// abort (§ 6.4.3) and close, and the source's cancel (§ 6.4.4).
-fn finishWith(realm: Realm, stream_instance: *runtime.Instance, comptime kind: FinishKind, reason: ?Value) js.Error!Value {
+fn finishWith(realm: Realm, stream_instance: *runtime.Instance, comptime kind: FinishKind, reason: ?Value) js.Error!*js.LazyPromise {
     const stream = streamSlots(stream_instance);
     const c = controllerOf(stream.controller.?).?;
     // Step 2: already finishing: the same promise.
-    if (c.finish_promise) |f| return f.promiseOf() orelse error.OutOfMemory;
-    // Step 4: Let controller.[[finishPromise]] be a new promise, traced from
-    // the controller (step 2 reads it again, settled or not).
-    c.finish_promise = try Deferred.init(realm);
-    c.finish_promise.?.traceFrom(c.instance, js.slot.finish_promise);
-    c.finish_promise.?.keepCapabilityTraced(c.instance);
+    if (c.finish_promise) |*f| return f;
+    // Step 4: Let controller.[[finishPromise]] be a new promise.
+    c.finish_promise = .init(c.instance);
     // Step 5: Let the algorithm's promise be the result of cancel or flush.
     const p: js.Promised = blk: {
         const t = c.transformer orelse break :blk .resolved;
@@ -669,7 +665,7 @@ fn finishWith(realm: Realm, stream_instance: *runtime.Instance, comptime kind: F
     const steps = FinishSteps(kind);
     realm.reactToPromised(p, stream_instance, null, steps.fulfilled, steps.rejected) catch forgetFinishReason(c);
     // Step 8: Return controller.[[finishPromise]].
-    return c.finish_promise.?.promiseOf() orelse error.OutOfMemory;
+    return &c.finish_promise.?;
 }
 
 /// The reason the abort or cancel steps use has done its work.
@@ -685,7 +681,7 @@ fn FinishSteps(comptime kind: FinishKind) type {
             const stream = streamOf(stream_instance) orelse return;
             const realm = Realm.of(stream_instance) catch return;
             const c = controllerOf(stream.controller.?).?;
-            const finish_promise = c.finish_promise orelse return;
+            const finish_promise = if (c.finish_promise) |*finish| finish else return;
             // The abort's or cancel's reason: undefined when its slot could
             // not be read.
             const reason: Value = if (kind == .close) .{ .value = .undefined, .realm = realm.ctx } else js.readTraced(realm, c.instance, js.slot.finish_reason) orelse .{ .value = .undefined, .realm = realm.ctx };
@@ -698,12 +694,12 @@ fn FinishSteps(comptime kind: FinishKind) type {
                     if (readable.state == .errored) {
                         const stored_error = srd.storedError(readable);
                         defer js.dispose(stored_error);
-                        return finish_promise.reject(realm, stored_error);
+                        return finish_promise.reject(stored_error);
                     }
                     // 7.1.2 Otherwise error (abort) or close (close) it, and resolve.
                     const readable_controller = readable.controller.?;
                     if (kind == .abort) srd.defaultControllerError(realm, readable_controller, reason) else srd.defaultControllerClose(realm, readable_controller);
-                    finish_promise.resolveUndefined(realm);
+                    finish_promise.resolve();
                 },
                 .cancel => {
                     const writable = sw.streamOf(stream.writable.?).?;
@@ -711,12 +707,12 @@ fn FinishSteps(comptime kind: FinishKind) type {
                     if (writable.state == .errored) {
                         const stored_error = sw.storedError(writable);
                         defer js.dispose(stored_error);
-                        return finish_promise.reject(realm, stored_error);
+                        return finish_promise.reject(stored_error);
                     }
                     // 7.1.2 Otherwise error it if needed, unblock, and resolve.
                     sw.controllerErrorIfNeeded(realm, writable.controller.?, reason);
                     unblockWrite(stream);
-                    finish_promise.resolveUndefined(realm);
+                    finish_promise.resolve();
                 },
             }
         }
@@ -726,7 +722,7 @@ fn FinishSteps(comptime kind: FinishKind) type {
             const stream = streamOf(stream_instance) orelse return;
             const realm = Realm.of(stream_instance) catch return;
             const c = controllerOf(stream.controller.?).?;
-            const finish_promise = c.finish_promise orelse return;
+            const finish_promise = if (c.finish_promise) |*finish| finish else return;
             if (kind != .close) forgetFinishReason(c);
             switch (kind) {
                 .abort, .close => srd.defaultControllerError(realm, srd.streamOf(stream.readable.?).?.controller.?, r),
@@ -735,7 +731,7 @@ fn FinishSteps(comptime kind: FinishKind) type {
                     unblockWrite(stream);
                 },
             }
-            finish_promise.reject(realm, r);
+            finish_promise.reject(r);
         }
     };
 }

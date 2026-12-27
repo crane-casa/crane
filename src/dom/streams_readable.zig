@@ -2453,6 +2453,8 @@ const PipeState = struct {
     source_closed: Reaction = undefined,
     dest_closed: Reaction = undefined,
     ready: Reaction = undefined,
+    /// For its last write, and for its shutdown's close: one after the other.
+    settled: Reaction = undefined,
     /// `ready` waits: the loop has one step waiting at most.
     waits_for_ready: bool = false,
     /// Bumped by every write, so a wait for writes can tell one started meanwhile.
@@ -2881,9 +2883,7 @@ fn pipeContinue(ctx: ?*anyopaque, _: runtime.JSValue) void {
     // Write the chunk; the write's outcome is observed through dest's state.
     const writer = sw.writerOf(state.writer) orelse return;
     if (writer.stream != null) {
-        if (sw.writerWrite(realm, writer, chunk)) |write_promise| {
-            engine.markPromiseAsHandled(write_promise.realm, write_promise.value);
-            js.dispose(write_promise);
+        if (sw.pipeWrite(realm, writer, chunk)) |_| {
             state.wrote = true;
             state.write_count += 1;
         } else |_| {}
@@ -2974,36 +2974,66 @@ fn pipeAfterWrites(state: *PipeState) void {
         if (state.wrote) {
             // 3.2 "Wait until every chunk that has been read has been
             // written (i.e. the corresponding promises have settled)". The
-            // pipe holds dest's writer, so no write request of dest is
-            // anyone's but the pipe's: the last one still pending is its
-            // last write, and none pending means every write has settled -
-            // waited for through a promise resolved with undefined, the one
-            // microtask a reaction to the settled last write took when the
-            // pipe kept that promise (Blink keeps it traced:
-            // PipeToEngine::Trace visits last_write_, pipe_to_engine.h).
-            const last = sw.lastPendingWritePromise(dest) catch {
-                pipeDoTheRest(state);
-                return;
-            };
-            const w = last orelse (realm.promiseResolvedWithUndefined() catch {
-                pipeDoTheRest(state);
-                return;
-            });
-            defer js.dispose(w);
+            // pipe holds dest's writer, so no write request of dest that is
+            // still pending comes after its own last one.
             state.waited_write_count = state.write_count;
-            realm.reactOn(w, state.writer, PipeState, state.retain(), pipeWriteSettled, pipeWriteSettled, pipeDropped) catch {
-                state.refs -= 1;
-                pipeDoTheRest(state);
-            };
+            sw.reactToLastWrite(dest, pipeSettles(realm, state, &LastWrite.steps));
             return;
         }
     }
     pipeDoTheRest(state);
 }
 
-fn pipeWriteSettled(state: *PipeState, _: Value) void {
-    defer state.release();
-    if (!state.whole()) return;
+/// The pipe waits for something of its destination's to settle: `steps` are a
+/// part of the state, keeping a reference to it, as `pipeWait`'s.
+fn pipeSettles(realm: Realm, state: *PipeState, steps: *const PipeState.Reaction.Steps) *PipeState.Reaction {
+    const reaction = &state.retain().settled;
+    reaction.* = .init(realm.ctx, state.writer, steps);
+    return reaction;
+}
+
+fn PipeSettled(comptime on_fulfilled: fn (*PipeState) void, comptime on_rejected: fn (*PipeState, Value) void) type {
+    return struct {
+        const steps: PipeState.Reaction.Steps = .{ .fulfilled = fulfilled, .rejected = rejected, .dropped = dropped };
+
+        fn fulfilled(reaction: *PipeState.Reaction) void {
+            const state: *PipeState = @fieldParentPtr("settled", reaction);
+            defer state.release();
+            if (state.whole()) on_fulfilled(state);
+        }
+
+        fn rejected(reaction: *PipeState.Reaction, reason: runtime.JSValue) void {
+            const state: *PipeState = @fieldParentPtr("settled", reaction);
+            const realm = reaction.realm;
+            defer state.release();
+            if (state.whole()) on_rejected(state, .{ .value = reason, .realm = realm });
+        }
+
+        fn dropped(reaction: *PipeState.Reaction) void {
+            const state: *PipeState = @fieldParentPtr("settled", reaction);
+            state.release();
+        }
+    };
+}
+
+const LastWrite = PipeSettled(pipeWritten, pipeWriteFailed);
+const Close = PipeSettled(pipeClosed, pipeFinalizeWith);
+
+fn pipeWriteFailed(state: *PipeState, _: Value) void {
+    pipeWritten(state);
+}
+
+fn pipeClosed(state: *PipeState) void {
+    const err = pipeError(state);
+    defer if (err) |e| js.dispose(e);
+    pipeFinalize(state, err);
+}
+
+fn pipeFinalizeWith(state: *PipeState, new_error: Value) void {
+    pipeFinalize(state, new_error);
+}
+
+fn pipeWritten(state: *PipeState) void {
     // Another write may have started meanwhile; wait for that one too.
     if (state.write_count != state.waited_write_count) return pipeAfterWrites(state);
     pipeDoTheRest(state);
@@ -3027,7 +3057,7 @@ fn pipeDoTheRest(state: *PipeState) void {
             const e = err orelse break :blk null;
             break :blk cancel(realm, state.source, e) catch null;
         },
-        .close_dest => sw.writerCloseWithErrorPropagation(realm, sw.writerOf(state.writer).?) catch null,
+        .close_dest => return sw.pipeClose(realm, sw.writerOf(state.writer).?, pipeSettles(realm, state, &Close.steps)),
         .abort_both => pipeAbortBoth(realm, state, err),
         .none => realm.promiseResolvedWithUndefined() catch null,
     };
@@ -3115,9 +3145,7 @@ const WaitAll = struct {
 
 fn pipeActionFulfilled(state: *PipeState, _: Value) void {
     defer state.release();
-    const err = pipeError(state);
-    defer if (err) |e| js.dispose(e);
-    pipeFinalize(state, err);
+    pipeClosed(state);
 }
 
 fn pipeActionRejected(state: *PipeState, new_error: Value) void {

@@ -263,6 +263,11 @@ pub const InternalPromise = struct {
             return .{ .steps = steps, .object = object, .generation = SlabAllocator.generationOf(object), .realm = realm };
         }
 
+        /// The steps wait for something that is no slot of an object's, and that has settled now: with `reason` (BORROWED) where it was rejected.
+        pub fn settled(self: *Reaction, reason: ?JSValue) void {
+            self.queue(if (reason) |r| .{ .reason = r } else null);
+        }
+
         /// The microtask of a settled promise's reaction.
         fn queue(self: *Reaction, rejection: ?Rejection) void {
             // The object went while the reaction waited: its steps have

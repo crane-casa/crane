@@ -417,6 +417,7 @@ pub const Realm = struct {
         switch (promised) {
             .promise => |promise| return self.reactKeeping(promise, object, on_fulfilled, on_rejected),
             .internal => |promise| return promise.react(&(try WaitingSteps(on_fulfilled, on_rejected).make(self, object)).reaction),
+            .lazy => |promise| return promise.react(&(try WaitingSteps(on_fulfilled, on_rejected).make(self, object)).reaction),
             .resolved => {},
         }
         const Steps = struct {
@@ -457,10 +458,12 @@ pub const Promised = union(enum) {
     /// A promise script can never reach (BORROWED from the object whose slot
     /// it is): reacted to before anything else runs.
     internal: *runtime.InternalPromise,
+    /// The same of one that script may have been given, or that has settled.
+    lazy: *LazyPromise,
 
     pub fn deinit(self: Promised) void {
         switch (self) {
-            .resolved, .internal => {},
+            .resolved, .internal, .lazy => {},
             .promise => |promise| dispose(promise),
         }
     }
@@ -680,7 +683,6 @@ pub const slot = struct {
     /// reason its abort or cancel steps carry to the reaction that settles
     /// it (Blink keeps the reason in that reaction's callable, a traced
     /// member).
-    pub const finish_promise: engine.TracedSlot = .{ .name = "streams:finishPromise" };
     pub const finish_reason: engine.TracedSlot = .{ .name = "streams:finishReason" };
     /// ReadableStreamPipeTo's shutdown error, kept by the pipe's reader - a
     /// reader the pipe acquired for itself (Blink: PipeToEngine::Trace
