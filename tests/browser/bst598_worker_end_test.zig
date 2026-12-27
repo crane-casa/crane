@@ -46,5 +46,6 @@ test "a worker that is terminated while it fills its heap ends alone: arrays, an
 }
 
 test "a worker that is terminated while it fills its heap ends alone: small arrays" {
-    try terminated("const keep = []; for (;;) keep.push(new Array(100).fill(0));");
+    // (Not of 100 elements: V8 takes the check for interrupts out of such a loop, GitHub #1613, and nothing ends it then.)
+    try terminated("const keep = []; for (;;) keep.push(new Array(8).fill(0));");
 }
