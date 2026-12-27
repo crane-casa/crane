@@ -206,6 +206,47 @@ test "a service worker's routes answer the pages of every process, from the brow
     try testing.expectEqual(null, try home(&two));
 }
 
+/// It answers a navigation with what its preload was asked with, and tells its pages of the cookies that it hears of.
+const events_worker =
+    \\oninstall = () => skipWaiting();
+    \\onactivate = (e) => e.waitUntil(clients.claim());
+    \\onfetch = (e) => {
+    \\  if (e.request.mode === 'navigate') e.respondWith(e.preloadResponse.then(async (r) => new Response('<title>' + (r ? /navigation-preload: *(.*)/i.exec(await r.text())[1] : 'none') + '</title>', { headers: { 'Content-Type': 'text/html' } })));
+    \\};
+    \\oncookiechange = (e) => e.waitUntil(clients.matchAll().then((all) => {
+    \\  const what = [e.type, ...e.changed.map((c) => '+' + c.name + '=' + c.value), ...e.deleted.map((c) => '-' + c.name)].join(' ');
+    \\  for (const client of all) client.postMessage(what);
+    \\}));
+;
+
+test "a registration's navigation preload and its cookie subscriptions are one for the pages of every process" {
+    if (!ends.supported) return error.SkipZigTest;
+    var two: ends.Two = .{};
+    try two.startWith(&.{ .{ "/events.js", events_worker, script }, .{ "/asked", events.echo, "" } });
+    defer two.stop();
+    const one = &two.mine;
+    const other = &two.other;
+    _ = try one.evaluate("navigator.serviceWorker.register('/events.js').then(" ++ activated ++ ").then(() => 'activated')");
+    const heard = "globalThis.heard = new Promise((done) => { navigator.serviceWorker.onmessage = (e) => done(e.data); }), 'listening'";
+    const frame = "new Promise((done) => { const frame = document.createElement('iframe'); frame.src = '/asked'; frame.onload = () => { done(frame.contentDocument.title); frame.remove(); }; document.body.append(frame); })";
+    try testing.expectEqualStrings("none", try one.evaluate(frame));
+    try testing.expectEqualStrings("undefined", try one.evaluate("navigator.serviceWorker.ready.then((r) => r.navigationPreload.enable().then(() => r.navigationPreload.setHeaderValue('mine'))).then(String)"));
+    try testing.expectEqualStrings("{\"enabled\":true,\"headerValue\":\"mine\"}", try other.evaluate("navigator.serviceWorker.ready.then((r) => r.navigationPreload.getState()).then(JSON.stringify)"));
+    for ([_]*Page{ one, other }) |page| try testing.expectEqualStrings("mine", try page.evaluate(frame));
+
+    try testing.expectEqualStrings("undefined", try one.evaluate("navigator.serviceWorker.ready.then((r) => r.cookies.subscribe([{ name: 'seen', url: '/' }])).then(String)"));
+    try testing.expectEqualStrings("seen", try other.evaluate("navigator.serviceWorker.ready.then((r) => r.cookies.getSubscriptions()).then((all) => all.map((s) => s.name).join())"));
+    // Once with the worker as it runs, and once with one that is started for it in a new process.
+    for ([_][]const u8{ "cookieStore.set('unseen', '1').then(() => cookieStore.set('seen', '1')).then(String)", "cookieStore.delete('seen').then(String)" }, [_][]const u8{ "cookiechange +seen=1", "cookiechange -seen" }) |change, expected| {
+        for ([_]*Page{ one, other }) |page| try testing.expectEqualStrings("listening", try page.evaluate(heard));
+        try testing.expectEqualStrings("undefined", try other.evaluate(change));
+        for ([_]*Page{ one, other }) |page| try testing.expectEqualStrings(expected, try page.evaluate("globalThis.heard"));
+        const process = (try home(&two)) orelse continue;
+        platform.killPageProcess(process);
+        try untilHomeIsNot(&two, process);
+    }
+}
+
 /// `page`'s session on the worker that its site gets, whose script has not run yet: it waits for the client.
 fn heldWorker(page: *Page, from: usize) ![]const u8 {
     const event = page.rec.at(try page.rec.awaitEvent("Target.attachedToTarget", page.session, from, &.{.{ .path = "params.targetInfo.type", .equals = "service_worker" }}));
