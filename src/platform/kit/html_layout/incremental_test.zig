@@ -6338,6 +6338,10 @@ test "random pages that lines of another way had wrong once (GitHub #1431)" {
     try fuzzRoundWith(0xef1d6ee698749959, 26, .{ .marks = true, .changes = 40 });
     // A button whose display is that of a cell stands on its line as `vertical-align` says.
     try expectTurned(0xaf49ba9e0e122e06, 33, .{ .horizontal_tb, .vertical_lr }, .of(.vertical_lr));
+    // Where the edge of a control in `vertical-lr` is that a baseline is made of, whether any box of the page has turned contents or not.
+    try fuzzRoundWith(0x7225ea1c69b18368, 30, .{ .marks = false, .changes = 40 });
+    // How far lines go of which something is trimmed.
+    try fuzzRoundWith(0x7adf088503dcaa7c, 51, .{ .marks = false, .changes = 40 });
 }
 
 /// What stands at the one side of a line stands so at the other. (The middle, `sub` and `super` are not as far from the line's own middle on both.)

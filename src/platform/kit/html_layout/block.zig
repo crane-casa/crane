@@ -3624,7 +3624,8 @@ pub fn standOf(tree: *const Tree, container: Index, item: Index, axis: Axis, own
         const is_opposite = if (axis == .across) turn.from_right else turn.from_below;
         if (!std.math.isNan(own)) return .{ .at = if (style_mod.isScrollContainer(style)) @min(@max(0, own), size) else own, .is_opposite = is_opposite };
         if (style.letters != .along_lines) return .{ .at = size / 2, .is_opposite = is_opposite };
-        const over_is_last = tree.has_turned and turn.within(tree.spaceOf(item)).overIsLast();
+        // (Of a control too, which has no turned box in it.)
+        const over_is_last = turn.within(tree.spaceOf(item)).overIsLast();
         return .{ .at = if (is_opposite == over_is_last) size else 0, .is_opposite = is_opposite };
     }
     if (axis == .down) return .{ .at = edgeBaseline(tree, container, size) };
