@@ -1499,7 +1499,7 @@ pub const Drawing = struct {
 
     /// 8.2, "computing the equivalent transform of an SVG viewport", for a viewport of `width` and `height` that begins at 0, 0. The
     /// identity with no `viewBox`, or where one of the two has no size.
-    fn viewBoxOf(self: *const Drawing, node: *NodeBase, width: f64, height: f64) Matrix {
+    pub fn viewBoxOf(self: *const Drawing, node: *NodeBase, width: f64, height: f64) Matrix {
         _ = self;
         const element = node.instance();
         const box = svg_reflection.viewBox(element, .animated);

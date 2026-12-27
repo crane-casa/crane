@@ -44,6 +44,8 @@ pub const Painter = struct {
     writer: ?*const platform.LetterWriter = null,
     /// Who has the pictures.
     picturing: ?*box_paint.Picturing = null,
+    /// How many patterns the walk is in.
+    patterns: u32 = 0,
 
     /// One element that others are in.
     const Around = struct { level: Drawing.Level, opened: u32 };
@@ -57,8 +59,17 @@ pub const Painter = struct {
         const clips = try drawing.clipsItself(drawing.svg);
         if (clips) try to.add(.clip_rect, .{ .shape = .{ .rect = listed(place) } });
         try self.move(Matrix.identity.translate(place.x, place.y).multiply(try drawing.own(drawing.svg, .svg)));
+        try self.inside(drawing.svg, .svg);
+        try to.pop();
+        if (clips) try to.pop();
+    }
+
+    /// What is in `node`, each one in its order.
+    fn inside(self: *Painter, outermost: *NodeBase, outermost_kind: svg_geometry.Kind) Error!void {
+        const drawing = self.drawing;
+        const to = self.to;
         var levels: std.ArrayList(Around) = .empty;
-        try levels.append(self.scratch, .{ .level = .{ .node = drawing.svg, .kind = .svg, .matrix = .identity }, .opened = 0 });
+        try levels.append(self.scratch, .{ .level = .{ .node = outermost, .kind = outermost_kind, .matrix = .identity }, .opened = 0 });
         while (levels.items.len != 0) {
             const top = &levels.items[levels.items.len - 1];
             const child = (try drawing.nextDrawn(&top.level, .first_last)) orelse {
@@ -86,8 +97,6 @@ pub const Painter = struct {
             } else if (held.style.keyword(.visibility) == .visible or kind == .text) try self.shape(child, kind, held.style);
             for (0..opened) |_| try to.pop();
         }
-        try to.pop();
-        if (clips) try to.pop();
     }
 
     fn move(self: *Painter, m: Matrix) Error!void {
@@ -325,10 +334,11 @@ pub const Painter = struct {
         return if (own.alpha == 0) null else .of(own.withAlpha(own.alpha * alpha));
     }
 
-    /// A gradient of the drawing for what `node` has (14.2). (A `pattern` is to come.)
+    /// A gradient of the drawing for what `node` has (14.2), or a pattern.
     fn server(self: *Painter, node: *NodeBase, element: *NodeBase, alpha: f32) Error!?dl.Paint {
         const drawing = self.drawing;
         const name = (element_data.ofNode(element) orelse return null).name;
+        if (name.is(.svg, "pattern")) return self.pattern(node, element, alpha);
         const is_linear = name.is(.svg, "linearGradient");
         if (!is_linear and !name.is(.svg, "radialGradient")) return null;
         const chain = try self.templates(element);
@@ -386,6 +396,63 @@ pub const Painter = struct {
             .premultiplied = .no,
             .matrix = m,
         }, stops, alpha);
+    }
+
+    /// A `pattern` (14.3): its contents as a tile, of the first of its chain that has any.
+    fn pattern(self: *Painter, node: *NodeBase, element: *NodeBase, alpha: f32) Error!?dl.Paint {
+        const drawing = self.drawing;
+        if (self.patterns >= dl.max_pattern_level) return null;
+        const chain = try self.templates(element);
+        const holder = for (chain) |one| {
+            if (one.firstElementChild() != null) break one;
+        } else return null;
+        const by_box = !std.mem.eql(u8, textIn(chain, "patternUnits") orelse "", "userSpaceOnUse");
+        const contents_by_box = std.mem.eql(u8, textIn(chain, "patternContentUnits") orelse "", "objectBoundingBox");
+        const size = try drawing.viewportAround(node);
+        var box: Rect = .{};
+        if (by_box or contents_by_box) {
+            box = ((try drawing.bounds(node, .identity, .{})) orelse return null).rect();
+            if (!(box.width > 0 and box.height > 0)) return null;
+        }
+        var tile: Rect = .{
+            .x = try self.lengthIn(chain, "x", by_box, size[0], 0),
+            .y = try self.lengthIn(chain, "y", by_box, size[1], 0),
+            .width = try self.lengthIn(chain, "width", by_box, size[0], 0),
+            .height = try self.lengthIn(chain, "height", by_box, size[1], 0),
+        };
+        if (by_box) tile = .{ .x = box.x + tile.x * box.width, .y = box.y + tile.y * box.height, .width = tile.width * box.width, .height = tile.height * box.height };
+        // "A value of zero disables rendering of the element (i.e., no paint is applied)."
+        if (!(tile.width > 0 and tile.height > 0)) return null;
+        var matrix: Matrix = .identity;
+        for (chain) |one| {
+            const held = (try drawing.styleOf(one)) orelse continue;
+            defer held.release();
+            if (!css.used_transform.transforms(held.style)) continue;
+            matrix = try drawing.withOwnTransform(one, matrix, size);
+            break;
+        }
+        const to = self.to;
+        try to.beginPattern();
+        self.patterns += 1;
+        defer self.patterns -= 1;
+        // Where its contents have their 0, 0: where the tile begins, in the units of the `viewBox` where one of the chain has it, which goes before
+        // `patternContentUnits`.
+        var own = Matrix.identity.translate(tile.x, tile.y);
+        const viewed = for (chain) |one| {
+            const view = svg_reflection.viewBox(one.instance(), .animated);
+            if (view.width > 0 and view.height > 0) break one;
+        } else null;
+        if (viewed) |one| {
+            own = own.multiply(drawing.viewBoxOf(one, tile.width, tile.height));
+        } else own = if (contents_by_box) Matrix.identity.translate(box.x, box.y).scale(box.width, box.height) else .identity;
+        try self.move(own);
+        try self.inside(holder, .container);
+        try to.pop();
+        return try to.endPattern(.{
+            .tile = listed(tile),
+            .step = .{ .x = number(tile.width), .y = number(tile.height) },
+            .matrix = .{ .a = number(matrix.a), .b = number(matrix.b), .c = number(matrix.c), .d = number(matrix.d), .e = number(matrix.e), .f = number(matrix.f) },
+        }, alpha);
     }
 
     /// `element`, and what its `href` names, and so on: who has what the ones before it do not say (14.2.1).
