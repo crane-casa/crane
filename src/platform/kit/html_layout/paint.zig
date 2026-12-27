@@ -630,6 +630,8 @@ pub const Painter = struct {
 
     /// The letters of a line, which stand in it as the text has them. Several that a page's font has one for are one (page_fonts.zig `unitsOfWord`, `ofOne`).
     fn placeRow(self: *Painter, row: []const page_text.Drawn.Letter, line: usize, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook, all: *std.ArrayList(Placed)) Error!void {
+        // Of the letter that marks stand on, with those that do already.
+        var base: ?[4]f64 = null;
         var i: usize = 0;
         while (i < row.len) {
             const first = &row[i];
@@ -652,8 +654,75 @@ pub const Painter = struct {
                 i += joined.count - 1;
             };
             const scale: f64 = if (owner == .page) owner.page.scale else 1;
-            try all.append(self.scratch(), .{ .font = its.font, .drawing = its.drawing, .id = glyph, .size = font.size * scale, .x = x, .y = first.y, .character = first.character, .shown = shown, .line = line });
+            var placed: Placed = .{ .font = its.font, .drawing = its.drawing, .id = glyph, .size = font.size * scale, .x = x, .y = first.y, .character = first.character, .shown = shown, .line = line };
+            const stands: Stands = .of(first.character);
+            if (stands == .no) {
+                base = null;
+            } else if (all.items.len != 0 and i > 1 and row[i - 2].shown.ptr + row[i - 2].shown.len == first.shown.ptr) {
+                if (base == null) {
+                    const letter = &all.items[all.items.len - 1];
+                    // (An "i" gives up its dot for what stands over it, and a "j".)
+                    const plain: u21 = switch (letter.character) {
+                        'i' => 0x131,
+                        'j' => 0x237,
+                        else => 0,
+                    };
+                    if (plain != 0 and stands == .above) if (letter.font) |of_it| {
+                        const dotless = of_it.file.glyphOf(plain);
+                        if (dotless != 0) letter.id = dotless;
+                    };
+                    base = try self.boxOf(letter);
+                }
+                if (base) |*box| try self.standOn(box, &placed, stands);
+            }
+            try all.append(self.scratch(), placed);
         }
+    }
+
+    /// Where a mark stands that is a character of its own, "e" and U+0301 for "é" (Unicode's combining classes 230, 220 and 202, and those that go through).
+    const Stands = enum {
+        no,
+        above,
+        below,
+        /// In the middle, as high as its font has it.
+        through,
+
+        fn of(character: u21) Stands {
+            return switch (character) {
+                0x300...0x314, 0x33D...0x344, 0x346, 0x34A...0x34C, 0x350...0x352, 0x357, 0x35B, 0x363...0x36F, 0x1AB0...0x1AB4, 0x1DC0...0x1DC1, 0x20D0...0x20D1, 0x20D6...0x20D7 => .above,
+                0x316...0x319, 0x31C...0x320, 0x323...0x326, 0x329...0x333, 0x339...0x33C, 0x347...0x349, 0x34D...0x34E, 0x353...0x356 => .below,
+                0x327, 0x328, 0x334...0x338, 0x591...0x5C7 => .through,
+                // (Those of the other scripts have a place of their own beside each letter, which only the font knows: they are where it draws them by themselves.)
+                else => .no,
+            };
+        }
+    };
+
+    /// What a letter covers: its left, upper, right and lower edge; null for one with nothing to see.
+    fn boxOf(self: *Painter, letter: *const Placed) Error!?[4]f64 {
+        const font = letter.font orelse return null;
+        self.outline.clear();
+        try font.file.outline(self.scratch(), letter.id, number(letter.size), .{ .slant = letter.drawing.slant }, &self.outline);
+        const box = self.outline.bounds() orelse return null;
+        return .{ letter.x + box.least.x, letter.y + box.least.y, letter.x + box.most.x, letter.y + box.most.y };
+    }
+
+    /// Puts `mark` over or under the middle of what is in `base`, which it is a part of then: for a font that says nothing of it, as HarfBuzz does it
+    /// (hb-ot-shape-fallback.cc `position_mark`, read for the rule: a sixteenth of an em between the two, and one that has more stays where it is).
+    ///
+    /// APPROXIMATION: what a font says itself (`GPOS`, `mark`) is not read.
+    fn standOn(self: *Painter, base: *[4]f64, mark: *Placed, stands: Stands) Error!void {
+        const own = try self.boxOf(mark) orelse return;
+        const across = (base[0] + base[2] - own[0] - own[2]) / 2;
+        const gap = mark.size / 16;
+        const down = switch (stands) {
+            .above => @min(0, base[1] - gap - own[3]),
+            .below => @max(0, base[3] + gap - own[1]),
+            else => 0,
+        };
+        mark.x += across;
+        mark.y += down;
+        base.* = .{ base[0], @min(base[1], own[1] + down), base[2], @max(base[3], own[3] + down) };
     }
 
     /// The one glyph that `face` has for the first letters of `row` together, whose first one's is `glyph`.

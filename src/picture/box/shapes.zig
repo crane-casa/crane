@@ -90,6 +90,7 @@ pub fn within(shape: dl.RoundRect, by: Sides) dl.RoundRect {
 /// The edge outside of `shape`, `by` from it (Backgrounds 3 7.1.1, for a shadow's spread and an outline): the corners get rounder by as much, and one that was
 /// hardly round by less ("the proportion of the outward side's corner radius ... 1 + (r-1)^3"), so that a sharp corner stays one.
 pub fn around(shape: dl.RoundRect, by: f64) dl.RoundRect {
+    if (by == 0) return shape;
     if (by < 0) return within(shape, @splat(-by));
     var out: dl.RoundRect = .{ .rect = inset(shape.rect, @splat(-by)) };
     if (!shape.isRound()) return out;

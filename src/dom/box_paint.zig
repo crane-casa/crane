@@ -407,6 +407,18 @@ fn page(asked: *const Asked, style: *const ComputedStyle, document: *Instance) E
     try asked.to.pop();
 }
 
+/// What brings `place` to whole pixels, as the box of any other picture is; null where it is on them. An icon of lines a pixel thick is as sharp then in the middle of a line of
+/// text, which has it at a third of one, as by itself: so it is in Blink (SVGRootPainter::TransformToPixelSnappedBorderBox, read for the rule).
+fn onPixels(place: svg_geometry.Rect) ?dl.Matrix {
+    if (!(place.width > 0 and place.height > 0)) return null;
+    const left = @round(place.x);
+    const top = @round(place.y);
+    const across = @max(1, @round(place.x + place.width) - left) / place.width;
+    const down = @max(1, @round(place.y + place.height) - top) / place.height;
+    if (across == 1 and down == 1 and left == place.x and top == place.y) return null;
+    return .{ .a = @floatCast(across), .b = 0, .c = 0, .d = @floatCast(down), .e = @floatCast(left - place.x * across), .f = @floatCast(top - place.y * down) };
+}
+
 /// An svg element of the page: what it draws, in its content box.
 fn drawing(asked: *const Asked) Error!void {
     const what = asked.what;
@@ -421,8 +433,11 @@ fn drawing(asked: *const Asked) Error!void {
     };
     const its = (try svg_geometry.Drawing.begin(asked.source.allocator, node, place, asked.picturing.drawing_host)) orelse return;
     defer its.end();
+    const snap = onPixels(place);
+    if (snap) |matrix| try asked.to.add(.transform, matrix);
     var painter: svg_picture.Painter = .{ .drawing = its, .to = asked.to, .scratch = asked.scratch, .writer = asked.what.letters };
-    return painter.paint();
+    try painter.paint();
+    if (snap != null) try asked.to.pop();
 }
 
 // What a box is seen through.

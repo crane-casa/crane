@@ -301,7 +301,7 @@ pub const Placing = struct {
         }
         const rtl = base & 1 == 1;
         const container = self.ctx.tree.get(self.index).style;
-        const shift = inline_layout.aligned(container, rtl, own.room - (own.width - own.left)) - own.behind;
+        const shift = inline_layout.aligned(container, rtl, own.room - (own.width - own.left), own.ends) - own.behind;
         const x = own.left + shift + if (rtl) 0 else own.indent;
         try self.place(at, order, x);
         sorting.stable(Found, self.found.items, {}, Found.lessThan);

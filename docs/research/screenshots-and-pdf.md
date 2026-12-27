@@ -163,7 +163,7 @@ The reftests themselves come right after step 1: the runner opens the page, take
 
 - **Instructions: none.** The painting order is made only when somebody asks for a point or a picture, as today. The layout keeps nothing more. The new reads are called by a picture alone. (e)'s gate is the instruction count of a page without one.
 - **Memory: none.** No glyph, no list, no mask before the first picture; the pixels go with the answer, and the letters' masks after a rest, as a layout's boxes do. A document that had a picture keeps its background files.
-- **The program:** 111.4 MB today without debug information, on x86-64 Linux. The built-in letters add 1.15 MB, the raster, the list and the PDF writer about 0.5 MB and the two encoders about 0.4 MB (both expected, not measured): **2 MB, or 2 in 100.** A build without the capability has none of it (`-Dplatform-without=page_pictures`).
+- **The program:** 111.4 MB today without debug information, on x86-64 Linux. The built-in letters add 1.58 MB (fourteen faces; measured), the raster, the list and the PDF writer about 0.5 MB and the two encoders about 0.4 MB (both expected, not measured): **2.5 MB, or 2 in 100.** A build without the capability has none of it (`-Dplatform-without=page_pictures`).
 
 ## 8. The dates
 
