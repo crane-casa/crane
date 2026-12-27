@@ -254,6 +254,10 @@ pub const ToBrowser = union(enum) {
     cookies_of: struct { line: Line, command: i64, urls: []const []const u8, top_level_url: ?[]const u8 },
     /// `line` holds nothing here any more, and all that it asked is answered.
     holds_none: Line,
+    /// `line`'s tab shows another page from here on, and what this says of it waits until the devtools thread has
+    /// heard of that (`navigated`, which follows): it ends the session's own on the workers of the last page first.
+    /// Not `holds`: `navigated` does not follow.
+    commits: struct { line: Line, holds: bool },
     /// `line`'s Network domain is enabled, or no more: the browser says the two events of what goes over
     /// the network, whose headers the page's process has not whole.
     hears_network: struct { line: Line, hears: bool },

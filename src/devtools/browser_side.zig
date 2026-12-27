@@ -631,7 +631,8 @@ pub const BrowserSide = struct {
     fn holdForWorkers(self: *BrowserSide, navigable: u64) []*SessionLink {
         var links: std.ArrayListUnmanaged(*SessionLink) = .empty;
         for (self.sessions.items) |session| {
-            if (session.tab != navigable or !session.link.has_workers.load(.acquire)) continue;
+            // (Of a page in a process of its own the browser's knows it: `SessionLink.Away.hold`.)
+            if (session.tab != navigable or session.link.away == null and !session.link.has_workers.load(.acquire)) continue;
             links.append(self.allocator, session.link) catch break;
             session.link.retain().hold();
         }
