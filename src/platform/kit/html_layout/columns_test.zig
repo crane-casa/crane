@@ -5078,6 +5078,88 @@ test "the legend of a fieldset in several columns is with its first piece, where
     });
 }
 
+test "columns are no higher than the ratio of their container makes that, and go on to the side (CSS Sizing 4 4.3, CSS Multicol 1 8.2; GitHub #1372)" {
+    // The three browsers, but for the last page: Firefox 162 has the container as high as the thing in it, 50. (Chrome 160 and Safari 27.3 as here.)
+    try test_page.expectPieces(&.{
+        .{
+            .what = "as high as its ratio says, which is less than its contents balanced",
+            .page =
+            \\<div t=c style="width:120px;aspect-ratio:2;columns:3;column-gap:10px">XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX</div>
+            ,
+            .browser = "c=0,0,120,60",
+        },
+        .{
+            .what = "and no higher than 40",
+            .page =
+            \\<div t=c style="width:120px;aspect-ratio:2;max-height:40px;columns:3;column-gap:10px">XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX</div>
+            ,
+            .browser = "c=0,0,120,40",
+        },
+        .{
+            .what = "and no lower than 50",
+            .page =
+            \\<div t=c style="width:120px;aspect-ratio:2;min-height:50px;columns:3;column-gap:10px">XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX</div>
+            ,
+            .browser = "c=0,0,120,60",
+        },
+        .{
+            .what = "filled one after the other",
+            .page =
+            \\<div t=c style="width:120px;aspect-ratio:4;column-fill:auto;columns:3;column-gap:10px">XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX</div>
+            ,
+            .browser = "c=0,0,120,30",
+        },
+        .{
+            .what = "higher than it takes, filled",
+            .page =
+            \\<div t=c style="width:120px;aspect-ratio:1;column-fill:auto;columns:3;column-gap:10px">XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX</div>
+            ,
+            .browser = "c=0,0,120,120",
+        },
+        .{
+            .what = "higher than it takes, balanced",
+            .page =
+            \\<div t=c style="width:120px;aspect-ratio:1;columns:3;column-gap:10px">XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX</div>
+            ,
+            .browser = "c=0,0,120,120",
+        },
+        .{
+            .what = "a thing in it that is higher",
+            .page =
+            \\<div t=c style="width:120px;aspect-ratio:4;columns:3;column-gap:10px"><div t=a style="height:50px;contain:size"></div><div t=b style="height:20px"></div></div>
+            ,
+            .browser = "c=0,0,120,30 | a=0,0,33.328,50 | b=43.328,0,33.328,20",
+        },
+    });
+}
+
+test "a list item with columns has no line for its marker, whatever is in it that is out of the flow (GitHub #1372)" {
+    // The three browsers.
+    try test_page.expectPieces(&.{
+        .{
+            .what = "a list item with a positioned block alone",
+            .page =
+            \\<div t=i style="display:list-item;margin-left:40px;columns:2"><div t=p style="position:absolute;width:20px;height:10px"></div></div>
+            ,
+            .browser = "i=40,0,360,0 | p=40,0,20,10",
+        },
+        .{
+            .what = "a list item with a positioned picture alone",
+            .page =
+            \\<div t=i style="display:list-item;margin-left:40px;columns:2"><canvas t=p width=20 height=10 style="position:absolute"></canvas></div>
+            ,
+            .browser = "i=40,0,360,0 | p=40,0,20,10",
+        },
+        .{
+            .what = "a list item with nothing",
+            .page =
+            \\<div t=i style="display:list-item;margin-left:40px;columns:2"></div>
+            ,
+            .browser = "i=40,0,360,0",
+        },
+    });
+}
+
 test "a container that goes on in a hundred columns of another one is not filled again for each of them (GitHub #1372)" {
     // Of 9 pages of a container that goes on in many low columns of another one the three browsers are alike on none; Chrome and Firefox on 2.
     const work = try workOf(
