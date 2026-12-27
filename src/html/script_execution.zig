@@ -1392,6 +1392,7 @@ pub fn executeScriptElement(
     const from_external = state.from_external_file;
     const script_type = state.script_type;
     const should_increment_counter = from_external or script_type == .module;
+    if (from_external) dom.update_the_rendering.scriptFromFile(node_document);
 
     if (should_increment_counter) {
         if (document_scripts.of(node_document)) |lists| lists.incrementIgnoreDestructiveWrites();
@@ -2268,6 +2269,8 @@ fn dynamicModuleGraphDone(data: *anyopaque, result: ?*module_script.ModuleScript
     const task: *DynamicImportTask = @ptrCast(@alignCast(data));
     defer task.destroy();
     const graph = result orelse return refuseImport(task.realm, task.request, .{ .not_fetched = task.url });
+    // (One that is in the module map whole settles in a microtask, and has run by then mostly.)
+    if (task.document) |document| if (document.ctx.agent) |agent| if (!engine.performingMicrotaskCheckpoint(agent)) dom.update_the_rendering.scriptFromFile(document);
     finishImportWithGraph(task.realm, task.request, graph);
 }
 
