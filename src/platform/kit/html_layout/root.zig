@@ -1166,7 +1166,7 @@ pub const Layout = struct {
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena.deinit();
         const frame = self.frameOf(document, doc);
-        const reader: Reader = .{ .source = src, .scratch = arena.allocator() };
+        const reader: source.Reader = .{ .source = src, .scratch = arena.allocator() };
         var painter: paint.Painter = .{
             .tree = &doc.tree,
             .frame = frame,

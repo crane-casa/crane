@@ -325,7 +325,7 @@ fn drawing(asked: *const Asked) Error!void {
     };
     const its = (try svg_geometry.Drawing.begin(asked.source.allocator, node, place, asked.picturing.drawing_host)) orelse return;
     defer its.end();
-    var painter: svg_picture.Painter = .{ .drawing = its, .to = asked.to, .scratch = asked.scratch };
+    var painter: svg_picture.Painter = .{ .drawing = its, .to = asked.to, .scratch = asked.scratch, .writer = asked.what.letters };
     return painter.paint();
 }
 

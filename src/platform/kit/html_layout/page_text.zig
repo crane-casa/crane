@@ -1139,7 +1139,7 @@ pub const Drawn = struct {
 
     /// One that has no room of its own and is seen all the same: an accent that stands on the letter before it.
     fn isMark(character: u21) bool {
-        return character >= 0x300 and character < 0x370 or character >= 0x1AB0 and character < 0x1B00 or character >= 0x1DC0 and character < 0x1E00 or character >= 0x20D0 and character < 0x2100 or character >= 0xFE20 and character < 0xFE30;
+        return text_metrics.isZeroWidth(character) and !text_metrics.isIgnorable(character);
     }
 };
 
@@ -1242,7 +1242,18 @@ pub const Cuts = struct {
         // Where the last letter that stays ends, from the block's beginning, and whose it is.
         var end: f64 = 0;
         var last = rows[0];
-        var is_first = true;
+        // (Where not one of them has room: how far the first one goes.)
+        var least = std.math.inf(f64);
+        for (rows) |row| {
+            const line = self.lineOf(row);
+            var letters = lettersOf(line, self.asked.tree.get(row.text).style, box_tree.shownOf(self.asked.tree, self.asked.reader, row.text));
+            while (letters.next()) |letter| {
+                const left = if (isTurned(line)) turned(line, letter.right) else letter.left;
+                const right = if (isTurned(line)) turned(line, letter.left) else letter.right;
+                least = @min(least, if (is_turned_block) to - left else right - from);
+            }
+        }
+        const most = @max(room, least);
         for (rows) |row| {
             const line = self.lineOf(row);
             const text = box_tree.shownOf(self.asked.tree, self.asked.reader, row.text);
@@ -1250,18 +1261,26 @@ pub const Cuts = struct {
             var letters = lettersOf(line, self.asked.tree.get(row.text).style, text);
             // The letters that stay are the first ones, or, where the text runs against the block, the last ones.
             var kept: ?struct { first: usize, last: usize, left: f64, right: f64 } = null;
+            var behind_space: f64 = 0;
             while (letters.next()) |letter| {
                 const left = if (is_turned) turned(line, letter.right) else letter.left;
                 const right = if (is_turned) turned(line, letter.left) else letter.right;
                 const reach = if (is_turned_block) to - left else right - from;
-                if (reach > room and !is_first) continue;
-                is_first = false;
+                // (A space counts with a letter behind it, whether that stays or not: those that end a line hang there.)
+                if (behind_space > end and !isSpace(text.own[letter.from])) {
+                    end = behind_space;
+                    last = row;
+                }
+                if (reach > most) continue;
                 if (kept) |*all| {
                     all.last = letters.at;
                     all.left = @min(all.left, left);
                     all.right = @max(all.right, right);
                 } else kept = .{ .first = letter.from, .last = letters.at, .left = left, .right = right };
-                if (isSpace(text.own[letter.from])) continue;
+                if (isSpace(text.own[letter.from])) {
+                    behind_space = reach;
+                    continue;
+                }
                 if (reach > end) {
                     end = reach;
                     last = row;

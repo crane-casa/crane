@@ -234,7 +234,10 @@ pub const Painter = struct {
 
     fn askOf(self: *Painter, node: platform.LayoutNode, what: platform.BoxToPaint) Error!u32 {
         const paint = self.reader.source.paint orelse return 0;
-        const opened = paint(self.reader.source.context, node, &what, self.to);
+        var asked = what;
+        const writer: platform.LetterWriter = .{ .context = self, .write = &writeLetters };
+        if (what.part == .contents) asked.letters = &writer;
+        const opened = paint(self.reader.source.context, node, &asked, self.to);
         return if (opened < 0) error.OutOfMemory else @intCast(opened);
     }
 
@@ -477,13 +480,14 @@ pub const Painter = struct {
 
     fn letters(self: *Painter, index: Index) Error!void {
         const box = self.tree.get(index);
-        var look: platform.TextLook = .{};
-        const node = if (box.node.id != 0) box.node else self.tree.elementOf(index);
-        if (self.reader.source.textLook) |ask_look| if (!ask_look(self.reader.source.context, node, &look)) return;
         const asked: page_text.Asked = .{ .tree = self.tree, .frame = self.frame, .reader = self.reader };
         const font: text_metrics.Font = .of(box.style);
         var text: page_text.Drawn = try .of(asked, index);
         try self.cutText(index, &text);
+        // (Behind that, which asks for the look of the block.)
+        var look: platform.TextLook = .{};
+        const node = if (box.node.id != 0) box.node else self.tree.elementOf(index);
+        if (self.reader.source.textLook) |ask_look| if (!ask_look(self.reader.source.context, node, &look)) return;
         return self.write(&text, &font, box.style, &look);
     }
 
@@ -523,11 +527,11 @@ pub const Painter = struct {
                     const sigma = number(shadow.blur / 2);
                     try self.to.add(.layer, .{ .bounds = everywhere, .filters = try self.to.filtersOf(&.{.{ .kind = .blur, .numbers = .{ sigma, sigma } ++ @as([18]f32, @splat(0)) }}) });
                 }
-                try self.drawLetters(placed, &.{ .color = shadow.color }, .{ .x = shadow.x, .y = shadow.y });
+                try self.drawLetters(placed, &.{ .fill = .of(shadow.color) }, .{ .x = shadow.x, .y = shadow.y });
                 if (blurs) try self.to.pop();
             }
         }
-        if (look.color.alpha != 0 or look.stroke > 0) try self.drawLetters(placed, look, .{});
+        if (look.color.alpha != 0 or look.stroke > 0) try self.drawLetters(placed, &inkOf(look), .{});
         // CSS Text Decoration 3 2.1: "line-through ... drawn over text", and the others below it.
         try self.linesOf(look, text.lines, placed, font, true);
     }
@@ -614,18 +618,9 @@ pub const Painter = struct {
         return file.ligatureOf(ids[0..count]);
     }
 
-    fn drawLetters(self: *Painter, placed: []const Placed, look: *const platform.TextLook, by: platform.Point) Error!void {
-        var run: Run = .{ .painter = self, .look = look };
-        for (placed) |*letter| {
-            const x = letter.x + by.x;
-            const y = letter.y + by.y;
-            if (letter.font == null) {
-                try run.end();
-                try self.to.add(.fill_rect, .{ .rect = rectOf(.{ .x = x, .y = y - 0.8 * letter.size, .width = letter.size, .height = letter.size }), .paint = .of(look.color) });
-                continue;
-            }
-            try run.add(letter, .{ .id = letter.id, .x = number(x), .y = number(y) });
-        }
+    fn drawLetters(self: *Painter, placed: []const Placed, ink: *const Ink, by: platform.Point) Error!void {
+        var run: Run = .{ .painter = self, .ink = ink };
+        for (placed) |*letter| try run.addPlaced(letter, by);
         try run.end();
     }
 
@@ -705,20 +700,20 @@ pub const Painter = struct {
         var any = false;
         var x = from;
         for (0..gaps.len + 1) |i| {
-            const end = if (i == gaps.len) until else @min(until, gaps[i][0]);
+            const stop = if (i == gaps.len) until else @min(until, gaps[i][0]);
             defer if (i < gaps.len) {
                 x = @max(x, gaps[i][1]);
             };
             // (Less than a dot between two letters is none.)
-            if (end - x < @min(1, thick)) continue;
+            if (stop - x < @min(1, thick)) continue;
             any = true;
             if (is_even) {
-                try self.draw(line, x, end, top, thick);
+                try self.draw(line, x, stop, top, thick);
                 continue;
             }
             const high = 6 * thick;
             try self.to.moveTo(number(x), number(top - high));
-            for ([3][2]f64{ .{ end, top - high }, .{ end, top + high }, .{ x, top + high } }) |corner| try self.to.lineTo(number(corner[0]), number(corner[1]));
+            for ([3][2]f64{ .{ stop, top - high }, .{ stop, top + high }, .{ x, top + high } }) |corner| try self.to.lineTo(number(corner[0]), number(corner[1]));
             try self.to.close();
         }
         if (is_even) return;
@@ -804,7 +799,9 @@ pub const Painter = struct {
                     const glyph = its.file.glyphOf(character);
                     if (glyph != 0) return .{ .{ .font = its, .drawing = .{ .index = its.index, .slant = drawing.slant, .embolden = drawing.embolden } }, glyph };
                 }
-                return null;
+                // The frame that a font has for what it has not, so that somebody sees that there is a letter: all three browsers have one.
+                const its = try self.builtInFont(.dejavu_sans);
+                return .{ .{ .font = its, .drawing = .{ .index = its.index } }, 0 };
             },
         }
     }
@@ -908,15 +905,76 @@ pub const Painter = struct {
         return all.items;
     }
 
+    /// `platform.LetterWriter`, for a drawing in the page.
+    fn writeLetters(context: *anyopaque, style: *const platform.LayoutStyle, all: [*]const platform.LetterWriter.PlacedLetter, count: u32, ink: *const Ink) callconv(.c) bool {
+        const self: *Painter = @ptrCast(@alignCast(context));
+        self.writeEach(style, all[0..count], ink) catch return false;
+        return true;
+    }
+
+    fn writeEach(self: *Painter, style: *const platform.LayoutStyle, all: []const platform.LetterWriter.PlacedLetter, ink: *const Ink) Error!void {
+        const font: text_metrics.Font = .of(style);
+        var run: Run = .{ .painter = self, .ink = ink };
+        for (all) |*letter| {
+            const shown = letter.text.slice();
+            const turns = letter.turn != 0;
+            if (turns) {
+                try run.end();
+                try self.to.add(.transform, turnedAt(letter));
+            }
+            const x = if (turns) 0 else letter.x;
+            const y = if (turns) 0 else letter.y;
+            var at: usize = 0;
+            var width: f64 = 0;
+            while (at < shown.len) {
+                const from = at;
+                const character = text_metrics.decoded(shown, &at);
+                // (A mark stands where the letter before it ends.)
+                const row = [1]page_text.Drawn.Letter{.{ .character = character, .x = x + width, .y = y, .shown = shown[from..at], .begins_line = false }};
+                width += font.width(shown[from..at]);
+                var placed: std.ArrayList(Placed) = .empty;
+                try self.placeRow(&row, 0, &font, style, &.{}, &placed);
+                for (placed.items) |*one_of_them| try run.addPlaced(one_of_them, .{});
+            }
+            if (turns) {
+                try run.end();
+                try self.to.pop();
+            }
+        }
+        try run.end();
+    }
+
+    fn turnedAt(letter: *const platform.LetterWriter.PlacedLetter) dl.Matrix {
+        const way = std.math.degreesToRadians(letter.turn);
+        const c = number(@cos(way));
+        const s = number(@sin(way));
+        return .{ .a = c, .b = s, .c = -s, .d = c, .e = number(letter.x), .f = number(letter.y) };
+    }
+
+    const Ink = platform.LetterWriter.Ink;
+
+    fn inkOf(look: *const platform.TextLook) Ink {
+        return .{ .fill = .of(look.color), .stroke_width = look.stroke, .stroke = .of(look.stroke_color) };
+    }
+
     /// Letters beside one another that are one command: of one font, on one line.
     const Run = struct {
         painter: *Painter,
-        look: *const platform.TextLook,
+        ink: *const Ink,
         size: f64 = 0,
         line: usize = 0,
         font: Drawing = .{ .index = 0 },
         letters: std.ArrayList(dl.Builder.Glyph) = .empty,
         text: std.ArrayList(u8) = .empty,
+
+        fn addPlaced(self: *Run, letter: *const Placed, by: platform.Point) Error!void {
+            const x = letter.x + by.x;
+            const y = letter.y + by.y;
+            if (letter.font != null) return self.add(letter, .{ .id = letter.id, .x = number(x), .y = number(y) });
+            try self.end();
+            if (self.ink.fill.color.alpha == 0) return;
+            try self.painter.to.add(.fill_rect, .{ .rect = rectOf(.{ .x = x, .y = y - 0.8 * letter.size, .width = letter.size, .height = letter.size }), .paint = self.ink.fill });
+        }
 
         fn add(self: *Run, letter: *const Placed, glyph: dl.Builder.Glyph) Error!void {
             if (self.letters.items.len != 0 and (!std.meta.eql(letter.drawing, self.font) or letter.size != self.size or letter.line != self.line)) try self.end();
@@ -943,15 +1001,15 @@ pub const Painter = struct {
                 .size = number(self.size),
                 .glyphs = try to.glyphsOf(self.letters.items),
                 .text = try to.textOf(self.text.items),
-                .paint = .of(self.look.color),
+                .paint = self.ink.fill,
             };
-            if (self.look.color.alpha != 0) try to.add(.glyphs, run);
-            if (self.look.stroke > 0) {
-                var edge = run;
-                edge.outline = number(self.look.stroke);
-                edge.paint = .of(self.look.stroke_color);
-                try to.add(.glyphs, edge);
-            }
+            var edge = run;
+            edge.outline = number(self.ink.stroke_width);
+            edge.paint = self.ink.stroke;
+            const has_edge = edge.outline > 0 and edge.paint.color.alpha != 0;
+            if (has_edge and self.ink.stroke_first) try to.add(.glyphs, edge);
+            if (run.paint.color.alpha != 0) try to.add(.glyphs, run);
+            if (has_edge and !self.ink.stroke_first) try to.add(.glyphs, edge);
         }
     };
 };
