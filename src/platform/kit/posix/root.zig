@@ -36,6 +36,7 @@ pub const devtoolsAccept = devtools_transport.devtoolsAccept;
 pub const devtoolsRead = devtools_transport.devtoolsRead;
 pub const devtoolsReadOrWake = devtools_transport.devtoolsReadOrWake;
 pub const devtoolsWrite = devtools_transport.devtoolsWrite;
+pub const devtoolsWriteOrWake = devtools_transport.devtoolsWriteOrWake;
 pub const devtoolsShutdown = devtools_transport.devtoolsShutdown;
 pub const devtoolsClose = devtools_transport.devtoolsClose;
 pub const devtoolsCloseListener = devtools_transport.devtoolsCloseListener;

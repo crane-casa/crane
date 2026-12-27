@@ -41,6 +41,8 @@ A release and a nightly listen on the same default ports, so to run both at once
 
 A Chrome launcher's command line (`--remote-debugging-port`/`--remote-debugging-pipe` and Chrome's other switches, which Crane accepts and ignores) is served the way Chrome serves it, with no MCP listener, as Chrome has none (add an MCP switch, such as `--mcp-port=9223`, for one).
 
+A DevTools client gets all that it asks for, at its own pace. One that stops reading loses its connection once more than 256 MB of events wait for it. While more than 256 MB of answers wait for it, its next commands, a `Browser.close` too, are taken only when it reads on; SIGTERM and every other client still end the browser.
+
 ## Playwright and Puppeteer
 
 Connect to a running daemon:

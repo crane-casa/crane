@@ -131,6 +131,9 @@ pub const Options = struct {
     /// Browser.close, or the pipe's end: the embedder ends (the console
     /// exits, WebDriver ends its session). Called on the devtools thread.
     on_close: ?Callback = null,
+    /// How many bytes that a client did not ask for may wait for it (outbound.zig):
+    /// as many as Chrome keeps for a connection.
+    unread_limit: usize = 256 * 1024 * 1024,
 
     pub const Pipe = struct {
         read_fd: i32 = 3,
@@ -165,6 +168,13 @@ pub fn revisionOf(comptime commit: []const u8) []const u8 {
 /// How long the acceptor waits after a failed accept (out of descriptors)
 /// before it tries again.
 const accept_retry_ms: u32 = 200;
+
+/// How long the server's stop waits for its clients to take what is still on its
+/// way to them, a Browser.close's answer mostly. A client that does not read
+/// takes nothing, however long one waits (GitHub #1872: Browser.close and
+/// SIGTERM waited for ever). Chrome 160 waits for none: with 20 MB on their way
+/// it was gone after 0.1 s.
+const stop_linger_ms: i64 = 1000;
 
 /// The Chromium revision of the pinned protocol's Chrome (Chrome for
 /// Testing 157.0.8103.78, tag commit; specs/devtools-protocol/PIN.md): the
@@ -212,6 +222,9 @@ pub const Server = struct {
 
     // The devtools thread's own state.
     connections: std.ArrayList(*Connection) = .empty,
+    /// Those that the stop took off `connections`, whose writers may be at work
+    /// still (`stopThreads`): a reference each.
+    lingering: std.ArrayList(*Connection) = .empty,
     contexts: std.ArrayList(*targets.Context) = .empty,
     target_list: std.ArrayList(*targets.Target) = .empty,
     sessions: std.ArrayList(*targets.Session) = .empty,
@@ -478,12 +491,22 @@ pub const Server = struct {
         // reader and writer end; every task's reference is let go. Later
         // posts are dropped as they come (TaskSink.post).
         self.inbox.close();
-        // Readers and writers end once their connections are shut down.
+        // Readers and writers end once their connections are shut down: a
+        // writer does it itself when it has written all, and what is not
+        // written by then never will be.
+        const cut_at = platform.monotonicMillis() + stop_linger_ms;
+        var cut = false;
         while (true) {
             const live = self.live_threads.load(.acquire);
             if (live == 0) break;
+            if (!cut and platform.monotonicMillis() >= cut_at) {
+                cut = true;
+                for (self.lingering.items) |connection| connection.shutdown();
+            }
             futexIo().futexWaitTimeout(u32, &self.live_threads.raw, live, .{ .duration = .{ .raw = .fromMilliseconds(50), .clock = .awake } }) catch {};
         }
+        for (self.lingering.items) |connection| connection.release();
+        self.lingering.clearAndFree(self.allocator);
         self.closed.store(1, .release);
         futexIo().futexWake(u32, &self.closed.raw, std.math.maxInt(u32));
     }
@@ -1914,14 +1937,9 @@ pub const Server = struct {
     /// Devtools thread: a connection ended. Its sessions detach, and the
     /// contexts it made with disposeOnDetach are disposed.
     fn connectionClosed(self: *Server, connection: *Connection) void {
-        while (self.lastSessionWhere(connection.id, sessionOfConnection)) |s| self.detach(s, false);
-        for (self.contexts.items) |c| {
-            if (c.dispose_with == connection.id) self.disposeContext(c);
-        }
-        connection.implicit_session = null;
+        self.letGoOf(connection);
         connection.outbound.close();
         connection.shutdown();
-        self.updatePopupHolds();
         for (self.connections.items, 0..) |c, at| if (c == connection) {
             _ = self.connections.orderedRemove(at);
             connection.release();
@@ -1930,6 +1948,32 @@ pub const Server = struct {
         // Chrome: the pipe's end ends the browser (DevToolsPipeHandler's
         // read thread reaching EOF shuts it down).
         if (connection.transport == .pipe) self.requestClose();
+    }
+
+    /// What `connection` has of the browser ends: its sessions, and with them
+    /// their breakpoints and the requests they hold, and the contexts that are
+    /// disposed with it. Nothing that comes from it is heard any more
+    /// (`handleMessage`).
+    fn letGoOf(self: *Server, connection: *Connection) void {
+        while (self.lastSessionWhere(connection.id, sessionOfConnection)) |s| self.detach(s, false);
+        for (self.contexts.items) |c| {
+            if (c.dispose_with == connection.id) self.disposeContext(c);
+        }
+        connection.implicit_session = null;
+        self.updatePopupHolds();
+    }
+
+    /// Devtools thread: `connection`'s client has stopped reading, and what
+    /// waited for it is gone (outbound.zig). The browser, its pages and its
+    /// other clients go on without it. The connection itself stays until the
+    /// client ends it or reads again: a WebSocket's is told why then, a pipe's
+    /// finds its end. The browser ends when a pipe's client closes it, as ever.
+    ///
+    /// Chrome 160 keeps every message for a pipe's client, without any end
+    /// (3.4 GB after ten seconds of a page that logs), and drops a WebSocket's.
+    fn connectionOverrun(self: *Server, connection: *Connection) void {
+        log.warn("devtools: a client does not read what it is sent, and over {d} MB wait for it: its connection is over", .{self.options.unread_limit >> 20});
+        self.letGoOf(connection);
     }
 
     // ------------------------------------------------------------------
@@ -3162,6 +3206,20 @@ const MessageTask = struct {
     }
 };
 
+const OverrunTask = struct {
+    connection: *Connection,
+
+    fn run(self: *OverrunTask, server: *Server) void {
+        defer self.connection.release();
+        for (server.connections.items) |c| if (c == self.connection) return server.connectionOverrun(self.connection);
+    }
+
+    pub fn drop(self: *OverrunTask, allocator: Allocator) void {
+        _ = allocator;
+        self.connection.release();
+    }
+};
+
 const ClosedTask = struct {
     connection: *Connection,
 
@@ -3251,11 +3309,16 @@ fn closeConnectionForStop(server: *Server, connection: *Connection) void {
     while (server.lastSessionWhere(connection.id, Server.sessionOfConnection)) |s| server.detach(s, false);
     connection.implicit_session = null;
     // The writer writes what is queued (a Browser.close reply) and then
-    // shuts the connection, which ends the reader.
-    connection.outbound.finish();
+    // shuts the connection, which ends the reader; `stopThreads` shuts it
+    // where the client does not take it. One that does not read has nothing
+    // to wait for.
+    if (connection.outbound.isOver()) connection.shutdown() else connection.outbound.finish();
     for (server.connections.items, 0..) |c, at| if (c == connection) {
         _ = server.connections.orderedRemove(at);
-        connection.release();
+        server.lingering.append(server.allocator, connection) catch {
+            connection.shutdown();
+            connection.release();
+        };
         break;
     };
 }
@@ -3379,11 +3442,13 @@ pub const Connection = struct {
     /// `shutdown` ran: the connection has ended. The pipe's reader ends when
     /// it sees this - shutdown(2) does nothing to a pipe, so a client that
     /// keeps its end open would otherwise hold the reader, and Server.stop
-    /// with it, for ever; `read_wake` ends its wait.
+    /// with it, for ever; `pipe_wake` ends its wait.
     shut: std.atomic.Value(bool) = .init(false),
-    /// A pipe's: what `shutdown` wakes the reader's wait with (it has no
-    /// timeout). Null for a socket, whose shutdown ends a blocked read.
-    read_wake: ?platform.DevtoolsWake = null,
+    /// A pipe's: what `shutdown` wakes the reader's and the writer's wait with
+    /// (they have no timeout). Null for a socket, whose shutdown ends both.
+    pipe_wake: ?platform.DevtoolsWake = null,
+    /// The writer's: it has closed a pipe's writing end, for the client to find.
+    write_end_closed: bool = false,
     /// The devtools thread's: the connection's own session (no sessionId).
     implicit_session: ?*targets.Session = null,
 
@@ -3401,18 +3466,23 @@ pub const Connection = struct {
     fn create(server: *Server, transport: Transport) !*Connection {
         const self = try server.allocator.create(Connection);
         errdefer server.allocator.destroy(self);
-        const read_wake: ?platform.DevtoolsWake = switch (transport) {
+        const pipe_wake: ?platform.DevtoolsWake = switch (transport) {
             .socket, .local => null,
             .pipe => try platform.devtoolsWakeNew(),
         };
-        errdefer if (read_wake) |w| platform.devtoolsWakeClose(w);
+        errdefer if (pipe_wake) |w| platform.devtoolsWakeClose(w);
         self.* = .{
             .server = server,
             .id = @atomicRmw(u32, &server.next_connection_id, .Add, 1, .monotonic),
             .transport = transport,
             .outbound = try outbound.Outbound.create(server.allocator),
-            .read_wake = read_wake,
+            .pipe_wake = pipe_wake,
         };
+        // The in-process client's queue is emptied by its watcher.
+        if (transport != .local) {
+            self.outbound.limit = server.options.unread_limit;
+            self.outbound.on_overrun = .{ .context = self, .ring = overrun };
+        }
         return self;
     }
 
@@ -3427,26 +3497,31 @@ pub const Connection = struct {
             .socket => |s| platform.devtoolsClose(s),
             .pipe => |p| {
                 platform.devtoolsClose(p.read);
-                platform.devtoolsClose(p.write);
+                if (!self.write_end_closed) platform.devtoolsClose(p.write);
             },
             .local => {},
         }
-        if (self.read_wake) |w| platform.devtoolsWakeClose(w);
+        if (self.pipe_wake) |w| platform.devtoolsWakeClose(w);
         self.outbound.release();
         self.server.allocator.destroy(self);
     }
 
-    /// End both directions: a socket's reader's read returns 0; a pipe's
-    /// reader's wait is woken and it sees `shut`.
+    /// Outbound.on_overrun, on the thread whose message found no room. The writer
+    /// holds the connection: it ends only after `close`,
+    /// which waits for this.
+    fn overrun(context: *anyopaque) void {
+        const self: *Connection = @ptrCast(@alignCast(context));
+        _ = self.server.postTask(OverrunTask, .{ .connection = self.retain() });
+    }
+
+    /// End both directions: a socket's reader's read returns 0 and its writer's
+    /// write fails; a pipe's waits are woken, and its descriptors close with
+    /// the connection.
     fn shutdown(self: *Connection) void {
         self.shut.store(true, .release);
-        if (self.read_wake) |w| platform.devtoolsWake(w);
         switch (self.transport) {
             .socket => |s| platform.devtoolsShutdown(s),
-            .pipe => |p| {
-                platform.devtoolsShutdown(p.read);
-                platform.devtoolsShutdown(p.write);
-            },
+            .pipe => platform.devtoolsWake(self.pipe_wake.?),
             // The client sees the outbound closed (`LocalLink.receive`).
             .local => {},
         }
@@ -3556,6 +3631,7 @@ pub const Connection = struct {
             while (decoder.next() catch return) |event| {
                 switch (event) {
                     .text => |text| {
+                        if (!self.outbound.waitForRoom()) return self.drain();
                         const owned_text = allocator.dupe(u8, text) catch return;
                         if (!self.server.postTask(MessageTask, .{ .connection = self.retain(), .text = owned_text })) return;
                     },
@@ -3606,7 +3682,7 @@ pub const Connection = struct {
     /// its join is a CONTINUE_ON_SHUTDOWN pool task. Crane's reader points
     /// at its server, which Server.stop frees once its readers end, so it
     /// may not be left behind: its wait (no timeout) is woken by `shutdown`
-    /// (`read_wake`) and it checks `shut` - the reader ends at the
+    /// (`pipe_wake`) and it checks `shut` - the reader ends at the
     /// connection's end, whatever the client does with its descriptors.
     fn readPipe(self: *Connection) void {
         const allocator = self.server.allocator;
@@ -3616,12 +3692,18 @@ pub const Connection = struct {
         while (true) {
             if (self.shut.load(.acquire)) return;
             // Null: `shutdown` woke the wait.
-            const n = (platform.devtoolsReadOrWake(self.readStream(), &chunk, self.read_wake.?) catch return) orelse return;
+            const n = (platform.devtoolsReadOrWake(self.readStream(), &chunk, self.pipe_wake.?) catch return) orelse return;
             if (n == 0) return;
             var rest = chunk[0..n];
             while (std.mem.indexOfScalar(u8, rest, 0)) |end| {
                 pending.appendSlice(allocator, rest[0..end]) catch return;
                 const message = pending.toOwnedSlice(allocator) catch return;
+                if (!self.outbound.waitForRoom()) {
+                    // Nothing more is heard of the client but its pipe's end.
+                    allocator.free(message);
+                    while ((platform.devtoolsReadOrWake(self.readStream(), &chunk, self.pipe_wake.?) catch return) orelse return != 0) {}
+                    return;
+                }
                 if (!self.server.postTask(MessageTask, .{ .connection = self.retain(), .text = message })) return;
                 rest = rest[end + 1 ..];
             }
@@ -3640,45 +3722,83 @@ pub const Connection = struct {
             threadEndedOn(server);
         }
         const allocator = self.server.allocator;
-        var items: std.ArrayList(outbound.Item) = .empty;
-        defer items.deinit(allocator);
-        while (true) {
-            self.outbound.wait(null);
-            items.clearRetainingCapacity();
-            const state = self.outbound.takeAll(&items) catch continue;
-            var failed = false;
-            for (items.items) |item| {
+        while (true) switch (self.outbound.next()) {
+            .item => |item| {
                 defer allocator.free(item.bytes);
-                if (failed or state.closed) continue;
-                self.write(item) catch {
-                    failed = true;
-                };
-            }
-            if (failed or state.closed or (state.finishing and items.items.len == 0)) break;
-            if (state.finishing) continue;
-        }
+                self.write(item) catch break;
+            },
+            .ended => break,
+            .overrun => {
+                // The client has read as far as here, so it reads again.
+                self.sayUnread() catch break;
+                if (self.transport != .pipe) break;
+                // Its own end is what it finds. The reader waits for the
+                // client's, with which the browser ends.
+                platform.devtoolsClose(self.transport.pipe.write);
+                self.write_end_closed = true;
+                self.outbound.close();
+                return;
+            },
+        };
         // The writer is done: so is the connection.
         self.outbound.close();
         self.shutdown();
     }
 
+    /// RFC 6455 7.4.1's 1008: the client did what this server does not take.
+    fn sayUnread(self: *Connection) !void {
+        if (self.mode.load(.acquire) != .websocket) return;
+        var buffer: [ws.max_close_reason]u8 = undefined;
+        const reason = std.fmt.bufPrint(&buffer, "This client does not read what it is sent: over {d} MB waited for it", .{self.server.options.unread_limit >> 20}) catch |err| invariant.unexpected(err, @src());
+        const frame = try ws.encodeCloseFor(self.server.allocator, .policy_violation, reason);
+        defer self.server.allocator.free(frame);
+        try self.put(frame);
+    }
+
     fn write(self: *Connection, item: outbound.Item) !void {
-        const stream = self.writeStream();
+        const allocator = self.server.allocator;
         switch (item.kind) {
-            .raw => try platform.devtoolsWrite(stream, .from(item.bytes)),
+            .raw => try self.put(item.bytes),
             .message => switch (self.mode.load(.acquire)) {
-                .websocket => {
-                    const frame = try ws.encodeFrame(self.server.allocator, .text, item.bytes);
-                    defer self.server.allocator.free(frame);
-                    try platform.devtoolsWrite(stream, .from(frame));
+                .websocket => if (item.bytes.len <= piece_bytes) {
+                    const frame = try ws.encodeFrame(allocator, .text, item.bytes);
+                    defer allocator.free(frame);
+                    try self.put(frame);
+                } else {
+                    // Without a second copy of what may be large.
+                    var head: [ws.max_head_bytes]u8 = undefined;
+                    try self.put(ws.encodeHead(&head, .text, item.bytes.len));
+                    try self.put(item.bytes);
                 },
-                .pipe => {
-                    try platform.devtoolsWrite(stream, .from(item.bytes));
-                    try platform.devtoolsWrite(stream, .from("\x00"));
+                .pipe => if (item.bytes.len <= piece_bytes) {
+                    const whole = try std.mem.concat(allocator, u8, &.{ item.bytes, "\x00" });
+                    defer allocator.free(whole);
+                    try self.put(whole);
+                } else {
+                    try self.put(item.bytes);
+                    try self.put("\x00");
                 },
                 // A message before an upgrade completed: nothing to send it on.
                 .http => {},
             },
+        }
+    }
+
+    /// What is written at a time: a stop, and a pipe's end, are seen between two.
+    const piece_bytes = 64 * 1024;
+
+    /// Write all of `bytes`, however long the client takes to read them.
+    /// error.Shut: the connection has ended meanwhile.
+    fn put(self: *Connection, bytes: []const u8) !void {
+        const stream = self.writeStream();
+        var rest = bytes;
+        while (rest.len > 0) {
+            if (self.shut.load(.acquire)) return error.Shut;
+            const piece = rest[0..@min(rest.len, piece_bytes)];
+            if (self.pipe_wake) |wake| {
+                if (!try platform.devtoolsWriteOrWake(stream, .from(piece), wake)) return error.Shut;
+            } else try platform.devtoolsWrite(stream, .from(piece));
+            rest = rest[piece.len..];
         }
     }
 };

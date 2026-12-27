@@ -5397,8 +5397,8 @@ pub inline fn releaseAddressSpace(range: AddressRange) void {
 // 4 writes). Blocking calls, made from the remote end's own threads, never
 // from a Browser thread: a connection's reader blocks in `devtoolsRead`, its
 // writer in `devtoolsWrite`, and `devtoolsShutdown` from another thread ends
-// a blocked read of a socket (the connection's end); the acceptor and a pipe's
-// reader wait on their descriptor and a `DevtoolsWake` together, with no
+// both on a socket (the connection's end); the acceptor and a pipe's reader
+// and writer wait on their descriptor and a `DevtoolsWake` together, with no
 // timeout, so an idle remote end makes no syscalls and the waker (the
 // server's stop, the connection's end) ends the wait - Chrome's
 // DevToolsHttpHandler waits on its IO thread's message loop, whose socket
@@ -5425,7 +5425,8 @@ pub const DevtoolsPipe = extern struct {
     write: DevtoolsStream,
 };
 
-/// What ends a wait of `devtoolsAccept` or `devtoolsReadOrWake` from another
+/// What ends a wait of `devtoolsAccept`, `devtoolsReadOrWake` or
+/// `devtoolsWriteOrWake` from another
 /// thread: once `devtoolsWake` was called on it, every wait on it returns at
 /// once (it stays woken). OWNED until `devtoolsWakeClose`. Its descriptors
 /// are the platform's.
@@ -5493,8 +5494,17 @@ pub inline fn devtoolsWrite(stream: DevtoolsStream, bytes: Bytes) Error!void {
     return impl.devtoolsWrite(stream, bytes);
 }
 
+/// `devtoolsWrite` that never waits once `wake` is woken: false when it would
+/// have to, and some of `bytes` may have gone then. For a pipe, whose client
+/// may never read again (GitHub #1872): `devtoolsShutdown` ends a write blocked
+/// on a socket, and nothing ends one blocked on a pipe.
+pub inline fn devtoolsWriteOrWake(stream: DevtoolsStream, bytes: Bytes, wake: DevtoolsWake) Error!bool {
+    comptime gate(.devtools_transport, "devtoolsWriteOrWake");
+    return impl.devtoolsWriteOrWake(stream, bytes, wake);
+}
+
 /// End both directions of `stream` without releasing it: a read blocked in
-/// another thread returns 0. Any thread.
+/// another thread returns 0, a write fails. Any thread.
 pub inline fn devtoolsShutdown(stream: DevtoolsStream) void {
     comptime gate(.devtools_transport, "devtoolsShutdown");
     return impl.devtoolsShutdown(stream);

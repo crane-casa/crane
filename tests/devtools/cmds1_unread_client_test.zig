@@ -159,10 +159,12 @@ const Pipes = struct {
     to_server: [2]std.c.fd_t,
     from_server: [2]std.c.fd_t,
 
-    /// Real pipes, which shutdown(2) does nothing to.
-    fn open() !Pipes {
+    /// Pipes, which shutdown(2) does nothing to, or a pair of sockets for each, as Node gives them to a child.
+    fn open(kind: enum { pipe, sockets }) !Pipes {
         var self: Pipes = undefined;
-        if (std.c.pipe(&self.to_server) != 0 or std.c.pipe(&self.from_server) != 0) return error.PipeFailed;
+        for ([_]*[2]std.c.fd_t{ &self.to_server, &self.from_server }) |ends| {
+            if (0 != if (kind == .pipe) std.c.pipe(ends) else std.c.socketpair(std.c.AF.UNIX, std.c.SOCK.STREAM, 0, ends)) return error.PipeFailed;
+        }
         return self;
     }
 
@@ -176,7 +178,7 @@ const Pipes = struct {
 };
 
 test "a pipe's client that does not read finds the pipe's end; the browser goes on until the client closes its own" {
-    const pipes: Pipes = try .open();
+    const pipes: Pipes = try .open(.pipe);
     var fx: events.Fixture = .{ .unread_limit = limit, .pipe = pipes.servers() };
     try fx.start(.{}, &pages);
     defer fx.stop();
@@ -206,7 +208,7 @@ fn stopServer(server: *devtools.Server, stopped: *std.atomic.Value(bool)) void {
     stopped.store(true, .release);
 }
 
-fn expectStops(comptime transport: enum { socket, pipe }) !void {
+fn expectStops(comptime transport: enum { socket, pipe, pipe_of_sockets }) !void {
     var gpa: LeakChecked = .init;
     defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
     const allocator = gpa.allocator();
@@ -216,7 +218,11 @@ fn expectStops(comptime transport: enum { socket, pipe }) !void {
     const host = try browser.BrowserHost.start(allocator, .{});
     defer host.stop();
     _ = try host.createTab(.{});
-    const pipes: ?Pipes = if (transport == .pipe) try .open() else null;
+    const pipes: ?Pipes = switch (transport) {
+        .socket => null,
+        .pipe => try .open(.pipe),
+        .pipe_of_sockets => try .open(.sockets),
+    };
     const server = try devtools.Server.start(allocator, .{ .port = 0, .pipe = if (pipes) |p| p.servers() else null, .default_host = host });
     const path = try std.fmt.allocPrint(arena, "/devtools/browser/{s}", .{server.browser_id.slice()});
     const reads = try cdp.Client.openWebSocket(allocator, server.port, path, null);
@@ -247,6 +253,7 @@ fn expectStops(comptime transport: enum { socket, pipe }) !void {
 test "the browser's end does not wait for a client that does not read" {
     try expectStops(.socket);
     try expectStops(.pipe);
+    try expectStops(.pipe_of_sockets);
 }
 
 test "an MCP client over stdio that does not read its answer holds up no end either" {
