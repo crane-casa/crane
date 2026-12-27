@@ -319,7 +319,8 @@ const ByteRange = struct { start: usize, end: usize };
 
 /// LayoutStyle's bytes that hold fields, in order, the touching ones
 /// merged: everything but its padding, and `steps`, `grid`, `placement` and `pictures`,
-/// each a place and no value.
+/// each a place and no value. (`fonts` is both: other fonts are at another place, and those
+/// that a style keeps stay where they are.)
 const value_ranges = ranges: {
     @setEvalBranchQuota(100_000);
     var found: [512]ByteRange = undefined;
@@ -346,11 +347,18 @@ const values_size = size: {
     break :size size;
 };
 
+/// Whether an optional field of a LayoutStyle, the address of something, is a value itself: whoever adds one says it here.
+fn isValue(comptime name: []const u8) bool {
+    for ([_][]const u8{ "steps", "grid", "placement", "pictures" }) |place| if (std.mem.eql(u8, name, place)) return false;
+    if (std.mem.eql(u8, name, "fonts")) return true;
+    @compileError("LayoutStyle." ++ name ++ ": are two styles the same where it is at another place? (style.zig sameStyle, hashStyle)");
+}
+
 fn addRanges(comptime T: type, comptime base: usize, comptime found: *[512]ByteRange, comptime count: *usize) void {
     switch (@typeInfo(T)) {
         .@"struct" => |info| {
             inline for (info.field_names) |name| {
-                if (T == LayoutStyle) if (@typeInfo(@FieldType(T, name)) == .optional) continue;
+                if (T == LayoutStyle and @typeInfo(@FieldType(T, name)) == .optional and !isValue(name)) continue;
                 addRanges(@FieldType(T, name), base + @offsetOf(T, name), found, count);
             }
         },
@@ -412,6 +420,14 @@ test "equal computed values are the same style whatever their padding bytes; any
     var d = a;
     d.picker_open = true;
     try testing.expect(!sameStyle(&a, &d));
+    // Other fonts of the page's own are another style, though all else is as it was: a layout keeps the ones that it has, so no others are at their place.
+    var fonts: [2]platform.LayoutFonts = undefined;
+    var e = a;
+    e.fonts = &fonts[0];
+    var f = e;
+    try testing.expect(sameStyle(&e, &f) and !sameStyle(&a, &e));
+    f.fonts = &fonts[1];
+    try testing.expect(!sameStyle(&e, &f));
 }
 
 test "a calculation is worked out against its basis, and no number is 0" {
