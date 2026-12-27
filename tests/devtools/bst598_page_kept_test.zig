@@ -104,6 +104,25 @@ test "what a page did to its tab's history in its last moment is there in the ta
     try testing.expectEqualStrings("first 3", try page.evaluate("history.state?.turn + ' ' + history.length"));
 }
 
+test "a tab that has gone nowhere yet is loaded again as any other" {
+    if (!ends.supported) return error.SkipZigTest;
+    var two: ends.Two = .{};
+    try two.start();
+    defer two.stop();
+    var page = try two.connect();
+    defer page.close();
+    page.target = (try page.rec.result(try page.rec.send("Target.createTarget", "{\"url\":\"about:blank\"}", ""))).object.get("targetId").?.string;
+    page.session = try page.attach();
+    _ = try page.call("Page.enable", "{}");
+    var from = page.rec.log.items.len;
+    @import("platform").killPageProcess(try two.processOf(page.target));
+    _ = try page.untilEnded(from);
+    from = page.rec.log.items.len;
+    _ = try page.call("Page.reload", "{}");
+    _ = try page.rec.awaitEvent("Page.frameNavigated", page.session, from, &.{.{ .path = "params.frame.url", .equals = "about:blank" }});
+    _ = try page.rec.awaitEvent("Page.loadEventFired", page.session, from, &.{});
+}
+
 test "a popup that its opener can reach shares its process: both end, and each is heard of" {
     if (!ends.supported) return error.SkipZigTest;
     var two: ends.Two = .{};
