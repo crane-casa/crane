@@ -1376,6 +1376,7 @@ fn explanationOf(reason: @import("html").navigation.not_restored_reasons.Reason)
         .serviceworker_unregistered => .{ .type = .Circumstantial, .reason = .ServiceWorkerUnregistration },
         .non_trivial_browsing_context_group => .{ .type = .Circumstantial, .reason = .RelatedActiveContentsExist },
         .request_method_not_get => .{ .type = .Circumstantial, .reason = .HTTPMethodNotGET },
+        .response_cache_control_no_store => .{ .type = .Circumstantial, .reason = .MainResourceHasCacheControlNoStore },
         .response_scheme_not_http_or_https => .{ .type = .Circumstantial, .reason = .SchemeNotHTTPOrHTTPS },
         .cache_disabled => .{ .type = .Circumstantial, .reason = .BackForwardCacheDisabled },
         .cache_limit => .{ .type = .Circumstantial, .reason = .CacheLimit },
