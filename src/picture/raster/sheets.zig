@@ -44,24 +44,9 @@ pub const Layer = struct {
     matrix: Matrix,
 };
 
-pub const Reach = struct { across: i32 = 0, down: i32 = 0 };
-
-/// From how far away filters bring something in.
-pub fn reachOf(filters: []const dl.Filter, matrix: *const Matrix) Reach {
-    const scales = matrix.scales();
-    var out: Reach = .{};
-    for (filters) |*one| {
-        const n = &one.numbers;
-        switch (one.kind) {
-            .blur => out = .{ .across = out.across +| blurs.reachOf(n[0] * scales.x), .down = out.down +| blurs.reachOf(n[1] * scales.y) },
-            .drop_shadow => {
-                const by = offsetOf(one, matrix);
-                out = .{ .across = out.across +| blurs.reachOf(n[2] * scales.x) +| @as(i32, @intCast(@abs(by[0]))), .down = out.down +| blurs.reachOf(n[2] * scales.y) +| @as(i32, @intCast(@abs(by[1]))) };
-            },
-            else => {},
-        }
-    }
-    return out;
+/// How wide the bell of a filter is in pixels.
+fn sigmaOf(number: f32, scale: f64) f64 {
+    return @min(number * scale, blurs.widest);
 }
 
 /// How far right and down the shadow of a sheet falls, in whole pixels.
@@ -72,50 +57,122 @@ fn offsetOf(one: *const dl.Filter, matrix: *const Matrix) [2]i32 {
     return .{ geometry.whole(@round(m[0] * x + m[1] * y)), geometry.whole(@round(m[3] * x + m[4] * y)) };
 }
 
-/// Does `filters` to a sheet, one after the other. What they would put outside of it is lost: it has room for that already (`reachOf`).
-pub fn filter(allocator: Allocator, sheet: *Sheet, filters: []const dl.Filter, matrix: *const Matrix) Allocator.Error!void {
-    const reach = reachOf(filters, matrix);
-    // A matrix that makes a colour of nothing does so everywhere; else what is empty stays so, as far as nothing comes there.
-    const box = if (colorsNothing(filters)) sheet.box else usedOf(sheet).wider(reach.across, reach.down).within(sheet.box);
-    if (box.isEmpty()) return;
-    const width = box.width();
-    const height = box.height();
-    const data = try allocator.alloc(Exact, width * height);
-    defer allocator.free(data);
-    for (0..height) |y| for (data[y * width ..][0..width], sheet.row(box.top + @as(i32, @intCast(y)), box.left, box.right)) |*to, pixel| {
-        to.* = pixels.exact(pixel);
-    };
+/// Which pixels of a sheet are asked for, so that `filters` make what is in `out` of them.
+pub fn neededFor(filters: []const dl.Filter, matrix: *const Matrix, out: Box) Box {
+    var box = out;
+    var i = filters.len;
+    while (i > 0) {
+        i -= 1;
+        box = neededForOne(&filters[i], matrix, box);
+    }
+    return box;
+}
+
+fn neededForOne(one: *const dl.Filter, matrix: *const Matrix, out: Box) Box {
     const scales = matrix.scales();
-    for (filters) |*one| switch (one.kind) {
-        .blur => try blurs.blur(Exact, allocator, data, width, height, one.numbers[0] * scales.x, one.numbers[1] * scales.y),
-        .color_matrix => for (data) |*color| {
-            color.* = colored(&one.numbers, color.*);
-        },
-        .drop_shadow => {
-            const n = &one.numbers;
-            const dark = pixels.multiplied(.{ .red = n[4], .green = n[5], .blue = n[6], .alpha = n[7] });
+    const n = &one.numbers;
+    return switch (one.kind) {
+        .blur => out.wider(blurs.reachOf(sigmaOf(n[0], scales.x)), blurs.reachOf(sigmaOf(n[1], scales.y))),
+        .drop_shadow => blk: {
             const by = offsetOf(one, matrix);
-            const under = try allocator.alloc(f32, data.len);
-            defer allocator.free(under);
-            for (0..height) |y| for (0..width) |x| {
-                const from_x = @as(i64, @intCast(x)) - by[0];
-                const from_y = @as(i64, @intCast(y)) - by[1];
-                const is_there = from_x >= 0 and from_y >= 0 and from_x < width and from_y < height;
-                under[y * width + x] = if (is_there) data[@as(usize, @intCast(from_y)) * width + @as(usize, @intCast(from_x))][3] else 0;
-            };
-            try blurs.blur(f32, allocator, under, width, height, n[2] * scales.x, n[2] * scales.y);
-            for (data, under) |*to, amount| to.* += dark * @as(Exact, @splat(amount * (1 - to.*[3])));
+            break :blk out.with(out.moved(-by[0], -by[1]).wider(blurs.reachOf(sigmaOf(n[2], scales.x)), blurs.reachOf(sigmaOf(n[2], scales.y))));
         },
-        _ => {},
-    };
-    for (0..height) |y| for (data[y * width ..][0..width], sheet.row(box.top + @as(i32, @intCast(y)), box.left, box.right)) |color, *to| {
-        to.* = pixels.rounded(color);
+        else => out,
     };
 }
 
-fn colorsNothing(filters: []const dl.Filter) bool {
-    for (filters) |*one| if (one.kind == .color_matrix and one.numbers[19] > 0) return true;
-    return false;
+/// Pixels as the filters count with them.
+const Plane = struct {
+    box: Box,
+    data: []Exact,
+
+    fn init(allocator: Allocator, box: Box) Allocator.Error!Plane {
+        const data = try allocator.alloc(Exact, box.width() * box.height());
+        @memset(data, @splat(0));
+        return .{ .box = box, .data = data };
+    }
+
+    fn row(self: *const Plane, y: i32, from: i32, to: i32) []Exact {
+        const width = self.box.width();
+        return self.data[@as(usize, @intCast(y - self.box.top)) * width ..][@intCast(from - self.box.left)..@intCast(to - self.box.left)];
+    }
+
+    /// Those of its pixels that are in `box`, and nothing around them.
+    fn on(self: *const Plane, allocator: Allocator, box: Box) Allocator.Error!Plane {
+        const out: Plane = try .init(allocator, box);
+        const both = box.within(self.box);
+        var y = both.top;
+        while (y < both.bottom) : (y += 1) @memcpy(out.row(y, both.left, both.right), self.row(y, both.left, both.right));
+        return out;
+    }
+};
+
+/// What `filters`, one after the other, make of a sheet: those pixels in `out` that they put something on. They are the caller's.
+pub fn filtered(allocator: Allocator, sheet: *const Sheet, filters: []const dl.Filter, matrix: *const Matrix, out: Box) Allocator.Error!Sheet {
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    const scales = matrix.scales();
+    var now: Plane = try .init(scratch, usedOf(sheet).within(neededFor(filters, matrix, out)));
+    {
+        var y = now.box.top;
+        while (y < now.box.bottom) : (y += 1) for (now.row(y, now.box.left, now.box.right), sheet.row(y, now.box.left, now.box.right)) |*to, pixel| {
+            to.* = pixels.exact(pixel);
+        };
+    }
+    for (filters, 1..) |*one, next| {
+        // What those that come after it need of what this one makes.
+        const needed = neededFor(filters[next..], matrix, out);
+        const n = &one.numbers;
+        switch (one.kind) {
+            .blur => {
+                const across = sigmaOf(n[0], scales.x);
+                const down = sigmaOf(n[1], scales.y);
+                const reach = [2]i32{ blurs.reachOf(across), blurs.reachOf(down) };
+                now = try now.on(scratch, now.box.wider(reach[0], reach[1]).within(needed.wider(reach[0], reach[1])));
+                try blurs.blur(Exact, allocator, now.data, now.box.width(), now.box.height(), across, down);
+            },
+            .color_matrix => {
+                // One that makes a colour of nothing does so everywhere.
+                if (n[19] > 0) now = try now.on(scratch, needed);
+                for (now.data) |*color| color.* = colored(n, color.*);
+            },
+            .drop_shadow => {
+                const across = sigmaOf(n[2], scales.x);
+                const down = sigmaOf(n[2], scales.y);
+                const by = offsetOf(one, matrix);
+                const wide = blurs.reachOf(across);
+                const high = blurs.reachOf(down);
+                const box = now.box.moved(by[0], by[1]).wider(wide, high).within(needed.wider(wide, high));
+                const dark = pixels.multiplied(.{ .red = n[4], .green = n[5], .blue = n[6], .alpha = n[7] });
+                const amounts = try allocator.alloc(f32, box.width() * box.height());
+                defer allocator.free(amounts);
+                @memset(amounts, 0);
+                const there = now.box.moved(by[0], by[1]).within(box);
+                var y = there.top;
+                while (y < there.bottom) : (y += 1) {
+                    const own = amounts[@as(usize, @intCast(y - box.top)) * box.width() + @as(usize, @intCast(there.left - box.left)) ..][0..there.width()];
+                    for (own, now.row(y - by[1], there.left - by[0], there.right - by[0])) |*to, color| to.* = color[3];
+                }
+                try blurs.blur(f32, allocator, amounts, box.width(), box.height(), across, down);
+                now = try now.on(scratch, now.box.with(box).within(needed));
+                const seen = box.within(now.box);
+                y = seen.top;
+                while (y < seen.bottom) : (y += 1) {
+                    const own = amounts[@as(usize, @intCast(y - box.top)) * box.width() + @as(usize, @intCast(seen.left - box.left)) ..][0..seen.width()];
+                    for (now.row(y, seen.left, seen.right), own) |*to, amount| to.* += dark * @as(Exact, @splat(amount * (1 - to.*[3])));
+                }
+            },
+            _ => {},
+        }
+    }
+    const box = now.box.within(out);
+    const own: Sheet = .{ .box = box, .pixels = try pixels.alloc(allocator, box.width() * box.height()) };
+    var y = box.top;
+    while (y < box.bottom) : (y += 1) for (own.row(y, box.left, box.right), now.row(y, box.left, box.right)) |*to, color| {
+        to.* = pixels.rounded(color);
+    };
+    return own;
 }
 
 fn colored(numbers: *const [20]f32, color: Exact) Exact {
@@ -150,14 +207,13 @@ fn usedOf(sheet: *const Sheet) Box {
     return if (out.isEmpty()) .{} else out;
 }
 
-/// What is under a sheet, as its backdrop filters make it: what they do to it and to what is around it, as far as they reach.
+/// What is under a sheet, as its backdrop filters make it, in `box`.
 pub fn behind(allocator: Allocator, under: *const Sheet, filters: []const dl.Filter, matrix: *const Matrix, box: Box) Allocator.Error!Sheet {
-    const reach = reachOf(filters, matrix);
-    const wide = box.wider(reach.across, reach.down).within(under.box);
-    var out: Sheet = .{ .box = wide, .pixels = try pixels.alloc(allocator, wide.width() * wide.height()) };
-    errdefer allocator.free(out.pixels);
-    var y = wide.top;
-    while (y < wide.bottom) : (y += 1) @memcpy(out.row(y, wide.left, wide.right), under.row(y, wide.left, wide.right));
-    try filter(allocator, &out, filters, matrix);
+    const made = try filtered(allocator, under, filters, matrix, box);
+    defer allocator.free(made.pixels);
+    const out: Sheet = .{ .box = box, .pixels = try pixels.alloc(allocator, box.width() * box.height()) };
+    pixels.set(out.pixels, 0);
+    var y = made.box.top;
+    while (y < made.box.bottom) : (y += 1) @memcpy(out.row(y, made.box.left, made.box.right), made.row(y, made.box.left, made.box.right));
     return out;
 }

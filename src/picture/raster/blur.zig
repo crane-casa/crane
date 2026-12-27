@@ -3,13 +3,17 @@
 //! A narrow bell is summed up as it is, out to three standard deviations. A wide one goes over the numbers twice, down and up again, with two complex numbers for each column that remember what
 //! was above: as much work for a wide one as for a narrow one (R. Deriche, "Recursively implementing the Gaussian and its derivatives", 1993, whose four numbers these are; of the ways that P. Getreuer
 //! compares in "A Survey of Gaussian Convolution Algorithms", IPOL 2013, the nearest one for this work). It is within 1 of 10,000 of the bell. Skia, WebKit and WebRender take three means one after the other for wide ones, or a smaller picture:
-//! up to 1 of 100 beside it.
+//! up to 1 of 100 beside it. A very wide bell goes over a smaller picture of the numbers, the mean of some of them each, which is then read between its pixels: what is left out between two of those is less than 1 of 500.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const Allocator = std.mem.Allocator;
 
 /// Narrower than that a bell is summed up.
 const wide = 2.5;
+
+/// A filter's bell is no wider than that, in pixels: what is so soft has no shape any more, and the sheet for it would be larger than any page. (Skia ends at 532.)
+pub const widest = 500;
 
 /// How far a bell reaches, in whole pixels.
 pub fn reachOf(sigma: f64) i32 {
@@ -19,6 +23,119 @@ pub fn reachOf(sigma: f64) i32 {
 /// `data` is `height` rows of `width` entries, each a number or some (`T` an `f32` or a vector of them). There is nothing around them.
 pub fn blur(comptime T: type, allocator: Allocator, data: []T, width: usize, height: usize, across: f64, down: f64) Allocator.Error!void {
     if (data.len == 0 or !(across > 0 or down > 0)) return;
+    const wide_by = timesOf(across);
+    const high_by = timesOf(down);
+    if (wide_by == 1 and high_by == 1) return blurAll(T, allocator, data, width, height, across, down);
+    var small: Small(T) = try .of(allocator, data, width, height, wide_by, high_by);
+    defer allocator.free(small.data);
+    try blurAll(T, allocator, small.data, small.width, small.height, restOf(across, wide_by), restOf(down, high_by));
+    try small.back(allocator, data, width, height);
+}
+
+/// How many numbers are one, so that the bell is four of those wide still.
+pub fn timesOf(sigma: f64) usize {
+    var out: usize = 1;
+    while (sigma >= 8 * @as(f64, @floatFromInt(out)) and out < 1 << 12) out *= 2;
+    return out;
+}
+
+/// How wide the bell is that is left to do, in the smaller picture's pixels: the mean of `times` numbers and what is read between two are as soft together as one of half a pixel.
+pub fn restOf(sigma: f64, times: usize) f64 {
+    if (times == 1) return sigma;
+    const t: f64 = @floatFromInt(times);
+    return @sqrt(sigma * sigma / (t * t) - 0.25);
+}
+
+/// A picture in which some numbers across and down are one, their mean.
+fn Small(comptime T: type) type {
+    return struct {
+        data: []T,
+        width: usize,
+        height: usize,
+        across: usize,
+        down: usize,
+
+        const Self = @This();
+        const nothing: T = if (T == f32) 0 else @splat(0);
+
+        fn each(n: f32) callconv(hot) T {
+            return if (T == f32) n else @splat(n);
+        }
+
+        fn of(allocator: Allocator, from: []const T, width: usize, height: usize, across: usize, down: usize) Allocator.Error!Self {
+            const out: Self = .{
+                .width = (width + across - 1) / across,
+                .height = (height + down - 1) / down,
+                .across = across,
+                .down = down,
+                .data = try allocator.alloc(T, ((width + across - 1) / across) * ((height + down - 1) / down)),
+            };
+            @memset(out.data, nothing);
+            for (0..height) |y| {
+                const to = out.data[y / down * out.width ..][0..out.width];
+                const row = from[y * width ..][0..width];
+                if (across == 1) {
+                    for (to, row) |*sum, x| sum.* += x;
+                    continue;
+                }
+                for (to, 0..) |*sum, i| for (row[i * across .. @min(width, (i + 1) * across)]) |x| {
+                    sum.* += x;
+                };
+            }
+            const part = each(1 / @as(f32, @floatFromInt(across * down)));
+            for (out.data) |*sum| sum.* *= part;
+            return out;
+        }
+
+        /// As large as it was, between its pixels.
+        fn back(self: *const Self, allocator: Allocator, to: []T, width: usize, height: usize) Allocator.Error!void {
+            // One row between two of them, with nothing before it and after it.
+            const line = try allocator.alloc(T, self.width + 2);
+            defer allocator.free(line);
+            line[0] = nothing;
+            line[self.width + 1] = nothing;
+            const parts = try allocator.alloc(f32, self.across);
+            defer allocator.free(parts);
+            for (parts, 0..) |*part, i| part.* = (@as(f32, @floatFromInt(i)) + 0.5) / @as(f32, @floatFromInt(self.across));
+            const half = self.across / 2;
+            for (0..height) |y| {
+                const above = y + self.down / 2;
+                const j = above / self.down;
+                const under = each(if (self.down == 1) 0 else (@as(f32, @floatFromInt(above % self.down)) + 0.5) / @as(f32, @floatFromInt(self.down)));
+                // (`j` counts from the row before the first.)
+                const own = line[1..][0..self.width];
+                if (self.down == 1) {
+                    @memcpy(own, self.data[y * self.width ..][0..self.width]);
+                } else if (j == 0) {
+                    for (own, self.data[0..self.width]) |*o, b| o.* = b * under;
+                } else if (j == self.height) {
+                    for (own, self.data[(j - 1) * self.width ..][0..self.width]) |*o, a| o.* = a - a * under;
+                } else for (own, self.data[(j - 1) * self.width ..][0..self.width], self.data[j * self.width ..][0..self.width]) |*o, a, b| {
+                    o.* = a + (b - a) * under;
+                }
+                const row = to[y * width ..][0..width];
+                if (self.across == 1) {
+                    @memcpy(row, own);
+                    continue;
+                }
+                var x: usize = 0;
+                var i: usize = 0;
+                var first = half;
+                while (x < width) {
+                    const a = line[i];
+                    const more = line[i + 1] - a;
+                    const count = @min(self.across - first, width - x);
+                    for (row[x..][0..count], parts[first..][0..count]) |*o, part| o.* = a + more * each(part);
+                    x += count;
+                    i += 1;
+                    first = 0;
+                }
+            }
+        }
+    };
+}
+
+fn blurAll(comptime T: type, allocator: Allocator, data: []T, width: usize, height: usize, across: f64, down: f64) Allocator.Error!void {
     const other = try allocator.alloc(T, data.len);
     defer allocator.free(other);
     const each = @sizeOf(T) / @sizeOf(f32);
@@ -51,7 +168,7 @@ fn turn(comptime T: type, from: []const T, to: []T, width: usize, height: usize)
 
 const Some = @Vector(8, f32);
 
-inline fn all(n: f32) Some {
+fn all(n: f32) callconv(hot) Some {
     return @splat(n);
 }
 
@@ -103,11 +220,11 @@ const Waves = struct {
         while (i < long) : (i += 1) self.some(@Vector(1, f32), is_back, a[i..][0..1], b[i..][0..1], c[i..][0..1], d[i..][0..1], from[i..][0..1], to[i..][0..1]);
     }
 
-    inline fn some(self: *const Waves, comptime V: type, comptime is_back: bool, a: anytype, b: anytype, c: anytype, d: anytype, from: anytype, to: anytype) void {
+    fn some(self: *const Waves, comptime V: type, comptime is_back: bool, a: anytype, b: anytype, c: anytype, d: anytype, from: anytype, to: anytype) callconv(hot) void {
         const p = &self.step;
         const q = &self.part;
         const splat = struct {
-            inline fn splat(n: f32) V {
+            fn splat(n: f32) callconv(hot) V {
                 return @splat(n);
             }
         }.splat;
@@ -167,12 +284,13 @@ test "a bell of any width, held to the sum that it is" {
     const allocator = testing.allocator;
     var prng: std.Random.DefaultPrng = .init(testing.random_seed);
     const random = prng.random();
-    for ([_]f64{ 0.3, 1, 2.4, 2.6, 4, 9.5, 30, 120 }) |sigma| {
-        const n = 200;
-        var data: [n]f32 = undefined;
-        // Pieces of black and white, as edges have them.
+    for ([_]f64{ 0.3, 1, 2.4, 2.6, 4, 7.9, 8, 9.5, 16, 30, 120 }) |sigma| {
+        const n = 1000;
+        var data: [n]f32 = @splat(0);
+        // Pieces of black and white, as edges have them, with room around them for what goes out.
+        const room: usize = @min(n / 2 - 100, @as(usize, @intCast(reachOf(sigma))) + 32);
         var value: f32 = 1;
-        for (&data) |*to| {
+        for (data[room .. n - room]) |*to| {
             if (random.uintLessThan(u8, 12) == 0) value = 1 - value;
             to.* = value;
         }
@@ -185,7 +303,8 @@ test "a bell of any width, held to the sum that it is" {
         for (data, 0..) |got, i| {
             var sum: f64 = 0;
             for (before, 0..) |x, j| sum += x * bell(@as(f64, @floatFromInt(i)) - @as(f64, @floatFromInt(j)), sigma);
-            try testing.expectApproxEqAbs(sum / whole, got, 0.003);
+            // (Pieces of a pixel or two under the mean of eight are what a wide one is least sure of: two of 255.)
+            try testing.expectApproxEqAbs(sum / whole, got, 0.008);
         }
     }
 }

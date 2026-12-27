@@ -131,6 +131,13 @@ pub const Box = struct {
         return if (out.isEmpty()) .{} else out;
     }
 
+    /// The least one that has both.
+    pub fn with(self: Box, other: Box) Box {
+        if (self.isEmpty()) return other;
+        if (other.isEmpty()) return self;
+        return .{ .left = @min(self.left, other.left), .top = @min(self.top, other.top), .right = @max(self.right, other.right), .bottom = @max(self.bottom, other.bottom) };
+    }
+
     pub fn wider(self: Box, across: i32, down: i32) Box {
         if (self.isEmpty()) return .{};
         return .{ .left = self.left -| across, .top = self.top -| down, .right = self.right +| across, .bottom = self.bottom +| down };

@@ -188,3 +188,153 @@ test "no memory at any moment: nothing is left of what was drawn" {
         try testing.expect(i > 1);
     }
 }
+
+/// Every number in `value` becomes, now and then, one that nobody would send.
+fn shake(random: std.Random, value: anytype) void {
+    const T = std.meta.Child(@TypeOf(value));
+    switch (@typeInfo(T)) {
+        .float => if (random.uintLessThan(u8, 12) == 0) {
+            const far = [_]f32{ 0, 1e-30, 1e-6, -1e-6, 1, -1, 1e3, 1e5, -1e5, 16777216, 1e9, -1e9, 1e20, -1e20, 3e38, -3e38 };
+            value.* = far[random.uintLessThan(usize, far.len)];
+        },
+        .array => for (value) |*one| shake(random, one),
+        .@"struct" => inline for (@typeInfo(T).@"struct".field_names) |name| shake(random, &@field(value, name)),
+        else => {},
+    }
+}
+
+// `CRANE_FAR=<count>` draws so many.
+test "a good list with any numbers in it is drawn, and in good time" {
+    const environ = testing.environ;
+    const count: u64 = if (environ.getPosix("CRANE_FAR")) |text| try std.fmt.parseInt(u64, text, 10) else 200;
+    const one: ?u64 = if (environ.getPosix("CRANE_LIST")) |text| try std.fmt.parseInt(u64, text, 10) else null;
+    var seeds: std.Random.DefaultPrng = .init(testing.random_seed);
+    for (0..count) |_| {
+        const seed = one orelse seeds.random().int(u32);
+        if (environ.getPosix("CRANE_SAY") != null) std.debug.print("{d}\n", .{seed});
+        var owned = try random_lists.make(testing.allocator, seed);
+        defer owned.deinit();
+        var prng: std.Random.DefaultPrng = .init(seed);
+        // (A very wide blur is a very large sheet, and takes its time.)
+        const has_wide = prng.random().uintLessThan(u32, 50) == 0;
+        inline for (@typeInfo(dl.Tables).@"struct".field_names) |name| {
+            const Of = std.meta.Elem(@FieldType(dl.Tables, name));
+            if (@typeInfo(Of) == .@"struct" and Of != dl.Command or Of == f32) if (has_wide or !comptime std.mem.eql(u8, name, "filters")) for (@constCast(@field(owned.list.tables, name))) |*entry| shake(prng.random(), entry);
+        }
+        dl.check(&owned.list) catch continue;
+        testing.allocator.free(try raster.draw(testing.allocator, &owned.list, .{ .width = 24, .height = 24 }));
+        if (one != null) break;
+    }
+}
+
+test "a piece of a list, on nothing" {
+    var b: dl.Builder = .init(testing.allocator);
+    defer b.deinit();
+    try b.add(.fill_rect, .{ .rect = .of(0, 0, 8, 8), .paint = .of(.black) });
+    try b.add(.layer, .{ .bounds = .of(0, 0, 8, 8), .opacity = 0.5 });
+    try b.add(.fill_rect, .{ .rect = .of(2, 2, 4, 4), .paint = .of(.hex(0xFF8000)) });
+    try b.pop();
+    var owned = try b.finish(.{ .x = 8, .y = 8 });
+    defer owned.deinit();
+    var list = owned.list;
+    list.main = .{ .start = 1, .len = 3 };
+    const picture = try raster.draw(testing.allocator, &list, .{ .width = 8, .height = 8, .background = null });
+    defer testing.allocator.free(picture);
+    try testing.expectEqual([4]u8{ 0, 0, 0, 0 }, picture[0..4].*);
+    try testing.expectEqual([4]u8{ 255, 128, 0, 128 }, picture[(3 * 8 + 3) * 4 ..][0..4].*);
+}
+
+test "bands of a picture are the picture, across shadows, blurs and letters" {
+    const allocator = testing.allocator;
+    var masks: @import("glyphs").Masks = .init(allocator, 1 << 20);
+    defer masks.deinit();
+    for (dl.samples.all) |sample| {
+        var owned = try sample.make(allocator);
+        defer owned.deinit();
+        const whole = try raster.draw(allocator, &owned.list, .{ .width = 300, .height = 150, .scale = 1.5 });
+        defer allocator.free(whole);
+        var y: u32 = 0;
+        while (y < 150) : (y += 30) {
+            const band = try raster.draw(allocator, &owned.list, .{ .y = @as(f64, @floatFromInt(y)) / 1.5, .width = 300, .height = 30, .scale = 1.5, .masks = &masks });
+            defer allocator.free(band);
+            for (band, whole[y * 300 * 4 ..][0..band.len]) |a, c| {
+                if (@max(a, c) - @min(a, c) > 1) {
+                    std.debug.print("{s}, from {d} on\n", .{ sample.name, y });
+                    return error.TestUnexpectedResult;
+                }
+            }
+        }
+    }
+    try testing.expect(masks.made != 0);
+}
+
+/// A bitmap of 8 by 8 pixels with a canvas on it.
+const Small = struct {
+    pixels: [64]raster.Pixel = @splat(0),
+    canvas: raster.Canvas = undefined,
+
+    fn begin(self: *Small) !void {
+        self.canvas = try .init(testing.allocator, .{ .pixels = &self.pixels, .width = 8, .height = 8 });
+    }
+
+    fn at(self: *const Small, x: usize, y: usize) [4]u8 {
+        return @bitCast(self.pixels[y * 8 + x]);
+    }
+};
+
+test "a canvas on a bitmap that is there: clips within clips, and what ends with a restore" {
+    var small: Small = .{};
+    try small.begin();
+    const canvas = &small.canvas;
+    defer canvas.deinit();
+    const red: raster.Paint = .{ .color = .hex(0xFF0000) };
+    try canvas.save();
+    canvas.transform(&.of(.scaling(2, 2)));
+    const circle: dl.RoundRect = .{ .rect = .of(0, 0, 4, 4), .radii = @splat(.{ .x = 2, .y = 2 }) };
+    try canvas.clipRect(&circle, .exact);
+    // The second one on top of the first, in the same state: the left half of the circle.
+    try canvas.clipPath(.{ .verbs = &.{ .move, .line, .line, .line, .close }, .points = &.{ .{ .x = 0, .y = 0 }, .{ .x = 2, .y = 0 }, .{ .x = 2, .y = 4 }, .{ .x = 0, .y = 4 } } }, .nonzero);
+    try canvas.fillRect(&.of(0, 0, 4, 4), .exact, red);
+    try canvas.restore();
+    try testing.expectEqual([4]u8{ 255, 0, 0, 255 }, small.at(2, 4));
+    try testing.expectEqual([4]u8{ 0, 0, 0, 0 }, small.at(4, 4));
+    try testing.expectEqual([4]u8{ 0, 0, 0, 0 }, small.at(0, 0));
+    // What is half there is multiplied with it.
+    const edge = small.at(0, 2);
+    try testing.expect(edge[3] > 0 and edge[3] < 255 and edge[0] == edge[3] and edge[1] == 0);
+    try canvas.fillRect(&.of(7, 7, 1, 1), .exact, red);
+    try testing.expectEqual([4]u8{ 255, 0, 0, 255 }, small.at(7, 7));
+}
+
+test "a canvas's mode is a sheet that is put down with it, on all that the clip lets through" {
+    var small: Small = .{};
+    try small.begin();
+    const canvas = &small.canvas;
+    defer canvas.deinit();
+    try canvas.fillRect(&.of(0, 0, 8, 8), .exact, .{ .color = .hex(0x00FF00) });
+    try canvas.save();
+    try canvas.clipRect(&.{ .rect = .of(0, 0, 8, 4) }, .exact);
+    try canvas.beginLayer(&.{ .bounds = .of(0, 0, 2, 2), .mode = .source_in, .opacity = 0.5 });
+    try canvas.fillRect(&.of(0, 0, 2, 2), .exact, .{ .color = .hex(0xFF0000) });
+    try canvas.restore();
+    try canvas.restore();
+    try testing.expectEqual([4]u8{ 128, 0, 0, 128 }, small.at(1, 1));
+    try testing.expectEqual([4]u8{ 0, 0, 0, 0 }, small.at(5, 1));
+    try testing.expectEqual([4]u8{ 0, 255, 0, 255 }, small.at(1, 5));
+}
+
+test "a canvas's pattern: a picture again and again, or once" {
+    const bytes = [_]u8{ 255, 0, 0, 255, 0, 0, 255, 255 };
+    const source: raster.Source = .{ .bytes = &bytes, .width = 2, .height = 1, .is_opaque = true, .part = .of(0, 0, 2, 1) };
+    var small: Small = .{};
+    try small.begin();
+    const canvas = &small.canvas;
+    defer canvas.deinit();
+    try canvas.fillRect(&.of(0, 0, 8, 2), .exact, .{ .picture = .{ .of = source, .repeats = .{ true, true }, .sampling = .nearest } });
+    try canvas.fillRect(&.of(0, 4, 8, 2), .exact, .{ .picture = .{ .of = source, .matrix = .translation(3, 4), .repeats = .{ false, true }, .sampling = .nearest } });
+    for (0..8) |x| {
+        const color: [4]u8 = if (x % 2 == 0) .{ 255, 0, 0, 255 } else .{ 0, 0, 255, 255 };
+        try testing.expectEqual(color, small.at(x, 1));
+        try testing.expectEqual(if (x == 3) .{ 255, 0, 0, 255 } else if (x == 4) .{ 0, 0, 255, 255 } else [4]u8{ 0, 0, 0, 0 }, small.at(x, 5));
+    }
+}

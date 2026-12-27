@@ -1,6 +1,7 @@
 //! The colours of a gradient, a row of pixels at a time.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const dl = @import("display_list");
 const geometry = @import("geometry.zig");
 const pixels = @import("pixels.zig");
@@ -115,7 +116,18 @@ pub const Gradient = struct {
             };
             const begin = part.color + part.rate * @as(Exact, @splat(@floatCast(at.t - part.from)));
             const each = part.rate * @as(Exact, @splat(@floatCast(speed)));
-            for (out[i..][0..n], 0..) |*to, k| to.* = self.done(begin + each * @as(Exact, @splat(@floatFromInt(k))), self.is_multiplied);
+            var k: Exact = @splat(0);
+            if (self.is_multiplied) {
+                // (Between two colours nothing goes over: no part of it is less than 0 or more than all.)
+                const all: Exact = @splat(self.alpha * 255);
+                for (out[i..][0..n]) |*to| {
+                    to.* = pixels.narrowed(begin * all + each * all * k);
+                    k += @splat(1);
+                }
+            } else for (out[i..][0..n]) |*to| {
+                to.* = self.done(begin + each * k, false);
+                k += @splat(1);
+            }
             i += n;
         }
     }
@@ -174,7 +186,7 @@ pub const Gradient = struct {
         return self.done(part.color + part.rate * @as(Exact, @splat(@floatCast(place.t - part.from))), self.is_multiplied);
     }
 
-    inline fn done(self: *const Gradient, color: Exact, is_multiplied: bool) Pixel {
+    fn done(self: *const Gradient, color: Exact, is_multiplied: bool) callconv(hot) Pixel {
         var out = color;
         if (!is_multiplied) {
             const cut = @min(@max(color, @as(Exact, @splat(0))), @as(Exact, @splat(1)));

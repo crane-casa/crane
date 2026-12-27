@@ -9,9 +9,11 @@
 //! (shapes.zig), and a line needs no outline of its own.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const sorting = @import("sorting");
 const dl = @import("display_list");
 const geometry = @import("geometry.zig");
+const pixels = @import("pixels.zig");
 const Allocator = std.mem.Allocator;
 const Box = geometry.Box;
 const P = geometry.P;
@@ -20,6 +22,10 @@ pub const Scan = struct {
     allocator: Allocator,
     /// What is asked for; all else is as if it were not there. Its corner is 0, 0 for the edges.
     box: Box = .{},
+    left: f64 = 0,
+    top: f64 = 0,
+    width: f64 = 0,
+    height: f64 = 0,
     edges: std.ArrayList(Edge) = .empty,
     /// Of each row the last edge that begins there, whose `next` is the one before it.
     begins: std.ArrayList(u32) = .empty,
@@ -81,26 +87,28 @@ pub const Scan = struct {
     /// Begins a shape, of which what is in `box` is asked.
     pub fn begin(self: *Scan, box: Box) void {
         self.box = box;
+        self.left = @floatFromInt(box.left);
+        self.top = @floatFromInt(box.top);
+        self.width = @floatFromInt(box.width());
+        self.height = @floatFromInt(box.height());
         self.edges.clearRetainingCapacity();
     }
 
     /// An edge, in pixels. A shape's edges go around it and end where they began.
     pub fn line(self: *Scan, a: P, b: P) Allocator.Error!void {
         if (a.y == b.y) return;
-        const left: f64 = @floatFromInt(self.box.left);
-        const top: f64 = @floatFromInt(self.box.top);
         const from, const to, const way: i32 = if (a.y < b.y) .{ a, b, 1 } else .{ b, a, -1 };
-        const height: f64 = @floatFromInt(self.box.height());
-        const y0 = from.y - top;
-        const y1 = to.y - top;
+        const height = self.height;
+        const y0 = from.y - self.top;
+        const y1 = to.y - self.top;
         // (So that a number that is none goes nowhere.)
         if (!(y1 > 0 and y0 < height)) return;
-        const x0 = from.x - left;
+        const x0 = from.x - self.left;
         const slope = (to.x - from.x) / (y1 - y0);
         var edge: Edge = .{ .top = @max(y0, 0), .bottom = @min(y1, height), .x = if (y0 < 0) x0 - y0 * slope else x0, .slope = slope, .way = way };
         if (!std.math.isFinite(slope) or !std.math.isFinite(edge.x)) return;
         // What is right of the box is nothing to it, and what is left of it is all the same.
-        const width: f64 = @floatFromInt(self.box.width());
+        const width = self.width;
         const last = edge.at(edge.bottom);
         if (edge.x >= width and last >= width) return;
         if (edge.x <= 0 and last <= 0) {
@@ -348,8 +356,7 @@ pub const Scan = struct {
 
     /// An edge from `one_end` to `other_end` across, which is `whole` high: all that is right of it changes by that.
     fn across(self: *Scan, one_end: f64, other_end: f64, whole: f32) void {
-        const width = self.box.width();
-        const most: f64 = @floatFromInt(width);
+        const most = self.width;
         var left = @min(one_end, other_end);
         var right = @max(one_end, other_end);
         var high = whole;
@@ -470,8 +477,8 @@ pub const Scan = struct {
     }
 };
 
-fn amountOf(sum: f32) u8 {
-    return @intFromFloat(@min(@abs(sum), 1) * 255 + 0.5);
+fn amountOf(sum: f32) callconv(hot) u8 {
+    return pixels.byteOf(@abs(sum));
 }
 
 const testing = std.testing;

@@ -7,6 +7,7 @@ const std = @import("std");
 const dl = @import("display_list");
 const geometry = @import("geometry.zig");
 const blurs = @import("blur.zig");
+const pixels = @import("pixels.zig");
 const Canvas = @import("canvas.zig").Canvas;
 const Pen = @import("shapes.zig").Pen;
 const Allocator = std.mem.Allocator;
@@ -28,13 +29,16 @@ pub const Dark = union(enum) {
                 most = @max(most, r.x * @abs(m[0] + m[1]), r.y * @abs(m[3] + m[4]));
             };
             // Corners that are small against the blur are nothing to it: less than 1 of 255.
-            if (most <= 0.3 * sigma or most == 0) return .{ .straight = .{
+            if (most <= 0.3 * sigma or most == 0 or box.isEmpty()) return .{ .straight = .{
                 .across = try sums(scratch, box.left, box.right, area.left, area.width(), sigma),
                 .down = try sums(scratch, box.top, box.bottom, area.top, area.height(), sigma),
                 .left = area.left,
                 .top = area.top,
             } };
-            if (canvas.now.matrix.isUpright()) return .{ .picture = try .ofCorners(canvas, shape, box, most, sigma) };
+            // (Corners larger than what is seen of them are drawn as they lie.)
+            const wide = 2 * (most + 2 * @as(f64, @floatFromInt(blurs.reachOf(sigma))));
+            const is_less = @min(wide, @as(f64, @floatFromInt(box.right - box.left))) * @min(wide, @as(f64, @floatFromInt(box.bottom - box.top))) <= 4 * @as(f64, @floatFromInt(area.width())) * @as(f64, @floatFromInt(area.height()));
+            if (canvas.now.matrix.isUpright() and is_less) return .{ .picture = try .ofCorners(canvas, shape, box, most, sigma) };
         }
         return .{ .picture = try .ofAll(canvas, shape, sigma, area) };
     }
@@ -61,8 +65,8 @@ pub const Dark = union(enum) {
     pub fn row(self: *const Dark, y: i32, x: i32, out: []u8) void {
         switch (self.*) {
             .straight => |*s| {
-                const down = s.down[@intCast(y - s.top)] * 255;
-                for (out, s.across[@intCast(x - s.left)..][0..out.len]) |*to, across| to.* = @intFromFloat(@max(0, @min(255, across * down)) + 0.5);
+                const down = s.down[@intCast(y - s.top)];
+                for (out, s.across[@intCast(x - s.left)..][0..out.len]) |*to, across| to.* = pixels.byteOf(across * down);
             },
             .picture => |*p| p.row(y, x, out),
         }
@@ -70,7 +74,9 @@ pub const Dark = union(enum) {
 };
 
 const Picture = struct {
+    /// Of a small one that is read between its pixels; of one as large as it is they are `bytes`.
     amounts: []const f32,
+    bytes: []const u8 = &.{},
     width: usize,
     height: usize,
     /// Where its corner is, and how many pixels one of its own is wide and high.
@@ -96,7 +102,9 @@ const Picture = struct {
         const reach = blurs.reachOf(sigma);
         const times = timesOf(sigma);
         // (On its own pixels, so that the middle is one of them.)
-        const half = @as(i32, @intFromFloat(@ceil(most))) + reach + 2 * times;
+        // (No corner is larger than its box, whatever a stranger's list says.)
+        const longest: f64 = @floatFromInt(@max(box.right - box.left, box.bottom - box.top));
+        const half = @as(i32, @intFromFloat(@ceil(@min(most, longest)))) + reach + 2 * times;
         const m = &canvas.now.matrix.m;
         var radii = shape.radii;
         for (&radii) |*r| r.* = .{ .x = @floatCast(r.x * m[0]), .y = @floatCast(r.y * m[4]) };
@@ -148,7 +156,12 @@ const Picture = struct {
         const t: f64 = @floatFromInt(times);
         const rest = if (times == 1) sigma else @sqrt(sigma * sigma / (t * t) - 1.0 / 12.0 - 1.0 / 6.0);
         try blurs.blur(f32, canvas.allocator, amounts, width, height, rest, rest);
-        return .{ .amounts = amounts, .width = width, .height = height, .left = area.left, .top = area.top, .times = times };
+        var bytes: []u8 = &.{};
+        if (times == 1) {
+            bytes = try scratch.alloc(u8, amounts.len);
+            for (bytes, amounts) |*to, amount| to.* = pixels.byteOf(amount);
+        }
+        return .{ .amounts = amounts, .bytes = bytes, .width = width, .height = height, .left = area.left, .top = area.top, .times = times };
     }
 
     const Sink = struct {
@@ -170,34 +183,49 @@ const Picture = struct {
         const line = self.line.of(y - self.top);
         if (self.times == 1) {
             if (line < 0 or line >= self.height) return @memset(out, 0);
-            const own = self.amounts[@as(usize, @intCast(line)) * self.width ..][0..self.width];
-            for (out, 0..) |*to, i| {
-                const at = self.column.of(x + @as(i32, @intCast(i)) - self.left);
-                to.* = if (at < 0 or at >= self.width) 0 else byteOf(own[@intCast(at)]);
-            }
+            const own = self.bytes[@as(usize, @intCast(line)) * self.width ..][0..self.width];
+            // What is left of its middle, the middle again and again, and what is right of that.
+            const first = x - self.left;
+            const count: i32 = @intCast(out.len);
+            const middle = @max(0, @min(count, self.column.at -| first));
+            const right = @max(middle, @min(count, self.column.at +| self.column.more -| first));
+            copy(out[0..@intCast(middle)], own, first);
+            if (right > middle) @memset(out[@intCast(middle)..@intCast(right)], own[@intCast(self.column.at)]);
+            copy(out[@intCast(right)..], own, first + right - self.column.more);
             return;
         }
         const t: f32 = @floatFromInt(self.times);
-        const down = (@as(f32, @floatFromInt(line)) + 0.5) / t - 0.5;
+        const down = (@as(f32, @floatFromInt(self.nearTo(line, self.height))) + 0.5) / t - 0.5;
         const above = @floor(down);
         for (out, 0..) |*to, i| {
-            const at = self.column.of(x + @as(i32, @intCast(i)) - self.left);
+            const at = self.nearTo(self.column.of(x + @as(i32, @intCast(i)) - self.left), self.width);
             const across = (@as(f32, @floatFromInt(at)) + 0.5) / t - 0.5;
             const before = @floor(across);
             const j: i32 = @intFromFloat(above);
             const k: i32 = @intFromFloat(before);
             const one = self.pick(k, j) + (self.pick(k + 1, j) - self.pick(k, j)) * (across - before);
             const two = self.pick(k, j + 1) + (self.pick(k + 1, j + 1) - self.pick(k, j + 1)) * (across - before);
-            to.* = byteOf(one + (two - one) * (down - above));
+            to.* = pixels.byteOf(one + (two - one) * (down - above));
         }
+    }
+
+    /// `at`, or a pixel beside the picture where it is far from that: there is nothing there either.
+    fn nearTo(self: *const Picture, at: i32, size: usize) i32 {
+        return std.math.clamp(at, -2 * self.times, (@as(i32, @intCast(size)) + 2) * self.times);
+    }
+
+    /// The amounts from `from` on, which may be before the first one or past the last: there is nothing there.
+    fn copy(out: []u8, own: []const u8, from: i32) void {
+        const count: i32 = @intCast(out.len);
+        const first = @max(0, @min(count, -from));
+        const last = @max(first, @min(count, @as(i32, @intCast(own.len)) - from));
+        @memset(out[0..@intCast(first)], 0);
+        if (last > first) @memcpy(out[@intCast(first)..@intCast(last)], own[@intCast(from + first)..@intCast(from + last)]);
+        @memset(out[@intCast(last)..], 0);
     }
 
     fn pick(self: *const Picture, x: i32, y: i32) f32 {
         if (x < 0 or y < 0 or x >= self.width or y >= self.height) return 0;
         return self.amounts[@as(usize, @intCast(y)) * self.width + @as(usize, @intCast(x))];
-    }
-
-    fn byteOf(amount: f32) u8 {
-        return @intFromFloat(@max(0, @min(1, amount)) * 255 + 0.5);
     }
 };

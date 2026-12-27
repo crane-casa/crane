@@ -256,6 +256,13 @@ pub const Canvas = struct {
         return Box.ofRect(rect, &self.now.matrix).wider(1, 1).within(self.now.clip.box);
     }
 
+    /// The same for a line along `path`.
+    pub fn seenLine(self: *const Canvas, path: shapes.Path, line: *const shapes.Line) Box {
+        const bounds = path.bounds() orelse return .{};
+        const reach: f32 = @floatCast(@min(line.reach(), 1e9));
+        return self.seen(&.of(bounds.x - reach, bounds.y - reach, bounds.width + 2 * reach, bounds.height + 2 * reach));
+    }
+
     pub fn isAllClipped(self: *const Canvas) bool {
         return self.now.clip.box.isEmpty();
     }
@@ -307,23 +314,24 @@ pub const Canvas = struct {
 
     // Sheets.
 
+    /// No sheet has more pixels than that.
+    const most_of_sheet = 1 << 26;
+
     /// What comes is drawn on a sheet of its own, until the `restore` that goes with this. The filters are borrowed until then.
     pub fn beginLayer(self: *Canvas, how: *const sheets.How) Allocator.Error!void {
         const clip = self.now.clip;
         const matrix = &self.now.matrix;
-        const reach = sheets.reachOf(how.filters, matrix);
         const bounds = Box.ofRect(&how.bounds, matrix).wider(1, 1);
-        // Its own pixels and those that its filters bring in from outside of the clip; or, where it changes what it is not on, all that the clip lets through.
-        const across = reach.across +| self.margin;
-        const down = reach.down +| self.margin;
-        const wanted = clip.box.wider(across, down);
-        const box = if (sheets.changesBeside(how.mode)) wanted else bounds.wider(across, down).within(wanted);
+        // What of it is seen, and what of the rest its filters bring in there.
+        var box = sheets.neededFor(how.filters, matrix, clip.box).wider(self.margin, self.margin).within(bounds);
+        // (A shadow that falls so far that all between it and what throws it is larger than any page has nothing to fall from.)
+        if (box.width() * box.height() > most_of_sheet) box = clip.box.within(bounds);
         if (how.backdrop.len != 0) try self.filterUnder(how);
         try self.save();
         errdefer self.now = self.stack.pop().?;
         try self.makeRoom(box.width());
         const own = try pixels.alloc(self.allocator, box.width() * box.height());
-        @memset(own, 0);
+        pixels.set(own, 0);
         self.now.layer = .{ .how = how.*, .clip = clip, .under = self.now.sheet, .matrix = matrix.* };
         self.now.sheet = .{ .box = box, .pixels = own };
         self.now.owns_pixels = true;
@@ -339,24 +347,35 @@ pub const Canvas = struct {
         const tiles: Tiles = .{ .pixels = other.pixels, .box = other.box, .repeats = false };
         self.scan.begin(box);
         try self.addRoundRect(&.{ .rect = how.bounds }, .snapped);
-        var own: Brush = .{ .canvas = self, .source = .{ .instead = &tiles } };
+        // (As far as the sheet itself is seen: Filter Effects 2.)
+        var own: Brush = .{ .canvas = self, .source = .{ .instead = &tiles }, .amount = amountOf(how.opacity) };
         return self.scan.finish(.nonzero, &own);
     }
 
     fn finishLayer(self: *Canvas, layer: *const sheets.Layer) Allocator.Error!void {
-        var sheet = self.now.sheet;
         const how = &layer.how;
-        if (sheet.box.isEmpty()) return;
-        if (how.filters.len != 0) try sheets.filter(self.allocator, &sheet, how.filters, &layer.matrix);
-        const box = sheet.box.within(layer.clip.box);
-        if (box.isEmpty()) return;
+        const clip = &layer.clip;
+        if (clip.box.isEmpty()) return;
+        var sheet = self.now.sheet;
+        if (how.filters.len != 0) sheet = try sheets.filtered(self.allocator, &sheet, how.filters, &layer.matrix, clip.box);
+        defer if (how.filters.len != 0) self.allocator.free(sheet.pixels);
+        const own = sheet.box.within(clip.box);
         const opacity: u16 = @intFromFloat(@round(std.math.clamp(how.opacity, 0, 1) * 65535));
+        // What a mode does beside the sheet it does in all that the clip lets through, as if the sheet were empty there.
+        const all = sheets.changesBeside(how.mode);
+        const box = if (all) clip.box else own;
+        if (all) try self.makeRoom(box.width());
         var y = box.top;
         while (y < box.bottom) : (y += 1) {
             const under = layer.under.row(y, box.left, box.right);
-            const own = sheet.row(y, box.left, box.right);
-            const mask: ?[]const u8 = if (layer.clip.mask) |mask| mask.row(y)[@intCast(box.left - mask.box.left)..][0..own.len] else null;
-            if (how.mode == .normal) pixels.put(under, own, mask, opacity) else sheets.mix(how.mode, under, own, mask, how.opacity);
+            const colors: pixels.Read = if (!all) sheet.row(y, box.left, box.right) else blk: {
+                const row: pixels.Pixels = self.colors[0..under.len];
+                pixels.set(row, 0);
+                if (y >= own.top and y < own.bottom) @memcpy(row[@intCast(own.left - box.left)..@intCast(own.right - box.left)], sheet.row(y, own.left, own.right));
+                break :blk row;
+            };
+            const mask: ?[]const u8 = if (clip.mask) |mask| mask.row(y)[@intCast(box.left - mask.box.left)..][0..under.len] else null;
+            if (how.mode == .normal) pixels.put(under, colors, mask, opacity) else sheets.mix(how.mode, under, colors, mask, how.opacity);
         }
     }
 
@@ -366,7 +385,7 @@ pub const Canvas = struct {
         errdefer self.now = self.stack.pop().?;
         try self.makeRoom(box.width());
         const own = try pixels.alloc(self.allocator, box.width() * box.height());
-        @memset(own, 0);
+        pixels.set(own, 0);
         self.now = .{ .matrix = matrix.*, .clip = .{ .box = box }, .sheet = .{ .box = box, .pixels = own }, .owns_pixels = true };
     }
 
@@ -430,9 +449,7 @@ pub const Canvas = struct {
     }
 
     pub fn strokePath(self: *Canvas, path: shapes.Path, line: *const shapes.Line, paint: Paint) Allocator.Error!void {
-        const bounds = path.bounds() orelse return;
-        const reach: f32 = @floatCast(@min(line.reach(), 1e9));
-        const box = self.seen(&.of(bounds.x - reach, bounds.y - reach, bounds.width + 2 * reach, bounds.height + 2 * reach));
+        const box = self.seenLine(path, line);
         if (box.isEmpty()) return;
         self.scan.begin(box);
         var pen: Pen = .init(&self.scan, &self.now.matrix);
@@ -489,7 +506,8 @@ pub const Canvas = struct {
     /// The shadow of a box, which itself is not painted on.
     pub fn drawShadow(self: *Canvas, shadow: *const dl.Shadow) Allocator.Error!void {
         const m = &self.now.matrix;
-        const sigma = shadow.sigma * @sqrt(@abs(m.m[0] * m.m[4] - m.m[1] * m.m[3]));
+        // (Softer than that it is the same grey on any page.)
+        const sigma = @min(4096, shadow.sigma * @sqrt(@abs(m.m[0] * m.m[4] - m.m[1] * m.m[3])));
         const reach = blurs.reachOf(sigma);
         const is_inside = shadow.inset == .yes;
         const thrown = self.onPixels(&shadow.shape, .snapped);
@@ -553,6 +571,11 @@ pub const Canvas = struct {
                 const part = box.within(clip);
                 if (part.isEmpty()) continue;
                 const first: usize = @intCast(part.left - box.left);
+                if (self.now.clip.mask == null and brush.source == .solid) {
+                    const sheet = &self.now.sheet;
+                    pixels.stamp(sheet.pixels[@as(usize, @intCast(part.top - sheet.box.top)) * sheet.box.width() + @as(usize, @intCast(part.left - sheet.box.left)) ..], sheet.box.width(), brush.source.solid, mask.coverage[@as(usize, @intCast(part.top - box.top)) * mask.width + first ..], mask.width, part.width(), part.height());
+                    continue;
+                }
                 for (@intCast(part.top - box.top)..@intCast(part.bottom - box.top)) |line| {
                     brush.mask(box.top + @as(i32, @intCast(line)), 1, part.left, mask.coverage[line * mask.width + first ..][0..part.width()]);
                 }

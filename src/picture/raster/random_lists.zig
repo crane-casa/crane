@@ -128,7 +128,7 @@ const Maker = struct {
             },
             3 => try b.add(.clip_rect, .{ .shape = .{ .rect = self.rect() }, .edges = if (self.r.boolean()) .snapped else .exact }),
             4 => try b.add(.clip_rect, .{ .shape = self.round(), .edges = if (self.r.boolean()) .snapped else .exact }),
-            5 => try b.add(.clip_path, .{ .path = try self.path(), .rule = if (self.r.boolean()) .nonzero else .evenodd }),
+            5 => try b.add(.clip_path, .{ .path = try self.path(under), .rule = if (self.r.boolean()) .nonzero else .evenodd }),
             else => try b.add(.layer, .{
                 .bounds = .of(-1000, -1000, 2000, 2000),
                 .opacity = if (self.r.boolean()) 1 else self.r.float(f32),
@@ -179,7 +179,7 @@ const Maker = struct {
         return self.b.filtersOf(out[0..n]);
     }
 
-    fn path(self: *Maker) !u32 {
+    fn path(self: *Maker, under: dl.Matrix) !u32 {
         const b = self.b;
         try b.beginPath();
         for (0..1 + self.r.uintLessThan(usize, 2)) |_| {
@@ -187,7 +187,9 @@ const Maker = struct {
             try b.moveTo(from.x, from.y);
             for (0..1 + self.r.uintLessThan(usize, 5)) |_| {
                 const p = self.place();
-                switch (self.r.uintLessThan(u8, 5)) {
+                // (The plain one cuts every curve in 24, which is seen where it is a large one.)
+                const is_large = @max(std.math.hypot(under.a, under.b), std.math.hypot(under.c, under.d)) > 1.3;
+                switch (if (is_large) 4 else self.r.uintLessThan(u8, 5)) {
                     0 => try b.quadTo(self.place(), p),
                     1 => try b.cubicTo(self.place(), self.place(), p),
                     else => try b.lineTo(p.x, p.y),
@@ -292,7 +294,7 @@ const Maker = struct {
                 const inner = self.roundOf(.of(r.x + wide, r.y + wide, @max(0, r.width - 2 * wide), @max(0, r.height - 2 * wide)));
                 try b.add(.fill_ring, .{ .outer = outer, .inner = inner, .paint = try self.paint() });
             },
-            4, 5 => try b.add(.fill_path, .{ .path = try self.path(), .rule = if (self.r.boolean()) .nonzero else .evenodd, .paint = try self.paint() }),
+            4, 5 => try b.add(.fill_path, .{ .path = try self.path(under), .rule = if (self.r.boolean()) .nonzero else .evenodd, .paint = try self.paint() }),
             6, 7 => {
                 // The plain one has a disc at every point of a curve and at a round corner, beyond a blunt end too, and the way of a curve's end is that of its last piece: so curves are not
                 // wide and have no tips, and dashes no round corners.
@@ -300,12 +302,13 @@ const Maker = struct {
                 const has_dashes = self.chance(3);
                 const join: dl.Join = if (has_curves) .bevel else if (has_dashes and self.r.boolean()) .miter else if (has_dashes) .bevel else self.r.enumValue(dl.Join);
                 const dashes: dl.Range = if (has_dashes) try b.numbersOf(&.{ self.number(1, 6), self.number(1, 6) }) else .{};
+                const cap = self.r.enumValue(dl.Cap);
                 try b.add(.stroke_path, .{
                     .path = try self.linePath(has_curves),
                     .paint = try self.paint(),
                     .width = self.number(0.3, if (has_curves) 3 else 6),
-                    .cap = self.r.enumValue(dl.Cap),
-                    .join = join,
+                    .cap = cap,
+                    .join = if (join == .round and cap == .butt) .bevel else join,
                     .miter_limit = self.number(1, 10),
                     .dashes = dashes,
                     .dash_offset = self.number(-5, 5),
