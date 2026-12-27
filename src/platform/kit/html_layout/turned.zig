@@ -101,7 +101,25 @@ pub noinline fn widths(ctx: *block.Context, index: Index) Allocator.Error!block.
 
 /// `said`, which box `own` is to have for its lines: a table takes no less than its columns need ("the greater of [...] and the used min-width of the table", CSS Tables 3 3.8.1).
 fn longEnough(ctx: *block.Context, own: Index, said: f64) Allocator.Error!f64 {
-    return if (ctx.tree.get(own).style.display.inner == .table) @max(said, (try block.intrinsicOuter(ctx, own)).min) else said;
+    return if (block.isTable(ctx.tree.get(own).style)) @max(said, (try block.intrinsicOuter(ctx, own)).min) else said;
+}
+
+/// How long the lines of turned box `own` want to be, at the least and at the most.
+fn wanted(ctx: *block.Context, own: Index) Allocator.Error!block.Intrinsic {
+    // (It asks this itself, and lays it out next: what is as it was measured is laid out up to there.)
+    const known = ctx.known;
+    const height = ctx.tree.itemOf(own).?.offered.height;
+    ctx.known = .{ .box = own, .height = if (std.math.isNan(height)) null else height };
+    defer ctx.known = known;
+    return block.intrinsicOuter(ctx, own);
+}
+
+/// The same of item `index`, whose lines go down or up where those around it go across: how high its contents are at the least and at the most, where it says nothing of its height (CSS Writing
+/// Modes 4 7.3: it is its inline size). Null for any other, which is as high as its lines make it.
+pub noinline fn linesOf(ctx: *block.Context, index: Index) Allocator.Error!?block.Intrinsic {
+    const own = ctx.tree.turnedIn(index);
+    if (own == box_tree.none or !ctx.tree.turnOf(own).crosses or ctx.tree.itemOf(own) == null) return null;
+    return try wanted(ctx, own);
 }
 
 /// How long the lines of box `index` are that says nothing of its height, or says it by its contents: as long as these want, in the room that what is
@@ -109,11 +127,7 @@ fn longEnough(ctx: *block.Context, own: Index, said: f64) Allocator.Error!f64 {
 fn lineWithin(ctx: *block.Context, index: Index, own: Index, around: [2]?f64) Allocator.Error!f64 {
     const tree = ctx.tree;
     const style = tree.get(index).style;
-    // (It asks this itself, and lays it out next: what is as it was measured is laid out up to there.)
-    const known = ctx.known;
-    ctx.known = .{ .box = own, .height = if (std.math.isNan(tree.itemOf(own).?.offered.height)) null else tree.itemOf(own).?.offered.height };
-    defer ctx.known = known;
-    const wants = try block.intrinsicOuter(ctx, own);
+    const wants = try wanted(ctx, own);
     // (A cell's height is its least one: "the height of a cell box is the minimum height required by the content", CSS 2 17.5.3. Its lines are as long as that says, where their words let them:
     // Chrome 160, Firefox 162 and Safari 27.3.)
     if (tree.get(index).part() == .cell) if (block.definiteHeight(ctx, index)) |said| return @max(wants.min, said);
