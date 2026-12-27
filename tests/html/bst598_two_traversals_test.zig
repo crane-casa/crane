@@ -2,8 +2,9 @@
 //! are those of the first, which nobody settled for the second, and from then on none led to that entry any more. To another entry it ends the first, as every navigation does: an
 //! intercepted one was left without an answer, and the second had the first one's entry.
 //!
-//! Chrome 160.0.8195.19 and Firefox 162.0 say what is here of every row to another entry, and of those to the same entry that is asked for right beside the first. From the navigate event itself, or a
-//! microtask later, Chrome rejects the second with an InvalidStateError, and Firefox never settles it (after a push the page cannot go back there any more, as it could not in Crane).
+//! To another entry Chrome 160.0.8195.19 says what is here in every row, and Firefox 162.0 in all but the three where both are asked for in one task and nobody intercepts the first: the second has the first one's
+//! entry there, and the first is aborted. To the same entry all three browsers do so where both are asked for in one task. From the navigate event itself, or a microtask later, Chrome rejects the second with an
+//! InvalidStateError, Safari 27.3 with an AbortError, and Firefox never settles it: after a push the page cannot go back there any more, as it could not in Crane.
 const std = @import("std");
 const testing = std.testing;
 const give_up = @import("give_up");

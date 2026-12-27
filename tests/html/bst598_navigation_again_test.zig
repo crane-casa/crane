@@ -11,7 +11,8 @@ const Browser = @import("browser").Browser;
 const testing = std.testing;
 const page_url = "https://again.test/page.html";
 
-/// `goesBack`: whether the page can still go back, which it cannot once its history takes another entry for the one that it shows (GitHub #1896).
+/// `goesBack`: whether the page can still go back, which it cannot once its history takes another entry for the one that it shows, or a traversal to the entry before was left without an answer (GitHub #1896). It
+/// has its turn behind all that a round has asked for.
 /// `ways`: how a page navigates. `one`: a navigation, and in an event of it two more, or stop(), which ends it with no other in its place: then the record's
 /// memory is nobody's as the step goes on. `wander`: `steps` navigations, and more from every handler, with what an event lets a page do.
 const library =
@@ -25,7 +26,7 @@ const library =
     \\  if (event !== 'navigate') navigation['on' + event] = again; const before = navigation.entries().length, at = navigation.currentEntry.index;
     \\  ways[way]('#a'); await turn(); await turn(); clear(); return says().replace(/ (\d+) (\d+)/, (_, l, i) => ' +' + (l - before) + ' +' + (i - at)); };
     \\globalThis.table = async () => { const lines = []; for (const event of ['currententrychange', 'navigatesuccess', 'navigateerror', 'navigate']) for (const way in ways) for (const intercepts of [true, false]) { await ways.push('#0'); await turn(); lines.push(event + ' | ' + way + ' | ' + (intercepts ? 'intercept() | ' : '- | ') + await one(event, way, intercepts)); } return lines.join('\n'); };
-    \\globalThis.goesBack = async () => { if (!navigation.canGoBack) return 'goes back'; let settled = false; const r = navigation.back(), over = () => { settled = true; }; r.committed.then(over, over); r.finished.catch(() => {}); for (let i = 0; i < 30 && !settled; i++) await turn(); return settled ? 'goes back' : 'stands at ' + says(); };
+    \\globalThis.goesBack = async () => { if (!navigation.canGoBack) return 'goes back'; let settled = false; const r = navigation.back(), over = () => { settled = true; }; r.committed.then(over, over); r.finished.catch(() => {}); for (let i = 0; i < 3000 && !settled; i++) await turn(); return settled ? 'goes back' : 'stands at ' + says(); };
     \\globalThis.wander = async (seed, steps) => { let r = seed >>> 0; const any = n => { r = (Math.imul(r, 1103515245) + 12345) >>> 0; return (r >>> 8) % n; }; let deep = 0, n = 0, heard = 0, over = false;
     \\  const go = () => { const u = '#' + n++, k = any(11); if (k < 5) Object.values(ways)[k](u); else if (k === 5) quiet(navigation.back()); else if (k === 6) quiet(navigation.forward()); else if (k === 7) { const l = navigation.entries(); quiet(navigation.traverseTo(l[any(l.length)].key)); } else if (k === 8) navigation.updateCurrentEntry({ state: n }); else if (k === 9) ways.navigate(location.hash || '#0'); else stop(); };
     \\  const again = p => { if (over || any(p) || deep > 4) return; deep++; heard++; try { go(); } finally { deep--; } };
