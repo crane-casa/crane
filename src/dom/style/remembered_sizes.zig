@@ -1,7 +1,7 @@
 //! CSS Sizing 4 5.2.1: the last remembered size of an element whose `contain-intrinsic-size` says `auto`: how large it was, for as long as it skips its contents
 //! (5.1; `content-visibility: hidden`), so that what is around it stays where it is (GitHub #1397).
 //!
-//! - Nothing is kept of a document until a declaration in it says `auto` (css.block_text.mayRemember, css.declarations.Entry.remembers), or a style does that its
+//! - Nothing is kept of a document until a declaration in it says `auto` (css.declarations.Says), or a style does that its
 //!   layout reads. From then on its boxes are waited for as a ResizeObserver waits for them (dom.update_the_rendering.boxesAreWaitedFor), since a size is
 //!   remembered "at the time that ResizeObserver events are determined and delivered": html.layout_reads.rememberSizes, right before the observers are told.
 //! - The layout reads the style of such an element from dom.layout_source, which says here what the style has (`read`) and takes what is remembered from here.

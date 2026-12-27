@@ -994,7 +994,8 @@ fn blockNamesResource(block: *const css.declarations.DeclarationBlock) bool {
     return false;
 }
 
-fn entryNamesResource(entry: *const css.declarations.Entry) bool {
+/// Whether a declaration names a resource. (`css.declarations.Entry.maySay` has the kinds of value that may.)
+pub fn entryNamesResource(entry: *const css.declarations.Entry) bool {
     return switch (entry.*) {
         .typed => |*declaration| switch (declaration.value) {
             .css_wide => false,
@@ -1059,35 +1060,21 @@ pub fn insertionSteps(node: *NodeBase) bool {
 /// actual rules and cascade decide which URLs are used at the rendering
 /// opportunity.
 pub fn sheetMayHaveResources(record: *@import("sheet.zig").SheetRecord) bool {
-    if (record.text) |text| if (sheetTextNamesResource(text)) return true;
-    if (record.rules) |rules| for (rules.items) |rule| {
-        if (ruleMayHaveResources(rule)) return true;
-    };
-    return false;
+    return @import("sheet_says.zig").ofSheet(record, .{ .loads = true }).loads;
 }
 
-pub fn ruleMayHaveResources(rule: *@import("rules.zig").Rule) bool {
-    switch (rule.data) {
-        .font_face => return true,
-        .import => |*import| if (import.child) |child| {
-            if (sheetMayHaveResources(child)) return true;
-        },
+/// Whether `rule` names a resource by what it is, beside its declarations.
+pub fn ruleNamesResource(rule: *const @import("rules.zig").Rule) bool {
+    return switch (rule.data) {
+        .font_face => true,
         // What a var() stands for where nothing else is said: the initial value
         // of a registered property, the default of a custom function's parameter.
-        .property => |registration| if (registration.initial_text) |text| {
-            if (namesResource(text)) return true;
-        },
+        .property => |registration| if (registration.initial_text) |text| namesResource(text) else false,
         .function => |*function| for (function.definition.parameters) |*parameter| {
-            if (parameter.default) |value| if (customNamesResource(value)) return true;
-        },
-        else => {},
-    }
-    // (One whose declarations are in the sheet's text still loads nothing: css.block_text.laterEnd.)
-    if (rule.blockPlace()) |block| if (blockNamesResource(block)) return true;
-    if (rule.children()) |children| for (children.items) |child| {
-        if (ruleMayHaveResources(child)) return true;
+            if (parameter.default) |value| if (customNamesResource(value)) break true;
+        } else false,
+        else => false,
     };
-    return false;
 }
 
 /// The properties whose pictures `selectElementResources` asks for, and the shorthands that they are written in.

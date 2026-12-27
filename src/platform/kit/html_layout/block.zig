@@ -2053,7 +2053,13 @@ pub const Stack = struct {
     /// `child`, which has its place, gives the box its baseline: the first that
     /// has one, or the last.
     fn takeBaseline(self: *Stack, tree: *const Tree, child: Index, asked: box_tree.AskedBaseline) void {
-        if (self.baseline != null and asked == .first) return;
+        if (asked != .last_line) {
+            // (Of itself, which `baselineGiven` says too: nothing else is asked of most blocks.)
+            const box = tree.get(child);
+            if (std.math.isNan(box.baseline) or (asked == .first and self.baseline != null)) return;
+            self.baseline = box.y + box.baseline;
+            return;
+        }
         if (baselineGiven(tree, child, asked)) |b| self.baseline = tree.get(child).y + b;
     }
 };
@@ -2241,7 +2247,7 @@ const Children = struct {
         // Whether it is cut off is asked again whenever its parent is laid out.
         if (available.clamp != null) ctx.tree.get(self.child).flags.beside_floats = true;
         if (!self.stack.last_collapsed) {
-            self.trailing_through.clearRetainingCapacity();
+            if (self.trailing_through.items.len != 0) self.trailing_through.clearRetainingCapacity();
         } else if (ctx.tree.get(index).style.margin_trim_block_end) try self.trailing_through.append(ctx.allocator, self.child);
     }
 
@@ -2341,7 +2347,7 @@ const as_high_as_can_be = 1e30;
 /// `child`, laid out in `offer`, has its place, and what comes next is told.
 noinline fn childPlaced(ctx: *Context, child: Index, result: *const Result, offer: *const Offer, available: *Available, parent_top: *Strut, stack: *Stack) Allocator.Error!void {
     const was_at_top = stack.at_top;
-    stack.* = settle(ctx.tree, child, result.*, offer.shift, offer.clears, available.*, parent_top, stack.*);
+    settle(ctx.tree, child, result, offer, available, parent_top, stack);
     try follow(ctx, child, available, parent_top.*, was_at_top, stack.at_top);
 }
 
@@ -2565,13 +2571,13 @@ fn isHollow(tree: *const Tree, index: Index) bool {
 }
 
 /// Put block-level `child`, which its layout answered `result` for, below what
-/// `before` has, its top margin collapsed with those above it (8.3.1); at the
+/// `stack` has, its top margin collapsed with those above it (8.3.1); at the
 /// top of a box that has nothing to separate them they join `parent_top`, the
-/// box's own. (`shift` and `clears`: `Offer`'s.) What there is with it.
-fn settle(tree: *Tree, child: Index, result: Result, shift: f64, clears: ?f64, available: Available, parent_top: *Strut, before: Stack) Stack {
-    var stack = before;
+/// box's own. (By reference all: of every block this is a good part of the work, and
+/// `Available` and `Stack` are twenty words that nobody else needs a copy of, GitHub #1834.)
+fn settle(tree: *Tree, child: Index, result: *const Result, offer: *const Offer, available: *const Available, parent_top: *Strut, stack: *Stack) void {
     stack.last_collapsed = false;
-    var r = result;
+    var r = result.*;
     // CSS Box 4 3.3.1 margin-trim: block-start discards the first
     // block-level child's block-start margin and every margin collapsed
     // with it - its strut; a self-collapsing child's bottom collapses
@@ -2583,10 +2589,10 @@ fn settle(tree: *Tree, child: Index, result: Result, shift: f64, clears: ?f64, a
         if (r.collapses_through) r.bottom = .{} else stack.trimming_start = false;
     }
     const cb = tree.get(child);
-    cb.x = cb.margin[left] + shift;
+    cb.x = cb.margin[left] + offer.shift;
     // CSS 2 9.5.2: clearance puts the border box below the floats it
     // clears; the margins above it then do not collapse with it.
-    if (clears) |bottom_edge| {
+    if (offer.clears) |bottom_edge| {
         cb.y = bottom_edge - available.bfc_y;
         stack.takeBaseline(tree, child, available.baseline);
         stack.at_top = false;
@@ -2596,7 +2602,7 @@ fn settle(tree: *Tree, child: Index, result: Result, shift: f64, clears: ?f64, a
         // Its bottom margin adjoins its top one, which is above it by now.
         stack.cursor = if (r.collapses_through) cb.y - r.top.sum() else cb.y + cb.height;
         stack.pending = if (r.collapses_through) r.top.join(r.bottom) else r.bottom;
-        return stack;
+        return;
     }
     if (r.collapses_through) {
         const through = r.top.join(r.bottom);
@@ -2609,7 +2615,7 @@ fn settle(tree: *Tree, child: Index, result: Result, shift: f64, clears: ?f64, a
             stack.pending = stack.pending.join(through);
         }
         stack.last_collapsed = true;
-        return stack;
+        return;
     }
     if (stack.at_top) {
         parent_top.* = parent_top.join(r.top);
@@ -2623,7 +2629,6 @@ fn settle(tree: *Tree, child: Index, result: Result, shift: f64, clears: ?f64, a
     stack.collapses_through = false;
     stack.cursor = cb.y + cb.height;
     stack.pending = r.bottom;
-    return stack;
 }
 
 /// An absolutely positioned child of block container `parent`, met at `static_y`

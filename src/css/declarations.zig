@@ -58,10 +58,54 @@ pub const Custom = struct {
     important: bool,
 };
 
+/// What a declaration may say that its document has to know, of all that its sheets and its elements' style attributes have: from the first one on that says
+/// it, the document does work for it that no other has. Of most declarations none is true, and all are asked together (dom.style.sheet_says).
+pub const Says = packed struct(u8) {
+    /// It names a resource (dom.style.resource_loading `entryNamesResource`).
+    loads: bool = false,
+    /// It is of a transition-* or an animation-* (`Entry.animates`).
+    animates: bool = false,
+    /// It has a size remembered (`Entry.remembers`).
+    remembers: bool = false,
+    /// It is of a scroll-margin-* or a scroll-padding-*.
+    scroll_sides: bool = false,
+    _: u4 = 0,
+
+    pub const all: Says = .{ .loads = true, .animates = true, .remembers = true, .scroll_sides = true };
+
+    pub inline fn isNone(self: Says) bool {
+        return @as(u8, @bitCast(self)) == 0;
+    }
+
+    pub inline fn with(self: Says, more: Says) Says {
+        return @bitCast(@as(u8, @bitCast(self)) | @as(u8, @bitCast(more)));
+    }
+
+    pub inline fn without(self: Says, less: Says) Says {
+        return @bitCast(@as(u8, @bitCast(self)) & ~@as(u8, @bitCast(less)));
+    }
+
+    /// What both say.
+    pub inline fn of(self: Says, other: Says) Says {
+        return @bitCast(@as(u8, @bitCast(self)) & @as(u8, @bitCast(other)));
+    }
+};
+
 pub const Entry = union(enum) {
     typed: Declaration,
     unparsed: Unparsed,
     custom: Custom,
+
+    /// What it may say, by its longhand and by the kind of its value alone: all else it does not.
+    pub inline fn maySay(self: *const Entry) Says {
+        return switch (self.*) {
+            .typed => |*d| switch (d.value) {
+                .value => |*value| longhands_say[@backingInt(d.longhand)].with(values_say[@backingInt(std.meta.activeTag(value.*))]),
+                .css_wide => longhands_say[@backingInt(d.longhand)],
+            },
+            .unparsed, .custom => .all,
+        };
+    }
 
     pub fn name(self: *const Entry) []const u8 {
         return switch (self.*) {
@@ -89,6 +133,12 @@ pub const Entry = union(enum) {
         };
     }
 
+    /// A declaration of a scroll-margin-* or a scroll-padding-*. A CSS-wide keyword sets none (`all: unset`): it takes the initial value, the parent's or another
+    /// rule's.
+    pub fn setsScrollSide(self: *const Entry) bool {
+        return self.* == .typed and self.typed.value != .css_wide and longhands_say[@backingInt(self.typed.longhand)].scroll_sides;
+    }
+
     /// A declaration of contain-intrinsic-* that says `auto`, by which an element remembers how large it was (CSS Sizing 4 5.2.1), or one of content-visibility that
     /// does, by which it is found at each update whether anybody sees it (CSS Contain 2 4); or one that may say it: it has a function in it that is replaced at
     /// computed-value time.
@@ -107,6 +157,25 @@ pub const Entry = union(enum) {
 fn namesAnimation(name: []const u8) bool {
     return std.ascii.startsWithIgnoreCase(name, "transition") or std.ascii.startsWithIgnoreCase(name, "animation");
 }
+
+/// What a declaration of each longhand may say, whatever its value.
+const longhands_say: [Longhand.count]Says = blk: {
+    @setEvalBranchQuota(200_000);
+    var out: [Longhand.count]Says = undefined;
+    for (&out, 0..) |*says, i| {
+        const name = @as(Longhand, @fromBackingInt(@intCast(i))).name();
+        says.* = .{ .animates = namesAnimation(name), .remembers = namesRemembered(name), .scroll_sides = std.mem.startsWith(u8, name, "scroll-margin-") or std.mem.startsWith(u8, name, "scroll-padding-") };
+    }
+    break :blk out;
+};
+
+/// What a declaration with each kind of value may say, whatever its longhand: that it names a resource.
+const values_say: [@typeInfo(values.Value).@"union".field_names.len]Says = blk: {
+    var out: [@typeInfo(values.Value).@"union".field_names.len]Says = @splat(.{});
+    // The kinds of `Value.resourceUrls`, and what is known when it is computed.
+    for ([_]std.meta.Tag(values.Value){ .text, .content, .cursor, .paint, .motion_path, .filter, .layers, .image, .pending }) |kind| out[@backingInt(kind)] = .{ .loads = true };
+    break :blk out;
+};
 
 fn namesRemembered(name: []const u8) bool {
     return std.ascii.startsWithIgnoreCase(name, "contain-intrinsic-") or std.ascii.eqlIgnoreCase(name, "content-visibility");
@@ -182,7 +251,7 @@ pub const DeclarationBlock = struct {
         /// seventeen of each other, begins with this (`mappingConflictAfter`).
         logical: bool = false,
         /// A style rule's that nobody asked for yet: its declarations are in the text of its sheet still, and there are none here (dom.style.rules
-        /// `Rule.block` reads them; GitHub #1080).
+        /// `Rule.block` reads them; GitHub #1080). Of such a one `animated` is the `remembers` of `block_text.laterEnd`.
         unread: bool = false,
         _: u1 = 0,
     };

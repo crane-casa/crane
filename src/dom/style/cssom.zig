@@ -327,8 +327,7 @@ pub fn replaceRules(object: *runtime.Instance, record: *SheetRecord, text: []con
     if (inspector_probes.titlesObserved()) {
         record.text = record.allocator.dupe(u8, text) catch null;
         // (Its text says more than its rules: one that CSS dropped may name a resource.)
-        record.loads_nothing = false;
-        record.animates_nothing = false;
+        record.unsaid = .{};
     }
 }
 
