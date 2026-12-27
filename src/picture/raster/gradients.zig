@@ -157,7 +157,7 @@ pub const Gradient = struct {
         }
         // (A period ends at 1, whatever is after the last stop.)
         const is_cut = self.spread == .repeat or self.spread == .reflect;
-        const least: f64 = if (is_cut) 0 else -std.math.inf(f64);
+        const least: f64 = if (is_cut or self.spread == .none) 0 else -std.math.inf(f64);
         const most: f64 = if (is_cut or self.spread == .none) 1 else std.math.inf(f64);
         for (self.parts) |*part| {
             if (t >= part.to) continue;

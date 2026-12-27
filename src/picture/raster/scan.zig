@@ -20,8 +20,10 @@ pub const Scan = struct {
     /// What is asked for; all else is as if it were not there. Its corner is 0, 0 for the edges.
     box: Box = .{},
     edges: std.ArrayList(Edge) = .empty,
-    /// The edges on this row, from left to right.
-    active: std.ArrayList(Edge) = .empty,
+    /// Of each row the last edge that begins there, whose `next` is the one before it.
+    begins: std.ArrayList(u32) = .empty,
+    /// The edges on this row, in the order that they begin in.
+    active: std.ArrayList(u32) = .empty,
     /// Where in this row an edge begins or ends.
     cuts: std.ArrayList(f64) = .empty,
     pieces: std.ArrayList(Piece) = .empty,
@@ -38,13 +40,12 @@ pub const Scan = struct {
         slope: f64,
         /// 1 for one that goes down.
         way: i32,
+        next: u32 = none,
+
+        const none = std.math.maxInt(u32);
 
         fn at(self: *const Edge, y: f64) f64 {
             return self.x + (y - self.top) * self.slope;
-        }
-
-        fn isBefore(_: void, a: Edge, b: Edge) bool {
-            return a.top < b.top;
         }
     };
 
@@ -66,6 +67,7 @@ pub const Scan = struct {
 
     pub fn deinit(self: *Scan) void {
         self.edges.deinit(self.allocator);
+        self.begins.deinit(self.allocator);
         self.active.deinit(self.allocator);
         self.cuts.deinit(self.allocator);
         self.pieces.deinit(self.allocator);
@@ -114,36 +116,52 @@ pub const Scan = struct {
         const width = self.box.width();
         const height = self.box.height();
         try self.makeRoom(width);
-        std.sort.pdq(Edge, self.edges.items, {}, Edge.isBefore);
         self.active.clearRetainingCapacity();
         const edges = self.edges.items;
-        var next: usize = 0;
+        self.begins.clearRetainingCapacity();
+        try self.begins.appendNTimes(self.allocator, Edge.none, height);
+        const begins = self.begins.items;
+        for (edges, 0..) |*edge, i| {
+            const row: usize = @min(height - 1, @as(usize, @intFromFloat(edge.top)));
+            edge.next = begins[row];
+            begins[row] = @intCast(i);
+        }
         var y: usize = 0;
         while (y < height) {
             if (self.active.items.len == 0) {
-                if (next == edges.len) return;
-                y = @max(y, @as(usize, @intFromFloat(edges[next].top)));
-                if (y >= height) return;
+                while (begins[y] == Edge.none) {
+                    y += 1;
+                    if (y == height) return;
+                }
             }
             const top: f64 = @floatFromInt(y);
             const bottom = top + 1;
-            while (next < edges.len and edges[next].top < bottom) : (next += 1) try self.active.append(self.allocator, edges[next]);
+            var next = begins[y];
+            const before = self.active.items.len;
+            while (next != Edge.none) : (next = edges[next].next) try self.active.append(self.allocator, next);
+            self.sortNew(before);
+            const active = self.active.items;
             self.cuts.clearRetainingCapacity();
             var is_straight = true;
-            var end: f64 = if (next < edges.len) @floor(edges[next].top) else @floatFromInt(height);
-            for (self.active.items) |*edge| {
+            var end: f64 = @floatFromInt(height);
+            for (active) |i| {
+                const edge = &edges[i];
                 if (edge.top > top) try self.cuts.append(self.allocator, edge.top);
                 if (edge.bottom < bottom) try self.cuts.append(self.allocator, edge.bottom);
                 is_straight = is_straight and edge.slope == 0;
-                end = @min(end, @floor(edge.bottom));
+                end = @min(end, edge.bottom);
             }
             var rows: usize = 1;
             if (self.cuts.items.len == 0) {
-                // All of them go through, and where all go straight down the next rows are the same.
-                if (is_straight) rows = @max(1, @as(usize, @intFromFloat(end)) - y);
+                // All of them go through, and where all go straight down the next rows are the same, until one begins or ends.
+                if (is_straight) while (y + rows < @as(usize, @intFromFloat(end)) and begins[y + rows] == Edge.none) {
+                    rows += 1;
+                };
                 try self.piece(rule, top, bottom);
+            } else if (self.chained(rule, top, bottom)) {
+                // Nothing to cut: no line of edges in this row has to do with another.
             } else if (self.cuts.items.len <= most_cuts) {
-                std.sort.pdq(f64, self.cuts.items, {}, std.sort.asc(f64));
+                std.sort.insertion(f64, self.cuts.items, {}, std.sort.asc(f64));
                 var from = top;
                 for (self.cuts.items) |cut| {
                     if (cut <= from) continue;
@@ -162,10 +180,10 @@ pub const Scan = struct {
             // Those that end here go, and the others keep their order.
             const done: f64 = @floatFromInt(y);
             var kept: usize = 0;
-            for (self.active.items) |edge| if (edge.bottom > done) {
-                self.active.items[kept] = edge;
-                kept += 1;
-            };
+            for (active) |i| {
+                active[kept] = i;
+                kept += @intFromBool(edges[i].bottom > done);
+            }
             self.active.shrinkRetainingCapacity(kept);
         }
     }
@@ -188,17 +206,113 @@ pub const Scan = struct {
         self.mask = mask;
     }
 
+    /// Those that begin on a row, which are in `active` from `first` on, by where they do.
+    fn sortNew(self: *Scan, first: usize) void {
+        const edges = self.edges.items;
+        const new = self.active.items[first..];
+        if (new.len > 24) return std.sort.pdq(u32, new, edges, struct {
+            fn isBefore(all: []const Edge, a: u32, b: u32) bool {
+                return all[a].top < all[b].top;
+            }
+        }.isBefore);
+        for (1..@max(1, new.len)) |i| {
+            const own = new[i];
+            const top = edges[own].top;
+            var k = i;
+            while (k > 0 and top < edges[new[k - 1]].top) : (k -= 1) new[k] = new[k - 1];
+            new[k] = own;
+        }
+    }
+
+    /// Edges that go on from one another: a side of a shape.
+    const Chain = struct {
+        top: f64,
+        bottom: f64,
+        /// Where it ends, and the least and the most of where it was.
+        x: f64,
+        least: f64,
+        most: f64,
+        way: i32,
+        /// Which of `active` are its own, a bit for each.
+        edges: u32,
+    };
+
+    /// The row between `top` and `bottom` at once, where its edges are a few chains that go through the same part of it, each right of the one before: so are nearly all rows of a shape that does
+    /// not cross itself. False, and nothing done: they are not.
+    fn chained(self: *Scan, rule: dl.FillRule, top: f64, bottom: f64) bool {
+        const edges = self.edges.items;
+        const active = self.active.items;
+        if (active.len > 32) return false;
+        var room: [8]Chain = undefined;
+        var n: usize = 0;
+        for (active, 0..) |index, i| {
+            const edge = &edges[index];
+            const begins = @max(top, edge.top);
+            const ends = @min(bottom, edge.bottom);
+            const from = edge.at(begins);
+            const to = edge.at(ends);
+            const bit = @as(u32, 1) << @intCast(i);
+            for (room[0..n]) |*chain| {
+                if (chain.bottom != begins or chain.way != edge.way or @abs(chain.x - from) > 1e-6) continue;
+                chain.bottom = ends;
+                chain.x = to;
+                chain.least = @min(chain.least, to);
+                chain.most = @max(chain.most, to);
+                chain.edges |= bit;
+                break;
+            } else {
+                if (n == room.len) return false;
+                // In its place from left to right.
+                const least = @min(from, to);
+                var k = n;
+                while (k > 0 and room[k - 1].least > least) : (k -= 1) room[k] = room[k - 1];
+                room[k] = .{ .top = begins, .bottom = ends, .x = to, .least = least, .most = @max(from, to), .way = edge.way, .edges = bit };
+                n += 1;
+            }
+        }
+        const chains = room[0..n];
+        const same = 1e-6;
+        for (chains[0 .. n - 1], chains[1..]) |*a, *b| {
+            if (a.most > b.least or @abs(a.top - b.top) > same or @abs(a.bottom - b.bottom) > same) return false;
+        }
+        var winding: i32 = 0;
+        for (chains) |*chain| {
+            const was_inside = isInside(winding, rule);
+            winding += chain.way;
+            const is_inside = isInside(winding, rule);
+            if (was_inside == is_inside) continue;
+            var bits = chain.edges;
+            while (bits != 0) : (bits &= bits - 1) {
+                const edge = &edges[active[@ctz(bits)]];
+                const begins = @max(top, edge.top);
+                const ends = @min(bottom, edge.bottom);
+                const high: f32 = @floatCast(ends - begins);
+                self.across(edge.at(begins), edge.at(ends), if (is_inside) high else -high);
+            }
+        }
+        return true;
+    }
+
     /// What all edges add between `top` and `bottom`, which are in one row.
     fn piece(self: *Scan, rule: dl.FillRule, top: f64, bottom: f64) Allocator.Error!void {
-        self.pieces.clearRetainingCapacity();
+        try self.pieces.ensureTotalCapacity(self.allocator, self.active.items.len);
+        const room = self.pieces.allocatedSlice();
         const middle = (top + bottom) / 2;
-        for (self.active.items) |*edge| {
+        var count: usize = 0;
+        const are_few = self.active.items.len <= 16;
+        for (self.active.items) |i| {
+            const edge = &self.edges.items[i];
             if (edge.top > middle or edge.bottom <= middle) continue;
-            try self.pieces.append(self.allocator, .{ .from = edge.at(@max(top, edge.top)), .to = edge.at(@min(bottom, edge.bottom)), .way = edge.way });
+            const own: Piece = .{ .from = edge.at(@max(top, edge.top)), .to = edge.at(@min(bottom, edge.bottom)), .way = edge.way };
+            var k = count;
+            if (are_few) while (k > 0 and Piece.isBefore({}, own, room[k - 1])) : (k -= 1) {
+                room[k] = room[k - 1];
+            };
+            room[k] = own;
+            count += 1;
         }
-        const pieces = self.pieces.items;
-        // They are nearly in order from the row before.
-        if (pieces.len <= 16) std.sort.insertion(Piece, pieces, {}, Piece.isBefore) else std.sort.pdq(Piece, pieces, {}, Piece.isBefore);
+        const pieces = room[0..count];
+        if (!are_few) std.sort.pdq(Piece, pieces, {}, Piece.isBefore);
         if (bottom - top > least_piece) for (pieces[0..pieces.len -| 1], pieces[@min(1, pieces.len)..]) |*a, *b| {
             // Two that cross by more than a rounding are cut again, where they do.
             const before = b.from - a.from;
@@ -289,38 +403,40 @@ pub const Scan = struct {
 
     /// The sum along the row, and what was touched is empty again.
     fn tell(self: *Scan, row: usize, rows: usize, width: usize, sink: anytype) void {
-        // (So few pixels of one amount are told with those beside them.)
-        const few = 16;
         const y = self.box.top + @as(i32, @intCast(row));
         const left = self.box.left;
         var sum: f32 = 0;
-        var x: usize = 0;
         // Where the mask that is not yet told begins.
         var begun: ?usize = null;
-        while (x < width) {
-            const at = @min(width, self.nextTouched(x) orelse width);
-            if (at > x) {
-                const amount = amountOf(sum);
-                const is_short = amount != 0 and at - x < few and (begun != null or at < width);
-                if (is_short) {
-                    if (begun == null) begun = x;
-                    @memset(self.mask[x..at], amount);
-                } else {
-                    if (begun) |from| sink.mask(y, rows, left + @as(i32, @intCast(from)), self.mask[from..x]);
-                    begun = null;
-                    if (amount != 0) sink.run(y, rows, left + @as(i32, @intCast(x)), left + @as(i32, @intCast(at)), amount);
-                }
-                x = at;
-                continue;
-            }
-            if (begun == null) begun = x;
-            const end = @min(width, self.nextUntouched(x));
-            for (self.cells[x..end], self.mask[x..end]) |*cell, *to| {
+        var at = self.nextTouched(0) orelse width;
+        while (at < width) {
+            const end = @min(width, self.nextUntouched(at));
+            for (self.cells[at..end], self.mask[at..end]) |*cell, *to| {
                 sum += cell.*;
                 cell.* = 0;
                 to.* = amountOf(sum);
             }
-            x = end;
+            if (begun == null) for (self.mask[at..end], at..) |amount, x| if (amount != 0) {
+                begun = x;
+                break;
+            };
+            // From there to the next change all is the same, and so may be the last of these.
+            const amount = amountOf(sum);
+            const next = if (end < width) @min(width, self.nextTouched(end) orelse width) else width;
+            var last = end;
+            if (begun) |from| {
+                while (last > from and self.mask[last - 1] == amount) last -= 1;
+            }
+            // (So few pixels of one amount are told with those beside them.)
+            if (next - last < @as(usize, if (amount == 0) 4 else 16) and next < width) {
+                @memset(self.mask[last..next], amount);
+                if (begun == null and amount != 0) begun = last;
+            } else {
+                if (begun) |from| if (last > from) sink.mask(y, rows, left + @as(i32, @intCast(from)), self.mask[from..last]);
+                begun = null;
+                if (amount != 0 and next > last) sink.run(y, rows, left + @as(i32, @intCast(last)), left + @as(i32, @intCast(next)), amount);
+            }
+            at = next;
         }
         if (begun) |from| sink.mask(y, rows, left + @as(i32, @intCast(from)), self.mask[from..width]);
         self.cells[width] = 0;

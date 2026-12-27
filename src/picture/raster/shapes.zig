@@ -1,5 +1,5 @@
-//! What a rectangle, one with round corners, a path and a line are as edges (scan.zig), under a matrix: curves as straight pieces short enough that nobody sees them, and a line as a piece for each
-//! part, each corner and each end of it, all turned the same way.
+//! What a rectangle, one with round corners, a path and a line are as edges (scan.zig), under a matrix: curves as straight pieces short enough that nobody sees them, and a line as a ribbon for each
+//! segment or curve of it and a piece for each corner and each end, all turned the same way, so that they may lie on one another.
 
 const std = @import("std");
 const dl = @import("display_list");
@@ -161,9 +161,10 @@ pub const Pen = struct {
         return @intFromFloat(std.math.clamp(n, 1, most_pieces));
     }
 
-    /// A curve in as many pieces as `off` at one, in units, asks for: how far it is from its pieces goes with the square of how many there are.
-    fn piecesOf(self: *const Pen, off: f64) usize {
-        const n = @ceil(@sqrt(off * self.size / flat));
+    /// A curve in as many pieces as `off` at one, in units, asks for: how far it is from its pieces goes with the square of how many there are. With `ends` there may be ends anywhere on
+    /// it, that show which way it goes there: three times as many.
+    fn piecesOf(self: *const Pen, off: f64, ends: bool) usize {
+        const n = @ceil(@sqrt(off * self.size / flat) * @as(f64, if (ends) 3 else 1));
         return if (n >= 1) @intFromFloat(@min(n, most_pieces)) else 1;
     }
 
@@ -184,21 +185,33 @@ pub const Pen = struct {
         var stroker: Stroker = .{ .pen = self, .line = with, .half = with.width / 2, .points = .empty, .scratch = scratch };
         defer stroker.points.deinit(scratch);
         defer stroker.dash.deinit(scratch);
-        var flattener: Flattener = .{ .path = of, .pen = self };
+        defer stroker.sides.deinit(scratch);
+        var flattener: Flattener = .{ .path = of, .pen = self, .has_ends = with.dashes.len != 0 };
         while (flattener.next()) |step| switch (step) {
             .move => |p| {
                 try stroker.end(false);
-                try stroker.points.append(scratch, p);
+                try stroker.points.append(scratch, .{ .p = p });
             },
             .line => |p| {
-                const last = stroker.points.items[stroker.points.items.len - 1];
-                if (!last.eql(p)) try stroker.points.append(scratch, p);
+                const last = &stroker.points.items[stroker.points.items.len - 1];
+                const is_end = flattener.done == flattener.count;
+                if (last.p.eql(p)) {
+                    last.is_within = last.is_within and !is_end;
+                    continue;
+                }
+                if (flattener.done == 1) last.leaves = flattener.tangent(false);
+                try stroker.points.append(scratch, .{ .p = p, .is_within = !is_end, .arrives = if (is_end) flattener.tangent(true) else null });
             },
             .close => try stroker.end(true),
         };
         try stroker.end(false);
     }
 };
+
+fn direction(a: P, b: P) ?P {
+    const length = std.math.hypot(b.x - a.x, b.y - a.y);
+    return if (length > 0) .{ .x = (b.x - a.x) / length, .y = (b.y - a.y) / length } else null;
+}
 
 /// The straight pieces of a path, one after the other.
 const Flattener = struct {
@@ -212,6 +225,8 @@ const Flattener = struct {
     count: usize = 0,
     done: usize = 0,
     is_cubic: bool = false,
+    /// Whether a line along it has dashes.
+    has_ends: bool = false,
 
     const Step = union(enum) { move: P, line: P, close };
 
@@ -229,6 +244,8 @@ const Flattener = struct {
                 },
                 .line => {
                     self.here = .of(own[0]);
+                    self.count = 0;
+                    self.done = 0;
                     return .{ .line = self.here };
                 },
                 .close => return .close,
@@ -237,7 +254,7 @@ const Flattener = struct {
                     const c = &self.curve;
                     self.is_cubic = false;
                     // A piece of a parabola is off its chord by a quarter of how far its bend is off the middle.
-                    self.count = self.pen.piecesOf(std.math.hypot(c[0].x - 2 * c[1].x + c[2].x, c[0].y - 2 * c[1].y + c[2].y) / 4);
+                    self.count = self.pen.piecesOf(std.math.hypot(c[0].x - 2 * c[1].x + c[2].x, c[0].y - 2 * c[1].y + c[2].y) / 4, self.has_ends);
                     self.here = c[2];
                 },
                 .cubic => {
@@ -247,13 +264,25 @@ const Flattener = struct {
                     // By an eighth of its second derivative at most, which is six times the larger one of the two second differences.
                     const one = std.math.hypot(c[0].x - 2 * c[1].x + c[2].x, c[0].y - 2 * c[1].y + c[2].y);
                     const two = std.math.hypot(c[1].x - 2 * c[2].x + c[3].x, c[1].y - 2 * c[2].y + c[3].y);
-                    self.count = self.pen.piecesOf(@max(one, two) * 0.75);
+                    self.count = self.pen.piecesOf(@max(one, two) * 0.75, self.has_ends);
                     self.here = c[3];
                 },
                 _ => continue,
             }
             self.done = 0;
             return .{ .line = self.ofCurve() };
+        }
+        return null;
+    }
+
+    /// Which way the curve goes where it begins, or where it ends. Null: this is none, or it has none.
+    fn tangent(self: *const Flattener, at_end: bool) ?P {
+        if (self.count == 0) return null;
+        const n: usize = if (self.is_cubic) 4 else 3;
+        // (Points that lie on its end say nothing.)
+        for (1..n) |i| {
+            const way = if (at_end) direction(self.curve[n - 1 - i], self.curve[n - 1]) else direction(self.curve[0], self.curve[i]);
+            if (way) |found| return found;
         }
         return null;
     }
@@ -277,17 +306,29 @@ const Stroker = struct {
     line: *const Line,
     half: f64,
     /// The part that is being read, no two of them the same one after the other.
-    points: std.ArrayList(P),
-    dash: std.ArrayList(P) = .empty,
+    points: std.ArrayList(Point),
+    dash: std.ArrayList(Point) = .empty,
+    /// The left side of what is being drawn, for the way back.
+    sides: std.ArrayList(P) = .empty,
     scratch: Allocator,
+
+    const Point = struct {
+        p: P,
+        /// Whether it is within a curve, between two of its pieces: there is no corner there that anybody drew.
+        is_within: bool = false,
+        /// Which way a curve comes to it that ends there, and which way one goes that begins there: not quite that of their first and last pieces.
+        arrives: ?P = null,
+        leaves: ?P = null,
+    };
 
     /// A line with more dashes than that is one without: they would be smaller than a pixel by far, and must not cost more than a page.
     const most_dashes = 100_000;
 
     fn end(self: *Stroker, is_closed: bool) Allocator.Error!void {
         defer self.points.clearRetainingCapacity();
-        if (self.points.items.len == 0) return;
-        if (is_closed and self.points.items.len > 1 and self.points.items[0].eql(self.points.items[self.points.items.len - 1])) _ = self.points.pop();
+        const count = self.points.items.len;
+        if (count == 0) return;
+        if (is_closed and count > 1 and self.points.items[0].p.eql(self.points.items[count - 1].p)) self.points.items[0].arrives = self.points.pop().?.arrives;
         if (self.line.dashes.len != 0 and try self.dashed(is_closed)) return;
         try self.part(self.points.items, is_closed);
     }
@@ -300,7 +341,7 @@ const Stroker = struct {
         if (is_closed) try self.points.append(self.scratch, self.points.items[0]);
         const points = self.points.items;
         var length: f64 = 0;
-        for (points[0 .. points.len - 1], points[1..]) |a, b| length += std.math.hypot(b.x - a.x, b.y - a.y);
+        for (points[0 .. points.len - 1], points[1..]) |a, b| length += std.math.hypot(b.p.x - a.p.x, b.p.y - a.p.y);
         if (!(sum > 0) or !(length / sum * @as(f64, @floatFromInt(dashes.len)) < most_dashes)) {
             if (is_closed) _ = self.points.pop();
             return false;
@@ -311,61 +352,118 @@ const Stroker = struct {
         var left = dashes[k] - into;
         self.dash.clearRetainingCapacity();
         if (k % 2 == 0) try self.dash.append(self.scratch, points[0]);
-        for (points[0 .. points.len - 1], points[1..]) |a, b| {
+        for (points[0 .. points.len - 1], points[1..]) |from, to| {
+            const a = from.p;
+            const b = to.p;
             const long = std.math.hypot(b.x - a.x, b.y - a.y);
             var done: f64 = 0;
             while (long - done > left) {
                 done += left;
                 const p: P = .{ .x = a.x + (b.x - a.x) * done / long, .y = a.y + (b.y - a.y) * done / long };
                 if (k % 2 == 0) {
-                    try self.further(p);
+                    try self.further(.{ .p = p });
                     // (A dash of no length is a dot with the direction of the line.)
                     if (self.dash.items.len == 1) try self.dot(p, .{ .x = (b.x - a.x) / long, .y = (b.y - a.y) / long }) else try self.part(self.dash.items, false);
                     self.dash.clearRetainingCapacity();
                 } else {
                     self.dash.clearRetainingCapacity();
-                    try self.dash.append(self.scratch, p);
+                    try self.dash.append(self.scratch, .{ .p = p });
                 }
                 k = (k + 1) % dashes.len;
                 left = dashes[k];
             }
             left -= long - done;
-            if (k % 2 == 0) try self.further(b);
+            if (k % 2 == 0) try self.further(to);
         }
         if (k % 2 == 0 and self.dash.items.len > 1) try self.part(self.dash.items, false);
         return true;
     }
 
-    fn further(self: *Stroker, p: P) Allocator.Error!void {
+    fn further(self: *Stroker, point: Point) Allocator.Error!void {
         const items = self.dash.items;
-        if (items.len == 0 or !items[items.len - 1].eql(p)) try self.dash.append(self.scratch, p);
+        if (items.len == 0 or !items[items.len - 1].p.eql(point.p)) try self.dash.append(self.scratch, point);
     }
 
     /// The line through `points`: a piece for each segment, each corner and each end.
-    fn part(self: *Stroker, points: []const P, is_closed: bool) Allocator.Error!void {
+    fn part(self: *Stroker, points: []const Point, is_closed: bool) Allocator.Error!void {
         const n = points.len;
         const half = self.half;
         if (n == 0) return;
-        if (n == 1 or (n == 2 and points[0].eql(points[1]))) return self.dot(points[0], .{ .x = 1, .y = 0 });
+        if (n == 1 or (n == 2 and points[0].p.eql(points[1].p))) return self.dot(points[0].p, .{ .x = 1, .y = 0 });
         const segments = if (is_closed) n else n - 1;
-        var before: ?P = if (is_closed) direction(points[n - 1], points[0]) else null;
+        const more: f64 = if (self.line.cap == .square) half else 0;
+        var before: ?P = if (is_closed) direction(points[n - 1].p, points[0].p) else null;
+        var length: f64 = 0;
+        // Whether a ribbon is open: one side of it goes to the pen, and the other one waits.
+        var is_open = false;
         for (0..segments) |i| {
-            const a = points[i];
-            const b = points[(i + 1) % n];
-            const way = direction(a, b) orelse continue;
-            if (before) |in| try self.corner(a, in, way);
+            const one = &points[i];
+            const other = &points[(i + 1) % n];
+            const way = direction(one.p, other.p) orelse continue;
+            const long = std.math.hypot(other.p.x - one.p.x, other.p.y - one.p.y);
+            if (is_open and one.is_within) if (joint(before.?, way, half, @min(long, length))) |out| {
+                // On along a curve: the two sides go on where they meet.
+                try self.pen.line(.{ .x = one.p.x + out.x, .y = one.p.y + out.y });
+                try self.sides.append(self.scratch, .{ .x = one.p.x - out.x, .y = one.p.y - out.y });
+                before = way;
+                length = long;
+                if (i + 1 == segments) try self.endRibbon(other, way, if (is_closed) null else more);
+                continue;
+            };
+            if (is_open) try self.endRibbon(one, before.?, null);
+            if (before) |in| {
+                // From the last piece's way to the curve's own, around the corner, and to the way of the next piece.
+                const arrives = one.arrives orelse in;
+                const leaves = one.leaves orelse way;
+                try self.corner(one.p, in, arrives, .round);
+                try self.corner(one.p, arrives, leaves, if (one.is_within) .round else self.line.join);
+                try self.corner(one.p, leaves, way, .round);
+            }
+            const begins = if (!is_closed and i == 0) one.leaves orelse way else way;
+            const back: f64 = if (!is_closed and i == 0) more else 0;
+            const from: P = .{ .x = one.p.x - begins.x * back, .y = one.p.y - begins.y * back };
+            self.sides.clearRetainingCapacity();
+            try self.sides.append(self.scratch, .{ .x = from.x - begins.y * half, .y = from.y + begins.x * half });
+            try self.pen.move(self.sides.items[0]);
+            try self.pen.line(.{ .x = from.x + begins.y * half, .y = from.y - begins.x * half });
+            is_open = true;
             before = way;
-            const square = !is_closed and self.line.cap == .square;
-            const from: P = if (square and i == 0) .{ .x = a.x - way.x * half, .y = a.y - way.y * half } else a;
-            const to: P = if (square and i + 1 == segments) .{ .x = b.x + way.x * half, .y = b.y + way.y * half } else b;
-            const nx = -way.y * half;
-            const ny = way.x * half;
-            try self.piece(&.{ .{ .x = from.x + nx, .y = from.y + ny }, .{ .x = from.x - nx, .y = from.y - ny }, .{ .x = to.x - nx, .y = to.y - ny }, .{ .x = to.x + nx, .y = to.y + ny } });
+            length = long;
+            if (i + 1 == segments) try self.endRibbon(other, way, if (is_closed) null else more);
         }
         if (!is_closed and self.line.cap == .round) {
-            try self.disc(points[0]);
-            try self.disc(points[n - 1]);
+            try self.disc(points[0].p);
+            try self.disc(points[n - 1].p);
         }
+    }
+
+    /// Half of what is between the two sides of a line where it goes from one direction to another, to its right. Null: it turns so much there, against how long the pieces beside it
+    /// are, that its inner side would go back.
+    fn joint(in: P, on: P, half: f64, length: f64) ?P {
+        const x = in.x + on.x;
+        const y = in.y + on.y;
+        // 4 times the square of the cosine of half the turn.
+        const long = x * x + y * y;
+        if (long < 3) return null;
+        const turn = @abs(in.x * on.y - in.y * on.x);
+        if (half * turn > length) return null;
+        const far = 2 * half / long;
+        return .{ .x = y * far, .y = -x * far };
+    }
+
+    /// The end of a ribbon in `point`, to which it comes along `way`; `more`: it is the line's end, and goes so much farther.
+    fn endRibbon(self: *Stroker, point: *const Point, way: P, more: ?f64) Allocator.Error!void {
+        const ends = if (more != null) point.arrives orelse way else way;
+        const far = more orelse 0;
+        const to: P = .{ .x = point.p.x + ends.x * far, .y = point.p.y + ends.y * far };
+        try self.pen.line(.{ .x = to.x + ends.y * self.half, .y = to.y - ends.x * self.half });
+        try self.pen.line(.{ .x = to.x - ends.y * self.half, .y = to.y + ends.x * self.half });
+        var i = self.sides.items.len;
+        while (i > 1) {
+            i -= 1;
+            try self.pen.line(self.sides.items[i]);
+        }
+        try self.pen.close();
     }
 
     /// A line of no length, which has a direction all the same.
@@ -382,33 +480,44 @@ const Stroker = struct {
     }
 
     /// What is between two segments that meet in `at`, the one coming along `in` and the other going along `on`.
-    fn corner(self: *Stroker, at: P, in: P, on: P) Allocator.Error!void {
+    fn corner(self: *Stroker, at: P, in: P, on: P, join: dl.Join) Allocator.Error!void {
         const half = self.half;
         const turn = in.x * on.y - in.y * on.x;
         const cosine = in.x * on.x + in.y * on.y;
-        if (@abs(turn) < 1e-9 and cosine > 0) return;
-        if (self.line.join == .round) {
-            // (Between the pieces of a curve a triangle is as good.)
-            if (cosine < 0.995) return self.disc(at);
-        } else if (@abs(turn) < 1e-12) return;
+        if (@abs(turn) < 1e-9 and (cosine > 0 or join != .round)) return;
         // The outer side is the one that the line does not turn to.
         const side: f64 = if (turn > 0) -half else half;
         const a: P = .{ .x = at.x - in.y * side, .y = at.y + in.x * side };
         const b: P = .{ .x = at.x - on.y * side, .y = at.y + on.x * side };
+        if (join == .round) {
+            const whole = std.math.acos(std.math.clamp(cosine, -1, 1));
+            const n = self.pen.piecesOfTurn(half, whole / (2 * std.math.pi));
+            if (n == 1) return self.piece(&.{ at, a, b });
+            // Around on the outer side from the one's edge to the other's, with the clock as all pieces go.
+            const angle = whole / @as(f64, @floatFromInt(n));
+            const c = @cos(angle);
+            const s = @sin(angle);
+            const begins = if (turn > 0) a else b;
+            var x = begins.x - at.x;
+            var y = begins.y - at.y;
+            try self.pen.move(at);
+            for (0..n + 1) |_| {
+                try self.pen.line(.{ .x = at.x + x, .y = at.y + y });
+                const next = x * c - y * s;
+                y = x * s + y * c;
+                x = next;
+            }
+            return self.pen.close();
+        }
         // 1 / sin(half the angle between the two) is how far the tip is, against half the width.
         const sine = @sqrt(@max(0, (1 + cosine) / 2));
-        if (self.line.join == .miter and sine > 0 and 1 <= self.line.miter_limit * sine) {
+        if (join == .miter and sine > 0 and 1 <= self.line.miter_limit * sine) {
             const mx = a.x + b.x - 2 * at.x;
             const my = a.y + b.y - 2 * at.y;
             const far = half / sine / std.math.hypot(mx, my);
             return self.piece(&.{ at, a, .{ .x = at.x + mx * far, .y = at.y + my * far }, b });
         }
         return self.piece(&.{ at, a, b });
-    }
-
-    fn direction(a: P, b: P) ?P {
-        const length = std.math.hypot(b.x - a.x, b.y - a.y);
-        return if (length > 0) .{ .x = (b.x - a.x) / length, .y = (b.y - a.y) / length } else null;
     }
 
     fn disc(self: *Stroker, at: P) Allocator.Error!void {

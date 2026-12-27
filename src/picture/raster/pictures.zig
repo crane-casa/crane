@@ -175,7 +175,11 @@ const Taps = struct {
         const most: f64 = @floatFromInt(ends[1]);
         const is_whole = step == 1 and start - 0.5 == @floor(start - 0.5) and start >= least and start + @as(f64, @floatFromInt(count)) <= most + 1.5;
         if (sampling == .nearest or is_whole) {
-            for (first, 0..) |*at, i| at.* = @intFromFloat(std.math.clamp(@floor(start + @as(f64, @floatFromInt(i)) * step), least, most));
+            for (first, 0..) |*at, i| {
+                // (All of it in one go: right between two pixels a sum of rounded steps goes to either.)
+                const place = @as(f64, @floatFromInt(begin)) + @as(f64, @floatFromInt(i)) + 0.5 - from;
+                at.* = @intFromFloat(std.math.clamp(@floor(part + if (to == from) 0 else place * length / (to - from)), least, most));
+            }
             return .{ .first = first, .is_nearest = true, .is_copy = is_whole };
         }
         const starts = try scratch.alloc(u32, count + 1);

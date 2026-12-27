@@ -56,15 +56,15 @@ pub inline fn one(comptime mode: dl.Mode, b: Exact, s: Exact) Exact {
         .destination_atop => s * all(1 - ab) + b * all(as),
         .xor => s * all(1 - ab) + b * all(1 - as),
         .plus_lighter => @min(all(1), s + b),
-        // Its blend modes (10): the two mixed where both are, and each alone where the other is not. (Written for colours that are multiplied with alpha: as ab B(cb, cs) of each.)
-        .multiply => alone(b, s) + b * s,
-        .screen => s + b - s * b,
-        .darken => alone(b, s) + @min(s * all(ab), b * all(as)),
-        .lighten => alone(b, s) + @max(s * all(ab), b * all(as)),
-        .difference => alone(b, s) + @abs(s * all(ab) - b * all(as)),
-        .exclusion => alone(b, s) + s * all(ab) + b * all(as) - all(2) * s * b,
-        .hard_light => alone(b, s) + hardLight(b, s),
-        .overlay => alone(b, s) + hardLight(s, b),
+        // Its blend modes (10): the two mixed where both are, and each alone where the other is not. (Written for colours that are multiplied with alpha.)
+        .multiply => both(b, s, b * s),
+        .screen => both(b, s, s * all(ab) + b * all(as) - s * b),
+        .darken => both(b, s, @min(s * all(ab), b * all(as))),
+        .lighten => both(b, s, @max(s * all(ab), b * all(as))),
+        .difference => both(b, s, @abs(s * all(ab) - b * all(as))),
+        .exclusion => both(b, s, s * all(ab) + b * all(as) - all(2) * s * b),
+        .hard_light => both(b, s, hardLight(b, s)),
+        .overlay => both(b, s, hardLight(s, b)),
         .color_dodge, .color_burn, .soft_light, .hue, .saturation, .color, .luminosity => blk: {
             if (as <= 0) break :blk b;
             if (ab <= 0) break :blk s;
@@ -79,21 +79,18 @@ pub inline fn one(comptime mode: dl.Mode, b: Exact, s: Exact) Exact {
                 .color => withLight(cs, light(cb)),
                 else => withLight(cb, light(cs)),
             };
-            break :blk withAlpha(alone(b, s) + mixed * all(as * ab), as + ab - as * ab);
+            break :blk both(b, s, mixed * all(as * ab));
         },
         _ => s,
     };
 }
 
-/// Each where the other is not.
-inline fn alone(b: Exact, s: Exact) Exact {
-    const out = b * all(1 - s[3]) + s * all(1 - b[3]);
-    // (The alpha of `b * s` is that of both.)
-    return out;
-}
-
-inline fn withAlpha(color: Exact, alpha: f32) Exact {
-    return .{ color[0], color[1], color[2], alpha };
+/// Each where the other is not, and `mixed`, which is multiplied with both alphas, where both are.
+inline fn both(b: Exact, s: Exact, mixed: Exact) Exact {
+    const as = s[3];
+    const ab = b[3];
+    const color = b * all(1 - as) + s * all(1 - ab) + mixed;
+    return .{ color[0], color[1], color[2], as + ab - as * ab };
 }
 
 /// Where the upper one is dark both multiplied, and where it is light both screened; each times both alphas.
@@ -127,8 +124,9 @@ fn withLight(c: Exact, l: f32) Exact {
     const own = light(out);
     const least = @min(out[0], out[1], out[2]);
     const most = @max(out[0], out[1], out[2]);
-    if (least < 0) out = all(own) + (out - all(own)) * all(own / (own - least));
-    if (most > 1) out = all(own) + (out - all(own)) * all((1 - own) / (most - own));
+    // (Where all three are the same but for a rounding there is nothing to bring nearer.)
+    if (least < 0 and own > least) out = all(own) + (out - all(own)) * all(own / (own - least));
+    if (most > 1 and most > own) out = all(own) + (out - all(own)) * all((1 - own) / (most - own));
     return out;
 }
 

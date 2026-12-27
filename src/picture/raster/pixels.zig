@@ -118,11 +118,21 @@ pub fn fill(row: Pixels, color: Solid) void {
         const at = row[i..][0..some];
         store(at, narrow(c +| product(wide(load(at)), rest)));
     }
-    if (i == row.len) return;
-    var last: [some]Pixel = @splat(0);
-    @memcpy(last[0 .. row.len - i], row[i..]);
-    store(&last, narrow(c +| product(wide(load(&last)), rest)));
-    @memcpy(row[i..], last[0 .. row.len - i]);
+    for (row[i..]) |*to| to.* = overOne(to.*, color.parts);
+}
+
+/// One pixel with a colour over it.
+inline fn overOne(under: Pixel, color: @Vector(4, u16)) Pixel {
+    const u = @as(@Vector(4, u32), @as(@Vector(4, u8), @bitCast(under))) * @as(@Vector(4, u32), @splat(257));
+    const rest: @Vector(4, u32) = @splat(65535 - @as(u32, color[3]));
+    const out = @as(@Vector(4, u32), color) + ((u * rest) >> @splat(16));
+    const bytes: @Vector(4, u8) = @truncate((out - (out >> @splat(8)) + @as(@Vector(4, u32), @splat(128))) >> @splat(8));
+    return @bitCast(bytes);
+}
+
+/// So much of a colour, of 65535.
+inline fn timesOne(color: @Vector(4, u16), amount: u32) @Vector(4, u16) {
+    return @truncate((@as(@Vector(4, u32), color) * @as(@Vector(4, u32), @splat(amount))) >> @splat(16));
 }
 
 /// `color` over `row`, so much of it at each pixel as `mask` says.
@@ -143,21 +153,15 @@ pub fn fillMasked(row: Pixels, color: Solid, mask: []const u8) void {
         }
         store(at, narrow(over(wide(load(at)), product(c, eachOf(amounts)))));
     }
-    if (i == row.len) return;
-    const n = row.len - i;
-    var last: [some]Pixel = @splat(0);
-    var amounts: [some]u8 = @splat(0);
-    for (row[i..], mask[i..][0..n], last[0..n], amounts[0..n]) |p, a, *to, *amount| {
-        to.* = p;
-        amount.* = a;
+    while (i < row.len) : (i += 1) {
+        const amount = mask[i];
+        if (amount == 0) continue;
+        row[i] = if (amount == 255 and is_opaque) whole else overOne(row[i], timesOne(color.parts, @as(u32, amount) * 257));
     }
-    store(&last, narrow(over(wide(load(&last)), product(c, eachOf(amounts)))));
-    for (row[i..], last[0..n]) |*to, p| to.* = p;
 }
 
 /// The pixels of `colors` over those of `row`, all of them as much as `amount` of 65535 says, and each as `mask` does, where there is one.
 pub fn put(row: Pixels, colors: Read, mask: ?[]const u8, amount: u16) void {
-    std.debug.assert(row.len == colors.len);
     const each: Wide = @splat(amount);
     var i: usize = 0;
     while (i + some <= row.len) : (i += some) {
@@ -166,16 +170,11 @@ pub fn put(row: Pixels, colors: Read, mask: ?[]const u8, amount: u16) void {
         const much = if (mask) |m| product(eachOf(m[i..][0..some].*), each) else each;
         store(at, narrow(over(wide(load(at)), product(color, much))));
     }
-    if (i == row.len) return;
-    const n = row.len - i;
-    var last: [some]Pixel = @splat(0);
-    var top: [some]Pixel = @splat(0);
-    var amounts: [some]u8 = @splat(255);
-    @memcpy(last[0..n], row[i..]);
-    @memcpy(top[0..n], colors[i..]);
-    if (mask) |m| @memcpy(amounts[0..n], m[i..][0..n]);
-    store(&last, narrow(over(wide(load(&last)), product(wide(load(&top)), product(eachOf(amounts), each)))));
-    @memcpy(row[i..], last[0..n]);
+    while (i < row.len) : (i += 1) {
+        const much = if (mask) |m| @as(u32, m[i]) * 257 * amount >> 16 else amount;
+        const color = @as(@Vector(4, u16), @as(@Vector(4, u8), @bitCast(colors[i]))) * @as(@Vector(4, u16), @splat(257));
+        row[i] = overOne(row[i], timesOne(color, much));
+    }
 }
 
 /// `row` goes over into `colors`: `amount` of the way, and at each pixel as much of that as `mask` says.
@@ -224,15 +223,36 @@ pub fn multiplied(color: dl.Color) Exact {
 
 /// The pixels as a file has them: not multiplied with alpha.
 pub fn divide(pixels: Pixels) void {
-    for (pixels) |*pixel| {
-        const p: [4]u8 = @bitCast(pixel.*);
-        const alpha: u32 = p[3];
-        if (alpha == 255 or alpha == 0) continue;
-        var out: [4]u8 = undefined;
-        inline for (0..3) |k| out[k] = @intCast(@min(255, (@as(u32, p[k]) * 255 + alpha / 2) / alpha));
-        out[3] = p[3];
-        pixel.* = @bitCast(out);
+    const many = 16;
+    var i: usize = 0;
+    while (i < pixels.len) {
+        // Nearly every picture is see-through nowhere.
+        if (i + many <= pixels.len) {
+            const all: @Vector(many, u32) = pixels[i..][0..many].*;
+            if (isOpaque(@reduce(.And, all))) {
+                i += many;
+                continue;
+            }
+        }
+        const end = @min(pixels.len, i + many);
+        for (pixels[i..end]) |*pixel| pixel.* = divided(pixel.*);
+        i = end;
     }
+}
+
+fn isOpaque(pixel: Pixel) bool {
+    const p: [4]u8 = @bitCast(pixel);
+    return p[3] == 255;
+}
+
+fn divided(pixel: Pixel) Pixel {
+    const p: [4]u8 = @bitCast(pixel);
+    const alpha: u32 = p[3];
+    if (alpha == 255 or alpha == 0) return pixel;
+    var out: [4]u8 = undefined;
+    inline for (0..3) |k| out[k] = @intCast(@min(255, (@as(u32, p[k]) * 255 + alpha / 2) / alpha));
+    out[3] = p[3];
+    return @bitCast(out);
 }
 
 const testing = std.testing;

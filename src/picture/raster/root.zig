@@ -21,6 +21,7 @@ const std = @import("std");
 const dl = @import("display_list");
 const glyphs = @import("glyphs");
 const pixels = @import("pixels.zig");
+const sheets = @import("sheets.zig");
 const Allocator = std.mem.Allocator;
 
 const canvas = @import("canvas.zig");
@@ -32,7 +33,7 @@ pub const Matrix = @import("geometry.zig").Matrix;
 pub const Path = @import("shapes.zig").Path;
 pub const Line = @import("shapes.zig").Line;
 pub const Source = @import("pictures.zig").Source;
-pub const Layer = @import("sheets.zig").How;
+pub const Layer = sheets.How;
 pub const Pixel = pixels.Pixel;
 pub const Player = @import("list.zig").Player;
 
@@ -57,22 +58,62 @@ const most_of_masks = 4 << 20;
 
 /// `area.width * area.height * 4` bytes: red, green, blue and alpha, not multiplied with it, rows top down. The caller owns them.
 pub fn draw(allocator: Allocator, list: *const dl.List, area: Area) Allocator.Error![]u8 {
-    const count = @as(usize, area.width) * area.height;
-    const bytes = try allocator.alloc(u8, count * 4);
+    // What a backdrop filter brings in may be outside of the picture: then a larger one is drawn, and its middle taken.
+    const margin = try marginOf(allocator, list, area.scale);
+    const width = @as(usize, area.width) + 2 * margin;
+    const height = @as(usize, area.height) + 2 * margin;
+    const bytes = try allocator.alloc(u8, width * height * 4);
     errdefer allocator.free(bytes);
     const own = std.mem.bytesAsSlice(Pixel, bytes);
     const under: pixels.Solid = if (area.background) |color| .of(color, 1) else .of(.withAlpha(.black, 0), 1);
     pixels.set(own, under.pixel());
-    var on: Canvas = try .init(allocator, .{ .pixels = own, .width = area.width, .height = area.height });
-    defer on.deinit();
-    on.setMatrix(&.{ .m = .{ area.scale, 0, -area.x * area.scale, 0, area.scale, -area.y * area.scale, 0, 0, 1 } });
-    var masks: glyphs.Masks = .init(allocator, most_of_masks);
-    defer masks.deinit();
-    var player: Player = try .init(allocator, list, &on, area.masks orelse &masks);
-    defer player.deinit();
-    try player.play(list.main);
-    if (!under.isOpaque()) pixels.divide(own);
-    return bytes;
+    {
+        var on: Canvas = try .init(allocator, .{ .pixels = own, .width = @intCast(width), .height = @intCast(height) });
+        defer on.deinit();
+        on.margin = @intCast(margin);
+        const more: f64 = @floatFromInt(margin);
+        on.setMatrix(&.{ .m = .{ area.scale, 0, more - area.x * area.scale, 0, area.scale, more - area.y * area.scale, 0, 0, 1 } });
+        var masks: glyphs.Masks = .init(allocator, most_of_masks);
+        defer masks.deinit();
+        var player: Player = try .init(allocator, list, &on, area.masks orelse &masks);
+        defer player.deinit();
+        try player.play(list.main);
+    }
+    if (margin == 0) {
+        pixels.divide(own);
+        return bytes;
+    }
+    const middle = try allocator.alloc(u8, @as(usize, area.width) * area.height * 4);
+    for (0..area.height) |y| @memcpy(middle[y * area.width * 4 ..][0 .. area.width * 4], bytes[((y + margin) * width + margin) * 4 ..][0 .. area.width * 4]);
+    allocator.free(bytes);
+    pixels.divide(std.mem.bytesAsSlice(Pixel, middle));
+    return middle;
+}
+
+/// How far around the picture its backdrop filters look, in pixels: nowhere with most lists.
+fn marginOf(allocator: Allocator, list: *const dl.List, scale: f64) Allocator.Error!usize {
+    const t = &list.tables;
+    for (t.layer) |*layer| {
+        if (layer.backdrop_filters.len != 0) break;
+    } else return 0;
+    var most: i32 = 0;
+    var outer: std.ArrayList(Matrix) = .empty;
+    defer outer.deinit(allocator);
+    var now: Matrix = .{ .m = .{ scale, 0, 0, 0, scale, 0, 0, 0, 1 } };
+    for (list.commandsOf(list.main)) |command| {
+        if (command.op.holds()) try outer.append(allocator, now);
+        switch (list.item(command)) {
+            .transform => |m| now = now.multiply(&.of(m.*)),
+            .projection => |p| now = now.multiply(&.projection(p)),
+            .layer => |layer| {
+                const reach = sheets.reachOf(dl.some(t.filters, layer.backdrop_filters), &now);
+                most = @max(most, reach.across, reach.down);
+            },
+            .pop => now = outer.pop().?,
+            else => {},
+        }
+    }
+    return @intCast(@min(most, 512));
 }
 
 test {
@@ -82,5 +123,6 @@ test {
     _ = @import("shapes.zig");
     _ = @import("blur.zig");
     _ = @import("modes.zig");
+    _ = @import("pictures.zig");
     _ = @import("raster_test.zig");
 }

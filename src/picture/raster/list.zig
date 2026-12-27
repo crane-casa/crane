@@ -250,6 +250,7 @@ pub const Player = struct {
         const across = numbersOf(seen[0], seen[2], pattern.tile.x, pattern.tile.width, pattern.step.x);
         const down = numbersOf(seen[1], seen[3], pattern.tile.y, pattern.tile.height, pattern.step.y);
         const count = @max(0, across[1] - across[0] + 1) * @max(0, down[1] - down[0] + 1);
+        if (!(count > 0)) return canvas.endSheet();
         if (count > most_tiles) {
             try self.sampled(pattern, matrix, box);
             return canvas.endSheet();

@@ -9,6 +9,7 @@
 const std = @import("std");
 const dl = @import("display_list");
 const glyphs = @import("glyphs");
+const invariant = @import("invariant");
 const geometry = @import("geometry.zig");
 const pixels = @import("pixels.zig");
 const shapes = @import("shapes.zig");
@@ -169,13 +170,15 @@ pub const Canvas = struct {
     /// Goes with the command that needed it.
     scratch: std.heap.ArenaAllocator,
     letter: glyphs.Outline = .{},
+    /// So many pixels more has every sheet around what is seen of it: for backdrop filters on it, which bring in what is beside them.
+    margin: i32 = 0,
     /// A row of what the clip leaves of a mask, and one of a paint's colours.
     amounts: []u8 = &.{},
     colors: []Pixel = &.{},
 
     pub fn init(allocator: Allocator, bitmap: Bitmap) Allocator.Error!Canvas {
         const box: Box = .{ .right = @intCast(bitmap.width), .bottom = @intCast(bitmap.height) };
-        std.debug.assert(bitmap.pixels.len == @as(usize, bitmap.width) * bitmap.height);
+        invariant.assert(bitmap.pixels.len == @as(usize, bitmap.width) * bitmap.height, @src());
         var out: Canvas = .{
             .allocator = allocator,
             .now = .{ .matrix = .identity, .clip = .{ .box = box.within(box) }, .sheet = .{ .box = box, .pixels = bitmap.pixels } },
@@ -311,8 +314,10 @@ pub const Canvas = struct {
         const reach = sheets.reachOf(how.filters, matrix);
         const bounds = Box.ofRect(&how.bounds, matrix).wider(1, 1);
         // Its own pixels and those that its filters bring in from outside of the clip; or, where it changes what it is not on, all that the clip lets through.
-        const wanted = clip.box.wider(reach.across, reach.down);
-        const box = if (sheets.changesBeside(how.mode)) wanted else bounds.wider(reach.across, reach.down).within(wanted);
+        const across = reach.across +| self.margin;
+        const down = reach.down +| self.margin;
+        const wanted = clip.box.wider(across, down);
+        const box = if (sheets.changesBeside(how.mode)) wanted else bounds.wider(across, down).within(wanted);
         if (how.backdrop.len != 0) try self.filterUnder(how);
         try self.save();
         errdefer self.now = self.stack.pop().?;
