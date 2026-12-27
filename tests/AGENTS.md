@@ -401,8 +401,8 @@ Otherwise it is unproven and stays open (2026-09-30: the WebSocket pump-token us
 and not the sweep crash - main 1/6, the fixed tip 4/6).
 
 **The trace of a runner or a crane built with `-Dstrip-programs` has no names** (the pool's builds leave the debug
-information out: the user, 2026-12-26). Build the same commit with `-Dstrip-programs=false` and run there what
-crashed. Keep the stripped program and its trace too, from the line `Program: ... loaded at 0x...` on, for the case
+information out: the user, 2026-12-26; so does every Debug build but x86-64 Linux's, by default). Build the
+same commit with `-Dstrip-programs=false`, or one test file with `-Dstrip-tests=false`, and run there what crashed. Keep the stripped program and its trace too, from the line `Program: ... loaded at 0x...` on, for the case
 that the crash does not come again (docs/building.md, "A crash of a stripped program").
 
 ## Verify mode (part of "Before every commit")
