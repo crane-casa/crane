@@ -11,6 +11,6 @@
 1. Ask before you compile: `zig build <step> --print-configuration -j2 <options> > tmp/steps.zon`. `top_level_steps` has the number of the step, `steps[n].deps` the numbers of what it needs; follow them and count the ones whose kind is `.compile`. ([What the text does not hold](workflow-zig-017s-printed-configuration-is-the-steps-not-the-graph.md): the modules of each compile.)
 2. Decide what belongs to a selection in one function with tests of its own (`tools/test_suites.zig` `launched`), not in the order in which `build.zig` hangs its steps.
 3. Keep the count as a check that runs with every configuration and fails with the names: build.zig `checkLaunched`, `checkStripped`, `checkThreadChecked`. Each walks what a step reaches and adds a failing step for every program too many, so that the next suite, tool or library cannot bring them back.
-4. The file that a program writes may be the same whether or not the program was compiled with a checker. Prove it once by its bytes on each system, and keep the proof as a step (`check-startup-data`), not in every build.
+4. The file that a program writes may be the same whether or not the program was compiled with a checker. Prove it once by its bytes on each system, and keep the proof where it costs little: a test in the checked program itself (tests/v8/snapshot_made_here_test.zig).
 
 **Takeaway**: **Count what a step makes from the configured graph before you buy memory for it, and leave the count behind as a check that names the program too many.**

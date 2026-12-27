@@ -10,6 +10,7 @@
 //! Reference: https://v8.github.io/api/head/
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 /// RUNTIME_V8_FLAGS: the flags v8_Isolate_New starts V8 with (startForIsolate).
 const snapshot_loader = @import("snapshot_loader.zig");
 
@@ -385,15 +386,15 @@ pub const FunctionCallbackInfo = opaque {
 
     /// The call's isolate and argument count, read from the call's own frame
     /// (v8_layout.zig, lane bind621): no call across the FFI.
-    pub inline fn getIsolate(self: *const FunctionCallbackInfo) *Isolate {
+    pub fn getIsolate(self: *const FunctionCallbackInfo) callconv(hot) *Isolate {
         return v8_layout.isolateOf(self);
     }
 
-    pub inline fn length(self: *const FunctionCallbackInfo) c_int {
+    pub fn length(self: *const FunctionCallbackInfo) callconv(hot) c_int {
         return v8_layout.argumentCount(self);
     }
 
-    pub inline fn get(self: *const FunctionCallbackInfo, index: c_int) *Value {
+    pub fn get(self: *const FunctionCallbackInfo, index: c_int) callconv(hot) *Value {
         return v8_FunctionCallbackInfo_GetArgument(self, index);
     }
 
@@ -409,7 +410,7 @@ pub const FunctionCallbackInfo = opaque {
         return v8_FunctionCallbackInfo_Holder(self);
     }
 
-    pub inline fn setReturnValue(self: *const FunctionCallbackInfo, value: *Value) void {
+    pub fn setReturnValue(self: *const FunctionCallbackInfo, value: *Value) callconv(hot) void {
         // Use the Global variant - our FFI functions (v8_String_NewFromUtf8, v8_Number_New, etc.)
         // return Global<T>* handles, not Local<Value> internal pointers.
         // The Global variant properly converts Global to Local before setting.
@@ -537,7 +538,7 @@ pub const PropertyCallbackInfo = opaque {
     /// answers for (a Value one says false in strict mode too).
     pub extern fn v8_PropertyCallbackInfo_ShouldThrowOnError(self: *const PropertyCallbackInfo) bool;
 
-    pub inline fn getIsolate(self: *const PropertyCallbackInfo) *Isolate {
+    pub fn getIsolate(self: *const PropertyCallbackInfo) callconv(hot) *Isolate {
         return v8_PropertyCallbackInfo_GetIsolate(self);
     }
 
@@ -561,7 +562,7 @@ pub const PropertyCallbackInfo = opaque {
         v8_PropertyCallbackInfo_SetReturnValueBool(self, value);
     }
 
-    pub inline fn setReturnValue(self: *const PropertyCallbackInfo, value: *Value) void {
+    pub fn setReturnValue(self: *const PropertyCallbackInfo, value: *Value) callconv(hot) void {
         v8_PropertyCallbackInfo_SetReturnValue(self, value);
     }
 
@@ -612,7 +613,7 @@ pub const PropertyCallbackInfoBoolean = opaque {
     /// Object.defineProperty's TypeError, Reflect.defineProperty's false.
     pub extern fn v8_PropertyCallbackInfo_Boolean_SetFalse(self: *const PropertyCallbackInfoBoolean) void;
 
-    pub inline fn getIsolate(self: *const PropertyCallbackInfoBoolean) *Isolate {
+    pub fn getIsolate(self: *const PropertyCallbackInfoBoolean) callconv(hot) *Isolate {
         return v8_PropertyCallbackInfo_Boolean_GetIsolate(self);
     }
 
@@ -4820,10 +4821,9 @@ pub const SnapshotCreator = opaque {};
 /// The SnapshotCreator owns an isolate that is set up for serialization.
 /// The isolate is automatically entered when created.
 ///
-/// @param external_references - Null-terminated array of external reference pointers.
-///                              These are C++ callback function pointers that will be
-///                              called from snapshotted code. MUST be in same order
-///                              at snapshot creation and loading time.
+/// @param external_references - Null-terminated array of the addresses of the callbacks that the
+///                              snapshot names, in the same order at creation and loading time
+///                              (external_references.zig).
 /// @return Opaque pointer to SnapshotCreator (caller owns, must call Dispose)
 pub extern fn v8_SnapshotCreator_New(external_references: ?[*]const isize) ?*SnapshotCreator;
 
@@ -5054,40 +5054,6 @@ pub extern fn v8_Snapshot_CanBeRehashed(
     snapshot_data: [*]const u8,
     snapshot_size: c_int,
 ) bool;
-
-// ============================================================================
-// C++ Callback Pointers for External References
-// ============================================================================
-//
-// These functions return pointers to C++ callbacks that are used by V8
-// FunctionTemplates. For V8 snapshots to work correctly, ALL callback
-// function pointers must be registered in the external references array.
-
-/// Get pointer to AsyncIteratorNextCallback
-///
-/// This callback is used when creating async iterator objects via
-/// v8_CreateAsyncIterator. It wraps the Zig next function and handles
-/// the V8-specific Promise wrapping.
-///
-/// @return Function pointer to AsyncIteratorNextCallback
-pub extern fn v8_GetAsyncIteratorNextCallback() FunctionCallback;
-
-/// Get pointer to AsyncIteratorReturnCallback
-///
-/// This callback is used when creating async iterator objects via
-/// v8_CreateAsyncIterator. It wraps the Zig return function and handles
-/// the V8-specific Promise wrapping.
-///
-/// @return Function pointer to AsyncIteratorReturnCallback
-pub extern fn v8_GetAsyncIteratorReturnCallback() FunctionCallback;
-
-/// Get pointer to AsyncIteratorSelfCallback
-///
-/// This callback is used for Symbol.asyncIterator on async iterator objects.
-/// It simply returns 'this', making the iterator both an iterator and iterable.
-///
-/// @return Function pointer to AsyncIteratorSelfCallback
-pub extern fn v8_GetAsyncIteratorSelfCallback() FunctionCallback;
 
 // ============================================================================
 // V8 Locker/Unlocker API - Thread Safety for Multi-Threaded Access
@@ -6138,9 +6104,11 @@ pub extern fn v8_ObjectTemplate_SetMemberAccessor(self: *ObjectTemplate, name: *
 pub extern fn v8_CreateLocationObject(context: *Context, target: *Object) ?*Object;
 
 pub extern fn v8_ObjectTemplate_SetLocationValueOfAndToPrimitive(tpl: *ObjectTemplate) void;
+/// A callback of v8_wrapper.cpp's by its name there (its NamedCallback, field for field).
+pub const NamedCallback = extern struct { name: [*:0]const u8, address: usize };
 /// The cross-origin template callbacks, for the snapshot's external
 /// references: writes up to `capacity`, answers the count.
-pub extern fn v8_CrossOrigin_ExternalReferences(out: [*]usize, capacity: usize) usize;
+pub extern fn v8_CrossOrigin_ExternalReferences(out: [*]NamedCallback, capacity: usize) usize;
 // ---- end lane: xorigin2 ----
 
 // ---- lane: regexop ----

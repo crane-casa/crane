@@ -33,6 +33,7 @@
 //! lint-impls: hook for Node
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const NodeBase = @import("node_base.zig").NodeBase;
 const refcount_audit = @import("refcount_audit.zig");
 const inspector_probes = @import("inspector_probes.zig");
@@ -149,7 +150,7 @@ pub fn install(impl: Implementation) void {
 }
 
 /// `Implementation.node_base_offset`: where a NodeBase sits in Node.State.
-pub inline fn nodeBaseOffset() usize {
+pub fn nodeBaseOffset() callconv(hot) usize {
     return (implementation.get() orelse return 0).node_base_offset;
 }
 

@@ -428,7 +428,7 @@ const usage =
 ;
 
 /// What a failure in a stripped executable prints after its replay line.
-const stripped_note = "  no line numbers: built without debug information (-Dstrip-tests); `zig build test-launch -Dtest-file=<the test's file>` has them\n";
+const stripped_note = "  no names and no line numbers: built without debug information. `zig build test-launch -j2 -Dtest-file=<the test's file> -Dstrip-tests=false` has them, and takes longer\n";
 
 test "args: options, defaults, and errors" {
     // An arena: a repeatable option's list (--filter) is the arena's.
@@ -474,6 +474,8 @@ test "args: --stripped, an executable built without debug information; a run kno
     const arena = arena_state.allocator();
     try std.testing.expect((try Args.parse(arena, &.{ "x", "--stripped" })).stripped);
     try std.testing.expect(!(try Args.parse(arena, &.{"x"})).stripped);
+    // A Debug build has none by default where LLVM makes its code: the option is named.
+    try std.testing.expect(std.mem.indexOf(u8, stripped_note, "-Dstrip-tests=false") != null);
 }
 
 test "args: --child-env repeats, each NAME=VALUE split at its first '='; no '=' or no name is refused" {

@@ -29,6 +29,7 @@
 const std = @import("std");
 const infra = @import("infra");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const attribute_names = @import("attribute_names.zig");
@@ -184,7 +185,7 @@ pub fn Direct(comptime T: type, comptime spec: Spec) type {
         };
 
         /// "Get the content attribute" (`getContentAttribute`).
-        inline fn content(element: *const NodeBase) ?[]const u8 {
+        fn content(element: *const NodeBase) callconv(hot) ?[]const u8 {
             const data = element_data.ofElement(element);
             return data.valueAt(data.indexOfLocal(spec.name) orelse return null).?;
         }

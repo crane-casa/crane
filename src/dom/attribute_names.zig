@@ -48,6 +48,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const builtin = @import("builtin");
 const infra = @import("infra");
 const runtime = @import("runtime");
@@ -352,6 +353,9 @@ pub const NameId = enum(u32) {
     /// The dynamic slots a table may hold.
     pub const dynamic_limit: usize = index_mask;
 
+    /// Inline in every build, as its answer decides what is compiled: of an id
+    /// known at compile time the caller's other branch may not even be legal
+    /// (`attribute_change_steps.Key.of` reads a table by it).
     pub inline fn isStatic(self: NameId) bool {
         return @backingInt(self) & dynamic_bit == 0;
     }
@@ -609,7 +613,7 @@ pub fn staticId(namespace: ?[]const u8, prefix: ?[]const u8, local_name: []const
 pub const uncounted: NameId = .ofStatic(0);
 
 /// The record a static id names.
-pub inline fn staticRecord(id: NameId) *const QualifiedName {
+pub fn staticRecord(id: NameId) callconv(hot) *const QualifiedName {
     return &static_records[@backingInt(id)];
 }
 

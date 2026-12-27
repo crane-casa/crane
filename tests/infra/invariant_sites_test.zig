@@ -19,7 +19,10 @@
 //!   so its message names the site - the file's doc comment says why);
 //! - in ReleaseFast the invariant.assert version of a function is the
 //!   std.debug.assert version's machine code, folded to one address, and
-//!   no site message is in the binary.
+//!   no site message is in the binary;
+//! - in Debug invariant.assert is one function for every site: its message
+//!   names the caller's line and column all the same, and the trace starts
+//!   at that line.
 
 const std = @import("std");
 const testing = std.testing;
@@ -62,9 +65,13 @@ const Report = struct {
 };
 
 fn failRun(kind: []const u8, k: u32) !Report {
+    return failRunOf(fixtures.release_safe, kind, k);
+}
+
+fn failRunOf(path: []const u8, kind: []const u8, k: u32) !Report {
     var arg: [4]u8 = undefined;
     const res = try std.process.run(testing.allocator, testing.io, .{
-        .argv = &.{ fixtures.release_safe, kind, try std.fmt.bufPrint(&arg, "{d}", .{k}) },
+        .argv = &.{ path, kind, try std.fmt.bufPrint(&arg, "{d}", .{k}) },
     });
     testing.allocator.free(res.stdout);
     errdefer testing.allocator.free(res.stderr);
@@ -135,6 +142,26 @@ test "three failing invariant.assert calls report three places, each message nam
     }
 }
 
+test "a Debug build: three failing invariant.assert calls report three places; the message and the first frame name the site" {
+    var reports: [3]Report = undefined;
+    var made: usize = 0;
+    defer {
+        for (reports[0..made]) |r| r.deinit();
+    }
+    for (&reports, 1..) |*r, k| {
+        r.* = try failRunOf(fixtures.debug, "assert", @intCast(k));
+        made += 1;
+    }
+    try expectThreeOffsets(reports);
+    for (reports, 1..) |r, k| {
+        const s = try site("assert", @intCast(k));
+        var expected: [256]u8 = undefined;
+        try testing.expectEqualStrings(try std.fmt.bufPrint(&expected, "{s} at root:{s}:{d}:{d} in invariant_fixture_assert", .{ invariant.assertion_kind, fixture_file, s.line, s.column }), r.message);
+        try testing.expectEqualStrings(fixture_file, r.frame_file);
+        try testing.expectEqual(s.line, r.frame_line);
+    }
+}
+
 test "three failing invariant.fail calls report three places; the message and the first frame name the site" {
     var reports: [3]Report = undefined;
     var made: usize = 0;
@@ -185,8 +212,8 @@ fn passRun(path: []const u8, kind: []const u8) ![]u8 {
     return res.stdout;
 }
 
-test "checks that hold change nothing, in ReleaseSafe and ReleaseFast" {
-    for ([_][]const u8{ fixtures.release_safe, fixtures.release_fast }) |path| {
+test "checks that hold change nothing, in Debug, ReleaseSafe and ReleaseFast" {
+    for ([_][]const u8{ fixtures.debug, fixtures.release_safe, fixtures.release_fast }) |path| {
         for ([_][]const u8{ "std", "assert", "fail" }) |kind| {
             const out = try passRun(path, kind);
             defer testing.allocator.free(out);

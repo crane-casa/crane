@@ -23,6 +23,7 @@
 //! way to an exception, and a value is cut to what a person reads.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 
 const Pending = struct {
     /// The name of the error the text belongs to (@errorName).
@@ -41,7 +42,7 @@ threadlocal var pending: ?Pending = null;
 
 /// Record `text` for `err`, the error this impl is returning, and return it:
 /// `return exception_text.fail(error.NotFoundError, "...")`.
-pub inline fn fail(comptime err: anytype, comptime text: []const u8) @TypeOf(err) {
+pub fn fail(comptime err: anytype, comptime text: []const u8) callconv(hot) @TypeOf(err) {
     record(@errorName(err), text);
     return err;
 }
