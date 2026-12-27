@@ -2,16 +2,12 @@
 //! it has none. Its jar asks the browser's process, which has the jar of the page's browser
 //! context (`CookieJar.away`), and what that jar tells of its changes comes back.
 //!
-//! What crosses are whole steps of the standards, not cookies: the line that a
-//! `Set-Cookie` header or document.cookie was, with what is known of its request; what
-//! cookieStore.set() was given; the URL whose cookies are asked for. So what a page may set
-//! or see is decided where the jar is, by the one code that decides it in one process,
-//! and a cookie that script may not see is never sent to a page's process because its
-//! script asked.
-//!
-//! TODO(#691, the network's cookies): a page's process still makes its requests' `Cookie`
-//! headers, so it may ask for those cookies too (`Retrieval.is_http`), and says what its
-//! responses set. Both end when the browser's process makes and reads those headers.
+//! What crosses are whole steps of the standards, not cookies: what document.cookie was
+//! set to, what cookieStore.set() was given, the URL whose cookies are asked for. So what a
+//! page may set or see is decided where the jar is, by the one code that decides it in one
+//! process; and all of it is what script may do - the network's `Cookie` and
+//! `Set-Cookie` headers are the browser's process's own (fetch/network/relay.zig) - so a
+//! cookie that script may not see never comes to a page's process.
 //!
 //! A read and a write each cost the way there and back, which the page's thread waits
 //! for. Firefox (CookieServiceChild) and Safari (WebCookieCache) keep a copy in the
@@ -20,6 +16,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const invariant = @import("invariant");
 const ipc = @import("ipc");
 const algorithms = @import("algorithms.zig");
 const http_integration = @import("http_integration.zig");
@@ -52,11 +49,10 @@ const Partition = struct {
     }
 };
 
-/// RetrieveOptions, but for who has the memory.
+/// RetrieveOptions as script has them (`is_http` is false), but for who has the memory.
 const Retrieval = struct {
     host: []const u8,
     path: []const u8,
-    is_http: bool,
     is_secure: bool,
     same_site: jar_mod.SameSiteMode,
     partition: ?Partition,
@@ -66,7 +62,6 @@ const Retrieval = struct {
         return .{
             .host = given.host,
             .path = given.path,
-            .is_http = given.is_http,
             .is_secure = given.is_secure,
             .same_site = given.same_site,
             .partition = .of(given.partition_key),
@@ -78,7 +73,7 @@ const Retrieval = struct {
         return .{
             .host = self.host,
             .path = self.path,
-            .is_http = self.is_http,
+            .is_http = false,
             .is_secure = self.is_secure,
             .same_site = self.same_site,
             .partition_key = Partition.keyOf(self.partition),
@@ -98,7 +93,6 @@ const FromPage = union(enum) {
         request_path: []const u8,
         host: []const u8,
         is_secure: bool,
-        http_only_allowed: bool,
         allow_non_host_only_cookie_for_public_suffix: bool,
         same_site_strict_or_lax_allowed: bool,
         partition: ?Partition,
@@ -194,8 +188,9 @@ pub const CookieChannel = struct {
         };
     }
 
-    /// http_integration.generateCookieHeader. OWNED.
+    /// http_integration.generateCookieHeader for script. OWNED.
     pub fn header(self: *CookieChannel, allocator: Allocator, options: RetrieveOptions) Error![]u8 {
+        invariant.assert(!options.is_http, @src());
         var arena: std.heap.ArenaAllocator = .init(allocator);
         defer arena.deinit();
         return switch (try self.ask(.{ .header = .of(options) }, arena.allocator())) {
@@ -222,8 +217,9 @@ pub const CookieChannel = struct {
         return result;
     }
 
-    /// http_integration.parseAndStoreCookie.
+    /// http_integration.parseAndStoreCookie for script.
     pub fn storeLine(self: *CookieChannel, allocator: Allocator, line: []const u8, request_path: []const u8, options: StoreOptions) Error!StoreResult {
+        invariant.assert(!options.http_only_allowed, @src());
         var arena: std.heap.ArenaAllocator = .init(allocator);
         defer arena.deinit();
         return switch (try self.ask(.{ .line = .{
@@ -231,7 +227,6 @@ pub const CookieChannel = struct {
             .request_path = request_path,
             .host = options.host,
             .is_secure = options.is_secure,
-            .http_only_allowed = options.http_only_allowed,
             .allow_non_host_only_cookie_for_public_suffix = options.allow_non_host_only_cookie_for_public_suffix,
             .same_site_strict_or_lax_allowed = options.same_site_strict_or_lax_allowed,
             .partition = .of(options.partition),
@@ -368,7 +363,7 @@ pub const CookieRelay = struct {
             .line => |l| return .{ .stored = try http_integration.parseAndStoreCookie(arena, self.jar, l.line, l.request_path, .{
                 .host = l.host,
                 .is_secure = l.is_secure,
-                .http_only_allowed = l.http_only_allowed,
+                .http_only_allowed = false,
                 .allow_non_host_only_cookie_for_public_suffix = l.allow_non_host_only_cookie_for_public_suffix,
                 .same_site_strict_or_lax_allowed = l.same_site_strict_or_lax_allowed,
                 .partition = Partition.keyOf(l.partition),

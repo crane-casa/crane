@@ -27,6 +27,7 @@ const ipc = @import("ipc");
 const runtime = @import("runtime");
 const browser = @import("browser");
 const cookiestore = @import("cookiestore");
+const fetch = @import("fetch");
 const messages = @import("renderer_messages.zig");
 const outbound = @import("outbound.zig");
 const dispatch = @import("dispatch.zig");
@@ -89,14 +90,19 @@ pub const RemoteRenderer = struct {
 
     const Relayed = struct {
         cookies: *cookiestore.CookieRelay,
+        network: *fetch.network.NetworkRelay,
 
         /// Before `channel` runs.
         fn create(allocator: Allocator, profile: *browser.Profile, channel: *ipc.Channel) !Relayed {
-            return .{ .cookies = try .create(allocator, try profile.scope.of(cookiestore.CookieJar), channel) };
+            const jar = try profile.scope.of(cookiestore.CookieJar);
+            const jar_relay: *cookiestore.CookieRelay = try .create(allocator, jar, channel);
+            errdefer jar_relay.destroy();
+            return .{ .cookies = jar_relay, .network = try .create(try profile.scope.of(fetch.network.NetworkContext), jar, channel) };
         }
 
         /// Once it runs no more.
         fn destroy(self: Relayed) void {
+            self.network.release();
             self.cookies.destroy();
         }
     };

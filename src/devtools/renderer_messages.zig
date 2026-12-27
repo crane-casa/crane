@@ -155,7 +155,6 @@ pub const ToPage = union(enum) {
     window: struct { answer: Answer, tab: TabId, window_id: i64, what: Window },
     /// The same change with nobody who waits for its answer: the first window's size.
     resize: struct { tab: TabId, change: browser.viewport.WindowChange },
-    insecure_certs: bool,
     memory_pressure: MemoryPressure,
 
     pub const Order = enum(u8) {

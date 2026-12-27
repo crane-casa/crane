@@ -49,13 +49,31 @@ fn setIgnore(b: *host_bridge.Browser, ignore: bool) !void {
     network.overrideCertErrors(if (ignore) .ignore else .verify);
 }
 
+/// `setIgnore` for the pages of `profile` that are processes of their own: its network is this
+/// process's.
+fn ignoreIn(profile: *host_bridge.Profile, ignore: bool) void {
+    const network = profile.scope.existing(fetch.network.NetworkContext) orelse return;
+    network.overrideCertErrors(if (ignore) .ignore else .verify);
+}
+
+/// The command of such a page's session, on the devtools thread.
+pub const DevtoolsThread = struct {
+    const targets = @import("../targets.zig");
+
+    pub fn setIgnoreCertificateErrors(session: *targets.Session, params: S.setIgnoreCertificateErrors.Params) !S.setIgnoreCertificateErrors.Result {
+        const remote = session.target.?.context.side.remote orelse return session.fail("Target closed");
+        ignoreIn(remote.profile, params.ignore);
+        return .{};
+    }
+};
+
 /// Post `setIgnore` to a Browser's thread.
 pub const InsecureCertsTask = struct {
     side: *BrowserSide,
     ignore: bool,
 
     pub fn post(side: *BrowserSide, ignore: bool) void {
-        if (side.remote) |remote| return remote.tell(.{ .insecure_certs = ignore }) catch {};
+        if (side.remote) |remote| return ignoreIn(remote.profile, ignore);
         const task = side.allocator.create(InsecureCertsTask) catch return;
         task.* = .{ .side = side.retain(), .ignore = ignore };
         _ = host_bridge.postSessionMessage(side.host, task, run, drop);

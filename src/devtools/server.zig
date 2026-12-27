@@ -76,6 +76,12 @@ const RuntimeDevtoolsHandlers = struct {
     pub const Runtime = @import("domains/runtime.zig").DevtoolsThread;
 };
 
+/// Security.setIgnoreCertificateErrors on the session of a page that has a process of its
+/// own (domains/security.zig).
+const SecurityDevtoolsHandlers = struct {
+    pub const Security = @import("domains/security.zig").DevtoolsThread;
+};
+
 /// How long a context's uninstall waits on a page's script before stopping
 /// it (browser_side.uninstallAndWaitAborting): a Browser the context owns
 /// ends with it, so at once; one it does not (the console's own, which runs
@@ -912,7 +918,9 @@ pub const Server = struct {
     /// A process for the renderer whose record `side` is.
     fn startRemote(self: *Server, side: *BrowserSide, program: remote_renderer.Program, config: host_bridge.BrowserConfig) !*RemoteRenderer {
         try self.renderers.ensureUnusedCapacity(self.allocator, 1);
-        const remote = try RemoteRenderer.start(self.allocator, side, config.profile.?, program, .of(&config));
+        const profile = config.profile.?;
+        try profile.configureNetwork(config);
+        const remote = try RemoteRenderer.start(self.allocator, side, profile, program, .of(&config));
         self.renderers.appendAssumeCapacity(remote);
         return remote;
     }
@@ -2375,6 +2383,11 @@ pub const Server = struct {
                 fetch_interception.release(t.context.side, page, .blocking);
                 fetch_interception.letGoWorkerHolds(t.context.side, page);
             };
+        }
+        // Which certificates the network takes is for the process to say that has it
+        // (GitHub #691), and Chrome's SecurityHandler is in the browser's for every page.
+        if (session.kind == .page and std.mem.eql(u8, command.method, protocol.Security.setIgnoreCertificateErrors.method)) {
+            if (session.target) |t| if (t.context.side.remote != null) return dispatch.dispatch(SecurityDevtoolsHandlers, session, arena, &command);
         }
         // Runtime.terminateExecution: answered here, as Chrome sends it on
         // the IO thread to a renderer whose script may never return; it

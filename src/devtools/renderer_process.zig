@@ -22,6 +22,7 @@ const outbound = @import("outbound.zig");
 const dispatch = @import("dispatch.zig");
 const protocol = @import("protocol/root.zig");
 const cookiestore = @import("cookiestore");
+const fetch = @import("fetch");
 const ids = @import("ids.zig");
 const host_bridge = @import("host_bridge.zig");
 const browser_side = @import("browser_side.zig");
@@ -108,21 +109,28 @@ const RendererProcess = struct {
     /// The asking ends of what the browser's process has.
     const Shared = struct {
         cookies: *cookiestore.CookieChannel,
+        network: *fetch.network.NetworkChannel,
 
         /// Before `channel` runs.
         fn create(allocator: Allocator, channel: *ipc.Channel) Allocator.Error!Shared {
-            return .{ .cookies = try .create(allocator, channel) };
+            const cookies: *cookiestore.CookieChannel = try .create(allocator, channel);
+            errdefer cookies.destroy();
+            return .{ .cookies = cookies, .network = try .create(allocator, channel) };
         }
 
         /// Once it runs no more, and the Browser has ended.
         fn destroy(self: Shared) void {
+            self.network.destroy();
             self.cookies.destroy();
         }
 
-        /// The Browser's thread, before anything of a page is there: its own have none of it.
+        /// The Browser's thread, before anything of a page is there: what its Browser has of its
+        /// own of these is empty, and asks.
         fn serve(context: ?*anyopaque, b: *host_bridge.Browser) void {
             const self: *const Shared = @ptrCast(@alignCast(context.?));
             self.cookies.serve(b.cookie_jar);
+            // (Browser.init made it.)
+            b.scope.existing(fetch.network.NetworkContext).?.channel = self.network;
         }
     };
 
@@ -236,7 +244,6 @@ const RendererProcess = struct {
 
             .window => |w| try self.window(side, w.answer, w.tab, w.window_id, w.what),
             .resize => |r| try Resize.post(self, host, r.tab, r.change),
-            .insecure_certs => |ignore| @import("domains/security.zig").InsecureCertsTask.post(side, ignore),
             .memory_pressure => |level| MemoryPressure.post(self, host, level),
         }
     }

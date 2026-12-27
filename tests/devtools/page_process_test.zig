@@ -12,8 +12,12 @@ const browser = @import("browser");
 const devtools = @import("devtools");
 const platform = @import("platform");
 const cdp = @import("cdp_client.zig");
+const events = @import("page_events.zig");
 
 const Parsed = std.json.Parsed(std.json.Value);
+
+/// Before an expression: it is asked once the document is there, whole. (A closing parenthesis ends it.)
+const loaded = "new Promise((r) => { const look = () => document.readyState === 'complete' && location.href !== 'about:blank' ? r() : setTimeout(look, 1); look(); }).then(() => ";
 
 /// A server whose renderers are processes, and a client.
 const Fixture = struct {
@@ -87,6 +91,12 @@ const Tab = struct {
         (try send(client, "Page.navigate", params, self.session)).deinit();
     }
 
+    fn navigateIn(self: Tab, client: *cdp.Client, site: *events.Site, path: []const u8) !void {
+        const url = try std.fmt.allocPrint(self.allocator, "http://127.0.0.1:{d}{s}", .{ site.listener.port(), path });
+        defer self.allocator.free(url);
+        return self.navigate(client, url);
+    }
+
     /// `expression`, whose value is a promise or not, gives the text `expected`.
     fn expect(self: Tab, client: *cdp.Client, expression: []const u8, expected: []const u8) !void {
         const params = try std.fmt.allocPrint(self.allocator, "{{\"expression\":{f},\"returnByValue\":true,\"awaitPromise\":true}}", .{std.json.fmt(expression, .{})});
@@ -124,6 +134,45 @@ test "a page in a process of its own: it navigates, its script runs, and it lies
     try one.expect(fixture.client, "new Promise((r) => { const look = () => document.readyState === 'complete' ? r(document.title + ' ' + document.body.textContent) : setTimeout(look, 1); look(); })", "one 42");
     try other.expect(fixture.client, "location.href", "about:blank");
     try testing.expect(try processOf(fixture.server, one.target) != try processOf(fixture.server, other.target));
+}
+
+test "pages in two processes have the browser's cookies and its network" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{
+        .{ "/set", "set", "Set-Cookie: sid=secret; HttpOnly\r\nSet-Cookie: seen=1\r\n" },
+        .{ "/echo", events.echo, "Content-Type: text/plain\r\n" },
+    });
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const one = try Tab.open(fixture.client, allocator);
+    defer one.deinit();
+    const other = try Tab.open(fixture.client, allocator);
+    defer other.deinit();
+    try testing.expect(try processOf(fixture.server, one.target) != try processOf(fixture.server, other.target));
+
+    // What one page's response set, script sees but for the HttpOnly one, and the other page sends.
+    try one.navigateIn(fixture.client, site, "/set");
+    try one.expect(fixture.client, loaded ++ "document.cookie)", "seen=1");
+    try other.navigateIn(fixture.client, site, "/echo");
+    try other.expect(fixture.client, loaded ++ "/^Cookie: (.*)$/m.exec(document.body.textContent)[1])", "sid=secret; seen=1");
+
+    // One page hears what the other sets.
+    try other.expect(fixture.client, "globalThis.heard = new Promise((r) => { cookieStore.onchange = (e) => r(e.changed.map((c) => c.name + '=' + c.value).join()); }), 'hears'", "hears");
+    try one.expect(fixture.client, "document.cookie = 'late=2', document.cookie", "seen=1; late=2");
+    try other.expect(fixture.client, "heard", "late=2");
+
+    // A client of either page is told of every cookie: by the browser, for the URLs that the page's
+    // process says are its.
+    for ([_][]const u8{ "Network.getCookies", "Network.getAllCookies" }) |method| {
+        const answer = try send(fixture.client, method, "{}", other.session);
+        defer answer.deinit();
+        const cookies = cdp.at(answer.value, "result.cookies").?.array.items;
+        try testing.expectEqual(3, cookies.len);
+        try testing.expectEqualStrings("sid", cdp.stringAt(cookies[0], "name").?);
+        try testing.expectEqualStrings("secret", cdp.stringAt(cookies[0], "value").?);
+    }
 }
 
 test "a server that cannot start leaves no page's process behind" {

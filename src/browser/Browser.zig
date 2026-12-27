@@ -757,7 +757,7 @@ pub const Browser = struct {
     /// The network options `config` asks for (NetworkContext.Options), its
     /// trust store reading `browser_platform` (null: the host's view, or a
     /// Profile's store platform, NetworkContext.shareIn).
-    fn networkOptions(config: BrowserConfig, browser_platform: ?*platform.BrowserPlatform) @import("fetch").network.NetworkContext.Options {
+    pub fn networkOptions(config: BrowserConfig, browser_platform: ?*platform.BrowserPlatform) @import("fetch").network.NetworkContext.Options {
         return .{
             .ca_bundle_path = config.ca_bundle_path,
             .platform = browser_platform,
