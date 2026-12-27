@@ -25,7 +25,6 @@ const page_realm = @import("page_realm.zig");
 const protocol_agents = @import("protocol_agents.zig");
 const support = @import("protocol_support.zig");
 const conversions = @import("conversions.zig");
-const namespaces = @import("namespaces");
 
 const Context = engine.Context;
 const JSValue = engine.JSValue;
@@ -477,8 +476,8 @@ pub fn createWindowRealm(options: *const engine.WindowRealmOptions) Error!Contex
     // ones, in a realm that is a secure context (recorded above) - decided
     // here, as the realm is made; never installed and then hidden.
     interface_bindings.installConditionalConstructs(.Window, context);
-    // The namespaces (console, WebAssembly, CSS...) are not in the snapshot.
-    interface_bindings.registerNamespacesGeneric(namespaces, isolate, context);
+    // The Console Standard's console over V8's own, and the testing APIs.
+    interface_bindings.installNamespaces(isolate, context);
     // Step 5: no SharedArrayBuffer global where the agent cluster is not
     // cross-origin isolated - decided as the realm is made, before any of
     // its script runs.

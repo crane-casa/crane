@@ -70,7 +70,7 @@ pub fn namespaceIsExposed(comptime Namespace: type, context: *v8.Context) bool {
 
 /// Whether codegen marked `Namespace` a testing API: a namespace of a file
 /// src/webidl/codegen/testing_specs.zig lists (GitHub #601).
-fn testingOnly(comptime Namespace: type) bool {
+pub fn testingOnly(comptime Namespace: type) bool {
     // hasdecl: generated namespaces declare `pub const Meta`; codegen writes
     // `pub const testing_only = true;` into a testing spec's namespace's Meta
     // only (generator.zig writeNamespaceTesting); a hand-written binding
@@ -317,7 +317,6 @@ pub fn V8Namespace(comptime Namespace: type) type {
             name: []const u8,
         ) void {
             if (!namespaceIsExposed(Namespace, context)) return;
-            @import("isolate_templates.zig").countConstruct(isolate);
             // Owned handles, released once the property is defined: the
             // namespace object and the global live in `context`, so a leaked
             // handle to either kept the whole context alive.

@@ -79,7 +79,6 @@ const interface_bindings = @import("interface_bindings.zig");
 const shared_array_buffer_exposure = @import("shared_array_buffer_exposure.zig");
 const node_wrappers = @import("node_wrappers.zig");
 const WrapperCache = @import("wrapper_cache.zig").WrapperCache;
-const namespaces = @import("namespaces");
 
 const Context = engine.Context;
 const WorldId = engine.WorldId;
@@ -491,7 +490,7 @@ fn makeWorldRealm(worlds: *AgentWorlds, main: Context, facts: protocol_realms.Wi
     realm.world = world;
 
     interface_bindings.installConditionalConstructs(.Window, context);
-    interface_bindings.registerNamespacesGeneric(namespaces, isolate, context);
+    interface_bindings.installNamespaces(isolate, context);
     shared_array_buffer_exposure.apply(isolate, context, facts.cross_origin_isolated);
 
     // The main realm's Window, bound to this global (BORROWED by the
