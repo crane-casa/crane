@@ -261,6 +261,15 @@ pub const RealmEnvironment = struct {
         return null;
     }
 
+    /// The promise `id`, just made, is rejected before its method returns it.
+    fn refuse(self: *RealmEnvironment, id: u64, why: registry_mod.Refusal) !void {
+        var capability = self.takePromise(id) orelse return;
+        defer engine.releasePromiseCapability(&capability);
+        const exception = try exceptionOf(self.realm, why.kind(), why.text());
+        defer exception.release();
+        try engine.rejectPromise(&capability, exception.borrow());
+    }
+
     // ------------------------------------------------------------------
     // Deliveries
     // ------------------------------------------------------------------
@@ -880,7 +889,7 @@ pub const RealmEnvironment = struct {
         self.workers.deinit(self.allocator);
         self.registrations.deinit(self.allocator);
         self.promises.deinit(self.allocator);
-        self.endpoint.sink.release();
+        self.endpoint.sink.?.release();
         self.allocator.free(self.origin);
         self.allocator.free(self.storage_key);
         self.allocator.free(self.creation_url);
@@ -1782,9 +1791,8 @@ pub fn getRegistration(container: *runtime.Instance, client_url: []const u8) !ru
     if (!std.mem.eql(u8, origin, environment.origin)) return rejected(realm, .security_error, "The client URL is not same-origin with the document");
     const made = try environment.newPromise();
     errdefer made.promise.release();
-    // 8.1. Match Service Worker Registration; 8.2, a task resolves.
-    const info = try environment.manager.match(allocator, environment.storage_key, url);
-    environment.manager.deliverLater(environment.id, .{ .resolve_optional_registration = .{ .promise = made.id, .registration = info } });
+    // 8.
+    try environment.manager.getRegistration(environment.id, url, made.id);
     return made.promise.take();
 }
 
@@ -1794,10 +1802,8 @@ pub fn getRegistrations(container: *runtime.Instance) !runtime.JSValue {
     const environment = environmentOf(realm, true) orelse return noEnvironment(realm);
     const made = try environment.newPromise();
     errdefer made.promise.release();
-    // 4.1-4.2. Every registration of the client's storage key; 4.3, a task
-    // resolves with their objects.
-    const infos = try environment.manager.registrationsOf(environment.allocator, environment.storage_key);
-    environment.manager.deliverLater(environment.id, .{ .resolve_registrations = .{ .promise = made.id, .registrations = infos } });
+    // 4.
+    try environment.manager.getRegistrations(environment.id, made.id);
     return made.promise.take();
 }
 
@@ -1821,11 +1827,7 @@ pub fn ready(container: *runtime.Instance) !runtime.JSValue {
     const kept = &environment.ready.?;
     // 3. While it is pending: the registration matching the client's
     // creation URL, if its active worker is not null, resolves it in a task.
-    if (!kept.settled) {
-        if (try environment.manager.readyRegistration(environment.allocator, environment.storage_key, environment.creation_url)) |info| {
-            environment.manager.deliverLater(environment.id, .{ .ready = info });
-        }
-    }
+    if (!kept.settled) try environment.manager.getReady(environment.id);
     // 4.
     return (try engine.retainValue(realm, kept.promise.value)).take();
 }
@@ -1849,39 +1851,12 @@ pub fn controller(container: *runtime.Instance) !?*runtime.Instance {
 pub fn update(registration: *runtime.Instance, data: *const objects.RegistrationObject) !runtime.JSValue {
     const realm = registration.ctx;
     const environment = environmentOf(realm, true) orelse return noEnvironment(realm);
-    const allocator = environment.allocator;
-    // 2-3. newestWorker; null: InvalidStateError.
-    var target = (try environment.manager.updateTarget(allocator, data.registration_id)) orelse
-        return refused(realm, .no_worker_to_update);
-    defer target.deinit(allocator);
-    // 4. In a service worker global whose worker is installing:
-    // InvalidStateError.
-    if (environment.kind == .service_worker) {
-        if (try environment.manager.workerInfo(allocator, environment.service_worker_id)) |info| {
-            var own = info;
-            defer own.deinit(allocator);
-            if (own.state == .installing) return refused(realm, .installing);
-        }
-    }
+    const manager = environment.manager;
     const made = try environment.newPromise();
     errdefer made.promise.release();
-    // 6-8. An update job for the newest worker's script url, its type the
-    // newest worker's. Its update via cache mode is the registration's: the
-    // browsers keep a registration's mode across update() (Chromium's
-    // ServiceWorkerRegisterJob keeps the registration's
-    // update_via_cache for an update job), where the spec leaves an update
-    // job's mode unset and Install step 3 would copy it over.
-    try environment.manager.schedule(.{
-        .job_type = .update,
-        .storage_key = target.storage_key,
-        .scope_url = target.scope_url,
-        .script_url = target.script_url,
-        .worker_type = target.worker_type,
-        .update_via_cache = target.update_via_cache,
-        .client = .{ .environment = environment.id, .promise = made.id, .fetch_client = try fetchClientOf(realm, environment.manager) },
-        .referrer = referrerOf(realm, environment.creation_url),
-        .origin = environment.origin,
-    });
+    // 2-8.
+    const why = try manager.update(environment.id, data.registration_id, made.id, try fetchClientOf(realm, manager), referrerOf(realm, environment.creation_url));
+    if (why) |its| try environment.refuse(made.id, its);
     return made.promise.take();
 }
 
@@ -2297,14 +2272,10 @@ pub fn navigateClient(window_client: *runtime.Instance, client_id: []const u8, u
     defer allocator.free(parsed);
     // 3. about:blank.
     if (std.mem.eql(u8, parsed, "about:blank")) return rejected(realm, .type_error, "A client cannot be navigated to about:blank");
-    // 4. The client's active service worker must be this global's.
     const environment = environmentOf(realm, true) orelse return noEnvironment(realm);
-    if (!environment.manager.clientControlledBy(client_id, environment.service_worker_id)) {
-        return refused(realm, .client_not_controlled);
-    }
-    // 5-8. In parallel - the manager's, its answer a task here.
+    // 4-8. In parallel but the check - the manager's, its answer a task here.
     const made = try environment.newPromise();
     errdefer made.promise.release();
-    try environment.manager.navigateClient(client_id, parsed, environment.id, environment.origin, made.id);
+    if (try environment.manager.navigateClient(client_id, parsed, environment.id, made.id)) |why| try environment.refuse(made.id, why);
     return made.promise.take();
 }

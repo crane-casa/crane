@@ -438,8 +438,10 @@ fn endpointOfEnvironment(environment: *const registry_mod.Environment) ?*Endpoin
 /// only as described.
 pub const Endpoint = struct {
     /// The realm's loop's inbox. BORROWED: the realm side holds a reference
-    /// for as long as the environment is in the manager.
-    sink: *TaskSink,
+    /// for as long as the environment is in the manager. Null: the realm is in
+    /// another process (`elsewhere`), and nothing below is for this one.
+    sink: ?*TaskSink,
+    elsewhere: ?Elsewhere = null,
     /// The realm, as the realm side finds its environment again
     /// (`endpointOf`). Compared, never dereferenced here.
     realm: *const anyopaque,
@@ -461,6 +463,30 @@ pub const Endpoint = struct {
     /// environment is. Null for an endpoint with no realm to lend (a test's):
     /// URL patterns then match nothing, and the cache finds nothing.
     router: ?*const RouterSteps = null,
+
+    /// The realm of a page that has a process of its own, as the browser's end of
+    /// that has it (away.zig; GitHub #691). Both are called with the lock held,
+    /// and only say what they are given.
+    pub const Elsewhere = struct {
+        context: *anyopaque,
+        /// `delivery` is BORROWED (what it takes of it, it clears).
+        deliver: *const fn (context: *anyopaque, delivery: *Delivery) void,
+        /// Its window data is wanted for `slot` of the client query `query`
+        /// (`Manager.windowDataFound`).
+        ask_window_data: *const fn (context: *anyopaque, query: u64, slot: usize) void,
+    };
+
+    pub fn ofElsewhere(elsewhere: Elsewhere) Endpoint {
+        const Never = struct {
+            fn deliver(_: *Endpoint, _: *Delivery) void {
+                invariant.fail(@src(), "a realm of another process is told over there");
+            }
+            fn windowData(_: *Endpoint, _: Allocator) ?WindowData {
+                invariant.fail(@src(), "a realm of another process is asked over there");
+            }
+        };
+        return .{ .sink = null, .elsewhere = elsewhere, .realm = elsewhere.context, .deliver = Never.deliver, .window_data = Never.windowData, .window_data_now = Never.windowData };
+    }
 };
 
 /// What Handle Fetch's router asks of a realm on the fetching thread.
@@ -774,7 +800,23 @@ pub const Host = struct {
     /// event's registration. Called with the lock held: it only posts. A
     /// host with no worker threads (a test's) drops the event: done at once.
     dispatch_functional: *const fn (manager: *Manager, started: Started, event: *FunctionalEvent, worker_id: u64, generation: u64) void = dropFunctional,
+    /// Terminate Service Worker steps 1.2-1.5: the closing flag, the tasks
+    /// discarded, the running script aborted. Its end comes back as
+    /// `reportEnded`. Called with the lock held, more than once maybe.
+    terminate: *const fn (manager: *Manager, started: Started) void = terminateThread,
+    /// `started` has ended, or will without the manager. Called with the lock
+    /// held.
+    let_go: *const fn (manager: *Manager, started: Started) void = letGoOfThread,
 };
+
+/// The default `Host.terminate`: "terminate a worker" on its thread.
+fn terminateThread(_: *Manager, started: Started) void {
+    if (started.link) |link| _ = link.terminate();
+}
+
+fn letGoOfThread(_: *Manager, started: Started) void {
+    if (started.link) |link| link.release();
+}
 
 /// The default `Host.dispatch_functional`: no worker to fire at.
 fn dropFunctional(manager: *Manager, _: Started, event: *FunctionalEvent, worker_id: u64, generation: u64) void {
@@ -986,11 +1028,10 @@ pub const Manager = struct {
             self.job_link = null;
         }
         for (self.running.items) |entry| {
-            if (entry.started) |started| if (started.link) |link| {
-                _ = link.terminate();
-                link.join();
-                link.release();
-            };
+            const started = entry.started orelse continue;
+            self.host.terminate(self, started);
+            if (started.link) |link| link.join();
+            self.host.let_go(self, started);
         }
         self.running.deinit(self.allocator);
         for (self.pending_messages.items) |pending| pending.message.destroy();
@@ -1197,6 +1238,15 @@ pub const Manager = struct {
         return list.toOwnedSlice(allocator);
     }
 
+    /// The endpoint of the environment `id`, while it is there: it ends only
+    /// on its realm's thread.
+    fn endpointOfId(self: *Manager, id: u64) ?*Endpoint {
+        self.lock();
+        defer self.unlock();
+        const environment = self.registry.findEnvironment(id) orelse return null;
+        return endpointOfEnvironment(environment);
+    }
+
     /// The endpoint of the environment whose realm is `realm`, if it is one.
     pub fn endpointOf(self: *Manager, realm: *const anyopaque) ?*Endpoint {
         self.lock();
@@ -1217,10 +1267,20 @@ pub const Manager = struct {
         self.lock();
         defer self.unlock();
         const environment = self.registry.findEnvironment(id) orelse return owned.deinit(self.allocator);
+        self.post(environment, owned, .dom_manipulation, 0);
+    }
+
+    /// `delivery` (taken) is a task of `environment`'s realm, of `source`; none
+    /// for a reserved client. `size`: runtime.task_sink's `hold_item_bytes`
+    /// beyond the task's own. Locked.
+    fn post(self: *Manager, environment: *const registry_mod.Environment, delivery: Delivery, source: runtime.EventLoopTask.Source, size: usize) void {
+        var owned = delivery;
         const endpoint = endpointOfEnvironment(environment) orelse return owned.deinit(self.allocator);
-        const task = self.allocator.create(DeliveryTask) catch return owned.deinit(self.allocator);
-        task.* = .{ .manager = self, .environment = id, .delivery = owned };
-        _ = endpoint.sink.post(.{ .run = DeliveryTask.run, .drop = DeliveryTask.drop, .data = task, .source = .dom_manipulation });
+        if (endpoint.elsewhere) |elsewhere| {
+            elsewhere.deliver(elsewhere.context, &owned);
+            return owned.deinit(self.allocator);
+        }
+        DeliveryTask.post(self, environment.id, endpoint.sink.?, owned, source, size);
     }
 
     /// The realm of the environment `id` made its ServiceWorkerContainer
@@ -1242,16 +1302,6 @@ pub const Manager = struct {
         return worker.registration.active == worker;
     }
 
-    /// Whether the client whose id is `client_id` is controlled by the
-    /// service worker `worker_id` (WindowClient.navigate() step 4).
-    pub fn clientControlledBy(self: *Manager, client_id: []const u8, worker_id: u64) bool {
-        self.lock();
-        defer self.unlock();
-        const client = self.registry.findClient(client_id) orelse return false;
-        const worker = client.active_worker orelse return false;
-        return worker.id == worker_id;
-    }
-
     /// The environment `id`'s client id (a UUID), or null.
     pub fn clientIdOf(self: *Manager, id: u64) ?[36]u8 {
         self.lock();
@@ -1265,6 +1315,11 @@ pub const Manager = struct {
     pub fn schedule(self: *Manager, values: Registry.JobInit) Allocator.Error!void {
         self.lock();
         defer self.unlock();
+        return self.scheduleNow(values);
+    }
+
+    /// Locked.
+    fn scheduleNow(self: *Manager, values: Registry.JobInit) Allocator.Error!void {
         const job = self.registry.createJob(values) catch |err| {
             if (values.client) |client| if (client.fetch_client) |fc| freeFetchClient(self, fc);
             return err;
@@ -1281,22 +1336,16 @@ pub const Manager = struct {
         return try RegistrationInfo.of(allocator, registration);
     }
 
-    /// The ready attribute's in-parallel steps 3.1-3.4: the registration that
-    /// matches the environment's creation URL, when its active worker is not
-    /// null. OWNED.
-    pub fn readyRegistration(self: *Manager, allocator: Allocator, storage_key: []const u8, client_url: []const u8) Allocator.Error!?RegistrationInfo {
-        self.lock();
-        defer self.unlock();
-        const registration = self.registry.matchRegistration(storage_key, client_url) orelse return null;
-        if (registration.active == null) return null;
-        return try RegistrationInfo.of(allocator, registration);
-    }
-
     /// getRegistrations() step 4: every registration of `storage_key`, in
     /// the registration map's order. OWNED, each and the slice.
     pub fn registrationsOf(self: *Manager, allocator: Allocator, storage_key: []const u8) Allocator.Error![]RegistrationInfo {
         self.lock();
         defer self.unlock();
+        return self.registrationsOfKey(allocator, storage_key);
+    }
+
+    /// Locked.
+    fn registrationsOfKey(self: *Manager, allocator: Allocator, storage_key: []const u8) Allocator.Error![]RegistrationInfo {
         const registrations = try self.registry.registrationsOf(allocator, storage_key);
         defer allocator.free(registrations);
         const infos = try allocator.alloc(RegistrationInfo, registrations.len);
@@ -1310,6 +1359,43 @@ pub const Manager = struct {
             made += 1;
         }
         return infos;
+    }
+
+    /// getRegistration() step 8 for the environment `id`: the registration that
+    /// matches `url` settles its promise `promise` in a later task.
+    pub fn getRegistration(self: *Manager, id: u64, url: []const u8, promise: u64) Allocator.Error!void {
+        self.lock();
+        defer self.unlock();
+        const environment = self.registry.findEnvironment(id) orelse return;
+        // 8.1. Match Service Worker Registration.
+        const registration = self.registry.matchRegistration(environment.storage_key, url);
+        const info = if (registration) |its| try RegistrationInfo.of(self.allocator, its) else null;
+        // 8.2.
+        self.post(environment, .{ .resolve_optional_registration = .{ .promise = promise, .registration = info } }, .dom_manipulation, 0);
+    }
+
+    /// getRegistrations() step 4 for the environment `id`, as `getRegistration`.
+    pub fn getRegistrations(self: *Manager, id: u64, promise: u64) Allocator.Error!void {
+        self.lock();
+        defer self.unlock();
+        const environment = self.registry.findEnvironment(id) orelse return;
+        // 4.1-4.2. Every registration of the client's storage key.
+        const infos = try self.registrationsOfKey(self.allocator, environment.storage_key);
+        // 4.3.
+        self.post(environment, .{ .resolve_registrations = .{ .promise = promise, .registrations = infos } }, .dom_manipulation, 0);
+    }
+
+    /// The ready attribute's step 3 for the environment `id`, whose ready
+    /// promise is pending: the registration that matches its creation URL,
+    /// if its active worker is not null, resolves it in a later task.
+    pub fn getReady(self: *Manager, id: u64) Allocator.Error!void {
+        self.lock();
+        defer self.unlock();
+        const environment = self.registry.findEnvironment(id) orelse return;
+        const registration = self.registry.matchRegistration(environment.storage_key, environment.creation_url) orelse return;
+        if (registration.active == null) return;
+        const info = try RegistrationInfo.of(self.allocator, registration);
+        self.post(environment, .{ .ready = info }, .dom_manipulation, 0);
     }
 
     /// The registration `id` (in the map or not), as a realm makes its
@@ -1415,42 +1501,44 @@ pub const Manager = struct {
         return .{ .reject = .{ .promise = promise, .why = .no_active_worker } };
     }
 
-    /// What `update()` needs of the registration `id`: its storage key,
-    /// scope url and newest worker (steps 2-7). Null when it has no newest
-    /// worker - step 3's InvalidStateError.
-    pub const UpdateTarget = struct {
-        /// OWNED.
-        storage_key: []u8,
-        scope_url: []u8,
-        script_url: []u8,
-        worker_type: registry_mod.WorkerType,
-        update_via_cache: registry_mod.UpdateViaCache,
-        newest_state: WorkerState,
-
-        pub fn deinit(self: *UpdateTarget, allocator: Allocator) void {
-            allocator.free(self.storage_key);
-            allocator.free(self.scope_url);
-            allocator.free(self.script_url);
-        }
-    };
-
-    pub fn updateTarget(self: *Manager, allocator: Allocator, registration_id: u64) Allocator.Error!?UpdateTarget {
+    /// update() steps 2-8 for the environment `id` and the registration
+    /// `registration_id`: null, and the job settles its promise `promise`; or
+    /// why the method rejects that. `fetch_client` is taken, whatever happens
+    /// (Job.Client.fetch_client); `referrer` is BORROWED.
+    pub fn update(self: *Manager, id: u64, registration_id: u64, promise: u64, fetch_client: ?*anyopaque, referrer: []const u8) Allocator.Error!?registry_mod.Refusal {
         self.lock();
         defer self.unlock();
-        const registration = self.registry.findRegistration(registration_id) orelse return null;
-        const newest = Registry.getNewestWorker(registration) orelse return null;
-        const storage_key = try allocator.dupe(u8, registration.storage_key);
-        errdefer allocator.free(storage_key);
-        const scope_url = try allocator.dupe(u8, registration.scope_url);
-        errdefer allocator.free(scope_url);
-        return .{
-            .storage_key = storage_key,
-            .scope_url = scope_url,
-            .script_url = try allocator.dupe(u8, newest.script_url),
+        var client: ?*anyopaque = fetch_client;
+        defer if (client) |its| freeFetchClient(self, its);
+        const environment = self.registry.findEnvironment(id) orelse return .registration_gone;
+        // 2-3. newestWorker; null: InvalidStateError.
+        const registration = self.registry.findRegistration(registration_id) orelse return .no_worker_to_update;
+        const newest = Registry.getNewestWorker(registration) orelse return .no_worker_to_update;
+        // 4. In a service worker global whose worker is installing:
+        // InvalidStateError.
+        if (environment.kind == .service_worker) if (self.registry.findWorker(environment.service_worker_id)) |own| {
+            if (own.state == .installing) return .installing;
+        };
+        // 6-8. An update job for the newest worker's script url, its type the
+        // newest worker's. Its update via cache mode is the registration's: the
+        // browsers keep a registration's mode across update() (Chromium's
+        // ServiceWorkerRegisterJob keeps the registration's
+        // update_via_cache for an update job), where the spec leaves an update
+        // job's mode unset and Install step 3 would copy it over.
+        const its = client;
+        client = null;
+        try self.scheduleNow(.{
+            .job_type = .update,
+            .storage_key = registration.storage_key,
+            .scope_url = registration.scope_url,
+            .script_url = newest.script_url,
             .worker_type = newest.worker_type,
             .update_via_cache = registration.update_via_cache,
-            .newest_state = newest.state,
-        };
+            .client = .{ .environment = id, .promise = promise, .fetch_client = its },
+            .referrer = referrer,
+            .origin = environment.origin,
+        });
+        return null;
     }
 
     // ------------------------------------------------------------------
@@ -1832,18 +1920,25 @@ pub const Manager = struct {
     // WindowClient.navigate() (steps 5-7.9)
     // ------------------------------------------------------------------
 
-    /// WindowClient.navigate() steps 5-7 for the service worker whose
-    /// environment is `environment_id` (its origin `origin`), settling its
-    /// promise `promise`: the window client `client_id` navigates its
-    /// browsing context to `url` (serialized) as a task of its own loop; the
-    /// next window client of that browsing context settles the promise
-    /// (`navigated`). A client gone, or no window, rejects with a TypeError.
-    pub fn navigateClient(self: *Manager, client_id: []const u8, url: []const u8, environment_id: u64, origin: []const u8, promise: u64) Allocator.Error!void {
+    /// WindowClient.navigate() steps 4-7 for the service worker whose
+    /// environment is `environment_id`: null, and its promise `promise`
+    /// settles; or why the method rejects that. The window client `client_id`
+    /// navigates its browsing context to `url` (serialized) as a task of its
+    /// own loop; the next window client of that browsing context settles the
+    /// promise (`navigated`). No window rejects with a TypeError.
+    pub fn navigateClient(self: *Manager, client_id: []const u8, url: []const u8, environment_id: u64, promise: u64) Allocator.Error!?registry_mod.Refusal {
         self.lock();
         defer self.unlock();
-        const client = self.registry.findClient(client_id) orelse return self.navigateFailed(environment_id, promise);
-        if (client.kind != .window or client.navigable == 0 or client.endpoint == null) return self.navigateFailed(environment_id, promise);
-        const owned_origin = try self.allocator.dupe(u8, origin);
+        const environment = self.registry.findEnvironment(environment_id) orelse return .client_not_controlled;
+        // 4. The client's active service worker must be this global's.
+        const client = self.registry.findClient(client_id) orelse return .client_not_controlled;
+        const controller = client.active_worker orelse return .client_not_controlled;
+        if (controller.id != environment.service_worker_id) return .client_not_controlled;
+        if (client.kind != .window or client.navigable == 0 or client.endpoint == null) {
+            self.navigateFailed(environment_id, promise);
+            return null;
+        }
+        const owned_origin = try self.allocator.dupe(u8, environment.origin);
         errdefer self.allocator.free(owned_origin);
         const owned_url = try self.allocator.dupe(u8, url);
         errdefer self.allocator.free(owned_url);
@@ -1851,6 +1946,7 @@ pub const Manager = struct {
         self.next_navigate += 1;
         try self.navigates.append(self.allocator, .{ .id = id, .navigable = client.navigable, .environment = environment_id, .promise = promise, .origin = owned_origin });
         self.postDelivery(client, .{ .navigate = .{ .id = id, .url = owned_url } });
+        return null;
     }
 
     fn navigateFailed(self: *Manager, environment_id: u64, promise: u64) void {
@@ -2412,18 +2508,18 @@ pub const Manager = struct {
             self.lock();
             defer self.unlock();
             const blocked = self.registry.findEnvironment(environment_id) orelse return;
-            const own = endpointOfEnvironment(blocked) orelse return;
-            for (self.blocked.items) |*thread| if (thread.sink == own.sink) {
+            const own = (endpointOfEnvironment(blocked) orelse return).sink orelse return;
+            for (self.blocked.items) |*thread| if (thread.sink == own) {
                 thread.depth += 1;
                 return;
             };
             for (self.registry.environments.items) |environment| {
                 if (environment.kind != .window) continue;
                 const endpoint = endpointOfEnvironment(environment) orelse continue;
-                if (endpoint.sink != own.sink) continue;
+                if (endpoint.sink != own) continue;
                 windows.append(self.allocator, .{ .id = environment.id, .endpoint = endpoint }) catch return;
             }
-            break :blk own.sink;
+            break :blk own;
         };
         // On this thread, outside the lock: an environment of this loop ends
         // only on this thread, so each endpoint is there for the read.
@@ -2452,9 +2548,9 @@ pub const Manager = struct {
         self.lock();
         defer self.unlock();
         const blocked = self.registry.findEnvironment(environment_id) orelse return;
-        const own = endpointOfEnvironment(blocked) orelse return;
+        const own = (endpointOfEnvironment(blocked) orelse return).sink orelse return;
         for (self.blocked.items, 0..) |*thread, i| {
-            if (thread.sink != own.sink) continue;
+            if (thread.sink != own) continue;
             thread.depth -= 1;
             if (thread.depth > 0) return;
             thread.deinit(self.allocator);
@@ -2768,15 +2864,11 @@ pub const Manager = struct {
 
     /// Post `delivery` (taken) to `environment`'s realm. Locked.
     fn postDelivery(self: *Manager, environment: *registry_mod.Environment, delivery: Delivery) void {
-        var owned = delivery;
-        const endpoint = endpointOfEnvironment(environment) orelse return owned.deinit(self.allocator);
-        const task = self.allocator.create(DeliveryTask) catch return owned.deinit(self.allocator);
-        task.* = .{ .manager = self, .environment = environment.id, .delivery = owned };
         // A closed sink - the realm's loop has ended - drops it. A worker
         // its page's back/forward cache keeps suspended holds it until the
         // restore, charged to its hold budget (`size`; GitHub #633, [ruling
         // bfw2-4], which took the 64-delivery bound of GitHub #626 into it).
-        _ = endpoint.sink.post(.{ .run = DeliveryTask.run, .drop = DeliveryTask.drop, .data = task, .source = owned.taskSource(), .size = owned.heldBytes() });
+        self.post(environment, delivery, delivery.taskSource(), delivery.heldBytes());
     }
 
     /// Post `delivery` (taken) to the environment `id`, if it is still there.
@@ -3022,16 +3114,31 @@ pub const Manager = struct {
             slot.answered = true;
             return;
         };
+        const slot_index = (@intFromPtr(slot) - @intFromPtr(query.slots.ptr)) / @sizeOf(ClientQuery.QuerySlot);
+        if (endpoint.elsewhere) |elsewhere| {
+            // Its answer needs the lock: none comes before the query is whole.
+            elsewhere.ask_window_data(elsewhere.context, query.id, slot_index);
+            query.outstanding += 1;
+            return;
+        }
         const task = try self.allocator.create(WindowDataTask);
         errdefer self.allocator.destroy(task);
-        task.* = .{
-            .manager = self,
-            .query = query.id,
-            .slot = (@intFromPtr(slot) - @intFromPtr(query.slots.ptr)) / @sizeOf(ClientQuery.QuerySlot),
-            .environment = client.id,
-        };
-        try requests.append(self.allocator, .{ .sink = endpoint.sink.retain(), .task = task });
+        task.* = .{ .manager = self, .query = query.id, .slot = slot_index, .environment = client.id };
+        try requests.append(self.allocator, .{ .sink = endpoint.sink.?.retain(), .task = task });
         query.outstanding += 1;
+    }
+
+    /// The window data of the client asked for `slot` of the client query
+    /// `query`, taken; null: it is not enumerable. Any thread.
+    pub fn windowDataFound(self: *Manager, query_id: u64, slot: usize, data: ?WindowData) void {
+        self.lock();
+        defer self.unlock();
+        const query = self.findQuery(query_id) orelse {
+            var unwanted = data;
+            if (unwanted) |*its| its.deinit(self.allocator);
+            return;
+        };
+        self.queryAnswered(query, slot, data);
     }
 
     /// Requests that were never posted: their query has gone with the error.
@@ -3189,7 +3296,7 @@ pub const Manager = struct {
     fn forgetRunning(self: *Manager, worker_id: u64) void {
         for (self.running.items, 0..) |entry, i| {
             if (entry.worker_id != worker_id) continue;
-            if (entry.started) |started| if (started.link) |link| link.release();
+            if (entry.started) |started| self.host.let_go(self, started);
             _ = self.running.swapRemove(i);
             return;
         }
@@ -3357,16 +3464,11 @@ pub const Manager = struct {
         defer self.unlock();
         const entry = self.findRunning(worker_id) orelse {
             // Never recorded (no memory): its end finds nothing to forget.
-            if (started.link) |link| {
-                _ = link.terminate();
-                link.release();
-            }
-            return;
+            self.host.terminate(self, started);
+            return self.host.let_go(self, started);
         };
         entry.started = started;
-        if (entry.terminate_requested) if (started.link) |link| {
-            _ = link.terminate();
-        };
+        if (entry.terminate_requested) self.host.terminate(self, started);
         // The start's timeout: an evaluation that never ends is aborted.
         const check = self.allocator.create(StartTimeout) catch return;
         check.* = .{ .manager = self, .worker_id = worker_id, .epoch = entry.epoch };
@@ -3624,19 +3726,12 @@ pub const Manager = struct {
 
     fn notify(ctx: *anyopaque, environment: *registry_mod.Environment, message: registry_mod.Message) void {
         const self = ofCtx(ctx);
-        const endpoint = endpointOfEnvironment(environment) orelse return;
-        const task = self.allocator.create(DeliveryTask) catch return;
-        task.* = .{
-            .manager = self,
-            .environment = environment.id,
-            .delivery = Delivery.of(self.allocator, &self.registry, message) catch {
-                self.allocator.destroy(task);
-                log.debug("out of memory copying a message for a realm; dropped", .{});
-                return;
-            },
+        if (environment.endpoint == null) return;
+        const delivery = Delivery.of(self.allocator, &self.registry, message) catch {
+            log.debug("out of memory copying a message for a realm; dropped", .{});
+            return;
         };
-        // A closed sink - the realm's loop has ended - drops it.
-        _ = endpoint.sink.post(.{ .run = DeliveryTask.run, .drop = DeliveryTask.drop, .data = task, .source = .dom_manipulation });
+        self.post(environment, delivery, .dom_manipulation, 0);
     }
 
     fn queueRunJob(ctx: *anyopaque, queue_key: []const u8) void {
@@ -3662,20 +3757,17 @@ pub const Manager = struct {
     fn terminateWorker(ctx: *anyopaque, worker: *registry_mod.Worker) void {
         const self = ofCtx(ctx);
         const entry = self.findRunning(worker.id) orelse return;
-        terminateEntry(entry);
+        self.terminateEntry(entry);
     }
 
     /// Terminate Service Worker for the worker `entry` runs, locked: on its
     /// thread when it has one, or once its thread exists.
-    fn terminateEntry(entry: *Running) void {
+    fn terminateEntry(self: *Manager, entry: *Running) void {
         const started = entry.started orelse {
             entry.terminate_requested = true;
             return;
         };
-        // Terminate Service Worker steps 1.2-1.5: the closing flag, the
-        // tasks discarded, the running script aborted - "terminate a worker"
-        // on its thread. Its end comes back as reportEnded.
-        if (started.link) |link| _ = link.terminate();
+        self.host.terminate(self, started);
     }
 
     /// "Terminate Service Worker" for every service worker the manager is
@@ -3703,7 +3795,7 @@ pub const Manager = struct {
     pub fn terminateRunning(self: *Manager) usize {
         self.lock();
         defer self.unlock();
-        for (self.running.items) |*entry| terminateEntry(entry);
+        for (self.running.items) |*entry| self.terminateEntry(entry);
         return self.running.items.len;
     }
 
@@ -3803,22 +3895,28 @@ pub const Manager = struct {
 };
 
 /// A Delivery for one environment, as a task of its realm's loop.
-const DeliveryTask = struct {
+pub const DeliveryTask = struct {
     manager: *Manager,
     environment: u64,
     delivery: Delivery,
+
+    /// `delivery` is taken. A closed `sink` - the realm's loop has ended -
+    /// drops it.
+    pub fn post(manager: *Manager, environment: u64, sink: *TaskSink, delivery: Delivery, source: runtime.EventLoopTask.Source, size: usize) void {
+        const self = manager.allocator.create(DeliveryTask) catch {
+            var lost = delivery;
+            return lost.deinit(manager.allocator);
+        };
+        self.* = .{ .manager = manager, .environment = environment, .delivery = delivery };
+        _ = sink.post(.{ .run = run, .drop = drop, .data = self, .source = source, .size = size });
+    }
 
     /// On the realm's thread: deliver, if the environment is still there.
     fn run(data: ?*anyopaque) void {
         const self: *DeliveryTask = @ptrCast(@alignCast(data.?));
         const manager = self.manager;
         defer self.destroy();
-        const endpoint = blk: {
-            manager.lock();
-            defer manager.unlock();
-            const environment = manager.registry.findEnvironment(self.environment) orelse return;
-            break :blk endpointOfEnvironment(environment) orelse return;
-        };
+        const endpoint = manager.endpointOfId(self.environment) orelse return;
         // The environment ends only on this thread: it is there for the call
         // (the realm side guards its own end inside it).
         endpoint.deliver(endpoint, &self.delivery);
@@ -3850,22 +3948,10 @@ const WindowDataTask = struct {
         const self: *WindowDataTask = @ptrCast(@alignCast(data.?));
         const manager = self.manager;
         defer manager.allocator.destroy(self);
-        const endpoint = blk: {
-            manager.lock();
-            defer manager.unlock();
-            const environment = manager.registry.findEnvironment(self.environment) orelse break :blk null;
-            break :blk endpointOfEnvironment(environment);
-        };
         // The environment ends only on this thread: it is there for the
         // call. One that has ended is not enumerable.
-        var window: ?WindowData = if (endpoint) |e| e.window_data(e, manager.allocator) else null;
-        manager.lock();
-        defer manager.unlock();
-        const query = manager.findQuery(self.query) orelse {
-            if (window) |*w| w.deinit(manager.allocator);
-            return;
-        };
-        manager.queryAnswered(query, self.slot, window);
+        const window: ?WindowData = if (manager.endpointOfId(self.environment)) |e| e.window_data(e, manager.allocator) else null;
+        manager.windowDataFound(self.query, self.slot, window);
     }
 
     /// Discarded - the client's loop has ended: the client is not
