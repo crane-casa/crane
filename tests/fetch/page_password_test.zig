@@ -3,6 +3,8 @@
 
 const std = @import("std");
 const testing = std.testing;
+const clock = @import("clock");
+const give_up = @import("give_up");
 const fetch = @import("fetch");
 const network = fetch.network;
 const InternalRequest = fetch.internal.InternalRequest;
@@ -126,7 +128,12 @@ test "what a preflight allowed is remembered in the browser's process, until the
     // Its answer is not for a.test, whatever the preflight said.
     for (0..2) |_| try testing.expect(!try putFrom(&its, "/broken"));
     try testing.expectEqual(7, its.server.count());
-    try testing.expectEqual(1, its.rig.browser.preflight_cache.count());
+    // (The page's process has said so and does not wait: the next request is behind it.)
+    const deadline = give_up.Deadline.default();
+    while (its.rig.browser.preflight_cache.count() != 1) {
+        try deadline.check("the preflight to be forgotten");
+        clock.sleep(std.time.ns_per_ms / 2);
+    }
 }
 
 test "the proxy's password goes with every request once a page was given it, and is forgotten when the proxy refuses it" {
