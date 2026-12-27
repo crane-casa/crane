@@ -2,6 +2,7 @@
 //! `u32`; so a canvas has them. In between, a colour has sixteen bits for each part, so that a thin edge of a see-through box is rounded once and not three times.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const dl = @import("display_list");
 
 pub const Pixel = u32;
@@ -57,20 +58,20 @@ pub const Solid = struct {
 
 // (A release checks its sums. None of these can go over: so they are said to wrap, and rows are read in pieces of one length, each of which is asked for once.)
 
-inline fn wide(bytes: Bytes) Wide {
+fn wide(bytes: Bytes) callconv(hot) Wide {
     // 0 to 255 as 0 to 65535.
     return @as(Wide, bytes) *% @as(Wide, @splat(257));
 }
 
-inline fn narrow(v: Wide) Bytes {
+fn narrow(v: Wide) callconv(hot) Bytes {
     return @truncate((v -% (v >> @splat(8)) +% @as(Wide, @splat(128))) >> @splat(8));
 }
 
-inline fn product(a: Wide, b: Wide) Wide {
+fn product(a: Wide, b: Wide) callconv(hot) Wide {
     return @truncate((@as(Double, a) *% @as(Double, b)) >> @splat(16));
 }
 
-inline fn alphaOf(v: Wide) Wide {
+fn alphaOf(v: Wide) callconv(hot) Wide {
     return @shuffle(u16, v, undefined, blk: {
         var at: [4 * some]i32 = undefined;
         for (&at, 0..) |*to, i| to.* = @divFloor(i, 4) * 4 + 3;
@@ -79,7 +80,7 @@ inline fn alphaOf(v: Wide) Wide {
 }
 
 /// A number for each pixel, for each of its parts.
-inline fn eachOf(amounts: @Vector(some, u8)) Wide {
+fn eachOf(amounts: @Vector(some, u8)) callconv(hot) Wide {
     const spread: Bytes = @shuffle(u8, amounts, undefined, blk: {
         var at: [4 * some]i32 = undefined;
         for (&at, 0..) |*to, i| to.* = @divFloor(i, 4);
@@ -88,21 +89,21 @@ inline fn eachOf(amounts: @Vector(some, u8)) Wide {
     return wide(spread);
 }
 
-inline fn over(under: Wide, color: Wide) Wide {
+fn over(under: Wide, color: Wide) callconv(hot) Wide {
     return color +| product(under, ~alphaOf(color));
 }
 
 /// `row` in pieces of `count`, but for what is left over at its end.
-inline fn pieces(comptime count: usize, row: Pixels) []align(1) [count]Pixel {
+fn pieces(comptime count: usize, row: Pixels) callconv(hot) []align(1) [count]Pixel {
     return @as([*]align(1) [count]Pixel, @ptrCast(row.ptr))[0 .. row.len / count];
 }
 
-inline fn piecesRead(comptime T: type, comptime count: usize, row: []align(1) const T) []align(1) const [count]T {
+fn piecesRead(comptime T: type, comptime count: usize, row: []align(1) const T) callconv(hot) []align(1) const [count]T {
     return @as([*]align(1) const [count]T, @ptrCast(row.ptr))[0 .. row.len / count];
 }
 
 /// How many are in whole pieces.
-inline fn whole(comptime count: usize, len: usize) usize {
+fn whole(comptime count: usize, len: usize) callconv(hot) usize {
     return len - len % count;
 }
 
@@ -124,7 +125,7 @@ pub fn fill(row: Pixels, color: Solid) void {
 }
 
 /// One pixel with a colour over it.
-inline fn overOne(under: Pixel, color: @Vector(4, u16)) Pixel {
+fn overOne(under: Pixel, color: @Vector(4, u16)) callconv(hot) Pixel {
     const Four = @Vector(4, u32);
     const u = @as(Four, @as(@Vector(4, u8), @bitCast(under))) *% @as(Four, @splat(257));
     const rest: Four = @splat(65535 - @as(u32, color[3]));
@@ -134,12 +135,12 @@ inline fn overOne(under: Pixel, color: @Vector(4, u16)) Pixel {
 }
 
 /// So much of a colour, of 65535.
-inline fn timesOne(color: @Vector(4, u16), amount: u32) @Vector(4, u16) {
+fn timesOne(color: @Vector(4, u16), amount: u32) callconv(hot) @Vector(4, u16) {
     return @truncate((@as(@Vector(4, u32), color) *% @as(@Vector(4, u32), @splat(amount))) >> @splat(16));
 }
 
 /// `color` over `row`, so much of it at each pixel as `mask` says.
-pub inline fn fillMasked(row: Pixels, color: Solid, mask: []const u8) void {
+pub fn fillMasked(row: Pixels, color: Solid, mask: []const u8) callconv(hot) void {
     if (color.isNothing()) return;
     const c: Wide = std.simd.repeat(4 * some, @as(@Vector(4, u16), color.parts));
     const all_of_it = color.pixel();
@@ -190,7 +191,7 @@ pub fn put(row: Pixels, colors: Read, mask: ?[]const u8, amount: u16) void {
     for (row[done..], colors[done..]) |*to, color| putOne(to, color, amount);
 }
 
-inline fn putOne(to: *align(1) Pixel, color: Pixel, much: u32) void {
+fn putOne(to: *align(1) Pixel, color: Pixel, much: u32) callconv(hot) void {
     const c = @as(@Vector(4, u16), @as(@Vector(4, u8), @bitCast(color))) *% @as(@Vector(4, u16), @splat(257));
     to.* = overOne(to.*, timesOne(c, much));
 }
@@ -214,7 +215,7 @@ pub fn without(out: []u8, a: []const u8, b: []const u8) void {
     for (out, a, b) |*to, x, y| to.* = share(x, 255 - y);
 }
 
-inline fn share(x: u8, y: u8) u8 {
+fn share(x: u8, y: u8) callconv(hot) u8 {
     const v = @as(u16, x) *% y +% 128;
     return @truncate((v +% (v >> 8)) >> 8);
 }
@@ -222,23 +223,23 @@ inline fn share(x: u8, y: u8) u8 {
 /// Four parts from 0 to 1, multiplied with the last: what the filters and the modes count with.
 pub const Exact = @Vector(4, f32);
 
-pub inline fn exact(pixel: Pixel) Exact {
+pub fn exact(pixel: Pixel) callconv(hot) Exact {
     const bytes: @Vector(4, u8) = @bitCast(pixel);
     return @as(Exact, @floatFromInt(bytes)) * @as(Exact, @splat(1.0 / 255.0));
 }
 
-pub inline fn rounded(color: Exact) Pixel {
+pub fn rounded(color: Exact) callconv(hot) Pixel {
     return narrowed(@min(@max(color, @as(Exact, @splat(0))), @as(Exact, @splat(1))) * @as(Exact, @splat(255)));
 }
 
 /// Parts from 0 to 255 as a pixel, each rounded: what is added has no bits left for less than 1, so that the whole number stands in the lowest ones.
-pub inline fn narrowed(parts: Exact) Pixel {
+pub fn narrowed(parts: Exact) callconv(hot) Pixel {
     const bits: @Vector(4, u32) = @bitCast(parts + @as(Exact, @splat(8388608)));
     return @bitCast(@as(@Vector(4, u8), @truncate(bits)));
 }
 
 /// The same for one part, of 0 to 1.
-pub inline fn byteOf(part: f32) u8 {
+pub fn byteOf(part: f32) callconv(hot) u8 {
     return @truncate(@as(u32, @bitCast(@min(@max(part, 0), 1) * 255 + 8388608)));
 }
 

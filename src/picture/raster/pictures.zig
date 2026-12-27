@@ -1,6 +1,7 @@
 //! The pixels of a picture where they come to lie: as large as it is, larger - between its pixels, or the nearest of them -, smaller - all those that a pixel has in it -, straight or aslant.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const dl = @import("display_list");
 const geometry = @import("geometry.zig");
 const pixels = @import("pixels.zig");
@@ -43,23 +44,23 @@ pub const Source = struct {
         return .{ @intFromFloat(first), @intFromFloat(last) };
     }
 
-    inline fn bytesAt(self: *const Source, x: i32, y: i32) [4]u8 {
+    fn bytesAt(self: *const Source, x: i32, y: i32) callconv(hot) [4]u8 {
         return self.bytes[(@as(usize, @intCast(y)) * self.width + @as(usize, @intCast(x))) * 4 ..][0..4].*;
     }
 
     /// One pixel, multiplied with its alpha, 0 to 255.
-    inline fn at(self: *const Source, x: i32, y: i32) Exact {
+    fn at(self: *const Source, x: i32, y: i32) callconv(hot) Exact {
         return self.partsOf(self.bytesAt(x, y));
     }
 
-    inline fn partsOf(self: *const Source, bytes: [4]u8) Exact {
+    fn partsOf(self: *const Source, bytes: [4]u8) callconv(hot) Exact {
         const parts: Exact = @floatFromInt(@as(@Vector(4, u8), bytes));
         if (self.is_opaque or self.is_multiplied or bytes[3] == 255) return parts;
         const alpha = parts[3] * (1.0 / 255.0);
         return parts * Exact{ alpha, alpha, alpha, 1 };
     }
 
-    inline fn pixelAt(self: *const Source, x: i32, y: i32) Pixel {
+    fn pixelAt(self: *const Source, x: i32, y: i32) callconv(hot) Pixel {
         const bytes = self.bytesAt(x, y);
         if (self.is_opaque or self.is_multiplied or bytes[3] == 255) return @bitCast(bytes);
         return pixels.narrowed(self.partsOf(bytes));
@@ -149,7 +150,7 @@ pub const Straight = struct {
 
     fn summed(comptime as_it_is: bool, taps: *const Taps, own: []const [4]u8, out: []Exact) void {
         const part = struct {
-            inline fn part(bytes: [4]u8) Exact {
+            fn part(bytes: [4]u8) callconv(hot) Exact {
                 const parts: Exact = @floatFromInt(@as(@Vector(4, u8), bytes));
                 if (as_it_is) return parts;
                 const alpha = parts[3] * (1.0 / 255.0);
@@ -326,13 +327,13 @@ pub const Aslant = struct {
         return one + (two - one) * under;
     }
 
-    inline fn pick(self: *const Aslant, x: i32, y: i32) Exact {
+    fn pick(self: *const Aslant, x: i32, y: i32) callconv(hot) Exact {
         const column = self.placed(x, self.columns, self.repeats[0]) orelse return @splat(0);
         const at_row = self.placed(y, self.rows, self.repeats[1]) orelse return @splat(0);
         return self.source.at(column, at_row);
     }
 
-    inline fn placed(self: *const Aslant, at: i32, ends: [2]i32, repeats: bool) ?i32 {
+    fn placed(self: *const Aslant, at: i32, ends: [2]i32, repeats: bool) callconv(hot) ?i32 {
         if (repeats) return ends[0] + @mod(at - ends[0], ends[1] - ends[0] + 1);
         if (self.is_alone and (at < ends[0] or at > ends[1])) return null;
         return std.math.clamp(at, ends[0], ends[1]);

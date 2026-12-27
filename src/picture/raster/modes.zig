@@ -1,11 +1,12 @@
 //! Compositing and Blending 1: one colour put on another in any mode, both multiplied with their alpha.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const dl = @import("display_list");
 const pixels = @import("pixels.zig");
 const Exact = pixels.Exact;
 
-inline fn all(n: f32) Exact {
+fn all(n: f32) callconv(hot) Exact {
     return @splat(n);
 }
 
@@ -39,7 +40,7 @@ fn rowOf(comptime mode: dl.Mode, row: pixels.Pixels, colors: pixels.Read, mask: 
 }
 
 /// What is there once `s` was put on `b`.
-pub inline fn one(comptime mode: dl.Mode, b: Exact, s: Exact) Exact {
+pub fn one(comptime mode: dl.Mode, b: Exact, s: Exact) callconv(hot) Exact {
     const as = s[3];
     const ab = b[3];
     return switch (mode) {
@@ -86,7 +87,7 @@ pub inline fn one(comptime mode: dl.Mode, b: Exact, s: Exact) Exact {
 }
 
 /// Each where the other is not, and `mixed`, which is multiplied with both alphas, where both are.
-inline fn both(b: Exact, s: Exact, mixed: Exact) Exact {
+fn both(b: Exact, s: Exact, mixed: Exact) callconv(hot) Exact {
     const as = s[3];
     const ab = b[3];
     const color = b * all(1 - as) + s * all(1 - ab) + mixed;
@@ -94,7 +95,7 @@ inline fn both(b: Exact, s: Exact, mixed: Exact) Exact {
 }
 
 /// Where the upper one is dark both multiplied, and where it is light both screened; each times both alphas.
-inline fn hardLight(b: Exact, s: Exact) Exact {
+fn hardLight(b: Exact, s: Exact) callconv(hot) Exact {
     const as = all(s[3]);
     const ab = all(b[3]);
     const dark = all(2) * s * b;

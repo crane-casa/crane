@@ -1,6 +1,7 @@
 //! The colours of a gradient, a row of pixels at a time.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const dl = @import("display_list");
 const geometry = @import("geometry.zig");
 const pixels = @import("pixels.zig");
@@ -185,7 +186,7 @@ pub const Gradient = struct {
         return self.done(part.color + part.rate * @as(Exact, @splat(@floatCast(place.t - part.from))), self.is_multiplied);
     }
 
-    inline fn done(self: *const Gradient, color: Exact, is_multiplied: bool) Pixel {
+    fn done(self: *const Gradient, color: Exact, is_multiplied: bool) callconv(hot) Pixel {
         var out = color;
         if (!is_multiplied) {
             const cut = @min(@max(color, @as(Exact, @splat(0))), @as(Exact, @splat(1)));

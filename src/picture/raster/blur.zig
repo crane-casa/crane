@@ -6,6 +6,7 @@
 //! up to 1 of 100 beside it. A very wide bell goes over a smaller picture of the numbers, the mean of some of them each, which is then read between its pixels: what is left out between two of those is less than 1 of 500.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const Allocator = std.mem.Allocator;
 
 /// Narrower than that a bell is summed up.
@@ -57,7 +58,7 @@ fn Small(comptime T: type) type {
         const Self = @This();
         const nothing: T = if (T == f32) 0 else @splat(0);
 
-        inline fn each(n: f32) T {
+        fn each(n: f32) callconv(hot) T {
             return if (T == f32) n else @splat(n);
         }
 
@@ -167,7 +168,7 @@ fn turn(comptime T: type, from: []const T, to: []T, width: usize, height: usize)
 
 const Some = @Vector(8, f32);
 
-inline fn all(n: f32) Some {
+fn all(n: f32) callconv(hot) Some {
     return @splat(n);
 }
 
@@ -219,11 +220,11 @@ const Waves = struct {
         while (i < long) : (i += 1) self.some(@Vector(1, f32), is_back, a[i..][0..1], b[i..][0..1], c[i..][0..1], d[i..][0..1], from[i..][0..1], to[i..][0..1]);
     }
 
-    inline fn some(self: *const Waves, comptime V: type, comptime is_back: bool, a: anytype, b: anytype, c: anytype, d: anytype, from: anytype, to: anytype) void {
+    fn some(self: *const Waves, comptime V: type, comptime is_back: bool, a: anytype, b: anytype, c: anytype, d: anytype, from: anytype, to: anytype) callconv(hot) void {
         const p = &self.step;
         const q = &self.part;
         const splat = struct {
-            inline fn splat(n: f32) V {
+            fn splat(n: f32) callconv(hot) V {
                 return @splat(n);
             }
         }.splat;

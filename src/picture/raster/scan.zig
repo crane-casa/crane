@@ -9,6 +9,7 @@
 //! (shapes.zig), and a line needs no outline of its own.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const sorting = @import("sorting");
 const dl = @import("display_list");
 const geometry = @import("geometry.zig");
@@ -476,7 +477,7 @@ pub const Scan = struct {
     }
 };
 
-inline fn amountOf(sum: f32) u8 {
+fn amountOf(sum: f32) callconv(hot) u8 {
     return pixels.byteOf(@abs(sum));
 }
 

@@ -14,7 +14,6 @@
 //! | modes.zig, blur.zig, sheets.zig, shadows.zig | sheets that lie over one another, filters, shadows |
 //! | canvas.zig | all of it on a bitmap, with what holds until it ends |
 //! | list.zig | a display list on a canvas; tiles |
-//! | page_count.zig | a program that draws one page again and again, for who counts instructions |
 //!
 //! It is right when it is as the plain drawer is: on the ten lists made by hand, on their pixels, and on random lists, within 2 of 255 where no edge is and within 20 at one (raster_test.zig).
 
@@ -126,5 +125,4 @@ test {
     _ = @import("modes.zig");
     _ = @import("pictures.zig");
     _ = @import("raster_test.zig");
-    _ = @import("page_count.zig");
 }
