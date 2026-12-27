@@ -26,6 +26,7 @@ const sorting = @import("sorting");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
+const turned = @import("turned.zig");
 const flex = @import("flex.zig");
 const replaced = @import("replaced.zig");
 const style_mod = @import("style.zig");
@@ -1247,7 +1248,7 @@ const Grid = struct {
     }
 
     /// What it takes of the rows: it was measured.
-    fn takesDown(self: *const Grid, item: *Item) void {
+    fn takesDown(self: *const Grid, item: *Item) Allocator.Error!void {
         const box = self.ctx.tree.get(item.box);
         const style = box.style;
         const width = self.areaOf(item, 0);
@@ -1267,6 +1268,12 @@ const Grid = struct {
         const around = pad[top] + pad[bottom] + style.border[top] + style.border[bottom] + outer - measured.height;
         const extra = style_mod.sizingExtra(style, pad, style.border, false);
         item.takes[1] = .{ .least = self.leastOf(item, 1, outer, around, extra), .min = outer, .max = outer };
+        if (!block.crossesLines(style) or style.height.kind != .auto) return;
+        // One whose lines go down takes as much as these want there, as any does across.
+        const lines = try turned.linesOf(self.ctx, item.box) orelse return;
+        const beside = outer - measured.height + pad[top] + pad[bottom] + style.border[top] + style.border[bottom];
+        const least = beside + style_mod.clamp(style, lines.min, style.min_height, style.max_height, null, extra);
+        item.takes[1] = .{ .least = self.leastOf(item, 1, least, around, extra), .min = least, .max = beside + style_mod.clamp(style, lines.max, style.min_height, style.max_height, null, extra) };
     }
 
     /// 12.3: the track sizing algorithm, for the tracks of side `s` as `trackOf` has them.
@@ -1820,7 +1827,7 @@ const Grid = struct {
     }
 
     fn sizeRows(self: *Grid) Allocator.Error!void {
-        for (self.items) |*item| if (self.asksDown(item)) self.takesDown(item);
+        for (self.items) |*item| if (self.asksDown(item)) try self.takesDown(item);
         try self.sizeTracks(1);
     }
 

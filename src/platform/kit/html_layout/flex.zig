@@ -42,6 +42,7 @@ const sorting = @import("sorting");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
+const turned = @import("turned.zig");
 const replaced = @import("replaced.zig");
 const style_mod = @import("style.zig");
 const text_metrics = @import("text_metrics.zig");
@@ -913,7 +914,7 @@ const Flex = struct {
         item.by_contents = base == null;
         const min = if (across) style.min_width else style.min_height;
         const max = if (across) style.max_width else style.max_height;
-        item.asks = item.by_contents or block.isNamed(min) or block.isNamed(max) or block.isTable(style) or
+        item.asks = item.by_contents or block.isNamed(min) or block.isNamed(max) or block.isTable(style) or block.holdsTable(tree, item.box) or
             (self.hasAutomaticMinimum(box) and !self.staysAbove(box, item, base.?));
         if (!item.asks or box.replaced != .no) return .nothing;
         return if (across) .widths else .height;
@@ -1012,7 +1013,7 @@ const Flex = struct {
         item.least = if (self.hasAutomaticMinimum(box))
             (if (item.asks) @min(self.specified(box, item) orelse inf, contents.suggested, item.most) else 0)
         else if (block.isNamed(min)) contents.named(min.kind, room) else if (min.kind == .stretch) filling_size orelse 0 else if (style_mod.resolve(style, min, main)) |least| @max(0, least - extra) else 0;
-        if (block.isTable(style)) item.least = @max(item.least, contents.least);
+        if (block.isTable(style) or block.holdsTable(tree, item.box)) item.least = @max(item.least, contents.least);
         item.most = @max(item.most, item.least);
         item.hypothetical = @max(item.least, @min(item.most, item.base));
         item.main = item.hypothetical;
@@ -1060,7 +1061,8 @@ const Flex = struct {
             out = .{ .least = record.least, .most = record.most, .suggested = record.least };
         } else {
             const height = record.measured.contents;
-            out = .{ .least = height, .most = height, .suggested = height };
+            const lines: block.Intrinsic = (if (block.crossesLines(box.style)) try turned.linesOf(self.ctx, item.box) else null) orelse block.evenly(height);
+            out = .{ .least = lines.min, .most = lines.max, .suggested = lines.min };
         }
         const style = box.style;
         const ratio = style.aspect_ratio;

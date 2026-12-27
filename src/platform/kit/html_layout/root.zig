@@ -1607,6 +1607,7 @@ test {
     _ = @import("justify_test.zig");
     _ = @import("turn.zig");
     _ = @import("alternative_test.zig");
+    _ = @import("turned_test.zig");
     _ = @import("pictures_test.zig");
     _ = @import("floats_test.zig");
     _ = @import("text_box_test.zig");
