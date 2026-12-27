@@ -7285,6 +7285,16 @@ pub fn build(b: *std.Build) void {
     }
 
     // ========================================================================
+    // A Debug program through LLVM in parts
+    // ========================================================================
+    const llvm_parts_module = b.createModule(.{
+        .root_source_file = b.path("tools/llvm_parts/main.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+    });
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = llvm_parts_module }), "tools-llvm_parts", null).step);
+
+    // ========================================================================
     // PERFORMANCE: the benchmark suite's runner and /performance/ (tools/perf_bench/)
     // ========================================================================
     // tools/perf_bench serves tests/perf/ (the engine-neutral workload
