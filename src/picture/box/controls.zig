@@ -160,11 +160,11 @@ const Way = struct {
         return if (self.is_high) .of(area.x + off, area.y + at, wide, long) else .of(area.x + at, area.y + off, long, wide);
     }
 
-    fn long(self: Way, area: dl.Rect) f32 {
+    fn longOf(self: Way, area: dl.Rect) f32 {
         return if (self.is_high) area.height else area.width;
     }
 
-    fn wide(self: Way, area: dl.Rect) f32 {
+    fn wideOf(self: Way, area: dl.Rect) f32 {
         return if (self.is_high) area.width else area.height;
     }
 };
@@ -175,8 +175,8 @@ pub fn slider(asked: *const Asked, given: f64, state: State) Error!void {
     if (area.width <= 0 or area.height <= 0) return;
     const palette: Palette = .of(asked, state.is_disabled);
     const way: Way = .of(asked);
-    const long = way.long(area);
-    const wide = way.wide(area);
+    const long = way.longOf(area);
+    const wide = way.wideOf(area);
     const thumb = @min(16, wide);
     const along: f32 = @floatCast(std.math.clamp(given, 0, 1) * (long - thumb));
     const track = @min(6, wide);
@@ -216,8 +216,8 @@ fn plainBar(asked: *const Asked, given: ?f64, share: f32, under: dl.Color, color
     const area = (try shapes.Shapes.of(asked)).content.rect;
     if (area.width <= 0 or area.height <= 0) return;
     const way: Way = .of(asked);
-    const wide = way.wide(area);
-    const long = way.long(area);
+    const wide = way.wideOf(area);
+    const long = way.longOf(area);
     try asked.to.add(.fill_rect, .{ .rect = way.part(area, 0, wide * (1 - share) / 2, long, wide * share), .paint = .of(under) });
     const done = given orelse return;
     try asked.to.add(.fill_rect, .{ .rect = way.part(area, 0, wide * (1 - share) / 2, long * @as(f32, @floatCast(std.math.clamp(done, 0, 1))), wide * share), .paint = .of(color) });
@@ -228,8 +228,8 @@ fn bar(asked: *const Asked, given: ?f64, color: dl.Color) Error!void {
     if (area.width <= 0 or area.height <= 0) return;
     const palette: Palette = .of(asked, false);
     const way: Way = .of(asked);
-    const wide = way.wide(area);
-    const long = way.long(area);
+    const wide = way.wideOf(area);
+    const long = way.longOf(area);
     const high = @min(wide, @max(4, @round(wide / 2)));
     const all: shapes.Edge = .{ .rect = way.part(area, 0, (wide - high) / 2, long, high), .radii = @splat(.{ .x = high / 2, .y = high / 2 }) };
     try shapes.fill(asked.to, all, .of(palette.track));
