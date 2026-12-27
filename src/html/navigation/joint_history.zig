@@ -498,6 +498,45 @@ pub const Saved = struct {
         self.nested = &.{};
     }
 
+    /// What is described, as `save` would have saved it as its page crashed: the documents
+    /// have gone, and those of the traversable's say so (`JointHistory.save`).
+    pub fn of(allocator: Allocator, described: *const Description) !Saved {
+        var entries: std.ArrayListUnmanaged(Entry) = .empty;
+        errdefer {
+            for (entries.items) |*entry| entry.deinit(allocator);
+            entries.deinit(allocator);
+        }
+        try entries.ensureTotalCapacity(allocator, described.entries.len);
+        for (described.entries) |*given| {
+            var entry = try given.copied(allocator);
+            errdefer entry.deinit(allocator);
+            if (given.navigable == described.top and given.has_document) try entry.addNotRestoredReason(allocator, 0, .renderer_crashed);
+            entries.appendAssumeCapacity(entry);
+        }
+        var nested: std.ArrayListUnmanaged(NestedHistory) = .empty;
+        errdefer {
+            for (nested.items) |*record| record.deinit(allocator);
+            nested.deinit(allocator);
+        }
+        try nested.ensureTotalCapacity(allocator, described.nested.len);
+        for (described.nested) |record| nested.appendAssumeCapacity(.{ .navigable = record.navigable, .document_state = record.document_state, .name = try allocator.dupe(u8, record.name), .place = record.place });
+        const saved_nested = try nested.toOwnedSlice(allocator);
+        errdefer {
+            for (saved_nested) |*record| record.deinit(allocator);
+            allocator.free(saved_nested);
+        }
+        return .{ .entries = try entries.toOwnedSlice(allocator), .nested = saved_nested, .top = described.top, .current_step = described.current_step, .next_id = described.next_id };
+    }
+
+    /// It again, for the process of the tab's next page.
+    pub fn describe(self: *const Saved, arena: Allocator) Allocator.Error!Description {
+        const entries = try arena.alloc(Described, self.entries.len);
+        for (self.entries, entries) |*entry, *out| out.* = try .of(entry, arena);
+        const nested = try arena.alloc(Description.DescribedNested, self.nested.len);
+        for (self.nested, nested) |*record, *out| out.* = .{ .navigable = record.navigable, .document_state = record.document_state, .name = record.name, .place = record.place };
+        return .{ .entries = entries, .nested = nested, .top = self.top, .current_step = self.current_step, .next_id = self.next_id };
+    }
+
     /// The traversable's saved current entry: "get the target history entry"
     /// at the current step, as `JointHistory.entryAt` has it.
     fn currentIndex(self: *const Saved) ?usize {
@@ -536,6 +575,154 @@ pub const Saved = struct {
         for (self.nested) |*record| record.deinit(allocator);
         allocator.free(self.nested);
         self.nested = &.{};
+    }
+};
+
+/// A traversable's session history as another process may be told of it (GitHub #691): plain
+/// data, whose texts are the described history's or stand in the arena that it was
+/// made with. `Saved.of` is the history again.
+///
+/// The browser's process holds each tab's at every moment, as Chrome's NavigationController,
+/// Firefox's SessionHistoryEntry in the parent and WebKit's WebBackForwardList in the UI process
+/// do: a page's process may end without a word, and the tab is made again with its history.
+pub const Description = struct {
+    /// In list order; each the browser may keep on its own, by its id.
+    entries: []const Described,
+    nested: []const DescribedNested,
+    top: u64,
+    current_step: u32,
+    next_id: u64,
+
+    pub const DescribedNested = struct { navigable: u64, document_state: u64, name: []const u8, place: FramePlace };
+};
+
+/// One entry of a `Description`.
+pub const Described = struct {
+    id: u64,
+    navigable: u64,
+    step: u32,
+    until: ?u32,
+    url: []const u8,
+    document_state: u64,
+    /// It has its document: the page that is shown, or one that the back/forward cache keeps.
+    has_document: bool,
+    state: State,
+    api_state: State,
+    api_key: [36]u8,
+    api_id: [36]u8,
+    origin: []const u8,
+    resource: ?[]const u8,
+    about_base_url: ?[]const u8,
+    initiator_origin: ?[]const u8,
+    request_referrer: ?[]const u8,
+    policy_container: ?PolicyContainer.Description,
+    scroll_restoration_manual: bool,
+    scroll_position: ?[2]f64,
+    protect_url: bool,
+    keepable_response: bool,
+    persisted_user_state: ?[]const u8,
+    record: ?Record,
+    not_restored_reasons: ?*const NotRestoredReasons,
+
+    /// `SerializedState`, whose attachments end with their process (`Entry.cloneSaved`).
+    pub const State = union(enum) {
+        undefined,
+        null,
+        boolean: bool,
+        number: f64,
+        string: []const u8,
+        bytes: []const u8,
+
+        fn of(state: *const SerializedState) State {
+            return switch (state.*) {
+                .undefined => .undefined,
+                .null, .attached => .null,
+                .boolean => |b| .{ .boolean = b },
+                .number => |n| .{ .number = n },
+                .string => |s| .{ .string = s },
+                .bytes => |b| .{ .bytes = b },
+            };
+        }
+
+        fn copied(self: State, allocator: Allocator) Allocator.Error!SerializedState {
+            return switch (self) {
+                .undefined => .undefined,
+                .null => .null,
+                .boolean => |b| .{ .boolean = b },
+                .number => |n| .{ .number = n },
+                .string => |s| .{ .string = try allocator.dupe(u8, s) },
+                .bytes => |b| .{ .bytes = try allocator.dupe(u8, b) },
+            };
+        }
+    };
+
+    /// `NavigationEntryRecord`.
+    pub const Record = struct { id: u64, title: []const u8, transition: NavigationEntryRecord.Transition, user_typed_url: []const u8 };
+
+    fn of(entry: *const Entry, arena: Allocator) Allocator.Error!Described {
+        return .{
+            .id = entry.id,
+            .navigable = entry.navigable,
+            .step = entry.step,
+            .until = entry.until,
+            .url = entry.url,
+            .document_state = entry.document_state,
+            .has_document = entry.document != null,
+            .state = .of(&entry.state),
+            .api_state = .of(&entry.api_state),
+            .api_key = entry.api_key,
+            .api_id = entry.api_id,
+            .origin = entry.origin,
+            .resource = entry.resource,
+            .about_base_url = entry.about_base_url,
+            .initiator_origin = entry.initiator_origin,
+            .request_referrer = entry.request_referrer,
+            .policy_container = if (entry.history_policy_container) |*container| try container.describe(arena) else null,
+            .scroll_restoration_manual = entry.scroll_restoration_manual,
+            .scroll_position = entry.scroll_position,
+            .protect_url = entry.protect_url,
+            .keepable_response = entry.keepable_response,
+            .persisted_user_state = entry.persisted_user_state,
+            .record = if (entry.navigation_entry) |record| .{ .id = record.id, .title = record.title, .transition = record.transition, .user_typed_url = record.user_typed_url } else null,
+            .not_restored_reasons = if (entry.not_restored_reasons) |*reasons| reasons else null,
+        };
+    }
+
+    /// The entry that this describes, `allocator`'s, with no document.
+    fn copied(self: *const Described, allocator: Allocator) !Entry {
+        var made: Entry = .{
+            .id = self.id,
+            .navigable = self.navigable,
+            .step = self.step,
+            .until = self.until,
+            .url = &.{},
+            .document_state = self.document_state,
+            .document = null,
+            .api_key = self.api_key,
+            .api_id = self.api_id,
+            .scroll_restoration_manual = self.scroll_restoration_manual,
+            .scroll_position = self.scroll_position,
+            .protect_url = self.protect_url,
+            .keepable_response = self.keepable_response,
+        };
+        errdefer made.deinit(allocator);
+        made.url = try allocator.dupe(u8, self.url);
+        made.origin = try allocator.dupe(u8, self.origin);
+        made.state = try self.state.copied(allocator);
+        made.api_state = try self.api_state.copied(allocator);
+        if (self.resource) |r| made.resource = try allocator.dupe(u8, r);
+        if (self.about_base_url) |u| made.about_base_url = try allocator.dupe(u8, u);
+        if (self.initiator_origin) |o| made.initiator_origin = try allocator.dupe(u8, o);
+        if (self.request_referrer) |r| made.request_referrer = try allocator.dupe(u8, r);
+        if (self.policy_container) |*container| made.history_policy_container = try PolicyContainer.fromDescription(allocator, container);
+        if (self.persisted_user_state) |bytes| made.persisted_user_state = try allocator.dupe(u8, bytes);
+        if (self.record) |record| {
+            const title = try allocator.dupe(u8, record.title);
+            errdefer allocator.free(title);
+            made.navigation_entry = .{ .id = record.id, .title = title, .transition = record.transition, .user_typed_url = try allocator.dupe(u8, record.user_typed_url) };
+        }
+        if (self.not_restored_reasons) |reasons| made.not_restored_reasons = try reasons.clone(allocator);
+        return made;
     }
 };
 
@@ -2571,6 +2758,39 @@ pub const JointHistory = struct {
             allocator.free(saved_nested);
         }
         return .{ .entries = try entries.toOwnedSlice(allocator), .nested = saved_nested, .top = top, .current_step = self.usedStepAtOrBefore(self.current_step) orelse self.current_step, .next_id = self.next_id };
+    }
+
+    /// The history as `save` would save it now, described; it stays as it is. What a page's
+    /// process tells the browser of each change (`told`). In list order, so that an entry
+    /// that has not changed is described with the same bytes.
+    pub fn describe(self: *JointHistory, arena: Allocator) !Description {
+        const top = self.top_navigable orelse return error.NoTraversable;
+        var entries: std.ArrayListUnmanaged(Described) = .empty;
+        var current_step: ?u32 = null;
+        var all = self.entries.all();
+        while (all.next()) |entry| {
+            if (entry.pending or !self.outlivesDocument(entry.navigable)) continue;
+            try entries.append(arena, try .of(entry, arena));
+            if (entry.step <= self.current_step) current_step = @max(current_step orelse 0, entry.step);
+        }
+        var nested: std.ArrayListUnmanaged(Description.DescribedNested) = .empty;
+        for (self.entries.states.keys()) |state| for (self.entries.nestedIn(state)) |record| {
+            if (self.outlivesDocument(record.navigable)) try nested.append(arena, .{ .navigable = record.navigable, .document_state = record.document_state, .name = record.name, .place = record.place });
+        };
+        return .{ .entries = entries.items, .nested = nested.items, .top = top, .current_step = current_step orelse self.current_step, .next_id = self.next_id };
+    }
+
+    /// Whether the entries of `navigable` stay once its document has gone, and those of the
+    /// documents around it: not those of a frame that script made, nor of one in such a
+    /// frame (`leaveWithDocument`).
+    fn outlivesDocument(self: *JointHistory, navigable: u64) bool {
+        var at = navigable;
+        while (self.entries.nestedOf(at)) |record| {
+            if (record.place == .by_script) return false;
+            const container = self.entries.firstOfState(record.document_state) orelse return false;
+            at = container.navigable;
+        }
+        return true;
     }
 
     /// `navigable`, a new traversable on its initial entry, takes the saved

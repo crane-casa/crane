@@ -410,6 +410,62 @@ pub fn copyList(allocator: std.mem.Allocator, list: *const types.CSPList) !types
     return copy;
 }
 
+/// A CSP list as another process may be told of it (GitHub #691): plain data, whose texts are
+/// the list's or stand in the arena it was made with. `listOf` makes the list again as
+/// `copyList` copies one: each policy's serialization parsed again.
+pub const DescribedList = struct {
+    unenforceable: bool,
+    self_origin: ?DescribedOrigin,
+    policies: []const DescribedPolicy,
+
+    pub const DescribedOrigin = struct { scheme: []const u8, host: []const u8, port: ?u16 };
+
+    pub const DescribedPolicy = struct {
+        serialized: []const u8,
+        source: types.PolicySource,
+        disposition: types.PolicyDisposition,
+        self_origin: ?DescribedOrigin,
+        delivery_url: ?[]const u8,
+    };
+};
+
+pub fn describeList(arena: std.mem.Allocator, list: *const types.CSPList) !DescribedList {
+    const policies = try arena.alloc(DescribedList.DescribedPolicy, list.policies.items.len);
+    for (list.policies.items, policies) |*policy, *out| out.* = .{
+        .serialized = try serializePolicy(arena, policy),
+        .source = policy.source,
+        .disposition = policy.disposition,
+        .self_origin = describeOrigin(policy.self_origin),
+        .delivery_url = policy.delivery_url,
+    };
+    return .{ .unenforceable = list.unenforceable, .self_origin = describeOrigin(list.self_origin), .policies = policies };
+}
+
+fn describeOrigin(given: ?types.Origin) ?DescribedList.DescribedOrigin {
+    const origin = given orelse return null;
+    return .{ .scheme = origin.scheme, .host = origin.host, .port = origin.port };
+}
+
+fn originOf(allocator: std.mem.Allocator, given: ?DescribedList.DescribedOrigin) !?types.Origin {
+    const origin = given orelse return null;
+    return try types.Origin.create(allocator, origin.scheme, origin.host, origin.port);
+}
+
+pub fn listOf(allocator: std.mem.Allocator, described: *const DescribedList) !types.CSPList {
+    var list = types.CSPList.init(allocator);
+    errdefer list.deinit();
+    list.unenforceable = described.unenforceable;
+    list.self_origin = try originOf(allocator, described.self_origin);
+    for (described.policies) |*given| {
+        var policy = try parseSerializedCSP(allocator, given.serialized, given.source, given.disposition);
+        errdefer policy.deinit();
+        policy.self_origin = try originOf(allocator, given.self_origin);
+        if (given.delivery_url) |url| policy.delivery_url = try allocator.dupe(u8, url);
+        try list.append(policy);
+    }
+    return list;
+}
+
 /// RFC 3986 scheme, as CSP's scheme-part: ALPHA *( ALPHA / DIGIT / "+" /
 /// "-" / "." ).
 fn isSchemePart(part: []const u8) bool {
