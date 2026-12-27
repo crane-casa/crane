@@ -66,10 +66,17 @@ const Web = struct {
     browser: *browser_mod.Browser,
 
     fn open() !Web {
+        return openWith(.{});
+    }
+
+    fn openWith(given: browser_mod.BrowserConfig) !Web {
         const server = try http.Server.start(testing.allocator, &routes);
         errdefer server.stop();
         var buffer: [64]u8 = undefined;
-        const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "", .proxy = .{ .manual = .{ .http = try server.proxyUrl(&buffer), .no_proxy = "" } } });
+        var config = given;
+        config.snapshot_path = "";
+        config.proxy = .{ .manual = .{ .http = try server.proxyUrl(&buffer), .no_proxy = "" } };
+        const browser = try browser_mod.Browser.init(testing.allocator, config);
         errdefer browser.deinit();
         try browser.navigateWithOptions("http://last.test/page", .window, .{ .skip_load = true });
         const page = browser.current_context orelse return error.NoPage;
@@ -219,9 +226,10 @@ const Releasing = struct {
     }
 };
 
-/// The worker goes on living, and ends with its Browser: its request waits for its preflight then.
+/// The worker goes on living, and ends with its Browser: its request waits for its preflight then. (A Browser that leaves takes nothing of a Profile
+/// apart that it is the last holder of, so this one is of none.)
 fn aBrowserLeaves() !void {
-    const web = try Web.open();
+    const web = try Web.openWith(.{ .own_profile = false });
     defer web.close();
     const agents = try liveAgents();
     try web.run("start('http://other.test/json', { method: 'POST', body: '1', keepalive: true, headers: { 'content-type': 'application/json' } }, 'is_left_alone')");
