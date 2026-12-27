@@ -7366,6 +7366,37 @@ pub fn build(b: *std.Build) void {
     }
 
     // ========================================================================
+    // What a build costs as a whole
+    // ========================================================================
+    // tools/build_cost.zig runs a command - a build of Crane - and says how much
+    // memory all of its processes held at one moment and how many instructions
+    // they took: `zig build build-cost -j2 -- --build=check-tests -- zig build check-tests -j2`.
+    // It fails at 12 GB, which every documented build is to stay under (GitHub
+    // #1453, #1815), and against a file of earlier figures at a tenth more.
+    const build_cost_fixture = b.addExecutable(.{ .name = "build_cost_fixture", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/build_cost_fixture.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+    }) });
+    const build_cost_fixture_path = b.addOptions();
+    build_cost_fixture_path.addOptionPath("path", build_cost_fixture.getEmittedBin());
+    const build_cost_module = b.createModule(.{
+        .root_source_file = b.path("tools/build_cost.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        // The C library has the figures of a process on some systems, and on others
+        // the length of the clock's ticks that they are in.
+        .link_libc = true,
+        .imports = &.{.{ .name = "perf_counters", .module = b.createModule(.{
+            .root_source_file = b.path("tools/perf_bench/counters.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+        }) }},
+    });
+    build_cost_module.addOptions("build_cost_fixture", build_cost_fixture_path);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = build_cost_module }), "tools-build_cost", null).step);
+
+    // ========================================================================
     // A Debug program through LLVM in parts
     // ========================================================================
     const llvm_parts = b.option(u32, "llvm-parts", "In how many parts LLVM gets a Debug program with the browser in it, each in a process of its own (default 4; 0: the compiler gives it the whole program, as it does everywhere else). Only where LLVM makes the code of a Debug build, on every target but x86-64, and not with -Dsanitize-thread") orelse 4;
