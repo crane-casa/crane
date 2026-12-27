@@ -107,11 +107,16 @@ const Tab = struct {
         return self.navigate(client, url);
     }
 
-    /// `expression`, whose value is a promise or not, gives the text `expected`.
-    fn expect(self: Tab, client: *cdp.Client, expression: []const u8, expected: []const u8) !void {
+    /// The answer to the evaluation of `expression`, whose value is a promise or not. OWNED.
+    fn evaluate(self: Tab, client: *cdp.Client, expression: []const u8) !Parsed {
         const params = try std.fmt.allocPrint(self.allocator, "{{\"expression\":{f},\"returnByValue\":true,\"awaitPromise\":true}}", .{std.json.fmt(expression, .{})});
         defer self.allocator.free(params);
-        const answer = try send(client, "Runtime.evaluate", params, self.session);
+        return send(client, "Runtime.evaluate", params, self.session);
+    }
+
+    /// `expression`'s value is the text `expected`.
+    fn expect(self: Tab, client: *cdp.Client, expression: []const u8, expected: []const u8) !void {
+        const answer = try self.evaluate(client, expression);
         defer answer.deinit();
         try testing.expectEqualStrings(expected, cdp.stringAt(answer.value, "result.result.value") orelse "");
     }
@@ -740,8 +745,64 @@ test "a process waits ready for the next tab, and one that was killed as it wait
         const next = try Tab.open(fixture.client, testing.allocator);
         defer next.deinit();
         try next.expect(fixture.client, "String(6 * 7)", "42");
-        try testing.expectEqual(!killed, try processOf(fixture.server, next.target) == ready);
+        (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
+        const is_copied = fixture.server.ready.?.copier != null;
+        try testing.expectEqual(!killed and !is_copied, try processOf(fixture.server, next.target) == ready);
+        // One that is copied stays for the next.
+        if (is_copied) try testing.expectEqual(!killed, fixture.server.ready.?.process == ready);
     }
+}
+
+test "pages whose processes are copies of one draw different random numbers, have threads of the engine's, and one that is killed takes none of the others with it" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{.{ "/", "page", "" }});
+    defer site.stop();
+    const fixture = try Fixture.startWith(allocator, .{ .keeps_one_ready = true });
+    defer fixture.stop();
+    const client = fixture.client;
+    // (The first page's process is none: it was there before that one.)
+    var tabs: [4]Tab = undefined;
+    var made: usize = 0;
+    defer for (tabs[0..made]) |tab| tab.deinit();
+    for (&tabs) |*tab| {
+        tab.* = try .open(client, allocator);
+        made += 1;
+        try tab.navigateIn(client, site, "/");
+        try tab.expect(client, loaded ++ "'loaded')", "loaded");
+        (try send(client, "Browser.getVersion", "{}", "")).deinit();
+    }
+    // The numbers that each draws, of the page and of a frame of it, and the ids that are made of the system's.
+    const drawn = "(() => { const frame = document.body.appendChild(document.createElement('iframe')); return [Math.random(), frame.contentWindow.Math.random(), crypto.randomUUID(), crypto.getRandomValues(new Uint32Array(2)).join()].join(' '); })()";
+    var seen: std.StringArrayHashMapUnmanaged(void) = .empty;
+    defer {
+        for (seen.keys()) |key| allocator.free(key);
+        seen.deinit(allocator);
+    }
+    for (tabs) |tab| {
+        const answer = try tab.evaluate(client, drawn);
+        defer answer.deinit();
+        var each = std.mem.splitScalar(u8, cdp.stringAt(answer.value, "result.result.value").?, ' ');
+        while (each.next()) |number| {
+            const copy = try allocator.dupe(u8, number);
+            const place = seen.getOrPut(allocator, copy) catch |err| {
+                allocator.free(copy);
+                return err;
+            };
+            if (place.found_existing) {
+                std.debug.print("two pages drew {s}\n", .{copy});
+                allocator.free(copy);
+                return error.SameNumber;
+            }
+        }
+    }
+    // What the engine does on threads of its own is done: WebAssembly's compiler, and a collection beside the script.
+    for (tabs[2..]) |tab| try tab.expect(client, "WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])).then((m) => { let kept = []; for (let i = 0; i < 3e5; i++) kept.push({ i }); return String(m instanceof WebAssembly.Module && kept.length); })", "300000");
+    platform.killPageProcess(try processOf(fixture.server, tabs[2].target));
+    (try client.waitEventOn("Inspector.targetCrashed", tabs[2].session)).deinit();
+    for ([_]Tab{ tabs[0], tabs[1], tabs[3] }) |tab| try tab.expect(client, "String(6 * 7)", "42");
+    try tabs[2].navigateIn(client, site, "/");
+    try tabs[2].expect(client, loaded ++ "'again')", "again");
 }
 
 test "the system's memory runs short: the browser tells its pages, and lets the process go that waits ready" {
