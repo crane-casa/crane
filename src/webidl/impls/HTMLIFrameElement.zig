@@ -5037,9 +5037,16 @@ fn commitAfterFinalize(integration: *IFrameIntegration, record: *Navigation, wai
     // Whether the document this commit unloads is the navigable's initial
     // about:blank, asked before it unloads (for the unload times below).
     const old_was_initial_about_blank = if (activeDocumentOf(integration)) |doc| document_lifecycle.isInitialAboutBlank(doc) else false;
-    // The back/forward cache may keep the displayed page (unload step 5).
+    // The back/forward cache may keep the displayed page (unload step 5: "alive
+    // in a session history entry, such that it can later be used for history
+    // traversal"). Not one that is reloaded: its entry has the new document from
+    // here on, and nothing leads back to the old one (GitHub #2004). Of a page
+    // that is replaced no entry is left either, which `mayKeepInBfcache` sees.
+    // Chrome, Firefox and WebKit keep neither (tests/devtools/
+    // cmds1_reloaded_page_test.zig says where).
+    const is_reload = record.traversal_entry != 0 and record.traversal_entry == record.traversal_from;
     var kept: ?KeptDocument = null;
-    if (!unloadActiveDocument(integration, if (swap) |*step| step else null, &kept, window_fate, &unload_timing)) return endLoadDelay(integration);
+    if (!unloadActiveDocument(integration, if (swap) |*step| step else null, if (is_reload) null else &kept, window_fate, &unload_timing)) return endLoadDelay(integration);
     const shown = settleLeftDocument(integration, record);
     if (kept) |*page| page.latest_entry_id = shown orelse if (record.listed_previous) |previous| previous.id else 0;
     if (integration.state == .discarded or integration.browsing_context == null) {
@@ -6355,15 +6362,15 @@ fn documentBaseUrl(document: *runtime.Instance, allocator: std.mem.Allocator) ?[
 ///
 /// `kept` is set when the unload kept the document for the back/forward
 /// cache (dom.bfcache): it was not destroyed, and the caller hands it and
-/// its realm to the cache - or destroys it.
-fn unloadActiveDocument(integration: *IFrameIntegration, page_swap: ?*const PageSwapStep, kept: *?KeptDocument, window_fate: WindowFate, timing: ?*document_lifecycle.UnloadTimingInfo) bool {
+/// its realm to the cache - or destroys it. Null: it is not to be kept.
+fn unloadActiveDocument(integration: *IFrameIntegration, page_swap: ?*const PageSwapStep, kept: ?*?KeptDocument, window_fate: WindowFate, timing: ?*document_lifecycle.UnloadTimingInfo) bool {
     const ctx = navigableContext(integration) orelse return false;
     var unloaded = true;
     if (!inRealm(ctx, unloadActive, .{ integration, page_swap, &unloaded, kept, window_fate, timing })) return false;
     return unloaded;
 }
 
-fn unloadActive(integration: *IFrameIntegration, page_swap: ?*const PageSwapStep, unloaded: *bool, kept: *?KeptDocument, window_fate: WindowFate, timing: ?*document_lifecycle.UnloadTimingInfo) void {
+fn unloadActive(integration: *IFrameIntegration, page_swap: ?*const PageSwapStep, unloaded: *bool, kept: ?*?KeptDocument, window_fate: WindowFate, timing: ?*document_lifecycle.UnloadTimingInfo) void {
     if (activeDocumentOf(integration)) |old| unloaded.* = unloadDocumentAndDescendantsKeeping(old, integration, page_swap, kept, window_fate, timing);
 }
 
@@ -7101,7 +7108,7 @@ fn unloadDocumentAndDescendants(document: *runtime.Instance, integration: *IFram
 /// intendToKeepInBfcache: `mayKeepInBfcache`, then dom.bfcache.mayKeep).
 /// `kept` is set when it did: the document is unloaded, not destroyed, and
 /// its history entry still has it.
-fn unloadDocumentAndDescendantsKeeping(document: *runtime.Instance, integration: *IFrameIntegration, page_swap: ?*const PageSwapStep, kept: *?KeptDocument, window_fate: WindowFate, timing: ?*document_lifecycle.UnloadTimingInfo) bool {
+fn unloadDocumentAndDescendantsKeeping(document: *runtime.Instance, integration: *IFrameIntegration, page_swap: ?*const PageSwapStep, kept: ?*?KeptDocument, window_fate: WindowFate, timing: ?*document_lifecycle.UnloadTimingInfo) bool {
     return unloadDocumentTree(document, integration, page_swap, kept, window_fate, timing);
 }
 
