@@ -435,16 +435,14 @@ pub const Painter = struct {
         try to.beginPattern();
         self.patterns += 1;
         defer self.patterns -= 1;
-        // Where its contents have their 0, 0: where the tile begins, in the units of the `viewBox` where one of the chain has it, which goes before
-        // `patternContentUnits`.
+        // Its contents have their 0, 0 where the tile begins (Chrome 160, Firefox 162 and Safari 27.3; the text has them where the page's is for `userSpaceOnUse`),
+        // in the units of the `viewBox` where one of the chain has it, which goes before `patternContentUnits`.
         var own = Matrix.identity.translate(tile.x, tile.y);
         const viewed = for (chain) |one| {
             const view = svg_reflection.viewBox(one.instance(), .animated);
             if (view.width > 0 and view.height > 0) break one;
         } else null;
-        if (viewed) |one| {
-            own = own.multiply(drawing.viewBoxOf(one, tile.width, tile.height));
-        } else own = if (contents_by_box) Matrix.identity.translate(box.x, box.y).scale(box.width, box.height) else .identity;
+        if (viewed) |one| own = own.multiply(drawing.viewBoxOf(one, tile.width, tile.height)) else if (contents_by_box) own = own.scale(box.width, box.height);
         try self.move(own);
         try self.inside(holder, .container);
         try to.pop();
