@@ -1362,8 +1362,8 @@ fn appendMaker(b: *std.Build, file: std.Build.LazyPath, steps: *std.ArrayList(*s
 
 /// Every unoptimized program of the build whose target needs it is compiled
 /// with a section for each of its functions (kit_build.zig
-/// `sectionPerFunction`, GitHub #935): the test executables, and the programs
-/// that share their code. Called once every program exists.
+/// `sectionPerFunction`, GitHub #935, #1900): the test executables, and the
+/// programs that share their code. Called once every program exists.
 fn giveFunctionsTheirSections(b: *std.Build) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
