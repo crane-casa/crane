@@ -29,6 +29,8 @@ pub const Image = images.Image;
 pub const Natural = images.Image.Natural;
 pub const color = @import("colors.zig");
 pub const lengths = @import("lengths.zig");
+/// What a browser draws where the page leaves the look of a control to it, and before a list item.
+pub const controls = @import("controls.zig");
 /// The strokes of borders, outlines and lines under a text.
 pub const lines = @import("lines.zig");
 
@@ -40,15 +42,22 @@ pub const Asked = struct {
     /// What the answer needs, and nobody frees by itself.
     scratch: Allocator,
     pictures: Pictures = .none,
+    /// It is a control of a form whose look the page leaves to the browser (`appearance: auto`).
+    is_native: bool = false,
+    is_disabled: bool = false,
 
     /// Outer shadows, backgrounds, inner shadows, borders (CSS Backgrounds 3 7.1, CSS 2.2 E.2). With `background` where it is not painted elsewhere (`canvas`).
     pub fn decorations(self: *const Asked, background: bool) Error!void {
         const is_cut = try self.box.cut(self.to);
         const own = try shapes.Shapes.of(self);
         try shadows.outer(self, &own);
-        if (background) try backgrounds.box(self, &own);
-        try shadows.inner(self, &own);
-        try borders.box(self, &own);
+        if (self.is_native and controls.hasOwnFrame(self)) {
+            try controls.frame(self, self.is_disabled);
+        } else {
+            if (background) try backgrounds.box(self, &own);
+            try shadows.inner(self, &own);
+            try borders.box(self, &own);
+        }
         if (is_cut) try self.to.pop();
     }
 

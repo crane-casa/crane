@@ -1171,6 +1171,8 @@ pub const Layout = struct {
             .reader = .{ .source = src, .scratch = arena.allocator() },
             .to = to,
             .files = &self.font_files,
+            .doc = doc,
+            .doc_allocator = self.allocator,
             .canvas = canvas,
             .corners = .{ .tree = &doc.tree, .allocator = arena.allocator() },
         };

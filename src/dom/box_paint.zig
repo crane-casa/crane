@@ -11,7 +11,9 @@ const box_picture = @import("box_picture");
 const bridge = @import("instance_bridge.zig");
 const canvas_path = @import("canvas_path.zig");
 const clip_shapes = @import("clip_shapes.zig");
+const control_paint = @import("control_paint.zig");
 const element_data = @import("element_data.zig");
+const html_pseudo_classes = @import("html_pseudo_classes.zig");
 const image_sources = @import("image_sources.zig");
 const layout_source = @import("layout_source.zig");
 const available_images = @import("style/available_images.zig");
@@ -130,12 +132,24 @@ pub const Asked = struct {
 
 /// How many commands are open (`LayoutSource.paint`).
 pub fn paint(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
-    const it = asked.styled(style);
+    var it = asked.styled(style);
+    const control = if (asked.pseudo == null) control_paint.kindOf(asked.node) else null;
+    if (control != null) {
+        it.is_native = control_paint.isNative(style);
+        it.is_disabled = it.is_native and control_paint.isDisabled(asked.node);
+    }
+    const is_marker = if (asked.pseudo) |name| std.mem.eql(u8, name, "marker") else false;
     switch (asked.what.part) {
         .canvas => try canvas(asked, style),
-        .box => try it.decorations(!(asked.pseudo == null and isOnCanvas(asked.source, asked.node, style))),
+        .box => {
+            try it.decorations(!(asked.pseudo == null and isOnCanvas(asked.source, asked.node, style)));
+            if (isChosenRow(asked)) try asked.to.add(.fill_rect, .{ .rect = it.box.border, .paint = .of(.hex(if (style.flags.used_color_scheme == .dark) 0x545454 else 0xCECECE)) });
+            // (One that is written, or a picture, the layout has in the box.)
+            if (is_marker) try control_paint.marker(&it, asked.node, true);
+        },
         .outline => try it.outline(),
-        .contents => try contents(asked, style),
+        .contents => if (control) |kind| try control_paint.contents(&it, asked.node, kind) else try contents(asked, style),
+        .marker => try besideItem(asked, &it),
         .group => {
             const cut = try clip(asked, style);
             return cut + try it.group();
@@ -143,6 +157,32 @@ pub fn paint(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
         .group_end => {},
     }
     return 0;
+}
+
+/// Whether the box is an option's that is chosen in a list box, which its style does not say (HTML 15.5.16).
+fn isChosenRow(asked: *const Asked) bool {
+    if (asked.pseudo != null) return false;
+    const data = element_data.of(asked.node) orelse return false;
+    if (!data.name.is(.html, "option")) return false;
+    return html_pseudo_classes.matches(asked.node, .checked);
+}
+
+/// The marker of a list item that is no text and stands beside it.
+fn besideItem(asked: *const Asked, it: *const box_picture.Asked) Error!void {
+    // CSS Lists 3 3.3: "list-style-image", where that is there.
+    const value = it.style.get(.list_style_image);
+    if (value != .keyword) if (try box_picture.Image.of(it, value)) |image| {
+        const natural = image.natural();
+        const em = try box_picture.lengths.of(asked.scratch, it.style.get(.font_size), 0) orelse 16;
+        const wide: f32 = @floatCast(natural.width orelse em);
+        const high: f32 = @floatCast(natural.height orelse em);
+        const box = it.box.border;
+        // (On the baseline, and as far from the item as in Chrome and Safari.)
+        const baseline = box.y + @as(f32, @floatCast(@round(em * 0.9)));
+        const x = if (it.style.keyword(.direction) == .rtl) box.x + 7 else box.x - 7 - wide;
+        return image.draw(it, .of(x, baseline - high, wide, high));
+    };
+    return control_paint.marker(it, asked.node, false);
 }
 
 /// CSS Backgrounds 3 2.11.1: "The background of the root element becomes the background of the canvas", placed by the root's box.
@@ -361,6 +401,23 @@ pub fn textLook(source: *Source, picturing: *Picturing, scratch: Allocator, elem
         out.lines = picturing.lines.items.ptr;
         out.line_count = @intCast(picturing.lines.items.len);
     }
+    return true;
+}
+
+/// What control `element` says, in the colour that it says it in (LayoutSource.controlLabel): false where it says nothing. `into` has the text.
+pub fn controlLabel(source: *Source, picturing: *Picturing, scratch: Allocator, element: *Instance, into: *std.ArrayList(u8), out: *platform.ControlLabel) Error!bool {
+    into.clearRetainingCapacity();
+    if (!try control_paint.label(element, source.allocator, into)) return false;
+    const is_hint = control_paint.kindOf(element) == .text;
+    if (!try textLook(source, picturing, scratch, element, null, &out.look)) return false;
+    if (is_hint) {
+        // (Its own style, if a rule of the page has one for it.)
+        if (try source.readStyleOf(element, "placeholder")) |held| {
+            defer held.release();
+            out.look.color = box_picture.color.used(held.style, ._webkit_text_fill_color);
+        }
+    }
+    out.text = .from(into.items);
     return true;
 }
 
