@@ -387,6 +387,8 @@ test "pages in two processes have one registration, whose worker is in a third; 
     try all.start();
     defer all.stop();
     const other = try all.other.open("/other");
+    // (matchAll() gives the clients in the order that the browser has heard of them.)
+    try all.other.settle();
     const active = try controlled(&all.browser, &all.page, &all.home);
     try all.other.hears("controller_change");
     try all.other.manager.getRegistrations(other, 3);
