@@ -2066,12 +2066,14 @@ pub const WindowRealmEnd = enum {
 /// CONTRACT: no realm ends while a script of its agent stands
 /// (`hasRunningScript`; GitHub #1842). A function runs to its end whatever
 /// happens to its realm, and whoever called it goes on behind it with the
-/// realm's Window, its wrappers and its context, which go with the realm. One
-/// that is given up there is detached instead, and ends once the engine finds
-/// nothing of it. Not for a page that is closed or whose Browser ends: who does
-/// that frees what is the page's beside its realm, so it asks first and waits
-/// for the end of the task (Browser.closeTab), and is stopped by the name in
-/// `how` if it did not.
+/// realm's Window, its wrappers and its context, which go with the realm. For
+/// one that is given up there script activity stops at once and what waits to
+/// run in it is dropped, as at an end; the rest of its end comes where no script
+/// stands: behind the checkpoint of the task (`performMicrotaskCheckpoint`), and
+/// at the latest before its agent's end. Not for a page that is closed or whose
+/// Browser ends: who does that frees what is the page's beside its realm, so it
+/// asks first and waits for the end of the task (Browser.closeTab), and is
+/// stopped by the name in `how` if it did not.
 pub inline fn destroyWindowRealm(realm: Context, how: WindowRealmEnd) void {
     impl.destroyWindowRealm(realm, how);
 }

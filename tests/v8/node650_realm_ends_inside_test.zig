@@ -5,10 +5,11 @@
 //! one, the report of what was thrown, the conversion of what was returned, the next step of a sequence or a dictionary, the object that a
 //! constructor made - and all of them go with the realm.
 //!
-//! So a frame's realm that is given up below a script is detached, and ends when nothing of its stands. Each way into script is gone here with a
-//! function that gives up the frame it is of, twice over: at once, as when its page goes, and as a frame that is removed; and with a function of an
-//! isolated world of it. The frame has a document that is shown, for only then is a function of it called, and the page around it has a window agent
-//! of its own, for only then is there a queue to find. Right behind the end a few dozen handles are made, which have the places of those that went.
+//! So a realm that is given up below a script stops there, and the rest of its end comes behind the checkpoint of the task, where no script stands.
+//! Each way into script is gone here with a function that gives up the frame it is of, twice over: as a realm that ends at once, and as a frame that
+//! is removed; and with a function of an isolated world of it. The frame has a document that is shown, for only then is a function of it called, and
+//! the page around it has a window agent of its own, for only then is there a queue to find. Right behind the end a few dozen handles are made, which
+//! have the places of those that went. (That what waits to run in it does not: realm_microtask_test.zig, evt657_r6_microtask_run_test.zig.)
 //!
 //! Who closes a page, or ends its Browser, asks first whether a script stands, and is refused where one does: the last test asks there.
 
@@ -94,13 +95,16 @@ const Frame = struct {
         shown.releaseByOwner();
     }
 
-    /// The realm was given up, and is there no more once the collector has been twice; the page and its agent go on.
+    /// The realm was given up, and has ended behind the task's checkpoint; the page and its agent go on.
     fn check(self: *Frame) !void {
         testing.expect(self.ended) catch |err| {
             std.debug.print("nothing ended the realm\n", .{});
             return err;
         };
         try engine.performMicrotaskCheckpoint(self.page.agent);
+        if (self.how == .ended) try testing.expect(!self.realm.hasEngine());
+        // (A frame's that is removed lives as long as script has something of it; its worlds went.)
+        if (self.world) |world| try testing.expect(!world.hasEngine());
         ffi.v8_Isolate_RequestGarbageCollection(@ptrCast(@alignCast(self.page.agent)));
         try fixture.ok(self.page.realm, "globalThis.later = 0; Promise.resolve().then(() => { later = 1; }); 'ok'");
         try engine.performMicrotaskCheckpoint(self.page.agent);
@@ -342,7 +346,7 @@ test "node650 a realm ends inside: none ends below a script, and who closes a pa
     asked.builtin = .{ .steps = &Asked.steps, .data = &asked };
     try engine.defineBuiltinFunction(page.realm, "ask", 0, &asked.builtin);
 
-    const below: [3][4]Asked.Ending = @splat(.{ .detach, .detach, .refuse, .refuse });
+    const below: [3][4]Asked.Ending = .{ .{ .give_up, .give_up, .refuse, .refuse }, .{ .give_up, .detach, .refuse, .refuse }, .{ .give_up, .detach, .refuse, .refuse } };
     const behind: [3][4]Asked.Ending = .{ .{ .now, .now, .now, .now }, .{ .now, .detach, .now, .now }, .{ .now, .detach, .now, .now } };
     // A script's own call, a promise's job, a listener that the user agent calls.
     try fixture.ok(page.realm, "ask(); 'ok'");
@@ -363,10 +367,47 @@ test "node650 a realm ends inside: none ends below a script, and who closes a pa
     asked.ask();
     try asked.expect(5, behind);
     try testing.expect(!engine.hasRunningScript(page.agent));
-    // A detached one is its owner's to end, and below a script the collector's to take.
+    // A detached one is its owner's to end.
     engine.destroyWindowRealm(asked.realms[1], .navigable_destroyed);
     asked.ask();
     try testing.expectEqual(.now, asked.answers[1][0]);
     try fixture.ok(page.realm, "ask(); 'ok'");
-    try testing.expectEqual(.leave, asked.answers[1][0]);
+    try testing.expectEqual(.give_up, asked.answers[1][0]);
 }
+
+test "node650 a realm ends inside: one that is given up ends before its agent, with no checkpoint between" {
+    for ([_]bool{ false, true }) |has_world| {
+        var page = try Page.make();
+        defer page.end();
+        var frame: Frame = undefined;
+        try frame.open(&page, .ended);
+        if (has_world) _ = try frame.makeWorld();
+        // (A page's own, of its agent, which nobody ends again.)
+        const other = try page.realmWith(.{});
+        var ends: Ends = .{ .realm = other };
+        ends.builtin = .{ .steps = &Ends.steps, .data = &ends };
+        try engine.defineBuiltinFunction(frame.realm, "endOther", 0, &ends.builtin);
+        const scope = try engine.prepareToRunScript(page.realm);
+        {
+            // No clean up of a script's performs a checkpoint inside another.
+            defer engine.cleanUpAfterRunningScript(scope);
+            try fixture.ok(frame.realm, "endOther(); endIt(); 'ok'");
+            try testing.expect(other.hasEngine() and frame.realm.hasEngine());
+        }
+        for (&frame.later) |*one| {
+            if (one.*) |value| ffi.v8_Global_Dispose(value);
+            one.* = null;
+        }
+    }
+}
+
+const Ends = struct {
+    realm: runtime.Context,
+    builtin: runtime.BuiltinFunction = undefined,
+
+    fn steps(data: ?*anyopaque, _: []const runtime.JSValue) runtime.EngineError!runtime.JSValue {
+        const self: *Ends = @ptrCast(@alignCast(data.?));
+        engine.destroyWindowRealm(self.realm, .global_detached);
+        return .undefined;
+    }
+};
