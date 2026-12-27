@@ -43,12 +43,18 @@ pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator
     defer picturing.deinit();
     var to: platform.display_list.Builder = .init(allocator);
     defer to.deinit();
-    {
-        var reader: dom.style.engine.TreeStyleReader = .init(allocator);
-        defer reader.deinit();
-        const scope: ?dom.style.engine.ReadScope = if (platform.currentLayout(browser, id) != 0) reader.open(document) else null;
-        defer if (scope) |open| open.close();
-        if (!try platform.displayList(browser, id, area, &to)) return null;
+    while (true) {
+        {
+            var reader: dom.style.engine.TreeStyleReader = .init(allocator);
+            defer reader.deinit();
+            const scope: ?dom.style.engine.ReadScope = if (platform.currentLayout(browser, id) != 0) reader.open(document) else null;
+            defer if (scope) |open| open.close();
+            if (!try platform.displayList(browser, id, area, &to)) return null;
+        }
+        // (The pictures that are drawings are read when the page is known to show them, and then it is written once more.)
+        if (!picturing.readDrawings()) break;
+        to.deinit();
+        to = .init(allocator);
     }
     const list = to.finish(.{ .x = @floatCast(area.width), .y = @floatCast(area.height) }) catch return error.OutOfMemory;
     return .{ .list = list, .keep = keep };

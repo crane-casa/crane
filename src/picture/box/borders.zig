@@ -65,14 +65,31 @@ pub fn box(asked: *const Asked, own: *const shapes.Shapes) Error!void {
 /// Side `which` of the borders in the strip `asked.box`, as long as that is: one that two cells of a table share (Backgrounds 3 4.2: there `inset` is as `ridge`, and `outset` as
 /// `groove`).
 pub fn strip(asked: *const Asked, which: u8) Error!void {
-    const at = asked.box.border;
-    const is_level = which % 2 == 0;
-    const width: f64 = if (is_level) at.height else at.width;
-    var side: Side = .{ .width = width };
+    var side: Side = .{};
     inline for (styles, border_colors, 0..) |style, color, i| if (i == which) {
         side.style = asked.style.keyword(style);
         side.color = colors.used(asked.style, color);
     };
+    return drawAlong(asked, &side, which % 2 == 0);
+}
+
+/// The line between two columns (Multicol 1 4), whose middle `asked.box` is, with no width: up to the ends of the columns.
+pub fn columnRule(asked: *const Asked) Error!void {
+    const width = switch (asked.style.get(.column_rule_width)) {
+        .length => |length| length.value,
+        else => return,
+    };
+    var it = asked.*;
+    it.box.border.x -= @floatCast(width / 2);
+    it.box.border.width = @floatCast(width);
+    var side: Side = .{ .style = asked.style.keyword(.column_rule_style), .color = colors.used(asked.style, .column_rule_color) };
+    return drawAlong(&it, &side, false);
+}
+
+fn drawAlong(asked: *const Asked, given: *const Side, is_level: bool) Error!void {
+    const at = asked.box.border;
+    var side = given.*;
+    side.width = if (is_level) at.height else at.width;
     if (!side.isSeen()) return;
     side.style = switch (side.style) {
         .inset => .ridge,
@@ -82,8 +99,8 @@ pub fn strip(asked: *const Asked, which: u8) Error!void {
     if (side.gaps()) |gaps| {
         const x: f64 = @round(at.x);
         const y: f64 = @round(at.y);
-        const half = width / 2;
-        return if (is_level) lines.straight(asked.to, .{ x, y + half }, .{ x + at.width, y + half }, width, gaps, side.color) else lines.straight(asked.to, .{ x + half, y }, .{ x + half, y + at.height }, width, gaps, side.color);
+        const half = side.width / 2;
+        return if (is_level) lines.straight(asked.to, .{ x, y + half }, .{ x + at.width, y + half }, side.width, gaps, side.color) else lines.straight(asked.to, .{ x + half, y }, .{ x + half, y + at.height }, side.width, gaps, side.color);
     }
     for (stripesOf(&side, if (is_level) top else left)) |stripe| {
         const own = stripe orelse continue;

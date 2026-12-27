@@ -159,6 +159,16 @@ pub const Painter = struct {
         if (box.node.id == 0) return if (box.replaced == .image) self.generatedPicture(index);
         try self.decorate(index, .box);
         if (box.style.display.list_item) try self.marker(index);
+        if (self.tree.columns.getPtr(index)) |kept| {
+            var gaps: std.ArrayList(Rect) = .empty;
+            try kept.gaps(self.scratch(), &gaps);
+            const place = try self.placeOf(index);
+            const border = box.border();
+            for (gaps.items) |gap| {
+                const at: Rect = .{ .x = place.x + border[3] + box.padding[3] + gap.x, .y = place.y + border[0] + box.padding[0] + gap.y, .height = gap.height };
+                _ = try self.askOf(box.node, .{ .part = .column_rule, .box = at, .whole = at, .viewport = self.window() });
+            }
+        }
         if (box.replaced != .no) {
             try self.decorate(index, .contents);
             if (box.replaced.isControl()) try self.controlText(index);

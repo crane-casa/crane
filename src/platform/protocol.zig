@@ -3062,6 +3062,8 @@ pub const BoxToPaint = extern struct {
         marker = 6,
         /// One border of the box's, side `side`, where it is between two cells of a table whose borders collapse: `box` is the strip that it fills.
         edge = 7,
+        /// The line between two columns of the box (`column-rule`): `box` is 0 wide in the middle of the gap, and as high as they are.
+        column_rule = 8,
     };
 };
 

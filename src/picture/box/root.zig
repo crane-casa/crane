@@ -90,6 +90,11 @@ pub const Asked = struct {
         return borders.strip(self, which);
     }
 
+    /// The line between two of its columns, in the middle of which `box` is.
+    pub fn columnRule(self: *const Asked) Error!void {
+        return borders.columnRule(self);
+    }
+
     /// The background of the page, on all of `canvas`, placed by the root's box (CSS Backgrounds 3 2.11.1), which `box` is.
     pub fn canvas(self: *const Asked, all: dl.Rect) Error!void {
         return backgrounds.canvas(self, all);

@@ -19,6 +19,7 @@ const image_sources = @import("image_sources.zig");
 const node_holds = @import("node_holds.zig");
 const layout_source = @import("layout_source.zig");
 const generated_pictures = @import("style/generated_pictures.zig");
+const generated_text = @import("style/generated_text.zig");
 const available_images = @import("style/available_images.zig");
 const resource_loading = @import("style/resource_loading.zig");
 const style_engine = @import("style/engine.zig");
@@ -50,12 +51,17 @@ pub const Picturing = struct {
     images: std.AutoHashMapUnmanaged(*const anyopaque, ?u32) = .empty,
     /// The files that are drawings, read.
     drawings: std.AutoArrayHashMapUnmanaged(*const available_images.Encoded, *DrawingFile) = .empty,
+    waits: bool = false,
+    /// The texts of each document's list items.
+    counted: std.AutoHashMapUnmanaged(*Instance, ?*generated_text.GeneratedText) = .empty,
     lines: std.ArrayList(platform.TextLine) = .empty,
     shadows: std.ArrayList(platform.TextShadow) = .empty,
 
     /// Lets go of the documents that it read.
     pub fn deinit(self: *Picturing) void {
         for (self.drawings.values()) |file| file.document.release();
+        var it = self.counted.valueIterator();
+        while (it.next()) |texts| if (texts.*) |own| own.destroy();
     }
 
     /// `file`, a drawing, read for a page of `owner`'s; null where it is none.
@@ -66,14 +72,36 @@ pub const Picturing = struct {
             const own = try self.keep.create(DrawingFile);
             own.* = .{ .file = file, .owner = owner };
             entry.value_ptr.* = own;
-            engine.runInRealm(owner.ctx, DrawingFile.read, own) catch {};
+            // (While styles are read no document can be made: `readDrawings`.)
+            self.waits = true;
         }
         return if (entry.value_ptr.*.document.get() != null) entry.value_ptr.* else null;
+    }
+
+    /// Reads the files that were asked for, between two rounds: whether there was one, and another round has more to show.
+    pub fn readDrawings(self: *Picturing) bool {
+        if (!self.waits) return false;
+        self.waits = false;
+        for (self.drawings.values()) |file| if (!file.is_read) {
+            file.is_read = true;
+            engine.runInRealm(file.owner.ctx, DrawingFile.read, file) catch {};
+        };
+        self.images.clearRetainingCapacity();
+        return true;
+    }
+
+    /// The text of the marker whose number is `id` (dom.layout_source.idOf), that of a list item which stands outside of it: the layout has no use for it, and it is counted for the picture
+    /// alone. BORROWED.
+    pub fn markerText(self: *Picturing, document: *Instance, id: u64) []const u8 {
+        const entry = self.counted.getOrPut(self.keep, document) catch return "";
+        if (!entry.found_existing) entry.value_ptr.* = generated_text.read(document.ctx.allocator, document) catch null;
+        return (entry.value_ptr.* orelse return "").textOf(id);
     }
 
     const DrawingFile = struct {
         file: *const available_images.Encoded,
         owner: *Instance,
+        is_read: bool = false,
         document: node_holds.RefHold = .{},
 
         fn read(context: ?*anyopaque) void {
@@ -208,6 +236,7 @@ pub fn paint(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
         .contents => if (control) |kind| try control_paint.contents(&it, asked.node, kind) else try contents(asked, style),
         .marker => try besideItem(asked, &it),
         .edge => try it.side(asked.what.side),
+        .column_rule => try it.columnRule(),
         .group => {
             const cut = try clip(asked, style);
             return cut + try it.group();
