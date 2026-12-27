@@ -39,6 +39,8 @@ const is_linux = builtin.os.tag == .linux;
 /// behind the three that every program has (Chrome's kPrimaryIPCChannel is 3 as
 /// well: base/posix/global_descriptors.h kBaseDescriptor).
 const channel_descriptor: c.fd_t = 3;
+/// And, where it is to be copied, where it is asked for that.
+const copier_descriptor: c.fd_t = 4;
 
 /// How much a socket holds that the other end has not read. macOS gives a stream
 /// pair 8 KB (net.local.stream.sendspace), so a body of 2 MB would take 256
@@ -178,10 +180,15 @@ pub fn startPageProcess(options: *const platform.PageProcessOptions) Error!platf
     if (arguments.len > max_arguments) return error.OutOfMemory;
     for (arguments, 1..) |argument, i| argv[i] = (try copyText(&text, &used, argument.slice())).ptr;
 
+    if (options.is_copied and !is_linux) return error.NotSupported;
     const pair = try newPageChannelPair();
     // The child's end is the child's alone from here.
     defer pageChannelClose(pair[1]);
     errdefer pageChannelClose(pair[0]);
+    const nothing: PageChannel = .{ .handle = -1 };
+    const copier: [2]PageChannel = if (options.is_copied) try newCopierPair() else .{ nothing, nothing };
+    defer if (options.is_copied) pageChannelClose(copier[1]);
+    errdefer if (options.is_copied) pageChannelClose(copier[0]);
 
     var actions: SpawnRecord = undefined;
     if (posix_spawn_file_actions_init(&actions) != 0) return error.OutOfMemory;
@@ -194,6 +201,7 @@ pub fn startPageProcess(options: *const platform.PageProcessOptions) Error!platf
     if (posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", write_only, 0) != 0) return error.OutOfMemory;
     if (posix_spawn_file_actions_adddup2(&actions, 2, 2) != 0) return error.OutOfMemory;
     if (posix_spawn_file_actions_adddup2(&actions, fdOf(pair[1]), channel_descriptor) != 0) return error.OutOfMemory;
+    if (options.is_copied and posix_spawn_file_actions_adddup2(&actions, fdOf(copier[1]), copier_descriptor) != 0) return error.OutOfMemory;
 
     var attributes: SpawnRecord = undefined;
     if (posix_spawnattr_init(&attributes) != 0) return error.OutOfMemory;
@@ -205,7 +213,120 @@ pub fn startPageProcess(options: *const platform.PageProcessOptions) Error!platf
     var pid: c.pid_t = 0;
     const failed = posix_spawn(&pid, program.ptr, &actions, &attributes, @ptrCast(&argv), @ptrCast(c.environ));
     if (failed != 0) return mapError(@fromBackingInt(@intCast(failed)));
-    return .{ .id = pid, .channel = pair[0] };
+    return .{ .id = pid, .channel = pair[0], .copier = copier[0] };
+}
+
+// ---------------------------------------------------------------------------
+// Copies (Linux)
+// ---------------------------------------------------------------------------
+//
+// A process that has made its engine and its Browser, and has no page, is copied for each page: fork(),
+// so that the kernel shares every page of memory between them until one writes to it. That is Chrome's
+// zygote (content/zygote/zygote_linux.cc; Android's, for each app) and Firefox's fork server
+// (ipc/glue/ForkServer.cpp); both fork before the engine has an isolate, this one behind that, which is
+// where most of the memory is. macOS cannot do it: a child that forks and starts no program may not
+// use Apple's libraries, and all three browsers start a program there.
+//
+// The copies' address space is laid out alike, as Chrome's on Linux: whoever has read one page's
+// knows the next one's (Lee et al., "From Zygote to Morula: Fortifying Weakened ASLR on Android", 2014).
+//
+// The browser is to wait for a page's process, however it came to be, so it has to be its parent: the
+// copy is made by a child that ends at once, and the system gives its child to the nearest process
+// above that has asked for such (PR_SET_CHILD_SUBREAPER), which is the browser.
+
+/// How long a copy may take. As a rule it is there in less than a millisecond.
+const copy_give_up_ms = 5_000;
+
+fn newCopierPair() Error![2]PageChannel {
+    var pair: [2]c.fd_t = undefined;
+    if (socketpair(c.AF.UNIX, c.SOCK.SEQPACKET | c.SOCK.CLOEXEC, 0, &pair) != 0) return mapError(lastError());
+    for (&pair) |*fd| if (fd.* <= copier_descriptor) {
+        const moved = c.fcntl(fd.*, c.F.DUPFD_CLOEXEC, @as(c_int, copier_descriptor + 1));
+        if (moved < 0) {
+            const err = lastError();
+            for (pair) |each| _ = c.close(each);
+            return mapError(err);
+        }
+        _ = c.close(fd.*);
+        fd.* = moved;
+    };
+    _ = std.os.linux.prctl(@backingInt(std.os.linux.PR.SET_CHILD_SUBREAPER), 1, 0, 0, 0);
+    return .{ .{ .handle = pair[0] }, .{ .handle = pair[1] } };
+}
+
+/// One descriptor beside a message (cmsg(3): SCM_RIGHTS).
+const OneDescriptor = extern struct {
+    length: usize = @sizeOf(usize) + 2 * @sizeOf(c_int) + @sizeOf(c_int),
+    level: c_int = c.SOL.SOCKET,
+    kind: c_int = 1,
+    descriptor: c_int,
+    padding: c_int = 0,
+};
+
+pub fn copyPageProcess(copier: PageChannel) Error!platform.PageProcess {
+    if (comptime !is_linux) return error.NotSupported;
+    const pair = try newPageChannelPair();
+    defer pageChannelClose(pair[1]);
+    errdefer pageChannelClose(pair[0]);
+    const word: [1]u8 = .{0};
+    const part = [1]c.iovec_const{.{ .base = &word, .len = word.len }};
+    const beside: OneDescriptor = .{ .descriptor = fdOf(pair[1]) };
+    const message: c.msghdr_const = .{ .name = null, .namelen = 0, .iov = &part, .iovlen = part.len, .control = &beside, .controllen = @sizeOf(OneDescriptor), .flags = 0 };
+    if (c.sendmsg(fdOf(copier), &message, no_signal | no_wait) < 0) return error.Io;
+    var one = [_]c.pollfd{.{ .fd = fdOf(copier), .events = c.POLL.IN, .revents = 0 }};
+    if (c.poll(&one, one.len, copy_give_up_ms) <= 0) return error.Io;
+    var id: i32 = 0;
+    if (c.recv(fdOf(copier), std.mem.asBytes(&id), @sizeOf(i32), no_wait) != @sizeOf(i32)) return error.Io;
+    if (id <= 0) return error.OutOfMemory;
+    return .{ .id = id, .channel = pair[0] };
+}
+
+pub fn inheritedPageCopier() Error![2]PageChannel {
+    if (comptime !is_linux) return error.NotSupported;
+    if (c.fcntl(copier_descriptor, c.F.GETFD, @as(c_int, 0)) < 0) return error.NotFound;
+    setCloseOnExec(copier_descriptor);
+    return .{ try inheritChannel(copier_descriptor + 1), .{ .handle = copier_descriptor } };
+}
+
+pub fn waitForPageCopy(copier: PageChannel) Error!PageChannel {
+    if (comptime !is_linux) return error.NotSupported;
+    var word: [1]u8 = undefined;
+    var part = [1]std.posix.iovec{.{ .base = &word, .len = word.len }};
+    var beside: OneDescriptor = .{ .descriptor = -1 };
+    while (true) {
+        var message: c.msghdr = .{ .name = null, .namelen = 0, .iov = &part, .iovlen = part.len, .control = &beside, .controllen = @sizeOf(OneDescriptor), .flags = 0 };
+        const got = c.recvmsg(fdOf(copier), &message, 0);
+        if (got < 0 and lastError() == .INTR) continue;
+        if (got <= 0 or message.controllen < @sizeOf(usize) + 3 * @sizeOf(c_int)) return error.NotFound;
+        return .{ .handle = beside.descriptor };
+    }
+}
+
+pub fn copyThisProcess(copier: PageChannel, channel: PageChannel) Error!bool {
+    if (comptime !is_linux) return error.NotSupported;
+    const between = c.fork();
+    if (between < 0) {
+        const none: i32 = 0;
+        _ = c.send(fdOf(copier), std.mem.asBytes(&none), @sizeOf(i32), no_signal);
+        return mapError(lastError());
+    }
+    if (between > 0) {
+        var status: c_int = 0;
+        while (c.waitpid(between, &status, 0) < 0 and lastError() == .INTR) {}
+        return false;
+    }
+    const copy = c.fork();
+    if (copy != 0) {
+        const id: i32 = @max(copy, 0);
+        _ = c.send(fdOf(copier), std.mem.asBytes(&id), @sizeOf(i32), no_signal);
+        std.os.linux.exit_group(0);
+    }
+    _ = c.close(fdOf(copier));
+    _ = c.dup2(fdOf(channel), channel_descriptor);
+    setCloseOnExec(channel_descriptor);
+    _ = c.close(fdOf(channel));
+    nameItself();
+    return true;
 }
 
 /// Linux: where this program's file is, for whoever reads a list of processes. (What starts it is
@@ -228,6 +349,11 @@ fn copyText(text: []u8, used: *usize, value: []const u8) Error![:0]const u8 {
 }
 
 pub fn inheritedPageChannel() Error!PageChannel {
+    return inheritChannel(channel_descriptor + 1);
+}
+
+/// Nothing is open from `rest` on after this.
+fn inheritChannel(rest: c.fd_t) Error!PageChannel {
     if (c.fcntl(channel_descriptor, c.F.GETFD, @as(c_int, 0)) < 0) return error.NotFound;
     // No program that this process starts gets it: the browser would wait for that
     // one's end too (the crash reporter's).
@@ -235,7 +361,7 @@ pub fn inheritedPageChannel() Error!PageChannel {
     // What else the browser had open and did not mark is none of a page's: a listener,
     // a file of the profile. macOS did not hand it on. (Chrome closes them as well:
     // base/posix/unix_domain_socket.cc and process/launch_posix.cc, CloseSuperfluousFds.)
-    if (is_linux) closeFrom(channel_descriptor + 1);
+    if (is_linux) closeFrom(rest);
     if (is_linux) standBeforeTheBrowser();
     if (is_linux) nameItself();
     // Who asks for the end asks all of the browser's processes at once: a terminal at Ctrl-C and

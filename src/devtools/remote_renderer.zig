@@ -68,18 +68,32 @@ pub const Program = struct {
     /// Firefox's preallocated processes and Safari's prewarmed one are the same.) For a browser
     /// that somebody opens tabs in, not for one that prints a page and ends.
     keeps_one_ready: bool = false,
+    /// The one that waits is copied for each new page and never is one itself, where the platform copies
+    /// processes: what the engine and a Browser make at their start is then in memory once, and not
+    /// in each page's process.
+    copied_arguments: []const []const u8 = &.{"--type=page-copier"},
     /// The first page's process, which the program has started before all else, so that the two
     /// processes start beside each other. The server's from its start on, whatever becomes of that.
     started: ?platform.PageProcess = null,
 
     /// Start one: the caller's to give to a renderer (`Started`) or to end (`endProcess`).
     pub fn startProcess(self: Program) platform.Error!platform.PageProcess {
+        return self.startWith(self.arguments, false);
+    }
+
+    /// Start one that is copied. error.NotSupported: this platform has none.
+    pub fn startCopied(self: Program) platform.Error!platform.PageProcess {
+        return self.startWith(self.copied_arguments, true);
+    }
+
+    fn startWith(self: Program, given: []const []const u8, is_copied: bool) platform.Error!platform.PageProcess {
         var arguments: [8]platform.Str = undefined;
-        invariant.assert(self.arguments.len <= arguments.len, @src());
-        for (self.arguments, arguments[0..self.arguments.len]) |argument, *out| out.* = .from(argument);
+        invariant.assert(given.len <= arguments.len, @src());
+        for (given, arguments[0..given.len]) |argument, *out| out.* = .from(argument);
         return platform.startPageProcess(&.{
             .program = if (self.path) |path| .from(path) else .empty,
-            .arguments = .from(arguments[0..self.arguments.len]),
+            .arguments = .from(arguments[0..given.len]),
+            .is_copied = is_copied,
         });
     }
 
@@ -100,6 +114,8 @@ pub const Started = struct {
     channel: *ipc.Channel,
     /// What its Browser is made with, as it crossed. OWNED.
     settings: []u8,
+    /// Where it is asked for a copy, if it is one that is copied: it has no page itself.
+    copier: ?platform.PageChannel = null,
 
     /// `process` (Program.startProcess), or a new one of `program`'s, is to make its Browser with
     /// `settings`. Where this fails it has been ended. error.BrowserGone: it had gone.
@@ -108,11 +124,20 @@ pub const Started = struct {
             Program.endProcess(process);
             return err;
         };
-        var self: Started = .{ .process = process.id, .channel = channel, .settings = &.{} };
+        var self: Started = .{ .process = process.id, .channel = channel, .settings = &.{}, .copier = if (process.copier.handle < 0) null else process.copier };
         errdefer self.end(allocator);
         self.settings = try ipc.wire.encode(allocator, messages.Settings, settings);
-        if (!channel.tell(.process, messages.ToProcess, .{ .prepare = .{ .build = messages.build_id, .settings = settings } })) return error.BrowserGone;
+        if (!channel.tell(.process, messages.ToProcess, .{ .prepare = .{ .build = messages.build_id, .settings = settings, .is_copied = self.copier != null } })) return error.BrowserGone;
         return self;
+    }
+
+    /// A copy of it, for a page.
+    pub fn copy(self: *const Started, allocator: Allocator) !Started {
+        const settings = try allocator.dupe(u8, self.settings);
+        errdefer allocator.free(settings);
+        const process = try platform.copyPageProcess(self.copier.?);
+        errdefer Program.endProcess(process);
+        return .{ .process = process.id, .channel = try .create(allocator, process.channel, .browser), .settings = settings };
     }
 
     /// Whether a page with `settings` can be its.
@@ -127,6 +152,7 @@ pub const Started = struct {
         platform.killPageProcess(self.process);
         _ = platform.waitPageProcess(self.process);
         self.channel.release();
+        if (self.copier) |copier| platform.pageChannelClose(copier);
         allocator.free(self.settings);
     }
 };

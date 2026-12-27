@@ -990,9 +990,16 @@ pub const Server = struct {
         try profile.configureForProcesses(config);
         (try profile.scope.of(WorkerProcesses)).setMaker(.{ .context = self, .start = WorkersTask.start, .end = WorkersTask.end });
         const settings: remote_renderer.Settings = .of(&config);
-        if (self.ready) |ready| if (try ready.fits(self.allocator, settings)) {
-            self.ready = null;
-            if (RemoteRenderer.start(self.allocator, side, profile, ready, tells_log)) |remote| {
+        if (self.ready) |ready| if (try ready.fits(self.allocator, settings)) take: {
+            const started: remote_renderer.Started = if (ready.copier == null) taken: {
+                self.ready = null;
+                break :taken ready;
+            } else ready.copy(self.allocator) catch |err| {
+                log.warn("devtools: no copy of the page's process that waits: {t}", .{err});
+                self.endReadyProcess();
+                break :take;
+            };
+            if (RemoteRenderer.start(self.allocator, side, profile, started, tells_log)) |remote| {
                 self.renderers.appendAssumeCapacity(remote);
                 return remote;
             } else |err| switch (err) {
@@ -1010,7 +1017,8 @@ pub const Server = struct {
     fn keepOneReady(self: *Server) void {
         const program = self.options.page_processes orelse return;
         if (!program.keeps_one_ready or self.ready != null) return;
-        self.prepareOne(program.startProcess()) catch |err| log.warn("devtools: no page's process waits ready: {t}", .{err});
+        const process = program.startCopied();
+        self.prepareOne(if (process == error.NotSupported) program.startProcess() else process) catch |err| log.warn("devtools: no page's process waits ready: {t}", .{err});
     }
 
     /// `process` is the one that waits. With what every browser context's pages have in common, as

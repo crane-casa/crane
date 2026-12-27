@@ -55,6 +55,8 @@ const AtOnce = struct {
 
 /// The argument that a page's process is started with (remote_renderer.Program), its only one.
 pub const argument = "--type=page";
+/// And one that is copied for each page, and has none itself (`RendererProcess.serveCopies`).
+pub const copied_argument = "--type=page-copier";
 
 /// The program's part in a page's process.
 pub const Hooks = struct {
@@ -73,21 +75,22 @@ pub const LogSink = struct {
 /// Be a page's process, until the browser goes or ends it: the program's `main`, on its
 /// first thread, once the platform and the engine have had their part of the start before any other
 /// thread (`initializeBeforeThreadCreation`). `allocator` is thread-safe.
-pub fn main(allocator: Allocator, hooks: Hooks) !noreturn {
-    const stream = try platform.inheritedPageChannel();
+pub fn main(allocator: Allocator, hooks: Hooks, is_copied: bool) !noreturn {
+    const stream, const copier = if (is_copied) try platform.inheritedPageCopier() else .{ try platform.inheritedPageChannel(), null };
+    if (is_copied) @import("engine").holdThreads();
     // The engine and the hooks, before anybody has said which page it will be.
     _ = try browser.Process.init(.{ .has_network = false });
-    try live(allocator, stream, true, hooks);
+    try live(allocator, stream, true, hooks, copier);
     platform.endProcess(0);
 }
 
 /// `main` over any channel, until it is over, in a process that goes on: a test's, on a
 /// thread of its own.
 pub fn serve(allocator: Allocator, stream: platform.PageChannel) !void {
-    return live(allocator, stream, false, .{});
+    return live(allocator, stream, false, .{}, null);
 }
 
-fn live(allocator: Allocator, stream: platform.PageChannel, own_process: bool, hooks: Hooks) !void {
+fn live(allocator: Allocator, stream: platform.PageChannel, own_process: bool, hooks: Hooks, copier: ?platform.PageChannel) !void {
     const channel: *ipc.Channel = ipc.Channel.create(allocator, stream, .page) catch |err| {
         platform.pageChannelClose(stream);
         return err;
@@ -95,7 +98,7 @@ fn live(allocator: Allocator, stream: platform.PageChannel, own_process: bool, h
     defer channel.release();
     const nobody: *outbound.Outbound = try .create(allocator);
     errdefer nobody.release();
-    var self: RendererProcess = .{ .allocator = allocator, .channel = channel, .settings = .init(allocator), .nobody = nobody, .own_process = own_process, .hooks = hooks, .away = try .create(allocator, channel) };
+    var self: RendererProcess = .{ .allocator = allocator, .channel = channel, .settings = .init(allocator), .nobody = nobody, .own_process = own_process, .hooks = hooks, .copier = copier, .away = try .create(allocator, channel) };
     // The system takes a process's memory back, all of it at once.
     defer if (!own_process) self.deinit();
     channel.listen(.process, .{ .context = &self, .heard = RendererProcess.started });
@@ -109,6 +112,9 @@ const RendererProcess = struct {
     /// The process is this page's alone: it ends with it.
     own_process: bool,
     hooks: Hooks,
+    /// Where it is asked for copies, until it is one.
+    copier: ?platform.PageChannel,
+    copies: u32 = 0,
     /// What its Browser asks for what the pages of a browser context share.
     away: browser.shared_state.Away,
     /// What the first message said, for the process's life.
@@ -169,7 +175,9 @@ const RendererProcess = struct {
                     log.err("this program is {s} and its browser {s}: it was replaced while the browser ran", .{ messages.build_id, p.build });
                     return error.Malformed;
                 }
-                break :prepared self.prepare(&p.settings);
+                if (p.is_copied != (self.copier != null)) return error.Malformed;
+                self.prepare(&p.settings) catch |err| break :prepared err;
+                if (p.is_copied) self.serveCopies();
             },
             .begin => |b| begun: {
                 if (self.host == null or self.side != null) return error.Malformed;
@@ -188,6 +196,45 @@ const RendererProcess = struct {
         config.away = self.away;
         self.host = try host_bridge.BrowserHost.start(self.allocator, config);
     }
+
+    // Being copied (platform.copyThisProcess). This process has its Browser and no page, says nothing over
+    // its channel and stands still but for this: its reading thread waits to be asked, and its Browser's
+    // thread makes the copy, for a copy has the one thread that makes it, and the engine and all that is
+    // the Browser's belong to that one. Nothing of theirs is under way then, and no lock is held: the
+    // engine has no thread (`engine.holdThreads`), and the reading thread waits for this one.
+
+    fn serveCopies(self: *RendererProcess) noreturn {
+        while (platform.waitForPageCopy(self.copier.?)) |stream| {
+            self.copies += 1;
+            var asked: Copy = .{ .process = self, .stream = stream };
+            self.host.?.call(&asked, Copy.run) catch break;
+            platform.pageChannelClose(stream);
+        } else |_| {}
+        platform.endProcess(0);
+    }
+
+    const Copy = struct {
+        process: *RendererProcess,
+        stream: platform.PageChannel,
+
+        fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {
+            const self: *Copy = @ptrCast(@alignCast(context.?));
+            const process = self.process;
+            const is_copy = platform.copyThisProcess(process.copier.?, self.stream) catch |err| return log.warn("a page's process could not be copied: {t}", .{err});
+            if (!is_copy) return;
+            // From here on this is a page's process as any other, prepared, with one thread. Its channel is where the
+            // other's was.
+            process.copier = null;
+            @import("engine").agentCopied(b.agent.?, process.copies);
+            _ = platform.spawnThread(.{ .name = .from("crane-page") }, readOn, process) catch platform.endProcess(1);
+        }
+
+        fn readOn(context: ?*anyopaque) callconv(.c) void {
+            const process: *RendererProcess = @ptrCast(@alignCast(context.?));
+            process.channel.run();
+            platform.endProcess(0);
+        }
+    };
 
     fn begin(self: *RendererProcess, token: u64, context_id: [32]u8, tells_log: bool) !void {
         const host = self.host.?;

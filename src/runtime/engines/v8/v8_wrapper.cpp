@@ -52,6 +52,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -64,6 +65,9 @@
 #include <type_traits>
 #include <utility>
 #include <execinfo.h>  // For backtrace on macOS/Linux
+#ifdef __linux__
+#include <sys/prctl.h>  // WorkerThreads: the name of a thread
+#endif
 
 namespace v8::internal {
 /// V8's own microtask queue: of its class (src/execution/microtask-queue.h),
@@ -3205,12 +3209,90 @@ class ForegroundTaskRunner final : public TaskRunner {
     std::shared_ptr<TaskRunner> runner_;
 };
 
+/// V8's worker threads: as many as V8's own platform has (libplatform's
+/// default-platform.cc GetActualThreadPoolSize: the processors but one, from 1 to
+/// 16), but each made when there is work and nobody waits for some. That one makes
+/// them all at its start, and a page's process with a small page never has work for
+/// one (GitHub #691). Chrome's are made as they are needed too
+/// (base/task/thread_pool/thread_group.cc). They run until the process ends.
+///
+/// They can be held: what a process that is to be copied gives them stays here, and
+/// is done in each copy - which has the thread alone that made it.
+class WorkerThreads {
+ public:
+    using Clock = std::chrono::steady_clock;
+
+    int most() const { return most_; }
+
+    void post(std::unique_ptr<Task> task, double seconds) {
+        std::lock_guard<std::mutex> guard(mutex_);
+        const auto delay = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(std::max(0.0, std::min(seconds, 1e9))));
+        tasks_.emplace(Clock::now() + delay, std::move(task));
+        need();
+    }
+
+    void hold(bool held) {
+        std::lock_guard<std::mutex> guard(mutex_);
+        held_ = held;
+        for (size_t i = 0; i < tasks_.size() && static_cast<int>(i) < most_; i++) need();
+    }
+
+ private:
+    /// The lock held: a thread is to look at the tasks.
+    void need() {
+        if (held_) return;
+        if (waiting_ > called_) {
+            ++called_;
+            wake_.notify_one();
+        } else if (threads_ < most_) {
+            ++threads_;
+            std::thread([this] { run(); }).detach();
+        }
+    }
+
+    void run() {
+#ifdef __linux__
+        prctl(PR_SET_NAME, "v8-worker", 0, 0, 0);
+#endif
+        std::unique_lock<std::mutex> guard(mutex_);
+        while (true) {
+            const auto first = tasks_.begin();
+            if (first != tasks_.end() && first->first <= Clock::now()) {
+                std::unique_ptr<Task> task = std::move(first->second);
+                tasks_.erase(first);
+                guard.unlock();
+                task->Run();
+                task.reset();
+                guard.lock();
+                continue;
+            }
+            ++waiting_;
+            if (first == tasks_.end()) wake_.wait(guard);
+            else wake_.wait_until(guard, Clock::time_point(first->first));
+            --waiting_;
+            if (called_ > 0) --called_;
+        }
+    }
+
+    const int most_ = std::max(1, std::min(16, static_cast<int>(std::thread::hardware_concurrency()) - 1));
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    /// By the time that each is due; under the lock, as what follows.
+    std::multimap<Clock::time_point, std::unique_ptr<Task>> tasks_;
+    int threads_ = 0;
+    /// Those that wait for work, and how many of them have been called.
+    int waiting_ = 0;
+    int called_ = 0;
+    bool held_ = false;
+};
+
 class CranePlatform final : public Platform {
  public:
     /// `made_before_threads`: made by v8_Platform_InitializeBeforeThreadCreation,
     /// on the process's main thread before it made any other thread.
     explicit CranePlatform(bool made_before_threads)
-        : backend_(platform::NewDefaultPlatform()), made_before_threads_(made_before_threads) {}
+        : backend_(platform::NewSingleThreadedDefaultPlatform()), made_before_threads_(made_before_threads) {}
+    WorkerThreads& workers() { return workers_; }
     Platform* backend() { return backend_.get(); }
     PageAllocator* GetPageAllocator() override { return backend_->GetPageAllocator(); }
     /// V8's thread isolation (13.1.203 src/common/code-memory-access.cc
@@ -3246,7 +3328,7 @@ class CranePlatform final : public Platform {
     /// PartitionAlloc reserved one (S7, tmp/plans/v8-update-plan.md 2.2).
     size_t GetZeroSegmentSize() override { return backend_->GetZeroSegmentSize(); }
     void OnCriticalMemoryPressure() override { backend_->OnCriticalMemoryPressure(); }
-    int NumberOfWorkerThreads() override { return backend_->NumberOfWorkerThreads(); }
+    int NumberOfWorkerThreads() override { return workers_.most(); }
     std::unique_ptr<ScopedBoostablePriority> CreateBoostablePriorityScope() override { return backend_->CreateBoostablePriorityScope(); }
     std::shared_ptr<TaskRunner> GetForegroundTaskRunner(Isolate*, TaskPriority) override;
     bool IdleTasksEnabled(Isolate* isolate) override { return backend_->IdleTasksEnabled(isolate); }
@@ -3268,22 +3350,22 @@ class CranePlatform final : public Platform {
  protected:
     std::unique_ptr<JobHandle> CreateJobImpl(TaskPriority priority, std::unique_ptr<JobTask> job,
                                            const SourceLocation& location) override {
-        return backend_->CreateJob(priority, std::move(job), location);
+        // (As V8's own platform does: default-platform.cc CreateJobImpl.)
+        size_t threads = static_cast<size_t>(workers_.most());
+        if (priority == TaskPriority::kBestEffort && threads > 2) threads = 2;
+        return platform::NewDefaultJobHandle(this, priority, std::move(job), threads);
     }
-    // The backend's public entry points, which reach its Impl overrides with
-    // the priority (the Call*OnWorkerThread forms are deprecated in 15.7,
-    // "Use PostTaskOnWorkerThread instead", and the delayed one dropped the
-    // priority).
-    void PostTaskOnWorkerThreadImpl(TaskPriority priority, std::unique_ptr<Task> task,
-                                    const SourceLocation& location) override {
-        backend_->PostTaskOnWorkerThread(priority, std::move(task), location);
+    // (V8's own platform makes no difference between the priorities either, unless it is asked to.)
+    void PostTaskOnWorkerThreadImpl(TaskPriority, std::unique_ptr<Task> task, const SourceLocation&) override {
+        workers_.post(std::move(task), 0);
     }
-    void PostDelayedTaskOnWorkerThreadImpl(TaskPriority priority, std::unique_ptr<Task> task,
-                                           double delay, const SourceLocation& location) override {
-        backend_->PostDelayedTaskOnWorkerThread(priority, std::move(task), delay, location);
+    void PostDelayedTaskOnWorkerThreadImpl(TaskPriority, std::unique_ptr<Task> task,
+                                           double delay, const SourceLocation&) override {
+        workers_.post(std::move(task), delay);
     }
  private:
     std::unique_ptr<Platform> backend_;
+    WorkerThreads workers_;
     bool made_before_threads_;
 };
 
@@ -3823,6 +3905,13 @@ void v8_Platform_InitializeBeforeThreadCreation() {
     std::lock_guard<std::mutex> guard(g_platform.mutex);
     if (g_platform.disposed || g_platform.platform) return;
     g_platform.platform = new CranePlatform(true);
+}
+
+/// The engine protocol's holdWorkers: V8's worker threads take nothing while
+/// `held`, and none is made. After v8_Platform_InitializeBeforeThreadCreation.
+void v8_Platform_HoldWorkers(bool held) {
+    std::lock_guard<std::mutex> guard(g_platform.mutex);
+    if (g_platform.platform) static_cast<CranePlatform*>(g_platform.platform)->workers().hold(held);
 }
 
 /// Whether V8 runs - or will run, once it starts - with thread isolation:
@@ -12239,6 +12328,19 @@ std::shared_ptr<TaskRunner> CranePlatform::GetForegroundTaskRunner(Isolate* isol
     if (!runner) runner = std::make_shared<ForegroundTaskRunner>(record->foreground_tasks,
                                                                backend_->GetForegroundTaskRunner(isolate, priority));
     return runner;
+}
+
+/// `isolate`'s random numbers go on `steps` further than they stand: a copy of
+/// this process would draw the same ones as the next copy otherwise, and its
+/// pages' Math.random() with them (V8 15.7 src/numbers/math-random.cc seeds each
+/// realm's from the isolate's generator, which nothing public seeds again). A
+/// new symbol draws one (src/heap/factory.cc NewSymbolInternal).
+void v8_Isolate_StepRandomNumbers(Isolate* isolate, uint64_t steps) {
+    HandleScope scope(isolate);
+    for (uint64_t i = 0; i < steps; i++) {
+        HandleScope each(isolate);
+        Symbol::New(isolate);
+    }
 }
 
 /// Attach one OWNED wake target. On failure the caller retains ownership.

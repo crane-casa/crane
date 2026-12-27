@@ -108,6 +108,9 @@ const Allocator = std.mem.Allocator;
 // 4.1 Engine and agents
 /// QuickJS keeps no per-process state that threads inherit.
 pub fn initializeBeforeThreadCreation() void {}
+/// Its threads are its own to make: a process with it is not copied.
+pub fn holdThreads() void {}
+pub fn agentCopied(_: *Agent, _: u32) void {}
 pub fn initializeEngine(_: engine.EngineOptions) Error!void {
     return error.NotSupported;
 }

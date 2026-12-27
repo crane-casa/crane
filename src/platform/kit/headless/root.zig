@@ -981,6 +981,25 @@ pub fn inheritedPageChannel() Error!platform.PageChannel {
     return error.NotSupported;
 }
 
+pub fn copyPageProcess(copier: platform.PageChannel) Error!platform.PageProcess {
+    _ = copier;
+    return error.NotSupported;
+}
+
+pub fn inheritedPageCopier() Error![2]platform.PageChannel {
+    return error.NotSupported;
+}
+
+pub fn waitForPageCopy(copier: platform.PageChannel) Error!platform.PageChannel {
+    _ = copier;
+    return error.NotSupported;
+}
+
+pub fn copyThisProcess(copier: platform.PageChannel, channel: platform.PageChannel) Error!bool {
+    _ = .{ copier, channel };
+    return error.NotSupported;
+}
+
 pub fn waitPageProcess(id: i64) platform.PageProcessEnd {
     _ = id;
     return .{ .how = .unknown, .code = 0 };

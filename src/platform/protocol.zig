@@ -6067,6 +6067,8 @@ pub const PageProcessOptions = extern struct {
     /// Its arguments, behind its name: few and short (what a page's process needs
     /// comes in the channel's first message).
     arguments: StrList = .{},
+    /// It is to be copied, and has no page itself (`PageProcess.copier`).
+    is_copied: bool = false,
 };
 
 /// A started process. Its `id` is the system's, OWNED until `waitPageProcess` has
@@ -6074,6 +6076,8 @@ pub const PageProcessOptions = extern struct {
 pub const PageProcess = extern struct {
     id: i64,
     channel: PageChannel,
+    /// Of one that `is_copied`: where `copyPageProcess` asks it. OWNED as the channel. Below 0: none.
+    copier: PageChannel = .{ .handle = -1 },
 };
 
 /// How a process ended.
@@ -6100,6 +6104,36 @@ pub inline fn startPageProcess(options: *const PageProcessOptions) Error!PagePro
 pub inline fn inheritedPageChannel() Error!PageChannel {
     comptime gate(.page_processes, "inheritedPageChannel");
     return impl.inheritedPageChannel();
+}
+
+/// A process as the one behind `copier` is now, with a channel of its own, and as if
+/// `startPageProcess` had started it: what that one has made is there, in memory that the two
+/// share until one of them writes to it. An error where it does not answer soon: the caller
+/// starts one in the other way. Any thread, one at a time for each `copier`.
+pub inline fn copyPageProcess(copier: PageChannel) Error!PageProcess {
+    comptime gate(.page_processes, "copyPageProcess");
+    return impl.copyPageProcess(copier);
+}
+
+/// In a process that `is_copied`, instead of `inheritedPageChannel` and with its rules: its
+/// channel, and where it is asked.
+pub inline fn inheritedPageCopier() Error![2]PageChannel {
+    comptime gate(.page_processes, "inheritedPageCopier");
+    return impl.inheritedPageCopier();
+}
+
+/// Wait until a copy is asked for: its end of its channel, OWNED. An error: nobody asks any more.
+pub inline fn waitForPageCopy(copier: PageChannel) Error!PageChannel {
+    comptime gate(.page_processes, "waitForPageCopy");
+    return impl.waitForPageCopy(copier);
+}
+
+/// This process a second time: true in the copy, which has the calling thread alone and
+/// `channel` in the place of its own; false in this one, which goes on as it was. No other
+/// thread may hold a lock, or be in the middle of anything, that the copy will need.
+pub inline fn copyThisProcess(copier: PageChannel, channel: PageChannel) Error!bool {
+    comptime gate(.page_processes, "copyThisProcess");
+    return impl.copyThisProcess(copier, channel);
 }
 
 /// Wait until process `id` has ended and let go of it: how it ended. Once for each

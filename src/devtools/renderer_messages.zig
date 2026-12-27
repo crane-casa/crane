@@ -40,6 +40,8 @@ pub const ToProcess = union(enum) {
         /// the other means (`build_id`).
         build: []const u8,
         settings: Settings,
+        /// It is to be copied for each page from then on, and has none itself.
+        is_copied: bool,
     },
     /// It is a renderer of the browser's from now on, and tabs come.
     begin: struct {
