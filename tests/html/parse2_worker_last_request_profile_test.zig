@@ -33,8 +33,6 @@ const page_url = "http://localhost/page.html";
 
 const Job = struct {
     source: ?[]const u8 = null,
-    /// What is run in the task that loads the page, behind that.
-    then: ?[]const u8 = null,
     said: ?[]u8 = null,
     failure: ?anyerror = null,
 
@@ -48,10 +46,7 @@ const Job = struct {
     fn steps(self: *Job, browser: *Browser) !void {
         const source = self.source orelse {
             try browser.navigateWithOptions(page_url, .window, .{ .skip_load = true });
-            const page = browser.current_context orelse return error.NoPage;
-            try page.loadHTML("<!doctype html><link rel=icon href='data:,'><body>", .{ .base_url = page_url });
-            if (self.then) |script| self.said = try page.evaluateScriptToString(script, testing.allocator);
-            return;
+            return (browser.current_context orelse return error.NoPage).loadHTML("<!doctype html><link rel=icon href='data:,'><body>", .{ .base_url = page_url });
         };
         self.said = try (browser.current_context orelse return error.NoPage).evaluateScriptToString(source, testing.allocator);
     }
@@ -66,21 +61,17 @@ const Shared = struct {
     hosts: [2]?*BrowserHost = .{ null, null },
 
     fn open(self: *Shared) !void {
-        return self.openRunning(null);
-    }
-
-    /// ... with `script` run by each page as soon as the host has been asked for it.
-    fn openRunning(self: *Shared, script: ?[]const u8) !void {
         self.* = .{ .server = try http.Server.start(testing.allocator, &routes) };
         self.profile = try Profile.create(self.profile_memory.allocator(), .{});
         var buffer: [64]u8 = undefined;
         for (&self.hosts, &self.memory) |*host, *memory| {
             host.* = try BrowserHost.start(memory.allocator(), .{ .snapshot_path = "", .profile = self.profile, .proxy = .{ .manual = .{ .http = try self.server.proxyUrl(&buffer), .no_proxy = "" } } });
-            var job: Job = .{ .then = script };
+            var job: Job = .{};
             try host.*.?.call(&job, Job.run);
             if (job.failure) |err| return err;
-            if (job.said) |said| testing.allocator.free(said);
         }
+        // The call has begun the load, and the page is there behind it: a worker that is made before is of the page that is left, and ends with it.
+        for (0..2) |i| try self.untilSays(i, "location.href", page_url);
     }
 
     fn end(self: *Shared, which: usize) void {
@@ -150,8 +141,8 @@ const workers =
 
 test "parse2_worker_last_request_profile: every worker's last request comes from two Browsers at once, and both end while more is left to them" {
     var shared: Shared = undefined;
-    // As a call of the host's that comes right behind the one that loads the page does where the Browser's thread waits for a processor.
-    try shared.openRunning(workers);
+    try shared.open();
+    for (0..2) |i| try shared.run(i, workers);
     try shared.untilHeard("/last", 16);
     // Now nobody waits for the workers: they leave theirs while their Browser ends, or after it has gone on without looking.
     for (0..2) |i| try shared.run(i, "{" ++ workers ++ "}");
