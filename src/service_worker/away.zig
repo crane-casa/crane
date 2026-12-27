@@ -255,6 +255,16 @@ pub const ServiceWorkerChannel = struct {
         return null;
     }
 
+    /// The client whose realm is `realm`, if a service worker controls it (`Manager.routeForRealm`).
+    pub fn controlledOfRealm(self: *ServiceWorkerChannel, realm: *const anyopaque) ?Number {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        for (self.environments.keys(), self.environments.values()) |number, here| {
+            if (here.endpoint.realm == realm) return if (here.controller == null) null else number;
+        }
+        return null;
+    }
+
     pub fn clientIdOf(self: *ServiceWorkerChannel, number: Number) ?ClientId {
         lock(&self.mutex);
         defer unlock(&self.mutex);

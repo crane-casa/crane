@@ -2181,6 +2181,7 @@ pub const Manager = struct {
     /// The route the requests of the client whose realm is `realm` take to
     /// Handle Fetch - only while a service worker controls it (step 10).
     pub fn routeForRealm(self: *Manager, realm: *const anyopaque) ?service_worker_fetch.Route {
+        if (self.away) |away| return .{ .context = self, .client = away.controlledOfRealm(realm) orelse return null, .handle = handleFetchRoute };
         self.lock();
         defer self.unlock();
         for (self.registry.environments.items) |environment| {
