@@ -42,8 +42,7 @@ pub fn get_pdfViewerEnabled(instance: *runtime.Instance) anyerror!bool {
     return pdf_viewer.supported();
 }
 
-/// "The NavigatorPlugins mixin's javaEnabled() method steps are to return
-/// false."
+// spec: "The NavigatorPlugins mixin's javaEnabled() method steps are to return false" (HTML 8.10.1.6).
 pub fn call_javaEnabled(instance: *runtime.Instance) anyerror!bool {
     _ = instance;
     return false;

@@ -40,25 +40,25 @@ pub fn deinit(instance: *runtime.Instance) void {
     _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
 }
 
-/// Getter for track
+// not yet: #267
 pub fn get_track(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
 }
 
-/// Getter for transport
+// not yet: #267
 pub fn get_transport(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
 }
 
-/// Getter for dtmf
+// not yet: #267
 pub fn get_dtmf(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
 }
 
-/// Getter for transform
+// not yet: #267
 pub fn get_transform(instance: *runtime.Instance) anyerror!?typedefs.RTCRtpSenderTransform {
     _ = instance;
     return null;
@@ -78,7 +78,7 @@ pub fn call_replaceTrack(instance: *runtime.Instance, withTrack: ?*runtime.Insta
     return error.NotImplemented;
 }
 
-/// Operation: getCapabilities
+// not yet: #267
 pub fn call_static_getCapabilities(instance: *runtime.Instance, kind: runtime.DOMString) anyerror!?dictionaries.RTCRtpCapabilities {
     _ = instance;
     _ = kind;

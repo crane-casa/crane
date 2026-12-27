@@ -155,7 +155,7 @@ fn leavesMarks(complex: *const selector.ComplexSelector) bool {
 fn compoundLeavesMarks(compound: *const selector.CompoundSelector) bool {
     for (compound.simple_selectors) |*simple| switch (simple.*) {
         .PseudoClass => |pseudo| switch (pseudo.kind) {
-            .FirstChild, .LastChild, .OnlyChild, .FirstOfType, .LastOfType, .OnlyOfType, .NthChild, .NthLastChild, .NthOfType, .NthLastOfType, .Empty, .Has => return true,
+            .FirstChild, .LastChild, .OnlyChild, .FirstOfType, .LastOfType, .OnlyOfType, .NthChild, .NthLastChild, .NthOfType, .NthLastOfType, .Empty, .InternalFirstInBodyOrCell, .InternalLastInCell, .InternalBlank, .Has => return true,
             .Is, .Where, .Not => |list| for (list.selectors) |*argument| if (leavesMarks(argument)) return true,
             else => {},
         },

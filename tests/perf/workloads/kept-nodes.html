@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Nodes that a page keeps</title>
+<!-- A page that makes many nodes and keeps each of them in a variable for a while: a log or a feed that has the last so many, the
+     rows of a long table. The rows of callbacks.html drop theirs, so that a collection finds nothing of them; here each is alive
+     when the collector comes, once or twice while it is young and again in each full collection, until 100,000 others have come
+     after it. What that costs, a node, is what these two rows show (GitHub #1417): no other row keeps the objects of so many nodes.
+     A run makes a million in tasks of ten thousand. Each takes the place of the oldest one, so every full collection finds as many
+     alive and as many dead as the last one did. An array that is let go of when it has 100,000 has a rhythm of its own, which locks
+     with the collector's: the collections of one launch all found it full, those of the next all found it just emptied, and what
+     the row read was which of the two it had been (two launches of one program: up to 15 percent apart). And so many are made that
+     some thirty full collections fall among a row's samples: with ten, one more of them was 6 percent. One op is one node. -->
+<script src="../harness.js"></script>
+<script>
+// The next task.
+const channel = new MessageChannel();
+let resume = null;
+channel.port1.onmessage = () => { const go = resume; resume = null; go(); };
+const task = () => new Promise((resolve) => { resume = resolve; channel.port2.postMessage(0); });
+
+const kept = 100000;
+const row = (put) => ({
+  ops: 1000000,
+  setup() { this.kept = []; for (let i = 0; i < kept; i++) this.kept.push(null); this.at = 0; },
+  async run(n) {
+    for (let made = 0; made < n; made += 10000) {
+      this.at = put(this.kept, this.at, 10000);
+      await task();
+    }
+    if (!this.kept[kept - 1] || this.at !== 0) throw new Error('it does not keep ' + kept);
+  },
+  teardown() { this.kept = null; },
+});
+perf.add('dom.keep-elements', row((list, at, n) => { for (let i = 0; i < n; i++) { list[at] = document.createElement('div'); if (++at === kept) at = 0; } return at; }));
+perf.add('dom.keep-texts', row((list, at, n) => { for (let i = 0; i < n; i++) { list[at] = document.createTextNode('some text'); if (++at === kept) at = 0; } return at; }));
+</script>

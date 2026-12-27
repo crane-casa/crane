@@ -52,6 +52,7 @@ test {
     _ = @import("spawn.zig");
     _ = verify_mod;
     _ = filter_mod;
+    _ = @import("filter_check.zig");
     _ = Args;
     // Analyse main, so `zig build test` catches what only the executable uses.
     _ = &main;
@@ -99,6 +100,9 @@ const Args = struct {
     /// characters), or in a grouped executable its name without its group's
     /// prefix. None: every test.
     filters: []const []const u8 = &.{},
+    /// `--filter-note=PATH`: where the run writes how many tests the patterns
+    /// took (filter.zig `Note`).
+    filter_note: ?[]const u8 = null,
     out: ?[]const u8 = null,
     timings: ?[]const u8 = null,
     slots_dir: ?[]const u8 = null,
@@ -261,6 +265,8 @@ const Args = struct {
                 const eq = std.mem.indexOfScalar(u8, v, '=') orelse return error.BadChildEnv;
                 if (eq == 0) return error.BadChildEnv;
                 try child_env.append(arena, .{ v[0..eq], v[eq + 1 ..] });
+            } else if (value(arg, "--filter-note=")) |v| {
+                a.filter_note = v;
             } else if (std.mem.eql(u8, arg, "--listen=-")) {
                 a.listen = true;
             } else if (std.mem.startsWith(u8, arg, "--")) {
@@ -383,6 +389,7 @@ const usage =
     \\                    the whole name, `*` any run of characters - `mutation_test*` a file's tests,
     \\                    `*removes*` any name holding "removes", a full name one test; in a grouped
     \\                    executable also the name without its group's prefix (filter.zig)
+    \\  --filter-note=FILE  write how many tests the patterns took (read by filter_check.zig)
     \\  --out=FILE        the result file, one JSON line per test (+ FILE.log: failures' output)
     \\  --timings=FILE    an earlier result file: claim the longest batches first
     \\  --slots-dir=DIR   share a cap of --jobs test processes with every launcher using DIR
@@ -421,7 +428,7 @@ const usage =
 ;
 
 /// What a failure in a stripped executable prints after its replay line.
-const stripped_note = "  no line numbers: built without debug information (-Dstrip-tests); `zig build test-launch -Dtest-file=<the test's file>` has them\n";
+const stripped_note = "  no names and no line numbers: built without debug information. `zig build test-launch -j2 -Dtest-file=<the test's file> -Dstrip-tests=false` has them, and takes longer\n";
 
 test "args: options, defaults, and errors" {
     // An arena: a repeatable option's list (--filter) is the arena's.
@@ -467,6 +474,8 @@ test "args: --stripped, an executable built without debug information; a run kno
     const arena = arena_state.allocator();
     try std.testing.expect((try Args.parse(arena, &.{ "x", "--stripped" })).stripped);
     try std.testing.expect(!(try Args.parse(arena, &.{"x"})).stripped);
+    // A Debug build has none by default where LLVM makes its code: the option is named.
+    try std.testing.expect(std.mem.indexOf(u8, stripped_note, "-Dstrip-tests=false") != null);
 }
 
 test "args: --child-env repeats, each NAME=VALUE split at its first '='; no '=' or no name is refused" {
@@ -989,6 +998,12 @@ pub fn main(init: std.process.Init) !void {
     // tests; ..."); one that took nothing says so instead of counts - it ran
     // nothing, and passes.
     var note: Io.Writer.Allocating = .init(arena);
+    if (args.filter_note) |path| {
+        var said: Io.Writer.Allocating = .init(arena);
+        try (filter_mod.Note{ .suite = name, .matched = listed.items.len, .total = md.names.len }).write(&said.writer);
+        Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = said.written() }) catch |err|
+            launcherFailure(out, "could not write {s}: {f}", .{ name, path, child_mod.FmtError{ .err = err } });
+    }
     if (filter.active()) {
         try filter.writeNote(&note.writer, listed.items.len, md.names.len);
         try note.writer.writeAll(if (listed.items.len == 0) "" else "; ");

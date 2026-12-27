@@ -760,6 +760,7 @@ pub const Session = struct {
             .categories = self.categories,
             .category_webauthn = self.category_webauthn,
             .screenshot_format = self.screenshot_format,
+            .structured_content = self.experimental_structured_content,
         };
     }
 

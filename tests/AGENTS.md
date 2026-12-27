@@ -244,7 +244,11 @@ zig build test -j2 -Dtest-filter='navigation.nav2_sync_*'            # tests/htm
 
 A suite with no matching test runs nothing and passes, and its launcher line
 says so (`test_launcher: tests-css: filter mutation_test*: no test of 1674
-matches, nothing run`); a suite with matches says how many (`test_launcher:
+matches, nothing run`). When no suite of the step has one, the step fails, and
+names the files that the pattern may mean, each with the pattern and the step
+that run it: a test in `tests/browser/` is `test-browser`'s, and one in
+`tests/html/workers/` is `workers.<stem>*` (GitHub #1796; before it, such a run
+was green). A suite with matches says how many (`test_launcher:
 tests-dom: filter mutation_test*: 14 of 642 tests; seed ...`), and the Build
 Summary counts only the selected tests (`14/14 tests passed`). Under `-Dtest-binaries=engine` a pattern also matches a name
 without its directory prefix, so the same pattern selects the same tests in
@@ -397,8 +401,8 @@ Otherwise it is unproven and stays open (2026-09-30: the WebSocket pump-token us
 and not the sweep crash - main 1/6, the fixed tip 4/6).
 
 **The trace of a runner or a crane built with `-Dstrip-programs` has no names** (the pool's builds leave the debug
-information out: the user, 2026-12-26). Build the same commit with `-Dstrip-programs=false` and run there what
-crashed. Keep the stripped program and its trace too, from the line `Program: ... loaded at 0x...` on, for the case
+information out: the user, 2026-12-26; so does every Debug build but x86-64 Linux's, by default). Build the
+same commit with `-Dstrip-programs=false`, or one test file with `-Dstrip-tests=false`, and run there what crashed. Keep the stripped program and its trace too, from the line `Program: ... loaded at 0x...` on, for the case
 that the crash does not come again (docs/building.md, "A crash of a stripped program").
 
 ## Verify mode (part of "Before every commit")

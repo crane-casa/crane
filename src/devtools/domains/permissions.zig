@@ -28,6 +28,8 @@ const Session = targets.Session;
 const PermissionDescriptor = permissions.PermissionDescriptor;
 const PermissionType = protocol.Browser.PermissionType;
 
+const log = std.log.scoped(.devtools);
+
 const Which = enum { grantPermissions, setPermission, resetPermissions };
 
 /// The params as crdtp decodes them: a string where the protocol has an enum, for the
@@ -66,25 +68,28 @@ pub fn dispatchRaw(session: *Session, method: []const u8, raw: []const u8) bool 
 }
 
 fn answer(session: *Session, arena: std.mem.Allocator, which: Which, command: *const json_rpc.Command) error{ Protocol, OutOfMemory }!void {
+    const server: *Server = @ptrCast(@alignCast(session.server));
     const asked: struct { context: *targets.Context, change: Change } = switch (which) {
         .grantPermissions => asked: {
             const params = try decode(Grant, session, arena, command);
             const context = try contextOf(session, arena, params.browserContextId);
             var granted: std.EnumSet(PermissionType) = .empty;
             for (params.permissions) |name| granted.insert(std.meta.stringToEnum(PermissionType, name) orelse return refuse(session, arena, "Unknown permission type: {s}", name));
+            sayUnused(server, granted);
             break :asked .{ .context = context, .change = .{ .keys = try keysOf(session, arena, params.origin, null), .what = .{ .grant = granted } } };
         },
         .setPermission => asked: {
             const params = try decode(Set, session, arena, command);
             const context = try contextOf(session, arena, params.browserContextId);
-            const named = try descriptorsNamed(session, arena, params.permission);
+            const named = try typeNamed(session, arena, params.permission);
             const state = permissions.PermissionState.fromString(params.setting) orelse return refuse(session, arena, "Unknown permission setting: {s}", params.setting);
             const keys = try keysOf(session, arena, params.origin, params.embeddedOrigin);
-            break :asked .{ .context = context, .change = .{ .keys = keys, .what = .{ .set = .{ .descriptors = named, .state = state } } } };
+            if (state == .granted) sayUnused(server, .initOne(named));
+            break :asked .{ .context = context, .change = .{ .keys = keys, .what = .{ .set = .{ .descriptors = descriptorsOf(named), .state = state } } } };
         },
         .resetPermissions => .{ .context = try contextOf(session, arena, (try decode(Reset, session, arena, command)).browserContextId), .change = .{ .what = .reset } },
     };
-    if (which != .resetPermissions) try remember(@ptrCast(@alignCast(session.server)), session, asked.context);
+    if (which != .resetPermissions) try remember(server, session, asked.context);
     try asked.change.make(asked.context, .{ .link = session.link.retain(), .id = command.id });
 }
 
@@ -127,7 +132,7 @@ const Site = struct {
 
 /// The permissions of Crane that each of Chrome's types stands for. A type of a feature
 /// that Crane does not have - VR, payment handlers, the pointer's lock - is none: a client
-/// may name it, and no page can ask for it.
+/// may name it, and no page can ask for it (`sayUnused`).
 const descriptors: std.enums.EnumFieldStruct(PermissionType, []const PermissionDescriptor, null) = .{
     .geolocation = &.{.simple(.geolocation)},
     // One permission in Chrome and in Firefox. A page's query() is answered for both kinds
@@ -179,9 +184,29 @@ fn descriptorsOf(granted: PermissionType) []const PermissionDescriptor {
     };
 }
 
+/// `granted` are what a client grants: the ones of a feature that Crane does not have
+/// are answered with success, for Chrome's command knows them and an error would end a
+/// client that grants one list to every context, and a line in the log says why nothing
+/// comes of them ([ruling cmds1-41]) - once for each while the server runs.
+fn sayUnused(server: *Server, granted: std.EnumSet(PermissionType)) void {
+    var unused = granted.differenceWith(server.unused_permissions_told);
+    var each = granted.iterator();
+    while (each.next()) |one| for (descriptorsOf(one)) |descriptor| {
+        if (permissions.query.supports(descriptor.name)) unused.remove(one);
+    };
+    if (unused.count() == 0) return;
+    server.unused_permissions_told.setUnion(unused);
+    // Every name together, with a comma after each.
+    var names: [@typeInfo(PermissionType).@"enum".field_names.len * 28]u8 = undefined;
+    var text: std.Io.Writer = .fixed(&names);
+    each = unused.iterator();
+    while (each.next()) |one| text.print("{s}{t}", .{ if (text.end == 0) "" else ", ", one }) catch break;
+    log.warn("devtools: a client grants {s}: Crane has no such feature, so no page can use it", .{text.buffered()});
+}
+
 /// browser_handler.cc PermissionDescriptorToPermissionType: the names of the Permissions
 /// API's descriptors, as the type each is of.
-fn descriptorsNamed(session: *Session, arena: std.mem.Allocator, descriptor: protocol.Browser.PermissionDescriptor) error{ Protocol, OutOfMemory }![]const PermissionDescriptor {
+fn typeNamed(session: *Session, arena: std.mem.Allocator, descriptor: protocol.Browser.PermissionDescriptor) error{ Protocol, OutOfMemory }!PermissionType {
     const names: std.StaticStringMap(PermissionType) = comptime .initComptime(.{
         .{ "geolocation", .geolocation },
         .{ "camera", .videoCapture },
@@ -221,12 +246,12 @@ fn descriptorsNamed(session: *Session, arena: std.mem.Allocator, descriptor: pro
     const named = names.get(descriptor.name) orelse return refuse(session, arena, "Invalid PermissionDescriptor name: {s}", descriptor.name);
     if (std.mem.eql(u8, descriptor.name, "push") and descriptor.userVisibleOnly != true) return session.failWithCode(.invalid_params, "Push Permission without userVisibleOnly:true isn't supported");
     if (named == .automaticFullscreen and descriptor.allowWithoutGesture != true) return session.failWithCode(.invalid_params, "Fullscreen Permission only supports allowWithoutGesture:true");
-    return descriptorsOf(switch (named) {
+    return switch (named) {
         .videoCapture => if (descriptor.panTiltZoom == true) .cameraPanTiltZoom else .videoCapture,
         .midi => if (descriptor.sysex == true) .midiSysex else .midi,
         .clipboardSanitizedWrite => if (descriptor.allowWithoutSanitization == true) .clipboardReadWrite else .clipboardSanitizedWrite,
         else => named,
-    });
+    };
 }
 
 /// What one command does to its context's store.

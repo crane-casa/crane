@@ -1135,12 +1135,7 @@ fn writeImplOperationStub(
         try writeEscapedImplParamName(w, arg.name);
         try w.writeAll(";\n");
     }
-    if (is_nullable_return) {
-        // For nullable types, return null instead of error.NotImplemented
-        try w.writeAll("    return null;\n");
-    } else {
-        try w.writeAll("    return error.NotImplemented;\n");
-    }
+    try w.writeAll("    return error.NotImplemented;\n");
     try w.writeAll("}\n\n");
 }
 
@@ -1285,14 +1280,16 @@ fn generateImplFile(
         try w.writeAll("/// The constructor steps, with `instance` as this: the generated\n");
         try w.writeAll("/// constructor made it (WebIDL 3.7.1 step 1.8) and frees it whole when a\n");
         try w.writeAll("/// step fails - never release it here.\n");
+        // (A stub, as every function here: the interface has no constructor
+        // until it is written, src/webidl/codegen/stubs.zig; GitHub #223.)
 
         // If multiple constructors (overloaded), accept ConstructorArgs union
         if (own_constructors.items.len > 1) {
             try w.print("pub fn call_constructor(instance: *runtime.Instance, args: interfaces.{s}.ConstructorArgs) !void {{\n", .{interface.name});
             try w.writeAll("    _ = instance;\n");
             try w.writeAll("    _ = args;\n");
-            try w.writeAll("    // TODO: Implement constructor logic for each overload\n");
-            try w.writeAll("    // Use: switch (args) { .VariantName => |variant_args| { ... } }\n");
+            try w.writeAll("    // Its steps: switch (args) { .VariantName => |variant_args| { ... } }\n");
+            try w.writeAll("    return error.NotImplemented;\n");
             try w.writeAll("}\n\n");
         } else {
             // Single constructor - use direct parameters
@@ -1311,7 +1308,7 @@ fn generateImplFile(
                 try writeEscapedImplParamName(w, arg.name);
                 try w.writeAll(";\n");
             }
-            try w.writeAll("    // TODO: Implement constructor logic with parameters\n");
+            try w.writeAll("    return error.NotImplemented;\n");
             try w.writeAll("}\n\n");
         }
     }
@@ -1343,12 +1340,7 @@ fn generateImplFile(
         try writeTypeSimple(w, attr.idlType, type_reg);
         try w.writeAll(" {\n");
         try w.writeAll("    _ = instance;\n");
-        // For nullable types, return null instead of error.NotImplemented
-        if (attr.idlType.nullable) {
-            try w.writeAll("    return null;\n");
-        } else {
-            try w.writeAll("    return error.NotImplemented;\n");
-        }
+        try w.writeAll("    return error.NotImplemented;\n");
         try w.writeAll("}\n\n");
     }
 
@@ -1421,12 +1413,7 @@ fn generateImplFile(
             try w.writeAll(" {\n");
             try w.writeAll("    _ = instance;\n");
             try w.writeAll("    _ = args;\n");
-            // For nullable types, return null instead of error.NotImplemented
-            if (is_nullable_return) {
-                try w.writeAll("    return null;\n");
-            } else {
-                try w.writeAll("    return error.NotImplemented;\n");
-            }
+            try w.writeAll("    return error.NotImplemented;\n");
             try w.writeAll("}\n\n");
         } else {
             try writeImplOperationStub(w, set.operations[0], set.name, type_reg);

@@ -198,6 +198,8 @@ fn setValue(slider: *Instance, value: f64) bool {
 /// "Any time the user commits the change ... set its user validity to true and
 /// fire an event named change" (4.10.5.5).
 fn commit(slider: *Instance) void {
+    // (A listener of `input` may have taken the frame away that the slider is in.)
+    if (!user_input.isInFullyActiveDocument(slider)) return;
     dom.form_controls.setUserValidity(slider, true) catch {};
     form_associated.fireSimpleEvent(slider, "change", .{ .bubbles = true }) catch {};
 }

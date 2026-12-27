@@ -132,11 +132,19 @@ pub const BrowserConfig = struct {
     /// .profile_dir): `profile_dir` names that one or none
     /// (error.ProfileDirectoryDiffers; lane conc1 B5c-1).
     profile: ?*@import("Profile.zig").Profile = null,
+    /// Whether a Browser that is given no `profile` has one of its own, which
+    /// ends with it (Profile.ofItsOwn). So in a test build: a test's page is in
+    /// a browser as the released one is, whose hosts give each Browser a
+    /// Profile. The two have a heap each, and a block that goes back to the
+    /// wrong one is a panic (GitHub #1823). A test of a Browser that is of none
+    /// says false.
+    own_profile: bool = @import("builtin").is_test,
     /// The Browser's profile directory (docs/instances.md): its stores
     /// persist under it, and it is the Browser's alone while it lives - a
     /// second live Browser given the same directory fails to start with
-    /// error.ProfileInUse, as Chrome's profile lock refuses one. Null (the
-    /// default): in memory, nothing written to disk. The console's
+    /// error.ProfileInUse. A directory that a newer Crane used, in a form that
+    /// this one does not know, is error.ProfileTooNew, and nothing in it
+    /// changes. Null (the default): in memory, nothing written to disk.
     /// --user-data-dir / --profile set it. BORROWED for `init`.
     profile_dir: ?[]const u8 = null,
     /// Whether the Browser opens a page as it starts, as a browser does. One
@@ -514,7 +522,10 @@ pub const Browser = struct {
     /// If a V8 snapshot is available, uses it for fast isolate startup (~2ms vs ~40ms).
     /// Note: The snapshot contains V8 builtins only. WebIDL interfaces are registered
     /// at runtime on each context creation.
-    pub fn init(allocator: std.mem.Allocator, config: BrowserConfig) !*Browser {
+    pub fn init(allocator: std.mem.Allocator, given: BrowserConfig) !*Browser {
+        var config = given;
+        const own_profile = try @import("Profile.zig").Profile.ofItsOwn(allocator, &config);
+        defer if (own_profile) |profile| profile.release();
         const browser = try make(allocator, config);
         // From here the Browser owns everything it made. A first page that
         // cannot be made ends it as `deinit` ends every Browser, in the same
@@ -630,6 +641,9 @@ pub const Browser = struct {
             error.Busy => error.ProfileInUse,
             else => err,
         };
+        // One that a newer Crane used may be in a form that this one does not know:
+        // error.ProfileTooNew, before a store of it is opened (GitHub #1699).
+        if (config.profile == null) if (config.profile_dir) |dir| try @import("profile_stores.zig").claim(allocator, dir);
         const browser_clock = platform.browserClock(browser_platform);
         var random_seed: u64 = undefined;
         const seeded = platform.fillBrowserRandom(browser_platform, std.mem.asBytes(&random_seed));
@@ -759,7 +773,14 @@ pub const Browser = struct {
             .local_network = config.local_network,
             .address_space_overrides = config.address_space_overrides,
             .http_cache = config.http_cache,
+            .memory = .{ .release = releaseIdleMemory },
         };
+    }
+
+    /// As a window's event loop asks once it is idle, through the process's
+    /// gate (memory_release.zig).
+    fn releaseIdleMemory(_: ?*anyopaque) bool {
+        return @import("memory_release.zig").processGate().release(.idle);
     }
 
     /// Complete browser initialization with its agent.
@@ -844,6 +865,9 @@ pub const Browser = struct {
         // when it shares a Profile, the Profile's Browsers' (the Profile's
         // handler, Profile.create), this one among them until its end.
         if (config.profile == null) network.site_data = @import("clear_site_data.zig").clearerFor(scope);
+        // What its workers send as they end goes on with its window agent
+        // (fetch.algorithms.LeftFetches), until that ends (AgentHost.deinit).
+        agent_host.fetches.left.open(network, scope, &agent_host.fetches.scheduler.waker);
         const site_data_browsers = if (config.profile != null) try scope.of(@import("clear_site_data.zig").ProfileBrowsers) else null;
         if (site_data_browsers) |browsers| try browsers.attach(scope);
         errdefer if (site_data_browsers) |browsers| browsers.detach(scope);
@@ -956,11 +980,11 @@ pub const Browser = struct {
     /// is a tenth to a third of the instructions of a whole `--dump-dom` run,
     /// and the system takes all of the memory back at once.
     ///
-    /// Here only what is there after the process is seen to: what the pages
-    /// want sent whatever becomes of them has left (AgentFetches.sendKept) -
-    /// a beacon, a fetch with keepalive, a fetchLater(), which a page's end
-    /// sends - or `send_limit_ms` have gone by; the workers end, which may be
-    /// writing; what the stores have pending is written, with the Profile's
+    /// Here only what is there after the process is seen to: the workers end,
+    /// which may be writing; what they and the pages want sent whatever becomes
+    /// of them has left (AgentFetches.sendKept) - a beacon, a fetch with
+    /// keepalive, a fetchLater(), which a page's end sends - or `send_limit_ms`
+    /// have gone by; what the stores have pending is written, with the Profile's
     /// where this Browser is its last holder; whoever waits on another thread
     /// for what it asked of the Browser is told that it is gone. As at `deinit`
     /// no page hears of its end. Everything else stands as it is, and the
@@ -973,11 +997,11 @@ pub const Browser = struct {
     /// profile is written (AppShutdown::DoImmediateExit).
     pub fn leave(self: *Browser) void {
         @import("dom").deferred_fetches.terminateAll(self.scope);
-        self.agent_host.fetches.sendKept(send_limit_ms);
         if (self.scope.existing(@import("html").WorkerRegistry)) |registry| {
             registry.terminateAll();
             registry.joinAll();
         }
+        self.agent_host.fetches.sendKept(send_limit_ms);
         self.failPendingEvaluations();
         @import("dom").indexeddb.browserLeaves(self.scope);
         // As at `deinit`: this Browser's own writes, then its stores'.
@@ -1028,6 +1052,7 @@ pub const Browser = struct {
         // any order, the first page's too.
         while (self.tabs.pop()) |ctx| {
             if (ctx.browsing_context) |bc| @import("dom").navigables.destroyDocumentsAtBrowserEnd(bc);
+            ctx.end = .browser_ended;
             ctx.deinit();
             self.allocator.destroy(ctx);
         }
@@ -1044,6 +1069,7 @@ pub const Browser = struct {
             // destroyed and its fetches aborted before the realms end
             // (dom.navigables.destroyDocumentsAtBrowserEnd).
             if (ctx.browsing_context) |bc| @import("dom").navigables.destroyDocumentsAtBrowserEnd(bc);
+            ctx.end = .browser_ended;
             ctx.deinit();
             self.allocator.destroy(ctx);
             self.current_context = null;
@@ -1232,6 +1258,7 @@ pub const Browser = struct {
             // page as it is.
             if (unloadHostPage(old_ctx, .prompt) == .canceled) return error.CloseCanceled;
             replaced_tab = if (old_ctx.browsing_context) |bc| bc.id else null;
+            old_ctx.end = .page_closed;
             old_ctx.deinit();
             self.allocator.destroy(old_ctx);
             self.current_context = null;
@@ -2909,6 +2936,7 @@ pub const Browser = struct {
             _ = self.tabs.orderedRemove(i);
             break;
         }
+        ctx.end = .page_closed;
         ctx.deinit();
         self.allocator.destroy(ctx);
         // Fetch's "terminate a fetch group" for the page that ended, now.

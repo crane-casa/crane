@@ -54,6 +54,7 @@ const pending_values = @import("pending_values.zig");
 const Pending = pending_values.Pending;
 const owned_room = @import("owned_room.zig");
 const custom_store_cache = @import("custom_store_cache.zig");
+const sizing_values = @import("sizing_values.zig");
 
 const Longhand = properties.Longhand;
 const Value = values.Value;
@@ -75,9 +76,13 @@ pub const Origin = enum(u4) {
     /// (Web Animations 1 5.4.5).
     animation = 5,
     /// Cascade 5 6.2 "Transition Origin": above every other declaration,
-    /// important ones included (CSS Transitions 1). Web Animations also
-    /// computes keyframe values here, so no !important hides them (5.3.2).
+    /// important ones included (CSS Transitions 1), but for the user agent's
+    /// (`priority`).
     transition = 6,
+    /// Where Web Animations computes the value of a keyframe: above every
+    /// other declaration, so no !important hides it (5.3.2). No style of an
+    /// element has one of these.
+    keyframe = 7,
 
     /// "For the purpose of the revert keyword (but not for the revert-layer
     /// keyword) [presentational hints are] considered part of the author
@@ -86,7 +91,7 @@ pub const Origin = enum(u4) {
     /// the transition origin, whose only revert is a keyframe's.
     fn revertClass(self: Origin) u4 {
         return switch (self) {
-            .presentational_hint, .author, .animation, .transition => 4,
+            .presentational_hint, .author, .animation, .transition, .keyframe => 4,
             else => @backingInt(self),
         };
     }
@@ -201,9 +206,8 @@ pub const Context = struct {
     viewport_height: f64 = 768,
     /// The element is the root element (Display 4 2.8).
     is_root: bool = false,
-    /// The element's computed display is blockified whatever its parent: an
-    /// HTML legend (adjust(), golden rule 2).
-    blockify_display: bool = false,
+    /// The slot of the user agent's that is between the element and `parent`.
+    slot: Slot = .none,
     /// Position 4 §3.1: the element is in its node document's top layer -
     /// or, with `pseudo` "backdrop", the originating element is. The
     /// adjustments apply while the element is "rendered in the top layer"
@@ -340,6 +344,12 @@ pub const Dependencies = struct {
     }
 };
 
+/// A slot that the user agent has between an element and its parent, by the `display` that it has (HTML 15.5.5, 15.5.16; GitHub #1701).
+/// The element inherits from the slot (CSS Shadow 1 4.1). What is inherited by itself has the parent's value on it; every other property has
+/// its initial value there, and that is what `inherit` takes. One that is a block is no flex or grid container, whatever the parent is, so
+/// that nothing in it is made a block (Display 4 2.7; GitHub #1525).
+pub const Slot = enum { none, contents, block };
+
 /// HTML 15.5.16 / CSS Forms 1 §2: which elements support base appearance.
 /// A select (`appearance: base-select`) and its select popover,
 /// ::picker(select), which "can only be rendered with base appearance if
@@ -436,12 +446,20 @@ pub fn numericOperand(allocator: Allocator, text: []const u8, context: @import("
 /// Cascade 5 6.1's priority of a declaration from `source`.
 fn priority(source: Source, important: bool) u128 {
     // H-R3-CASCADE-ORIGIN. Origin and importance: normal UA < user < hints < author < animation
-    // < important author < important hints < important user < important UA
-    // < transition (Cascade 5 6.1, 6.3: "Important declarations from all
+    // < important author < important hints < important user < transition
+    // < important UA (Cascade 5 6.1, 6.3: "Important declarations from all
     // origins take precedence over animations").
+    // 6.1 has the transitions above the important UA declarations as well. The
+    // CSS Working Group has resolved that they are below them, for every level
+    // (w3c/csswg-drafts#14697, whose text is not in the drafts yet), and Chrome,
+    // Firefox and Safari have it: a script may give a running transition the
+    // keyframes of another property, and would undo what the browser relies on,
+    // `display: none` of a hidden input (GitHub #1775; docs/deviations.md).
     const origin: u128 = switch (source.origin) {
         .animation => 5,
-        .transition => 16,
+        .transition => 15,
+        .keyframe => 17,
+        .user_agent => if (important) 16 else 1,
         else => if (important) 16 - @as(u128, @backingInt(source.origin)) else @backingInt(source.origin),
     };
     // "When comparing two declarations that are sourced from different
@@ -633,14 +651,22 @@ fn appliesTo(pseudo: ?[]const u8) ?*const LonghandSet {
 /// stylesheet: `* { overlay: none !important; }`" - so "the overlay property
 /// cannot be set by authors or users", and the UA sets `overlay: auto` "via
 /// another UA-!important rule" while an element is in the top layer. Only
-/// that origin's important declarations, and the transition origin above
-/// every important one (Cascade 5 §6.2), can beat the universal rule: any
+/// that origin's important declarations, and a transition of `overlay` itself
+/// ("authors do have the ability to affect when overlay changes its value, by
+/// setting a transition on the property"; the effect stack lets no other through,
+/// css_transitions.zig `isOwnTransitionOf`), can beat the universal rule: any
 /// other declaration of overlay is never a candidate, which is exactly that
 /// rule's effect without a declaration every element would match. (Blink
 /// dropped its universal rule too, OverlayGlobalRuleRemoval: html.css
 /// `dialog:modal, [popover]:popover-open { overlay: auto !important }`.)
-fn overlaySettable(origin: Origin, important: bool) bool {
-    return (origin == .user_agent and important) or origin == .transition;
+///
+/// Of the two the transition stands first, unlike one of any other property
+/// (`priority`): a popover that opens is on top when its transition says so.
+fn overlaySettable(matched: []const Matched, origin: Origin, important: bool) bool {
+    if (origin == .transition or origin == .keyframe) return true;
+    if (origin != .user_agent or !important) return false;
+    for (matched) |*m| if (m.source.origin == .transition and m.block.indexOf(.overlay) != null) return false;
+    return true;
 }
 
 /// The caller finishes appending matched batches before this call, and
@@ -689,7 +715,7 @@ pub fn collectCandidates(allocator: Allocator, matched: []const Matched, applies
             const d = if (entries[at] == .typed) &entries[at].typed else continue;
             if (d.important != level.important) continue;
             if (applies) |set| if (!set.contains(d.longhand)) continue;
-            if (d.longhand == .overlay and !overlaySettable(m.source.origin, d.important)) continue;
+            if (d.longhand == .overlay and !overlaySettable(matched, m.source.origin, d.important)) continue;
             candidates.appendAssumeCapacity(.{ .decl = d, .source = &m.source });
         }
     }
@@ -861,10 +887,11 @@ fn cascadeReporting(ctx: Context, matched: []const Matched, report: ?*CustomRepo
     };
     if (ctx.custom_store) |use| use.cache.noteGeneration(use.generation);
     const store_key: ?StoreKey = if (declares_custom) StoreKey.of(ctx, matched) else null;
-    const stored: ?custom_store_cache.StoreCache.Found = if (store_key) |k|
-        k.use.cache.find(k.use.generation, k.hash, ctx.parent.?, ctx.registered, matched)
-    else
-        null;
+    const stored: ?custom_store_cache.StoreCache.Found = if (store_key) |k| found: {
+        const kept = k.use.cache.find(k.use.generation, k.hash, ctx.parent.?, ctx.registered, matched) orelse break :found null;
+        // One that took a value of the parent's own has what a slot has not.
+        break :found if (ctx.slot != .none and kept.parent_non_inherited) null else kept;
+    } else null;
     if (declares_custom and stored == null) custom_candidates = try collectCustomCandidates(lists, matched);
     var builder: Builder = .{
         .ctx = ctx,
@@ -942,7 +969,7 @@ const over_rules: LonghandSet = blk: {
 
 /// What the adjustments read (`Builder.adjust`): one of these computed anew
 /// has them made anew.
-const adjusting: LonghandSet = .initMany(&.{ .display, .position, .float, .overflow_x, .overflow_y, .@"continue", ._webkit_box_orient, .contain, .content_visibility });
+const adjusting: LonghandSet = .initMany(&.{ .display, .position, .float, .overflow_x, .overflow_y, .@"continue", ._webkit_box_orient, .contain, .content_visibility, .contain_intrinsic_width, .contain_intrinsic_height });
 
 /// Whether `own`, a style attribute, may be computed over the style that the
 /// rules alone make of its element (`declareOver`), as far as it says itself.
@@ -1764,7 +1791,14 @@ const Builder = struct {
         self.noteParentRead(if (self.custom_depth > 0) .customs else .longhands, hash);
         // An `inherits: false` property's parent value is the parent's own
         // (custom_own): a non-inherited input (Blink HasExplicitInheritance).
-        if (self.registration(name)) |reg| if (!reg.inherits) self.record("parent_non_inherited");
+        if (self.registration(name)) |reg| if (!reg.inherits) {
+            if (self.ctx.slot != .none) {
+                // The slot's, which another element with this parent and these declarations may not have.
+                if (self.custom_depth > 0) @constCast(self).custom_shareable = false;
+                return self.initialCustom(name);
+            }
+            self.record("parent_non_inherited");
+        };
         return parent.customValueHashed(name, hash, self.ctx.registered);
     }
 
@@ -2905,7 +2939,10 @@ const Builder = struct {
                 if (l == .font_size and !self.ctx.highlight) return Value.px(self.inheritedFontSize());
                 // Explicit inheritance of a non-inherited property (Blink
                 // HasExplicitInheritance).
-                if (!l.inherited()) self.record("parent_non_inherited");
+                if (!l.inherited()) {
+                    if (self.ctx.slot != .none) return if (l == .display) .{ .display = if (self.ctx.slot == .block) .block_flow else .{ .box = .contents } } else self.compute(l, .{ .initial = {} });
+                    self.record("parent_non_inherited");
+                }
                 const p = self.parentValue(l);
                 p.retain();
                 return p;
@@ -3560,21 +3597,10 @@ const Builder = struct {
         display.was_inline = out_of_flow and display.box == .normal and display.outer == .inline_;
         // "A parent with a grid or flex display value blockifies the box's
         // display type."
-        const parent_blockifies = if (self.ctx.parent) |p| blockifiesChildren(p) else false;
+        const parent_blockifies = if (self.ctx.parent) |p| blockifiesChildren(p) and self.ctx.slot != .block else false;
         if (self.ctx.is_root or out_of_flow or floated or parent_blockifies) display = display.blockified();
-        // HTML 15.3.13: a rendered legend's display "is expected to behave as
-        // if its computed value was blockified. This does not change the
-        // computed value." Chrome and Safari blockify the COMPUTED display of
-        // every legend element, in a fieldset or not, except display:
-        // contents: Blink StyleAdjuster::AdjustStyleForHTMLElement
-        // (style_adjuster.cc; its comment concedes that HTML wants the
-        // computed value left alone), WebKit Style::Adjuster::adjust
-        // (`legendTag`). Gecko follows HTML. No newer spec is involved, so
-        // the majority decides (golden rule 2): html/rendering/.../legend-display.html Chrome 28/80,
-        // Firefox 80/80, Safari 28/80; css/css-transitions/starting-style-
-        // adjustment.html, whose starting style display: inline must
-        // blockify, passes in all three (wpt.fyi 2358bd4835).
-        if (self.ctx.blockify_display and display.box != .contents) display = display.blockified();
+        // (A legend's is what the page says: "This does not change the computed value",
+        // HTML 15.3.12. dom.style.rendered_legend.)
         // Display 4 2.8: "a display of contents computes to block on the root
         // element."
         if (self.ctx.is_root and display.box == .contents) display = Display.block_flow;
@@ -3608,7 +3634,7 @@ const Builder = struct {
             else => false,
         };
         s.flags.is_item = parent_blockifies and !out_of_flow and display.box != .none and display.box != .contents;
-        const parent_box = if (self.ctx.parent) |p| p.flags.box_context else .other;
+        const parent_box = if (self.ctx.parent) |p| (if (self.ctx.slot == .block and p.flags.box_context == .grid) .other else p.flags.box_context) else .other;
         s.flags.box_context = if (parent_box == .suppressed or display.box == .none)
             .suppressed
         else if (display.box == .contents)
@@ -3624,6 +3650,13 @@ const Builder = struct {
         const independent = containment.layout or containment.paint or content_visibility == .auto or content_visibility == .hidden;
         s.flags.subgrid_ineligible = s.flags.box_context != .suppressed and display.box == .normal and display.inner == .grid and
             (parent_box != .grid or out_of_flow or independent);
+
+        // Contain 2 §4 `auto` and Sizing 4 §5.2 by the resolution of csswg-drafts #8407: an element that skips its contents while nobody sees them remembers how large
+        // it was, so its intrinsic size gains an `auto`, whatever its box is and also where it is `none` (Chrome 160, Firefox 162 and Safari 27.3).
+        if (content_visibility == .auto) inline for (.{ .contain_intrinsic_width, .contain_intrinsic_height }) |l| {
+            const size = s.get(l);
+            if (!sizing_values.saysAuto(size)) try self.setAdjusted(l, try sizing_values.withAuto(self.ctx.allocator, size));
+        };
 
         // Overflow 3 §3.1: visible computes to auto when either axis is
         // scrollable. The current rule keeps clip as clip (row125 Q13).
@@ -3997,28 +4030,6 @@ test "a flex container blockifies its children" {
     const child = try cascade(.{ .allocator = testing.allocator, .parent = parent }, &.{.{ .block = &child_block.block, .source = .{ .origin = .author } }});
     defer child.destroy();
     try expectResolved(child, .display, "block");
-}
-
-test "blockify_display (a legend) blockifies the computed display, but not contents" {
-    const cases = [_][2][]const u8{
-        .{ "display: inline", "block" },
-        .{ "display: inline-flex", "flex" },
-        .{ "display: inline-grid", "grid" },
-        .{ "display: contents", "contents" },
-        .{ "display: none", "none" },
-    };
-    for (cases) |case| {
-        var block = try TestBlock.make(case[0]);
-        defer block.deinit();
-        const style = try cascade(.{ .allocator = testing.allocator, .parent = null, .blockify_display = true }, &.{.{ .block = &block.block, .source = .{ .origin = .author } }});
-        defer style.destroy();
-        try expectResolved(style, .display, case[1]);
-    }
-    var plain = try TestBlock.make("display: inline");
-    defer plain.deinit();
-    const style = try cascade(.{ .allocator = testing.allocator, .parent = null }, &.{.{ .block = &plain.block, .source = .{ .origin = .author } }});
-    defer style.destroy();
-    try expectResolved(style, .display, "inline");
 }
 
 test "the top layer (Position 4 3.1): contents computes to block, static and relative to absolute, with overlay auto" {

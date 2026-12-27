@@ -49,7 +49,7 @@ pub fn call_getPointAtLength(instance: *runtime.Instance, distance: f32) anyerro
     return error.NotImplemented;
 }
 
-/// Operation: getPathSegmentAtLength
+// not yet: #274
 pub fn call_getPathSegmentAtLength(instance: *runtime.Instance, distance: f32) anyerror!?*runtime.Instance {
     _ = instance;
     _ = distance;

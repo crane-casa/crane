@@ -29,12 +29,14 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const log = std.log.scoped(.v8_interface);
 const debug = @import("debug.zig");
 const v8 = @import("ffi.zig");
 const CatchScope = @import("catch_scope.zig").CatchScope;
 const dom_algorithm = @import("dom_algorithm.zig");
 const cross_origin = @import("cross_origin.zig");
+const external_references = @import("external_references.zig");
 const engine_capabilities = @import("protocol.zig").capabilities;
 const conv = @import("conversions.zig");
 const conversion_texts = @import("conversion_texts.zig");
@@ -1235,7 +1237,7 @@ pub fn convertArgAt(
     };
 }
 
-inline fn argumentAt(
+fn argumentAt(
     comptime T: type,
     comptime mode: ArgMode,
     comptime null_to_empty: bool,
@@ -1244,7 +1246,7 @@ inline fn argumentAt(
     frame: *CallFrame,
     info: *const v8.FunctionCallbackInfo,
     index: c_int,
-) !T {
+) callconv(hot) !T {
     var value: T = converted: {
         if (comptime argHandleIsCopied(T) and conv.argReadConverts(T, mode.interface)) {
             if (try quickArgAt(T, mode, null_to_empty, isolate, info, index)) |quick| break :converted quick;
@@ -1307,7 +1309,7 @@ pub fn convertArgAtBorrowing(
     };
 }
 
-inline fn argumentAtBorrowing(
+fn argumentAtBorrowing(
     comptime T: type,
     comptime mode: ArgMode,
     comptime null_to_empty: bool,
@@ -1317,7 +1319,7 @@ inline fn argumentAtBorrowing(
     info: *const v8.FunctionCallbackInfo,
     index: c_int,
     buffer: []align(@alignOf(usize)) u8,
-) !T {
+) callconv(hot) !T {
     if (comptime isCallbackValueShape(T)) {
         comptime std.debug.assert(!null_to_empty and !mode.object and !mode.restricted and !mode.byte_string);
         invariant.assert(buffer.len == @sizeOf(usize), @src());
@@ -1362,13 +1364,13 @@ fn argBorrows(comptime T: type, comptime mode: ArgMode) bool {
 }
 
 /// `freeArgument` of one converted with the caller's `buffer` (`convertArgAtBorrowing`): a text that stands in it is nobody's to free.
-inline fn freeBorrowing(comptime T: type, comptime mode: ArgMode, allocator: std.mem.Allocator, arg: T, buffer: []const u8) void {
+fn freeBorrowing(comptime T: type, comptime mode: ArgMode, allocator: std.mem.Allocator, arg: T, buffer: []const u8) callconv(hot) void {
     if (comptime argBorrows(T, mode)) if (conv.standsIn(T, arg, buffer)) return;
     freeArgument(T, allocator, arg);
 }
 
 /// Debug: what a call lent its member is written over once the call is done with it, so that a text the member kept is not the text.
-inline fn endOfLoan(buffer: []u8) void {
+fn endOfLoan(buffer: []u8) callconv(hot) void {
     if (comptime @import("builtin").mode == .debug) @memset(buffer, 0xaa);
 }
 
@@ -2091,7 +2093,7 @@ fn ArgView(comptime mask: u32) type {
         raw: *const v8.FunctionCallbackInfo,
         isolate: *v8.Isolate,
 
-        pub inline fn length(self: @This()) c_int {
+        pub fn length(self: @This()) callconv(hot) c_int {
             return self.raw.length();
         }
 
@@ -2462,6 +2464,18 @@ pub fn returnsNewObject(comptime Interface: type, comptime fn_name: []const u8) 
         if (comptime std.mem.eql(u8, member, fn_name)) return true;
     }
     return false;
+}
+
+/// What the browser makes as the result of operation `fn_name` of `Interface`
+/// (codegen's `made_results`): an array or an object, by itself or in a promise,
+/// that another world gets one of its own of (protocol_worlds.
+/// resultAcrossWorlds; GitHub #1647). `.value` for every other operation.
+pub fn madeResult(comptime Interface: type, comptime fn_name: []const u8) @import("protocol_worlds.zig").Made {
+    if (!@hasDecl(Interface, "made_results")) return .value;
+    inline for (Interface.made_results) |row| {
+        if (comptime std.mem.eql(u8, row[0], fn_name)) return row[1];
+    }
+    return .value;
 }
 
 pub fn returnsByteString(comptime Interface: type, comptime name: []const u8) bool {
@@ -3047,215 +3061,18 @@ pub fn V8Interface(comptime Interface: type) type {
             @compileError(interface_name ++ " has no attribute " ++ js_name);
         }
 
-        // ============================================================================
-        // Static Callback Storage (Chromium Pattern)
-        // ============================================================================
-        // Callbacks are stored ONCE in static arrays at comptime.
-        // Both registerExternalReferences() and createTemplate() reference the SAME
-        // callbacks from these arrays, ensuring V8 snapshot restoration works correctly.
-        //
-        // This solves the problem where PropertyGetterCallback(name, getter).callback
-        // creates DIFFERENT function instances at different call sites, causing
-        // V8 to fail reconnecting callbacks after snapshot restore.
-        // ============================================================================
-
-        /// Static storage for eager property callbacks - generated ONCE at comptime
-        const EagerCallbackStore = struct {
-            /// Getter callbacks for eager properties
-            pub const getters: [eager_properties.len]v8.FunctionCallback = blk: {
-                var cbs: [eager_properties.len]v8.FunctionCallback = undefined;
-                for (eager_properties, 0..) |prop, i| {
-                    const getter_name: []const u8 = prop[1];
-                    cbs[i] = PropertyGetterCallback(interface_name, getter_name).callback;
-                }
-                break :blk cbs;
-            };
-
-            /// Setter callbacks for eager properties (null if read-only)
-            pub const setters: [eager_properties.len]?v8.FunctionCallback = blk: {
-                var cbs: [eager_properties.len]?v8.FunctionCallback = undefined;
-                for (eager_properties, 0..) |prop, i| {
-                    const setter_name: ?[]const u8 = prop[2];
-                    if (setter_name) |s_name| {
-                        cbs[i] = makeSetterCallback(interface_name, s_name);
-                    } else {
-                        cbs[i] = null;
-                    }
-                }
-                break :blk cbs;
-            };
-        };
-
-        /// Register all callbacks used by this interface with the external references registry
-        ///
-        /// This MUST be called before creating a V8 snapshot. The external references
-        /// array tells V8 where to find callback functions when loading a snapshot.
-        ///
-        /// Call this for ALL interfaces before snapshot creation:
-        /// ```zig
-        /// // Register all interface callbacks
-        /// inline for (zig017DeclsOf(@typeInfo(interfaces).@"struct".decl_names)) |decl| {
-        ///     const InterfaceType = @field(interfaces, decl.name);
-        ///     if (@hasDecl(InterfaceType, "Meta")) {
-        ///         V8Interface(InterfaceType).registerExternalReferences();
-        ///     }
-        /// }
-        /// // Now create snapshot with external_references.getRuntimeExternalReferencesPtr()
-        /// ```
+        /// The callbacks of this interface's template, by name, for the table that
+        /// V8 reads the snapshot by (external_references.zig): an interface whose
+        /// template the snapshot holds (interface_bindings.snapshot_templates).
+        /// Those have a constructor and operations. A template with more in it has
+        /// that here too, or V8 writes no snapshot: "Unknown external reference".
         pub fn registerExternalReferences() void {
-            const ext_refs = @import("external_references.zig");
-
-            // Set registration context for manifest tracking
-            ext_refs.setRegistrationContext(interface_name, .interface_constructor);
-
-            // Register constructor/non-constructor callback
-            if (has_constructor) {
-                ext_refs.registerCallbackRuntime(constructorCallback);
-            } else {
-                ext_refs.registerCallbackRuntime(nonConstructorCallback);
-            }
-
-            // Register property getter/setter callbacks from static CallbackStore
-            // Callbacks are stored ONCE at comptime in EagerCallbackStore
-            // and referenced from both here AND createTemplate() to ensure V8 snapshot works
-            ext_refs.setRegistrationContext(interface_name, .interface_property_getter);
-            inline for (0..eager_properties.len) |i| {
-                // Use callback from static store - SAME callback used in createTemplate()
-                const getter_cb = EagerCallbackStore.getters[i];
-                ext_refs.registerCallbackRuntime(getter_cb);
-
-                // Register setter callback if present (also from static store)
-                if (EagerCallbackStore.setters[i]) |setter_cb| {
-                    ext_refs.setRegistrationContext(interface_name, .interface_property_setter);
-                    ext_refs.registerCallbackRuntime(setter_cb);
-                    ext_refs.setRegistrationContext(interface_name, .interface_property_getter);
-                }
-            }
-
-            // Register PutForwards setter callbacks if interface has put_forwards_attributes
-            // Per WebIDL §4.3.10: [PutForwards] attributes use a special setter that
-            // forwards to a property on the attribute's value
-            if (@hasDecl(Meta, "put_forwards_attributes")) {
-                inline for (Meta.put_forwards_attributes) |pf| {
-                    const attr_name: []const u8 = pf[0];
-                    const forward_prop: []const u8 = pf[1];
-                    const PutForwardsSetter = PutForwardsSetterCallback(attr_name, forward_prop);
-                    ext_refs.registerCallbackRuntime(PutForwardsSetter.callback);
-                }
-            }
-
-            // Register method callbacks
-            // Method tuple format: { js_name, zig_call_name, arg_count }
-            ext_refs.setRegistrationContext(interface_name, .interface_method);
-            inline for (methods) |method| {
-                const zig_name: []const u8 = method[1];
-                const Callback = MethodCallback(zig_name);
-                ext_refs.registerCallbackRuntime(Callback.callback);
-            }
-
-            // Register static method callbacks
-            // Static methods are defined in Meta.static_operations or Meta.static_methods
-            // Static operation tuple format: { js_name, zig_call_name, arg_count }
-            ext_refs.setRegistrationContext(interface_name, .interface_static_method);
-            if (@hasDecl(Meta, "static_operations")) {
-                inline for (Meta.static_operations) |op| {
-                    const zig_name: []const u8 = op[1];
-                    const StaticCallback = StaticMethodCallback(zig_name);
-                    ext_refs.registerCallbackRuntime(StaticCallback.callback);
-                }
-            }
-
-            // Also check for static_methods (another name for the same thing)
-            if (@hasDecl(Meta, "static_methods")) {
-                inline for (Meta.static_methods) |op| {
-                    const zig_name: []const u8 = op[1];
-                    const StaticCallback = StaticMethodCallback(zig_name);
-                    ext_refs.registerCallbackRuntime(StaticCallback.callback);
-                }
-            }
-
-            // Static attributes: accessors of the interface object, called the
-            // way a static operation is.
-            if (@hasDecl(Meta, "static_properties")) {
-                inline for (Meta.static_properties) |prop| {
-                    const setter_name: ?[]const u8 = prop[2];
-                    ext_refs.registerCallbackRuntime(StaticMethodCallback(prop[1]).callback);
-                    if (setter_name) |s_name| ext_refs.registerCallbackRuntime(StaticMethodCallback(s_name).callback);
-                }
-            }
-
-            // Register iterator callbacks if interface has a pair iterator (a
-            // value iterator's members are Array.prototype's, not callbacks)
-            ext_refs.setRegistrationContext(interface_name, .interface_iterator);
-            if (has_pair_iterator) {
-                ext_refs.registerCallbackRuntime(entriesCallback);
-                ext_refs.registerCallbackRuntime(keysCallback);
-                ext_refs.registerCallbackRuntime(valuesCallback);
-                ext_refs.registerCallbackRuntime(forEachCallback);
-                ext_refs.registerCallbackRuntime(PairIterators.next);
-            }
-
-            // Register the setlike members' callbacks (3.7.12).
-            if (has_setlike) registerSetlikeExternalReferences();
-            // And the maplike members' (3.7.11).
-            if (has_maplike) registerMaplikeExternalReferences();
-            // And the CSS property attributes' getter, and the dashed ones' two.
-            if (has_css_property_attributes) {
-                ext_refs.registerCallbackRuntime(cssPropertyAttributeGetter);
-                ext_refs.registerCallbackRuntime(cssDashedAttributeGetter);
-                ext_refs.registerCallbackRuntime(cssDashedAttributeSetter);
-            }
-
-            // Register async iterator callbacks if interface is async iterable
-            if (@hasDecl(Meta, "async_iterable")) {
-                ext_refs.registerCallbackRuntime(asyncIteratorCallback);
-            }
-
-            // Register indexed property callbacks if interface has call_item with u32 parameter
-            // This matches the condition in createTemplate() for indexed property handler registration
-            ext_refs.setRegistrationContext(interface_name, .interface_indexed_property);
-            if (has_indexed_getter) {
-                ext_refs.registerPointer(@intFromPtr(&indexedPropertyGetter));
-                ext_refs.registerPointer(@intFromPtr(&indexedPropertySetter));
-                ext_refs.registerPointer(@intFromPtr(&indexedPropertySetterReadOnly));
-                ext_refs.registerPointer(@intFromPtr(&indexedPropertyQuery));
-                ext_refs.registerPointer(@intFromPtr(&indexedPropertyEnumerator));
-                ext_refs.registerPointer(@intFromPtr(&indexedPropertyDefiner));
-                ext_refs.registerPointer(@intFromPtr(&indexedPropertyDescriptor));
-                ext_refs.registerPointer(@intFromPtr(&indexedPropertyDeleter));
-                if (comptime list_arrays_of) |Of| {
-                    ext_refs.registerPointer(@intFromPtr(&Of.iterableToList));
-                    if (comptime Of.index_of) |index_of| ext_refs.registerPointer(@intFromPtr(index_of));
-                }
-            }
-            if (forwards_indices) {
-                ext_refs.registerPointer(@intFromPtr(&forwardedIndexGetter));
-                ext_refs.registerPointer(@intFromPtr(&forwardedIndexSetter));
-                ext_refs.registerPointer(@intFromPtr(&forwardedIndexQuery));
-                ext_refs.registerPointer(@intFromPtr(&forwardedIndexDeleter));
-                ext_refs.registerPointer(@intFromPtr(&forwardedIndexDefiner));
-                ext_refs.registerPointer(@intFromPtr(&forwardedIndexDescriptor));
-            }
-
-            // Register named property callbacks if interface has named getter
-            // This matches the condition in createTemplate() for named property handler registration
-            ext_refs.setRegistrationContext(interface_name, .interface_named_property);
-            if (has_named_getter) {
-                ext_refs.registerPointer(@intFromPtr(&namedPropertyGetter));
-                ext_refs.registerPointer(@intFromPtr(&namedPropertySetter));
-                ext_refs.registerPointer(@intFromPtr(&namedPropertySetterReadOnly));
-                ext_refs.registerPointer(@intFromPtr(&namedPropertyQuery));
-                ext_refs.registerPointer(@intFromPtr(&namedPropertyEnumerator));
-                ext_refs.registerPointer(@intFromPtr(&namedPropertyDefiner));
-                ext_refs.registerPointer(@intFromPtr(&namedPropertyDescriptor));
-                ext_refs.registerPointer(@intFromPtr(&namedPropertyDeleter));
-            }
-
-            // Register HTMLAllCollection call handler if this is HTMLAllCollection
-            // This is needed for V8 snapshots to work with undetectable objects
-            if (comptime std.mem.eql(u8, interface_name, "HTMLAllCollection")) {
-                ext_refs.registerCallbackRuntime(htmlAllCollectionCallHandler);
-            }
+            const constructor: v8.FunctionCallback = if (has_constructor) constructorCallback else nonConstructorCallback;
+            external_references.register(interface_name ++ ".constructor", @intFromPtr(constructor));
+            // A [Global] interface's members are the global object's own, made
+            // with each realm (members_on_global_object).
+            if (comptime members_on_global_object) return;
+            inline for (methods) |method| external_references.register(interface_name ++ "." ++ method[1], @intFromPtr(&MethodCallback(method[1]).callback));
         }
 
         /// Register interface as a global constructor in V8
@@ -4500,8 +4317,7 @@ pub fn V8Interface(comptime Interface: type) type {
         fn registerEagerProperties(isolate: *v8.Isolate, template: ?*v8.FunctionTemplate, instance_tmpl: *v8.ObjectTemplate, proto_tmpl: *v8.ObjectTemplate, comptime only_unforgeable: bool) void {
             // Register EAGER properties as accessors on prototype (defined upfront)
             // eager_properties is tuple array: .{ "propName", "get_propName", "set_propName" or null }
-            // IMPORTANT: Use callbacks from EagerCallbackStore - SAME callbacks registered in registerExternalReferences()
-            inline for (eager_properties, 0..) |prop, prop_idx| {
+            inline for (eager_properties) |prop| {
                 // A [Global] interface's are the global object's own instead
                 // (members_on_global_object).
                 if (comptime members_on_global_object) continue;
@@ -4518,10 +4334,6 @@ pub fn V8Interface(comptime Interface: type) type {
                 // SetAccessorProperty reads it as a Local; the template keeps its own.
                 defer v8.v8_String_Dispose(prop_name_str);
 
-                // Use callback from static store - SAME callback registered in registerExternalReferences()
-                // This ensures V8 snapshot restoration can reconnect the callback correctly
-                const getter_cb: v8.FunctionCallback = EagerCallbackStore.getters[prop_idx];
-
                 // Check if this property has [PutForwards] extended attribute
                 // Per WebIDL spec §4.3.10: setting the attribute forwards to a property on the value
                 const put_forwards_target: ?[]const u8 = comptime blk: {
@@ -4534,13 +4346,14 @@ pub fn V8Interface(comptime Interface: type) type {
                     break :blk null;
                 };
 
-                // Generate setter callback - use PutForwards setter if applicable, otherwise use stored callback
+                // The setter: [PutForwards]' own, which uses JavaScript [[Get]]/[[Set]] semantics; the attribute's; or none (read-only).
+                const setter_name: ?[]const u8 = prop[2];
                 const setter_cb: ?v8.FunctionCallback = if (put_forwards_target) |forward_prop|
-                    // Use PutForwards setter that uses JavaScript [[Get]]/[[Set]] semantics
                     PutForwardsSetterCallback(prop_name, forward_prop).callback
+                else if (setter_name) |own|
+                    makeSetterCallback(interface_name, own)
                 else
-                    // Use setter from static store (null if read-only)
-                    EagerCallbackStore.setters[prop_idx];
+                    null;
 
                 // Use SetAccessorProperty instead of SetAccessor to create visible descriptors
                 // This makes the getter/setter appear in Object.getOwnPropertyDescriptor.
@@ -4551,7 +4364,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     if (unforgeable) instance_tmpl else proto_tmpl,
                     prop_name_str,
                     template,
-                    getter_cb,
+                    Getter.callback,
                     comptime .{
                         .accepts_any_receiver = acceptsAnyReceiver(prop_name, .getter),
                         .signed = Getter.signed,
@@ -5091,6 +4904,7 @@ pub fn V8Interface(comptime Interface: type) type {
         fn MethodCallback(comptime zig_name: []const u8) type {
             return struct {
                 fn callback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+                    if (comptime external_references.names_only) external_references.called(@src());
                     // Lane lean1 (GitHub #621): a simple node operation on a
                     // node's own wrapper (binding_plumbing, "The lean member
                     // path"); any other receiver runs the generic callback.
@@ -5223,9 +5037,29 @@ pub fn V8Interface(comptime Interface: type) type {
                 const of_global = stepless and is_global_interface;
 
                 /// None of the generic callback's own steps, but what it asks of a global.
+                /// It asks nothing of `plumbing`, which has the operation's functions in it:
+                /// whether a function is `signed` is asked where there are none
+                /// (external_references.names_only).
                 const stepless = !std.mem.startsWith(u8, zig_name, "call_static_") and
-                    !plumbing.returns_promise and !plumbing.checks_receiver and
-                    plumbing.forward_overload == null and plumbing.window_access == null and !runs_default_to_json;
+                    !returns_promise and !checks_receiver and
+                    overloadSetFor(zig_name) == null and window_access == null and !runs_default_to_json;
+
+                const returns_promise = returnsPromise(Interface, zig_name);
+                const window_access = windowAccessOfOperation(zig_name);
+
+                /// WebIDL operation 2.1.2.2 / HTML 7.2.1.1. Location's
+                /// Proxy needs an explicit check; promise-returning
+                /// members keep this inside rejectOnThrow. Cross-origin
+                /// replace is allowed by the same table that configures
+                /// V8's checks.
+                const checks_receiver = bindingChecksReceiver(zig_name) or location_checks_receiver: {
+                    if (!std.mem.eql(u8, interface_name, "Location")) break :location_checks_receiver false;
+                    for (methods) |method| {
+                        if (std.mem.eql(u8, method[1], zig_name))
+                            break :location_checks_receiver !acceptsAnyReceiver(method[0], .operation);
+                    }
+                    break :location_checks_receiver true;
+                };
 
                 /// Whether the operation takes a variadic argument (`isVariadicParam`).
                 const has_variadic_param = blk: {
@@ -5243,21 +5077,9 @@ pub fn V8Interface(comptime Interface: type) type {
                     .operation_name = for ([_][]const u8{ "call_static_", "get_static_", "set_static_", "call_" }) |prefix| {
                         if (std.mem.startsWith(u8, zig_name, prefix)) break zig_name[prefix.len..];
                     } else zig_name,
-                    .returns_promise = returnsPromise(Interface, zig_name),
+                    .returns_promise = returns_promise,
                     .ce_reactions = dispatchRunsCEReactions(Interface, zig_name),
-                    // WebIDL operation 2.1.2.2 / HTML 7.2.1.1. Location's
-                    // Proxy needs an explicit check; promise-returning
-                    // members keep this inside rejectOnThrow. Cross-origin
-                    // replace is allowed by the same table that configures
-                    // V8's checks.
-                    .checks_receiver = bindingChecksReceiver(zig_name) or location_checks_receiver: {
-                        if (!std.mem.eql(u8, interface_name, "Location")) break :location_checks_receiver false;
-                        for (methods) |method| {
-                            if (std.mem.eql(u8, method[1], zig_name))
-                                break :location_checks_receiver !acceptsAnyReceiver(method[0], .operation);
-                        }
-                        break :location_checks_receiver true;
-                    },
+                    .checks_receiver = checks_receiver,
                     .forward_overload = if (overloadSetFor(zig_name) != null) forward else null,
                     // Whether converting an argument may make the engine
                     // keep the context (`typeRetainsContext`, an ALLOWLIST:
@@ -5275,7 +5097,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     .required_arguments = requiredArguments(zig_name),
                     .implements = implementsOperationInterface,
                     .invoke = if (runs_default_to_json) defaultToJson else invoke,
-                    .window_access = windowAccessOfOperation(zig_name),
+                    .window_access = window_access,
                 };
 
                 /// A [Default] toJSON this interface declares: WebIDL
@@ -5864,13 +5686,13 @@ pub fn V8Interface(comptime Interface: type) type {
                     result_owned.* = true;
                     return @ptrCast(held_objects.make(isolate, prepared, of) orelse return null);
                 },
-                .instance => |made| return binding_plumbing.finishOperation(anyerror!*runtime.Instance, false, raw_info, instance, made, allocator, isolate, frame, result_owned, comptime returnsNewObject(Interface, modes.fn_name)),
+                .instance => |made| return binding_plumbing.finishOperation(anyerror!*runtime.Instance, false, raw_info, instance, made, allocator, isolate, frame, result_owned, comptime returnsNewObject(Interface, modes.fn_name), .value),
             };
 
             // The result's cleanup and conversion depend on its type alone:
             // binding_plumbing.finishOperation, shared by every operation
             // that returns a `ReturnType`.
-            return binding_plumbing.finishOperation(ReturnType, comptime returnsByteString(Interface, modes.fn_name), raw_info, instance, zig_result, allocator, isolate, frame, result_owned, comptime returnsNewObject(Interface, modes.fn_name));
+            return binding_plumbing.finishOperation(ReturnType, comptime returnsByteString(Interface, modes.fn_name), raw_info, instance, zig_result, allocator, isolate, frame, result_owned, comptime returnsNewObject(Interface, modes.fn_name), comptime madeResult(Interface, modes.fn_name));
         }
 
         /// Register a method on the prototype template using generated callback:
@@ -5901,6 +5723,7 @@ pub fn V8Interface(comptime Interface: type) type {
         /// Uses comptime reflection to parse constructor arguments and call
         /// the appropriate Interface.call_constructor() with converted arguments.
         fn constructorCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+            if (comptime external_references.names_only) external_references.called(@src());
             if (comptime stateless_number != 0) if (stateless_objects.construct(Interface, info)) return;
             if (comptime of_numbers) if (number_objects.construct(Interface, info)) return;
             if (comptime has_direct_constructor) if (direct_members.construct(Interface, Interface.direct_constructor, info)) return;
@@ -6038,6 +5861,7 @@ pub fn V8Interface(comptime Interface: type) type {
         /// Per WebIDL spec §3.12 (Legacy callback interface objects):
         /// - Must throw TypeError, NOT a generic Error
         fn nonConstructorCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+            if (comptime external_references.names_only) external_references.called(@src());
             binding_plumbing.notConstructible(info, name);
         }
 
@@ -6173,6 +5997,7 @@ pub fn V8Interface(comptime Interface: type) type {
             index: u32,
             info: *const v8.PropertyCallbackInfo,
         ) callconv(.c) v8.Intercepted {
+            if (comptime external_references.names_only) external_references.called(@src());
             // Only compile this function body if Interface has an indexed getter
             if (comptime !has_indexed_getter) {
                 // No indexed getter - just return to let V8 handle lookup
@@ -6357,6 +6182,7 @@ pub fn V8Interface(comptime Interface: type) type {
         fn indexedPropertyEnumerator(
             info: *const v8.PropertyCallbackInfo,
         ) callconv(.c) void {
+            if (comptime external_references.names_only) external_references.called(@src());
             // Only compile this function body if Interface has get_length
             if (comptime !exposes(Interface, "get_length")) {
                 // No length property - can't enumerate
@@ -6444,6 +6270,7 @@ pub fn V8Interface(comptime Interface: type) type {
             index: u32,
             info: *const v8.PropertyCallbackInfo,
         ) callconv(.c) v8.Intercepted {
+            if (comptime external_references.names_only) external_references.called(@src());
             // Only compile if Interface has an indexed getter and get_length
             if (comptime !has_indexed_getter or !exposes(Interface, "get_length")) {
                 return .kNo;
@@ -6503,6 +6330,7 @@ pub fn V8Interface(comptime Interface: type) type {
             index: u32,
             info: *const v8.PropertyCallbackInfo,
         ) callconv(.c) v8.Intercepted {
+            if (comptime external_references.names_only) external_references.called(@src());
             // Only compile if Interface has an indexed getter and get_length
             if (comptime !has_indexed_getter or !exposes(Interface, "get_length")) {
                 return .kNo;
@@ -6645,6 +6473,7 @@ pub fn V8Interface(comptime Interface: type) type {
             index: u32,
             info: *const v8.PropertyCallbackInfo,
         ) callconv(.c) v8.Intercepted {
+            if (comptime external_references.names_only) external_references.called(@src());
             if (comptime !has_indexed_getter or !exposes(Interface, "get_length")) return .kNo;
             const instance = instanceOf(holderPointer(info)) orelse return .kNo;
             const length = Interface.get_length(instance) catch return .kNo;
@@ -6668,6 +6497,7 @@ pub fn V8Interface(comptime Interface: type) type {
             value: *v8.Value,
             info: *const v8.PropertyCallbackInfo,
         ) callconv(.c) v8.Intercepted {
+            if (comptime external_references.names_only) external_references.called(@src());
             _ = value;
 
             // Only compile if Interface has an indexed getter
@@ -6737,6 +6567,7 @@ pub fn V8Interface(comptime Interface: type) type {
             value: *v8.Value,
             info: *const v8.PropertyCallbackInfo,
         ) callconv(.c) v8.Intercepted {
+            if (comptime external_references.names_only) external_references.called(@src());
             // Only compile if Interface has indexed setter
             if (comptime !has_indexed_setter) {
                 return .kNo;
@@ -6843,6 +6674,7 @@ pub fn V8Interface(comptime Interface: type) type {
             desc: *const v8.PropertyDescriptor,
             info: *const v8.PropertyCallbackInfoBoolean,
         ) callconv(.c) v8.Intercepted {
+            if (comptime external_references.names_only) external_references.called(@src());
             const isolate = info.getIsolate();
             // The current context is acquired below, only where a value is
             // converted: it is a fresh Global of the callee's realm per call,
@@ -8611,17 +8443,6 @@ pub fn V8Interface(comptime Interface: type) type {
             }
         }
 
-        fn registerSetlikeExternalReferences() void {
-            const ext_refs = @import("external_references.zig");
-            inline for (.{
-                setlikeSizeCallback,   setlikeHasCallback,     setlikeForEachCallback,
-                setlikeValuesCallback, setlikeEntriesCallback, SetIterators.next,
-            }) |callback| ext_refs.registerCallbackRuntime(callback);
-            if (comptime !(Meta.setlike.readonly or declaresOperation("add"))) ext_refs.registerCallbackRuntime(setlikeAddCallback);
-            if (comptime !(Meta.setlike.readonly or declaresOperation("delete"))) ext_refs.registerCallbackRuntime(setlikeDeleteCallback);
-            if (comptime !(Meta.setlike.readonly or declaresOperation("clear"))) ext_refs.registerCallbackRuntime(setlikeClearCallback);
-        }
-
         // ====================================================================
         // WebIDL 3.7.11 maplike declarations
         // ====================================================================
@@ -8835,18 +8656,6 @@ pub fn V8Interface(comptime Interface: type) type {
                     defineIterationMethod(context, proto, member.name, member.cb, member.length);
                 }
             }
-        }
-
-        fn registerMaplikeExternalReferences() void {
-            const ext_refs = @import("external_references.zig");
-            inline for (.{
-                maplikeSizeCallback,    maplikeGetCallback,     maplikeHasCallback,
-                maplikeForEachCallback, maplikeEntriesCallback, maplikeKeysCallback,
-                maplikeValuesCallback,  MapIterators.next,
-            }) |callback| ext_refs.registerCallbackRuntime(callback);
-            if (comptime !(Meta.maplike.readonly or declaresOperation("set"))) ext_refs.registerCallbackRuntime(maplikeSetCallback);
-            if (comptime !(Meta.maplike.readonly or declaresOperation("delete"))) ext_refs.registerCallbackRuntime(maplikeDeleteCallback);
-            if (comptime !(Meta.maplike.readonly or declaresOperation("clear"))) ext_refs.registerCallbackRuntime(maplikeClearCallback);
         }
 
         // ====================================================================

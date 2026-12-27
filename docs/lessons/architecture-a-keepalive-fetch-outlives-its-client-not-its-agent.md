@@ -3,6 +3,8 @@
 **Date**: 2026-10-27
 **Lesson**: A request that must survive its document is not given a longer-lived client. Its client is taken away (it is KEPT), and it runs on the agent's network side until it is over, it hits a time bound, or the agent ends.
 
+**Status** (2026-12-26, GitHub #1636): a worker's agent goes with the worker, and what "ends with the agent" lost there was the report that a worker sends as it closes itself. Firefox 162 and Safari 27.3 deliver every one; Chrome 160 loses some. So a worker's kept fetches go on with its Browser's window agent now (src/fetch/algorithms/left_fetches.zig), with the port in which the network thread lists their news, and end only where no window agent is left. A window agent's own still end with it: its end is the Browser's.
+
 **Why**: Fetch 2.4 "when a fetch group is terminated" step 1 terminates only the records whose request's keepalive is false. A beacon, a `fetch({keepalive: true})` and fetchLater()'s deferred sends must reach the network after their realm retires. Everything that ties a fetch to its document hangs off its client: the promise, the observers, the CSP, timing and SRI reporters, the traversable for prompts.
 
 **What Happened**: Lane keepalive (2026-10-10) built `dom.keepalive_fetch` and deliberately terminated its dispatches when the realm retired. The handoff gave the reason that the request's reporters "name the global unguarded", and the proposed fix was an agent-level owner plus Guarded reporters in the request. Lane keepalive2 read the code first and found two things:

@@ -1,0 +1,29 @@
+the source has both | 88px 31px auto 88 / 31
+a width alone | 88px auto auto
+a height alone | auto 31px auto
+neither | 25px 25px auto 25 / 25
+the image has none | 88px 31px auto 88 / 31
+percentages | 50% 100% auto 25 / 25
+one percentage | 50% 31px auto 25 / 25
+one that is no number | 25px 31px auto 25 / 25
+what stands behind a number | 88px 31.5px auto 88 / 31.5
+nothing | 0px 0px auto 0 / 0
+the second is chosen | 88px 31px auto 88 / 31
+the first is chosen, and has none | 25px 25px auto 25 / 25
+a type that nobody knows | 25px 25px auto 25 / 25
+no address | 25px 25px auto 25 / 25
+an empty one | 25px 25px auto 25 / 25
+behind the image | 25px 25px auto 25 / 25
+in a span | 25px 25px auto 25 / 25
+behind another image | 88px 31px auto 88 / 31 | 88px 31px auto 88 / 31
+its numbers change | 88px 31px auto 88 / 31 | 60px 31px auto 60 / 31 | 60px 30px auto 60 / 30 | auto 30px auto | 25px 25px auto 25 / 25 | 5px auto auto
+the image's change | 88px 31px auto 88 / 31 | 88px 31px auto 88 / 31 | 77px 25px auto 77 / 25 | 78px 25px auto 78 / 25
+it goes, and comes back | 88px 31px auto 88 / 31 | 25px 25px auto 25 / 25 | 88px 31px auto 88 / 31 | 25px 25px auto 25 / 25 | 88px 31px auto 88 / 31
+another one comes before it | 88px 31px auto 88 / 31 | 5px 31px auto 5 / 31 | 88px 31px auto 88 / 31
+it is not chosen any more | 88px 31px auto 88 / 31 | 25px 25px auto 25 / 25 | 88px 31px auto 88 / 31 | 25px 25px auto 25 / 25 | 88px 31px auto 88 / 31 | 25px 25px auto 25 / 25 | 88px 31px auto 88 / 31
+the image goes to another picture | 88px 31px auto 88 / 31 | 7px 9px auto 7 / 9 | 88px 31px auto 88 / 31 | 25px 25px auto 25 / 25 | 88px 31px auto 88 / 31
+the whole picture moves | 88px 31px auto 88 / 31 | 88px 31px auto 88 / 31 | 88px 31px auto 88 / 31 | 88px 31px auto 88 / 31
+in a shadow tree | 25px 25px auto 25 / 25 | 88px 31px auto 88 / 31 | 5px 31px auto 5 / 31
+side by side | 88px 31px auto 88 / 31 | 60px 30px auto 60 / 30 | 25px 25px auto 25 / 25
+a rule of the page | 10px 31px auto 88 / 31 | 10px 30px auto 60 / 30 | 10px 25px auto 25 / 25
+a box | 88 by 31 | 176 by 62

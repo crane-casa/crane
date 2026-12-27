@@ -1,6 +1,7 @@
 # Spec Compliance: A WebDriver remote end accepts only the permission names its own browser keeps a state for
 
 **Date**: 2026-12-07
+**Status** (2026-12-26, GitHub #1679): the takeaway stands; Crane's two lists are one now. permissions.query answers for the clipboard's two names, as Chrome does, with the state that a read and a write go by ([ruling cmds1-41]; docs/deviations.md), and `setPermissionName` is `query.supportedName`. Point 3 of the fix no longer describes Crane.
 **Lesson**: Before writing "browser X's WebDriver accepts name N", read that remote end's set-permission path: each one accepts only the names it maps to a permission it implements, and the three browsers' lists differ.
 
 **Why**: Permissions B.1.1 "Set Permission" step 4 converts the descriptor to the "permission descriptor type matching" its name, and which names have a descriptor type is left to each implementation. A remote end's list is therefore the list of permissions its own browser keeps, not a spec list.

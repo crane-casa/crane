@@ -89,8 +89,12 @@ pub const cross_origin = @import("cross_origin.zig");
 // pub const bindings = @import("v8/bindings.zig");
 pub const interface_bindings = @import("interface_bindings.zig");
 
-/// External references registry for V8 snapshots
+/// The callbacks that Crane's snapshot names, in their places.
 pub const external_references = @import("external_references.zig");
+
+/// Makes Crane's snapshot: for the build's generator (snapshot_generator.zig), and
+/// for tests/v8, which makes it once more and compares.
+pub const snapshot_maker = @import("snapshot_maker.zig");
 
 /// V8 Event Loop Integration
 pub const event_loop_mod = @import("event_loop.zig");
@@ -146,6 +150,7 @@ pub const cleanupTemplateStorage = isolate_templates.cleanupTemplateStorage;
 
 /// [external_memory]: the host's native memory reported to the isolate.
 pub const external_memory = @import("external_memory.zig");
+pub const young_rounds = @import("young_rounds.zig");
 /// Crane's in-sandbox allocator: the memory behind ArrayBuffers and V8's own
 /// in-sandbox blocks, in place of V8's default (lane ab1).
 pub const sandbox_allocator = @import("sandbox_allocator.zig");
@@ -168,6 +173,7 @@ pub const navigation_collection = @import("navigation_collection.zig");
 /// The wrappers that no collection has seen, a build option of this adapter
 /// (-Dv8-young-objects): whether this build has them, for the tests.
 pub const young_objects = @import("young_objects.zig");
+pub const young_nodes = @import("young_nodes.zig");
 
 // What V8's inspector says, as JSON text (GitHub #845).
 pub const inspector_json = @import("inspector_json.zig");
@@ -291,6 +297,9 @@ pub const serializable_objects = @import("serializable_objects.zig");
 /// Agents and their host hooks; the code generation checks' reading of
 /// V8's source (stringCompilationOf).
 pub const protocol_agents = @import("protocol_agents.zig");
+/// Window realms: tests/v8 asks what an end is told where it is asked
+/// (`endingOf`).
+pub const protocol_realms = @import("protocol_realms.zig");
 pub const record_pool = @import("record_pool.zig");
 pub const protocol_script_stream = @import("protocol_script_stream.zig");
 /// The agent's node wrappers (the wrapper redesign); tests/v8 runs a realm's

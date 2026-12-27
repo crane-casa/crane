@@ -56,6 +56,7 @@
 const std = @import("std");
 const sorting = @import("sorting");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const builtin = @import("builtin");
 const runtime_options = @import("runtime_options");
 const platform = @import("platform");
@@ -266,12 +267,12 @@ pub const NodeParts = struct {
     }
 
     /// Where the State lies of the node whose Instance is at `place`.
-    pub inline fn stateOf(parts: NodeParts, place: *align(classes.natural_alignment) const anyopaque) [*]align(classes.natural_alignment) u8 {
+    pub fn stateOf(parts: NodeParts, place: *align(classes.natural_alignment) const anyopaque) callconv(hot) [*]align(classes.natural_alignment) u8 {
         return parts.stateOfSlot(place, @intFromPtr(place) % span_bytes / instance_slot_bytes);
     }
 
     /// The same, for a caller that knows the number of its slot.
-    pub inline fn stateOfSlot(parts: NodeParts, place: *align(classes.natural_alignment) const anyopaque, slot: usize) [*]align(classes.natural_alignment) u8 {
+    pub fn stateOfSlot(parts: NodeParts, place: *align(classes.natural_alignment) const anyopaque, slot: usize) callconv(hot) [*]align(classes.natural_alignment) u8 {
         const sixteens: [*]align(classes.natural_alignment) Sixteen = @ptrCast(@constCast(place));
         return @ptrCast(sixteens + (parts.first +% slot *% @as(usize, @bitCast(@as(isize, parts.more)))));
     }
@@ -296,7 +297,7 @@ pub const NodeParts = struct {
 
 /// Where the State lies of a node whose Instance is, or will be, at `place`: a `StateType`, known when Crane is
 /// compiled. A few instructions of arithmetic, and nothing read.
-pub inline fn nodeStateAt(comptime StateType: type, place: *align(classes.natural_alignment) const anyopaque) *align(classes.natural_alignment) [@sizeOf(StateType)]u8 {
+pub fn nodeStateAt(comptime StateType: type, place: *align(classes.natural_alignment) const anyopaque) callconv(hot) *align(classes.natural_alignment) [@sizeOf(StateType)]u8 {
     return @ptrCast((comptime NodeParts.ofState(@sizeOf(StateType), @alignOf(StateType))).stateOf(place));
 }
 
@@ -1296,7 +1297,7 @@ const Allocated = struct {
     bit: u64,
 
     /// Slot `slot`'s, or null when it is not allocated.
-    inline fn of(map: *[map_words]u64, slot: usize) ?Allocated {
+    fn of(map: *[map_words]u64, slot: usize) callconv(hot) ?Allocated {
         comptime std.debug.assert(@backingInt(SlotState.allocated) == 1);
         const word = &map[slot / 32];
         const bit = @as(u64, 1) << @as(u6, @truncate(slot *% 2));
@@ -1639,7 +1640,7 @@ pub const Engine = struct {
         self.alloc_observer = observer;
     }
 
-    inline fn noteAlloc(self: *const Engine, pid: PartitionId, size: usize, address: usize) void {
+    fn noteAlloc(self: *const Engine, pid: PartitionId, size: usize, address: usize) callconv(hot) void {
         if (comptime !alloc_log_compiled) return;
         if (self.alloc_observer) |obs| obs.on_alloc(obs.context, pid, size, address);
     }
@@ -1673,7 +1674,7 @@ pub const Engine = struct {
     }
 
     /// `heap`'s engine. Only after `init`.
-    pub inline fn of(heap: *BrowserHeap) *Engine {
+    pub fn of(heap: *BrowserHeap) callconv(hot) *Engine {
         const engine: *Engine = @ptrFromInt(@intFromPtr(heap) + engine_offset);
         if (builtin.mode == .debug and engine.magic != magic_value) @panic("heap.Engine.of: a heap whose engine was not started");
         return engine;
@@ -2488,7 +2489,7 @@ pub const Engine = struct {
     }
 
     /// Whether a freed node's block reads zero as its free left it: its Instance and its State, not its stamp.
-    inline fn nodeReadsZero(comptime state_bytes: usize, slot: [*]align(16) const u8, state: [*]align(16) const u8) bool {
+    fn nodeReadsZero(comptime state_bytes: usize, slot: [*]align(16) const u8, state: [*]align(16) const u8) callconv(hot) bool {
         return zeroSized(instance_fill_bytes, slot) and zeroSized(state_bytes, state);
     }
 
@@ -2775,7 +2776,7 @@ pub const Engine = struct {
     /// Whether the `size` bytes at `block` are 0, for a size known at compile
     /// time: one load and one OR a 16 bytes, one comparison (lane parse2,
     /// GitHub #735: 13 instructions for 112 bytes, 5 for an Instance).
-    inline fn zeroSized(comptime size: usize, block: [*]align(16) const u8) bool {
+    fn zeroSized(comptime size: usize, block: [*]align(16) const u8) callconv(hot) bool {
         if (size % 8 != 0 or size > 512) return isZero(block[0..size]);
         const words: [*]const u64 = @ptrCast(block);
         if (size <= 32) {
@@ -4239,7 +4240,7 @@ pub const Engine = struct {
     /// its stamp, which the caller writes. `reads_zero`: as its heap says
     /// (`freesToZero`). Its heap is found by its address when there is something
     /// to say.
-    pub inline fn wakeNode(comptime state_bytes: usize, slot: *align(16) [instance_slot_bytes]u8, state: *align(16) [state_bytes]u8, reads_zero: bool) void {
+    pub fn wakeNode(comptime state_bytes: usize, slot: *align(16) [instance_slot_bytes]u8, state: *align(16) [state_bytes]u8, reads_zero: bool) callconv(hot) void {
         if (builtin.mode == .debug) invariant.assert(reads_zero == of(browser_heap.heapOf(slot)).freesToZero(), @src());
         if (!reads_zero or !nodeReadsZero(state_bytes, slot, state)) {
             @branchHint(.unlikely);

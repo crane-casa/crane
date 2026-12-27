@@ -1,9 +1,9 @@
 //! Realms whose new wrappers have all that stands beside one from the moment they are made: an anchor on the C++ heap, its entry in V8's
 //! pointer table, and the handle that their interface's are held by.
 //!
-//! A wrapper gets the three one after another, each when something needs it, and most die before (engines/v8/young_objects.zig). In a
-//! Browser that has an isolated world every one has them from the start, and in a build with -Dv8-young-objects=false. A test that pins how
-//! the three are made, taken back and used again asks a realm like those.
+//! A wrapper gets the three one after another, each when something needs it, and most die before (engines/v8/young_objects.zig). In a build
+//! with -Dv8-young-objects=false every one has them from the start. A test that pins how the three are made, taken back and used again asks
+//! for a realm as that build's are.
 //!
 //! A helper, not a test file: the suite's root takes `*_test.zig` only.
 

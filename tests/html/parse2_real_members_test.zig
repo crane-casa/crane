@@ -190,6 +190,18 @@ const css_parser = [_]Row{
     .{ "[() => new CSSParserAtRule('a', [], ['b']), () => new CSSParserDeclaration('a', [new CSSParserBlock('()', [])]), () => new CSSParserFunction('a', [['b']])].map(refused).join()", "TypeError,TypeError,TypeError" },
 };
 
+const exceptions = [_]Row{
+    // Media Capture and Streams 9.1, FedCM 3.5.
+    .{ "(() => { const e = new OverconstrainedError('width', 'There is none so wide.'); return [e.name, e.message, e.constraint, e.code, e instanceof DOMException].join('|'); })()", "OverconstrainedError|There is none so wide.|width|0|true" },
+    .{ "(() => { const e = new OverconstrainedError(''); return [e.name, e.message, e.constraint].join('|'); })()", "OverconstrainedError||" },
+    .{ "(() => { const e = new IdentityCredentialError('no', { error: 'access_denied', url: 'https://idp.test/why' }); return [e.name, e.message, e.error, e.url, e.code, e instanceof DOMException].join('|'); })()", "IdentityCredentialError|no|access_denied|https://idp.test/why|0|true" },
+    .{ "(() => { const e = new IdentityCredentialError(); return [e.message, e.error, e.url].join('|'); })()", "||" },
+    .{ "members(new InputDeviceCapabilities({ firesTouchEvents: 1 }))", "firesTouchEvents=true pointerMovementScrolls=false" },
+    .{ "members(new InputDeviceCapabilities())", "firesTouchEvents=false pointerMovementScrolls=false" },
+    // Web Animations 2 6.2: "for a monotonic timeline the duration is unresolved", and 100% for one that goes by how far something is scrolled.
+    .{ "[document.timeline, new DocumentTimeline(), new ScrollTimeline(), new ViewTimeline({ subject: document.body }), new PointerTimeline()].map((t) => String(t.duration)).join()", "null,null,100%,100%,100%" },
+};
+
 const bluetooth = [_]Row{
     .{ "(() => { const f = new BluetoothLEScanFilter({ name: 'a', namePrefix: '' }); return f.name + '|' + f.namePrefix; })()", "a|" },
     .{ "new BluetoothLEScanFilter({ namePrefix: 'b' }).name", "null" },
@@ -246,6 +258,10 @@ fn cssParser() !void {
     try expectRows(&css_parser);
 }
 
+fn exceptionsAndSmall() !void {
+    try expectRows(&exceptions);
+}
+
 fn bluetoothFilter() !void {
     try expectRows(&bluetooth);
 }
@@ -280,4 +296,8 @@ test "parse2_real_members: a rule, a declaration, a block and a function of the 
 
 test "parse2_real_members: a Bluetooth scan's filter has the names it was made with" {
     try helpers.onFreshThread(bluetoothFilter);
+}
+
+test "parse2_real_members: two kinds of DOMException, an input device and the length of a timeline are what they were made with" {
+    try helpers.onFreshThread(exceptionsAndSmall);
 }

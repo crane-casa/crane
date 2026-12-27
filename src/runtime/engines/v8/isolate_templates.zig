@@ -26,6 +26,7 @@
 //! tests/v8/agent_templates_isolation_test.zig).
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const v8 = @import("ffi.zig");
 const builtin = @import("builtin");
 const runtime = @import("runtime");
@@ -429,6 +430,13 @@ pub const IsolateTemplates = struct {
     /// The names of the agent's objects that no collection has seen
     /// (young_objects.zig).
     young: @import("young_objects.zig").Names = .{},
+    /// What the agent's collections were worth, its own and those that it
+    /// asked for (young_rounds.zig).
+    young_pace: @import("young_rounds.zig").Pace = .{},
+    /// What its objects that are no nodes hold which were made since the last
+    /// collection: a word of its isolate's record, BORROWED for the isolate's
+    /// life.
+    young_others: *const usize = &@import("young_rounds.zig").none_counted,
 
     /// Initialize isolate-local template storage
     pub fn init(allocator: std.mem.Allocator) IsolateTemplates {
@@ -515,6 +523,7 @@ pub fn getOrCreateTemplateStorage(
     const storage = try allocator.create(IsolateTemplates);
     storage.* = IsolateTemplates.init(allocator);
     v8.v8_Isolate_SetData(isolate, TEMPLATE_SLOT, storage);
+    @import("young_rounds.zig").install(isolate, storage);
     return storage;
 }
 
@@ -530,7 +539,7 @@ pub fn storageFor(isolate: *v8.Isolate) ?*IsolateTemplates {
 }
 
 /// Get template storage for an isolate (returns null if not initialized)
-pub inline fn getTemplateStorage(isolate: *v8.Isolate) ?*IsolateTemplates {
+pub fn getTemplateStorage(isolate: *v8.Isolate) callconv(hot) ?*IsolateTemplates {
     // The word read as what it is (this file alone writes it): a cast of its
     // value would test its alignment at every call.
     const word: ?*anyopaque = v8.v8_layout.isolateData(isolate, TEMPLATE_SLOT);
@@ -555,6 +564,7 @@ fn endStorage(isolate: *v8.Isolate, dispose: bool) void {
     const storage = getTemplateStorage(isolate) orelse return;
     // Its isolate's collections ask it no more: a worker's agent lives past its realm, which ends this.
     @import("young_objects.zig").uninstall(isolate);
+    @import("young_rounds.zig").uninstall(isolate);
     v8.v8_Isolate_SetData(isolate, TEMPLATE_SLOT, null);
     // The storage's own allocator: the isolate's agent allocator it was made
     // with (`storageFor`).

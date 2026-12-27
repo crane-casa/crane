@@ -97,7 +97,7 @@ pub fn get_cssText(instance: *runtime.Instance) anyerror!typedefs.CSSOMString {
     return runtime.DOMString.initOwned(try rule.serialize(instance.ctx.allocator));
 }
 
-/// Setter for cssText: "On setting the cssText attribute must do nothing."
+// spec: "On setting the cssText attribute must do nothing" (CSSOM 6.4.2).
 pub fn set_cssText(instance: *runtime.Instance, value: typedefs.CSSOMString) anyerror!void {
     _ = instance;
     _ = value;

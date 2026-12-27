@@ -1,6 +1,7 @@
 # Architecture: A process-wide default that is handed out as a copy can answer for who asks
 
 **Date**: 2026-12-24
+**Status** (2026-12-26, lane cmds1): a plain value is no wall either, where each instance keeps a copy of it that can be written: V8 has a setter for one isolate's locale ([lesson](architecture-a-value-that-each-instance-keeps-a-copy-of-is-set-at-the-copy.md)). What this lesson describes is for a value that every reader fetches anew. The file is v8_wrapper.cpp still; system_time_zone.zig is tab_region.zig now.
 **Lesson**: ICU has one default time zone for the process, and V8 reads it for every isolate. It gives it out as `DEFAULT_ZONE->clone()`, so a default whose `clone()` looks at who is asking is one for each isolate, with neither library changed.
 
 **Why**: A library's process-wide default looks like a wall: "set it, and every instance has it", which is how Blink uses this one, with a process for each client's pages. What matters is how the default leaves the library. Where it is a value - a locale's name, a flag - the wall is there. Where it is an object of a class that the embedder may extend, and it is copied or called for every reader, the object is the hook that the API does not offer. ICU's `TimeZone` is such a class, `adoptDefault` takes any of them, and V8 asks on the isolate's own thread with the isolate entered.

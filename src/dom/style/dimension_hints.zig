@@ -9,16 +9,15 @@
 //! declaration block at the presentational hint origin, cached on the
 //! element's style state the way font_hints.zig caches the font element's.
 //!
-//! - 15.3.2 The page: the body's margin-top/bottom from marginheight, else
-//!   topmargin/bottommargin; margin-left/right from marginwidth, else
-//!   leftmargin/rightmargin - the first that exists, as a pixel length. The
-//!   8px default is html.css's `body { margin: 8px }`, as Chrome's, Firefox's
-//!   and Safari's UA sheets put it (Blink's html.css and
+//! - 15.3.2 The page: the body's margins (`bodyMargins`), above and below from
+//!   its marginheight, its topmargin or the marginheight of the frame that it is
+//!   in, and at the sides from marginwidth, leftmargin or the frame's
+//!   marginwidth (`takeFrameOf`), as a pixel length. The 8px default is
+//!   html.css's `body { margin: 8px }`, as Chrome's, Firefox's and Safari's UA
+//!   sheets put it (Blink's html.css and
 //!   HTMLBodyElement::CollectStyleForPresentationAttribute; read for the
-//!   rule). The container frame's marginheight/marginwidth are not read
-//!   (APPROXIMATION: a frame's attribute styling another document). Its
-//!   bgcolor and text as background-color and color. Its link, vlink and
-//!   alink are no style of its own but the document's LinkText, VisitedText
+//!   rule). Its bgcolor and text as background-color and color. Its link, vlink
+//!   and alink are no style of its own but the document's LinkText, VisitedText
 //!   and ActiveText (`linkColors`).
 //! - 15.3.8 Tables: table cellspacing (border-spacing), cellpadding (the
 //!   padding of its td and th cells: #238), height, width (ignoring zero) and
@@ -36,9 +35,9 @@
 //!   that width); width and height of img, embed, iframe, object, video,
 //!   input type=image and marquee; the aspect ratio from width and height of
 //!   img, video and input type=image (dimension rules) and canvas (integers).
-//!   An img's "dimension attribute source" is taken to be the img itself
-//!   (APPROXIMATION: a picture's selected source with its own width and
-//!   height is not read).
+//!   An img's width and height are those of its "dimension attribute source":
+//!   the source of its picture that names its image, where that has one of the
+//!   two, and else the img itself (`takeSourceOf`).
 
 const std = @import("std");
 const invariant = @import("invariant");
@@ -49,6 +48,9 @@ const runtime = @import("runtime");
 const instance_bridge = @import("../instance_bridge.zig");
 const NodeBase = @import("../node_base.zig").NodeBase;
 const element_data = @import("../element_data.zig");
+const interfaces = @import("interfaces");
+const navigable_container = @import("../navigable_container.zig");
+const image_sources = @import("../image_sources.zig");
 const font_hints = @import("font_hints.zig");
 const reflection = @import("../reflection.zig");
 
@@ -67,9 +69,7 @@ pub const Name = enum(u8) {
     marginheight,
     marginwidth,
     topmargin,
-    bottommargin,
     leftmargin,
-    rightmargin,
     frameborder,
     type,
     bgcolor,
@@ -79,16 +79,19 @@ pub const Name = enum(u8) {
     rules,
     frame,
     /// Not the element's own: a td's or th's table's cellpadding, border,
-    /// rules and bordercolor (`takeTableOf`).
+    /// rules and bordercolor (`takeTableOf`), and a body's frame's marginheight
+    /// and marginwidth (`takeFrameOf`).
     table_cellpadding,
     table_border,
     table_rules,
     table_bordercolor,
+    frame_marginheight,
+    frame_marginwidth,
 
     /// Whether it is the name of an attribute of the element itself.
     fn isOwn(self: Name) bool {
         return switch (self) {
-            .table_cellpadding, .table_border, .table_rules, .table_bordercolor => false,
+            .table_cellpadding, .table_border, .table_rules, .table_bordercolor, .frame_marginheight, .frame_marginwidth => false,
             else => true,
         };
     }
@@ -143,6 +146,34 @@ pub const Attributes = struct {
         const border = data.findValue(null, "border") orelse return;
         self.set(.table_border, border);
         self.set(.table_rules, data.findValue(null, "rules"));
+    }
+
+    /// What the image `node`, `image`, has from the source of its picture that is its *dimension attribute source* (HTML 4.8.4.3.9
+    /// "update the source set", step 5.12): the width and the height of that alone, none of the image's own. (Chrome 160, Firefox 162
+    /// and Safari 27.3 keep what the image's own attribute maps to where the source's is there and maps to nothing, as a percentage
+    /// does to the aspect ratio. Its image is another one, with another shape: by the text the source's stand in their place.)
+    pub fn takeSourceOf(self: *Attributes, image: *runtime.Instance, node: *NodeBase) void {
+        if (!isHtmlNamed(node.parent_node orelse return, "picture")) return;
+        const data = element_data.of(image_sources.dimensionSource(image) orelse return) orelse return;
+        self.set(.width, data.findValue(null, "width"));
+        self.set(.height, data.findValue(null, "height"));
+    }
+
+    /// What each body element of `document` has from its "container frame element" (15.3.2): the iframe or the frame that the document is in, whose
+    /// page may be of another origin. "The above requirements imply that a page can change the margins of another page (including one from another
+    /// origin)", as in Chrome 160 and Safari 27.3; in Firefox 162 where the two are in one process.
+    pub fn takeFrameOf(self: *Attributes, document: *runtime.Instance) void {
+        const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
+        const data = element_data.of(navigable_container.of(window) orelse return) orelse return;
+        if (!data.name.is(.html, "iframe") and !data.name.is(.html, "frame")) return;
+        self.set(.frame_marginheight, data.findValue(null, "marginheight"));
+        self.set(.frame_marginwidth, data.findValue(null, "marginwidth"));
+    }
+
+    /// The first of `names` that is there and a pixel length ("the rules for parsing non-negative integers").
+    fn pixels(self: Attributes, names: []const Name) ?i64 {
+        for (names) |name| if (self.get(name)) |input| if (reflection.parseNonNegativeInteger(input)) |value| return value;
+        return null;
     }
 
     pub fn any(self: Attributes) bool {
@@ -235,6 +266,19 @@ pub fn dimensionHint(state: *ElementStyle, local: []const u8, attributes: Attrib
     }
     state.setHint(&hint.header);
     return &hint.block;
+}
+
+/// `marginheight` or `marginwidth` of the frame that `document` is in is another one: the margins of each body element in it are (`takeFrameOf`), and
+/// nothing in the document says so.
+pub fn frameMarginsChanged(document: *runtime.Instance) void {
+    const node = instance_bridge.getNodeBase(document) orelse return;
+    // (No style was made in it yet.)
+    if (!node.documentBits().styles_read) return;
+    var walk: @import("../tree_helpers.zig").ShadowIncludingWalk = .init(node);
+    while (walk.next()) |at| {
+        if (at.node_type != NodeBase.ELEMENT_NODE or !element_data.ofElement(at).name.is(.html, "body")) continue;
+        @import("engine.zig").hintsChanged(at.registeredInstance() orelse continue);
+    }
 }
 
 const Builder = struct {
@@ -380,13 +424,22 @@ fn isImageButton(type_value: ?[]const u8) bool {
     return std.ascii.eqlIgnoreCase(std.mem.trim(u8, value, " \t\n\r\x0c"), "image");
 }
 
+/// 15.3.2: "the first attribute that exists maps to the pixel length property", and one is of two sides: `marginheight` of the body, its `topmargin`, or
+/// `marginheight` of the frame that it is in, of the margins above and below; `marginwidth`, `leftmargin` or the frame's `marginwidth` of those at the
+/// sides. The body's own stand first, as in Firefox 162; in Chrome 160 and Safari 27.3 the frame's do.
+///
+/// In one thing that is not the text (docs/deviations.md): an attribute that is no such length is passed over, and not taken for 8px, as in all three browsers.
+/// (`bottommargin` and `rightmargin`, which old pages have beside the others, say nothing: the text, Chrome and Firefox. In Safari each is of its own side.)
+fn bodyMargins(b: *Builder, a: Attributes) Allocator.Error!void {
+    const height = a.pixels(&.{ .marginheight, .topmargin, .frame_marginheight });
+    const width = a.pixels(&.{ .marginwidth, .leftmargin, .frame_marginwidth });
+    if (height) |value| for ([_][]const u8{ "margin-top", "margin-bottom" }) |property| try b.px(property, @floatFromInt(value));
+    if (width) |value| for ([_][]const u8{ "margin-left", "margin-right" }) |property| try b.px(property, @floatFromInt(value));
+}
+
 fn build(b: *Builder, local: []const u8, a: Attributes) Allocator.Error!void {
     if (eql(local, "body")) {
-        // 15.3.2: the first of the attributes that exists, for each side.
-        try b.pixelLength(a.get(.marginheight) orelse a.get(.topmargin), &.{"margin-top"});
-        try b.pixelLength(a.get(.marginheight) orelse a.get(.bottommargin), &.{"margin-bottom"});
-        try b.pixelLength(a.get(.marginwidth) orelse a.get(.leftmargin), &.{"margin-left"});
-        try b.pixelLength(a.get(.marginwidth) orelse a.get(.rightmargin), &.{"margin-right"});
+        try bodyMargins(b, a);
         try b.legacyColor(a.get(.bgcolor), &.{"background-color"});
         try b.legacyColor(a.get(.text), &.{"color"});
     } else if (eql(local, "table")) {

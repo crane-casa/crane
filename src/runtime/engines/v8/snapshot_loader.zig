@@ -19,26 +19,21 @@
 //!
 //! ## Snapshot File Format
 //!
-//! The snapshot file is a raw V8 StartupData blob created by the snapshot generator.
-//! It contains serialized heap state with V8 builtins AND all WebIDL interfaces
-//! pre-registered on the global object. This enables fast startup (~2ms vs ~40ms)
-//! by avoiding per-context interface registration.
+//! V8's StartupData, then a stamp that says what it was made with
+//! (`stamp_magic`). It holds V8's builtins, a plain default context and one
+//! Window context, with no interface object in it: snapshot_maker.zig makes it
+//! and says what is in it. A realm builds an interface object when its script
+//! first reads it (global_constructor_handler.zig).
 //!
 //! ## Context Restoration
 //!
-//! Contexts are restored using Context::FromSnapshot(isolate, 0), which retrieves
-//! the indexed context that was added via AddContext() during snapshot creation.
-//! This is the proper V8 API for context restoration (not Context::New()).
-//!
-//! IMPORTANT: The snapshot context already has all 1,099 WebIDL interfaces
-//! registered on the global object. Calling initializeBindings() on a snapshot
-//! context would be redundant and wasteful.
+//! The Window context is restored with Context::FromSnapshot(isolate, 0): it was
+//! added with AddContext(). Context::New() gives the plain default one.
 //!
 //! ## External References
 //!
-//! V8 snapshots require that all native callback function pointers be registered
-//! in the same order at snapshot creation and loading time. This module uses the
-//! external_references.zig module to provide these references.
+//! The callbacks that the snapshot names have the same places in the program that
+//! made it and in this one (external_references.zig).
 
 const std = @import("std");
 const adapter_options = @import("adapter_options");
@@ -258,6 +253,17 @@ const snapshot_only_flags = "--hash-seed=0 --predictable";
 /// What it costs is 2 MB of 90 in a tab that is busy with objects it keeps, at a young generation of 24 MB (and 36 of 128 at 96). Pinned by
 /// its effect, tests/v8/node650_fast_growth_test.zig.
 ///
+/// `--minor-gc-task-trigger=0`: V8 posts the task that collects its young
+/// generation with the first object after each collection, and not when that is 80
+/// percent full (15.7.112.43 and 16.0.141.32 src/heap/minor-gc-job.cc GetNextStepSize;
+/// src/flags/flag-definitions.h, minor_gc_task_trigger). The adapter keeps that task and says
+/// when it runs (v8_wrapper.cpp "YOUNG COLLECTIONS BETWEEN TASKS"; GitHub #1382):
+/// when the memory outside V8's heap asks for it, which may be long before - a page
+/// that copies trees has one wrapper for a hundred nodes -, and at V8's own 80 percent,
+/// where the event loop has nothing else to do. Chrome leaves the 80: no memory outside
+/// V8's heap brings a young collection there. Pinned by tests/v8/v8_flags_test.zig, and
+/// by its effect in tests/v8/node650_young_rounds_test.zig.
+///
 /// `measurement_v8_flags` come last: nothing in a default build.
 pub const RUNTIME_V8_FLAGS = "--harmony-shadow-realm" ++
     " --no-handle-weak-ref-weakly-in-minor-gc" ++
@@ -266,6 +272,7 @@ pub const RUNTIME_V8_FLAGS = "--harmony-shadow-realm" ++
     " --max-valid-polymorphic-map-count=10" ++
     " --no-parallel-reclaim-unmodified-wrappers" ++
     " --no-maglev-build-code-on-background --no-maglev-deopt-data-on-background --no-concurrent-sparkplug" ++
+    " --minor-gc-task-trigger=0" ++
     (if (adapter_options.jitless) " --jitless" else "") ++
     memory_pool.flag ++ // -Dv8-memory-pool-timeout-s (memory_pool.zig): empty unless the build gives it
     (if (measurement_v8_flags.len != 0) " " ++ measurement_v8_flags else "");
@@ -468,9 +475,9 @@ pub const build_id: []const u8 = adapter_options.engine_build_id;
 ///   takeSnapshotTemplates), and what they hold - each one's generated
 ///   member tables, which pair its members' names with their callbacks'
 ///   indices - and the global's internal field count (`templatesDigest`).
-/// - `references`: the external-reference table's layout - who registered
-///   how many callbacks, in order (external_references.zig `Registration`);
-///   never the addresses, which differ between build modes.
+/// - `references`: the external-reference table's layout - each callback's
+///   name, in order (external_references.zig `Registration`); never the
+///   addresses, which differ between build modes.
 pub const Tables = struct {
     constructs: u64,
     /// How many entries `constructs` has: what the refusal names.
@@ -856,25 +863,15 @@ fn initFromSnapshotData(stamped_data: []const u8, log_performance: bool) !?Snaps
     const can_rehash = ffi.v8_Snapshot_CanBeRehashed(data.ptr, @intCast(data.len));
     _ = can_rehash; // Validation check only
 
-    // Register and use external references - REQUIRED for V8 snapshot context restoration.
-    // External references must be registered in the SAME ORDER as during snapshot creation.
-    // This allows V8 to resolve callback function pointers when restoring context.
-    //
-    // IMPORTANT: The hash of external references differs between binaries because function
-    // pointers have different addresses in each binary. What matters is:
-    // 1. The COUNT must be the same (11168)
-    // 2. The ORDER must be the same (alphabetical by interface name)
-    //
-    // V8 uses indices into the external references array, not actual addresses.
-    // As long as the order is deterministic, snapshots work correctly.
-    const external_refs = @import("external_references.zig");
-    external_refs.registerAllExternalReferences();
-    const stats = external_refs.getExternalReferenceStats();
-    if (!stampMatches(stamped, stats.count, build_id)) {
-        warnRefused(stamped, stats.count, build_id);
+    // The callbacks that the snapshot names, in the places that they had when it
+    // was made: V8 names each by its place (external_references.zig).
+    ext_refs.registerAllExternalReferences();
+    const count = ext_refs.getExternalReferenceCount();
+    if (!stampMatches(stamped, count, build_id)) {
+        warnRefused(stamped, count, build_id);
         return null;
     }
-    const refs_ptr: ?[*]const isize = external_refs.getRuntimeExternalReferencesPtr();
+    const refs_ptr: ?[*]const isize = ext_refs.getRuntimeExternalReferencesPtr();
 
     // NOTE: V8 flags (--hash-seed=0, --predictable, --no-random-gc) MUST be set
     // BEFORE v8_Platform_Initialize() is called, not here.
@@ -960,20 +957,6 @@ fn initFromSnapshotFile(allocator: std.mem.Allocator, path: []const u8, _: bool)
     }
 
     return initFromSnapshotData(snapshot_data, false);
-}
-
-/// Register all external references for snapshot loading
-///
-/// This MUST be called before attempting to load a snapshot.
-/// The external references must match the order used when creating the snapshot.
-///
-/// IMPORTANT: This now uses the centralized registerAllExternalReferences()
-/// from external_references.zig which registers ALL callbacks in deterministic
-/// order, including all interface callbacks.
-pub fn registerExternalReferences() void {
-    // Use the centralized external reference registration
-    // This ensures the same order at snapshot creation and loading time
-    ext_refs.registerAllExternalReferences();
 }
 
 /// Snapshot validation result with detailed diagnostics

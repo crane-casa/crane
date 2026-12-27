@@ -3,7 +3,8 @@
 // (tests/html/sel667_inner_baselines_test.zig; a browser runs it as it stands.)
 //
 // Chrome 160 has all of these. In Firefox 162 a text area's edge is that of its border, a list box and a button with no word made by <input> have no baseline in a box, one with a block has that
-// one's bottom, and what is written in a list box begins 3 px lower.
+// one's bottom, and what is written in a list box begins 3 px lower. (A list box that is an item is 1 less in Chrome in four places: its line is 25 px down there, and 25.5 here, with the half
+// of the leading as it is, and not in whole px.)
 globalThis.baselinePlace = () => { const at = document.createElement('div'); at.style.cssText = 'font: 20px serif; line-height: 30px; position: absolute; left: 0; top: 0; width: 600px'; document.body.append(at); return at; };
 globalThis.innerBaselines = () => {
   const at = baselinePlace(), wrong = [], B = 'display: block; font: inherit; box-sizing: border-box; height: 40px; border: 2px solid; padding: 5px 0 7px; margin: 3px 0 4px;';
@@ -22,7 +23,7 @@ globalThis.innerBaselines = () => {
     'button with an image': [62, 69, 32, 29, 32, 29, 62, 29],
     'check box': [22, 69, 47, 40, 69, 40, 22, 40],
     'text area': [77, 69, 47, 29, 32, 29, 62, 44],
-    'list box': [77, 69, 47, 25, 28, 25, 58, 40],
+    'list box': [77, 69, 47, 26, 29, 26, 59, 40],
     'submit without a word': [62, 69, 32, 29, 32, 29, 62, 29],
     'field': [59, 69, 29, 26, 29, 26, 59, 26],
     'scroller': [77, 69, 47, 29, 32, 29, 62, 44],

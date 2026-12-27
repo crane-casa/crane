@@ -31,6 +31,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const Allocator = std.mem.Allocator;
 const SlabAllocator = @import("slab_allocator.zig").SlabAllocator;
 const ArenaAllocator = @import("arena_allocator.zig").ArenaAllocator;
@@ -540,7 +541,7 @@ pub const BrowserScope = struct {
     }
 
     /// The scope whose heap `heap` is.
-    pub inline fn ofHeap(heap: *const browser_heap.BrowserHeap) *BrowserScope {
+    pub fn ofHeap(heap: *const browser_heap.BrowserHeap) callconv(hot) *BrowserScope {
         return @ptrCast(@alignCast(heap.owner orelse @panic("BrowserScope.ofHeap: a heap with no scope")));
     }
 
@@ -787,7 +788,7 @@ pub const BrowserScope = struct {
     /// issued its slot (browser_heap.heapOf: the address masked to its
     /// window, one load). Read from the address alone, so it answers for a
     /// freed instance too, until its scope ends.
-    pub inline fn ofInstance(instance: *const Instance) *BrowserScope {
+    pub fn ofInstance(instance: *const Instance) callconv(hot) *BrowserScope {
         return ofHeap(browser_heap.heapOf(instance));
     }
 

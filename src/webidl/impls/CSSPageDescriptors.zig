@@ -107,11 +107,11 @@ pub fn set_bleed(instance: *runtime.Instance, value: typedefs.CSSOMString) anyer
     return interfaces.CSSStyleDeclaration.call_setProperty(instance, runtime.DOMString.initInterned("bleed"), value, webidl.Opt(typedefs.CSSOMString).notPassed());
 }
 
-// The pinned generator still emits these compatibility hooks. This interface
-// has only its explicit IDL attributes, never arbitrary CSSStyleProperties.
+// spec: the interface has no named members (CSSOM 6.4.4): its generated file asks for the two all the same.
 pub fn call_namedItem(_: *runtime.Instance, _: runtime.DOMString) anyerror!?runtime.DOMString {
     return null;
 }
+// spec: the interface has no named members (CSSOM 6.4.4): its generated file asks for the two all the same.
 pub fn call_setNamedItem(_: *runtime.Instance, _: runtime.DOMString, _: runtime.DOMString) anyerror!void {}
 pub fn getSupportedPropertyNames(_: *runtime.Instance, _: std.mem.Allocator) ![]runtime.DOMString {
     return &.{};

@@ -38,6 +38,8 @@ const Body = @import("../internal/body.zig").Body;
 const main_fetch = @import("main_fetch.zig");
 const http_fetch = @import("http_fetch.zig");
 const told_headers = @import("told_headers.zig");
+const fetch_metadata = @import("fetch_metadata.zig");
+const validation = @import("../internal/validation.zig");
 const cookies = @import("cookies.zig");
 const orb = @import("orb.zig");
 const scheme_fetch = @import("scheme_fetch.zig");
@@ -109,6 +111,10 @@ pub const FetchOptions = struct {
     /// fetch's agent's (a worker's importScripts). Null: none - the check's
     /// fallback.
     script_parser: ?orb.ScriptParser = null,
+    /// A blocking fetch's: what ends its waits when its agent ends, or the
+    /// script that waits is aborted (AgentFetches.blocking). Null: nothing
+    /// does.
+    blocking: ?*@import("../internal/blocking_wait.zig").BlockingWait = null,
 };
 
 pub const FetchJob = struct {
@@ -484,16 +490,34 @@ pub const FetchJob = struct {
         return self;
     }
 
-    pub fn destroy(self: *FetchJob) void {
-        const allocator = self.allocator;
-        // A fetch its observer saw begin and never saw end: canceled (its
-        // client went, or it was aborted). And its preflight, if it waits for
-        // one.
+    /// A fetch its observer saw begin and never saw end: canceled (its client
+    /// went, or it was aborted). And its preflight, if it waits for one.
+    fn observeCanceled(self: *FetchJob) void {
         self.observePreflightEnd(.{ .failed = .{ .text = "net::ERR_ABORTED", .canceled = true } });
         if (self.observed_start and !self.observed_end) {
             self.observed_end = true;
             if (self.observer()) |o| if (o.loading_failed) |failed| failed(o.context, self.request, "net::ERR_ABORTED", true);
         }
+    }
+
+    /// The agent ends and the fetch goes on without it (left_fetches.zig):
+    /// whoever watched it hears what he would have heard of its end, nobody
+    /// watches it from here on - the Browser's DevTools never knew of it, whose
+    /// thread it goes on - and it has nothing any more that is the agent's.
+    pub fn leaveAgent(self: *FetchJob) void {
+        self.observeCanceled();
+        self.agent_observer = &watched_by_nobody;
+        self.script_parser = null;
+        // The fetch asks neither, and their environments go with the agent.
+        self.request.client = null;
+        self.request.reserved_client = null;
+    }
+
+    const watched_by_nobody: ?network.observer.Observer = .{ .context = undefined };
+
+    pub fn destroy(self: *FetchJob) void {
+        const allocator = self.allocator;
+        self.observeCanceled();
         if (self.authentication_realm) |realm| allocator.free(realm);
         if (self.pending_prompt) |prompt| prompt.deinit(allocator);
         if (self.prompt_origin) |origin| allocator.free(origin);
@@ -624,7 +648,9 @@ pub const FetchJob = struct {
         // NetworkHandler::ApplyOverrides (content/browser/devtools/protocol/
         // network_handler.cc); Chrome 157's record is
         // tests/devtools/mcp1_extra_headers_test.zig. Each replaces a
-        // same-name header (SetHeader); a "Referer" one is the request's
+        // same-name header (SetHeader), and is sent in the place of the one
+        // that fetch makes later (http_fetch.zig `clientHeaders`; GitHub
+        // #1752); a "Referer" one is the request's
         // referrer instead, with policy unsafe-url (Blink: kAlways). A
         // worker's own requests get none: the reader has none for a worker
         // client (Chrome's page session does not reach them).
@@ -634,7 +660,12 @@ pub const FetchJob = struct {
                 self.request.referrer_policy = .unsafe_url;
                 continue;
             }
+            // Who made a request, and for what, is another thing for each one
+            // of a page's: the browser says it, not one value for all
+            // ([ruling cmds1-50]; Firefox 162 the same).
+            if (fetch_metadata.isHeader(header.name)) continue;
             self.request.header_list.set(header.name, header.value) catch return FetchError.OutOfMemory;
+            if (validation.isForbiddenRequestHeader(header.name, header.value)) self.request.has_client_headers = true;
         }
         // One that may go on without its page keeps what the page's requests
         // are held to: a redirect that comes when the page has gone goes
@@ -983,11 +1014,10 @@ pub const FetchJob = struct {
         self.network_requests_sent = 0;
         // A proxy that could not be reached: the same request again through
         // the next proxy of its URL's list (fallBackToNextProxy). Otherwise a
-        // connection that closed with no response byte: the request once
-        // more, on a new connection, when the browsers' majority would
-        // (retryEmptyResponse).
+        // connection that closed with no response byte: a GET, HEAD or
+        // OPTIONS once more, on a new connection (retryEmptyResponse).
         if (result) |_| {} else |err| if (self.client_failure == null) {
-            if (self.fallBackToNextProxy(err) or self.retryEmptyResponse(err, requests_sent)) {
+            if (self.fallBackToNextProxy(err, requests_sent) or self.retryEmptyResponse(err, requests_sent)) {
                 return .{ .network = .{ .request = &self.network_request.? } };
             }
         }
@@ -1957,7 +1987,15 @@ pub const FetchJob = struct {
     /// (ProxyRetryInfo, NetworkContext.proxyFailed) and the request takes the
     /// next proxy of its URL's list - direct:// when listed. False: it went
     /// direct, the error is no such failure, or no proxy is left.
-    fn fallBackToNextProxy(self: *FetchJob, err: NetworkError) bool {
+    ///
+    /// A POST, or any other request that is not safe, that has gone out
+    /// through this proxy goes no further: what became of it nobody says
+    /// (RFC 9110 9.2.2; GitHub #1682, [ruling curl1590-8]). Two proxies of
+    /// which the first takes the request and closes without an answer:
+    /// Chrome 160 and Safari 27.3's WebKit end the fetch with an error,
+    /// Firefox 162 sends a POST through the second as well. A GET goes on, as
+    /// in Firefox; Chrome and Safari end that one too.
+    fn fallBackToNextProxy(self: *FetchJob, err: NetworkError, requests_sent: u32) bool {
         switch (err) {
             NetworkError.DnsResolutionFailed,
             NetworkError.ConnectionRefused,
@@ -1970,22 +2008,13 @@ pub const FetchJob = struct {
             else => return false,
         }
         const request = if (self.network_request) |*r| r else return false;
+        if (requests_sent > 0 and !request.isSafe()) return false;
         const proxy = request.proxy orelse return false;
         if (proxy.url.len == 0) return false;
         const context = request.network orelse return false;
         const next = context.proxyFailed(request.url, proxy.url) orelse return false;
         request.proxy = .{ .url = next, .no_proxy = proxy.no_proxy };
         return true;
-    }
-
-    /// The methods a request on a FRESH connection that closed with no
-    /// response byte is sent again for: the safe methods Fetch can send
-    /// (Gecko's nsHttpRequestHead::IsSafeMethod is GET, HEAD, OPTIONS and
-    /// TRACE; TRACE is a forbidden method). See `retryEmptyResponse`.
-    fn resentOnEmptyClose(method: []const u8) bool {
-        return std.mem.eql(u8, method, "GET") or
-            std.mem.eql(u8, method, "HEAD") or
-            std.mem.eql(u8, method, "OPTIONS");
     }
 
     /// A request whose connection closed before any response byte
@@ -2015,9 +2044,11 @@ pub const FetchJob = struct {
     /// up to network.http.request.max-attempts (10); Safari's are CFNetwork's
     /// (closed source, the probe is the evidence). So:
     /// 1. A REUSED connection's request that received nothing is sent again
-    ///    whatever its method (Chrome, Firefox): libcurl does it below this
-    ///    layer (Curl_retry_request), pinned by
-    ///    tests/fetch/net_nav1_empty_response_retry_test.zig.
+    ///    below this layer (curl_backend.zig mayGoOutAgain, asked by
+    ///    libcurl): GET, HEAD and OPTIONS whatever happened, and any other
+    ///    method only when the server cannot have applied it, pinned by
+    ///    tests/fetch/kept_connection_ends_test.zig and
+    ///    net_nav1_empty_response_retry_test.zig.
     /// 2. A FRESH connection's request is sent again for GET, HEAD and
     ///    OPTIONS (Firefox, Safari) - never PUT, DELETE, PATCH or POST
     ///    (Chrome and Safari; Firefox for PUT and POST) - and only when its
@@ -2043,7 +2074,7 @@ pub const FetchJob = struct {
         const request = if (self.network_request) |*r| r else return false;
         if (request.proxy) |proxy| if (proxy.url.len > 0) return false;
         if (request.force_new_connection) return false;
-        if (!resentOnEmptyClose(request.method)) return false;
+        if (!request.isSafe()) return false;
         if (self.request.body) |body| if (body == .body and body.body.source == .none) return false;
         self.empty_response_retried = true;
         self.network_request_is_retry = true;
@@ -2083,7 +2114,7 @@ pub const FetchJob = struct {
             const request = self.request;
             const with_preflight = request.use_cors_preflight or (request.unsafe_request and blk: {
                 if (!main_fetch.isCorsSafelistedMethod(request.method)) break :blk true;
-                const names = @import("../internal/validation.zig").getCORSUnsafeRequestHeaderNames(self.allocator, &request.header_list) catch {
+                const names = request.corsUnsafeHeaderNames(self.allocator) catch {
                     response.deinit();
                     return FetchError.OutOfMemory;
                 };

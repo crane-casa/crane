@@ -4329,8 +4329,8 @@ pub const TreeBuilder = struct {
                 // "Append the character token to the pending table character tokens list",
                 // for each of the run's characters: code points, which may be two, three or
                 // four bytes long (a run is valid UTF-8; lane parse2, [ruling parse2-2]).
-                var code_points = std.unicode.Utf8View.initUnchecked(text_run.data).iterator();
-                while (code_points.nextCodepoint()) |cp| try self.pending_table_char_tokens.append(cp);
+                var code_points = infra.wtf8.codePoints(text_run.data);
+                while (code_points.next()) |cp| try self.pending_table_char_tokens.append(cp);
             },
             else => {
                 // Anything else - process pending characters
@@ -5145,8 +5145,8 @@ pub const TreeBuilder = struct {
     ) Allocator.Error!void {
         // A run is valid UTF-8 (lane parse2, [ruling parse2-2]): its characters are its
         // code points, which may be two, three or four bytes long.
-        var code_points = std.unicode.Utf8View.initUnchecked(data).iterator();
-        while (code_points.nextCodepoint()) |cp| try handler(self, .{ .character = cp });
+        var code_points = infra.wtf8.codePoints(data);
+        while (code_points.next()) |cp| try handler(self, .{ .character = cp });
     }
 
     // =========================================================================

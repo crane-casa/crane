@@ -5,7 +5,9 @@
 //! The page is tests/devtools/fixtures/sel667-snapshot-texts.html: words that wrap, spaces that collapse and that do not, line breaks, capitals of the
 //! style, generated text, hidden text, soft hyphens, a character of two units, a text in a button, one that is transformed, one that is scrolled, and
 //! the page scrolled too. What Chrome for Testing 160.0.8195.19 answers is beside it (the harness, and how to record: cdp2a_trace.zig). A length is
-//! compared as whole pixels: Chrome's are multiples of a 64th.
+//! compared as whole pixels: Chrome's are multiples of a 64th. The letters are 18 px large for that: they are 16.3 px high
+//! above their line and 3.8 px below it, so that Chrome, which counts these two in whole pixels, 16 and 4, and Crane, which has them as they are (GitHub
+//! #1664), come to the same whole pixels. At 16 px a text would be 17 px high in Chrome and 17.9 here.
 
 const std = @import("std");
 const trace = @import("cdp2a_trace.zig");

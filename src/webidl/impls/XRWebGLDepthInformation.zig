@@ -51,7 +51,7 @@ pub fn get_textureType(instance: *runtime.Instance) anyerror!enums.XRTextureType
     return error.NotImplemented;
 }
 
-/// Getter for imageIndex
+// not yet: #1465
 pub fn get_imageIndex(instance: *runtime.Instance) anyerror!?u32 {
     _ = instance;
     return null;

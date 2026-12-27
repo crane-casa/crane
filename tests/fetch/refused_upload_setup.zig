@@ -24,6 +24,7 @@ pub const runs = @import("platform_options").http2 and @import("kit_curl_share")
 pub const Outcome = struct {
     calls: usize = 0,
     status: u16 = 0,
+    body_len: usize = 0,
     version: ?network.HttpVersion = null,
     err: ?NetworkError = null,
 
@@ -36,6 +37,7 @@ pub const Outcome = struct {
         };
         defer response.deinit();
         self.status = response.status;
+        self.body_len = if (response.body) |body| body.len else 0;
         self.version = response.http_version;
     }
 
@@ -129,6 +131,44 @@ pub const Setup = struct {
             _ = self.page.pump();
             _ = self.other.pump();
             clock.sleep(std.time.ns_per_ms);
+        }
+    }
+
+    /// The network thread sleeps: in one of a few looks it takes at most
+    /// `most` turns, one for each wait. A look is at least 300 ms, and a
+    /// thread that does not sleep turns in any slice of it that it is given.
+    /// What was still on its way as a look began may wake it, so there is a
+    /// second look and a third.
+    pub fn expectAsleep(self: *Setup, most: u64, when: []const u8) !void {
+        const thread = self.context.networkThread().?;
+        var turns: [3]u64 = undefined;
+        for (&turns) |*taken| {
+            const before = thread.turns.load(.acquire);
+            clock.sleep(300 * std.time.ns_per_ms);
+            taken.* = thread.turns.load(.acquire) - before;
+            if (taken.* <= most) return;
+        }
+        std.debug.print("the network thread turned {any} times in three looks {s}\n", .{ turns, when });
+        return error.TheNetworkThreadDoesNotSleep;
+    }
+
+    /// Whatever could go out has. Three times in a row the network thread is
+    /// woken, takes that one turn and sleeps again: one with more to do goes
+    /// on turning, and one that the system holds back takes no turn at all.
+    pub fn untilAsleep(self: *Setup, when: []const u8) !void {
+        const thread = self.context.networkThread().?;
+        const deadline = give_up.Deadline.default();
+        var asleep: usize = 0;
+        while (asleep < 3) {
+            try deadline.check(when);
+            const before = thread.turns.load(.acquire);
+            thread.poke();
+            while (thread.turns.load(.acquire) == before) {
+                try deadline.check(when);
+                clock.sleep(std.time.ns_per_ms);
+            }
+            clock.sleep(20 * std.time.ns_per_ms);
+            asleep = if (thread.turns.load(.acquire) == before + 1) asleep + 1 else 0;
         }
     }
 

@@ -10,6 +10,7 @@
 //! spec's failure path), a query answers the spec's default.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const platform = @import("platform");
 
 const Str = platform.Str;
@@ -1069,7 +1070,7 @@ pub fn devtoolsTlsClose(stream: *platform.DevtoolsTlsStream) void {
 // Browser.init fails cleanly); every page the protocol could name is none.
 // ---------------------------------------------------------------------------
 
-pub inline fn currentThreadToken() usize {
+pub fn currentThreadToken() callconv(hot) usize {
     return 1;
 }
 

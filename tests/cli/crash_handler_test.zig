@@ -766,9 +766,17 @@ test "a program without debug information (1453): its trace says which program i
 
     // How long its image is: the entry of a crash of it says so.
     const size = size: {
+        // Who reads the trace is told how to have names in it; a program that has them
+        // says nothing of it.
+        const named = try runFixture("panic", log_path);
+        defer testing.allocator.free(named.stdout);
+        defer testing.allocator.free(named.stderr);
+        try testing.expect(std.mem.indexOf(u8, named.stderr, option_for_names) == null);
+        try tmp.dir.deleteFile(testing.io, "crashes.log");
         const crash = try runStripped("panic", log_path);
-        testing.allocator.free(crash.stdout);
-        testing.allocator.free(crash.stderr);
+        defer testing.allocator.free(crash.stdout);
+        defer testing.allocator.free(crash.stderr);
+        try testing.expect(std.mem.indexOf(u8, crash.stderr, option_for_names) != null);
         const log = try readLog(log_path);
         defer testing.allocator.free(log);
         const images = try sectionLines(testing.allocator, log, "Images:");
@@ -784,6 +792,7 @@ test "a program without debug information (1453): its trace says which program i
         defer testing.allocator.free(crash.stdout);
         defer testing.allocator.free(crash.stderr);
         errdefer std.debug.print("\n{s}:\n{s}\n", .{ mode, crash.stderr });
+        try testing.expect(std.mem.indexOf(u8, crash.stderr, option_for_names) != null);
         const start = std.mem.indexOf(u8, crash.stderr, "Program: ") orelse return error.NoSuchLine;
         const line = std.mem.sliceTo(crash.stderr[start..], '\n');
         const says = try std.fmt.allocPrint(testing.allocator, "Program: {s} {t} {s} loaded at 0x", .{ if (builtin.os.tag.isDarwin()) "macho" else "elf", builtin.cpu.arch, id });
@@ -801,6 +810,8 @@ test "a program without debug information (1453): its trace says which program i
         try testing.expect(inside >= 2);
     }
 }
+
+const option_for_names = "-Dstrip-programs=false";
 
 fn runStripped(mode: []const u8, log_path: []const u8) !std.process.RunResult {
     const log_flag = try std.fmt.allocPrint(testing.allocator, "--crash-log={s}", .{log_path});

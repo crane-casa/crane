@@ -1,5 +1,7 @@
 # Architecture: A snapshot's stamp must name every table the blob addresses by position, and a test must take the snapshot its own build graph made
 
+**Status** (2026-12-26): the digest of the external references is of each callback's name in its place, not of who registered how many (GitHub #1816): two callbacks of one interface in each other's place are refused too.
+
 **Date**: 2026-12-03
 **Lesson**: A V8 startup snapshot names things by POSITION - callbacks by their index in the external-reference table, Window's exposed constructs by their index in interface_bindings.constructs, attached templates by their AddData index - so a stamp that checks a count lets another tree's blob through whenever the count happens to match; and a test that finds "its" snapshot from the working directory restores whatever build last left one there.
 

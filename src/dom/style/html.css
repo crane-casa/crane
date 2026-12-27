@@ -402,6 +402,10 @@ input:is([type=radio i], [type=checkbox i], [type=reset i], [type=button i],
  box-sizing: border-box;
 }
 
+/* The arrows of a number field, which a page takes away with `appearance: none` for
+ * them (html/forms/number_arrows.zig). */
+input::-webkit-inner-spin-button { appearance: auto; }
+
 textarea { white-space: pre-wrap; }
 
 /* Not in the text: a word that no line has room for is broken, in the style sheets
@@ -500,7 +504,28 @@ select:-internal-list-box {
  color: -internal-auto-base(FieldText, revert-rule);
  background-color: Field;
  vertical-align: text-bottom;
+ white-space: -internal-auto-base(nowrap, revert-rule);
+ overflow: -internal-auto-base(hidden scroll, revert-rule);
 }
+/* The rows of a list box, whose look is the user agent's: Chrome's values, which
+ * the box's width and height are of too (GitHub #1050, #1403). Firefox has a
+ * padding of 2px 4px, and of 20px before an option in a group as Chrome; in Safari
+ * a row is as high as a line, and four spaces are before an option in a group. */
+select:-internal-list-box option {
+ min-block-size: -internal-auto-base(1.2em, revert-rule);
+ padding: -internal-auto-base(0 2px 1px, revert-rule);
+}
+select:-internal-list-box optgroup option {
+ padding-inline-start: -internal-auto-base(20px, revert-rule);
+}
+/* ... and a row is a line of its font, whatever a page says: in Safari too, which
+ * computes what the page says all the same. */
+select:-internal-list-box :is(option, optgroup) {
+ line-height: -internal-auto-base(normal, revert-rule) !important;
+}
+/* Nor in the text: the button that a drop-down box may have as its first child is
+ * none of a list box's rows. It is not there in any browser. */
+select:-internal-list-box > button:first-child { display: none; }
 :is(button, input, select, textarea):disabled { color: GrayText; }
 /* Not in the text: a label has the pointer of the control that it is for, in Chrome
  * and Firefox. */
@@ -722,8 +747,10 @@ select option:not(:checked)::checkmark {
  visibility: -internal-auto-base(revert-rule, hidden);
 }
 
+/* (With native appearance too: in Chrome, Firefox and Safari a group's label is
+ * bold, and no option in it.) */
 select optgroup option {
- font-weight: -internal-auto-base(revert-rule, normal);
+ font-weight: normal;
 }
 
 select optgroup legend {

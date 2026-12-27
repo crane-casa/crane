@@ -175,6 +175,9 @@ test "sites2: what a world reads of a style sheet lives, at whichever allocation
     var page = try Page.make();
     defer page.end();
     const world = try page.world(1);
+    // A collection comes with each word less than a wrapper needs. In a build whose platform objects are never young (-Dv8-young-objects=false)
+    // these have two words, and not a third for the number of their record.
+    const words: u8 = if (v8.young_objects.enabled) 3 else 2;
     for ([_]runtime.Context{ page.realm, world }) |realm| {
         try every_allocation.install(realm);
         // Each is made with the page's wrapper of it, for the next read to find it by (engine.wrapForWalk), and a world's read
@@ -186,9 +189,9 @@ test "sites2: what a world reads of a style sheet lives, at whichever allocation
                 \\  make: () => {{ const sheet = new CSSStyleSheet(); sheet.insertRule('a {{ color: red }}'); return sheet; }},
                 \\  call: (sheet) => {s},
                 \\  right: (sheet, got) => got === {s} && got !== undefined,
-                \\  least: 3,
+                \\  least: {d},
                 \\}})
-            , .{ read, read }));
+            , .{ read, read, words }));
         }
     }
 }

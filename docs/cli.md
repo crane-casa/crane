@@ -17,7 +17,7 @@ On start it prints the CDP WebSocket URL, the MCP endpoint and its bearer token 
 - the exceptions and promise rejections nothing handled (`[exception] Uncaught ...`, `[rejection] Uncaught (in promise) ...`, with the script's URL and line);
 - each marked with where it came from when that is not the one tab's own document (`[tab 2]`, `[frame <url>]`, `[worker <url>]`).
 
-Ctrl-C (SIGINT) or SIGTERM stops it cleanly.
+Ctrl-C (SIGINT), SIGTERM and SIGHUP stop it, `crane --mcp` too, and what its pages kept is in the profile then: exit status 0. The same signal once more ends it at once, and so does an end that takes longer than 30 seconds, which says so. The exit status is the signal's then, and what the pages kept last may be lost.
 
 ## Switches
 
@@ -27,9 +27,11 @@ Ctrl-C (SIGINT) or SIGTERM stops it cleanly.
 - **chrome-devtools-mcp's:** `--slim`, `--categoryNetworkMocks`, `--memoryDebugging`, `--workspace`, `--isolated`, `--viewport`, ...
 - **Crane's:** `--mcp`, `--mcp-port`, `--mcp-host`, `--mcp-tls`, `--mcp-token-file`, `--user-agent`, `--ca-bundle`, `--download-path`, `--max-downloads`, `--max-download-bytes`, `--enable-test-utils`, `--check-leaks`.
 
+`--user-data-dir=<directory>` keeps what pages store - cookies, `localStorage`, databases, caches - for the next start on the same directory. One Crane at a time has it open; a second one says so and ends. A newer Crane and an older one can use a directory by turns, as after `--rollback`, as long as both keep it in the same form. The directory's file `CRANE_VERSION` says the form, on its first line, and which Crane used it last. **A Crane that does not know the form does not start on that directory and changes nothing in it:** it would take the newer one's cookies for damaged ones. It says which Crane it was. Give the older one a directory of its own.
+
 `--disable-back-forward-cache` keeps no page in the back/forward cache, in every Browser crane makes (each CDP or MCP browser context's too): a page left is destroyed, and going back loads it again, its `notRestoredReasons` saying `masked`, as in Chrome. Without it a Browser keeps up to 8 pages its tabs left, for 600 s, and gives them back under memory pressure (all at the OS's critical level, all but 3 at its warning). A crawler or an agent that never goes back can turn it off to save that memory; Playwright launches Chrome with it.
 
-`--enable-automation` tells every page that a program runs the browser: `navigator.webdriver` is true, where it is false by default. Puppeteer and Playwright pass it to a browser that they launch. A DevTools or MCP client does not turn it on by itself, and a WebDriver session turns it on while it lasts.
+`--enable-automation` tells every page that a program runs the browser: `navigator.webdriver` is true, where it is false by default. Puppeteer passes it to a browser that it launches. Playwright does not: it starts the browser with `--remote-debugging-pipe`, which leaves it false here, as a port does (Chrome says true for a pipe). A DevTools or MCP client does not turn it on by itself, and a WebDriver session turns it on while it lasts.
 
 A page of the public web asks the network around this machine, and the machine itself, for nothing without a permission ([Local Network Access](https://wicg.github.io/local-network-access/)): a router, a printer and a developer's database answer whoever is inside. Crane asks nobody, so what is not granted is refused, and the page sees a network error. A client grants the permission `local-network` or `loopback-network`, or `--disable-features=LocalNetworkAccessChecks` lets every page through, as the same switch does in Chrome. A page of the local network or of this machine is not held back, and neither is an address that a client opens. `--ip-address-space-overrides=203.0.113.0/24=local,127.0.0.1:8446=public` says what an address is where the specification's table does not: an intranet on public addresses, a test's server that plays the public web.
 
@@ -69,7 +71,7 @@ const browser = await puppeteer.launch({ executablePath: "/Users/<you>/.local/bi
 
 ### What closes at once, and what a client waits for
 
-A client that closes a tab (`Target.closeTarget`, `page.close()`), disposes of a browser context or ends the browser is not held up by the page: a script that loops, a breakpoint, a dialog, a request to a server that says nothing and a worker that waits all end at once, and an endless chain of promise jobs after a second.
+A client that closes a tab (`Target.closeTarget`, `page.close()`), disposes of a browser context or ends the browser is not held up by the page: a script that loops, a breakpoint, a dialog, a request to a server that says nothing and a worker that waits all end at once, and an endless chain of promise jobs after a second. A client that takes a tab elsewhere (`Page.navigate`, `Page.reload`, a step in its history, which it may ask for before) is not held up by a dialog or by a script that loops either: the dialog is answered no at once, and the script is stopped after a second.
 
 One thing is not ended: a single call that works inside the browser, such as a sort of many millions of numbers or a key that `crypto.subtle` derives with very many rounds. Crane asks for the script's end for three seconds, and the script ends when that call returns. Until then
 
@@ -91,7 +93,7 @@ crane --html-dump=markdown --json URL1 URL2 URL3          # several pages, one J
 
 With `--html-dump=<formats>` (`html`, `markdown` and/or `links`, comma-separated; `--dump-dom` is `--html-dump=html`) Crane opens no listener: it loads the page, waits for its load event, prints the document in each format, in the order given, and exits. With two formats each starts with a line `<!-- crane html-dump: <format> -->`. Several URLs each load in a tab of their own, all at once, and print in the order given, each dump under a line `<!-- crane html-dump: <format> <url> -->`; a page that fails to load is named on stderr and the others still print.
 
-A run ends when its output is written. What the page stored is in the profile by then (`--user-data-dir`), and what it wants sent whatever becomes of it has left: `navigator.sendBeacon()`, a `fetch()` with `keepalive`, a `fetchLater()`. The run waits for such a request, not for its answer, and for one second at most. Everything else is given back with the process; `--check-leaks` takes the page apart first and says what is left. A browser that serves ends the same way, by SIGTERM, SIGINT or `Browser.close`.
+A run ends when its output is written. What the page stored is in the profile by then (`--user-data-dir`), and what it and its workers want sent whatever becomes of them has left: `navigator.sendBeacon()`, a `fetch()` with `keepalive`, a `fetchLater()`. The run waits for such a request, not for its answer, and for one second at most. Everything else is given back with the process; `--check-leaks` takes the page apart first and says what is left. A browser that serves ends the same way, by SIGTERM, SIGINT or `Browser.close`.
 
 The exit status is 1 when any page failed to load.
 

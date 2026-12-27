@@ -47,6 +47,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const builtin = @import("builtin");
 const v8 = @import("ffi.zig");
 const runtime = @import("runtime");
@@ -1161,7 +1162,7 @@ pub fn recordBeside(beside: *const Cell, instance: *const runtime.Instance) ?*Ce
 /// The main world's record of `instance`'s wrapper, or null: the word its
 /// object keeps for the engine. A node has none (its wrapper is in its own
 /// slot: node_wrappers.zig).
-pub inline fn mainRecordOf(instance: *const runtime.Instance) ?*Cell {
+pub fn mainRecordOf(instance: *const runtime.Instance) callconv(hot) ?*Cell {
     if (instance.vtable.counted != null) return null;
     const entry: *Cell = @ptrCast(@alignCast(instance.engineWord().* orelse return null));
     return if (entry.bits.collected) leftAtLast(entry) else entry;
@@ -3131,6 +3132,12 @@ pub const WrapperCache = struct {
         cell.instance = instance;
         cell.stamp = .{ .generation = @intCast(runtime.instance_lifecycle.markWrappedNow(instance)), .held = held };
         return cell;
+    }
+
+    /// `entry`, which `takeCell` gave and nothing was written into, is the pool's again. (Its object stays marked as one that was wrapped, which
+    /// keeps no more than its storage: instance_lifecycle.markWrapped.)
+    pub fn putBack(self: *Self, entry: *Cell) void {
+        self.giveBack(entry);
     }
 
     /// `entry` goes back to the pool: nothing names it any more - not its

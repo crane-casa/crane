@@ -52,6 +52,11 @@ pub fn interfaceKey(name: []const u8) u32 {
 /// If delegates doesn't have .deinit, defaults to null (no cleanup).
 pub fn buildVTable(comptime delegates_ptr: anytype, comptime name: []const u8, comptime State: type) VTable {
     @setEvalBranchQuota(20000);
+    // A program that runs no interface's steps says so in its root, and is
+    // compiled in seconds. One that has them all the same is the whole browser,
+    // compiled once more (GitHub #1816).
+    // hasdecl: only the root of such a program declares it, pub.
+    if (@hasDecl(@import("root"), "has_no_interfaces")) @compileError("this program has " ++ name ++ " in it, and its root says has_no_interfaces: the trace shows what brought it in, and that declaration's comment what to do about it");
 
     const PtrInfo = @typeInfo(@TypeOf(delegates_ptr));
     if (PtrInfo != .pointer) {

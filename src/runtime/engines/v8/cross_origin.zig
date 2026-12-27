@@ -209,13 +209,13 @@ pub fn installOnTemplate(template: *v8.ObjectTemplate, kind: Kind) void {
     v8.v8_ObjectTemplate_SetCrossOriginAccessCheck(template, @backingInt(kind));
 }
 
-/// The template callbacks, as the snapshot's external references.
+/// The template callbacks, by name, for the table that V8 reads the snapshot by
+/// (external_references.zig).
 pub fn registerExternalReferences() void {
-    const ext_refs = @import("external_references.zig");
-    var refs: [32]usize = undefined;
-    const count = v8.v8_CrossOrigin_ExternalReferences(&refs, refs.len);
-    invariant.assert(count <= refs.len, @src());
-    for (refs[0..@min(count, refs.len)]) |ref| ext_refs.registerPointer(ref);
+    var callbacks: [32]v8.NamedCallback = undefined;
+    const count = v8.v8_CrossOrigin_ExternalReferences(&callbacks, callbacks.len);
+    invariant.assert(count <= callbacks.len, @src());
+    for (callbacks[0..@min(count, callbacks.len)]) |callback| @import("external_references.zig").register(std.mem.span(callback.name), callback.address);
 }
 
 // ============================================================================

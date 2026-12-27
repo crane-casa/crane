@@ -212,11 +212,14 @@ pub const Server = struct {
             try writer.flush();
             return;
         }
-        try writer.print("HTTP/1.1 {d} {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", .{
+        // Every fetch of it reaches the server; but a page that says no-store is not kept for going back (GitHub #1550).
+        const stored = if (status == 404 or std.mem.startsWith(u8, content_type, "text/html")) "no-cache" else "no-store";
+        try writer.print("HTTP/1.1 {d} {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: {s}\r\nConnection: close\r\n\r\n", .{
             status,
             reason,
             content_type,
             body.len,
+            stored,
         });
         try writer.writeAll(body);
         try writer.flush();

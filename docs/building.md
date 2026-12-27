@@ -3,7 +3,7 @@
 Targets: macOS (arm64, x86_64) and Linux (x86_64, arm64).
 
 > [!WARNING]
-> **Never run a bare `zig build`.** Name a step and pass `-j2` (`zig build crane -j2`): a bare build compiles about nineteen artifacts at once, each analysing the whole tree at 6 to 20 GB of memory.
+> **Never run a bare `zig build`.** Name a step and pass `-j2` (`zig build crane -j2`): a bare build compiles about nineteen artifacts at once, each analysing the whole tree at 3 to 24 GB of memory.
 
 ## Requirements
 
@@ -27,7 +27,7 @@ Set up a local build of Crane (https://github.com/crane-casa/crane) on this mach
    - Linux x86_64: ZIG_TARGET=x86_64-linux, V8_TARGET=linux-x86_64
    Any other platform is unsupported: stop and say so.
 
-2. Check the prerequisites: git, curl, tar, xz, python3, about 20 GB of free disk, and the machine's memory: step 6 needs 32 GB. With less, tell me so before you start, and in step 6 build `$ZIG build crane -j1` instead, which needs 16 GB on Linux x86_64 and 24 GB elsewhere; with less than that, stop and tell me to install a finished program (docs/install.md). On macOS, also the Xcode Command Line Tools (`xcode-select -p`; if missing, run `xcode-select --install` and wait for it). Ask me before installing anything that is missing.
+2. Check the prerequisites: git, curl, tar, xz, python3, about 20 GB of free disk, and the machine's memory: step 6 needs 32 GB. With less, tell me so before you start, and in step 6 build `$ZIG build crane -j2` instead, the Debug build, which needs 16 GB; with less than that, stop and tell me to install a finished program (docs/install.md). On macOS, also the Xcode Command Line Tools (`xcode-select -p`; if missing, run `xcode-select --install` and wait for it). Ask me before installing anything that is missing.
 
 3. Clone the repository and work inside it:
    git clone https://github.com/crane-casa/crane.git && cd crane
@@ -50,8 +50,9 @@ Set up a local build of Crane (https://github.com/crane-casa/crane) on this mach
 
 6. Build the release CLI:
    set -o pipefail
-   $ZIG build crane-release -j2
-   - Never run a bare `zig build`, and always pass `-j2`. Every artifact compiles the whole tree at 6 to 20 GB of memory, and a bare build compiles about nineteen of them at once.
+   $ZIG build crane-release -j2 -Dstrip-programs
+   - `-Dstrip-programs` leaves out the debug information: with it the build needs 64 GB of memory, and a crash's trace has names. Leave the option away on a machine that has them.
+   - Never run a bare `zig build`, and always pass `-j2`. Every artifact compiles the whole tree at 3 to 24 GB of memory, and a bare build compiles about nineteen of them at once.
    - The first build takes about 15 to 45 minutes. Run it in the foreground or wait for it; do not start a second build while it runs.
 
 7. Check the result:
@@ -64,15 +65,43 @@ Set up a local build of Crane (https://github.com/crane-casa/crane) on this mach
 
 ## How much memory a build takes
 
-Zig compiles a program as one unit, so the whole of Crane is in memory at once, and a release is optimized a second time as a whole at its link. The largest compile of each build, the usual figure and the most that was seen of many (December 2026):
+Zig compiles a program as one unit, so the whole of Crane is in memory at once, and a release is optimized a second time as a whole at its link, which is the largest step of all. What all processes of a build with `-j2` from an empty cache hold together at most, measured on machines with 14 to 32 cores (December 2026):
 
 | Build | Linux x86_64 | Linux arm64 | macOS arm64 |
 | :--- | :--- | :--- | :--- |
-| `zig build crane` (Debug) | 7 GB, up to 9 | 18 GB, up to 20 | 9 to 15 GB, up to 17 |
-| `zig build crane-release` | 19 GB, up to 29 | 19 GB, up to 35 | 25 GB, up to 28 |
-| `zig build crane-release -Dcounted-profile=none` | 17 GB, up to 21 | 17 GB, up to 30 | 18 to 21 GB, up to 24 |
+| `zig build crane` (Debug) | 4.9 GB | 5.0 GB | 2.7 GB |
+| `zig build crane -Dstrip-programs=false` | the same: it is the default there | 9.6 GB | 6.5 GB |
+| `zig build crane-release -Dstrip-programs` | 20 GB | 28 GB | 18 GB |
+| `zig build crane-release` | 44 GB | 56 GB | 33 GB |
 
-With `-j2` two compiles may run at the same time; `-j1` keeps it to the figures above, and takes longer. `-Dcounted-profile=none` leaves out the last whole-program step: the program does the same and is some 10 to 15 % slower. On a machine that has less memory than its build needs, install a finished program ([install.md](install.md)). That Crane can be built with 16 GB is GitHub #1453.
+`-Dstrip-programs` leaves out the debug information: the program does the same, and the trace of a crash has addresses in place of names ([below](#a-crash-of-a-stripped-program)). On a machine that has less memory than its build needs, install a finished program ([install.md](install.md)). That a release can be built with 16 GB too is GitHub #1453.
+
+### What a step may hold, and what a build held
+
+Each heavy step of the build says how much memory it may hold (`claimMemory` in `build.zig`). `zig build` runs two of them beside each other only when the machine's memory has room for both; `--maxrss 16G` gives it less than the whole machine. When a step held more than it says, the build prints an error with both figures and goes on. One that says more than the machine has does not start, and nothing else does: `--maxrss <bytes>` starts it all the same.
+
+What a build as a whole held at one moment, and the work it took, says
+
+```bash
+zig build build-cost -j2 -- --build=crane --against=docs/research/compile-figures.jsonl -- zig build crane -j2
+```
+
+It fails at 12 GB (`--limit=<bytes>` for another limit), and when the build holds a tenth more than in the last record of the same build, system and `-j` in the file. `--history=<file> --commit=<sha>` adds its own record. [`docs/research/compile-figures.jsonl`](research/compile-figures.jsonl) has the builds of commit `2b527ac0d`, from before the work on [#1453](https://github.com/crane-casa/crane/issues/1453), and those since.
+
+### A Debug build in parts
+
+Where LLVM makes the code of a Debug build, the build does not have the compiler make the whole program in one process. Zig's own work on it is one process, which ends with a file of the whole program for LLVM. `tools/llvm_parts` cuts the file into four parts and compares them with it. LLVM then makes an object of each part, a process each, and one more links them. So is every Debug `crane`, `crane-lib` and `crane-webdriver` made, and every test program with the browser in it.
+
+LLVM makes it on every target but x86-64 Linux, where the compiler has a back end of its own for a Debug program. There only a program without debug information (`-Dstrip-programs`, `-Dstrip-tests`) and one with the thread checker go through LLVM: without debug information that back end can take the wrong branch after a comparison of two floats ([#1861](https://github.com/crane-casa/crane/issues/1861)).
+
+On arm64 Linux and on macOS a Debug build has no debug information by default. With it the compiler describes every type and every line to a debugger, which is half as much work again, and three to four times the work after one changed line. A cold `zig build crane -j2`, and the same after one changed line:
+
+| | Linux arm64 | macOS arm64 |
+| :--- | :--- | :--- |
+| the default | 3.1 minutes, 5.0 GB; then 79 seconds, 2.7 GB | 1.6 minutes, 2.7 GB; then 49 seconds, 2.6 GB |
+| `-Dstrip-programs=false`, with debug information | 6.2 minutes, 9.6 GB; then 3.8 minutes, 9.5 GB | 3.2 minutes, 6.5 GB; then 2.4 minutes, 6.5 GB |
+
+What a crash or a failed test says then has no names, and a line of it says which option gives them: `-Dstrip-programs=false` for a program, `-Dstrip-tests=false` for a test file. `-Dllvm-parts=<n>` sets the number of the parts; with 0 the compiler makes the program in one process as it does everywhere else.
 
 ## Getting V8
 
@@ -118,6 +147,7 @@ zig build crane-release -j2          # the release CLI: ReleaseSafe, debug infor
 zig build crane-release crane-smoke -j2  # and starts it as its users do: a page, evaluations as Puppeteer and an MCP client send them, Ctrl-C; one line, crane-smoke: PASS or FAIL
 zig build crane-release -j2 -Dcounted-profile=none  # without the count of how often each block of Crane runs: either side of a comparison of two builds (docs/releasing.md, "The counted profile")
 zig build crane-release -j2 -Dcounting-console  # zig-out/counting/crane, to count a change of your own with: never a release (docs/performance.md, "Counting a change of your own")
+zig build build-cost -j2 -- --build=crane -- zig build crane -j2  # what a build held in memory at one moment, and the work it took ("What a step may hold", above)
 zig build check-release-linkage -j2  # the release CLI loads only the system's libraries (with -Dtarget=<arch>-linux-gnu.2.31: and needs no newer glibc)
 zig build crane-release -j2 -Dstrip-programs  # without debug information, for a machine that only runs it ("A crash of a stripped program", below)
 zig build crane-lib-release -j2      # libcrane.a + include/crane.h
@@ -161,9 +191,9 @@ Any host reads the programs of all four targets, and an entry of another build i
 
 ### A crash of a stripped program
 
-`-Dstrip-programs` leaves the debug information out of `crane`, `crane-release`, `wpt-runner`, `wpt-runner-bug-finding`, `gc-bench`, `crane-webdriver` and `crane-lib`. Much of the compiler's work on them is that information, and a program that is only run has no use for it: a cold `crane-release` on Linux x86_64 takes 13.3 trillion instructions without it in place of 22.5, and 19 GB of memory in place of 41. What ships keeps it: with the option, `crane-lib-release` and a crane made for a channel (`-Dchannel`) are refused by name. A build with `-Dsanitize-thread` takes no notice of it, because the thread checker names what it finds.
+`-Dstrip-programs` leaves the debug information out of `crane`, `crane-release`, `wpt-runner`, `wpt-runner-bug-finding`, `gc-bench`, `crane-webdriver` and `crane-lib`. A Debug build has none by default where LLVM makes its code ([above](#a-debug-build-in-parts)); `-Dstrip-programs=false` keeps it. Much of the compiler's work on them is that information, and a program that is only run has no use for it: a cold `crane-release` on Linux x86_64 takes 13.3 trillion instructions without it in place of 22.5, and 20 GB of memory in place of 44. What ships keeps it: with the option, `crane-lib-release` and a crane made for a channel (`-Dchannel`) are refused by name. A build with `-Dsanitize-thread` takes no notice of it, because the thread checker names what it finds.
 
-The trace of a stripped program has addresses and no names. Build the same commit without the option and run that: it names its frames.
+The trace of a stripped program has addresses and no names. Build the same commit with `-Dstrip-programs=false` and run that: it names its frames.
 
 A stripped release is not quite the program that ships. The compiler gives the optimizer other code to start from when nobody will debug it, and about a hundredth of the functions come out otherwise. So a stripped program is no stand-in where the instructions of the shipped one are counted, and the addresses of the one are not the addresses of the other.
 

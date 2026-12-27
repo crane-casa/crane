@@ -25,6 +25,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const Instance = @import("instance.zig").Instance;
 const BrowserScope = @import("browser_scope.zig").BrowserScope;
 const SlabAllocator = @import("slab_allocator.zig").SlabAllocator;
@@ -537,12 +538,12 @@ pub const DeferredTeardown = struct {
         pub const fresh_mask: u8 = @bitCast(Owed{ .fresh = true });
         pub const batch_mask: u8 = @bitCast(Owed{ .batch = true });
 
-        pub inline fn any(self: Owed) bool {
+        pub fn any(self: Owed) callconv(hot) bool {
             return @as(u8, @bitCast(self)) != 0;
         }
 
         /// Whether finalizers that may wait are all that a return to the script of a task would run.
-        pub inline fn finalizersAlone(self: Owed) bool {
+        pub fn finalizersAlone(self: Owed) callconv(hot) bool {
             const elsewhere: u8 = comptime @bitCast(Owed{ .fresh = true, .reaction = true });
             return @as(u8, @bitCast(self)) & ~elsewhere == finalizers_mask;
         }
@@ -994,7 +995,7 @@ pub const DeferredTeardown = struct {
     /// returns pass between two slices - this counts as one of them - or wait for another return than one here. What nearly always is, where a
     /// page makes objects and drops them: it asks here at each one, and by the way through all that could be owed it was 35 of the 2,000
     /// instructions of a walker in a timer's callback.
-    pub inline fn letsPass(self: *DeferredTeardown) bool {
+    pub fn letsPass(self: *DeferredTeardown) callconv(hot) bool {
         const owed = self.owed;
         if (!owed.finalizersAlone() or owed.reaction) return false;
         // What a callback's own return runs of them is `fresh`, and a return inside an algorithm none.
@@ -1813,6 +1814,9 @@ pub const ExternalMemory = struct {
     /// more now the page made since. Null before the first. It says nothing
     /// once none waits any more, which who is asked for a step knows.
     step_held: ?usize = null,
+    /// `live` when the references of what the last collection found dead had been let go of, or the least since then (`grown`). It says
+    /// nothing of a collection that found no wrapper of a node: a young one that was asked for says so itself (`countsFromHere`).
+    after_collection: usize = 0,
     /// `told` has left the window around what the engine was last told
     /// (`low`..`high`, `report_step` either side): the adapter's next safe
     /// point tells it. Set here, where the figure moves - once per node made
@@ -1925,7 +1929,21 @@ pub const ExternalMemory = struct {
     pub fn collected(self: *ExternalMemory) void {
         self.checkThread();
         self.made = 0;
+        self.countsFromHere();
         self.checkRise();
+    }
+
+    /// What the page makes from here on is what the next collection may find dead (`grown`).
+    pub fn countsFromHere(self: *ExternalMemory) void {
+        self.after_collection = self.live;
+    }
+
+    /// How much more the page's nodes hold than the last collection left, a young one or a full one: what the next one may find dead,
+    /// however the page made it. Asked between two tasks, which is often enough for the least of it.
+    pub fn grown(self: *ExternalMemory) usize {
+        self.checkThread();
+        self.after_collection = @min(self.after_collection, self.live);
+        return self.live - self.after_collection;
     }
 
     inline fn checkRise(self: *ExternalMemory) void {

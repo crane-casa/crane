@@ -78,7 +78,7 @@ fn ownedBy(profile: *Profile, thread: usize) bool {
 }
 
 fn start(profile: ?*Profile) !*BrowserHost {
-    return BrowserHost.start(testing.allocator, .{ .snapshot_path = "", .profile = profile });
+    return BrowserHost.start(testing.allocator, .{ .snapshot_path = "", .profile = profile, .own_profile = false });
 }
 
 fn runOn(host: *BrowserHost, job: *Job) !void {

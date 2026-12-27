@@ -179,10 +179,10 @@ inline fn wrapWith(table: *Table, isolate: *ffi.Isolate, prepared: *ffi.Object, 
     // (node_wrappers.adopt, design 4.2 step 1).
     dom.refcount.wrapperTakes(node);
     const slot = &node.wrapper;
-    switch (where) {
+    if (!table.registry.young.make(isolate, prepared, slot)) switch (where) {
         .in_a_callback => ffi.v8_NodeWrapper_MakePlainInCallback(isolate, prepared, @ptrCast(slot)),
         .anywhere => ffi.v8_NodeWrapper_MakePlain(isolate, prepared, @ptrCast(slot)),
-    }
+    };
     runtime.instance_lifecycle.markWrapped(instance);
     if (comptime node_wrappers.counts_live) table.registry.live += 1;
     return @ptrCast(slot);
@@ -190,15 +190,15 @@ inline fn wrapWith(table: *Table, isolate: *ffi.Isolate, prepared: *ffi.Object, 
 
 /// The object V8 made for the construct call `info` is the wrapper of `node` from here, `instance`'s, of the realm whose open table
 /// `table` is, and there is no copy to make: a text, a comment or a fragment that script made by `new`, or an element of a custom
-/// element's class (GitHub #951). The map of that one is the class's, so V8 takes it for an object that script has changed and keeps
-/// it through its young collections, whatever its slot says of being droppable. False, with nothing done, when something waits for
-/// its wrapper.
+/// element's class (GitHub #951). The map of that one is the class's, so V8 takes it for an object that script has changed: once it has
+/// a handle, it stays through the young collections, whatever its slot says of being droppable. False, with nothing done, when
+/// something waits for its wrapper.
 pub inline fn takeReceiver(table: *Table, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, node: *dom.NodeBase, instance: *runtime.Instance) bool {
     if (!node.wrapsPlainly()) return false;
     if (comptime builtin.mode == .debug) audit(isolate, @fieldParentPtr("plain", table), table.registry, instance, node);
     // The wrapper's reference first (node_wrappers.adopt, design 4.2 step 1).
     dom.refcount.wrapperTakes(node);
-    ffi.v8_NodeWrapper_TakeReceiver(info, @ptrCast(&node.wrapper));
+    if (!table.registry.young.takeReceiver(isolate, info, &node.wrapper)) ffi.v8_NodeWrapper_TakeReceiver(info, @ptrCast(&node.wrapper));
     runtime.instance_lifecycle.markWrapped(instance);
     if (comptime node_wrappers.counts_live) table.registry.live += 1;
     return true;

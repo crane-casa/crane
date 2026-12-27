@@ -55,6 +55,18 @@ pub fn header(head: []const u8, name: []const u8) ?[]const u8 {
     return null;
 }
 
+/// `head`, a request as the server got it, has one line of `name`, with `value`; null: it has none.
+pub fn expectHeader(head: []const u8, name: []const u8, value: ?[]const u8) !void {
+    errdefer std.debug.print("the header {s} of\n{s}\n", .{ name, head });
+    try std.testing.expectEqualDeep(value, header(head, name));
+    var count: usize = 0;
+    var lines = std.mem.splitScalar(u8, head, '\n');
+    while (lines.next()) |line| {
+        if (line.len > name.len and line[name.len] == ':' and std.ascii.startsWithIgnoreCase(line, name)) count += 1;
+    }
+    try std.testing.expectEqual(@intFromBool(value != null), count);
+}
+
 /// A loopback server of `pages` - path, body and more header lines, each
 /// ended "\r\n", a redirect's first `Location:` - each request on a thread
 /// of its own with `Connection: close` (cdp450_site.zig's shape).
@@ -64,8 +76,10 @@ pub const Site = struct {
     /// What was asked for, in order: a line each, the path, the cache's headers
     /// and `x-from`, a test's own.
     asked: std.ArrayListUnmanaged(u8) = .empty,
-    /// The page whose answer waits (`hold`), and how many requests do.
+    /// The page whose answer waits (`hold`), one beside it (`holdToo`), and how many
+    /// requests do.
     held: ?[]const u8 = null,
+    held_too: ?[]const u8 = null,
     waiting: u32 = 0,
     /// The page whose answer stops in the middle of its body (`holdHalf`), and whether it
     /// ends there.
@@ -219,7 +233,25 @@ pub const Site = struct {
         std.Io.Threaded.mutexLockUncancelable(&self.lock);
         defer std.Io.Threaded.mutexUnlock(&self.lock);
         self.held = null;
+        self.held_too = null;
         self.halved = null;
+    }
+
+    /// `hold` for a second page: which of the two comes first is the test's to say
+    /// (`letGoOf`). `path` is BORROWED until then.
+    pub fn holdToo(self: *Site, path: []const u8) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        self.held_too = path;
+    }
+
+    /// `letGo` for `path` alone, which is held.
+    pub fn letGoOf(self: *Site, path: []const u8) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        for ([_]*?[]const u8{ &self.held, &self.held_too }) |held| {
+            if (std.mem.eql(u8, held.* orelse continue, path)) held.* = null;
+        }
     }
 
     /// From now on an answer for `path` has half of its body, and the rest once `letGo` is
@@ -271,7 +303,8 @@ pub const Site = struct {
         std.Io.Threaded.mutexLockUncancelable(&self.lock);
         defer std.Io.Threaded.mutexUnlock(&self.lock);
         const asked_for = path orelse return self.waiting > 0;
-        return std.mem.eql(u8, self.held orelse return false, asked_for);
+        for ([_]?[]const u8{ self.held, self.held_too }) |held| if (std.mem.eql(u8, held orelse continue, asked_for)) return true;
+        return false;
     }
 
     fn waitFor(self: *Site, path: []const u8) void {

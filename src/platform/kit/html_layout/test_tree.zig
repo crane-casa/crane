@@ -2,6 +2,7 @@
 //! layout algorithms pinned per case, with no browser and no Crane.
 
 const std = @import("std");
+const invariant = @import("invariant");
 const platform = @import("platform");
 const style_mod = @import("style.zig");
 
@@ -47,6 +48,11 @@ pub const Node = struct {
     width_given: ?f64 = null,
     /// What moves its box where it is seen (LayoutSource.transform), of a style that says so.
     moves: platform.BoxTransforms = .{},
+    /// ... or half a turn about its middle, however large it is.
+    half_turn: bool = false,
+    /// How many values of it changed that a layout reads and that are the same to it here (`list-style` of what is no list item): `styleChanged` says that
+    /// something did.
+    other_values: u32 = 0,
     /// Its round corners (LayoutSource.corners), whatever its style.
     corners: ?platform.BoxCorners = null,
     /// What its clip path leaves (LayoutSource.clipPathAt), of a style that has one, from the corner of its border box.
@@ -120,9 +126,14 @@ pub const TestTree = struct {
     all_told: bool = false,
     /// What a select's text was made in last (`labelsOf`).
     labels: std.ArrayList(u8) = .empty,
+    /// What was shown for a text last, and where in it each byte's letter is (`shownTextOf`).
+    shown: std.ArrayList(u8) = .empty,
+    starts: std.ArrayList(u32) = .empty,
     /// How often a transform was asked for (LayoutSource.transform), and the corners
     /// of a box (LayoutSource.corners).
     transforms_asked: u64 = 0,
+    /// And how large the box was that it was asked for last.
+    transform_size: platform.Size = .{},
     corners_asked: u64 = 0,
     /// How often a clip path was (LayoutSource.clipPathAt), and what it was told the
     /// last time.
@@ -154,6 +165,8 @@ pub const TestTree = struct {
         self.told.deinit(self.allocator);
         self.waiting.deinit(self.allocator);
         self.labels.deinit(self.allocator);
+        self.shown.deinit(self.allocator);
+        self.starts.deinit(self.allocator);
     }
 
     fn add(self: *TestTree, parent: u64, node: Node) !u64 {
@@ -221,6 +234,12 @@ pub const TestTree = struct {
         try attributes.append(self.allocator, .{ name, value });
     }
 
+    /// The value of an attribute of `node`; null where it has none of that name.
+    pub fn attributeValue(self: *TestTree, node: u64, name: []const u8) ?[]const u8 {
+        for (self.nodes.items[node - 1].attributes.items) |attribute| if (std.mem.eql(u8, attribute[0], name)) return attribute[1];
+        return null;
+    }
+
     pub fn setNatural(self: *TestTree, node: u64, natural: platform.NaturalSize) void {
         self.nodes.items[node - 1].natural = natural;
     }
@@ -277,6 +296,7 @@ pub const TestTree = struct {
             .foreignObjects = if (self.draws) foreignObjects else null,
             .containerSized = containerSizedOf,
             .passEnds = passEndsOf,
+            .shownText = shownTextOf,
         };
     }
 
@@ -377,6 +397,7 @@ pub const TestTree = struct {
     fn valueOf(self: *TestTree, n: *const Node) LayoutStyle {
         var out = self.ownValueOf(n);
         if (n.isBreak()) out.size_container = false;
+        if (isListBox(n)) asListBox(&out);
         // As Crane's source has the box of a foreignObject.
         if (!self.isForeign(n)) return out;
         if (out.display.box != .none) out.display = .{ .outer = .block };
@@ -390,6 +411,31 @@ pub const TestTree = struct {
         out.clip_path = false;
         out.size_container = false;
         return out;
+    }
+
+    /// Whether `n` is a select that shows its options in rows.
+    fn isListBox(n: *const Node) bool {
+        if (!isSelect(n)) return false;
+        for (n.attributes.items) |attribute| {
+            if (std.mem.eql(u8, attribute[0], "multiple")) return true;
+            if (std.mem.eql(u8, attribute[0], "size") and (std.fmt.parseInt(u32, attribute[1], 10) catch 0) > 1) return true;
+        }
+        return false;
+    }
+
+    /// As Crane's source has the box of one (dom.layout_source `asListBox`).
+    fn asListBox(out: *LayoutStyle) void {
+        const display = &out.display;
+        if (display.box == .none or display.box == .contents) return;
+        const on_a_line = display.box == .internal or display.outer == .inline_;
+        display.* = .{ .outer = if (on_a_line) .inline_ else .block, .inner = .flow_root, .was_inline = display.was_inline };
+        if (out.overflow_x == .visible and out.overflow_y == .visible) {
+            out.overflow_x = .hidden;
+            out.overflow_y = .scroll;
+        }
+        out.column_count = 0;
+        out.column_width = std.math.nan(f64);
+        out.line_clamp = 0;
     }
 
     fn ownValueOf(self: *TestTree, n: *const Node) LayoutStyle {
@@ -411,11 +457,13 @@ pub const TestTree = struct {
         answers.reads(answers.context);
     }
 
-    fn transformOf(context: ?*anyopaque, node: LayoutNode, _: *const platform.TransformBox, out: *platform.BoxTransforms) callconv(.c) bool {
+    fn transformOf(context: ?*anyopaque, node: LayoutNode, box: *const platform.TransformBox, out: *platform.BoxTransforms) callconv(.c) bool {
         const self = of(context);
         self.transforms_asked += 1;
         self.readsFirst();
-        out.* = (self.nodeOf(node) orelse return false).moves;
+        self.transform_size = .{ .width = box.width, .height = box.height };
+        const n = self.nodeOf(node) orelse return false;
+        out.* = if (n.half_turn) .{ .own = .{ -1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, box.width, box.height, 0, 1 } } else n.moves;
         return true;
     }
 
@@ -513,10 +561,15 @@ pub const TestTree = struct {
         self.lists_read += 1;
         const n = self.nodeOf(node) orelse return 0;
         if (!self.keeps_marks) n.marked = false;
-        for (n.children.items, 0..) |child, i| {
-            if (i < capacity) out[i] = .{ .id = child };
+        // A ::marker is a list item's, which has a box: Crane lists none of an element without one.
+        const has_no_marker = n.kind == .element and self.valueOf(n).display.box == .contents;
+        var count: u32 = 0;
+        for (n.children.items) |child| {
+            if (has_no_marker and kindOf(self, .{ .id = child }) == .marker) continue;
+            if (count < capacity) out[count] = .{ .id = child };
+            count += 1;
         }
-        return @intCast(n.children.items.len);
+        return count;
     }
 
     fn kindOf(context: ?*anyopaque, node: LayoutNode) callconv(.c) platform.LayoutNodeKind {
@@ -533,7 +586,50 @@ pub const TestTree = struct {
             if (!self.keeps_marks) self.unmark(n);
             return platform.Str.from(self.labelsOf(node.id));
         }
+        // An option's label: its attribute's (`text`), or the texts in it.
+        if (n.kind == .element and std.mem.eql(u8, n.name, "option")) {
+            if (!self.keeps_marks) self.unmark(n);
+            if (n.text.len != 0) return platform.Str.from(n.text);
+            self.labels.clearRetainingCapacity();
+            self.textsIn(node.id);
+            return platform.Str.from(self.labels.items);
+        }
         return platform.Str.from(n.text);
+    }
+
+    /// What a text shows here: the letters of ASCII in their other case, and three that say how long such a letter may be. In capitals an "\u{E9}",
+    /// of two bytes, is "EE'", and an "\u{4E00}", of three, is "1"; in small letters the first of them is not shown at all.
+    fn shownTextOf(context: ?*anyopaque, node: LayoutNode) callconv(.c) platform.LayoutShownText {
+        const self = of(context);
+        const own = textOf(context, node);
+        const n = self.nodeOf(node) orelse return .{};
+        const styled = if (n.kind == .text) self.nodeOf(.{ .id = n.parent }) orelse return .{ .text = own, .shown = own } else n;
+        const how = styled.style.text_transform;
+        if (how == .none or how == .other) return .{ .text = own, .shown = own };
+        const letters = own.slice();
+        self.shown.clearRetainingCapacity();
+        self.starts.clearRetainingCapacity();
+        self.shown.ensureTotalCapacity(self.allocator, 3 * letters.len) catch @panic("out of memory");
+        self.starts.ensureTotalCapacity(self.allocator, letters.len + 1) catch @panic("out of memory");
+        var offset: usize = 0;
+        while (offset < letters.len) {
+            const length = std.unicode.utf8ByteSequenceLength(letters[offset]) catch |err| invariant.unexpected(err, @src());
+            const letter = letters[offset..][0..length];
+            self.starts.appendNTimesAssumeCapacity(@intCast(self.shown.items.len), length);
+            const first = offset == 0 or letters[offset - 1] == ' ' or letters[offset - 1] == '\n';
+            // (A label's first byte says what it is.)
+            const is_mark = isSelect(n) and (offset == 0 or letters[offset - 1] == '\n');
+            offset += length;
+            if (is_mark or how == .capitalize and !first) {
+                self.shown.appendSliceAssumeCapacity(letter);
+            } else if (length == 1) {
+                self.shown.appendAssumeCapacity(if (how == .lowercase) std.ascii.toLower(letter[0]) else std.ascii.toUpper(letter[0]));
+            } else if (how == .lowercase) {
+                if (length != 2) self.shown.appendSliceAssumeCapacity(letter);
+            } else self.shown.appendSliceAssumeCapacity(if (length == 2) "EE'" else "1");
+        }
+        self.starts.appendAssumeCapacity(@intCast(self.shown.items.len));
+        return .{ .text = own, .shown = platform.Str.from(self.shown.items), .starts = self.starts.items.ptr };
     }
 
     /// A select's labels: every element in it is an option, by the texts in that,
@@ -684,6 +780,13 @@ pub const TestTree = struct {
         told.tell(told.context, node);
     }
 
+    /// `id` is moved otherwise, together with another value that is the same to the layout: one report, `.style`, is told of both.
+    pub fn movedBeside(self: *TestTree, id: u64, moves: platform.BoxTransforms) void {
+        const n = self.at(id);
+        n.moves = moves;
+        n.other_values += 1;
+    }
+
     /// A node's style - and an element's pseudo-element children's, with
     /// their text - as a number that moves when any moves.
     fn fingerprint(self: *TestTree, n: *const Node) u64 {
@@ -710,6 +813,7 @@ pub const TestTree = struct {
         const value = self.valueOf(n);
         const style_hash = style_mod.hashStyle(&value);
         hasher.update(std.mem.asBytes(&style_hash));
+        hasher.update(std.mem.asBytes(&n.other_values));
         hasher.update(n.text);
     }
 

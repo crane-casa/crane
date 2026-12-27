@@ -1,0 +1,13 @@
+# The budget of inlined calls (tools/inlined_calls.zig, GitHub #1453).
+#
+# The most calls of `inline fn` that a Debug program with the engine in it may
+# have for each 1,000 of its functions, read from its debug information. Each
+# is compiled and described to a debugger anew, and where LLVM makes the code
+# the time for that grows with the square of their number.
+#
+# It only goes down. Never edit it by hand: after making functions plain,
+#   zig build inlined-calls -- --budget=tools/inlined_calls_budget.txt --lower=<calls>
+# records the lower number and refuses a higher one. A program over the budget
+# is mended where the check says that the most are: `callconv(hot)`
+# (src/base/invariant.zig) for a function that is inline for its speed alone.
+inlined_calls_per_1000_functions 350

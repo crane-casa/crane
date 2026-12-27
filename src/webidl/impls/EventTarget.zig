@@ -21,6 +21,7 @@ const callbacks = @import("callbacks");
 const webidl = @import("webidl");
 const infra = @import("infra");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const EventTarget = interfaces.EventTarget;
 
 pub const State = EventTarget.State;
@@ -642,6 +643,7 @@ pub fn installHooks() void {
         .dispatch_trusted = dispatchTrusted,
         .dispatch_forgotten = dispatchForgotten,
         .dispatch_trusted_legacy_target_override = dispatchTrustedLegacyTargetOverride,
+        .dispatch_trusted_up_to = dispatchTrustedUpTo,
         .dispatch_trusted_with_throws = dispatchTrustedWithThrows,
         .dispatch_trusted_in_world = dispatchTrustedInWorld,
     });
@@ -767,7 +769,7 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
 /// target is made with is that Browser's. Once a realm, whose targets are one
 /// Browser's: it was 80 instructions of every `new EventTarget()`, of every
 /// signal and of every node, to find the same.
-inline fn noteScope(instance: *runtime.Instance, allocator: std.mem.Allocator) !void {
+fn noteScope(instance: *runtime.Instance, allocator: std.mem.Allocator) callconv(hot) !void {
     if (instance.ctx.event_targets_noted and builtin.mode != .debug) return;
     return noteFirst(instance, allocator);
 }
@@ -2003,7 +2005,13 @@ fn dispatchTrustedLegacyTargetOverride(window: *runtime.Instance, event: *runtim
     var document_hold: dom_module.node_holds.RefHold = .{};
     defer document_hold.release();
     document_hold.set(document);
-    return dispatchEventWithTrust(window, event, true, null, document, dom_module.event_dispatch.DispatchPath.any_world, .no);
+    const special: ?dom_module.event_path.Special = if (document) |override| .{ .target_override = override } else null;
+    return dispatchEventWithTrust(window, event, true, null, if (special) |*said| said else null, dom_module.event_dispatch.DispatchPath.any_world, .no);
+}
+
+/// dom.fire_event.dispatchTrustedUpTo: a trusted dispatch whose way up ends below the first parent of which `ends` says yes.
+fn dispatchTrustedUpTo(target: *runtime.Instance, event: *runtime.Instance, ends: *const fn (parent: *runtime.Instance) bool) anyerror!bool {
+    return dispatchEventWithTrust(target, event, true, null, &.{ .ends_below = ends }, dom_module.event_dispatch.DispatchPath.any_world, .no);
 }
 
 /// The dispatch of an event for steps that go by whether a listener threw: DOM's
@@ -2041,7 +2049,7 @@ fn dispatchTrustedWithThrows(target: *runtime.Instance, event: *runtime.Instance
 /// step 2), true when the user agent fires the event.
 /// `event_kept`: whether the frame of a script that asked for it keeps the
 /// event's wrapper (ActiveDispatch.event_kept).
-fn dispatchEventWithTrust(instance: *runtime.Instance, event: *runtime.Instance, trusted: bool, did_throw: ?*bool, target_override: ?*runtime.Instance, only_world: u32, event_kept: ActiveDispatch.EventKept) anyerror!bool {
+fn dispatchEventWithTrust(instance: *runtime.Instance, event: *runtime.Instance, trusted: bool, did_throw: ?*bool, special: ?*const dom_module.event_path.Special, only_world: u32, event_kept: ActiveDispatch.EventKept) anyerror!bool {
     // DOM "fire an event" (a trusted dispatch: the user agent fires the
     // event) step 1: "Let recordingTimingAsTask be the result of calling
     // start recording task time if needed given target's relevant settings
@@ -2073,7 +2081,7 @@ fn dispatchEventWithTrust(instance: *runtime.Instance, event: *runtime.Instance,
     state.is_trusted = trusted;
 
     // Step 3: Return the result of dispatching event to this
-    if (standsAlone(instance, state) and target_override == null) {
+    if (standsAlone(instance, state) and special == null) {
         const listeners = listenersOf(instance);
         // Nobody hears it: dispatch leaves the event its target, and nothing
         // that ran saw the rest. (An event the user agent fires may be timed.)
@@ -2084,7 +2092,7 @@ fn dispatchEventWithTrust(instance: *runtime.Instance, event: *runtime.Instance,
         }
         if (listeners) |heard| return dispatchWithThrowFlag(instance, event, state, did_throw, null, only_world, event_kept, heard);
     }
-    return dispatchWithThrowFlag(instance, event, state, did_throw, target_override, only_world, event_kept, null);
+    return dispatchWithThrowFlag(instance, event, state, did_throw, special, only_world, event_kept, null);
 }
 
 // ============================================================================
@@ -2113,7 +2121,7 @@ const ListenerPhase = enum { capturing, bubbling };
 /// step 9, which every exit of `dispatchOnPath` runs; a nested dispatch -
 /// another event's, or this one's again from its activation behaviour - has
 /// a frame and a path of its own.
-fn dispatchWithThrowFlag(target: *runtime.Instance, event: *runtime.Instance, state: *EventState, did_throw: ?*bool, target_override: ?*runtime.Instance, only_world: u32, event_kept: ActiveDispatch.EventKept, alone: ?Listeners) !bool {
+fn dispatchWithThrowFlag(target: *runtime.Instance, event: *runtime.Instance, state: *EventState, did_throw: ?*bool, special: ?*const dom_module.event_path.Special, only_world: u32, event_kept: ActiveDispatch.EventKept, alone: ?Listeners) !bool {
     // Runtime safety off for the declaration only: ReleaseSafe would fill
     // the path's inline items with 0xaa on every dispatch, and `init` writes
     // every field that is read before it is written (the approved form:
@@ -2133,7 +2141,7 @@ fn dispatchWithThrowFlag(target: *runtime.Instance, event: *runtime.Instance, st
     // frame once it is gone.
     defer if (state.path == &path) state.clearPath();
     if (alone) |listeners| return dispatchAlone(&active, target, event, state, did_throw, listeners);
-    return dispatchOnPath(&active, target, event, state, did_throw, target_override);
+    return dispatchOnPath(&active, target, event, state, did_throw, special);
 }
 
 /// Whether the path of the event whose state is `state` is `target` alone, and
@@ -2212,7 +2220,7 @@ fn dispatchAlone(active: *ActiveDispatch, target: *runtime.Instance, event: *run
 
 /// `dispatchWithThrowFlag` with the dispatch's roots, `active`, whose path is
 /// empty on entry and the caller's to free.
-fn dispatchOnPath(active: *ActiveDispatch, target: *runtime.Instance, event: *runtime.Instance, state: *EventState, did_throw: ?*bool, target_override: ?*runtime.Instance) !bool {
+fn dispatchOnPath(active: *ActiveDispatch, target: *runtime.Instance, event: *runtime.Instance, state: *EventState, did_throw: ?*bool, special: ?*const dom_module.event_path.Special) !bool {
     const dispatch_path = active.path;
     // Step 1: Set event's dispatch flag.
     state.dispatch_flag = true;
@@ -2243,7 +2251,7 @@ fn dispatchOnPath(active: *ActiveDispatch, target: *runtime.Instance, event: *ru
     const local_step = dom_module.local_event_steps.forType(type_key);
 
     // Steps 2-6.11. Step 5: targetOverride is target, or - legacy target
-    // override flag set - `target_override`, the Window's associated
+    // override flag set - `special`, the Window's associated
     // Document (dispatchTrustedLegacyTargetOverride). Step 6.4:
     // isActivationEvent - "event is a MouseEvent object and
     // event's type attribute is click"; the behaviours are the element
@@ -2254,7 +2262,7 @@ fn dispatchOnPath(active: *ActiveDispatch, target: *runtime.Instance, event: *ru
         .composed = interfaces.Event.get_composed(event) catch false,
         .bubbles = bubbles,
         .activation_of = if (is_activation_event) &dom_module.activation.of else null,
-        .target_override = target_override,
+        .special = special,
     });
     const activation_target = built.activation_target;
     // Dispatch holds activationTarget across steps 6.12-12: step 9 empties

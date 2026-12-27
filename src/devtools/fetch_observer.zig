@@ -612,6 +612,20 @@ fn responseHeadReceived(context: *anyopaque, request: *const InternalRequest, ne
     }
 }
 
+/// Whether `request` was for an icon that is not there, and a client of the
+/// server's has been told so already (GitHub #1678). Each browser context asks
+/// for it itself, so that no site can tell two of them for one browser's
+/// (fetch.network.MissingIcons). Chrome 160 asks once for all of them, and so
+/// tells its clients once: a test suite, which has a context for each test, is
+/// told by the first alone. A reload past the cache tells it again.
+fn iconToldOf(side: *BrowserSide, request: *const InternalRequest, status: u16) bool {
+    if (!request.is_favicon or !fetch.network.MissingIcons.notThere(status)) return false;
+    const door = side.worker_door orelse return false;
+    const told = &door.browser_fetch.icons_told;
+    if (request.cache_mode == .reload) told.forget("", request.currentUrl());
+    return told.note("", request.currentUrl());
+}
+
 fn responseReceived(context: *anyopaque, request: *const InternalRequest, response: *const InternalResponse) void {
     const side = sideOf(context) orelse return;
     const who = attributed(side, request) orelse return;
@@ -622,7 +636,7 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
     // CORS preflight Blink hears nothing: what comes of the request it is for
     // says it.
     const preflight = request.preflight_of != null;
-    if (response.status >= 400 and !preflight) {
+    if (response.status >= 400 and !preflight and !iconToldOf(side, request, response.status)) {
         var log_id_buffer: [48]u8 = undefined;
         log_domain.errorResponse(side, who.tab, request.currentUrl(), requestIdTextFor(side.token, request.request_id, &log_id_buffer), response.status, response.status_message);
     }

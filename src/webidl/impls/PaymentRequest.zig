@@ -40,8 +40,7 @@ pub fn deinit(instance: *runtime.Instance) void {
     _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
 }
 
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+// not yet: #1465
 pub fn call_constructor(instance: *runtime.Instance, methodData: []const dictionaries.PaymentMethodData, details: dictionaries.PaymentDetailsInit, options: webidl.Opt(dictionaries.PaymentOptions)) !void {
     _ = instance;
     _ = methodData;
@@ -56,19 +55,19 @@ pub fn get_id(instance: *runtime.Instance) anyerror!runtime.DOMString {
     return error.NotImplemented;
 }
 
-/// Getter for shippingAddress
+// not yet: #1465
 pub fn get_shippingAddress(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
 }
 
-/// Getter for shippingOption
+// not yet: #1465
 pub fn get_shippingOption(instance: *runtime.Instance) anyerror!?runtime.DOMString {
     _ = instance;
     return null;
 }
 
-/// Getter for shippingType
+// not yet: #1465
 pub fn get_shippingType(instance: *runtime.Instance) anyerror!?enums.PaymentShippingType {
     _ = instance;
     return null;

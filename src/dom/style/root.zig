@@ -8,6 +8,7 @@
 pub const css = @import("css");
 pub const hooks = @import("hooks.zig");
 pub const sheet = @import("sheet.zig");
+pub const sheet_says = @import("sheet_says.zig");
 pub const rules = @import("rules.zig");
 pub const objects = @import("objects.zig");
 pub const cssom = @import("cssom.zig");
@@ -21,6 +22,7 @@ pub const ancestor_filter = @import("ancestor_filter.zig");
 pub const inline_style = @import("inline_style.zig");
 pub const typed_om = @import("typed_om.zig");
 pub const content_visibility = @import("content_visibility.zig");
+pub const rendered_legend = @import("rendered_legend.zig");
 pub const font_hints = @import("font_hints.zig");
 pub const matched_properties_cache = @import("matched_properties_cache.zig");
 pub const media_texts = @import("media_texts.zig");
@@ -36,7 +38,9 @@ pub const designations = @import("designations.zig");
 pub const text_facts = @import("text_facts.zig");
 pub const custom_names = @import("custom_names.zig");
 pub const container_sizes = @import("container_sizes.zig");
+pub const remembered_sizes = @import("remembered_sizes.zig");
 pub const generated_text = @import("generated_text.zig");
+pub const generated_pictures = @import("generated_pictures.zig");
 
 pub const StyleEngine = engine.StyleEngine;
 pub const SheetRecord = sheet.SheetRecord;
@@ -61,6 +65,7 @@ pub const scopeSheets = engine.scopeSheets;
 pub const slotAssignmentChanged = engine.slotAssignmentChanged;
 pub const SlotChange = engine.SlotChange;
 pub const dynamicStateChanged = engine.dynamicStateChanged;
+pub const hintsChanged = engine.hintsChanged;
 pub const inlineValue = inline_style.inlineValue;
 
 /// What a computed CSSStyleDeclaration is of (getComputedStyle's construction

@@ -71,6 +71,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const runtime = @import("runtime");
 const engine = @import("engine");
 const NodeBase = @import("node_base.zig").NodeBase;
@@ -585,8 +586,8 @@ pub const DocumentCounts = struct {
     boxes_asked: bool = false,
     /// ... as this layout of it had them (platform.currentLayout), 0 where no layout could be named.
     boxes_layout: u32 = 0,
-    /// The user has moved a caret in this document, or in one in it, since anybody asked where something is: the first who asks
-    /// is told after its line is in view (html.caret_view).
+    /// The user has moved a caret in this document, or in one in it, or the page has chosen an option of a list box there, since
+    /// anybody asked where something is: the first who asks is told after its line is in view, or the option (html.caret_view).
     caret_unseen: bool = false,
     /// The kinds of element, by the places of their names (dom.element_name ElementName.place), of whose attributes the layout read one:
     /// a box may be another one for an attribute of such an element, and for no other's (`attributeChanged`; dom.layout_source).
@@ -675,6 +676,11 @@ pub const DocumentCounts = struct {
         self.boxed_kinds |= kindBit(name);
     }
 
+    /// Whether the layout has read the labels of a select.
+    pub fn readsLabels(self: *const DocumentCounts) callconv(hot) bool {
+        return self.boxed_kinds & select_kind != 0;
+    }
+
     inline fn kindBit(name: *const ElementName) u64 {
         comptime std.debug.assert(@import("element_name.zig").places == 64);
         return @as(u64, 1) << name.place();
@@ -748,24 +754,24 @@ const Told = union(enum) {
 /// in has none, whatever left the page before: five hundred new lists were told of one by one (GitHub #1125).
 fn mayHaveBoxes(counts: *const DocumentCounts, node: *const NodeBase) bool {
     return switch (node.node_type) {
-        NodeBase.ELEMENT_NODE => node.child_facts.styled or (counts.boxed_kinds & select_kind != 0 and isInStyledSelect(node)),
+        NodeBase.ELEMENT_NODE => node.child_facts.styled or (counts.readsLabels() and styledSelectAround(node) != null),
         NodeBase.DOCUMENT_FRAGMENT_NODE => if (!node.rc_flags.hosted) false else if (hostOf(@constCast(node))) |host| host.is_shadow_host and host.child_facts.styled else false,
         // A Text has no word that says so.
         else => true,
     };
 }
 
-/// Whether `node`, an element with no style, is in a select that has one: the box of a select is as wide as the labels of its options, which
-/// have no style of their own (layout_source.labelsRead; GitHub #1270). Asked only where the layout has read the labels of some select
-/// (`select_kind`): it goes up through all that the node is in.
-fn isInStyledSelect(node: *const NodeBase) bool {
+/// The select that has a style and `node` in its own tree: the box of a select is as wide as the labels of its options, which have no style of
+/// their own (layout_source.labelsRead; GitHub #1270). Asked only where the layout has read the labels of some select
+/// (`DocumentCounts.readsLabels`): it goes up through all that the node is in.
+pub fn styledSelectAround(node: *const NodeBase) ?*NodeBase {
     var at = node.parent_node;
     while (at) |above| : (at = above.parent_node) {
-        if (above.node_type != NodeBase.ELEMENT_NODE) return false;
-        const data = @import("element_data.zig").ofNode(above) orelse return false;
-        if (DocumentCounts.kindBit(data.name) == select_kind and data.name.is(.html, "select")) return above.child_facts.styled;
+        if (above.node_type != NodeBase.ELEMENT_NODE) return null;
+        const data = @import("element_data.zig").ofNode(above) orelse return null;
+        if (above.child_facts.styled and DocumentCounts.kindBit(data.name) == select_kind and data.name.is(.html, "select")) return above;
     }
-    return false;
+    return null;
 }
 
 inline fn bumpTreeVersion(counts: *DocumentCounts, mutated: Mutated, layout: Told, query: QueryChange) void {
@@ -1265,6 +1271,18 @@ pub inline fn wrapperLeavesHere(node: *NodeBase) ?bool {
     return null;
 }
 
+/// Whether nothing but the wrapper in `slot` leads to that wrapper's node, or ever will: it is in no tree, and that reference is the last
+/// hold of what is below it. A young collection asks, of a wrapper that script has changed (engines/v8/young_nodes.zig `begins`). False
+/// for a node that another has without a hold of its own - an attribute its element, a shadow root or a template's contents their host.
+pub fn onlyItsWrapperHolds(slot: *engine.NodeWrapperSlot) callconv(hot) bool {
+    const node = nodeOfWrapperSlot(slot);
+    if (node.rc != NodeBase.rc_one or node.subtree_holds != 1 or node.rc_flags.hosted) return false;
+    return switch (node.node_type) {
+        NodeBase.ELEMENT_NODE, NodeBase.TEXT_NODE, NodeBase.COMMENT_NODE => true,
+        else => false,
+    };
+}
+
 pub noinline fn wrapperLeavesAny(node: *NodeBase) bool {
     const count_before = node.rc;
     if (node.node_type == NodeBase.DOCUMENT_NODE) return false;
@@ -1355,7 +1373,7 @@ pub fn wrapperTargetOfSlot(slot: *engine.NodeWrapperSlot) *anyopaque {
 }
 
 /// `wrapperTargetOfSlot`, typed: for the binding's direct members (engines/v8 direct_members.zig, lane bind621).
-pub inline fn nodeOfWrapperSlot(slot: *engine.NodeWrapperSlot) *NodeBase {
+pub fn nodeOfWrapperSlot(slot: *engine.NodeWrapperSlot) callconv(hot) *NodeBase {
     return @fieldParentPtr("wrapper", slot);
 }
 

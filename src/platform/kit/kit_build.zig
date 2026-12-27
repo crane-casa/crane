@@ -185,6 +185,15 @@ pub fn linkTimeParts(target: std.Target) u8 {
     return if (target.ofmt == .macho) 1 else 8;
 }
 
+/// Whether the last link of a program for `target` puts its functions in the
+/// order of their use, by the list in its counted profile
+/// (tools/release/by_use.zig, GitHub #1704). Zig's Mach-O linker takes no
+/// script; and what macOS says that a process holds leaves out the pages that
+/// it shares with a file.
+pub fn arrangesByUse(target: std.Target) bool {
+    return target.ofmt == .elf;
+}
+
 /// A program `optimizeAtLink` optimizes.
 pub const LinkedCode = struct {
     name: []const u8,
@@ -205,6 +214,9 @@ pub const LinkedCode = struct {
     archives: []const std.Build.LazyPath,
     /// What the optimizer is told of how often its blocks run.
     counts: Counts = .none,
+    /// How much of a counted profile must fit, in percent: with less the report
+    /// says that the profile is too old (tools/counted_bar.zig).
+    least_counted_percent: u8,
 };
 
 /// How often the blocks of a program run, for the optimizer that makes it one
@@ -219,11 +231,6 @@ pub const Counts = union(enum) {
     /// themselves.
     record,
 };
-
-/// A counted profile is recorded again once a program has less of its counts
-/// than this, in percent. A day's changes take about ten, and with them an
-/// eighth of what the profile gives (GitHub #790).
-const least_counted_percent = 75;
 
 /// Has the link of a program that a counted profile is recorded in
 /// (`Counts.record`) keep the records that say which counters are whose. The
@@ -263,6 +270,13 @@ pub const Optimized = struct {
     /// Of the program that a profile is recorded in: its functions' names, one
     /// a line.
     functions: ?std.Build.LazyPath = null,
+    /// `LinkedCode.archives`, in their order, for the last link: with a profile,
+    /// copies in which the functions that it lists by their use are marked, as
+    /// they are in `objects` (GitHub #1704). Null: the last link takes the
+    /// archives themselves.
+    archives: ?[]const std.Build.LazyPath = null,
+    /// The linker's script that puts the marked functions in front.
+    script: ?std.Build.LazyPath = null,
 };
 
 /// The machine code of a program optimized as a whole (`linkTimeOptimization`),
@@ -286,6 +300,10 @@ pub const Optimized = struct {
 /// On every system the tool then reads the objects, and fails the build when one
 /// shows the last link a function that the optimizer took for the program's own
 /// under a name that a library uses or has (GitHub #1394).
+///
+/// A profile also says what of the program runs until it rests and what while
+/// pages are open. The tool marks that in the objects and in copies of the
+/// archives, and the last link puts it in front (`arrangesByUse`).
 pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode) Optimized {
     var made: Optimized = .{ .objects = &.{} };
     const macho = linked.target.ofmt == .macho;
@@ -298,7 +316,7 @@ pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode) Optimized {
             run.addPrefixedFileArg("--profile=", file);
             _ = run.addPrefixedOutputFileArg("--indexed=", b.fmt("{s}.profdata", .{linked.name}));
             made.report = run.addPrefixedOutputFileArg("--report=", b.fmt("{s}.counted", .{linked.name}));
-            run.addArg(b.fmt("--least={d}", .{least_counted_percent}));
+            run.addArg(b.fmt("--least={d}", .{linked.least_counted_percent}));
         },
         .record => made.functions = run.addPrefixedOutputFileArg("--record=", b.fmt("{s}.functions", .{linked.name})),
     }
@@ -306,6 +324,12 @@ pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode) Optimized {
     if (macho) run.addArg("--format=macho");
     _ = run.addPrefixedOutputFileArg("--taken=", b.fmt("{s}.taken", .{linked.name}));
     for (linked.archives) |file| run.addPrefixedFileArg("--library=", file);
+    if (linked.counts == .profile and arrangesByUse(linked.target)) {
+        const arranged = b.allocator.alloc(std.Build.LazyPath, linked.archives.len) catch @panic("OOM");
+        for (arranged, 0..) |*file, i| file.* = run.addPrefixedOutputFileArg("--arranged=", b.fmt("{s}-library-{d}.a", .{ linked.name, i }));
+        made.archives = arranged;
+        made.script = b.path("tools/release/by_use.ld");
+    }
     run.addArg("--");
     run.addFileArg(.zig_exe);
     run.addArgs(&.{ "ld.lld", "--lto-O3", "-O3", "--disable-verify" });
@@ -386,20 +410,6 @@ pub const Libraries = struct {
     /// since queue 276) - or null.
     pub fn mbedtlsLibrary(self: Libraries) ?*std.Build.Step.Compile {
         return if (self.static_libcurl) |static| static.mbedtls else null;
-    }
-
-    /// These libraries for another graph, whose modules are compiled in
-    /// another way than the first's: without the thread checker beside a graph
-    /// that has it. The archives are the same artifacts; the C that each
-    /// program compiles for itself is in a module, and that one is the graph's
-    /// own.
-    pub fn forGraphApart(self: Libraries, b: *std.Build, prepare: ?PrepareC) Libraries {
-        var own = self;
-        if (own.boringssl) |*tls| {
-            tls.guards = boringssl.guardsModule(b, tls.guards.resolved_target.?, prepare);
-            if (own.static_libcurl) |*static| static.tls.guards = tls.guards;
-        }
-        return own;
     }
 };
 

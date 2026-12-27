@@ -156,19 +156,19 @@ pub fn call_addRemoteCandidate(instance: *runtime.Instance, remoteCandidate: web
     return error.NotImplemented;
 }
 
-/// Operation: getRemoteParameters
+// not yet: #267
 pub fn call_getRemoteParameters(instance: *runtime.Instance) anyerror!?dictionaries.RTCIceParameters {
     _ = instance;
     return null;
 }
 
-/// Operation: getLocalParameters
+// not yet: #267
 pub fn call_getLocalParameters(instance: *runtime.Instance) anyerror!?dictionaries.RTCIceParameters {
     _ = instance;
     return null;
 }
 
-/// Operation: getSelectedCandidatePair
+// not yet: #267
 pub fn call_getSelectedCandidatePair(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

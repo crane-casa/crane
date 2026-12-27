@@ -105,6 +105,9 @@ pub const capabilities: engine.Capabilities = .{
     // No time zone in it either: WTF's setTimeZoneOverride is private, and one
     // for the process.
     .system_time_zone = .unsupported,
+    // Nor a locale: WTF's overrideUserPreferredLanguages is private, and one for
+    // the process.
+    .default_locale = .unsupported,
 };
 
 /// No engine is linked yet: every operation answers without one.
@@ -196,12 +199,21 @@ pub fn nextEngineTaskDelay(_: *Agent) ?u64 {
 }
 
 pub fn requestGarbageCollection(_: *Agent) void {}
+/// It names no places.
+pub fn collectAtPlace(_: *Agent, _: u32, _: bool) u32 {
+    return 0;
+}
 // TODO(protocol): JSGarbageCollect(ctx) once the adapter keeps a context per
 // agent; nothing to hint until then.
 pub fn notifyMemoryPressure(_: *Agent, _: engine.MemoryPressure) void {}
 /// Gated: no caller compiles it here.
 pub fn setSystemTimeZone(_: *Agent, _: ?*engine.TabScope, _: ?[]const u8) engine.SystemTimeZoneError!void {
     return error.InvalidTimeZone;
+}
+
+/// Gated: no caller compiles it here.
+pub fn setDefaultLocale(_: *Agent, _: ?*engine.TabScope, _: ?[]const u8) engine.DefaultLocaleError!void {
+    return error.InvalidLocale;
 }
 
 // 4.2 Realms

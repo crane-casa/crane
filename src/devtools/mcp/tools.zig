@@ -63,6 +63,10 @@ pub const Tool = struct {
     /// Crane's own (schemas/crane.json), listed after the copied ones
     /// (GitHub #465: get_page_markdown).
     crane: bool = false,
+    /// Its answer has two parts that say the same, the text and
+    /// structuredContent (Response.own_members). Of any other tool the text is
+    /// the whole answer, unless --experimentalStructuredContent asks for more.
+    always_structured: bool = false,
     /// The answer says which downloads began and ended since the last one
     /// (downloads.zig): not where the answer is a document of its own.
     tells_downloads: bool = true,
@@ -94,6 +98,9 @@ pub const ListOptions = struct {
     category_webauthn: bool = false,
     /// `--screenshotFormat`: take_screenshot's format default (null: png).
     screenshot_format: ?[]const u8 = null,
+    /// `--experimentalStructuredContent`: a tool with an outputSchema promises
+    /// by it that its answers have structuredContent.
+    structured_content: bool = false,
 };
 
 /// chrome-devtools-mcp v1.13.0's default-on tool categories
@@ -179,9 +186,11 @@ pub fn offered(tool: Tool, flags: ListOptions) bool {
 /// pageId (src/tools/ToolDefinition.ts definePageTool, script.ts); the
 /// includePreserved* descriptions name --maxNavigationSaved
 /// (src/tools/console.ts, network.ts). evaluate_script gets the one parameter
-/// Crane adds to a copied tool, its `timeout` (GitHub #708). Mutates
-/// `definition` in place.
+/// Crane adds to a copied tool, its `timeout` (GitHub #708). A tool has its
+/// outputSchema where its answers have structuredContent. Mutates `definition`
+/// in place.
 fn adjustDefinition(arena: Allocator, definition: *std.json.Value, tool: Tool, flags: ListOptions) !void {
+    if (!flags.structured_content and !tool.always_structured) _ = definition.object.orderedRemove("outputSchema");
     const schema = definition.object.getPtr("inputSchema") orelse return;
     if (schema.* != .object) return;
     const properties = schema.object.getPtr("properties") orelse return;
@@ -551,6 +560,8 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
         .file_navigations = session.file_navigations,
     } };
     var response: Response = .init(arena);
+    response.is_own = tool.crane;
+    response.always_structured = tool.always_structured;
     // validateToolFiles, inside ToolHandler's try and before the page is
     // resolved: a refusal is the response's "Error: ..." line.
     if (!try checkFiles(session, arena, tool, arguments)) {

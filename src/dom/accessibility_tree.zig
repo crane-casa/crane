@@ -2286,9 +2286,7 @@ fn controlValue(tree: *Tree, dom: *Instance, object: *const Node) !?[]const u8 {
         if (eq(kind.asSlice(), "password")) {
             // A password's characters are not exposed: one bullet each.
             var out: std.ArrayListUnmanaged(u8) = .empty;
-            const view = std.unicode.Wtf8View.init(value.asSlice()) catch return null;
-            var it = view.iterator();
-            while (it.nextCodepoint()) |_| try out.appendSlice(tree.arena, "\u{2022}");
+            for (0..@import("infra").wtf8.codePointLength(value.asSlice())) |_| try out.appendSlice(tree.arena, "\u{2022}");
             return out.items;
         }
         return try tree.arena.dupe(u8, value.asSlice());

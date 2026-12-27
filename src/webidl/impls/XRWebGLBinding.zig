@@ -40,8 +40,7 @@ pub fn deinit(instance: *runtime.Instance) void {
     _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
 }
 
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+// not yet: #1465
 pub fn call_constructor(instance: *runtime.Instance, session: *runtime.Instance, context: typedefs.XRWebGLRenderingContext) !void {
     _ = instance;
     _ = session;
@@ -61,7 +60,7 @@ pub fn get_usesDepthValues(instance: *runtime.Instance) anyerror!bool {
     return error.NotImplemented;
 }
 
-/// Operation: getCameraImage
+// not yet: #1465
 pub fn call_getCameraImage(instance: *runtime.Instance, camera: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     _ = camera;
@@ -106,7 +105,7 @@ pub fn call_getViewSubImage(instance: *runtime.Instance, layer: *runtime.Instanc
     return error.NotImplemented;
 }
 
-/// Operation: getReflectionCubeMap
+// not yet: #1465
 pub fn call_getReflectionCubeMap(instance: *runtime.Instance, lightProbe: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     _ = lightProbe;
@@ -135,7 +134,7 @@ pub fn call_foveateBoundTexture(instance: *runtime.Instance, target: typedefs.GL
     return error.NotImplemented;
 }
 
-/// Operation: getDepthInformation
+// not yet: #1465
 pub fn call_getDepthInformation(instance: *runtime.Instance, view: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     _ = view;

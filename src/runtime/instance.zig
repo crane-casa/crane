@@ -9,6 +9,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 
 const brand_log = std.log.scoped(.state_brand);
 const Context = @import("context.zig").Context;
@@ -36,7 +37,7 @@ pub const Instance = struct {
     /// (JSC::Weak ScriptWrappable::m_wrapper), Gecko in its nsWrapperCache. A
     /// node's is in its NodeBase (dom node_base.zig). Only the adapter reads
     /// or writes it, on the object's own thread.
-    pub inline fn engineWord(self: *const Instance) *?*anyopaque {
+    pub fn engineWord(self: *const Instance) callconv(hot) *?*anyopaque {
         invariant.assert(self.vtable.counted == null, @src());
         return @ptrFromInt(@intFromPtr(self.state) - @sizeOf(usize));
     }
@@ -61,7 +62,7 @@ pub const Instance = struct {
     ///                  silently return garbage and promoting them to a panic would
     ///                  turn latent bugs into crashes across 1,562 call sites. Fix
     ///                  the reported sites, THEN tighten this to unreachable.
-    pub inline fn getState(self: *const Instance, comptime T: type) *T {
+    pub fn getState(self: *const Instance, comptime T: type) callconv(hot) *T {
         if (self.vtable.ancestors.len != 0) {
             if (self.stateAs(T)) |typed| return typed;
             brand_log.debug(
@@ -94,7 +95,7 @@ pub const Instance = struct {
     /// number. That entry's id is the brand check, as it was for the scan; a Debug build
     /// also scans and asserts the two agree (`stateByScan`). It serves every
     /// `getState`/`stateAs` site - every impl's `_internal` read and runtime.OwnState.
-    pub inline fn stateAs(self: *const Instance, comptime T: type) ?*T {
+    pub fn stateAs(self: *const Instance, comptime T: type) callconv(hot) ?*T {
         const depth = comptime depthOf(T);
         const ancestors = self.vtable.ancestors;
         const found: ?*T = found: {
@@ -121,7 +122,7 @@ pub const Instance = struct {
     /// implements EventTarget and nests no EventTarget State), which is the
     /// one case `stateAs(T) != null` answers differently: ask this to know
     /// what an object IS, `stateAs` to read its state.
-    pub inline fn implements(self: *const Instance, comptime T: type) bool {
+    pub fn implements(self: *const Instance, comptime T: type) callconv(hot) bool {
         const depth = comptime depthOf(T);
         const ancestors = self.vtable.ancestors;
         if (ancestors.len <= depth) return false;
@@ -216,7 +217,7 @@ pub const Instance = struct {
     /// `init` for an object made with the construction arguments `args` (an interface's `initWith`): a node that is made as
     /// another was, or in one go with others, is written into the storage of a dead one where its maker has some - the
     /// argument that names the maker says where (`deadStorage`, dom.node_copy.Birth).
-    pub inline fn initFor(allocator: std.mem.Allocator, comptime StateType: type, vtable: *const VTable, ctx: Context, args: anytype) !*Instance {
+    pub fn initFor(allocator: std.mem.Allocator, comptime StateType: type, vtable: *const VTable, ctx: Context, args: anytype) callconv(hot) !*Instance {
         inline for (@typeInfo(@TypeOf(args)).@"struct".field_names) |name| {
             const Argument = @FieldType(@TypeOf(args), name);
             // hasdecl: a construction argument is any type an impl on the chain takes; one that names a maker with storage says so

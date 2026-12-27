@@ -35,6 +35,7 @@ pub const InternalState = struct {};
 /// Constructor implementation
 /// This is called when the interface is constructed from JavaScript
 /// Note: Use ctx.allocator for all allocations to ensure consistency with deinit
+/// not yet: #267
 pub fn call_constructor(instance: *runtime.Instance, options: dictionaries.RTCRtpSFrameEncryptorOptions) !void {
     // Create the instance through the generated construction chain.
     _ = instance;

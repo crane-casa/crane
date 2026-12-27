@@ -69,7 +69,7 @@ fn figuresIn(engine: *engine_mod.StyleEngine, document: *Instance, font: View) F
 /// How high a line is where `line-height` is `normal`, of the first available font of `font`, `size` px large: what `lh` is then (GitHub #1405).
 ///
 /// It is the layout's own (platform/kit/html_layout/text_metrics.zig `normalLineHeight`: each part in whole px, as in Blink), so that a box of 3lh is as
-/// high as three lines, which is what the unit is there for. So a font that the page has loaded does not count, which the layout measures no text with.
+/// high as three lines, which is what the unit is there for: of a font that the page has loaded, too (layout_fonts.zig, GitHub #514).
 pub fn lineOf(engine: *engine_mod.StyleEngine, document: *Instance, font: View, size: f64) ?f64 {
     const known = engine.fontFigures();
     const key = keyOf(font);
@@ -86,14 +86,28 @@ pub fn lineOf(engine: *engine_mod.StyleEngine, document: *Instance, font: View, 
 }
 
 fn readLine(document: *Instance, font: View) ?Line {
+    const set = setOf(document);
+    const request = requestOf(font);
     const metrics = for (font.families) |family| switch (family) {
-        .named => |named| if (hooks.textMetrics(document, named.name, .none, font)) |metrics| break metrics,
+        .named => |named| {
+            if (set) |fonts| switch (fonts.figuresOf(named.name, request) catch .undeclared) {
+                .font => |loaded| return .{ .ascent = loaded.line.ascent, .descent = loaded.line.descent, .gap = loaded.line.line_gap },
+                .absent => continue,
+                .undeclared => {},
+            };
+            if (hooks.textMetrics(document, named.name, .none, font)) |metrics| break metrics;
+        },
         .generic => |generic| if (hooks.textMetrics(document, "", layoutGeneric(generic), font)) |metrics| break metrics,
     } else hooks.textMetrics(document, "", .none, font);
     const own = metrics orelse return null;
     const em: f64 = @floatFromInt(own.units_per_em);
     if (em == 0) return null;
     return .{ .ascent = own.ascent / em, .descent = own.descent / em, .gap = own.line_gap / em };
+}
+
+/// Whether a style of `document` ever asked.
+pub fn areKept(document: *Instance) bool {
+    return (hooks.engineOf(document) orelse return false).fontFiguresKept() != null;
 }
 
 /// Another font is there, or one has gone or describes itself otherwise: each style that has a length made of a font's figures is stale.
@@ -131,8 +145,12 @@ fn keyOf(font: View) u64 {
     return hasher.final();
 }
 
-/// CSS Fonts 4 5.1, "first available font": "the first font that would be matched for the U+0020 (space) character".
-fn read(document: *Instance, font: View) Figures {
+fn setOf(document: *Instance) ?*font_loading.Set {
+    const engine = hooks.engineOf(document) orelse return null;
+    return (engine.resourceState() orelse return null).fontSet();
+}
+
+fn requestOf(font: View) font_loading.MatchRequest {
     var request: font_loading.MatchRequest = .{ .weight = font.weight, .width = font.stretch_pct };
     switch (font.style) {
         .normal => {},
@@ -142,11 +160,22 @@ fn read(document: *Instance, font: View) Figures {
             request.angle = angle;
         },
     }
-    const set = if (hooks.engineOf(document)) |engine| if (engine.resourceState()) |resources| resources.fontSet() else null else null;
+    return request;
+}
+
+/// CSS Fonts 4 5.1, "first available font": "the first font that would be matched for the U+0020 (space) character".
+fn read(document: *Instance, font: View) Figures {
+    const set = setOf(document);
+    const request = requestOf(font);
     for (font.families) |family| switch (family) {
         .named => |named| {
             // (Without memory for the search the page's own font is not there.)
-            if (set) |fonts| if (fonts.figuresOf(named.name, request) catch null) |loaded| return figuresOf(loaded.metrics, loaded.scale);
+            if (set) |fonts| switch (fonts.figuresOf(named.name, request) catch .undeclared) {
+                .font => |loaded| return figuresOf(loaded.metrics, loaded.line.scale),
+                // (It hides an installed one of its name, 5.1.)
+                .absent => continue,
+                .undeclared => {},
+            };
             if (hooks.textMetrics(document, named.name, .none, font)) |metrics| return figuresOf(metrics, 1);
         },
         // One that there is no font for "must be treated as not matching anything" (CSS Fonts 4 2.1.3).
@@ -168,7 +197,7 @@ fn figuresOf(metrics: platform.FontMetrics, scale: f64) Figures {
     return figures;
 }
 
-fn layoutGeneric(generic: css.font_request.Generic) platform.LayoutGenericFamily {
+pub fn layoutGeneric(generic: css.font_request.Generic) platform.LayoutGenericFamily {
     return switch (generic) {
         inline else => |known| @field(platform.LayoutGenericFamily, @tagName(known)),
     };

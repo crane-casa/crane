@@ -3403,6 +3403,41 @@ test "protocol: a page left while a background Maglev job of its code runs is ta
     try expectLeftPageTaken(maglev_phase);
 }
 
+// GitHub #1698. A job that compiles a hot loop holds, by handles of its own, what the loop reads as a constant: the value of a global that nobody
+// has written since. So an object that a page let go of right behind such a loop lived through every collection that came while the job ran, and
+// a test that asks for one (engine.requestGarbageCollection, TestUtils.gc()) found it there on a machine whose worker threads were busy.
+test "protocol: what a page let go of is taken by the collection that a test asks for while a background job of the code that used it runs" {
+    const flags = v8.snapshot_loader.RUNTIME_V8_FLAGS;
+    if (std.mem.indexOf(u8, flags, "--jitless") != null or std.mem.indexOf(u8, flags, "--no-concurrent-recompilation") != null) return error.SkipZigTest;
+    defer test_agent.close();
+    var host: WindowHost = .{};
+    const page = try windowRealm(&host, false, .new_window_proxy);
+    defer protocol.destroyWindowRealm(page, .global_detached);
+    const agent: *protocol.Agent = @ptrCast(test_isolate.?);
+
+    var held_job: HeldCompileJob = .{ .point = turbofan_phase };
+    held_job.arm();
+    defer held_job.release();
+    try expectEval(page, "globalThis.other = { n: 1 }; globalThis.seen = new WeakRef(other); globalThis.hot = (n) => { let s = 0; for (let i = 0; i < n; i++) s = (s + other.n) | 0; return s; }; for (let k = 0; k < 20000; k++) hot(1000); 'ran'", "ran");
+    if (!ffi.v8_test_CompileSyncPoint_WaitUntilBlocked(turbofan_phase, 30_000)) {
+        std.debug.print("no compile job reached {s} within 30 s\n", .{turbofan_phase});
+        return error.NoCompileJobHeld;
+    }
+
+    // As in `expectLeftPageTaken`: a collection that waits for the job has it go on.
+    var resumer: ResumeOnWait = .{ .job = &held_job, .isolate = test_isolate.?, .ends_before = ffi.v8_Debug_ConcurrentCompileEnds(test_isolate.?) };
+    const resumer_thread = try std.Thread.spawn(.{}, ResumeOnWait.run, .{&resumer});
+    defer {
+        resumer.stop.store(true, .release);
+        resumer_thread.join();
+    }
+    try expectEval(page, "other = null; 'let go'", "let go");
+    // (Until then a WeakRef keeps what it was made with.)
+    try protocol.performMicrotaskCheckpoint(agent);
+    protocol.requestGarbageCollection(agent);
+    try expectEval(page, "String(seen.deref())", "undefined");
+}
+
 test "protocol: a realm that goes for good owes no collection - a removed frame's, a frame's navigation, a closed page's" {
     // Blink sends the notice only for a main frame that will be reused
     // (WindowProxy::kFrameWillBeReused): nothing is reused when a frame is

@@ -3100,6 +3100,62 @@ test "a size of `stretch` across a line is the line's (CSS Sizing 4 `stretch`; C
             .browser = "c=0,0,400,10 | a=5,0,390,10",
         },
         .{
+            .what = "a least height of it is more than a largest one, as any other is (Chrome 160 and Safari 27.3)",
+            .page =
+            \\<div t=c style="display:flex;height:42px"><div t=a style="min-height:stretch;max-height:10px">A</div><div t=b style="height:stretch;min-height:stretch;max-height:fit-content;margin:2px;padding:3px;border:1px solid">B</div><canvas t=d width=20 height=10 style="height:stretch;min-height:stretch;max-height:10px"></canvas></div>
+            ,
+            .browser = "c=0,0,400,42 | a=0,0,10,42 | b=12,2,18,38 | d=32,0,84,42",
+        },
+        .{
+            .what = "... and a least width in a column",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;width:100px"><div t=a style="min-width:stretch;max-width:10px">A</div><div t=b style="width:stretch;min-width:stretch;max-width:fit-content">B</div></div>
+            ,
+            .browser = "c=0,0,100,20 | a=0,0,100,10 | b=0,10,100,10",
+        },
+        .{
+            .what = "a least height of it goes through the ratio of a picture (all three)",
+            .page =
+            \\<div t=c style="display:flex;height:42px"><canvas t=d width=20 height=10 style="min-height:stretch;max-height:fit-content"></canvas></div>
+            ,
+            .browser = "c=0,0,400,42 | d=0,0,84,42",
+        },
+        .{
+            .what = "... and through that of a box, whatever height that says (Chrome 160 and Safari 27.3)",
+            .page =
+            \\<div t=c style="display:flex;height:42px"><div t=d style="aspect-ratio:2;height:20px;min-height:stretch"></div></div>
+            ,
+            .browser = "c=0,0,400,42 | d=0,0,84,42",
+        },
+        .{
+            .what = "... of a picture that is not stretched",
+            .page =
+            \\<div t=c style="display:flex;height:42px"><canvas t=d width=20 height=10 style="align-self:start;min-height:stretch"></canvas></div>
+            ,
+            .browser = "c=0,0,400,42 | d=0,0,84,42",
+        },
+        .{
+            .what = "... of a box that is not",
+            .page =
+            \\<div t=c style="display:flex;height:42px"><div t=d style="aspect-ratio:2;align-self:start;min-height:stretch;max-height:10px"></div></div>
+            ,
+            .browser = "c=0,0,400,42 | d=0,0,84,42",
+        },
+        .{
+            .what = "... and a least width, in a column",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;width:100px"><canvas t=d width=20 height=10 style="width:stretch;min-width:stretch;max-width:10px"></canvas></div>
+            ,
+            .browser = "c=0,0,100,50 | d=0,0,100,50",
+        },
+        .{
+            .what = "... of a box",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;width:100px"><div t=d style="aspect-ratio:2;min-width:stretch;max-width:10px"></div></div>
+            ,
+            .browser = "c=0,0,100,50 | d=0,0,100,50",
+        },
+        .{
             .what = "along the line it is the container's, and the item shrinks",
             .page =
             \\<div t=c style="display:flex;flex-direction:column;height:50px"><div t=a style="height:stretch">A</div><div t=b>B</div></div>
@@ -3401,6 +3457,54 @@ test "in a page with no doctype a picture in an item has its height in percent o
             ,
             .quirks = true,
             .browser = "o=0,0,400,100 | b=0,0,210,100 | a=0,0,210,60 | x=0,0,210,50",
+        },
+    });
+}
+
+test "an item that says `height: stretch` stands by its first baseline, if it is aligned so (CSS Sizing 4 4.2, Refs #1395)" {
+    // (Chrome 160, and Safari 27.3 but for the fourth, in which the item is as high as its own line there. Firefox 162 knows no `stretch`.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "no lower than its contents",
+            .page =
+            \\<div t=g style="display:flex;height:20px;width:100px"><div t=a style="align-self:baseline;width:50px;height:stretch;min-height:fit-content">AA BB CC DD EE FF</div><div t=b style="align-self:baseline;padding-top:8px">B</div></div>
+            ,
+            .browser = "g=0,0,100,20 | a=0,8,50,30 | b=50,0,10,18",
+        },
+        .{
+            .what = "no higher than its contents",
+            .page =
+            \\<div t=g style="display:flex;height:80px;width:100px"><div t=a style="align-self:baseline;width:50px;height:stretch;max-height:fit-content">AA BB CC DD EE FF</div><div t=b style="align-self:baseline;padding-top:8px">B</div></div>
+            ,
+            .browser = "g=0,0,100,80 | a=0,8,50,30 | b=50,0,10,18",
+        },
+        .{
+            .what = "as high as the container",
+            .page =
+            \\<div t=g style="display:flex;height:60px"><div t=a style="align-self:baseline;height:stretch">AA</div><div t=b style="align-self:baseline;padding-top:8px">B</div></div>
+            ,
+            .browser = "g=0,0,400,60 | a=0,8,20,60 | b=20,0,10,18",
+        },
+        .{
+            .what = "as high as the line",
+            .page =
+            \\<div t=g style="display:flex"><div t=a style="align-self:baseline;height:stretch">AA</div><div t=b style="align-self:baseline;padding-top:8px">B</div><div t=c>X<br>X<br>X</div></div>
+            ,
+            .browser = "g=0,0,400,30 | a=0,8,20,30 | b=20,0,10,18 | c=30,0,10,30",
+        },
+        .{
+            .what = "the one that says how high the line is",
+            .page =
+            \\<div t=g style="display:flex"><div t=a style="align-self:baseline;height:stretch;padding-top:12px">AA<br>AA</div><div t=b style="align-self:baseline;padding-top:8px">B</div></div>
+            ,
+            .browser = "g=0,0,400,32 | a=0,0,20,32 | b=20,4,10,18",
+        },
+        .{
+            .what = "a picture, whose baseline is its bottom",
+            .page =
+            \\<div t=g style="display:flex;height:60px"><canvas t=a width=20 height=20 style="align-self:baseline;height:stretch"></canvas><div t=b style="align-self:baseline;padding-top:28px">B</div></div>
+            ,
+            .browser = "g=0,0,400,60 | a=0,0,60,60 | b=60,24,10,38",
         },
     });
 }

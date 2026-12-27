@@ -10,7 +10,7 @@ const Page = session_mod.Page;
 const Response = @import("../response.zig").Response;
 
 pub const list = [_]registry.Tool{
-    .{ .name = "list_downloads", .page_tool = false, .crane = true, .tells_downloads = false, .run = listDownloads },
+    .{ .name = "list_downloads", .page_tool = false, .crane = true, .always_structured = true, .tells_downloads = false, .run = listDownloads },
 };
 
 fn listDownloads(ctx: *Context, _: std.json.ObjectMap, _: ?*Page, response: *Response) anyerror!void {
@@ -39,9 +39,10 @@ fn listDownloads(ctx: *Context, _: std.json.ObjectMap, _: ?*Page, response: *Res
         if (one.total != 0) try item.put(a, "totalBytes", .{ .integer = @intCast(one.total) });
         if (one.path) |path| try item.put(a, "path", .{ .string = path });
         if (one.limit) |limit| try item.put(a, "limit", .{ .string = @tagName(limit) });
+        if (one.state == .canceled) try item.put(a, "reason", .{ .string = try downloads.reason(a, one) });
         try listed.append(.{ .object = item });
     }
     var structured: std.json.ObjectMap = .empty;
     try structured.put(a, "downloads", .{ .array = listed });
-    response.structured_crane = .{ .object = structured };
+    response.own_members = structured;
 }

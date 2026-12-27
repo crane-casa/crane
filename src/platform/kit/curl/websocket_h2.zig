@@ -34,7 +34,7 @@ pub const Field = struct {
 /// "https" for wss:, "http" for ws:; the rest is the WebSocket URI's).
 pub const Target = struct {
     scheme: []const u8,
-    /// host[:port], as Host would carry it.
+    /// host[:port], as Host would carry it. A caller's own Host goes before it.
     authority: []const u8,
     /// "/" path ["?" query].
     path: []const u8,
@@ -158,7 +158,9 @@ pub const Session = struct {
     /// 13 and the caller's fields, names lowercased (RFC 9113 8.2.1). No
     /// Upgrade, Connection, Host or Sec-WebSocket-Key (section 5: "MUST NOT
     /// be included", and the key processing "has been superseded by the
-    /// :protocol pseudo-header field").
+    /// :protocol pseudo-header field"): a caller's Host is the :authority, and
+    /// a field that HTTP/2 has no place for is left out, as curl leaves it out
+    /// of a page's request (`isForHttp1`).
     ///
     /// In Chrome 157's order (measured: wpt-results/lanes/net2/probes/
     /// fingerprint-248, wsh2.py): :method :authority :scheme :path
@@ -182,7 +184,9 @@ pub const Session = struct {
         }
         try nva.appendSlice(self.allocator, &.{
             .of(":method", "CONNECT"),
-            .of(":authority", target.authority),
+            .of(":authority", for (fields) |field| {
+                if (std.ascii.eqlIgnoreCase(field.name, "Host")) break field.value;
+            } else target.authority),
             .of(":scheme", target.scheme),
             .of(":path", target.path),
             .of(":protocol", "websocket"),
@@ -194,7 +198,10 @@ pub const Session = struct {
         for (after_version) |placed| for (fields) |field| {
             if (std.ascii.eqlIgnoreCase(field.name, placed)) try self.appendField(&nva, &names, field);
         };
-        for (fields) |field| if (!isPlaced(field.name)) try self.appendField(&nva, &names, field);
+        for (fields) |field| {
+            if (isPlaced(field.name) or isForHttp1(field)) continue;
+            try self.appendField(&nva, &names, if (std.ascii.eqlIgnoreCase(field.name, "TE")) .{ .name = "te", .value = "trailers" } else field);
+        }
         const provider: ng.DataProvider = .{ .source = .{ .ptr = self }, .read_callback = readData };
         // Chromium's Spdy3PriorityToHttp2Weight(LOWEST's 3): 147.
         const priority: ng.PrioritySpec = .{ .stream_id = 0, .weight = 147, .exclusive = 1 };
@@ -211,6 +218,13 @@ pub const Session = struct {
     fn isPlaced(name: []const u8) bool {
         for (before_version ++ after_version) |placed| if (std.ascii.eqlIgnoreCase(name, placed)) return true;
         return false;
+    }
+
+    /// RFC 9113 8.2.2: a request with a connection-specific field is
+    /// malformed, but for a TE that says "trailers"; and Host is :authority.
+    fn isForHttp1(field: Field) bool {
+        for ([_][]const u8{ "Host", "Connection", "Keep-Alive", "Proxy-Connection", "Transfer-Encoding", "Upgrade" }) |name| if (std.ascii.eqlIgnoreCase(field.name, name)) return true;
+        return std.ascii.eqlIgnoreCase(field.name, "TE") and !std.ascii.eqlIgnoreCase(std.mem.trim(u8, field.value, " \t"), "trailers");
     }
 
     fn appendField(self: *Session, nva: *std.ArrayList(ng.Nv), names: *std.ArrayList([]u8), field: Field) Error!void {

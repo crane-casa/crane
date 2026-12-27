@@ -397,7 +397,7 @@ fn needsCorsPreflight(allocator: Allocator, request: *const InternalRequest) !bo
     if (request.use_cors_preflight) return true;
     if (!request.unsafe_request) return false;
     if (!isCorsSafelistedMethod(request.method)) return true;
-    const unsafe_names = try validation.getCORSUnsafeRequestHeaderNames(allocator, &request.header_list);
+    const unsafe_names = try request.corsUnsafeHeaderNames(allocator);
     defer {
         for (unsafe_names) |name| allocator.free(name);
         allocator.free(unsafe_names);

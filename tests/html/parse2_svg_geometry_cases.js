@@ -114,8 +114,8 @@ const places = [
   ['of no height', '<svg id=s width=100 height=0 viewBox="0 0 10 10"><rect id=r width=5 height=5 /></svg>', { s: '1 0 0 1 0 0; 1 0 0 1 8 8; 0 0 5 5; 8 8 100 0 1', r: '1 0 0 1 0 0; 1 0 0 1 8 8; 0 0 5 5; 8 8 5 5 1' }],
   ['ratio by css', '<svg id=s style="width: 100px; height: 50px; object-fit: fill" preserveAspectRatio="xMaxYMid" viewBox="0 0 10 10"><rect id=r width=5 height=5 /></svg>', { s: '5 0 0 5 50 0; 5 0 0 5 58 8; 0 0 5 5; 8 8 100 50 1', r: '5 0 0 5 50 0; 5 0 0 5 58 8; 0 0 5 5; 58 8 25 25 1' }],
   ['path closed, then on', S2`<path id=r d="M10 10H20V20zL0 5" /><path id=q d="m5 5h5v5zm10 0h5" />`, { r: '1 0 0 1 0 0; 1 0 0 1 8 8; 0 5 20 15; 8 13 20 15 1', q: '1 0 0 1 0 0; 1 0 0 1 8 8; 5 5 15 5; 13 13 15 5 1' }],
-  // Its glyphs are asked of nobody yet; the browsers have a box around them.
-  ['text', S`<text id=t x=10 y=20>hello</text><g id=g transform="translate(5 5)"><text>x</text></g>`, { t: '1 0 0 1 0 0; 1 0 0 1 8 8; 10 6 31.99 17; 18 14 31.99 17 1', g: '1 0 0 1 5 5; 1 0 0 1 13 13; 0 -14 8 17; 13 -1 8 17 1' }],
+  // Its letters are as high as their font says, as in Safari 27.3 (GitHub #1664): Chrome 160 counts whole px, 14 and 3, and Firefox 162's box is 2 px wider on each side and 19 px high.
+  ['text', S`<text id=t x=10 y=20>hello</text><g id=g transform="translate(5 5)"><text>x</text></g>`, { t: '1 0 0 1 0 0; 1 0 0 1 8 8; 10 5.74 31.99 17.72; 18 13.74 31.99 17.72 1', g: '1 0 0 1 5 5; 1 0 0 1 13 13; 0 -14.26 8 17.72; 13 -1.26 8 17.72 1' }],
 ];
 // The elements at a point, topmost first, up to the outermost svg element.
 const points = [

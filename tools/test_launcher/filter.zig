@@ -52,13 +52,35 @@ pub const Filter = struct {
 
     /// What a filtered run says beside its counts: how many of the
     /// executable's tests the patterns took, or that none matched and
-    /// nothing ran (the suite passes).
+    /// nothing ran (the suite passes; a run in which no suite had one does
+    /// not: filter_check.zig).
     pub fn writeNote(f: Filter, w: *std.Io.Writer, matched: usize, total: usize) std.Io.Writer.Error!void {
         if (matched == 0) {
             try w.print("filter {f}: no test of {d} matches, nothing run", .{ f, total });
         } else {
             try w.print("filter {f}: {d} of {d} tests", .{ f, matched, total });
         }
+    }
+};
+
+/// How many of a suite's tests the patterns of a run took, as its launcher says
+/// it to filter_check.zig (`--filter-note=`): one line.
+pub const Note = struct {
+    suite: []const u8,
+    matched: usize,
+    total: usize,
+
+    pub fn write(note: Note, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        try w.print("{s} {d} {d}\n", .{ note.suite, note.matched, note.total });
+    }
+
+    pub fn parse(text: []const u8) !Note {
+        var parts = std.mem.tokenizeAny(u8, text, " \n");
+        const suite = parts.next() orelse return error.BadNote;
+        const matched = std.fmt.parseUnsigned(usize, parts.next() orelse return error.BadNote, 10) catch return error.BadNote;
+        const total = std.fmt.parseUnsigned(usize, parts.next() orelse return error.BadNote, 10) catch return error.BadNote;
+        if (parts.next() != null) return error.BadNote;
+        return .{ .suite = suite, .matched = matched, .total = total };
     }
 };
 
@@ -168,4 +190,15 @@ test "filter: the summary note says how many tests matched, or that nothing ran"
     w = .fixed(&buf);
     try f.writeNote(&w, 0, 310);
     try testing.expectEqualStrings("filter mutation_test*, *range*: no test of 310 matches, nothing run", w.buffered());
+}
+
+test "a suite's note is read as it was written" {
+    var w: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer w.deinit();
+    try (Note{ .suite = "tests-html", .matched = 3, .total = 7000 }).write(&w.writer);
+    const note = try Note.parse(w.written());
+    try testing.expectEqualStrings("tests-html", note.suite);
+    try testing.expectEqual(@as(usize, 3), note.matched);
+    try testing.expectEqual(@as(usize, 7000), note.total);
+    for ([_][]const u8{ "", "tests-html", "tests-html 3", "tests-html 3 x", "tests-html 3 4 5" }) |bad| try testing.expectError(error.BadNote, Note.parse(bad));
 }
