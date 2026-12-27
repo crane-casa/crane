@@ -6498,8 +6498,42 @@ pub fn build(b: *std.Build) void {
         .semver => |floor| check_release_linkage.addArg(b.fmt("--max-os-version={d}.{d}", .{ floor.major, floor.minor })),
         else => {},
     }
-    const check_release_linkage_step = b.step("check-release-linkage", "Fail when the release crane loads a library that is not the system's, or needs a glibc above -Dtarget's (tools/release/linkage.zig)");
+    const check_release_linkage_step = b.step("check-release-linkage", "Fail when the release crane loads a library that is not the system's, needs a glibc above -Dtarget's (tools/release/linkage.zig), or has more than 4 MB of code of one function (tools/code_families.zig)");
     check_release_linkage_step.dependOn(&check_release_linkage.step);
+
+    // How much machine code each function of the source became in the release
+    // (tools/code_families.zig): one that the optimizer copied into each of a
+    // thousand callers made it a third larger once, and its link took half as
+    // much memory again, and nothing said so (GitHub #1841). It reads names.
+    const code_families_fixture = b.addExecutable(.{ .name = "code_families_fixture", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/code_families_fixture.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .strip = false,
+    }) });
+    const code_families_fixture_path = b.addOptions();
+    code_families_fixture_path.addOptionPath("path", code_families_fixture.getEmittedBin());
+    const code_families_module = b.createModule(.{
+        .root_source_file = b.path("tools/code_families.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+    });
+    code_families_module.addOptions("code_families_fixture", code_families_fixture_path);
+    const code_families_exe = b.addExecutable(.{ .name = "code_families", .root_module = code_families_module });
+    const code_families_run = b.addRunArtifact(code_families_exe);
+    code_families_run.has_side_effects = true;
+    code_families_run.setCwd(b.path("."));
+    code_families_run.addPassthruArgs();
+    b.step("code-families", "Say how much machine code each function of the source became in a program that has its names (-- [--most=<bytes>] <program>)").dependOn(&code_families_run.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = code_families_module }), "tools-code_families", null).step);
+    if (crane_release_exe.root_module.strip != true) {
+        const check = b.addRunArtifact(code_families_exe);
+        // The largest has 2 MB: the standard library's sort, for each of a hundred types.
+        check.addArgs(&.{ "--most=4000000", "--name=crane-release" });
+        check.addArtifactArg(crane_release_exe);
+        check.expectExitCode(0);
+        check_release_linkage_step.dependOn(&check.step);
+    }
 
     // The program that ships, started as its users start it (tools/release/
     // smoke.zig): what a merge runs with the release crane that it just built,
