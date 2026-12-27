@@ -3260,10 +3260,10 @@ pub const TextLook = extern struct {
     emphasis: u32 = 0,
     emphasis_color: display_list.Color = .black,
     emphasis_under: bool = false,
-    /// Of a block: a line of it that is longer than the block, which cuts it off, ends with "…" (`text-overflow`); and so does the last line of those that it shows
-    /// (`block-ellipsis`, `-webkit-line-clamp`).
-    ends_cut: bool = false,
-    ends_clamped: bool = false,
+    /// Of a block: what a line of it ends with that is longer than the block, which cuts it off (`text-overflow`), and the last line of those that it shows (`block-ellipsis`, `-webkit-line-clamp`):
+    /// "…", or words of the page's. Nothing: they end where they are cut. (A block that nobody sees says it as well.)
+    cut_end: Str = .empty,
+    clamp_end: Str = .empty,
     part_count: u32 = 0,
     /// Its parts that are seen in another look, each somewhere else (CSS Pseudo 4 3, "highlight pseudo-elements"): what is selected, and what a script highlights.
     parts: ?[*]const TextPart = null,

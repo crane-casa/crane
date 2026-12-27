@@ -225,6 +225,8 @@ pub const Painter = struct {
         if (box.style.visibility != .visible and !is_group) return;
         if (self.tree.any_moved and self.isTurnedAway(index)) return;
         try self.open(try self.under(index));
+        if (box.kind == .atomic_inline) try self.cutLines(index);
+        if (self.cuts.hides(index)) return;
         if (box.style.visibility != .visible) return;
         if (box.kind == .text) return self.letters(index);
         // (An anonymous box is no element: nothing is seen of it, but for a picture in what is generated, and the sign for one that is not there.)
@@ -995,24 +997,39 @@ pub const Painter = struct {
 
     /// Takes away what of `text` is behind a "…" (page_text.zig `Cuts`).
     fn cutText(self: *Painter, index: Index, text: *page_text.Drawn) Error!void {
+        try self.cutLines(index);
+        self.cuts.apply(index, text);
+    }
+
+    /// The lines that `index` is on are cut off where they are to be, and end with what they end with then, in the letters of their block.
+    fn cutLines(self: *Painter, index: Index) Error!void {
         const cuts = &self.cuts;
-        if (try cuts.blockOf(index)) |block| {
-            const tree = self.tree;
-            // (A block without a node is around the lines of the element that it is in.)
-            const own = if (tree.get(block).node.id == 0 and tree.get(block).parent != box_tree.none) tree.get(block).parent else block;
-            const cuts_off = tree.get(own).style.overflow_x != .visible;
-            if (cuts_off or tree.suppressed.count() != 0) {
-                var look: platform.TextLook = .{};
-                const node = self.whoSays(own);
-                if (self.reader.source.textLook) |ask_look| _ = ask_look(self.reader.source.context, node, &look);
-                const space = self.linesIn(block);
-                const place = seenFrom(space, try self.placeOf(block));
-                const border = space.sidesIn(f64, self.bordersOf(block));
-                const padding = space.sidesIn(f64, self.paddingsOf(block));
-                if (cuts_off and look.ends_cut or look.ends_clamped) try cuts.read(block, place.x + border[3] + padding[3], place.x + place.width - border[1] - padding[1], cuts_off and look.ends_cut, look.ends_clamped);
-            }
+        const block = try cuts.blockOf(index) orelse return;
+        const tree = self.tree;
+        // (A block without a node is around the lines of the element that it is in.)
+        const own = if (tree.get(block).node.id == 0 and tree.get(block).parent != box_tree.none) tree.get(block).parent else block;
+        const cuts_off = tree.get(own).style.overflow_x != .visible;
+        if (!cuts_off and tree.suppressed.count() == 0) return;
+        const ask_look = self.reader.source.textLook orelse return;
+        var look: platform.TextLook = .{};
+        const is_seen = ask_look(self.reader.source.context, self.whoSays(own), &look);
+        const cut_end = if (cuts_off) try self.scratch().dupe(u8, look.cut_end.slice()) else "";
+        const clamp_end = try self.scratch().dupe(u8, look.clamp_end.slice());
+        if (cut_end.len == 0 and clamp_end.len == 0) return;
+        const space = self.linesIn(block);
+        const place = seenFrom(space, try self.placeOf(block));
+        const border = space.sidesIn(f64, self.bordersOf(block));
+        const padding = space.sidesIn(f64, self.paddingsOf(block));
+        try cuts.read(block, place.x + border[3] + padding[3], place.x + place.width - border[1] - padding[1], cut_end, clamp_end);
+        if (!is_seen or cuts.ends.items.len == 0) return;
+        const style = tree.get(block).style;
+        const font: text_metrics.Font = .of(style);
+        // (The lines under the text of the block are under this too: the letters that it stands for have them.)
+        look.part_count = 0;
+        for (cuts.ends.items) |*end| {
+            var line: page_text.Drawn = try .written(try page_text.seenFromLeft(end.text, style.direction == .rtl, self.scratch()), style, end.x, end.y, self.scratch());
+            try self.writeAlong(space, &line, &font, style, &look);
         }
-        cuts.apply(index, text);
     }
 };
 

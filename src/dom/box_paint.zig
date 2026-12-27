@@ -877,11 +877,35 @@ fn addArc(to: *dl.Builder, arc: canvas_path.Arc) Error!void {
 
 // Its letters.
 
+/// What `text-overflow` or `block-ellipsis` puts where a line ends: "…" or a string, and nothing for `clip` and `no-ellipsis`. "If two values are specified, the first value applies to the line-left
+/// edge, and the second value to the line-right edge" (CSS Overflow 4 4.1): of a line from right to left the first one is the end.
+fn endOf(keep: Allocator, value: css.style_values.Value, is_turned: bool) Error![]const u8 {
+    const dots = "\u{2026}";
+    if (value == .keyword) return if (value.keyword == .ellipsis) dots else "";
+    if (value != .text) return "";
+    // (It is kept as it is written.)
+    var tokenizer: css.tokenizer.Tokenizer = .init(value.text.bytes);
+    var ends = [2]?[]const u8{ null, null };
+    for (&ends) |*end| {
+        var token = tokenizer.next();
+        while (token.token_type == .whitespace) token = tokenizer.next();
+        end.* = switch (token.token_type) {
+            .ident => if (std.mem.eql(u8, token.value, "ellipsis")) dots else "",
+            .string => try css.tokenizer.decode(keep, token.stringContents()),
+            else => null,
+        };
+    }
+    return (if (is_turned) ends[0] else ends[1] orelse ends[0]) orelse "";
+}
+
 /// How the letters of a text look that is in `element`, or its pseudo-element; false where nobody sees them.
 pub fn textLook(source: *Source, picturing: *Picturing, scratch: Allocator, element: *Instance, pseudo: ?[]const u8, out: *platform.TextLook) Error!bool {
     const held = (try source.readStyleOf(element, pseudo)) orelse return false;
     defer held.release();
     const style = held.style;
+    const is_turned = style.keyword(.direction) == .rtl;
+    out.cut_end = .from(try endOf(picturing.keep, style.get(.text_overflow), is_turned));
+    out.clamp_end = .from(try endOf(picturing.keep, style.get(.block_ellipsis), is_turned));
     if (style.keyword(.visibility) == .hidden or style.keyword(.visibility) == .collapse) return false;
     out.color = box_picture.color.used(style, ._webkit_text_fill_color);
     out.stroke = try box_picture.lengths.of(scratch, style.get(._webkit_text_stroke_width), 0) orelse 0;
@@ -898,9 +922,6 @@ pub fn textLook(source: *Source, picturing: *Picturing, scratch: Allocator, elem
         out.emphasis_color = box_picture.color.used(style, .text_emphasis_color);
         out.emphasis_under = layout_source.emphasisIsUnder(style, bridge.getNodeBase(element));
     }
-    // (Of two values the second one is for the end; the words of its own that a page may have there are Firefox's alone, and "…" stands for them.)
-    out.ends_cut = !style.get(.text_overflow).isKeyword(.clip);
-    out.ends_clamped = !style.get(.block_ellipsis).isKeyword(.no_ellipsis);
     try shadowsOf(picturing, scratch, style);
     try linesOf(source, picturing, scratch, element, style, pseudo != null);
     if (picturing.shadows.items.len != 0) {
