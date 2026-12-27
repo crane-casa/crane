@@ -17,7 +17,9 @@
 //! The end. The channel's thread hears the process go, however it went, waits for the
 //! system to say how, and tells the devtools thread that the renderer crashed - unless
 //! the browser ended it itself (`end`), which is no crash. Nothing here waits for the
-//! page's process to do anything.
+//! page's process to do anything. All that it said before it went counts: the channel is read to
+//! its end first, and what the browser holds of its tabs and sessions goes along with the word
+//! of the end (`makeKeep`), for the tabs' next pages.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -44,6 +46,9 @@ const PageSession = @import("page_session.zig").PageSession;
 const WorkerSession = @import("worker_session.zig").WorkerSession;
 const worker_relay = @import("worker_relay.zig");
 const WorkerRelay = worker_relay.WorkerRelay;
+const page_domains = @import("domains/page_domains.zig");
+const held_tab = @import("held_tab.zig");
+const CrashKeep = browser_side.CrashKeep;
 const Line = messages.Line;
 const TabId = messages.TabId;
 
@@ -122,6 +127,9 @@ pub const RemoteRenderer = struct {
     /// channel's thread's.
     workers: std.AutoHashMapUnmanaged(u64, *WorkerRelay) = .empty,
     markers: std.AutoHashMapUnmanaged(u64, *std.atomic.Value(bool)) = .empty,
+    /// What its process said of each of its tabs, for the next page of it. The channel's
+    /// thread's.
+    held: std.AutoArrayHashMapUnmanaged(TabId, held_tab.Held) = .empty,
 
     const Relayed = struct {
         cookies: *cookiestore.CookieRelay,
@@ -152,6 +160,15 @@ pub const RemoteRenderer = struct {
         worker: u64 = 0,
         /// Its Network domain is enabled.
         hears_network: bool = false,
+        /// What the page's process has said of the session's domains since it attached there.
+        /// OWNED.
+        kept: page_domains.Kept = .{},
+
+        fn letGo(self: Waiting, allocator: Allocator) void {
+            var kept = self.kept;
+            kept.deinit(allocator);
+            self.link.release();
+        }
     };
 
     /// `process` (Program.startProcess) is `side`'s from here on, of `profile`'s browser context,
@@ -212,13 +229,55 @@ pub const RemoteRenderer = struct {
         self.endWorkers(unasked);
         if (unasked) {
             log.warn("a page's process ended: {t} {d}", .{ self.how.how, self.how.code });
-            side.sink.post(side.sink.context, side, .{ .crashed = null });
+            side.sink.post(side.sink.context, side, .{ .crashed = self.makeKeep() });
         }
         // Whoever waited for an answer gets none from it.
         self.dropLines();
         // The last it does: the devtools thread joins it.
         self.post(.{ .process_gone = self });
         side.release();
+    }
+
+    /// The channel's thread, its last word heard: what the browser holds of the page, OWNED, for
+    /// the tabs' next one. Null: there is no memory for it.
+    fn makeKeep(self: *RemoteRenderer) ?*CrashKeep {
+        const keep = self.allocator.create(CrashKeep) catch return null;
+        keep.* = .{ .allocator = self.allocator, .end = endOf(self.how) };
+        for (self.held.keys(), self.held.values()) |tab, *held| {
+            // (One that cannot be read is no history: the tab is loaded by its address.)
+            var saved = held.history(self.allocator) orelse continue;
+            const listed = held_tab.listed(self.allocator, &saved) catch {
+                saved.deinit(self.allocator);
+                continue;
+            };
+            const one: CrashKeep.Tab = .{ .tab = tab, .entries = listed.entries, .current = listed.current, .window = held.window, .history = saved };
+            keep.tabs.append(self.allocator, one) catch CrashKeep.freeTab(self.allocator, one);
+        }
+        lock(&self.lines_lock);
+        defer unlock(&self.lines_lock);
+        var each = self.lines.iterator();
+        while (each.next()) |line| {
+            keep.sessions.append(self.allocator, .{ .line = line.key_ptr.*, .kept = line.value_ptr.kept }) catch break;
+            line.value_ptr.kept = .{};
+        }
+        return keep;
+    }
+
+    /// The words of Chrome's browser for how a page's process went (base/process/kill_posix.cc
+    /// GetTerminationStatusImpl, content/browser/devtools/protocol/target_handler.cc
+    /// TerminationStatusToString; BSD-3: the words, not the code).
+    fn endOf(how: platform.PageProcessEnd) CrashKeep.End {
+        return switch (how.how) {
+            // SIGINT, SIGKILL and SIGTERM, whose numbers are the same on every such system, come from
+            // somebody who ends it: the memory killer, a user. Any other is a fault of its own.
+            .signaled => .{ .status = switch (how.code) {
+                2, 9, 15 => "killed",
+                else => "crashed",
+            }, .code = how.code },
+            // Its script had no memory left: that is all its process ends itself for.
+            .exited => if (how.code == @import("renderer_process.zig").crashed_exit) .{} else .{ .status = if (how.code == 0) "normal" else "abnormal", .code = how.code },
+            .unknown => .{},
+        };
     }
 
     /// End the process, wherever it stands. Any thread; returns at once.
@@ -259,6 +318,8 @@ pub const RemoteRenderer = struct {
         invariant.assert(self.reader == null, @src());
         self.dropLines();
         self.lines.deinit(self.allocator);
+        for (self.held.values()) |*held| held.deinit(self.allocator);
+        self.held.deinit(self.allocator);
         self.markers.deinit(self.allocator);
         self.workers.deinit(self.allocator);
         self.channel.release();
@@ -269,9 +330,9 @@ pub const RemoteRenderer = struct {
         while (true) {
             lock(&self.lines_lock);
             var each = self.lines.iterator();
-            const found = if (each.next()) |entry| self.lines.fetchRemove(entry.key_ptr.*).?.value.link else null;
+            const found = if (each.next()) |entry| self.lines.fetchRemove(entry.key_ptr.*).?.value else null;
             unlock(&self.lines_lock);
-            (found orelse return).release();
+            (found orelse return).letGo(self.allocator);
         }
     }
 
@@ -295,20 +356,28 @@ pub const RemoteRenderer = struct {
         lock(&self.lines_lock);
         const found = self.lines.fetchRemove(line);
         unlock(&self.lines_lock);
-        if (found) |waiting| waiting.value.link.release();
+        if (found) |waiting| waiting.value.letGo(self.allocator);
     }
 
     /// `AttachTask`: `session`, the browser's half, has its own in the page's process
-    /// from here on, by the line it is given.
+    /// from here on, by the line it is given, with what the browser holds of the session's
+    /// state on the tab's last page.
     pub fn attach(self: *RemoteRenderer, session: *PageSession) error{ OutOfMemory, BrowserGone }!void {
         const line = try self.addLine(session.link, .{ .tab = session.tab });
         session.line = line;
+        var kept: [std.enums.values(page_domains.Keeps).len]messages.KeptState = undefined;
+        var count: usize = 0;
+        for (std.enums.values(page_domains.Keeps)) |domain| if (session.kept.messages.get(domain)) |bytes| {
+            kept[count] = .{ .domain = domain, .bytes = bytes };
+            count += 1;
+        };
         self.tell(.{ .attach = .{
             .line = line,
             .session_id = session.link.sessionId(),
             .tab = session.tab,
             .target_id = session.target_id.text,
             .is_local = session.link.is_local,
+            .kept = kept[0..count],
         } }) catch |err| {
             self.dropLine(line);
             session.line = 0;
@@ -418,7 +487,23 @@ pub const RemoteRenderer = struct {
             },
             .tab_made => |e| self.post(.{ .tab_made = .{ .tab = e.tab, .made = e.made } }),
             .tab_created => |e| self.post(.{ .tab_created = .{ .tab = e.tab, .opened_by = e.opened_by, .has_opener = e.has_opener, .held = e.held } }),
-            .tab_destroyed => |tab| self.post(.{ .tab_destroyed = .{ .tab = tab } }),
+            .tab_destroyed => |tab| {
+                if (self.held.fetchOrderedRemove(tab)) |held| {
+                    var gone = held.value;
+                    gone.deinit(self.allocator);
+                }
+                self.post(.{ .tab_destroyed = .{ .tab = tab } });
+            },
+            .kept => |k| {
+                lock(&self.lines_lock);
+                defer unlock(&self.lines_lock);
+                // Its session may have gone here.
+                const waiting = self.lines.getPtr(k.line) orelse return;
+                if (waiting.once or waiting.worker != 0) return error.Malformed;
+                _ = try waiting.kept.put(self.allocator, k.state.domain, k.state.bytes);
+            },
+            .history => |h| try (try self.heldOf(h.tab)).take(self.allocator, &h.change),
+            .window => |w| (try self.heldOf(w.tab)).window = w.bounds,
             .navigated => |e| self.post(.{ .navigated = .{ .navigable = e.navigable, .url = try self.allocator.dupe(u8, e.url), .cross_document = e.cross_document } }),
             .title_changed => |e| self.post(.{ .title_changed = .{ .tab = e.tab, .title = try self.allocator.dupe(u8, e.title) } }),
             .run_if_waiting => |e| self.post(.{ .run_if_waiting = .{ .tab = e.tab, .session_id = e.session_id } }),
@@ -451,6 +536,12 @@ pub const RemoteRenderer = struct {
                 self.postOfWorker(relay, .{ .destroyed = relay });
             },
         }
+    }
+
+    fn heldOf(self: *RemoteRenderer, tab: TabId) Allocator.Error!*held_tab.Held {
+        const at = try self.held.getOrPut(self.allocator, tab);
+        if (!at.found_existing) at.value_ptr.* = .{};
+        return at.value_ptr;
     }
 
     // Workers. The devtools thread has a record of each (WorkerRelay.createRemote), and

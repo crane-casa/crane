@@ -792,9 +792,16 @@ const CreateTabTask = struct {
         const side = context.side;
         var owned_history = history;
         if (side.remote) |remote| {
-            // TODO(#691, the end of a page): the crashed tab's history goes with it.
-            if (owned_history) |*h| h.deinit(side.allocator);
-            return remote.tell(.{ .create_tab = .{ .tab = tab, .url = url, .background = background, .hold = hold } });
+            defer if (owned_history) |*h| h.deinit(side.allocator);
+            var arena_state: std.heap.ArenaAllocator = .init(side.allocator);
+            defer arena_state.deinit();
+            return remote.tell(.{ .create_tab = .{
+                .tab = tab,
+                .url = url,
+                .background = background,
+                .hold = hold,
+                .restores = if (owned_history) |*h| .{ .history = try h.describe(arena_state.allocator()), .current = current } else null,
+            } });
         }
         const task = side.allocator.create(CreateTabTask) catch |err| {
             if (owned_history) |*h| h.deinit(side.allocator);

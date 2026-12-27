@@ -2658,6 +2658,7 @@ pub const Server = struct {
         defer if (keep) |k| k.destroy();
         if (context.crashed) return;
         context.crashed = true;
+        const end: browser_side.CrashKeep.End = if (keep) |k| k.end else .{};
         downloads_domain.rendererGone(self, context);
         // What the browser keeps of the renderer (GH #420): the cookies on
         // the renderer's record, each tab's history and window on its target.
@@ -2666,6 +2667,13 @@ pub const Server = struct {
             context.crash_jar_owned = k.jar_owned;
             k.jar = null;
             k.jar_owned = false;
+            // And of its sessions' state, what its process said: in place of what each had when it
+            // attached there (`PageSession.kept`).
+            for (self.sessions.items) |s| {
+                const target = s.target orelse continue;
+                const page = s.page orelse continue;
+                if (target.context == context and page.line != 0) k.giveState(page);
+            }
         }
         for (self.target_list.items) |t| {
             if (t.context != context or t.type != .page or t.crashed) continue;
@@ -2703,7 +2711,7 @@ pub const Server = struct {
             }
             for (self.sessions.items) |s| {
                 const filter = s.discover orelse continue;
-                if (filter.matches(t.type)) s.emit(protocol.Target.targetCrashed, .{ .targetId = t.id.slice(), .status = "crashed", .errorCode = 5 });
+                if (filter.matches(t.type)) s.emit(protocol.Target.targetCrashed, .{ .targetId = t.id.slice(), .status = end.status, .errorCode = end.code });
             }
         }
     }

@@ -2023,6 +2023,12 @@ pub const Browser = struct {
         return history.save(allocator);
     }
 
+    /// Traversable `id`'s session history as it is, BORROWED; null where it has none yet.
+    pub fn sessionHistory(self: *Browser, id: u64) ?*html_mod.navigation.joint_history.JointHistory {
+        const bc = self.openTraversable(id) orelse return null;
+        return bc.joint_history;
+    }
+
     /// The browser prunes traversable `id`'s history to its current step
     /// (Chrome's NavigationController::PruneAllButLastCommitted, CDP's
     /// Page.resetNavigationHistory): joint_history.pruneAllButCurrent. False

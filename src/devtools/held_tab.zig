@@ -177,10 +177,13 @@ pub const Held = struct {
     }
 };
 
-/// The entries of `saved` as the browser lists them (Page.getNavigationHistory), OWNED one by
+/// A history as the browser lists it (Page.getNavigationHistory).
+pub const Listed = struct { entries: []host_bridge.Browser.NavigationHistoryEntry, current: usize };
+
+/// The entries of `saved` as the browser lists them, OWNED one by
 /// one and as a list, and which is the current one: read from a history made of it, by
 /// the page's own rules.
-pub fn listed(allocator: Allocator, saved: *const joint_history.Saved) !struct { entries: []host_bridge.Browser.NavigationHistoryEntry, current: usize } {
+pub fn listed(allocator: Allocator, saved: *const joint_history.Saved) !Listed {
     var joint: JointHistory = .init(allocator);
     defer joint.deinit();
     try joint.addInitialEntry(saved.top, "about:blank", null, "null");

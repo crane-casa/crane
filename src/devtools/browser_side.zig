@@ -114,11 +114,21 @@ pub const TargetEvent = union(enum) {
 pub const CrashKeep = struct {
     allocator: Allocator,
     tabs: std.ArrayListUnmanaged(Tab) = .empty,
+    /// What the page's process said of its sessions' domains, by the line of each (GitHub #691).
+    /// In one process each half has its own already (PageSession.keepAll).
+    sessions: std.ArrayListUnmanaged(Session) = .empty,
     /// The Browser's cookies: its Profile's jar, which outlives it (BORROWED:
     /// the context holds the Profile), or a copy of its own jar (OWNED,
     /// `jar_owned`), installed into the Browser that replaces it.
     jar: ?*cookiestore.CookieJar = null,
     jar_owned: bool = false,
+    /// How it ended, in the words of `Target.targetCrashed`.
+    end: End = .{},
+
+    /// A Browser that reached its memory limit, as a renderer of Chrome's that did.
+    pub const End = struct { status: []const u8 = "crashed", code: i32 = 5 };
+
+    pub const Session = struct { line: u64, kept: page_domains.Kept };
 
     pub const Tab = struct {
         tab: host_bridge.TabId,
@@ -233,6 +243,19 @@ pub const CrashKeep = struct {
         allocator.destroy(jar);
     }
 
+    /// The devtools thread: what the page's process said of the session whose half here `page` is.
+    pub fn giveState(self: *CrashKeep, page: *PageSession) void {
+        for (self.sessions.items) |*of| {
+            if (of.line != page.line) continue;
+            for (std.enums.values(page_domains.Keeps)) |domain| {
+                const said = of.kept.messages.get(domain) orelse continue;
+                if (page.kept.messages.get(domain)) |before| page.allocator.free(before);
+                page.kept.messages.set(domain, said);
+                of.kept.messages.set(domain, null);
+            }
+        }
+    }
+
     pub fn tabOf(self: *CrashKeep, tab: host_bridge.TabId) ?*Tab {
         for (self.tabs.items) |*t| if (t.tab == tab) return t;
         return null;
@@ -241,6 +264,8 @@ pub const CrashKeep = struct {
     pub fn destroy(self: *CrashKeep) void {
         for (self.tabs.items) |t| freeTab(self.allocator, t);
         self.tabs.deinit(self.allocator);
+        for (self.sessions.items) |*s| s.kept.deinit(self.allocator);
+        self.sessions.deinit(self.allocator);
         if (self.jar_owned) if (self.jar) |jar| {
             jar.deinit();
             self.allocator.destroy(jar);

@@ -21,6 +21,9 @@ const NetworkContext = fetch.network.NetworkContext;
 pub const TabId = host_bridge.TabId;
 const WorkerDoor = @import("worker_relay.zig").WorkerDoor;
 const WorkerKind = @import("html").worker_inspection.Kind;
+const page_domains = @import("domains/page_domains.zig");
+const held_tab = @import("held_tab.zig");
+const joint_history = @import("html").navigation.joint_history;
 
 /// A session's number between the two processes, or that of one command whose
 /// answer the browser waits for (`Answer`).
@@ -118,10 +121,19 @@ pub const Answer = struct {
     }
 };
 
+/// What the browser holds of one domain of a session for the tab's next page, bytes that it
+/// does not read (page_domains.Kept).
+pub const KeptState = struct { domain: page_domains.Keeps, bytes: []const u8 };
+
+/// A session history that a tab takes over in place of its initial entry
+/// (Browser.CreateTabOptions.restore).
+pub const Restored = struct { history: joint_history.Description, current: joint_history.RestoreCurrent };
+
 /// What the browser says about a page's tabs and sessions.
 pub const ToPage = union(enum) {
-    /// Make tab `tab` - the browser has named it already - and go to `url`.
-    create_tab: struct { tab: TabId, url: []const u8, background: bool, hold: bool },
+    /// Make tab `tab` - the browser has named it already - and go to `url`. `restores`: it stands
+    /// in for one whose process ended, with the history that the browser held of it.
+    create_tab: struct { tab: TabId, url: []const u8, background: bool, hold: bool, restores: ?Restored = null },
     close_tab: struct { tab: TabId, prompt_unload: bool, at: enum(u8) { in_order, task_boundary, session_message } },
     /// The tab closes once its script has ended: what that may stand in ends
     /// (browser_side.TabClosesTask).
@@ -132,7 +144,8 @@ pub const ToPage = union(enum) {
     /// Whether tabs that its pages open start held.
     hold_popups: bool,
 
-    attach: struct { line: Line, session_id: []const u8, tab: TabId, target_id: [32]u8, is_local: bool },
+    /// `kept`: what the browser holds of the session, which was on the tab's last page.
+    attach: struct { line: Line, session_id: []const u8, tab: TabId, target_id: [32]u8, is_local: bool, kept: []const KeptState = &.{} },
     /// A client's message for a session, as it came.
     message: struct { line: Line, order: Order, raw: []const u8 },
     /// The session's tab closes: what it said and did not run is dropped.
@@ -219,6 +232,13 @@ pub const ToBrowser = union(enum) {
     run_if_waiting: struct { tab: TabId, session_id: [32]u8 },
     dialog_opening: TabId,
     dialog_closed: TabId,
+
+    /// What the browser holds of a session's domain from here on, ahead of the answer to the command
+    /// that changed it (PageSession.beforeAnswer).
+    kept: struct { line: Line, state: KeptState },
+    /// What has changed of a tab's session history, and its window.
+    history: struct { tab: TabId, change: held_tab.HistoryChange },
+    window: struct { tab: TabId, bounds: browser.viewport.WindowBounds },
 
     /// Lines for the browser's own log: a console message, a navigation. Of a page of `tab`.
     log: struct { tab: TabId, text: []const u8 },

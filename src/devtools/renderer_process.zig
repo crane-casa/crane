@@ -33,6 +33,9 @@ const fetch_interception = @import("fetch_interception.zig");
 const worker_relay = @import("worker_relay.zig");
 const worker_session = @import("worker_session.zig");
 const worker_fetch_observer = @import("worker_fetch_observer.zig");
+const held_tab = @import("held_tab.zig");
+const page_domains = @import("domains/page_domains.zig");
+const joint_history = @import("html").navigation.joint_history;
 const WorkerRelay = worker_relay.WorkerRelay;
 const WorkerSession = worker_session.WorkerSession;
 const BrowserSide = browser_side.BrowserSide;
@@ -129,6 +132,9 @@ const RendererProcess = struct {
     /// (WorkerRelay.id), each a reference. Any thread, under `workers_lock`.
     workers: std.AutoHashMapUnmanaged(u64, *WorkerRelay) = .empty,
     workers_lock: std.Io.Mutex = .init,
+    /// What was said of each of its tabs, for the tab's next page (held_tab.zig). The Browser's
+    /// thread's.
+    tellers: std.AutoArrayHashMapUnmanaged(host_bridge.TabId, held_tab.Teller) = .empty,
 
     /// The asking ends of what the browser's process has. Before `channel` runs.
     fn askingEnds(allocator: Allocator, channel: *ipc.Channel) Allocator.Error!browser.BrowserConfig.Away {
@@ -141,6 +147,8 @@ const RendererProcess = struct {
     fn deinit(self: *RendererProcess) void {
         if (self.side) |side| browser_side.uninstallAndWaitAborting(side, 0, null);
         if (self.host) |host| host.stop();
+        for (self.tellers.values()) |*teller| teller.deinit(self.allocator);
+        self.tellers.deinit(self.allocator);
         var each = self.sessions.valueIterator();
         while (each.next()) |session| if (!session.*.attached) session.*.discard();
         self.sessions.deinit(self.allocator);
@@ -196,6 +204,7 @@ const RendererProcess = struct {
         self.door = try .create(self.allocator, .{ .context = self, .post = postWorkerEvent }, start.token, self.fetches.?);
         side.worker_door = self.door.?.retain();
         try browser_side.InstallTask.post(side);
+        _ = host.post(self, tellAfterTurns, nothingToDrop);
         if (start.tells_log) if (self.hooks.attach_log) |attachTo| attachTo(host, .{ .context = self, .say = sayLog });
     }
 
@@ -210,7 +219,7 @@ const RendererProcess = struct {
         var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena_state.deinit();
         switch (try ipc.wire.decode(message.bytes, arena_state.allocator(), messages.ToPage)) {
-            .create_tab => |t| try MakeTab.post(self, t.tab, t.url, t.background, t.hold),
+            .create_tab => |t| try MakeTab.post(self, t.tab, t.url, t.background, t.hold, t.restores),
             .close_tab => |t| switch (t.at) {
                 .in_order => browser_target.CloseTabTask.post(side, t.tab),
                 .task_boundary => browser_target.CloseTabTask.postAt(side, t.tab, .task_boundary, t.prompt_unload),
@@ -221,7 +230,7 @@ const RendererProcess = struct {
             .release_tab => |t| server.ReleaseTask.postTo(side, t.tab, t.page_opened_it),
             .hold_popups => |hold| browser_side.HoldPopupsTask.post(side, hold),
 
-            .attach => |a| try self.attach(side, a.line, a.session_id, a.tab, .{ .text = a.target_id }, a.is_local),
+            .attach => |a| try self.attach(side, a.line, a.session_id, a.tab, .{ .text = a.target_id }, a.is_local, a.kept),
             .message => |m| {
                 // Detached meanwhile: nobody waits for an answer.
                 const session = self.sessions.get(m.line) orelse return;
@@ -297,12 +306,17 @@ const RendererProcess = struct {
         return link;
     }
 
-    fn attach(self: *RendererProcess, side: *BrowserSide, line: Line, session_id: []const u8, tab: host_bridge.TabId, target_id: ids.Token, is_local: bool) ipc.wire.Error!void {
+    fn attach(self: *RendererProcess, side: *BrowserSide, line: Line, session_id: []const u8, tab: host_bridge.TabId, target_id: ids.Token, is_local: bool, kept: []const messages.KeptState) ipc.wire.Error!void {
         if (session_id.len > 32) return error.Malformed;
         try self.sessions.ensureUnusedCapacity(self.allocator, 1);
         const link = try self.linkOf(line, session_id, is_local);
         defer link.release();
         const session: *PageSession = try .allocate(self.allocator, link, tab, target_id);
+        session.keeper = .{ .context = self, .line = line, .say = sayKept };
+        for (kept) |state| _ = session.kept.put(self.allocator, state.domain, state.bytes) catch |err| {
+            session.discard();
+            return err;
+        };
         browser_side.AttachTask.post(side, session) catch |err| {
             session.discard();
             return if (err == error.OutOfMemory) error.OutOfMemory;
@@ -434,6 +448,40 @@ const RendererProcess = struct {
         self.tell(.{ .said = .{ .line = line, .message = message } });
     }
 
+    /// PageSession.keeper's.
+    fn sayKept(context: *anyopaque, line: Line, domain: page_domains.Keeps, bytes: []const u8) void {
+        const self: *RendererProcess = @ptrCast(@alignCast(context));
+        self.tell(.{ .kept = .{ .line = line, .state = .{ .domain = domain, .bytes = bytes } } });
+    }
+
+    fn tellAfterTurns(context: ?*anyopaque, _: *host_bridge.Browser) void {
+        const self: *RendererProcess = @ptrCast(@alignCast(context.?));
+        self.host.?.turn_hook = .{ .context = self, .run = tellTabs };
+    }
+
+    fn nothingToDrop(_: ?*anyopaque) void {}
+
+    /// The Browser's thread, between two turns of its loop, and where a navigation commits: the
+    /// browser is told what has changed of its tabs since it was told last. Nothing, as a rule: two
+    /// numbers are read then.
+    fn tellTabs(context: *anyopaque, b: *browser.Browser) void {
+        const self: *RendererProcess = @ptrCast(@alignCast(context));
+        for (self.tellers.keys(), self.tellers.values()) |tab, *teller| {
+            const history = b.sessionHistory(tab) orelse continue;
+            const bounds = browser.viewport.windowBounds(b.scope, tab);
+            if (!std.meta.eql(teller.window, bounds)) if (bounds) |now| {
+                teller.window = now;
+                self.tell(.{ .window = .{ .tab = tab, .bounds = now } });
+            };
+            if (teller.version == history.entries.version) continue;
+            var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
+            defer arena_state.deinit();
+            // (No memory: it is told with the next change.)
+            const change = teller.changeOf(self.allocator, arena_state.allocator(), history) catch continue;
+            if (change) |it| self.tell(.{ .history = .{ .tab = tab, .change = it } });
+        }
+    }
+
     /// SessionLink.away's.
     fn hearNetwork(context: *anyopaque, line: Line, hears: bool) void {
         const self: *RendererProcess = @ptrCast(@alignCast(context));
@@ -457,10 +505,23 @@ const RendererProcess = struct {
     fn postEvent(context: *anyopaque, side: *BrowserSide, event: browser_side.TargetEvent) void {
         const self: *RendererProcess = @ptrCast(@alignCast(context));
         switch (event) {
-            .tab_created => |e| self.tell(.{ .tab_created = .{ .tab = e.tab, .opened_by = e.opened_by, .has_opener = e.has_opener, .held = e.held } }),
-            .tab_destroyed => |e| self.tell(.{ .tab_destroyed = e.tab }),
+            .tab_created => |e| {
+                self.tell(.{ .tab_created = .{ .tab = e.tab, .opened_by = e.opened_by, .has_opener = e.has_opener, .held = e.held } });
+                // (No memory: a tab whose history is not held is loaded by its address.)
+                const at = self.tellers.getOrPut(self.allocator, e.tab) catch return;
+                if (!at.found_existing) at.value_ptr.* = .{};
+            },
+            .tab_destroyed => |e| {
+                if (self.tellers.fetchOrderedRemove(e.tab)) |teller| {
+                    var gone = teller.value;
+                    gone.deinit(self.allocator);
+                }
+                self.tell(.{ .tab_destroyed = e.tab });
+            },
             .navigated => |e| {
                 defer side.allocator.free(e.url);
+                // Its script may run on for good in this very turn.
+                if (side.browser) |b| tellTabs(self, b);
                 self.tell(.{ .navigated = .{ .navigable = e.navigable, .url = e.url, .cross_document = e.cross_document } });
             },
             .title_changed => |e| {
@@ -490,25 +551,33 @@ const MakeTab = struct {
     url: []u8,
     background: bool,
     hold: bool,
+    /// The history that it takes over (CreateTabTask.history), OWNED.
+    history: ?joint_history.Saved,
+    current: joint_history.RestoreCurrent,
 
-    fn post(process: *RendererProcess, tab: host_bridge.TabId, url: []const u8, background: bool, hold: bool) Allocator.Error!void {
+    fn post(process: *RendererProcess, tab: host_bridge.TabId, url: []const u8, background: bool, hold: bool, restores: ?messages.Restored) ipc.wire.Error!void {
         const allocator = process.allocator;
         const task = try allocator.create(MakeTab);
         errdefer allocator.destroy(task);
-        task.* = .{ .process = process, .tab = tab, .url = try allocator.dupe(u8, url), .background = background, .hold = hold };
+        const copy = try allocator.dupe(u8, url);
+        errdefer allocator.free(copy);
+        // What the browser holds was read there before it was sent.
+        const history: ?joint_history.Saved = if (restores) |r| joint_history.Saved.of(allocator, &r.history) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.Malformed else null;
+        task.* = .{ .process = process, .tab = tab, .url = copy, .background = background, .hold = hold, .history = history, .current = if (restores) |r| r.current else .kept };
         _ = process.host.?.post(task, run, drop);
     }
 
     fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {
         const task: *MakeTab = @ptrCast(@alignCast(context.?));
         defer drop(context);
-        const made = host_bridge.createTab(b, .{ .url = task.url, .background = task.background, .hold_first_navigation = task.hold, .reserved_id = task.tab, .transition = .auto_toplevel });
+        const made = host_bridge.createTab(b, .{ .url = task.url, .background = task.background, .hold_first_navigation = task.hold, .reserved_id = task.tab, .restore = if (task.history) |*h| h else null, .restore_current = task.current, .transition = .auto_toplevel });
         task.process.tell(.{ .tab_made = .{ .tab = task.tab, .made = made catch null } });
     }
 
     fn drop(context: ?*anyopaque) void {
         const task: *MakeTab = @ptrCast(@alignCast(context.?));
         const allocator = task.process.allocator;
+        if (task.history) |*h| h.deinit(allocator);
         allocator.free(task.url);
         allocator.destroy(task);
     }
