@@ -7,7 +7,8 @@
 //! is a page that Crane's speed is measured with (tests/perf): a published
 //! figure is then what a page gets that nobody trained on.
 //!
-//! Four groups, each of which counts for as much as any other whatever it runs:
+//! Four groups of pages, each of which counts for as much as any other whatever
+//! it runs:
 //!
 //! - `own`: tests/profile/*.html, small programs written for this, and long
 //!   documents made here (`writeDocuments`), read as HTML and as Markdown;
@@ -18,6 +19,9 @@
 //! - `wpt`: the files of the web platform tests that tests/profile/wpt.txt
 //!   names, a few from every area.
 //!
+//! The files of `own` may be kept, as a site's may (server.zig `may_be_kept`),
+//! so that what keeps them runs as well.
+//!
 //! Every process that a group starts leaves its counters in the group's
 //! directory (counted_runtime.zig).
 //!
@@ -25,7 +29,14 @@
 //! `lists`: once with nothing; with a first small page, in a window and printed;
 //! for a client over DevTools, with an empty page of its own, with that small one
 //! and to its end (`client`); once with each page of `own`; and each session of
-//! `agent` is held once more. Those processes count nothing.
+//! `agent` is held once more.
+//!
+//! The first of them, those that are no training page's, are a fifth group,
+//! `start`, with a quarter of another's share. No page of the four waits for a
+//! client, or comes to one that has two ports open. What the counts say never ran
+//! stands apart from the rest of its function (counted_profile.zig
+//! `apart_with_counts`), so each start read a dozen such parts from all over the
+//! program (GitHub #1868).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -34,6 +45,7 @@ const testing = std.testing;
 const Server = @import("static_server").Server;
 const cdp = @import("cdp_ws");
 const by_use = @import("by_use.zig");
+const first_calls = @import("first_calls.zig");
 
 pub const Options = struct {
     /// The recording program, the commit of its tree, and the matrix's tool.
@@ -68,7 +80,14 @@ pub fn frontOf(name: []const u8) ?usize {
     return null;
 }
 
-pub const groups = [_][]const u8{ "own", "agent", "todomvc", "wpt" };
+/// A group's directory, and what each of its counts weighs beside another
+/// group's.
+pub const Group = struct { name: []const u8, weight: f64 = 1 };
+
+const start_group = "start";
+pub const groups = [_]Group{ .{ .name = "own" }, .{ .name = "agent" }, .{ .name = "todomvc" }, .{ .name = "wpt" } } ++
+    // Its runs are the lists', which there are none of elsewhere.
+    if (first_calls.supported) [_]Group{.{ .name = start_group, .weight = 0.25 }} else [_]Group{};
 
 /// Runs every training page. A page that fails is named, and fails the
 /// recording: its area would be missing from the profile, and nothing else
@@ -76,13 +95,13 @@ pub const groups = [_][]const u8{ "own", "agent", "todomvc", "wpt" };
 pub fn run(gpa: Allocator, arena: Allocator, io: Io, options: Options) !void {
     const made = try std.fs.path.join(arena, &.{ options.work, "made" });
     try Io.Dir.cwd().createDirPath(io, made);
-    for (groups) |group| try Io.Dir.cwd().createDirPath(io, try std.fs.path.join(arena, &.{ options.work, group }));
+    for (groups) |group| try Io.Dir.cwd().createDirPath(io, try std.fs.path.join(arena, &.{ options.work, group.name }));
     var made_dir = try Io.Dir.cwd().openDir(io, made, .{});
     defer made_dir.close(io);
     try writeDocuments(arena, io, made_dir);
 
     var runner: Runner = .{ .gpa = gpa, .io = io, .options = options };
-    const own = try Server.start(gpa, io, .{ .root = options.pages, .also = made });
+    const own = try Server.start(gpa, io, .{ .root = options.pages, .also = made, .may_be_kept = true });
     defer own.stop();
     for (try htmlFiles(arena, io, options.pages)) |name| try runner.jobs.append(arena, .{ .group = "own", .what = name, .kind = .{ .page = .{
         .urls = try urls(arena, own.port(), &.{name}),
@@ -137,8 +156,9 @@ pub fn runLists(gpa: Allocator, arena: Allocator, io: Io, options: Options) !voi
     var made_dir = try Io.Dir.cwd().openDir(io, made, .{});
     defer made_dir.close(io);
     try writeDocuments(arena, io, made_dir);
+    try Io.Dir.cwd().createDirPath(io, try std.fs.path.join(arena, &.{ options.work, start_group }));
     var runner: Runner = .{ .gpa = gpa, .io = io, .options = options };
-    const own = try Server.start(gpa, io, .{ .root = options.pages, .also = made });
+    const own = try Server.start(gpa, io, .{ .root = options.pages, .also = made, .may_be_kept = true });
     defer own.stop();
     try addLists(&runner, arena, own.port());
     try runner.runAll(arena);
@@ -221,9 +241,11 @@ const Visit = struct {
     leaves: bool = false,
 };
 
-/// The group that the counters of a job's process go to; null: they are not kept.
+/// The group that the counters of a job's process go to; null: they are not
+/// kept. A page's are its group's already when the list has it run again.
 fn countedIn(job: Job) ?[]const u8 {
-    return if (std.mem.eql(u8, job.group, lists)) null else job.group;
+    if (!std.mem.eql(u8, job.group, lists)) return job.group;
+    return if (frontOf(job.what) != null) start_group else null;
 }
 
 const Runner = struct {
@@ -258,8 +280,8 @@ const Runner = struct {
 
     /// What went wrong with `job`, the `i`th, or null.
     fn runOne(self: *Runner, arena: Allocator, job: Job, i: usize) !?[]const u8 {
-        // What starts the program, and where its counters go: for a list
-        // nowhere, and what starts it sees what is called.
+        // What starts the program: for a list what sees which functions are
+        // called.
         const listed = std.mem.eql(u8, job.group, lists);
         const starts: []const []const u8 = if (listed) try self.callsOf(arena, job.what, if (job.kind == .session) 60_000 else 3_000) else &.{self.options.program};
         const group = countedIn(job);
@@ -276,7 +298,7 @@ const Runner = struct {
                 var argv: std.ArrayList([]const u8) = .empty;
                 try argv.appendSlice(arena, starts);
                 try argv.appendSlice(arena, &.{ "--remote-debugging-port=0", "--mcp-port=0", try std.fmt.allocPrint(arena, "--user-data-dir={s}", .{home}), url });
-                const code = try self.finish(arena, argv.items, null, null, err_path);
+                const code = try self.finish(arena, argv.items, group, null, err_path);
                 return if (code == 0) null else try self.lastWordsOf(arena, code, err_path);
             },
             .client => |visit| {

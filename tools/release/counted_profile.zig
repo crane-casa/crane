@@ -1130,7 +1130,7 @@ fn runRecord(init: std.process.Init, args: []const []const u8) !u8 {
         .calls = if (first_calls.supported) try std.process.executablePathAlloc(io, arena) else null,
     });
     var directories: [training.groups.len][]const u8 = undefined;
-    for (&directories, training.groups) |*path, group| path.* = try std.fs.path.join(arena, &.{ work, group });
+    for (&directories, training.groups) |*path, group| path.* = try std.fmt.allocPrint(arena, "{s}/{s}:{d}", .{ work, group.name, group.weight });
     var said: std.ArrayList([]const u8) = .empty;
     try said.appendSlice(arena, args);
     if (first_calls.supported) try said.append(arena, try std.fmt.allocPrint(arena, "--lists={s}/{s}", .{ work, training.lists }));

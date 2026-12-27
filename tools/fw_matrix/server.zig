@@ -55,6 +55,7 @@ pub const Server = struct {
     root: Io.Dir,
     also: ?Io.Dir,
     overlays: []OpenOverlay,
+    may_be_kept: bool,
     listener: Io.net.Server,
     thread: ?std.Thread = null,
     stopping: std.atomic.Value(bool) = .init(false),
@@ -83,6 +84,7 @@ pub const Server = struct {
             .root = root,
             .also = also,
             .overlays = overlays,
+            .may_be_kept = options.may_be_kept,
             .listener = try address.listen(io, .{ .reuse_address = true }),
         };
         errdefer self.listener.deinit(io);
@@ -183,7 +185,29 @@ pub const Server = struct {
             else => return self.respondText(request, .not_found, "not found\n"),
         };
         defer self.gpa.free(bytes);
+        if (self.may_be_kept) if (dir.statFile(self.io, file_path, .{})) |stat| return self.respondKept(request, bytes, contentType(file_path), stat) else |_| {};
         return self.respondBytes(request, bytes, contentType(file_path));
+    }
+
+    /// The file with what a cache needs of it (RFC 9111, 4.2.1; RFC 9110,
+    /// 8.8.2 and 8.8.3), or that the one which is kept is this one still
+    /// (RFC 9110, 13.1.2 and 15.4.5).
+    fn respondKept(self: *Server, request: *std.http.Server.Request, bytes: []const u8, content_type: []const u8, stat: Io.File.Stat) !void {
+        const changed: u64 = @intCast(@max(0, stat.mtime.toSeconds()));
+        var tag: [48]u8 = undefined;
+        const etag = try std.fmt.bufPrint(&tag, "\"{x}-{x}\"", .{ bytes.len, changed });
+        var dates: [2][29]u8 = undefined;
+        const hs = [_]std.http.Header{
+            .{ .name = "cache-control", .value = "max-age=600" },
+            .{ .name = "last-modified", .value = httpDate(&dates[0], changed) },
+            .{ .name = "etag", .value = etag },
+            .{ .name = "date", .value = self.now(&dates[1]) },
+            .{ .name = "content-type", .value = content_type },
+        };
+        var asked = request.iterateHeaders();
+        while (asked.next()) |h| if (std.ascii.eqlIgnoreCase(h.name, "if-none-match") and std.mem.indexOf(u8, h.value, etag) != null)
+            return request.respond("", .{ .status = .not_modified, .extra_headers = hs[0..4] });
+        return request.respond(bytes, .{ .extra_headers = &hs });
     }
 
     /// A directory asked for without its trailing slash: 301 to the path
