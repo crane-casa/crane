@@ -398,6 +398,7 @@ pub noinline fn layOut(ctx: *block.Context, scratch: Allocator, index: Index, co
     var filling: Filling = undefined;
     try filling.init(ctx.tree, scratch, index, .{ .counts_placed = true }, ctx);
     const height = try filling.all(&contents, null);
+    ctx.tree.column_work += filling.work;
     try filling.commit(ctx.allocator, &contents);
     var baseline: Baseline = .{ .filling = &filling, .asked = contents.asked };
     baseline.ofFlow(0);
