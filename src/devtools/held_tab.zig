@@ -136,7 +136,8 @@ pub const Held = struct {
         try seen.ensureTotalCapacity(allocator, change.order.len);
         for (change.order) |id| {
             if (seen.getOrPutAssumeCapacity(id).found_existing) return error.Malformed;
-            bytes += (entries.get(id) orelse self.entries.get(id) orelse return error.Malformed).len;
+            const said: []const u8 = entries.get(id) orelse if (self.entries.get(id)) |before| before else return error.Malformed;
+            bytes += said.len;
         }
         for (change.entries) |said| if (!seen.contains(said.id)) return error.Malformed;
         if (bytes > max_bytes) return error.Malformed;

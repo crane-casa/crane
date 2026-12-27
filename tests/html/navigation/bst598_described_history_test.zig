@@ -90,8 +90,19 @@ test "a history that is described, at any moment, is the one that would be saved
         defer again.deinit(testing.allocator);
         var saved = try h.save(testing.allocator);
         defer saved.deinit(testing.allocator);
-        try testing.expectEqualDeep(try saved.describe(arena.allocator()), try again.describe(arena.allocator()));
+        // (Its frames are a set: neither says them in an order that means anything.)
+        try testing.expectEqualDeep(framesInOrder(try saved.describe(arena.allocator())), framesInOrder(try again.describe(arena.allocator())));
     }
+}
+
+fn framesInOrder(described: joint.Description) joint.Description {
+    const Frame = joint.Description.DescribedNested;
+    std.mem.sort(Frame, @constCast(described.nested), {}, struct {
+        fn before(_: void, a: Frame, b: Frame) bool {
+            return a.navigable < b.navigable;
+        }
+    }.before);
+    return described;
 }
 
 test "an entry's document, its reasons and the policies of an address with none of its own go along" {
