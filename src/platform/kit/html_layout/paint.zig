@@ -157,8 +157,8 @@ pub const Painter = struct {
         try self.open(try self.under(index));
         if (box.style.visibility != .visible) return;
         if (box.kind == .text) return self.letters(index);
-        // (An anonymous box is no element: nothing is seen of it, but for a picture in what is generated.)
-        if (box.node.id == 0) return if (box.replaced == .image) self.generatedPicture(index);
+        // (An anonymous box is no element: nothing is seen of it, but for a picture in what is generated, and the sign for one that is not there.)
+        if (box.node.id == 0) return if (box.replaced == .image) self.generatedPicture(index) else if (box.out_of_flow.isFloat()) self.sign(index);
         try self.decorate(index, .box);
         if (box.style.display.list_item) try self.marker(index);
         if (self.tree.columns.getPtr(index)) |kept| {
@@ -421,6 +421,14 @@ pub const Painter = struct {
             to.* = .{ .x = number(radius[0]), .y = number(radius[1]) };
         };
         return self.to.add(.clip_rect, clip);
+    }
+
+    /// Box `index` keeps the room of the sign for a picture beside the text that stands in for it (box_tree.zig `signIn`).
+    fn sign(self: *Painter, index: Index) Error!void {
+        const node = self.tree.get(self.tree.get(index).parent).node;
+        if (node.id == 0) return;
+        const place = try self.placeOf(index);
+        _ = try self.askOf(node, .{ .part = .contents, .box = place, .whole = place, .viewport = self.window() });
     }
 
     /// A picture in the `content` of a pseudo-element, or its marker's (box_tree.zig `write`).

@@ -343,7 +343,12 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
         } });
     };
     const usability: image_sources.Usability = if (is_image) image_sources.imageUsability(asked.node) else if (data.name.is(.html, "canvas")) image_sources.canvasUsability(asked.node) else return;
-    if (usability != .good) return;
+    if (usability != .good) {
+        // (An image button that has none stands with the controls.)
+        if (!is_image or image_sources.imageInstead(asked.node) == .nothing) return;
+        const it = asked.styled(style);
+        return box_picture.missing.sign(&it, style.keyword(.direction) == .rtl);
+    }
     const image = try asked.picturing.image(asked.node, &usability.good, asked.to) orelse return;
     const natural: box_picture.Natural = if (is_image) natural: {
         const own = (image_sources.imageSize(asked.node) orelse return).natural();
