@@ -121,3 +121,25 @@ fn tabEnds() !void {
 test "a tab ends while a transition waits to be seen" {
     try helpers.onFreshThread(tabEnds);
 }
+
+/// Nor is there one that waits for ever: what skipped it leaves the document with it, and has it in it still, but nobody will see it there. Three ways in which it is skipped,
+/// and each time the element around it leaves, or the page's whole body.
+fn aroundItLeaves() !void {
+    try expectSaid(
+        \\const styles = '<style>p { opacity: 1 } .far { content-visibility: auto; margin-top: 5000px } .none { content-visibility: hidden } .moves p { transition: opacity 20s } .to { opacity: 0 } @keyframes k { from { opacity: 0 } } .turns p.to { animation: k 20s }</style>';
+        \\const ends = async (around, kind) => {
+        \\  document.head.innerHTML = styles; document.body.innerHTML = `<section class=${kind}>${around.replace('*', '<p>x</p>')}</section>`; const p = document.querySelector('p'), look = getComputedStyle;
+        \\  look(p).opacity; p.className = 'to'; const a = p.getAnimations()[0]; await a.ready; await frames(2); a.currentTime = 20000; await frames(3); return [new WeakRef(p), new WeakRef(a)];
+        \\};
+        \\const wrong = [];
+        \\for (const around of ['<div class=far>*</div>', '<div class=none>*</div>', '<details>*</details>']) for (const kind of ['moves', 'turns']) for (const whole of [false, true]) {
+        \\  const its = await ends(around, kind); await frames(1); if (whole) document.body.innerHTML = ''; else document.querySelector('section').firstChild.remove(); await frames(3); await collected(4);
+        \\  if (its.some((x) => x.deref())) wrong.push(`${around} ${kind}${whole ? ' with all' : ''}`); await frames(1);
+        \\}
+        \\said = wrong.length ? 'there: ' + wrong.join(', ') : 'gone';
+    , "gone");
+}
+
+test "an animation that waits to be seen goes when what skips it leaves the document with it" {
+    try helpers.onFreshThread(aroundItLeaves);
+}
