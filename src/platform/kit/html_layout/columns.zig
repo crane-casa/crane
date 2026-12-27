@@ -1253,6 +1253,11 @@ const Moving = struct {
         return .{ .x = self.leftOf(place) + self.slide.x, .y = self.filling.absolute(place) - y + self.slide.y };
     }
 
+    /// The same of a box that has its place elsewhere, or stays where it was met: no column is there for it.
+    fn whereMet(self: *const Moving, place: Place, y: f64) Point {
+        return .{ .x = self.filling.leftOf(place) + self.slide.x, .y = self.filling.absolute(place) - y + self.slide.y };
+    }
+
     /// Something stands in the column of `place`.
     fn leftOf(self: *Moving, place: Place) f64 {
         const shape = &self.filling.shape;
@@ -1545,9 +1550,9 @@ const Moving = struct {
             const static = if (filling.met.get(index)) |unit| where: {
                 const own = &filling.list.units.items[unit];
                 const y = if (by_top) filling.cornerIn(index).y - self.droppedAround(index) else own.top;
-                if (own.how != .row) break :where self.shiftOf(filling.runner.places[unit], own.top);
+                if (own.how != .row) break :where self.whereMet(filling.runner.places[unit], own.top);
                 try filling.stitch(filling.runner.places[unit].row);
-                break :where self.shiftOf(filling.runner.settled(filling.inAll(filling.placeMet(unit, y)), false), y);
+                break :where self.whereMet(filling.runner.settled(filling.inAll(filling.placeMet(unit, y)), false), y);
             } else self.around(index);
             // (Where an inset says it, it stands where it stood: also in a container that begins further down now, for the one around that has kept its place.)
             try self.boxes.put(self.scratch, index, .{ .by = .{ .x = if (by_left) static.x else 0, .y = if (by_top) static.y else self.droppedAround(index) } });
