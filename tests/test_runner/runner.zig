@@ -209,7 +209,10 @@ pub fn main(init: std.process.Init.Minimal) void {
     if (suite.engine != null) threads_at_main = threadCount();
     const args = init.args.toSlice(fba.allocator()) catch |err| panic("unable to parse command line args: {t}", .{err});
 
-    if (args.len == 2) for ([_][]const u8{ "--type=page", "--type=page-copier" }, 0..) |argument, i| if (std.mem.eql(u8, args[1], argument)) bePageProcess(init.environ, i == 1);
+    if (args.len >= 2) for ([_][]const u8{ "--type=page", "--type=page-copier" }, 0..) |argument, i| if (std.mem.eql(u8, args[1], argument)) {
+        for (args[2..]) |arg| if (std.mem.eql(u8, arg, "--ends-on-purpose")) endAsTheSystemSays();
+        bePageProcess(init.environ, i == 1);
+    };
 
     var listen = false;
     for (args[1..]) |arg| {
@@ -249,6 +252,14 @@ fn bePageProcess(environ: std.process.Environ, is_copied: bool) noreturn {
         }
     };
     panic("this suite has no page's process", .{});
+}
+
+/// In a page's process that a test ends by a fault or a signal, to see what the browser says of it:
+/// nobody prints a trace, and the end is that signal's.
+fn endAsTheSystemSays() void {
+    if (comptime !std.debug.have_segfault_handling_support or builtin.os.tag == .windows) return;
+    const action: std.posix.Sigaction = .{ .handler = .{ .handler = std.posix.SIG.DFL }, .mask = std.posix.sigemptyset(), .flags = 0 };
+    for ([_]std.posix.SIG{ .SEGV, .ILL, .BUS, .FPE, .TRAP }) |signal| std.posix.sigaction(signal, &action, null);
 }
 
 /// SIGTRAP reported as std reports the other faults. A check of the engine's own

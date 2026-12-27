@@ -95,6 +95,9 @@ pub const Context = struct {
     /// its page targets stay listed as crashed (`Target.crashed`) until
     /// closed. No new tab is placed on it (Server.placeTab).
     crashed: bool = false,
+    /// Its process stands in for one that went before it had begun (Server.beginsAgain), and has made no
+    /// tab yet.
+    began_again: bool = false,
     /// While crashed (GH #420): the crashed Browser's cookies (browser_side.
     /// CrashKeep.jar) - its Profile's, BORROWED, or a copy of its own,
     /// OWNED when `crash_jar_owned`, which the Browser that replaces it
@@ -206,6 +209,16 @@ pub const Target = struct {
     /// and Browser.getWindowForTarget answer from while crashed, and the
     /// reload restores. OWNED (the server's allocator).
     crash_tab: ?@import("browser_side.zig").CrashKeep.Tab = null,
+    /// What the browser had its page's process ended for, once it has (Server.endPage; GitHub
+    /// #691): its client asked for that, and hears of no crash.
+    ended_for: ?EndedFor = null,
+
+    pub const EndedFor = enum {
+        /// The tab goes somewhere else, or loads its page again.
+        navigation,
+        /// The tab closes.
+        closing,
+    };
 };
 
 /// A page target made before its tab (GH #130, lane cdpworker1).

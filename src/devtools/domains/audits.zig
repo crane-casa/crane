@@ -25,16 +25,16 @@ pub fn disable(session: *PageSession, params: A.disable.Params) !A.disable.Resul
 }
 
 // ============================================================================
-// Across a renderer's crash (GH #420; page_domains.Carried)
+// What the browser keeps for the tab's next page (GH #420, #691; page_domains.Kept)
 // ============================================================================
 
-/// Whether the domain was enabled (the agent's state, restored).
-pub const Carry = struct { enabled: bool = false };
+/// Whether the domain is enabled.
+pub const Kept = struct { enabled: bool = false };
 
-pub fn carryOut(session: *PageSession, carry: *Carry) void {
-    carry.enabled = session.states.Audits.enabled;
+pub fn keep(session: *PageSession, _: @import("std").mem.Allocator) @import("std").mem.Allocator.Error!Kept {
+    return .{ .enabled = session.states.Audits.enabled };
 }
 
-pub fn carryIn(session: *PageSession, carry: *Carry) void {
-    session.states.Audits.enabled = carry.enabled;
+pub fn restore(session: *PageSession, kept: *const Kept) void {
+    session.states.Audits.enabled = kept.enabled;
 }

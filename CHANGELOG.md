@@ -11,6 +11,11 @@ A release's version is build.zig.zon's `.version`, the one place it is written
 
 ### Added
 
+- **`crane --process-per-tab`** (Linux and macOS): every tab in a process of
+  its own, by Chrome's name for it. A tab whose process ends - a crash, the
+  system's memory killer, `kill -9` - takes no other tab with it: its client
+  hears `Inspector.targetCrashed`, and `Page.reload` brings it back. Off by
+  default while it is being built (#691).
 - **`crane_version()`** in `include/crane.h`: libcrane's version,
   build.zig.zon's `.version`, as a static string (#492).
 

@@ -235,9 +235,12 @@ pub const BrowserStore = struct {
     }
 
     /// What has been said of the permission: by a client, else by the browser
-    /// itself; null where nobody has said anything.
+    /// itself; null where nobody has said anything. Any thread, `mutex` not held: in a page's
+    /// process the first question for `key` waits for the browser's answer, which is kept under it.
     pub fn get(self: *BrowserStore, key: []const u8, descriptor: types.PermissionDescriptor) ?types.PermissionState {
         if (self.away) |away| away.need(self, key);
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
         return self.said(key, descriptor);
     }
 

@@ -21,15 +21,25 @@ const NetworkContext = fetch.network.NetworkContext;
 pub const TabId = host_bridge.TabId;
 const WorkerDoor = @import("worker_relay.zig").WorkerDoor;
 const WorkerKind = @import("html").worker_inspection.Kind;
+const page_domains = @import("domains/page_domains.zig");
+const held_tab = @import("held_tab.zig");
+const joint_history = @import("html").navigation.joint_history;
 const Download = @import("html").navigation.download_events.Change;
 
 /// A session's number between the two processes, or that of one command whose
 /// answer the browser waits for (`Answer`).
 pub const Line = u64;
 
-/// The first ids of what a page's process makes by itself - frames, popups - so that
-/// none is the id of a tab that the browser names before it is made.
-pub const first_own_id: u64 = 1 << 40;
+/// How many ids there are for what one process makes by itself - frames, popups. The first of them all
+/// are the browser's, which names a tab before it is made, and each page's process has its own
+/// (`Start.first_id`): the frames of the page that comes after a crash are not the last one's.
+pub const own_ids: u64 = 1 << 32;
+
+/// Where the ids of the page's process number `n` begin, which is counted from 0. They come again after
+/// some thirty thousand: an id has 48 bits (Browser.inspectorGroup).
+pub fn firstIdOf(n: u64) u64 {
+    return own_ids * (1 + n % ((1 << 15) - 1));
+}
 
 /// The start of a page's process (service `.process`): all that it is given, in two messages.
 pub const ToProcess = union(enum) {
@@ -39,15 +49,21 @@ pub const ToProcess = union(enum) {
         /// The program that says it: the same one that hears it, or neither knows what
         /// the other means (`build_id`).
         build: []const u8,
+        /// The first of its own ids (`firstIdOf`), for what its Browser may make.
+        first_id: u64,
         settings: Settings,
         /// It is to be copied for each page from then on, and has none itself.
         is_copied: bool,
     },
     /// It is a renderer of the browser's from now on, and tabs come.
     begin: struct {
+        /// As `prepare`'s, which may have been said to the process that this one is a copy of.
+        first_id: u64,
         /// Its half of every frame id (ids.zig), and the browser context it is of.
         token: u64,
         context_id: [32]u8,
+        /// Its half of what else its pages name (BrowserSide.own_token).
+        own_token: u64,
         /// Whether the browser writes what its pages log (`ToBrowser.log`).
         tells_log: bool,
     },
@@ -123,21 +139,34 @@ pub const Answer = struct {
     }
 };
 
+/// What the browser holds of one domain of a session for the tab's next page, bytes that it
+/// does not read (page_domains.Kept).
+pub const KeptState = struct { domain: page_domains.Keeps, bytes: []const u8 };
+
+/// A session history that a tab takes over in place of its initial entry
+/// (Browser.CreateTabOptions.restore).
+pub const Restored = struct { history: joint_history.Description, current: joint_history.RestoreCurrent };
+
 /// What the browser says about a page's tabs and sessions.
 pub const ToPage = union(enum) {
-    /// Make tab `tab` - the browser has named it already - and go to `url`.
-    create_tab: struct { tab: TabId, url: []const u8, background: bool, hold: bool },
+    /// Make tab `tab` - the browser has named it already - and go to `url`. `restores`: it stands
+    /// in for one whose process ended, with the history that the browser held of it.
+    create_tab: struct { tab: TabId, url: []const u8, background: bool, hold: bool, restores: ?Restored = null },
     close_tab: struct { tab: TabId, prompt_unload: bool, at: enum(u8) { in_order, task_boundary, session_message } },
     /// The tab closes once its script has ended: what that may stand in ends
     /// (browser_side.TabClosesTask).
     tab_closes: TabId,
+    /// Page.close: the tab closes behind what its sessions were sent, its documents asked first; and
+    /// `marker` is said (`ToBrowser.passed`) once it has, or stays.
+    close_page: struct { tab: TabId, marker: u64 },
     activate_tab: TabId,
     /// A held tab's first navigation goes on.
     release_tab: struct { tab: TabId, page_opened_it: bool },
     /// Whether tabs that its pages open start held.
     hold_popups: bool,
 
-    attach: struct { line: Line, session_id: []const u8, tab: TabId, target_id: [32]u8, is_local: bool },
+    /// `kept`: what the browser holds of the session, which was on the tab's last page.
+    attach: struct { line: Line, session_id: []const u8, tab: TabId, target_id: [32]u8, is_local: bool, kept: []const KeptState = &.{} },
     /// A client's message for a session, as it came.
     message: struct { line: Line, order: Order, raw: []const u8 },
     /// The session's tab closes: what it said and did not run is dropped.
@@ -208,6 +237,9 @@ pub const ToBrowser = union(enum) {
     /// A session's answer or event, whole, for its client; or the answer that an
     /// `Answer` was given for.
     said: struct { line: Line, message: []const u8 },
+    /// A Fetch.requestPaused, for its client, without the cookies that go with the request: the
+    /// browser puts them into it (paused_cookies.zig).
+    paused: struct { line: Line, message: []const u8, url: []const u8, cookies: fetch.algorithms.cookies.Facts },
     /// Network.getCookies, `line`'s command `command`, is for these URLs, of a page of that
     /// one: the browser answers it.
     cookies_of: struct { line: Line, command: i64, urls: []const []const u8, top_level_url: ?[]const u8 },
@@ -229,6 +261,13 @@ pub const ToBrowser = union(enum) {
     run_if_waiting: struct { tab: TabId, session_id: [32]u8 },
     dialog_opening: TabId,
     dialog_closed: TabId,
+
+    /// What the browser holds of a session's domain from here on, ahead of the answer to the command
+    /// that changed it (PageSession.beforeAnswer).
+    kept: struct { line: Line, state: KeptState },
+    /// What has changed of a tab's session history, and its window.
+    history: struct { tab: TabId, change: held_tab.HistoryChange },
+    window: struct { tab: TabId, bounds: browser.viewport.WindowBounds },
 
     /// Lines for the browser's own log: a console message, a navigation. Of a page of `tab`.
     log: struct { tab: TabId, text: []const u8 },
@@ -253,7 +292,7 @@ test "a configuration crosses whole" {
         .js_memory_limit = 123456789,
         .enable_automation = true,
     };
-    const bytes = try ipc.wire.encode(arena, ToProcess, .{ .prepare = .{ .build = build_id, .settings = .of(&given), .is_copied = true } });
+    const bytes = try ipc.wire.encode(arena, ToProcess, .{ .prepare = .{ .build = build_id, .first_id = own_ids, .settings = .of(&given), .is_copied = true } });
     const heard = try ipc.wire.decode(bytes, arena, ToProcess);
     const config = heard.prepare.settings.config();
     try std.testing.expectEqualStrings("Somebody/1.0", config.user_agent.?);

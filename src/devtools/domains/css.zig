@@ -175,7 +175,7 @@ fn sheetIds(session: *PageSession) ?*StyleSheetIds {
 }
 
 fn token(session: *PageSession) u64 {
-    return if (session.side) |side| side.token else 0;
+    return if (session.side) |side| side.own_token else 0;
 }
 
 // ============================================================================
@@ -2210,19 +2210,19 @@ fn restyleFrames(bc: *frames.BrowsingContext) void {
 }
 
 // ============================================================================
-// Across a renderer's crash (GH #420; page_domains.Carried)
+// What the browser keeps for the tab's next page (GH #420, #691; page_domains.Kept)
 // ============================================================================
 
 /// InspectorCSSAgent's state: enabled. Restored, the new document's sheets
 /// are announced as CSS.enable announces them.
-pub const Carry = struct { enabled: bool = false };
+pub const Kept = struct { enabled: bool = false };
 
-pub fn carryOut(session: *PageSession, carry: *Carry) void {
-    carry.enabled = session.states.CSS.enabled;
+pub fn keep(session: *PageSession, _: Allocator) Allocator.Error!Kept {
+    return .{ .enabled = session.states.CSS.enabled };
 }
 
-pub fn carryIn(session: *PageSession, carry: *Carry) void {
-    if (!carry.enabled) return;
+pub fn restore(session: *PageSession, kept: *const Kept) void {
+    if (!kept.enabled) return;
     // Outside a command: an arena of its own for the announcements.
     var arena_state = std.heap.ArenaAllocator.init(session.allocator);
     defer arena_state.deinit();

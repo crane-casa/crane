@@ -475,7 +475,7 @@ pub const Channel = struct {
                 wants = @sizeOf(Header);
             }
             have -= at;
-            std.mem.copyForwards(u8, buffer[0..have], buffer[at..][0..have]);
+            if (at != 0) @memmove(buffer[0..have], buffer[at..][0..have]);
             // Room for the message that has begun. It grows with what has come, never
             // to a length that is only said: a page's process that says 256 MB and
             // sends none costs nothing.

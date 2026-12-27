@@ -117,11 +117,21 @@ pub const TargetEvent = union(enum) {
 pub const CrashKeep = struct {
     allocator: Allocator,
     tabs: std.ArrayListUnmanaged(Tab) = .empty,
+    /// What the page's process said of its sessions' domains, by the line of each (GitHub #691).
+    /// In one process each half has its own already (PageSession.keepAll).
+    sessions: std.ArrayListUnmanaged(Session) = .empty,
     /// The Browser's cookies: its Profile's jar, which outlives it (BORROWED:
     /// the context holds the Profile), or a copy of its own jar (OWNED,
     /// `jar_owned`), installed into the Browser that replaces it.
     jar: ?*cookiestore.CookieJar = null,
     jar_owned: bool = false,
+    /// How it ended, in the words of `Target.targetCrashed`.
+    end: End = .{},
+
+    /// A Browser that reached its memory limit, as a renderer of Chrome's that did.
+    pub const End = struct { status: []const u8 = "crashed", code: i32 = 5 };
+
+    pub const Session = struct { line: u64, kept: page_domains.Kept };
 
     pub const Tab = struct {
         tab: host_bridge.TabId,
@@ -204,16 +214,10 @@ pub const CrashKeep = struct {
             return null;
         };
         defer cookies.deinit(from.allocator);
+        // (A jar keeps a copy of what it is given.)
         for (cookies.items) |*c| {
-            const copy = c.clone(allocator) catch {
-                c.deinit();
-                continue;
-            };
-            c.deinit();
-            jar.store(copy) catch {
-                var lost = copy;
-                lost.deinit();
-            };
+            defer c.deinit();
+            jar.store(c.*) catch {};
         }
         return jar;
     }
@@ -236,6 +240,19 @@ pub const CrashKeep = struct {
         allocator.destroy(jar);
     }
 
+    /// The devtools thread: what the page's process said of the session whose half here `page` is.
+    pub fn giveState(self: *CrashKeep, page: *PageSession) void {
+        for (self.sessions.items) |*of| {
+            if (of.line != page.line) continue;
+            for (std.enums.values(page_domains.Keeps)) |domain| {
+                const said = of.kept.messages.get(domain) orelse continue;
+                if (page.kept.messages.get(domain)) |before| page.allocator.free(before);
+                page.kept.messages.set(domain, said);
+                of.kept.messages.set(domain, null);
+            }
+        }
+    }
+
     pub fn tabOf(self: *CrashKeep, tab: host_bridge.TabId) ?*Tab {
         for (self.tabs.items) |*t| if (t.tab == tab) return t;
         return null;
@@ -244,6 +261,8 @@ pub const CrashKeep = struct {
     pub fn destroy(self: *CrashKeep) void {
         for (self.tabs.items) |t| freeTab(self.allocator, t);
         self.tabs.deinit(self.allocator);
+        for (self.sessions.items) |*s| s.kept.deinit(self.allocator);
+        self.sessions.deinit(self.allocator);
         if (self.jar_owned) if (self.jar) |jar| {
             jar.deinit();
             self.allocator.destroy(jar);
@@ -273,8 +292,13 @@ pub const BrowserSide = struct {
     /// #691): the tasks below are said to it. A reference. Set by the server before
     /// anything is posted.
     remote: ?*RemoteRenderer = null,
-    /// This Browser's half of every frame id (ids.zig).
+    /// This Browser's half of every frame id (ids.zig), which one that takes its place has too: a tab
+    /// keeps its id (Server.reviveRenderer).
     token: u64,
+    /// Its half of what else its pages name - documents, requests, style sheets - which none has that
+    /// takes its place: its client had the last page's, and would take the next one's for the same.
+    /// Set before anything is posted.
+    own_token: u64,
     /// The browser context id CDP names this Browser by.
     context_id: [32]u8,
     sink: TargetSink,
@@ -356,7 +380,7 @@ pub const BrowserSide = struct {
 
     pub fn create(allocator: Allocator, host: *host_bridge.BrowserHost, token: u64, context_id: [32]u8, sink: TargetSink) Allocator.Error!*BrowserSide {
         const self = try allocator.create(BrowserSide);
-        self.* = .{ .allocator = allocator, .host = host, .token = token, .context_id = context_id, .sink = sink };
+        self.* = .{ .allocator = allocator, .host = host, .token = token, .own_token = token, .context_id = context_id, .sink = sink };
         return self;
     }
 
@@ -499,9 +523,9 @@ pub const BrowserSide = struct {
                 // (Server.rendererCrashed; GH #420): every half's link ends
                 // before the crash is posted.
                 // Each session's state as it is now, kept to restore on the
-                // tab's new Browser (PageSession.carryOut) - before anything
+                // tab's new Browser (PageSession.keepAll) - before anything
                 // of it ends.
-                for (self.sessions.items) |s| s.carryOut();
+                for (self.sessions.items) |s| s.keepAll();
                 for (self.sessions.items) |s| s.link.end();
                 const keep: ?*CrashKeep = if (self.browser) |b| CrashKeep.make(self.allocator, b) else null;
                 self.sink.post(self.sink.context, self, .{ .crashed = keep });
@@ -953,11 +977,7 @@ pub const JarTask = struct {
         defer into.unlock();
         for (cookies.items) |*c| {
             defer c.deinit();
-            const copy = c.clone(into.allocator) catch continue;
-            into.store(copy) catch {
-                var lost = copy;
-                lost.deinit();
-            };
+            into.store(c.*) catch {};
         }
     }
 
