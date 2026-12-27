@@ -273,7 +273,7 @@ pub const NetworkScheduler = struct {
     fn threadFor(self: *NetworkScheduler, request: *const NetworkRequest) NetworkError!*NetworkThread {
         if (request.network) |context| return context.networkThread() orelse NetworkError.Unknown;
         if (self.private_thread) |thread| return thread;
-        const thread = NetworkThread.create(self.allocator) catch return NetworkError.OutOfMemory;
+        const thread = NetworkThread.create(self.allocator, .{}) catch return NetworkError.OutOfMemory;
         self.private_thread = thread;
         return thread;
     }
@@ -1080,6 +1080,7 @@ pub const Exchange = struct {
 pub const NetworkThread = struct {
     allocator: Allocator,
     multi: Multi,
+    options: Options,
     thread: platform.Thread,
     /// Guards `incoming` and `stopping`.
     mutex: std.Io.Mutex = .init,
@@ -1115,6 +1116,24 @@ pub const NetworkThread = struct {
     /// waits this long rather than none.
     const handshake_check_floor_ns: u64 = 10 * std.time.ns_per_ms;
 
+    pub const Options = struct {
+        /// How many connections a pool of the thread's transfers keeps.
+        kept_connections: usize = (network_context.Keeping{}).connections,
+        tidier: ?Tidier = null,
+    };
+
+    /// What closes the connections that a Browser has kept for long enough
+    /// (NetworkContext.tidy), on this thread, which sleeps until then.
+    pub const Tidier = struct {
+        context: *anyopaque,
+        /// When it is to look next (the platform's monotonic clock, ns);
+        /// `never`: when a transfer has ended again.
+        due_ns: *const std.atomic.Value(u64),
+        tidy: *const fn (context: *anyopaque, now_ns: u64) void,
+
+        pub const never: u64 = std.math.maxInt(u64);
+    };
+
     /// The thread's stack (2 MiB of address space; pages only as touched):
     /// curl's state machines and BoringSSL's handshakes (with kit/curl's
     /// verifier, Chrome's path builder) run on it.
@@ -1123,12 +1142,12 @@ pub const NetworkThread = struct {
     /// Start a network thread whose exchanges are made with `allocator`,
     /// which must be safe to call from any thread. curl's global state must
     /// be initialized first.
-    pub fn create(allocator: Allocator) (Allocator.Error || error{ThreadFailed})!*NetworkThread {
+    pub fn create(allocator: Allocator, options: Options) (Allocator.Error || error{ThreadFailed})!*NetworkThread {
         const self = try allocator.create(NetworkThread);
         errdefer allocator.destroy(self);
-        const multi = Multi.create() orelse return error.OutOfMemory;
+        const multi = Multi.create(options.kept_connections) orelse return error.OutOfMemory;
         errdefer multi.destroy();
-        self.* = .{ .allocator = allocator, .multi = multi, .thread = undefined, .session_race = .{ .allocator = allocator } };
+        self.* = .{ .allocator = allocator, .multi = multi, .options = options, .thread = undefined, .session_race = .{ .allocator = allocator } };
         self.thread = platform.spawnThread(.{ .name = .from("crane-network"), .stack_size = stack_size, .qos = .user_initiated }, threadMain, self) catch return error.ThreadFailed;
         return self;
     }
@@ -1206,6 +1225,10 @@ pub const NetworkThread = struct {
                 if (self.publishAll()) again = true;
             }
             if (self.tells_sent.load(.acquire)) self.noteSent();
+            if (self.options.tidier) |tidier| {
+                const now = nowNs();
+                if (now >= tidier.due_ns.load(.acquire)) tidier.tidy(tidier.context, now);
+            }
             self.multi.poll(self.waitMs(nowNs()));
         }
         // The Browser's end: what is still driven is dropped, with no news.
@@ -1627,6 +1650,10 @@ pub const NetworkThread = struct {
     /// curl's own sockets and timers say.
     fn waitMs(self: *NetworkThread, now: u64) c_int {
         var wait: u64 = std.math.maxInt(u64);
+        if (self.options.tidier) |tidier| {
+            const due = tidier.due_ns.load(.acquire);
+            if (due != Tidier.never) wait = due -| now;
+        }
         for (self.driving.items) |ex| {
             // A wait for a session ends at its throttle (`endThrottles`).
             if (ex.in_multi and ex.waits_for_session and !ex.throttle_over and ex.ended == null) {

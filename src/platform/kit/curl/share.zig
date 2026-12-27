@@ -32,6 +32,9 @@ pub const options = @import("options.zig");
 /// curl's multi interface for a Browser's network thread (multi.zig).
 pub const multi = @import("multi.zig");
 
+/// What the other end of a connection has acknowledged (send_queue.zig).
+pub const send_queue = @import("send_queue.zig");
+
 /// The certificates TLS connections verify against: the platform's trust
 /// store with a Browser's extra anchors, less what the platform denies,
 /// parsed once per Browser (trust.zig).
@@ -68,6 +71,9 @@ const CURLSH = anyopaque;
 extern fn curl_share_init() ?*CURLSH;
 extern fn curl_share_setopt(share: ?*CURLSH, option: c_uint, ...) c_uint;
 extern fn curl_share_cleanup(share: ?*CURLSH) c_uint;
+/// The crane-casa/curl fork's (tests/fetch/kept_connections_test.zig). Only
+/// the bundled libcurl is the fork.
+extern fn curl_share_trim(share: ?*CURLSH, max_idle_ms: c_long, max_conns: usize, conns: *usize, next_ms: *c_long) c_uint;
 
 /// CURLSHoption.
 const CURLSHOPT_SHARE: c_uint = 1;
@@ -121,6 +127,30 @@ pub const Share = struct {
     pub fn destroy(self: *Share) void {
         _ = curl_share_cleanup(self.handle);
         self.allocator.destroy(self);
+    }
+
+    /// What a share keeps after `trim`.
+    pub const Kept = struct {
+        /// Its connections, those in use among them.
+        connections: usize = 0,
+        /// After how long the one idle the longest will have been idle for
+        /// too long; null: none is idle.
+        next_ms: ?u64 = null,
+    };
+
+    /// Close the connections that no transfer uses and that have been idle for
+    /// `max_idle_ms`, and of the others the ones idle the longest while there
+    /// are more than `max_connections`; an HTTP/2 one with a GOAWAY. Any
+    /// thread, also while transfers use the share. A system libcurl has no
+    /// such call: it closes an old connection as the next transfer joins.
+    pub fn trim(self: *Share, max_idle_ms: u64, max_connections: usize) Kept {
+        if (comptime !trust.enabled) return .{};
+        var kept: Kept = .{};
+        var next_ms: c_long = -1;
+        const idle = std.math.cast(c_long, max_idle_ms) orelse std.math.maxInt(c_long);
+        if (curl_share_trim(self.handle, idle, max_connections, &kept.connections, &next_ms) != 0) return .{};
+        if (next_ms >= 0) kept.next_ms = @intCast(next_ms);
+        return kept;
     }
 
     /// The curl share handle, for a transfer's CURLOPT_SHARE.

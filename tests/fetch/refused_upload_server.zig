@@ -12,6 +12,12 @@
 //! test depends on who was faster. `gather` uploads are refused together, in
 //! one write.
 //!
+//! It also ends a connection that has been kept, on the test's word, or as a
+//! request for `unanswered_prefix` has come whole: TLS and TCP properly, with
+//! nothing left unread, and with a GOAWAY before if the test wants one
+//! (GitHub #1669). And it answers an upload for `early_prefix` before its
+//! body is whole, whose rest it reads (GitHub #1670).
+//!
 //! TLS is mbedTLS's server side with the net2 fixtures' localhost
 //! certificate, ALPN "h2" with "http/1.1" beside it, and HTTP/2 an nghttp2
 //! server session per connection. A thread accepts; each connection has a
@@ -47,6 +53,7 @@ const max_requests = 256;
 /// nghttp2's, beside what kit/curl's WebSocket transport declares of it.
 const PING: u8 = 0x06;
 const SETTINGS_INITIAL_WINDOW_SIZE: i32 = 0x04;
+extern fn nghttp2_submit_goaway(session: *ng.Session, flags: u8, last_stream_id: i32, error_code: u32, opaque_data: ?[*]const u8, len: usize) c_int;
 extern fn nghttp2_submit_ping(session: *ng.Session, flags: u8, opaque_data: ?[*]const u8) c_int;
 extern fn nghttp2_option_set_no_auto_window_update(option: *ng.Option, val: c_int) void;
 extern fn nghttp2_session_consume(session: *ng.Session, stream_id: i32, size: usize) c_int;
@@ -107,12 +114,44 @@ pub const Options = struct {
     gather: u32 = 1,
     /// A connection's handshake is answered once the test releases it.
     holds_handshake: bool = false,
+    /// The end of a connection is said over HTTP/2 first, with this for the
+    /// last stream that was looked at; null: nothing is said.
+    goaway: ?LastStream = null,
+    /// The status of the answer to an upload for `early_prefix`.
+    early_status: [:0]const u8 = "200",
+    /// Its stream is ended after the answer, and its body not asked for
+    /// (RST_STREAM with NO_ERROR).
+    early_reset: bool = false,
+    /// How often a request for `unanswered_prefix` gets the connection's end
+    /// for an answer.
+    unanswered: u32 = 1,
+    /// How a connection ends that the server ends.
+    ending: Ending = .said,
+
+    /// What a GOAWAY says of the request whose arrival ends the connection.
+    pub const LastStream = enum { looked_at, not_looked_at };
+
+    pub const Ending = enum {
+        /// TLS says so first (close_notify).
+        said,
+        /// TCP's end alone.
+        unsaid,
+        /// TCP's reset.
+        reset,
+    };
 };
 
-/// The paths the tests ask for: an upload's begins with `upload_prefix`, and
-/// one that waits for `release` with `held_prefix`.
+/// The paths the tests ask for: an upload's begins with `upload_prefix`, one
+/// that waits for `release` with `held_prefix`, one whose first request gets
+/// no answer but the connection's end with `unanswered_prefix`, an upload
+/// that is answered before its body is whole with `early_prefix`, and one
+/// after whose head the server reads nothing more of the connection with
+/// `stuck_prefix`.
 pub const upload_prefix = "/upload";
 pub const held_prefix = "/held";
+pub const unanswered_prefix = "/unanswered";
+pub const early_prefix = "/early";
+pub const stuck_prefix = "/stuck";
 
 pub const Server = struct {
     allocator: std.mem.Allocator,
@@ -133,6 +172,13 @@ pub const Server = struct {
     answers_uploads: std.atomic.Value(bool) = .init(true),
     stop: std.atomic.Value(bool) = .init(false),
     accepted: std.atomic.Value(u32) = .init(0),
+    /// Connections with a lower number are to end, and how many have ended by
+    /// the server's own doing.
+    ends_below: std.atomic.Value(u32) = .init(0),
+    ended: std.atomic.Value(u32) = .init(0),
+    /// Connections that are not read any more, for a request of
+    /// `stuck_prefix`.
+    stuck: std.atomic.Value(u32) = .init(0),
     /// RST_STREAMs sent to uploads.
     refusals: std.atomic.Value(u32) = .init(0),
     /// Uploads that came whole and were taken.
@@ -185,6 +231,11 @@ pub const Server = struct {
     /// Answer the requests for `held_prefix`.
     pub fn release(self: *Server) void {
         self.released.store(true, .release);
+    }
+
+    /// End every connection there is, once nothing of it is left to read.
+    pub fn endConnections(self: *Server) void {
+        self.ends_below.store(self.accepted.load(.acquire), .release);
     }
 
     /// The upload of `path` that was taken, if it has come whole.
@@ -298,6 +349,18 @@ fn isHeld(path: []const u8) bool {
     return std.mem.startsWith(u8, path, held_prefix);
 }
 
+fn isUnanswered(path: []const u8) bool {
+    return std.mem.startsWith(u8, path, unanswered_prefix);
+}
+
+fn isEarly(path: []const u8) bool {
+    return std.mem.startsWith(u8, path, early_prefix);
+}
+
+fn isStuck(path: []const u8) bool {
+    return std.mem.startsWith(u8, path, stuck_prefix);
+}
+
 const Stream = struct {
     id: i32,
     request: *Request,
@@ -311,6 +374,10 @@ const Stream = struct {
         gathered,
         /// An upload that is being taken.
         taking,
+        /// An upload whose answer goes out now, before its body is whole.
+        early,
+        /// Its answer has gone out: what comes of its body is read.
+        answered,
         /// To be answered once the test lets it.
         to_answer,
         over,
@@ -329,6 +396,11 @@ const Connection = struct {
     /// PINGs still to be answered before the gathered uploads are refused;
     /// null while none are.
     rounds: ?u32 = null,
+    /// The connection is over as soon as nothing is left to read: a request
+    /// that gets no answer has come, or the test has said so.
+    ending: bool = false,
+    /// The server has room for a whole body, and will not read it.
+    stuck: bool = false,
 
     /// PINGs before a refusal: a client reads each on a turn of its own, and
     /// sends on each turn what it still can.
@@ -336,7 +408,10 @@ const Connection = struct {
 
     fn run(context: ?*anyopaque) callconv(.c) void {
         const self: *Connection = @ptrCast(@alignCast(context.?));
-        defer _ = c.close(self.fd);
+        defer {
+            _ = c.close(self.fd);
+            if (self.ending) _ = self.server.ended.fetchAdd(1, .acq_rel);
+        }
         mbedtls.mbedtls_ssl_init(&self.ssl);
         defer mbedtls.mbedtls_ssl_free(&self.ssl);
         if (mbedtls.mbedtls_ssl_setup(&self.ssl, &self.server.conf) != 0) return;
@@ -353,6 +428,25 @@ const Connection = struct {
         }
         const alpn = mbedtls.mbedtls_ssl_get_alpn_protocol(&self.ssl);
         if (alpn != null and std.mem.eql(u8, std.mem.span(alpn), "h2")) self.serveH2() else self.serveH1();
+        if (self.ending) switch (self.server.options.ending) {
+            .said => while (true) {
+                const r = mbedtls.mbedtls_ssl_close_notify(&self.ssl);
+                if (r != mbedtls.MBEDTLS_ERR_SSL_WANT_READ and r != mbedtls.MBEDTLS_ERR_SSL_WANT_WRITE) break;
+                if (self.over()) break;
+            },
+            .unsaid => {},
+            .reset => {
+                const at_once: std.posix.linger = .{ .onoff = 1, .linger = 0 };
+                std.posix.setsockopt(self.fd, std.posix.SOL.SOCKET, std.posix.SO.LINGER, std.mem.asBytes(&at_once)) catch {};
+            },
+        };
+    }
+
+    /// Whether the connection is to end now; it does once nothing is left to
+    /// read, so that its end is no reset.
+    fn mustEnd(self: *Connection) bool {
+        if (self.number < self.server.ends_below.load(.acquire)) self.ending = true;
+        return self.ending;
     }
 
     fn over(self: *const Connection) bool {
@@ -392,8 +486,17 @@ const Connection = struct {
         // The connection's window never holds a stream back.
         if (ng.nghttp2_session_set_local_window_size(session, ng.FLAG_NONE, 0, 16 * 1024 * 1024) != 0) return;
         var buffer: [16384]u8 = undefined;
+        var said_goaway = false;
         while (!self.over()) {
             self.act();
+            if (self.mustEnd() and !said_goaway) if (self.server.options.goaway) |last| {
+                said_goaway = true;
+                const newest = if (self.stream_count == 0) 0 else self.streams[self.stream_count - 1].id;
+                _ = nghttp2_submit_goaway(session, ng.FLAG_NONE, switch (last) {
+                    .looked_at => newest,
+                    .not_looked_at => newest - 2,
+                }, 0, null, 0);
+            };
             while (true) {
                 var data: [*]const u8 = undefined;
                 const n = ng.nghttp2_session_mem_send2(session, &data);
@@ -401,6 +504,9 @@ const Connection = struct {
                 if (n == 0) break;
                 if (!self.writeAll(data[0..@intCast(n)])) return;
             }
+            self.afterAnswers();
+            if (self.stuck) return self.endUnread();
+            if (self.ending and !self.readable()) return;
             if (self.readable()) {
                 const r = mbedtls.mbedtls_ssl_read(&self.ssl, &buffer, buffer.len);
                 if (r == mbedtls.MBEDTLS_ERR_SSL_WANT_READ or r == mbedtls.MBEDTLS_ERR_SSL_WANT_WRITE) continue;
@@ -436,6 +542,11 @@ const Connection = struct {
                 _ = nghttp2_submit_ping(session, ng.FLAG_NONE, null);
             }
         }
+        for (streams) |*stream| if (stream.state == .early) {
+            const fields = [_]ng.Nv{ .of(":status", self.server.options.early_status), .of("content-length", "2") };
+            const provider: ng.DataProvider = .{ .source = .{ .ptr = null }, .read_callback = readOk };
+            _ = ng.nghttp2_submit_response2(session, stream.id, &fields, fields.len, &provider);
+        };
         for (streams) |*stream| if (stream.state == .to_answer) {
             const path = stream.request.path();
             const may = if (isUpload(path)) self.server.answers_uploads.load(.acquire) else if (isHeld(path)) self.server.released.load(.acquire) else true;
@@ -444,6 +555,36 @@ const Connection = struct {
             const provider: ng.DataProvider = .{ .source = .{ .ptr = null }, .read_callback = readOk };
             _ = ng.nghttp2_submit_response2(session, stream.id, &fields, fields.len, &provider);
             stream.state = .over;
+        };
+    }
+
+    /// Reads nothing more. Once the connection is to end, its end is said;
+    /// it stays open until the test is over, since closing it with what is
+    /// unread would reset it.
+    fn endUnread(self: *Connection) void {
+        _ = self.server.stuck.fetchAdd(1, .acq_rel);
+        while (!self.mustEnd()) {
+            if (self.over()) return;
+            clock.sleep(poll_slice_ms * std.time.ns_per_ms);
+        }
+        while (true) {
+            const r = mbedtls.mbedtls_ssl_close_notify(&self.ssl);
+            if (r != mbedtls.MBEDTLS_ERR_SSL_WANT_READ and r != mbedtls.MBEDTLS_ERR_SSL_WANT_WRITE) break;
+        }
+        _ = c.shutdown(self.fd, c.SHUT.WR);
+        self.ending = false;
+        _ = self.server.ended.fetchAdd(1, .acq_rel);
+        while (!self.over()) clock.sleep(poll_slice_ms * std.time.ns_per_ms);
+    }
+
+    /// The whole answer to an upload has gone out before its body was asked
+    /// for: now the client has room for the rest of it, or no need to send it.
+    fn afterAnswers(self: *Connection) void {
+        for (self.streams[0..self.stream_count]) |*stream| if (stream.state == .early) {
+            stream.state = .answered;
+            if (self.server.options.early_reset) {
+                _ = ng.nghttp2_submit_rst_stream(self.session.?, ng.FLAG_NONE, stream.id, 0);
+            } else _ = ng.nghttp2_session_set_local_window_size(self.session.?, ng.FLAG_NONE, stream.id, 8 * 1024 * 1024);
         };
     }
 
@@ -489,7 +630,15 @@ const Connection = struct {
         const ends = frame.flags & ng.FLAG_END_STREAM != 0;
         if (frame.type == ng.HEADERS) {
             const stream = self.streamOf(frame.stream_id) orelse return 0;
-            if (!isUpload(stream.request.path())) {
+            if (isStuck(stream.request.path())) {
+                stream.state = .taking;
+                _ = ng.nghttp2_session_set_local_window_size(session, ng.FLAG_NONE, stream.id, 16 * 1024 * 1024);
+                self.stuck = true;
+            } else if (isEarly(stream.request.path())) {
+                stream.state = .early;
+            } else if (isUnanswered(stream.request.path())) {
+                stream.state = if (self.server.asked(stream.request.path()) <= self.server.options.unanswered) .answered else .taking;
+            } else if (!isUpload(stream.request.path())) {
                 stream.state = .to_answer;
             } else if (self.server.takes(stream.request)) {
                 stream.state = .taking;
@@ -514,7 +663,12 @@ const Connection = struct {
                 stream.state = .to_answer;
                 _ = self.server.taken.fetchAdd(1, .acq_rel);
             },
-            .arriving, .gathered, .to_answer, .over => {},
+            .answered => {
+                // Its answer went out before, or it gets none.
+                if (isUnanswered(stream.request.path())) self.ending = true;
+                stream.state = .over;
+            },
+            .arriving, .gathered, .to_answer, .early, .over => {},
         }
     }
 
@@ -591,6 +745,10 @@ const Connection = struct {
             self.server.lock();
             request.whole = true;
             self.server.unlock();
+            if (isUnanswered(request.path()) and self.server.asked(request.path()) <= self.server.options.unanswered) {
+                self.ending = true;
+                return;
+            }
             if (isUpload(request.path())) _ = self.server.taken.fetchAdd(1, .acq_rel);
             while (isUpload(request.path()) and !self.server.answers_uploads.load(.acquire)) {
                 if (self.over()) return;
@@ -603,7 +761,10 @@ const Connection = struct {
     /// The next bytes; null at the connection's end or the server's.
     fn read(self: *Connection, into: []u8) ?usize {
         while (!self.over()) {
-            if (!self.readable()) continue;
+            if (!self.readable()) {
+                if (self.mustEnd()) return null;
+                continue;
+            }
             const r = mbedtls.mbedtls_ssl_read(&self.ssl, into.ptr, into.len);
             if (r == mbedtls.MBEDTLS_ERR_SSL_WANT_READ or r == mbedtls.MBEDTLS_ERR_SSL_WANT_WRITE) continue;
             return if (r <= 0) null else @intCast(r);
