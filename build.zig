@@ -1627,6 +1627,8 @@ fn checkCrossLinks(b: *std.Build, check: *std.Build.Step, roots: []const []const
     var problems: std.ArrayList(u8) = .empty;
     var count: usize = 0;
     var programs: usize = 0;
+    // Programs that ask for a system framework and do not say where it is.
+    var lost: std.ArrayList(u8) = .empty;
     var absent: std.ArrayList(u8) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
@@ -1647,9 +1649,16 @@ fn checkCrossLinks(b: *std.Build, check: *std.Build.Step, roots: []const []const
         var known: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
         modules.append(b.allocator, compile.root_module) catch @panic("OOM");
         known.put(b.allocator, compile.root_module, {}) catch @panic("OOM");
+        var framework: ?[]const u8 = null;
+        var says_where = false;
         var next: usize = 0;
         while (next < modules.items.len) : (next += 1) {
             const module = modules.items[next];
+            if (module.frameworks.count() > 0) framework = module.frameworks.keys()[0];
+            for (module.include_dirs.items) |directory| switch (directory) {
+                .framework_path, .framework_path_system => says_where = true,
+                else => {},
+            };
             for (module.import_table.values()) |imported| {
                 if ((known.getOrPut(b.allocator, imported) catch @panic("OOM")).found_existing) continue;
                 modules.append(b.allocator, imported) catch @panic("OOM");
@@ -1669,7 +1678,21 @@ fn checkCrossLinks(b: *std.Build, check: *std.Build.Step, roots: []const []const
                 else => {},
             };
         }
+        // The compiler looks in the machine's own directories only for a target that is the
+        // machine's own system.
+        const links = compile.generated_bin != .none and switch (compile.kind) {
+            .exe, .@"test" => true,
+            .lib => compile.linkage == .dynamic,
+            .obj, .test_obj => false,
+        };
+        const query = (compile.root_module.resolved_target orelse continue).query;
+        if (framework) |name| if (links and !says_where and !query.isNativeOs())
+            lost.print(b.allocator, "\n  {s} ({t}-{t}) asks for {s}", .{ compile.name, target.cpu.arch, target.os.tag, name }) catch @panic("OOM");
     }
+    if (lost.items.len > 0) check.dependOn(&b.addFail(b.fmt(
+        "check-cross-links: a program in the release steps' graph asks for a system framework, and no module of it says where that is: a build for another target cannot link it (give a module of it what `platform_build.prepareC` has for the target):{s}",
+        .{lost.items},
+    )).step);
     if (absent.items.len > 0 or programs == 0) {
         check.dependOn(&b.addFail(b.fmt("check-cross-links: the release steps reach no program in this configuration{s}{s}{s}, so it would prove nothing - is the engine unavailable for -Dtarget?", .{ if (absent.items.len > 0) " (absent:" else "", absent.items, if (absent.items.len > 0) ")" else "" })).step);
     } else if (count > 0) check.dependOn(&b.addFail(b.fmt(
@@ -9332,7 +9355,7 @@ pub fn build(b: *std.Build) void {
 
     // A cross build's graph, read here, once every step exists, and made
     // after the loop above so that it compiles nothing (checkCrossLinks).
-    checkCrossLinks(b, b.step("check-cross-links", "Fail when a program the release steps reach links an artifact built for another CPU architecture or OS: configure a release target with -Dtarget, -Dcpu and the nightly's emulator flag (tools/release/targets.zig checkArgs; nothing is compiled)"), &.{ "crane-release", "crane-lib-release" });
+    checkCrossLinks(b, b.step("check-cross-links", "Fail when a program the release steps reach links an artifact built for another CPU architecture or OS, or asks for a system framework that it would not find: configure a release target with -Dtarget, -Dcpu and the nightly's emulator flag (tools/release/targets.zig checkArgs; nothing is compiled)"), &.{ "crane-release", "crane-lib-release" });
 }
 
 /// The mode and C sanitizer one part of a build compiles its C with (null:
