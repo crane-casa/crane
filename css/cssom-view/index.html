@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../">Crane WPT results</a></li><li><a href="../../css/"><code>css/</code></a></li><li aria-current="page"><code>cssom-<wbr>view/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">18.68</span><code>css/<wbr>cssom-<wbr>view/</code></h1>
 <div class="figures" role="group" aria-label="css/cssom-view/">
-<p class="figures-main"><span class="fg-pass">2,189</span><span class="fg-of"> / 2,524</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>335</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>221</dd></div><div class="blk"><dt>Blocking files</dt><dd>18</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">2,193</span><span class="fg-of"> / 2,524</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>331</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>221</dd></div><div class="blk"><dt>Blocking files</dt><dd>19</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>7</b> / 7 WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">218 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/cssom-view/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">221 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="165 clean, 38 with failures, 18 blocking, 0 with no subtests, 0 not run, of 221 files"><span class="m-clean" style="width:74.661%"></span><span class="m-partial" style="width:17.195%"></span><span class="m-blocking" style="width:8.145%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>165</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>38</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>18</dd></div><p class="kinds"><b>18</b> NONE-PASSED</p></dl>
+<div class="meter" role="img" aria-label="167 clean, 35 with failures, 19 blocking, 0 with no subtests, 0 not run, of 221 files"><span class="m-clean" style="width:75.566%"></span><span class="m-partial" style="width:15.837%"></span><span class="m-blocking" style="width:8.597%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>167</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>35</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>19</dd></div><p class="kinds"><b>19</b> NONE-PASSED</p></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -93,18 +93,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="HTMLBody-ScrollArea_quirksmode.html" data-gate="partial" data-pass="9" data-of="10" data-failed="1"><summary><span class="tf-name"><code>HTMLBody-<wbr>ScrollArea_<wbr>quirksmode.<wbr>html</code></span><span class="tf-n"><b>9</b> / 10<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="HTMLBody-ScrollArea_quirksmode.html" data-gate="clean" data-pass="10" data-of="10" data-failed="0"><summary><span class="tf-name"><code>HTMLBody-<wbr>ScrollArea_<wbr>quirksmode.<wbr>html</code></span><span class="tf-n"><b>10</b> / 10<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/HTMLBody-ScrollArea_quirksmode.html"><code>css/<wbr>cssom-<wbr>view/<wbr>HTMLBody-<wbr>ScrollArea_<wbr>quirksmode.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-d77f11694b61"><details><summary><span class="mark">FAIL</span><span class="sub-name">When body potentially scrollable, document.body.scrollHeight changes when changing the height of the body content in quirks.</span></summary><pre class="msg">assert_not_equals: got disallowed value 600</pre></details><a class="self" href="#s-d77f11694b61" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>9 passing subtests</summary><ol class="pass-list"><li>Ensure that body element is loaded.</li><li>Ensure that style.overflowY can be set properly.</li><li>document.compatMode should be BackCompat in quirks.</li><li>document.scrollingElement should be body element in quirks.</li><li>scrollingElement in quirks should be null when body is potentially scrollable.</li><li>scrollingElement in quirks should be body if any of document and body has a visible overflow.</li><li>When body not potentially scrollable, document.body.scrollHeight always equals window.innerHeight in quirks. (cond. visible, scroll)</li><li>When body not potentially scrollable, document.body.scrollHeight always equals window.innerHeight in quirks. (cond. scroll, visible)</li><li>When body not potentially scrollable, document.body.scrollHeight always equals window.innerHeight in quirks. (cond. visible, visible)</li></ol></details>
+<details class="passing"><summary>10 passing subtests</summary><ol class="pass-list"><li>Ensure that body element is loaded.</li><li>Ensure that style.overflowY can be set properly.</li><li>document.compatMode should be BackCompat in quirks.</li><li>document.scrollingElement should be body element in quirks.</li><li>scrollingElement in quirks should be null when body is potentially scrollable.</li><li>scrollingElement in quirks should be body if any of document and body has a visible overflow.</li><li>When body potentially scrollable, document.body.scrollHeight changes when changing the height of the body content in quirks.</li><li>When body not potentially scrollable, document.body.scrollHeight always equals window.innerHeight in quirks. (cond. visible, scroll)</li><li>When body not potentially scrollable, document.body.scrollHeight always equals window.innerHeight in quirks. (cond. scroll, visible)</li><li>When body not potentially scrollable, document.body.scrollHeight always equals window.innerHeight in quirks. (cond. visible, visible)</li></ol></details>
 </div>
 </div>
 </details>
@@ -220,20 +217,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="checkVisibility.html" data-gate="partial" data-pass="18" data-of="21" data-failed="3"><summary><span class="tf-name"><code>checkVisibility.<wbr>html</code></span><span class="tf-n"><b>18</b> / 21<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">3</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="checkVisibility.html" data-gate="clean" data-pass="21" data-of="21" data-failed="0"><summary><span class="tf-name"><code>checkVisibility.<wbr>html</code></span><span class="tf-n"><b>21</b> / 21<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/checkVisibility.html"><code>css/<wbr>cssom-<wbr>view/<wbr>checkVisibility.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-a7cc4e11fedf"><details><summary><span class="mark">FAIL</span><span class="sub-name">checkVisibility on content-visibility:auto element which is outside the viewport.</span></summary><pre class="msg">assert_false: contentVisibilityAuto: true expected false got true</pre></details><a class="self" href="#s-a7cc4e11fedf" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-7124ac6e5c29"><details><summary><span class="mark">FAIL</span><span class="sub-name">checkVisibility on option and optgroup elements in a list box.</span></summary><pre class="msg">assert_true: option expected true got false</pre></details><a class="self" href="#s-7124ac6e5c29" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c397ab2a665b"><details><summary><span class="mark">FAIL</span><span class="sub-name">checkVisibility on content-visibility:auto with visibility:hidden inside.</span></summary><pre class="msg">assert_false: expected false got true</pre></details><a class="self" href="#s-c397ab2a665b" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>18 passing subtests</summary><ol class="pass-list"><li>checkVisibility on visibility:hidden element.</li><li>checkVisibility on content-visibility:hidden element.</li><li>checkVisibility on element slotted in content-visibility: hidden shadow host.</li><li>checkVisibility on content-visibility:auto element.</li><li>checkVisibility on display:none element.</li><li>checkVisibility on hidden option elements in a list box.</li><li>checkVisibility on element not assigned to a slot.</li><li>checkVisibility on element not assigned to the only named slot.</li><li>checkVisibility on content of a closed details element.</li><li>checkVisibility on content of an open details element nested in a closed one.</li><li>checkVisibility on element slotted in display:none shadow host.</li><li>checkVisibility on display:contents element.</li><li>checkVisibility on opacity:0 element.</li><li>checkVisibility on element slotted in opacity: 0; shadow host.</li><li>checkVisibility on nested content-visibility:auto containers reports that the content is visible.</li><li>checkVisibility on content-visibility:hidden child after forced layout update.</li><li>checkVisibility on content-visibility:hidden element after forced layout update.</li><li>checkVisibility on root element with content-visibility: hidden returns true.</li></ol></details>
+<details class="passing"><summary>21 passing subtests</summary><ol class="pass-list"><li>checkVisibility on visibility:hidden element.</li><li>checkVisibility on content-visibility:hidden element.</li><li>checkVisibility on element slotted in content-visibility: hidden shadow host.</li><li>checkVisibility on content-visibility:auto element.</li><li>checkVisibility on content-visibility:auto element which is outside the viewport.</li><li>checkVisibility on display:none element.</li><li>checkVisibility on option and optgroup elements in a list box.</li><li>checkVisibility on hidden option elements in a list box.</li><li>checkVisibility on element not assigned to a slot.</li><li>checkVisibility on element not assigned to the only named slot.</li><li>checkVisibility on content of a closed details element.</li><li>checkVisibility on content of an open details element nested in a closed one.</li><li>checkVisibility on element slotted in display:none shadow host.</li><li>checkVisibility on display:contents element.</li><li>checkVisibility on opacity:0 element.</li><li>checkVisibility on element slotted in opacity: 0; shadow host.</li><li>checkVisibility on content-visibility:auto with visibility:hidden inside.</li><li>checkVisibility on nested content-visibility:auto containers reports that the content is visible.</li><li>checkVisibility on content-visibility:hidden child after forced layout update.</li><li>checkVisibility on content-visibility:hidden element after forced layout update.</li><li>checkVisibility on root element with content-visibility: hidden returns true.</li></ol></details>
 </div>
 </div>
 </details>
@@ -1163,15 +1155,17 @@
 </div>
 </div>
 </details>
-<details class="tf" id="getClientRects-br-vlr-ltr.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>getClientRects-<wbr>br-<wbr>vlr-<wbr>ltr.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<details class="tf" id="getClientRects-br-vlr-ltr.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>getClientRects-<wbr>br-<wbr>vlr-<wbr>ltr.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/getClientRects-br-vlr-ltr.html"><code>css/<wbr>cssom-<wbr>view/<wbr>getClientRects-<wbr>br-<wbr>vlr-<wbr>ltr.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Position of the BR element</li></ol></details>
+<ol class="subtests">
+<li class="sub s-fail" id="s-0df87165159d"><details><summary><span class="mark">FAIL</span><span class="sub-name">Position of the BR element</span></summary><pre class="msg">assert_equals: expected 0 but got 0.140625</pre></details><a class="self" href="#s-0df87165159d" aria-label="Link to this subtest">&para;</a></li>
+</ol>
 </div>
 </div>
 </details>
@@ -2770,18 +2764,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="scrolling-quirks-vs-nonquirks.html" data-gate="partial" data-pass="29" data-of="30" data-failed="1"><summary><span class="tf-name"><code>scrolling-<wbr>quirks-<wbr>vs-<wbr>nonquirks.<wbr>html</code></span><span class="tf-n"><b>29</b> / 30<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="scrolling-quirks-vs-nonquirks.html" data-gate="clean" data-pass="30" data-of="30" data-failed="0"><summary><span class="tf-name"><code>scrolling-<wbr>quirks-<wbr>vs-<wbr>nonquirks.<wbr>html</code></span><span class="tf-n"><b>30</b> / 30<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/scrolling-quirks-vs-nonquirks.html"><code>css/<wbr>cssom-<wbr>view/<wbr>scrolling-<wbr>quirks-<wbr>vs-<wbr>nonquirks.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-686effbd13d9"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollWidth/scrollHeight on the HTML body element in quirks mode</span></summary><pre class="msg">assert_equals: scrollWidth should be 720 expected 720 but got 700</pre></details><a class="self" href="#s-686effbd13d9" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>29 passing subtests</summary><ol class="pass-list"><li>Execution of tests in quirks mode</li><li>Execution of tests in non-quirks mode</li><li>scrollingElement in quirks mode</li><li>scroll() on the root element in quirks mode</li><li>scrollBy() on the root element in quirks mode</li><li>scrollLeft/scrollTop on the root element in quirks mode</li><li>scrollWidth/scrollHeight on the root element in quirks mode</li><li>clientWidth/clientHeight on the root element in quirks mode</li><li>scroll() on the HTML body element in quirks mode</li><li>scrollBy() on the HTML body element in quirks mode</li><li>scrollLeft/scrollTop on the HTML body element in quirks mode</li><li>clientWidth/clientHeight on the HTML body element in quirks mode</li><li>scrollLeft/scrollRight of the content in quirks mode</li><li>scrollWidth/scrollHeight of the content in quirks mode</li><li>clientWidth/clientHeight of the content in quirks mode</li><li>scrollingElement in non-quirks mode</li><li>scroll() on the root element in non-quirks mode</li><li>scrollBy() on the root element in non-quirks mode</li><li>scrollLeft/scrollTop on the root element in non-quirks mode</li><li>scrollWidth/scrollHeight on the root element in non-quirks mode</li><li>clientWidth/clientHeight on the root element in non-quirks mode</li><li>scroll() on the HTML body element in non-quirks mode</li><li>scrollBy() on the HTML body element in non-quirks mode</li><li>scrollLeft/scrollTop on the HTML body element in non-quirks mode</li><li>scrollWidth/scrollHeight on the HTML body element in non-quirks mode</li><li>clientWidth/clientHeight on the HTML body element in non-quirks mode</li><li>scrollLeft/scrollRight of the content in non-quirks mode</li><li>scrollWidth/scrollHeight of the content in non-quirks mode</li><li>clientWidth/clientHeight of the content in non-quirks mode</li></ol></details>
+<details class="passing"><summary>30 passing subtests</summary><ol class="pass-list"><li>Execution of tests in quirks mode</li><li>Execution of tests in non-quirks mode</li><li>scrollingElement in quirks mode</li><li>scroll() on the root element in quirks mode</li><li>scrollBy() on the root element in quirks mode</li><li>scrollLeft/scrollTop on the root element in quirks mode</li><li>scrollWidth/scrollHeight on the root element in quirks mode</li><li>clientWidth/clientHeight on the root element in quirks mode</li><li>scroll() on the HTML body element in quirks mode</li><li>scrollBy() on the HTML body element in quirks mode</li><li>scrollLeft/scrollTop on the HTML body element in quirks mode</li><li>scrollWidth/scrollHeight on the HTML body element in quirks mode</li><li>clientWidth/clientHeight on the HTML body element in quirks mode</li><li>scrollLeft/scrollRight of the content in quirks mode</li><li>scrollWidth/scrollHeight of the content in quirks mode</li><li>clientWidth/clientHeight of the content in quirks mode</li><li>scrollingElement in non-quirks mode</li><li>scroll() on the root element in non-quirks mode</li><li>scrollBy() on the root element in non-quirks mode</li><li>scrollLeft/scrollTop on the root element in non-quirks mode</li><li>scrollWidth/scrollHeight on the root element in non-quirks mode</li><li>clientWidth/clientHeight on the root element in non-quirks mode</li><li>scroll() on the HTML body element in non-quirks mode</li><li>scrollBy() on the HTML body element in non-quirks mode</li><li>scrollLeft/scrollTop on the HTML body element in non-quirks mode</li><li>scrollWidth/scrollHeight on the HTML body element in non-quirks mode</li><li>clientWidth/clientHeight on the HTML body element in non-quirks mode</li><li>scrollLeft/scrollRight of the content in non-quirks mode</li><li>scrollWidth/scrollHeight of the content in non-quirks mode</li><li>clientWidth/clientHeight of the content in non-quirks mode</li></ol></details>
 </div>
 </div>
 </details>
@@ -3147,9 +3138,9 @@
 <li class="toc-suite"><a href="../../cookiestore/"><span class="secno">13</span><span class="toc-name">cookiestore/</span><span class="toc-count" title="55 test files">55</span></a></li>
 <li class="toc-suite"><a href="../../core-aam/"><span class="secno">14</span><span class="toc-name">core-aam/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../cors/"><span class="secno">15</span><span class="toc-name">cors/</span><span class="toc-count" title="24 test files">24</span></a></li>
-<li class="toc-suite"><a href="../../crane/"><span class="secno">16</span><span class="toc-name">crane/</span><span class="toc-count" title="2,579 test files">2,579</span></a></li>
+<li class="toc-suite"><a href="../../crane/"><span class="secno">16</span><span class="toc-name">crane/</span><span class="toc-count" title="2,839 test files">2,839</span></a></li>
 <li class="toc-suite"><a href="../../credential-management/"><span class="secno">17</span><span class="toc-name">credential-management/</span><span class="toc-count" title="11 test files">11</span></a></li>
-<li class="toc-suite"><a href="../../css/" aria-current="page"><span class="secno">18</span><span class="toc-name">css/</span><span class="toc-count" title="6,077 test files">6,077</span></a></li>
+<li class="toc-suite"><a href="../../css/" aria-current="page"><span class="secno">18</span><span class="toc-name">css/</span><span class="toc-count" title="6,408 test files">6,408</span></a></li>
 <li class="toc-suite"><a href="../../custom-elements/"><span class="secno">19</span><span class="toc-name">custom-elements/</span><span class="toc-count" title="208 test files">208</span></a></li>
 <li class="toc-suite"><a href="../../dom/"><span class="secno">20</span><span class="toc-name">dom/</span><span class="toc-count" title="714 test files">714</span></a></li>
 <li class="toc-suite"><a href="../../domparsing/"><span class="secno">21</span><span class="toc-name">domparsing/</span><span class="toc-count" title="97 test files">97</span></a></li>
@@ -3167,7 +3158,7 @@
 <li class="toc-suite"><a href="../../graphics-aria/"><span class="secno">33</span><span class="toc-name">graphics-aria/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../hr-time/"><span class="secno">34</span><span class="toc-name">hr-time/</span><span class="toc-count" title="13 test files">13</span></a></li>
 <li class="toc-suite"><a href="../../html-aam/"><span class="secno">35</span><span class="toc-name">html-aam/</span><span class="toc-count" title="26 test files">26</span></a></li>
-<li class="toc-suite"><a href="../../html/"><span class="secno">36</span><span class="toc-name">html/</span><span class="toc-count" title="3,741 test files">3,741</span></a></li>
+<li class="toc-suite"><a href="../../html/"><span class="secno">36</span><span class="toc-name">html/</span><span class="toc-count" title="3,912 test files">3,912</span></a></li>
 <li class="toc-suite"><a href="../../import-maps/"><span class="secno">37</span><span class="toc-name">import-maps/</span><span class="toc-count" title="49 test files">49</span></a></li>
 <li class="toc-suite"><a href="../../intersection-observer/"><span class="secno">38</span><span class="toc-name">intersection-observer/</span><span class="toc-count" title="9 test files">9</span></a></li>
 <li class="toc-suite"><a href="../../long-animation-frame/"><span class="secno">39</span><span class="toc-name">long-animation-frame/</span><span class="toc-count" title="40 test files">40</span></a></li>
@@ -3181,7 +3172,7 @@
 <li class="toc-suite"><a href="../../performance-timeline/"><span class="secno">47</span><span class="toc-name">performance-timeline/</span><span class="toc-count" title="44 test files">44</span></a></li>
 <li class="toc-suite"><a href="../../permissions/"><span class="secno">48</span><span class="toc-name">permissions/</span><span class="toc-count" title="15 test files">15</span></a></li>
 <li class="toc-suite"><a href="../../pointerlock/"><span class="secno">49</span><span class="toc-name">pointerlock/</span><span class="toc-count" title="15 test files">15</span></a></li>
-<li class="toc-suite"><a href="../../quirks/"><span class="secno">50</span><span class="toc-name">quirks/</span><span class="toc-count" title="13 test files">13</span></a></li>
+<li class="toc-suite"><a href="../../quirks/"><span class="secno">50</span><span class="toc-name">quirks/</span><span class="toc-count" title="21 test files">21</span></a></li>
 <li class="toc-suite"><a href="../../referrer-policy/"><span class="secno">51</span><span class="toc-name">referrer-policy/</span><span class="toc-count" title="1,478 test files">1,478</span></a></li>
 <li class="toc-suite"><a href="../../resize-observer/"><span class="secno">52</span><span class="toc-name">resize-observer/</span><span class="toc-count" title="32 test files">32</span></a></li>
 <li class="toc-suite"><a href="../../resource-timing/"><span class="secno">53</span><span class="toc-name">resource-timing/</span><span class="toc-count" title="118 test files">118</span></a></li>

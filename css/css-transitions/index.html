@@ -22,7 +22,7 @@
 <h1 class="page-title"><span class="secno">18.59</span><code>css/<wbr>css-<wbr>transitions/</code></h1>
 <div class="figures" role="group" aria-label="css/css-transitions/">
 <p class="figures-main"><span class="fg-pass">286</span><span class="fg-of"> / 295</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>9</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>27</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>9</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>27</dd></div><div class="blk"><dt>Blocking files</dt><dd>1</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>250</b> / 252 WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">9 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/css-transitions/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">27 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="23 clean, 4 with failures, 0 blocking, 0 with no subtests, 0 not run, of 27 files"><span class="m-clean" style="width:85.185%"></span><span class="m-partial" style="width:14.815%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>23</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>4</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+<div class="meter" role="img" aria-label="23 clean, 3 with failures, 1 blocking, 0 with no subtests, 0 not run, of 27 files"><span class="m-clean" style="width:85.185%"></span><span class="m-partial" style="width:11.111%"></span><span class="m-blocking" style="width:3.704%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>23</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>3</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>1</dd></div><p class="kinds"><b>1</b> NONE-PASSED</p></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -80,15 +80,17 @@
 </div>
 </div>
 </details>
-<details class="tf" id="starting-style-adjustment.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>starting-<wbr>style-<wbr>adjustment.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<details class="tf" id="starting-style-adjustment.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>starting-<wbr>style-<wbr>adjustment.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-transitions/starting-style-adjustment.html"><code>css/<wbr>css-<wbr>transitions/<wbr>starting-<wbr>style-<wbr>adjustment.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>The display property in &lt;legend&gt; @starting-style should be blockified so no transition should start</li></ol></details>
+<ol class="subtests">
+<li class="sub s-fail" id="s-43dca36288af"><details><summary><span class="mark">FAIL</span><span class="sub-name">The display property in &lt;legend&gt; @starting-style should be blockified so no transition should start</span></summary><pre class="msg">assert_equals: No transitions expected 0 but got 1</pre></details><a class="self" href="#s-43dca36288af" aria-label="Link to this subtest">&para;</a></li>
+</ol>
 </div>
 </div>
 </details>
@@ -107,18 +109,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="starting-style-name-defining-rules.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1"><summary><span class="tf-name"><code>starting-<wbr>style-<wbr>name-<wbr>defining-<wbr>rules.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="starting-style-name-defining-rules.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>starting-<wbr>style-<wbr>name-<wbr>defining-<wbr>rules.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-transitions/starting-style-name-defining-rules.html"><code>css/<wbr>css-<wbr>transitions/<wbr>starting-<wbr>style-<wbr>name-<wbr>defining-<wbr>rules.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-f9f519cec5ce"><details><summary><span class="mark">FAIL</span><span class="sub-name">Load @font-face from @starting-style rule</span></summary><pre class="msg">assert_equals: expected &quot;80px&quot; but got &quot;57.7734px&quot;</pre></details><a class="self" href="#s-f9f519cec5ce" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>@keyframes and @layer in @starting-style apply</li></ol></details>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>@keyframes and @layer in @starting-style apply</li><li>Load @font-face from @starting-style rule</li></ol></details>
 </div>
 </div>
 </details>
@@ -198,9 +197,9 @@
 <li class="toc-suite"><a href="../../cookiestore/"><span class="secno">13</span><span class="toc-name">cookiestore/</span><span class="toc-count" title="55 test files">55</span></a></li>
 <li class="toc-suite"><a href="../../core-aam/"><span class="secno">14</span><span class="toc-name">core-aam/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../cors/"><span class="secno">15</span><span class="toc-name">cors/</span><span class="toc-count" title="24 test files">24</span></a></li>
-<li class="toc-suite"><a href="../../crane/"><span class="secno">16</span><span class="toc-name">crane/</span><span class="toc-count" title="2,579 test files">2,579</span></a></li>
+<li class="toc-suite"><a href="../../crane/"><span class="secno">16</span><span class="toc-name">crane/</span><span class="toc-count" title="2,839 test files">2,839</span></a></li>
 <li class="toc-suite"><a href="../../credential-management/"><span class="secno">17</span><span class="toc-name">credential-management/</span><span class="toc-count" title="11 test files">11</span></a></li>
-<li class="toc-suite"><a href="../../css/" aria-current="page"><span class="secno">18</span><span class="toc-name">css/</span><span class="toc-count" title="6,077 test files">6,077</span></a></li>
+<li class="toc-suite"><a href="../../css/" aria-current="page"><span class="secno">18</span><span class="toc-name">css/</span><span class="toc-count" title="6,408 test files">6,408</span></a></li>
 <li class="toc-suite"><a href="../../custom-elements/"><span class="secno">19</span><span class="toc-name">custom-elements/</span><span class="toc-count" title="208 test files">208</span></a></li>
 <li class="toc-suite"><a href="../../dom/"><span class="secno">20</span><span class="toc-name">dom/</span><span class="toc-count" title="714 test files">714</span></a></li>
 <li class="toc-suite"><a href="../../domparsing/"><span class="secno">21</span><span class="toc-name">domparsing/</span><span class="toc-count" title="97 test files">97</span></a></li>
@@ -218,7 +217,7 @@
 <li class="toc-suite"><a href="../../graphics-aria/"><span class="secno">33</span><span class="toc-name">graphics-aria/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../hr-time/"><span class="secno">34</span><span class="toc-name">hr-time/</span><span class="toc-count" title="13 test files">13</span></a></li>
 <li class="toc-suite"><a href="../../html-aam/"><span class="secno">35</span><span class="toc-name">html-aam/</span><span class="toc-count" title="26 test files">26</span></a></li>
-<li class="toc-suite"><a href="../../html/"><span class="secno">36</span><span class="toc-name">html/</span><span class="toc-count" title="3,741 test files">3,741</span></a></li>
+<li class="toc-suite"><a href="../../html/"><span class="secno">36</span><span class="toc-name">html/</span><span class="toc-count" title="3,912 test files">3,912</span></a></li>
 <li class="toc-suite"><a href="../../import-maps/"><span class="secno">37</span><span class="toc-name">import-maps/</span><span class="toc-count" title="49 test files">49</span></a></li>
 <li class="toc-suite"><a href="../../intersection-observer/"><span class="secno">38</span><span class="toc-name">intersection-observer/</span><span class="toc-count" title="9 test files">9</span></a></li>
 <li class="toc-suite"><a href="../../long-animation-frame/"><span class="secno">39</span><span class="toc-name">long-animation-frame/</span><span class="toc-count" title="40 test files">40</span></a></li>
@@ -232,7 +231,7 @@
 <li class="toc-suite"><a href="../../performance-timeline/"><span class="secno">47</span><span class="toc-name">performance-timeline/</span><span class="toc-count" title="44 test files">44</span></a></li>
 <li class="toc-suite"><a href="../../permissions/"><span class="secno">48</span><span class="toc-name">permissions/</span><span class="toc-count" title="15 test files">15</span></a></li>
 <li class="toc-suite"><a href="../../pointerlock/"><span class="secno">49</span><span class="toc-name">pointerlock/</span><span class="toc-count" title="15 test files">15</span></a></li>
-<li class="toc-suite"><a href="../../quirks/"><span class="secno">50</span><span class="toc-name">quirks/</span><span class="toc-count" title="13 test files">13</span></a></li>
+<li class="toc-suite"><a href="../../quirks/"><span class="secno">50</span><span class="toc-name">quirks/</span><span class="toc-count" title="21 test files">21</span></a></li>
 <li class="toc-suite"><a href="../../referrer-policy/"><span class="secno">51</span><span class="toc-name">referrer-policy/</span><span class="toc-count" title="1,478 test files">1,478</span></a></li>
 <li class="toc-suite"><a href="../../resize-observer/"><span class="secno">52</span><span class="toc-name">resize-observer/</span><span class="toc-count" title="32 test files">32</span></a></li>
 <li class="toc-suite"><a href="../../resource-timing/"><span class="secno">53</span><span class="toc-name">resource-timing/</span><span class="toc-count" title="118 test files">118</span></a></li>

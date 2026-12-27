@@ -21,24 +21,144 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../../">Crane WPT results</a></li><li><a href="../../../../html/"><code>html/</code></a></li><li><a href="../../../../html/rendering/"><code>rendering/</code></a></li><li><a href="../../../../html/rendering/replaced-elements/"><code>replaced-<wbr>elements/</code></a></li><li aria-current="page"><code>attributes-<wbr>for-<wbr>embedded-<wbr>content-<wbr>and-<wbr>images/</code></li></ol></nav>
 <h1 class="page-title"><code>html/<wbr>rendering/<wbr>replaced-<wbr>elements/<wbr>attributes-<wbr>for-<wbr>embedded-<wbr>content-<wbr>and-<wbr>images/</code></h1>
 <div class="figures" role="group" aria-label="html/rendering/replaced-elements/attributes-for-embedded-content-and-images/">
-<p class="figures-main"><span class="fg-pass">1</span><span class="fg-of"> / 1</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div><dt>Failed</dt><dd>0</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>1</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">118</span><span class="fg-of"> / 127</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>6</dd></div><div><dt>Timed out</dt><dd>1</dd></div><div><dt>Not run</dt><dd>2</dd></div><div><dt>Test files</dt><dd>20</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
-<p class="figures-ref"><span class="ref-name">Chrome</span> <span class="quiet">none reported</span> WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">1 without a result</span></p>
+<p class="figures-ref"><span class="ref-name">Chrome</span> <span class="quiet">none reported</span> WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">20 without a result</span></p>
 </header>
 <div class="boxes">
 <aside class="box conf" aria-label="Conformance of html/rendering/replaced-elements/attributes-for-embedded-content-and-images/">
-<div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">1 file</span></div>
+<div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">20 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="1 clean, 0 with failures, 0 blocking, 0 with no subtests, 0 not run, of 1 file"><span class="m-clean" style="width:100.000%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>1</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>0</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+<div class="meter" role="img" aria-label="16 clean, 3 with failures, 0 blocking, 0 with no subtests, 0 not run, 1 exempt, of 20 files"><span class="m-clean" style="width:80.000%"></span><span class="m-partial" style="width:15.000%"></span><span class="m-exempt" style="width:5.000%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>16</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>3</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div><div><dt><span class="key key-exempt"></span>Exempt</dt><dd>1</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
-<div class="box-head"><h2 class="box-title">Tests</h2><span class="box-sub">1 test file here</span></div>
+<div class="box-head"><h2 class="box-title">Tests</h2><span class="box-sub">20 test files here</span></div>
 <div class="tf-list has-ref">
 <p class="tf-hint">Each test file opens in place to its subtests, and each subtest that did not pass to its message.</p>
 <div class="tf-head"><span>Test file</span><span>Subtests passing</span><span>Chrome</span><span>Failed</span><span>Standing</span></div>
+<details class="tf" id="align.html" data-gate="partial" data-pass="19" data-of="23" data-failed="4"><summary><span class="tf-name"><code>align.<wbr>html</code></span><span class="tf-n"><b>19</b> / 23<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">4</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/align.html"><code>html/<wbr>rendering/<wbr>replaced-<wbr>elements/<wbr>attributes-<wbr>for-<wbr>embedded-<wbr>content-<wbr>and-<wbr>images/<wbr>align.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<ol class="subtests">
+<li class="sub s-fail" id="s-477957ed3715"><details><summary><span class="mark">FAIL</span><span class="sub-name">align=middle on replaced elements</span></summary><pre class="msg">assert_false: align=middle should map to a special vertical-align value expected false got true</pre></details><a class="self" href="#s-477957ed3715" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-eaac52749346"><details><summary><span class="mark">FAIL</span><span class="sub-name">align=center on replaced elements</span></summary><pre class="msg">assert_false: align=center should map to a special vertical-align value expected false got true</pre></details><a class="self" href="#s-eaac52749346" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-53a49ed85afc"><details><summary><span class="mark">FAIL</span><span class="sub-name">align=bottom on replaced elements</span></summary><pre class="msg">assert_equals: align=bottom should map to vertical-align: baseline expected &quot;baseline&quot; but got &quot;bottom&quot;</pre></details><a class="self" href="#s-53a49ed85afc" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-b6c3c5ae76be"><details><summary><span class="mark">FAIL</span><span class="sub-name">align=absbottom on replaced elements</span></summary><pre class="msg">assert_equals: align=absbottom should map to vertical-align: bottom expected &quot;bottom&quot; but got &quot;baseline&quot;</pre></details><a class="self" href="#s-b6c3c5ae76be" aria-label="Link to this subtest">&para;</a></li>
+</ol>
+<details class="passing"><summary>19 passing subtests</summary><ol class="pass-list"><li>align attribute mapping</li><li>align=left on replaced elements</li><li>align=left on non-replaced elements</li><li>align=right on replaced elements</li><li>align=right on non-replaced elements</li><li>align=top on replaced elements</li><li>align=top on non-replaced elements</li><li>align=middle on non-replaced elements</li><li>align=center on non-replaced elements</li><li>align=baseline on replaced elements</li><li>align=baseline on non-replaced elements</li><li>align=bottom on non-replaced elements</li><li>align=texttop on replaced elements</li><li>align=texttop on non-replaced elements</li><li>align=absmiddle on replaced elements</li><li>align=absmiddle on non-replaced elements</li><li>align=abscenter on replaced elements</li><li>align=abscenter on non-replaced elements</li><li>align=absbottom on non-replaced elements</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="canvas-aspect-ratio.html" data-gate="clean" data-pass="13" data-of="13" data-failed="0"><summary><span class="tf-name"><code>canvas-<wbr>aspect-<wbr>ratio.<wbr>html</code></span><span class="tf-n"><b>13</b> / 13<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/canvas-aspect-ratio.html"><code>html/<wbr>rendering/<wbr>replaced-<wbr>elements/<wbr>attributes-<wbr>for-<wbr>embedded-<wbr>content-<wbr>and-<wbr>images/<wbr>canvas-<wbr>aspect-<wbr>ratio.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>13 passing subtests</summary><ol class="pass-list"><li>Canvas width and height attributes are used as the surface size with contain:size</li><li>Canvas width and height attributes are used as the surface size</li><li>Computed style test: canvas with {&quot;width&quot;:&quot;10&quot;,&quot;height&quot;:&quot;20&quot;}</li><li>Computed style test: canvas with {&quot;width&quot;:&quot;0&quot;,&quot;height&quot;:&quot;1&quot;}</li><li>Computed style test: canvas with {&quot;width&quot;:&quot;1&quot;,&quot;height&quot;:&quot;0&quot;}</li><li>Computed style test: canvas with {&quot;width&quot;:&quot;0&quot;,&quot;height&quot;:&quot;0&quot;}</li><li>Computed style test: canvas with {&quot;width&quot;:&quot;0.5&quot;,&quot;height&quot;:&quot;1.5&quot;}</li><li>Computed style test: canvas with {&quot;width&quot;:&quot;10%&quot;,&quot;height&quot;:&quot;20&quot;}</li><li>Computed style test: canvas with {&quot;width&quot;:null,&quot;height&quot;:null}</li><li>Computed style test: canvas with {&quot;width&quot;:&quot;10&quot;,&quot;height&quot;:null}</li><li>Computed style test: canvas with {&quot;width&quot;:null,&quot;height&quot;:&quot;20&quot;}</li><li>Computed style test: canvas with {&quot;width&quot;:&quot;xx&quot;,&quot;height&quot;:&quot;20&quot;}</li><li>Computed style test: canvas with {&quot;width&quot;:&quot;20&quot;,&quot;height&quot;:&quot;xx&quot;}</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="content-aspect-ratio.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>content-<wbr>aspect-<wbr>ratio.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/content-aspect-ratio.html"><code>html/<wbr>rendering/<wbr>replaced-<wbr>elements/<wbr>attributes-<wbr>for-<wbr>embedded-<wbr>content-<wbr>and-<wbr>images/<wbr>content-<wbr>aspect-<wbr>ratio.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>div with content style&#39;s width and height attributes are not used to infer aspect-ratio</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="embedded-and-images-presentational-hints-ascii-case-insensitive.html" data-gate="partial" data-pass="2" data-of="3" data-failed="1"><summary><span class="tf-name"><code>embedded-<wbr>and-<wbr>images-<wbr>presentational-<wbr>hints-<wbr>ascii-<wbr>case-<wbr>insensitive.<wbr>html</code></span><span class="tf-n"><b>2</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/embedded-and-images-presentational-hints-ascii-case-insensitive.html"><code>html/<wbr>rendering/<wbr>replaced-<wbr>elements/<wbr>attributes-<wbr>for-<wbr>embedded-<wbr>content-<wbr>and-<wbr>images/<wbr>embedded-<wbr>and-<wbr>images-<wbr>presentational-<wbr>hints-<wbr>ascii-<wbr>case-<wbr>insensitive.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<ol class="subtests">
+<li class="sub s-fail" id="s-83214c4b7a57"><details><summary><span class="mark">FAIL</span><span class="sub-name">keyword absbottom</span></summary><pre class="msg">assert_equals: lowercase valid expected &quot;bottom&quot; but got &quot;baseline&quot;</pre></details><a class="self" href="#s-83214c4b7a57" aria-label="Link to this subtest">&para;</a></li>
+</ol>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>keyword abscenter</li><li>keyword absmiddle</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="img-alt-crash-001.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>img-<wbr>alt-<wbr>crash-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/img-alt-crash-001.html"><code>html/<wbr>rendering/<wbr>replaced-<wbr>elements/<wbr>attributes-<wbr>for-<wbr>embedded-<wbr>content-<wbr>and-<wbr>images/<wbr>img-<wbr>alt-<wbr>crash-<wbr>001.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Should not crash.</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="img-aspect-ratio-alt-text.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1"><summary><span class="tf-name"><code>img-<wbr>aspect-<wbr>ratio-<wbr>alt-<wbr>text.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/img-aspect-ratio-alt-text.html"><code>html/<wbr>rendering/<wbr>replaced-<wbr>elements/<wbr>attributes-<wbr>for-<wbr>embedded-<wbr>content-<wbr>and-<wbr>images/<wbr>img-<wbr>aspect-<wbr>ratio-<wbr>alt-<wbr>text.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<ol class="subtests">
+<li class="sub s-fail" id="s-4186c55dc630"><details><summary><span class="mark">FAIL</span><span class="sub-name">An error image with alt text and height:100% fills its definite grid area</span></summary><pre class="msg">assert_equals: block size fills the grid area and does not overflow it expected 200 but got 236.25</pre></details><a class="self" href="#s-4186c55dc630" aria-label="Link to this subtest">&para;</a></li>
+</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>An error image with alt text does not transfer its inline size through an aspect ratio</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="img-aspect-ratio-lazy.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>img-<wbr>aspect-<wbr>ratio-<wbr>lazy.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/img-aspect-ratio-lazy.html"><code>html/<wbr>rendering/<wbr>replaced-<wbr>elements/<wbr>attributes-<wbr>for-<wbr>embedded-<wbr>content-<wbr>and-<wbr>images/<wbr>img-<wbr>aspect-<wbr>ratio-<wbr>lazy.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Image width and height attributes are used to infer aspect-ratio for lazy-loaded images</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="img-aspect-ratio.html" data-gate="clean" data-pass="41" data-of="41" data-failed="0"><summary><span class="tf-name"><code>img-<wbr>aspect-<wbr>ratio.<wbr>html</code></span><span class="tf-n"><b>41</b> / 41<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/img-aspect-ratio.html"><code>html/<wbr>rendering/<wbr>replaced-<wbr>elements/<wbr>attributes-<wbr>for-<wbr>embedded-<wbr>content-<wbr>and-<wbr>images/<wbr>img-<wbr>aspect-<wbr>ratio.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>41 passing subtests</summary><ol class="pass-list"><li>Image width and height attributes are used to infer aspect-ratio</li><li>Create, append and test immediately: &lt;img&gt; with attributes width=250, height=100</li><li>Create, append and test immediately: &lt;img&gt; with attributes width=0.8, height=0.2</li><li>Create, append and test immediately: &lt;img&gt; with attributes width=50% height=25%</li><li>Create, append and test immediately: &lt;img&gt; with invalid trailing attributes width=50pp height=25xx</li><li>Computed style test: img with {&quot;width&quot;:&quot;10&quot;,&quot;height&quot;:&quot;20&quot;}</li><li>Computed style test: input with {&quot;type&quot;:&quot;image&quot;,&quot;width&quot;:&quot;10&quot;,&quot;height&quot;:&quot;20&quot;}</li><li>Computed style test: input with {&quot;type&quot;:&quot;submit&quot;,&quot;width&quot;:&quot;10&quot;,&quot;height&quot;:&quot;20&quot;}</li><li>Computed style test: img with {&quot;width&quot;:&quot;0&quot;,&quot;height&quot;:&quot;1&quot;}</li><li>Computed style test: input with {&quot;type&quot;:&quot;image&quot;,&quot;width&quot;:&quot;0&quot;,&quot;height&quot;:&quot;1&quot;}</li><li>Computed style test: input with {&quot;type&quot;:&quot;submit&quot;,&quot;width&quot;:&quot;0&quot;,&quot;height&quot;:&quot;1&quot;}</li><li>Computed style test: img with {&quot;width&quot;:&quot;1&quot;,&quot;height&quot;:&quot;0&quot;}</li><li>Computed style test: input with {&quot;type&quot;:&quot;image&quot;,&quot;width&quot;:&quot;1&quot;,&quot;height&quot;:&quot;0&quot;}</li><li>Computed style test: input with {&quot;type&quot;:&quot;submit&quot;,&quot;width&quot;:&quot;1&quot;,&quot;height&quot;:&quot;0&quot;}</li><li>Computed style test: img with {&quot;width&quot;:&quot;0&quot;,&quot;height&quot;:&quot;0&quot;}</li><li>Computed style test: input with {&quot;type&quot;:&quot;image&quot;,&quot;width&quot;:&quot;0&quot;,&quot;height&quot;:&quot;0&quot;}</li><li>Computed style test: input with {&quot;type&quot;:&quot;submit&quot;,&quot;width&quot;:&quot;0&quot;,&quot;height&quot;:&quot;0&quot;}</li><li>Computed style test: img with {&quot;width&quot;:&quot;0.5&quot;,&quot;height&quot;:&quot;1.5&quot;}</li><li>Computed style test: input with {&quot;type&quot;:&quot;image&quot;,&quot;width&quot;:&quot;0.5&quot;,&quot;height&quot;:&quot;1.5&quot;}</li><li>Computed style test: input with {&quot;type&quot;:&quot;submit&quot;,&quot;width&quot;:&quot;0.5&quot;,&quot;height&quot;:&quot;1.5&quot;}</li><li>Computed style test: img with {&quot;width&quot;:null,&quot;height&quot;:null}</li><li>Computed style test: input with {&quot;type&quot;:&quot;image&quot;,&quot;width&quot;:null,&quot;height&quot;:null}</li><li>Computed style test: input with {&quot;type&quot;:&quot;submit&quot;,&quot;width&quot;:null,&quot;height&quot;:null}</li><li>Computed style test: img with {&quot;width&quot;:&quot;10&quot;,&quot;height&quot;:null}</li><li>Computed style test: input with {&quot;type&quot;:&quot;image&quot;,&quot;width&quot;:&quot;10&quot;,&quot;height&quot;:null}</li><li>Computed style test: input with {&quot;type&quot;:&quot;submit&quot;,&quot;width&quot;:&quot;10&quot;,&quot;height&quot;:null}</li><li>Computed style test: img with {&quot;width&quot;:null,&quot;height&quot;:&quot;20&quot;}</li><li>Computed style test: input with {&quot;type&quot;:&quot;image&quot;,&quot;width&quot;:null,&quot;height&quot;:&quot;20&quot;}</li><li>Computed style test: input with {&quot;type&quot;:&quot;submit&quot;,&quot;width&quot;:null,&quot;height&quot;:&quot;20&quot;}</li><li>Computed style test: img with {&quot;width&quot;:&quot;xx&quot;,&quot;height&quot;:&quot;20&quot;}</li><li>Computed style test: input with {&quot;type&quot;:&quot;image&quot;,&quot;width&quot;:&quot;xx&quot;,&quot;height&quot;:&quot;20&quot;}</li><li>Computed style test: input with {&quot;type&quot;:&quot;submit&quot;,&quot;width&quot;:&quot;xx&quot;,&quot;height&quot;:&quot;20&quot;}</li><li>Computed style test: img with {&quot;width&quot;:&quot;10%&quot;,&quot;height&quot;:&quot;20&quot;}</li><li>Computed style test: input with {&quot;type&quot;:&quot;image&quot;,&quot;width&quot;:&quot;10%&quot;,&quot;height&quot;:&quot;20&quot;}</li><li>Computed style test: input with {&quot;type&quot;:&quot;submit&quot;,&quot;width&quot;:&quot;10%&quot;,&quot;height&quot;:&quot;20&quot;}</li><li>Loaded images test: &lt;img&gt; without width height attributes</li><li>Loaded images test: &lt;img&gt; with width and height attributes, but conflicting to the original aspect ratio</li><li>Loaded images test: &lt;img&gt; with width, height and empty src attributes</li><li>Loaded images test: Error image with width and height attributes</li><li>Loaded images test: Error image with width, height and alt attributes</li><li>Loaded images test: &lt;img&gt; with width and height attributes, but not equal to the original aspect ratio</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="img-empty-alt-replaced-block.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>img-<wbr>empty-<wbr>alt-<wbr>replaced-<wbr>block.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/img-empty-alt-replaced-block.html"><code>html/<wbr>rendering/<wbr>replaced-<wbr>elements/<wbr>attributes-<wbr>for-<wbr>embedded-<wbr>content-<wbr>and-<wbr>images/<wbr>img-<wbr>empty-<wbr>alt-<wbr>replaced-<wbr>block.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Block-level images with an empty alt attribute have an intrinsic size of zero</li></ol></details>
+</div>
+</div>
+</details>
 <details class="tf" id="img-empty-alt-replaced.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>img-<wbr>empty-<wbr>alt-<wbr>replaced.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
@@ -48,6 +168,138 @@
 </dl>
 <div class="run">
 <details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Images with an empty alt attribute have an intrinsic size of zero</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="img-no-alt-replaced.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>img-<wbr>no-<wbr>alt-<wbr>replaced.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/img-no-alt-replaced.html"><code>html/<wbr>rendering/<wbr>replaced-<wbr>elements/<wbr>attributes-<wbr>for-<wbr>embedded-<wbr>content-<wbr>and-<wbr>images/<wbr>img-<wbr>no-<wbr>alt-<wbr>replaced.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Images without alt attribute or with an empty alt attribute render as replaced elements regardless of src</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="img-replaced-box-while-loading.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>img-<wbr>replaced-<wbr>box-<wbr>while-<wbr>loading.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/img-replaced-box-while-loading.html"><code>html/<wbr>rendering/<wbr>replaced-<wbr>elements/<wbr>attributes-<wbr>for-<wbr>embedded-<wbr>content-<wbr>and-<wbr>images/<wbr>img-<wbr>replaced-<wbr>box-<wbr>while-<wbr>loading.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Loading images should get a replaced box, even without specified size</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="img-title-only-w-sizing.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>img-<wbr>title-<wbr>only-<wbr>w-<wbr>sizing.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/img-title-only-w-sizing.html"><code>html/<wbr>rendering/<wbr>replaced-<wbr>elements/<wbr>attributes-<wbr>for-<wbr>embedded-<wbr>content-<wbr>and-<wbr>images/<wbr>img-<wbr>title-<wbr>only-<wbr>w-<wbr>sizing.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Images with only title should be treated as a replaced element</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="input-image-content-crash.html" data-gate="clean" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>input-<wbr>image-<wbr>content-<wbr>crash.<wbr>html</code></span><span class="tf-n"><span class="quiet">none reported</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/input-image-content-crash.html"><code>html/<wbr>rendering/<wbr>replaced-<wbr>elements/<wbr>attributes-<wbr>for-<wbr>embedded-<wbr>content-<wbr>and-<wbr>images/<wbr>input-<wbr>image-<wbr>content-<wbr>crash.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<h3 class="run-head"><code>/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/input-image-content-crash.html</code> <span class="gate g-block">PASS</span> <span class="fcount"><span class="quiet">none reported</span></span></h3>
+<p class="omitted">No subtests were reported.</p>
+</div>
+</div>
+</details>
+<details class="tf" id="picture-aspect-ratio.html" data-gate="clean" data-pass="15" data-of="15" data-failed="0"><summary><span class="tf-name"><code>picture-<wbr>aspect-<wbr>ratio.<wbr>html</code></span><span class="tf-n"><b>15</b> / 15<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/picture-aspect-ratio.html"><code>html/<wbr>rendering/<wbr>replaced-<wbr>elements/<wbr>attributes-<wbr>for-<wbr>embedded-<wbr>content-<wbr>and-<wbr>images/<wbr>picture-<wbr>aspect-<wbr>ratio.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>15 passing subtests</summary><ol class="pass-list"><li>source width and height attributes are used to infer aspect-ratio in &lt;picture&gt;</li><li>Computed style for width/height/aspect-ratio</li><li>Source width/height should take precedence over img attributes.</li><li>Make sure style gets invalidated correctly when the source gets removed.</li><li>If the &lt;source&gt; has only one of width/height, we don&#39;t get an aspect ratio, even if the &lt;img&gt; has both.</li><li>If we don&#39;t have width/height on the source, we fall back to width/height on the &lt;img&gt;.</li><li>If we only have one width attribute, we should get width mapped but no aspect ratio, even if &lt;img&gt; has attributes.</li><li>If we only have height attribute, we should get height mapped but no aspect ratio, even if &lt;img&gt; has attributes.</li><li>Dynamically changing width/height should change computed style</li><li>Changing which &lt;source&gt; matches should change computed style</li><li>Percentages on source should be ignored for aspect-ratio but used for width/height.</li><li>Trailing garbage should be ignored but not make the attribute invalid</li><li>Loaded picture test: Both &lt;source&gt; and &lt;img&gt; are without width and height attributes</li><li>Loaded picture test: &lt;source&gt; with width and height attributes, &lt;img&gt; without width and height attributes</li><li>Loaded picture test: Both &lt;source&gt; and &lt;img&gt; are with width and height attributes</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="textarea-placeholder-scroll.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>textarea-<wbr>placeholder-<wbr>scroll.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/textarea-placeholder-scroll.html"><code>html/<wbr>rendering/<wbr>replaced-<wbr>elements/<wbr>attributes-<wbr>for-<wbr>embedded-<wbr>content-<wbr>and-<wbr>images/<wbr>textarea-<wbr>placeholder-<wbr>scroll.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Overflowing textarea placeholder should be scrollable</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="textarea-scrollheight-empty.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>textarea-<wbr>scrollheight-<wbr>empty.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/textarea-scrollheight-empty.html"><code>html/<wbr>rendering/<wbr>replaced-<wbr>elements/<wbr>attributes-<wbr>for-<wbr>embedded-<wbr>content-<wbr>and-<wbr>images/<wbr>textarea-<wbr>scrollheight-<wbr>empty.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Textarea scrollHeight shouldn&#39;t collapse under a line height</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="video-aspect-ratio.html" data-gate="exempt" data-pass="11" data-of="14" data-failed="0"><summary><span class="tf-name"><code>video-<wbr>aspect-<wbr>ratio.<wbr>html</code></span><span class="tf-n"><b>11</b> / 14<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-exempt">Exempt</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-exempt">Exempt</span> <span class="quiet">runner status <code>TIMEOUT</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/video-aspect-ratio.html"><code>html/<wbr>rendering/<wbr>replaced-<wbr>elements/<wbr>attributes-<wbr>for-<wbr>embedded-<wbr>content-<wbr>and-<wbr>images/<wbr>video-<wbr>aspect-<wbr>ratio.<wbr>html</code></a></dd></div>
+</dl>
+<div class="note" role="note"><p class="note-label">Exempt from the 0.1 gate until a decoder plays its media</p>
+<p>the second subtest waits for the loadeddata event of a video, to find it as wide as high once its own size is known, and the two behind it do so too; the default platform decodes no video, so the resource fails with MEDIA_ERR_SRC_NOT_SUPPORTED and loadeddata never fires. Every subtest that asks before the load passes</p>
+<dl class="evidence"><div><dt>Media</dt><dd>/media/2x2-green.mp4 (video/mp4)</dd></div><div><dt>Failing assertion</dt><dd>TIMEOUT: Aspect ratio for regular video - Test timed out (Aspect ratio for regular video with width:auto and with aspect-ratio:auto are NOTRUN)</dd></div></dl>
+</div>
+<div class="run">
+<h3 class="run-head"><code>/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/video-aspect-ratio.html</code> <span class="gate g-block">TIMEOUT</span> <span class="fcount"><b>11</b> / 14</span></h3>
+<ol class="subtests">
+<li class="sub s-timeout" id="s-0b6a8ff79ece"><details><summary><span class="mark">TIMEOUT</span><span class="sub-name">Aspect ratio for regular video</span></summary><pre class="msg">Test timed out</pre></details><a class="self" href="#s-0b6a8ff79ece" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-notrun" id="s-3b4a0eb8a047"><div class="sub-line"><span class="mark">NOT RUN</span><span class="sub-name">Aspect ratio for regular video with width:auto</span></div><a class="self" href="#s-3b4a0eb8a047" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-notrun" id="s-854a252ea1e8"><div class="sub-line"><span class="mark">NOT RUN</span><span class="sub-name">Aspect ratio for regular video with aspect-ratio:auto</span></div><a class="self" href="#s-854a252ea1e8" aria-label="Link to this subtest">&para;</a></li>
+</ol>
+<details class="passing"><summary>11 passing subtests</summary><ol class="pass-list"><li>Aspect ratio for video with contain:size</li><li>Computed style test: video with {&quot;width&quot;:&quot;10&quot;,&quot;height&quot;:&quot;20&quot;}</li><li>Computed style test: video with {&quot;width&quot;:&quot;0.5&quot;,&quot;height&quot;:&quot;1.5&quot;}</li><li>Computed style test: video with {&quot;width&quot;:&quot;0&quot;,&quot;height&quot;:&quot;1&quot;}</li><li>Computed style test: video with {&quot;width&quot;:&quot;1&quot;,&quot;height&quot;:&quot;0&quot;}</li><li>Computed style test: video with {&quot;width&quot;:&quot;0&quot;,&quot;height&quot;:&quot;0&quot;}</li><li>Computed style test: video with {&quot;width&quot;:null,&quot;height&quot;:null}</li><li>Computed style test: video with {&quot;width&quot;:&quot;10&quot;,&quot;height&quot;:null}</li><li>Computed style test: video with {&quot;width&quot;:null,&quot;height&quot;:&quot;20&quot;}</li><li>Computed style test: video with {&quot;width&quot;:&quot;xx&quot;,&quot;height&quot;:&quot;20&quot;}</li><li>Computed style test: video with {&quot;width&quot;:&quot;10%&quot;,&quot;height&quot;:&quot;20&quot;}</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="video-inline-size-containment-no-crash.html" data-gate="clean" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>video-<wbr>inline-<wbr>size-<wbr>containment-<wbr>no-<wbr>crash.<wbr>html</code></span><span class="tf-n"><span class="quiet">none reported</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/video-inline-size-containment-no-crash.html"><code>html/<wbr>rendering/<wbr>replaced-<wbr>elements/<wbr>attributes-<wbr>for-<wbr>embedded-<wbr>content-<wbr>and-<wbr>images/<wbr>video-<wbr>inline-<wbr>size-<wbr>containment-<wbr>no-<wbr>crash.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<h3 class="run-head"><code>/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/video-inline-size-containment-no-crash.html</code> <span class="gate g-block">PASS</span> <span class="fcount"><span class="quiet">none reported</span></span></h3>
+<p class="omitted">No subtests were reported.</p>
+</div>
+</div>
+</details>
+<details class="tf" id="video-intrinsic-width-height.html" data-gate="clean" data-pass="6" data-of="6" data-failed="0"><summary><span class="tf-name"><code>video-<wbr>intrinsic-<wbr>width-<wbr>height.<wbr>html</code></span><span class="tf-n"><b>6</b> / 6<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/video-intrinsic-width-height.html"><code>html/<wbr>rendering/<wbr>replaced-<wbr>elements/<wbr>attributes-<wbr>for-<wbr>embedded-<wbr>content-<wbr>and-<wbr>images/<wbr>video-<wbr>intrinsic-<wbr>width-<wbr>height.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>no width/height attributes</li><li>only width attribute</li><li>only height attribute</li><li>both width/height attributes</li><li>both width/height attributes and style</li><li>both width/height attributes and style keeping aspect-ratio</li></ol></details>
 </div>
 </div>
 </details>
@@ -79,9 +331,9 @@
 <li class="toc-suite"><a href="../../../../cookiestore/"><span class="secno">13</span><span class="toc-name">cookiestore/</span><span class="toc-count" title="55 test files">55</span></a></li>
 <li class="toc-suite"><a href="../../../../core-aam/"><span class="secno">14</span><span class="toc-name">core-aam/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../../../cors/"><span class="secno">15</span><span class="toc-name">cors/</span><span class="toc-count" title="24 test files">24</span></a></li>
-<li class="toc-suite"><a href="../../../../crane/"><span class="secno">16</span><span class="toc-name">crane/</span><span class="toc-count" title="2,579 test files">2,579</span></a></li>
+<li class="toc-suite"><a href="../../../../crane/"><span class="secno">16</span><span class="toc-name">crane/</span><span class="toc-count" title="2,839 test files">2,839</span></a></li>
 <li class="toc-suite"><a href="../../../../credential-management/"><span class="secno">17</span><span class="toc-name">credential-management/</span><span class="toc-count" title="11 test files">11</span></a></li>
-<li class="toc-suite"><a href="../../../../css/"><span class="secno">18</span><span class="toc-name">css/</span><span class="toc-count" title="6,077 test files">6,077</span></a></li>
+<li class="toc-suite"><a href="../../../../css/"><span class="secno">18</span><span class="toc-name">css/</span><span class="toc-count" title="6,408 test files">6,408</span></a></li>
 <li class="toc-suite"><a href="../../../../custom-elements/"><span class="secno">19</span><span class="toc-name">custom-elements/</span><span class="toc-count" title="208 test files">208</span></a></li>
 <li class="toc-suite"><a href="../../../../dom/"><span class="secno">20</span><span class="toc-name">dom/</span><span class="toc-count" title="714 test files">714</span></a></li>
 <li class="toc-suite"><a href="../../../../domparsing/"><span class="secno">21</span><span class="toc-name">domparsing/</span><span class="toc-count" title="97 test files">97</span></a></li>
@@ -99,7 +351,7 @@
 <li class="toc-suite"><a href="../../../../graphics-aria/"><span class="secno">33</span><span class="toc-name">graphics-aria/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../../../hr-time/"><span class="secno">34</span><span class="toc-name">hr-time/</span><span class="toc-count" title="13 test files">13</span></a></li>
 <li class="toc-suite"><a href="../../../../html-aam/"><span class="secno">35</span><span class="toc-name">html-aam/</span><span class="toc-count" title="26 test files">26</span></a></li>
-<li class="toc-suite"><a href="../../../../html/" aria-current="page"><span class="secno">36</span><span class="toc-name">html/</span><span class="toc-count" title="3,741 test files">3,741</span></a></li>
+<li class="toc-suite"><a href="../../../../html/" aria-current="page"><span class="secno">36</span><span class="toc-name">html/</span><span class="toc-count" title="3,912 test files">3,912</span></a></li>
 <li class="toc-suite"><a href="../../../../import-maps/"><span class="secno">37</span><span class="toc-name">import-maps/</span><span class="toc-count" title="49 test files">49</span></a></li>
 <li class="toc-suite"><a href="../../../../intersection-observer/"><span class="secno">38</span><span class="toc-name">intersection-observer/</span><span class="toc-count" title="9 test files">9</span></a></li>
 <li class="toc-suite"><a href="../../../../long-animation-frame/"><span class="secno">39</span><span class="toc-name">long-animation-frame/</span><span class="toc-count" title="40 test files">40</span></a></li>
@@ -113,7 +365,7 @@
 <li class="toc-suite"><a href="../../../../performance-timeline/"><span class="secno">47</span><span class="toc-name">performance-timeline/</span><span class="toc-count" title="44 test files">44</span></a></li>
 <li class="toc-suite"><a href="../../../../permissions/"><span class="secno">48</span><span class="toc-name">permissions/</span><span class="toc-count" title="15 test files">15</span></a></li>
 <li class="toc-suite"><a href="../../../../pointerlock/"><span class="secno">49</span><span class="toc-name">pointerlock/</span><span class="toc-count" title="15 test files">15</span></a></li>
-<li class="toc-suite"><a href="../../../../quirks/"><span class="secno">50</span><span class="toc-name">quirks/</span><span class="toc-count" title="13 test files">13</span></a></li>
+<li class="toc-suite"><a href="../../../../quirks/"><span class="secno">50</span><span class="toc-name">quirks/</span><span class="toc-count" title="21 test files">21</span></a></li>
 <li class="toc-suite"><a href="../../../../referrer-policy/"><span class="secno">51</span><span class="toc-name">referrer-policy/</span><span class="toc-count" title="1,478 test files">1,478</span></a></li>
 <li class="toc-suite"><a href="../../../../resize-observer/"><span class="secno">52</span><span class="toc-name">resize-observer/</span><span class="toc-count" title="32 test files">32</span></a></li>
 <li class="toc-suite"><a href="../../../../resource-timing/"><span class="secno">53</span><span class="toc-name">resource-timing/</span><span class="toc-count" title="118 test files">118</span></a></li>
