@@ -70,15 +70,18 @@ test "an Error made while a client has Runtime enabled has no function's positio
     var session: Session = .{};
     try session.start();
     defer session.end();
-    try session.declare("early");
+    const each = 3;
+    for (0..each) |i| try session.declare(&.{ 'e', '0' + @as(u8, @intCast(i)) });
     try session.ask("Runtime.enable", "{}");
-    try session.declare("late");
+    for (0..each) |i| try session.declare(&.{ 'l', '0' + @as(u8, @intCast(i)) });
     // What an Error and the evaluation of so short a script take themselves, of a function that is no longer than it.
     try session.run("globalThis.short = (fails) => { if (fails) new Error(1); }; short(false); short(true)");
-    for ([_][]const u8{ "early(true)", "late(true)" }) |call| {
-        errdefer std.debug.print("{s}\n", .{call});
-        const grown = try session.grownBy(call);
-        errdefer std.debug.print("the heap has grown by {d} bytes\n", .{grown});
-        try testing.expect(grown < 10_000);
+    // Functions that were compiled before and since. The heap grows by half a megabyte at once now and then, for what comes next (seen once in 15 runs): of three
+    // functions alike the least counts, and one that collects its positions anew grows by them each time.
+    for ("el") |kind| {
+        var least: isize = std.math.maxInt(isize);
+        for (0..each) |i| least = @min(least, try session.grownBy(&.{ kind, '0' + @as(u8, @intCast(i)), '(', 't', 'r', 'u', 'e', ')' }));
+        errdefer std.debug.print("{c}: the heap has grown by {d} bytes\n", .{ kind, least });
+        try testing.expect(least < 10_000);
     }
 }
