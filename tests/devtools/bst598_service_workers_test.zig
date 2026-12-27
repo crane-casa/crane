@@ -113,6 +113,32 @@ test "messages go from a page to its service worker and back, with their ports, 
     try testing.expectEqualStrings("alone 2 window /counting true /counting", try other.evaluate("say('alone')"));
 }
 
+/// Asked for it, it moves the one frame that there is, and says how that went.
+const mover =
+    \\oninstall = () => skipWaiting();
+    \\onactivate = (e) => e.waitUntil(clients.claim());
+    \\onmessage = (e) => e.waitUntil((async () => {
+    \\  const path = (client) => new URL(client.url).pathname;
+    \\  const find = async () => (await clients.matchAll()).find((client) => client.frameType === 'nested');
+    \\  const frame = await find();
+    \\  const said = [path(frame), frame.visibilityState, path(await frame.navigate('/next')), path(await find()), (await find()).id !== frame.id];
+    \\  // The one that has gone, and one that it may not have the focus of.
+    \\  for (const refused of [() => frame.navigate('/plain'), async () => (await find()).focus()]) said.push(await refused().then(String, (error) => error.name));
+    \\  e.ports[0].postMessage(said.join(' '));
+    \\})());
+;
+
+test "a service worker moves a frame of a page in another process, at the word of a page in a third" {
+    if (!ends.supported) return error.SkipZigTest;
+    var two: ends.Two = .{};
+    try two.startWith(&.{.{ "/mover.js", mover, script }});
+    defer two.stop();
+    _ = try two.other.evaluate("navigator.serviceWorker.register('/mover.js').then(" ++ activated ++ ").then(() => 'activated')");
+    _ = try two.mine.evaluate("new Promise((done) => { globalThis.frame = document.createElement('iframe'); frame.src = '/plain?framed'; frame.onload = () => done('there'); document.body.append(frame); })");
+    try testing.expectEqualStrings("/plain visible /next /next true TypeError InvalidAccessError", try two.other.evaluate("new Promise((done) => { const channel = new MessageChannel(); channel.port1.onmessage = (e) => done(e.data); navigator.serviceWorker.ready.then((r) => r.active.postMessage('', [channel.port2])); })"));
+    try testing.expectEqualStrings("next", try two.mine.evaluate("frame.contentDocument.title"));
+}
+
 /// It answers what its pages fetch: from what it has, from the network, with what the request brought, or with nothing.
 const answers =
     \\oninstall = () => skipWaiting();
