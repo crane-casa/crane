@@ -525,7 +525,7 @@ fn jsNumber(arena: Allocator, v: Value) ![]const u8 {
         .integer => |i| std.fmt.allocPrint(arena, "{d}", .{i}),
         .number_string => |s| s,
         .float => |f| if (f == @floor(f) and @abs(f) < 1e21)
-            std.fmt.allocPrint(arena, "{d}", .{@as(i64, @intFromFloat(f))})
+            std.fmt.allocPrint(arena, "{d}", .{std.math.lossyCast(i64, f)})
         else
             std.fmt.allocPrint(arena, "{d}", .{f}),
         else => "",

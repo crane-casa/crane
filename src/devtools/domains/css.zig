@@ -1610,7 +1610,7 @@ pub fn forcePositionTryOption(session: *PageSession, params: C.forcePositionTryO
     _ = try dom_domain.elementNamed(session, params.nodeId);
     if (params.index) |index| if (index < 0) return session.failWithCode(.invalid_params, "Index must be non-negative");
     const st = &session.states.CSS;
-    if (params.index) |index| try st.position_try.put(session.allocator, params.nodeId, @intCast(index)) else _ = st.position_try.swapRemove(params.nodeId);
+    if (params.index) |index| try st.position_try.put(session.allocator, params.nodeId, std.math.lossyCast(u32, index)) else _ = st.position_try.swapRemove(params.nodeId);
     return .{};
 }
 

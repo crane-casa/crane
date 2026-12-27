@@ -16,6 +16,7 @@
 const std = @import("std");
 const permissions = @import("permissions");
 const protocol = @import("../protocol/root.zig");
+const params_reader = @import("../params.zig");
 const dispatch = @import("../dispatch.zig");
 const json_rpc = @import("../json_rpc.zig");
 const ids = @import("../ids.zig");
@@ -88,7 +89,7 @@ fn answer(session: *Session, arena: std.mem.Allocator, which: Which, command: *c
 }
 
 fn decode(comptime Params: type, session: *Session, arena: std.mem.Allocator, command: *const json_rpc.Command) error{Protocol}!Params {
-    return std.json.parseFromValueLeaky(Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch return session.failWithCode(.invalid_params, "Invalid parameters");
+    return params_reader.read(Params, arena, command.params) catch return session.failWithCode(.invalid_params, "Invalid parameters");
 }
 
 fn refuse(session: *Session, arena: std.mem.Allocator, comptime text: []const u8, name: []const u8) error{ Protocol, OutOfMemory } {

@@ -266,7 +266,7 @@ pub fn addCredential(session: *PageSession, params: W.addCredential.Params) !W.a
     if (!(c.signCount >= -1 and c.signCount <= std.math.maxInt(u32) and @floor(c.signCount) == c.signCount)) {
         return session.failWithCode(.invalid_params, msg.invalid_signature_counter);
     }
-    const counter: ?u32 = if (c.signCount > -1) @intFromFloat(c.signCount) else null;
+    const counter: ?u32 = if (c.signCount > -1) std.math.lossyCast(u32, c.signCount) else null;
     if (c.isResidentCredential) {
         if (!va.model.options.has_resident_key) return session.failWithCode(.invalid_params, msg.resident_not_supported);
         if (user_handle == null) return session.failWithCode(.invalid_params, msg.handle_required_for_resident);
@@ -363,7 +363,7 @@ pub fn setCredentialProperties(session: *PageSession, params: W.setCredentialPro
         if (!(count >= -1 and count <= std.math.maxInt(u32) and @floor(count) == count)) {
             return session.failWithCode(.invalid_params, msg.invalid_signature_counter);
         }
-        credential.sign_count = if (count == -1) null else @intFromFloat(count);
+        credential.sign_count = if (count == -1) null else std.math.lossyCast(u32, count);
     }
     return .{};
 }

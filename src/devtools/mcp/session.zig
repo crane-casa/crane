@@ -16,6 +16,7 @@ const std = @import("std");
 const invariant = @import("invariant");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
+const json_value = @import("json_value.zig");
 const client_mod = @import("client.zig");
 const Client = client_mod.Client;
 const LocalLink = @import("../server.zig").LocalLink;
@@ -76,7 +77,7 @@ pub const Emulation = struct {
     /// `NAVIGATION_TIMEOUT * networkMultiplier * cpuMultiplier`.
     pub fn defaultNavigationTimeoutMs(network_conditions: ?[]const u8, cpu_throttling_rate: f64) u32 {
         const cpu_mult = if (cpu_throttling_rate > 1) cpu_throttling_rate else 1;
-        return @intFromFloat(@as(f64, @floatFromInt(base_navigation_timeout_ms)) * networkMultiplier(network_conditions) * cpu_mult);
+        return json_value.whole(u32, @as(f64, @floatFromInt(base_navigation_timeout_ms)) * networkMultiplier(network_conditions) * cpu_mult);
     }
 
     /// viewportTransform's object spread over McpPage's defaults.
@@ -1322,16 +1323,8 @@ pub const Session = struct {
             errdefer self.allocator.free(url);
             const origin = try self.allocator.dupe(u8, str(h.get("origin")));
             errdefer self.allocator.free(origin);
-            const start_line: i64 = if (h.get("startLine")) |v| switch (v) {
-                .integer => v.integer,
-                .float => @intFromFloat(v.float),
-                else => 0,
-            } else 0;
-            const start_col: i64 = if (h.get("startColumn")) |v| switch (v) {
-                .integer => v.integer,
-                .float => @intFromFloat(v.float),
-                else => 0,
-            } else 0;
+            const start_line = json_value.integer(h.get("startLine")) orelse 0;
+            const start_col = json_value.integer(h.get("startColumn")) orelse 0;
             const is_inline = if (h.get("isInline")) |v| v == .bool and v.bool else false;
             const is_constructed = if (h.get("isConstructed")) |v| v == .bool and v.bool else false;
             try page.putCssSheet(self.allocator, sid, .{

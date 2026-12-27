@@ -905,7 +905,7 @@ fn isHttpScheme(url: []const u8) bool {
 fn desiredIconSize(document: *runtime.Instance) u32 {
     const values = dom.style.hooks.mediaValues(document);
     const dpr: f64 = if (values.resolution > 0) values.resolution else 1.0;
-    const px = @as(u32, @intFromFloat(@round(16.0 * dpr)));
+    const px = std.math.lossyCast(u32, @round(16.0 * dpr));
     return @max(px, 16);
 }
 

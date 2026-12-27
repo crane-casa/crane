@@ -108,7 +108,7 @@ fn getConsoleMessage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, resp
     if (id_value == 0) return;
     // Looked up in McpResponse.handle: its failure is the message alone.
     if (id_value < 1 or id_value != @floor(id_value) or id_value > std.math.maxInt(u32)) return ctx.failPlain("Request not found for selected page", .{});
-    const id: u32 = @intFromFloat(id_value);
+    const id = json_value.whole(u32, id_value);
     const message = try target.console.copyOf(ctx.arena, id) orelse return ctx.failPlain("Request not found for selected page", .{});
     const formatted = try detailed(ctx, target, message);
     response.detailed_console = formatted.text;
@@ -505,12 +505,7 @@ fn formatFrameResolved(arena: Allocator, state: *const lp.State, frame: std.json
 }
 
 fn jsonNumber(value: ?std.json.Value) i64 {
-    const v = value orelse return 0;
-    return switch (v) {
-        .integer => |i| i,
-        .float => |f| @intFromFloat(f),
-        else => 0,
-    };
+    return json_value.integer(value) orelse 0;
 }
 
 test "console stack trace source-map resolution and ignoreList filtering" {
@@ -551,13 +546,11 @@ test "console stack trace source-map resolution and ignoreList filtering" {
 }
 
 pub fn pageSize(args: std.json.ObjectMap) ?usize {
-    const v = registry.numberArg(args, "pageSize") orelse return null;
-    return @intFromFloat(@max(1, v));
+    return @max(1, registry.wholeArg(usize, args, "pageSize") orelse return null);
 }
 
 pub fn pageIdx(args: std.json.ObjectMap) ?i64 {
-    const v = registry.numberArg(args, "pageIdx") orelse return null;
-    return @intFromFloat(v);
+    return registry.wholeArg(i64, args, "pageIdx");
 }
 
 pub const Shown = struct {

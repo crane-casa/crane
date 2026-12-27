@@ -206,7 +206,8 @@ fn executeThirdPartyDeveloperTool(ctx: *Context, args: std.json.ObjectMap, page:
     }
 
     const stashed_count: usize = if (exec_out.object.get("stashed")) |sv| switch (sv) {
-        .integer => |i| if (i > 0) @intCast(i) else 0,
+        // The page's own word for it: each is named in the result, once at least.
+        .integer => |i| @min(std.math.lossyCast(usize, i), raw_out.len),
         else => 0,
     } else 0;
 

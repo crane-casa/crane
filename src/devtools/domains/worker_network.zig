@@ -123,8 +123,8 @@ pub fn sessionEnded(session: *WorkerSession) void {
 /// limit, then the domain on.
 pub fn enable(session: *WorkerSession, params: N.enable.Params) !N.enable.Result {
     const state = &session.network;
-    const total: u64 = if (params.maxTotalBufferSize) |v| @intCast(@max(v, 0)) else network_resources.default_total_buffer_size;
-    const one: u64 = if (params.maxResourceBufferSize) |v| @intCast(@max(v, 0)) else network_resources.default_resource_buffer_size;
+    const total: u64 = if (params.maxTotalBufferSize) |v| std.math.lossyCast(u64, v) else network_resources.default_total_buffer_size;
+    const one: u64 = if (params.maxResourceBufferSize) |v| std.math.lossyCast(u64, v) else network_resources.default_resource_buffer_size;
     if (state.resources == null) state.resources = network_resources.NetworkResources.init(session.allocator);
     state.resources.?.setLimits(total, one);
     state.max_post_data_size = network_resources.mostPostData(params.maxPostDataSize, one);

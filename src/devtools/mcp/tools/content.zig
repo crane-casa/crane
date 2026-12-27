@@ -49,7 +49,7 @@ fn getPageMarkdown(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, respon
     const a = ctx.arena;
     const mode = registry.stringArg(args, "mode") orelse "content";
     const fit = std.mem.eql(u8, mode, "content");
-    const max_bytes: u64 = if (registry.numberArg(args, "maxBytes")) |m| @intFromFloat(@max(1, @min(m, 9.0e15))) else default_max_bytes;
+    const max_bytes: u64 = @max(1, registry.wholeArg(u64, args, "maxBytes") orelse default_max_bytes);
     const uid = registry.stringArg(args, "uid");
     const selector = registry.stringArg(args, "selector");
     var backend_node_id: ?i64 = null;
@@ -120,7 +120,7 @@ fn dumpDocument(ctx: *Context, target: *Page, params_json: []const u8, uid: ?[]c
 fn listPageLinks(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Response) anyerror!void {
     const target = page.?;
     const a = ctx.arena;
-    const max_bytes: u64 = if (registry.numberArg(args, "maxBytes")) |m| @intFromFloat(@max(1, @min(m, 9.0e15))) else default_max_bytes;
+    const max_bytes: u64 = @max(1, registry.wholeArg(u64, args, "maxBytes") orelse default_max_bytes);
     var params: std.Io.Writer.Allocating = .init(a);
     try std.json.Stringify.value(.{
         .format = "links",

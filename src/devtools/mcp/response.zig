@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const json_value = @import("json_value.zig");
 const protocol = @import("protocol.zig");
 const text_util = @import("text.zig");
 const session_mod = @import("session.zig");
@@ -339,7 +340,7 @@ fn structuredPage(arena: Allocator, session: *Session, page: *Page) !std.json.Va
 /// A JavaScript number as a JSON value: an integer when it is one (as
 /// JSON.stringify writes it), else the shortest decimal.
 pub fn jsNumber(value: f64) std.json.Value {
-    if (value == @floor(value) and @abs(value) < 9007199254740992) return .{ .integer = @intFromFloat(value) };
+    if (value == @floor(value) and @abs(value) < 9007199254740992) return .{ .integer = json_value.whole(i64, value) };
     return .{ .float = value };
 }
 
