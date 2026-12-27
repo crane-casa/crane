@@ -284,7 +284,7 @@ pub fn call_transferToImageBitmap(instance: *runtime.Instance) anyerror!*runtime
     //    previous bitmap, and with its pixels initialized to transparent
     //    black" (the context's alpha is true). The context's drawing state
     //    is not reset: only its bitmap is replaced.
-    @memset(output.pixels, 0);
+    output.clear(.transparent);
     output.origin_clean = true;
     // 5.
     return image;
