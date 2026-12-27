@@ -379,6 +379,8 @@ pub const FloatContext = struct {
     waiting_at: f64 = 0,
     /// What there was before the first of them.
     before_waiting: struct { left: Edge = .{}, right: Edge = .{}, count: usize = 0, last_top: f64 = 0 } = .{},
+    /// Null while no float has a shape: few pages have one.
+    shapes: ?*Shapes = null,
     /// Debug: how many stretches the answers so far looked at, for the tests.
     looked: Looked = if (counts_floats) 0 else {},
 
@@ -394,8 +396,41 @@ pub const FloatContext = struct {
         self.waiting_at = 0;
         self.before_waiting.left.stretches = .empty;
         self.before_waiting.right.stretches = .empty;
+        self.shapes = null;
         if (counts_floats) self.looked = 0;
     }
+
+    /// The floats whose shape the lines go around, instead of their margin boxes, which are the edges of everything else (CSS Shapes 1 2).
+    const Shapes = struct {
+        /// The other floats.
+        left: Edge = .{},
+        right: Edge = .{},
+        list: std.ArrayList(Shaped) = .empty,
+        /// Of those that there were before the first one waited.
+        before_waiting: struct { left: Edge = .{}, right: Edge = .{}, count: usize = 0 } = .{},
+
+        fn destroy(self: *Shapes, allocator: Allocator) void {
+            for ([_]*Edge{ &self.left, &self.right, &self.before_waiting.left, &self.before_waiting.right }) |edge| edge.stretches.deinit(allocator);
+            self.list.deinit(allocator);
+            allocator.destroy(self);
+        }
+    };
+
+    /// One whose margin box is at `x` and `y`. The rows are the pass's.
+    const Shaped = struct {
+        side: Side,
+        x: f64,
+        y: f64,
+        rows: []const platform.ShapeRow,
+
+        /// The rows between `y0` and `y1`.
+        fn between(self: *const Shaped, y0: f64, y1: f64) []const platform.ShapeRow {
+            const count: f64 = @floatFromInt(self.rows.len);
+            const from = std.math.clamp(@floor(y0 - self.y + rounding(y0)), 0, count);
+            const to = std.math.clamp(@ceil(y1 - self.y - rounding(y1)), from, count);
+            return self.rows[@intFromFloat(from)..@intFromFloat(to)];
+        }
+    };
 
     pub const Side = enum { left, right };
 
@@ -408,6 +443,7 @@ pub const FloatContext = struct {
         height: f64,
         left_edge: f64,
         right_edge: f64,
+        shape: ?[]const platform.ShapeRow,
     };
 
     /// One side's floats.
@@ -491,6 +527,7 @@ pub const FloatContext = struct {
         self.right.stretches.deinit(allocator);
         self.before_waiting.left.stretches.deinit(allocator);
         self.before_waiting.right.stretches.deinit(allocator);
+        if (self.shapes) |shapes| shapes.destroy(allocator);
         self.waiting.deinit(allocator);
     }
 
@@ -501,6 +538,11 @@ pub const FloatContext = struct {
             try self.before_waiting.right.copyFrom(allocator, &self.right);
             self.before_waiting.count = self.count;
             self.before_waiting.last_top = self.last_top;
+            if (self.shapes) |shapes| {
+                try shapes.before_waiting.left.copyFrom(allocator, &shapes.left);
+                try shapes.before_waiting.right.copyFrom(allocator, &shapes.right);
+                shapes.before_waiting.count = shapes.list.items.len;
+            }
         }
         self.waiting_at = top_edge;
         try self.waiting.append(allocator, float);
@@ -509,7 +551,7 @@ pub const FloatContext = struct {
 
     fn placeAtTop(self: *FloatContext, allocator: Allocator, float: Waiting) Allocator.Error!struct { f64, f64 } {
         const y_min = @max(self.waiting_at, self.clearance(float.clear) orelse self.waiting_at);
-        return self.place(allocator, float.side, float.width, float.height, y_min, float.left_edge, float.right_edge);
+        return self.placeShaped(allocator, float.side, float.width, float.height, y_min, float.left_edge, float.right_edge, float.shape);
     }
 
     /// The top that the waiting floats are at is `top_edge` now: those with none
@@ -520,6 +562,13 @@ pub const FloatContext = struct {
         try self.right.copyFrom(allocator, &self.before_waiting.right);
         self.count = self.before_waiting.count;
         self.last_top = self.before_waiting.last_top;
+        if (self.shapes) |shapes| {
+            // (Where the first of them all waits, the others are as they are without it: nothing is kept for that.)
+            const none = shapes.before_waiting.count == 0;
+            try shapes.left.copyFrom(allocator, if (none) &self.left else &shapes.before_waiting.left);
+            try shapes.right.copyFrom(allocator, if (none) &self.right else &shapes.before_waiting.right);
+            shapes.list.shrinkRetainingCapacity(shapes.before_waiting.count);
+        }
         self.waiting_at = top_edge;
         for (self.waiting.items) |float| {
             const x, const y = try self.placeAtTop(allocator, float);
@@ -547,10 +596,26 @@ pub const FloatContext = struct {
         return .{ @max(left_edge, l), @min(right_edge, -r) };
     }
 
+    /// The same for a line, which goes around the shape of a float that has one.
+    pub fn lineBand(self: *const FloatContext, y0: f64, y1: f64, left_edge: f64, right_edge: f64) struct { f64, f64 } {
+        const shapes = self.shapes orelse return self.band(y0, y1, left_edge, right_edge);
+        var l = @max(left_edge, shapes.left.innermost(self, y0, y1) orelse left_edge);
+        var r = @min(right_edge, -(shapes.right.innermost(self, y0, y1) orelse -right_edge));
+        for (shapes.list.items) |*one| for (one.between(y0, y1)) |row| {
+            if (row.right <= row.left) continue;
+            if (one.side == .left) l = @max(l, one.x + row.right) else r = @min(r, one.x + row.left);
+        };
+        return .{ l, r };
+    }
+
     /// CSS 2 9.5.1: a float of margin box `w` x `h` placed as high as it
     /// can be (no higher than `y_min` nor an earlier float's top), then as
     /// far to its side as it can, below the floats it does not fit beside.
     pub fn place(self: *FloatContext, allocator: Allocator, side: Side, w: f64, h: f64, y_min: f64, left_edge: f64, right_edge: f64) Allocator.Error!struct { f64, f64 } {
+        return self.placeShaped(allocator, side, w, h, y_min, left_edge, right_edge, null);
+    }
+
+    fn placeShaped(self: *FloatContext, allocator: Allocator, side: Side, w: f64, h: f64, y_min: f64, left_edge: f64, right_edge: f64, shape: ?[]const platform.ShapeRow) Allocator.Error!struct { f64, f64 } {
         var y = @max(y_min, self.last_top);
         var x: f64 = undefined;
         while (true) {
@@ -569,7 +634,24 @@ pub const FloatContext = struct {
         };
         // One with no width takes no room from a line (Blink and Gecko leave
         // it out of theirs too); where the next may begin, it says.
-        if (w > 0 and h > 0) try edge.add(allocator, self, y, y + h, if (side == .left) x + w else -x);
+        if (w > 0 and h > 0) {
+            if (shape) |rows| {
+                const shapes = self.shapes orelse made: {
+                    const own = try allocator.create(Shapes);
+                    own.* = .{};
+                    self.shapes = own;
+                    try own.left.copyFrom(allocator, &self.left);
+                    try own.right.copyFrom(allocator, &self.right);
+                    break :made own;
+                };
+                try shapes.list.append(allocator, .{ .side = side, .x = x, .y = y, .rows = rows });
+            } else if (self.shapes) |shapes| {
+                const other = if (side == .left) &shapes.left else &shapes.right;
+                try other.add(allocator, self, y, y + h, if (side == .left) x + w else -x);
+                other.bottom = @max(other.bottom orelse y + h, y + h);
+            }
+            try edge.add(allocator, self, y, y + h, if (side == .left) x + w else -x);
+        }
         // (9.5.2: what clears it is below its "bottom outer edge", which is above its top one where a negative margin makes it less than nothing high. So
         // it is in Safari; in Chrome and Firefox such a one ends where it begins.)
         edge.bottom = @max(edge.bottom orelse y + h, y + h);
@@ -582,8 +664,25 @@ pub const FloatContext = struct {
     /// is more room; null when no float is beside it. It is below `y` by more
     /// than a `rounding`.
     pub fn widerBelow(self: *const FloatContext, y: f64) ?f64 {
+        return self.widerBeside(&self.left, &self.right, y);
+    }
+
+    /// The same for a line: beside a shape there may be more room in its next row.
+    pub fn widerForLines(self: *const FloatContext, y: f64) ?f64 {
+        const shapes = self.shapes orelse return self.widerBelow(y);
+        var next = self.widerBeside(&shapes.left, &shapes.right, y);
+        for (shapes.list.items) |*one| {
+            const row = @floor(y - one.y + rounding(y)) + 1;
+            const last: f64 = @floatFromInt(one.rows.len);
+            // (A line at its top or above it may reach down to where it is wider.)
+            if (row <= last) next = @min(next orelse std.math.inf(f64), one.y + @max(row, 1));
+        }
+        return next;
+    }
+
+    fn widerBeside(self: *const FloatContext, left_side: *const Edge, right_side: *const Edge, y: f64) ?f64 {
         var next: ?f64 = null;
-        for ([_]*const Edge{ &self.left, &self.right }) |edge| {
+        for ([_]*const Edge{ left_side, right_side }) |edge| {
             const index = edge.at(y);
             self.look(1);
             if (index < edge.stretches.items.len) next = @min(next orelse edge.stretches.items[index].y1, edge.stretches.items[index].y1);
@@ -2675,16 +2774,17 @@ noinline fn floatPlaced(ctx: *Context, child: Index, available: *const Available
     const w = f.width + f.margin[left] + f.margin[right];
     const h = f.height + f.margin[top] + f.margin[bottom];
     const side: FloatContext.Side = if (f.out_of_flow == .float_left) .left else .right;
+    const shape = if (f.style.float_shape != 0 and available.floats != null and w > 0 and h > 0) try shapeOf(ctx, f, available.width) else null;
     if (available.floats) |floats| {
         const x, const y = placed: {
-            if (at_top and static_y == 0) break :placed try floats.wait(ctx.allocator, .{ .box = child, .side = side, .clear = f.style.clear, .width = w, .height = h, .left_edge = available.bfc_x, .right_edge = available.bfc_x + available.width }, available.bfc_y);
+            if (at_top and static_y == 0) break :placed try floats.wait(ctx.allocator, .{ .box = child, .side = side, .clear = f.style.clear, .width = w, .height = h, .left_edge = available.bfc_x, .right_edge = available.bfc_x + available.width, .shape = shape }, available.bfc_y);
             // Those that waited are above what this one is beside.
             floats.settle();
             // A float's own clear keeps it below the floats it clears (CSS 2
             // 9.5.1 rule 10).
             var y_min = available.bfc_y + static_y;
             if (floats.clearance(f.style.clear)) |bottom_edge| y_min = @max(y_min, bottom_edge);
-            break :placed try floats.place(ctx.allocator, side, w, h, y_min, available.bfc_x, available.bfc_x + available.width);
+            break :placed try floats.placeShaped(ctx.allocator, side, w, h, y_min, available.bfc_x, available.bfc_x + available.width, shape);
         };
         f.x = x - available.bfc_x + f.margin[left];
         f.y = y - available.bfc_y + f.margin[top];
@@ -2692,6 +2792,19 @@ noinline fn floatPlaced(ctx: *Context, child: Index, available: *const Available
         f.y = static_y + f.margin[top];
         f.x = if (side == .left) f.margin[left] else available.width - f.width - f.margin[right];
     }
+}
+
+/// What the lines beside float `f` go around (CSS Shapes 1); null: its margin box.
+noinline fn shapeOf(ctx: *Context, f: *const Box, width: f64) Allocator.Error!?[]const platform.ShapeRow {
+    const border = f.border();
+    const padding: platform.Rect = .{ .x = border[left], .y = border[top], .width = f.width - border[left] - border[right], .height = f.height - border[top] - border[bottom] };
+    return ctx.reader.floatShape(f.node, &.{
+        .width = f.width,
+        .height = f.height,
+        .margin = .{ .x = -f.margin[left], .y = -f.margin[top], .width = f.width + f.margin[left] + f.margin[right], .height = f.height + f.margin[top] + f.margin[bottom] },
+        .padding = padding,
+        .content = .{ .x = padding.x + f.padding[left], .y = padding.y + f.padding[top], .width = @max(0, padding.width - f.padding[left] - f.padding[right]), .height = @max(0, padding.height - f.padding[top] - f.padding[bottom]) },
+    }, width);
 }
 
 fn hasOnlyInlineChildren(tree: *const Tree, index: Index) bool {

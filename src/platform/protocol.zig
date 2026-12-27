@@ -2430,6 +2430,8 @@ pub const LayoutStyle = extern struct {
     /// It has a clip path: what that leaves out of the box, and of all that is in it,
     /// is neither seen nor hit (LayoutSource.clipPathAt). No layout reads it.
     clip_path: bool = false,
+    /// Of a float: another number for another shape that lines go around (LayoutSource.floatShape). 0: its margin box.
+    float_shape: u32 = 0,
     /// How many lines of its block formatting context a line-clamp container shows
     /// (CSS Overflow 4 5.2, 5.3.1): what comes after them is cut off. `maxInt` for
     /// one that names no number, 0 for a box that is none.
@@ -2996,6 +2998,12 @@ pub const LayoutSource = extern struct {
     /// for a layout, and no report says that a path is another. Optional: nothing is
     /// clipped so.
     clipPathAt: ?*const fn (context: ?*anyopaque, node: LayoutNode, boxes: *const ClipBoxes, x: f64, y: f64) callconv(.c) ClipPathAt = null,
+    /// What the lines beside the float `node`, one with a `LayoutStyle.float_shape`, go around (CSS Shapes 1 2): how far the shape reaches in each row of a
+    /// pixel, from the top of the margin box down, in pixels from that box's left edge, its `shape-margin` included and nothing outside of that box. The count of the
+    /// rows, as `children` has it. `width` is that of the containing block.
+    ///
+    /// Asked for a layout, once the float has its size. That it is another one says the style. Optional: every line goes around the margin box.
+    floatShape: ?*const fn (context: ?*anyopaque, node: LayoutNode, boxes: *const ClipBoxes, width: f64, out: [*]ShapeRow, capacity: u32) callconv(.c) u32 = null,
     /// The foreignObject elements that the drawing of `svg`, an svg element with a box,
     /// shows, in the order that it paints them in (SVG 2 12.1; GitHub #1117): the count,
     /// as `children` has it. Each is a block container in the box of `svg`, with the
@@ -3188,6 +3196,9 @@ pub const ForeignBox = extern struct {
 /// The boxes of an element from the corner of its border box, which is as large as
 /// `width` and `height` say (LayoutSource.clipPathAt).
 pub const ClipBoxes = extern struct { width: f64, height: f64, margin: Rect, padding: Rect, content: Rect };
+
+/// A row of a float's shape (LayoutSource.floatShape): from where to where it is. Nothing of it is in one whose `right` is not after its `left`.
+pub const ShapeRow = extern struct { left: f32, right: f32 };
 
 /// What a clip path has at a point (LayoutSource.clipPathAt). The last four: it is that
 /// edge of the box "including any corner shaping" (CSS Masking 1 5.1), which the

@@ -1740,6 +1740,8 @@ const Pass = struct {
         if (box.replaced == .image and ((old.width.kind == .auto) != (new.width.kind == .auto) or (old.height.kind == .auto) != (new.height.kind == .auto))) return true;
         if (!std.meta.eql(old.display, new.display)) return true;
         if (old.position != new.position or old.float != new.float or old.top_layer != new.top_layer) return true;
+        // (What is laid out again for it is beside it.)
+        if (old.float_shape != new.float_shape) return true;
         if (old.content_visibility_hidden != new.content_visibility_hidden) return true;
         // What the fixed boxes in it are placed in (box_tree.OutOfFlow).
         if (old.layout_containment != new.layout_containment or old.paint_containment != new.paint_containment) return true;

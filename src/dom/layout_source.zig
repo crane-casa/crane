@@ -73,6 +73,7 @@ const embedded_rendering = @import("embedded_rendering.zig");
 const svg_lengths = @import("svg_lengths.zig");
 const svg_reflection = @import("svg_reflection.zig");
 const svg_values = @import("svg_values.zig");
+const float_shapes = @import("float_shapes.zig");
 const generated_text = @import("style/generated_text.zig");
 const generated_pictures = @import("style/generated_pictures.zig");
 const svg_geometry = @import("svg_geometry.zig");
@@ -402,6 +403,7 @@ pub const Source = struct {
             .transform = boxTransforms,
             .corners = boxCorners,
             .clipPathAt = clipPathAt,
+            .floatShape = floatShape,
             .foreignObjects = foreignObjects,
             .paint = paintBox,
             .textLook = textLook,
@@ -1796,6 +1798,22 @@ fn skipsNothing(out: *LayoutStyle) void {
     out.layout_containment = false;
 }
 
+/// What the lines beside the float `id` go around (LayoutSource.floatShape; CSS Shapes 1).
+fn floatShape(context: ?*anyopaque, id: LayoutNode, boxes: *const platform.ClipBoxes, width: f64, out: [*]platform.ShapeRow, capacity: u32) callconv(.c) u32 {
+    const source = sourceOf(context);
+    const resolved = source.resolveRead(id) orelse return 0;
+    const held = ((if (resolved.pseudo == .none) source.heldStyleOf(id, resolved.node) else source.readStyleOf(resolved.node, pseudoName(resolved.pseudo))) catch {
+        noteOutOfMemory(source);
+        return 0;
+    }) orelse return 0;
+    defer held.release();
+    const count = float_shapes.rowsOf(source.allocator, held.style, boxes, width, out[0..capacity]) catch {
+        noteOutOfMemory(source);
+        return 0;
+    };
+    return @intCast(count orelse 0);
+}
+
 /// What the clip path of `id`'s box has at a point (LayoutSource.clipPathAt; CSS Masking 1 5).
 fn clipPathAt(context: ?*anyopaque, id: LayoutNode, boxes: *const platform.ClipBoxes, x: f64, y: f64) callconv(.c) platform.ClipPathAt {
     const source = sourceOf(context);
@@ -2450,6 +2468,7 @@ pub const layout_longhands = [_]Longhand{
     .column_count,         .column_width,        .column_fill,             .column_span,
     .break_before,         .break_after,         .break_inside,            .orphans,
     .widows,               .font_size_adjust,    .text_align_last,         .text_wrap_style,
+    .shape_outside,        .shape_margin,
 } ++ longhands_of_own_fonts;
 
 /// What a font of the page's own goes by, beside what every text does (style/layout_fonts.zig).
@@ -2802,6 +2821,7 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         .both => .both,
         else => .none,
     };
+    if (out.float != .none and computed.get(.shape_outside) != .keyword) out.float_shape = try float_shapes.numberOf(calculations.allocator, style_values);
     if (computed.display().clamps_lines) out.line_clamp = mostLines(computed.get(.max_lines));
     out.box_sizing = if (computed.keyword(.box_sizing) == .border_box) .border_box else .content_box;
     out.width = try calculations.size(computed.get(.width));

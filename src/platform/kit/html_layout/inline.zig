@@ -1085,7 +1085,7 @@ const Breaker = struct {
     /// none is.
     fn below(self: *const Breaker, y: f64) ?f64 {
         const floats = self.available.floats orelse return null;
-        return block.goingDown(y, (floats.widerBelow(self.available.bfc_y + y) orelse return null) - self.available.bfc_y);
+        return block.goingDown(y, (floats.widerForLines(self.available.bfc_y + y) orelse return null) - self.available.bfc_y);
     }
 
     /// Since the last word or image on the line: an inline box began, with an edge there. The line needs room for that with what is before it,
@@ -1985,7 +1985,7 @@ fn bandAt(available: block.Available, width: f64, height: f64, y: f64, from_righ
     if (floats.count == 0) return .{ 0, width };
     const x0 = available.bfc_x;
     const y0 = available.bfc_y + y;
-    const l, const r = floats.band(y0, y0 + @max(height, 1), x0, x0 + width);
+    const l, const r = floats.lineBand(y0, y0 + @max(height, 1), x0, x0 + width);
     return if (from_right) .{ @min(l, r) - x0, r - x0 } else .{ l - x0, @max(l, r) - x0 };
 }
 
