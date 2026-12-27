@@ -11,7 +11,7 @@ The release's optimizer is told how often each block of Crane's own code runs wh
 
 Each group counts for as much as any other, and in a group each process for as much as any other, however long it runs.
 
-On Linux each page of `own` is opened once more, and so is each session of `agent`, to see which functions run at all: the release program has them in front of the rest of its code, those that run until it rests first (GitHub #1704).
+On Linux each page of `own` is opened once more, and so is each session of `agent`, to see which functions run at all. Before them the program is started with nothing, with a first small page that the recorder writes, and with a client that opens a page, goes to that one, reads and clicks in it, and closes it. The release program has what ran in front of the rest of its code, in that order, and of what the pages ran first what most of them did (GitHub #1704, #1868).
 
 ## Rules
 
