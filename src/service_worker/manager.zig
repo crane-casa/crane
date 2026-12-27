@@ -1047,7 +1047,7 @@ pub const Manager = struct {
         dispatch: *FetchDispatch,
     };
 
-    const BlockedThread = struct {
+    pub const BlockedThread = struct {
         /// BORROWED (each snapshot's realm holds its sink).
         sink: *TaskSink,
         /// How many blocking waits on that thread are under way (nested
@@ -1060,9 +1060,32 @@ pub const Manager = struct {
             data: WindowData,
         };
 
-        fn deinit(self: *BlockedThread, allocator: Allocator) void {
+        /// Of `windows`, the window clients whose realms run on this thread,
+        /// read now. (An environment of a loop ends only on its thread, so
+        /// each endpoint is there for the read, with no lock.)
+        pub fn of(allocator: Allocator, sink: *TaskSink, windows: []const Window) BlockedThread {
+            var self: BlockedThread = .{ .sink = sink };
+            for (windows) |window| {
+                const data = window.endpoint.window_data_now(window.endpoint, allocator) orelse continue;
+                self.snapshots.append(allocator, .{ .environment = window.id, .data = data }) catch {
+                    var lost = data;
+                    lost.deinit(allocator);
+                };
+            }
+            return self;
+        }
+
+        pub const Window = struct { id: u64, endpoint: *Endpoint };
+
+        pub fn deinit(self: *BlockedThread, allocator: Allocator) void {
             for (self.snapshots.items) |*snapshot| snapshot.data.deinit(allocator);
             self.snapshots.deinit(allocator);
+        }
+
+        /// The window data of `id`, if that is one of its.
+        pub fn dataOf(self: *const BlockedThread, id: u64) ?*const WindowData {
+            for (self.snapshots.items) |*snapshot| if (snapshot.environment == id) return &snapshot.data;
+            return null;
         }
     };
 
@@ -2690,8 +2713,7 @@ pub const Manager = struct {
     fn beforeBlockingWait(context: *anyopaque, environment_id: u64) void {
         const self: *Manager = @ptrCast(@alignCast(context));
         if (environment_id == 0) return;
-        const Window = struct { id: u64, endpoint: *Endpoint };
-        var windows: std.ArrayListUnmanaged(Window) = .empty;
+        var windows: std.ArrayListUnmanaged(BlockedThread.Window) = .empty;
         defer windows.deinit(self.allocator);
         const sink = blk: {
             self.lock();
@@ -2710,16 +2732,8 @@ pub const Manager = struct {
             }
             break :blk own;
         };
-        // On this thread, outside the lock: an environment of this loop ends
-        // only on this thread, so each endpoint is there for the read.
-        var thread: BlockedThread = .{ .sink = sink };
-        for (windows.items) |window| {
-            const data = window.endpoint.window_data_now(window.endpoint, self.allocator) orelse continue;
-            thread.snapshots.append(self.allocator, .{ .environment = window.id, .data = data }) catch {
-                var lost = data;
-                lost.deinit(self.allocator);
-            };
-        }
+        // On this thread, outside the lock.
+        var thread: BlockedThread = .of(self.allocator, sink, windows.items);
         self.lock();
         defer self.unlock();
         self.blocked.append(self.allocator, thread) catch {
@@ -2751,9 +2765,7 @@ pub const Manager = struct {
     /// The snapshot of a blocked thread's window client `id`, if any.
     /// Locked.
     fn blockedWindowData(self: *Manager, id: u64) ?*const WindowData {
-        for (self.blocked.items) |*thread| {
-            for (thread.snapshots.items) |*snapshot| if (snapshot.environment == id) return &snapshot.data;
-        }
+        for (self.blocked.items) |*thread| if (thread.dataOf(id)) |data| return data;
         return null;
     }
 
@@ -2765,9 +2777,7 @@ pub const Manager = struct {
             const query = self.client_queries.items[index];
             for (query.slots, 0..) |slot, slot_index| {
                 if (slot.answered) continue;
-                const data = for (thread.snapshots.items) |*snapshot| {
-                    if (snapshot.environment == slot.environment) break &snapshot.data;
-                } else continue;
+                const data = thread.dataOf(slot.environment) orelse continue;
                 const copy = data.clone(self.allocator) catch continue;
                 const before = self.client_queries.items.len;
                 self.queryAnswered(query, slot_index, copy);

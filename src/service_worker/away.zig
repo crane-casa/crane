@@ -96,6 +96,10 @@ pub const ServiceWorkerChannel = struct {
     /// What the answers to their fetches said of its reserved clients, by their numbers.
     reserved: std.AutoArrayHashMapUnmanaged(Number, Reserved) = .empty,
     last: Number = 0,
+    /// The threads that stand still in a fetch, and the window data of theirs that a service worker's matchAll() or get() can have meanwhile.
+    blocked: std.ArrayListUnmanaged(Manager.BlockedThread) = .empty,
+    /// The window data that the browser wants, and has not.
+    wanted: std.ArrayListUnmanaged(struct { environment: Number, query: u64, slot: usize }) = .empty,
     // --------------------------------------------------------------------------
     fetches: Fetches,
 
@@ -143,6 +147,9 @@ pub const ServiceWorkerChannel = struct {
         self.reserved.deinit(self.allocator);
         for (self.environments.values()) |here| here.destroy(self.allocator);
         self.environments.deinit(self.allocator);
+        for (self.blocked.items) |*thread| thread.deinit(self.memory);
+        self.blocked.deinit(self.allocator);
+        self.wanted.deinit(self.allocator);
         self.allocator.destroy(self);
     }
 
@@ -489,9 +496,17 @@ pub const ServiceWorkerChannel = struct {
 
     /// `Manager.windowDataFound`. Taken.
     pub fn windowDataFound(self: *ServiceWorkerChannel, query: u64, slot: usize, data: ?WindowData) void {
-        self.tell(.{ .window_data = .{ .query = query, .slot = slot, .data = data } });
         var said = data;
-        if (said) |*its| its.deinit(self.memory);
+        defer if (said) |*its| its.deinit(self.memory);
+        {
+            lock(&self.mutex);
+            defer unlock(&self.mutex);
+            const at = for (self.wanted.items, 0..) |its, i| {
+                if (its.query == query and its.slot == slot) break i;
+            } else return;
+            _ = self.wanted.swapRemove(at);
+        }
+        self.tell(.{ .window_data = .{ .query = query, .slot = slot, .data = data } });
     }
 
     pub fn navigateEnded(self: *ServiceWorkerChannel, id: u64) void {
@@ -578,9 +593,71 @@ pub const ServiceWorkerChannel = struct {
 
     // -- A thread that stands still in a fetch (`Manager.beforeBlockingWait`)
 
-    pub fn beforeBlockingWait(_: *anyopaque, _: u64) void {}
+    pub fn beforeBlockingWait(context: *anyopaque, number: u64) void {
+        const manager: *Manager = @ptrCast(@alignCast(context));
+        const self = manager.away.?;
+        var windows: std.ArrayListUnmanaged(Manager.BlockedThread.Window) = .empty;
+        defer windows.deinit(self.allocator);
+        const sink = sink: {
+            lock(&self.mutex);
+            defer unlock(&self.mutex);
+            const sink = (self.environments.get(number) orelse return).endpoint.sink.?;
+            for (self.blocked.items) |*thread| if (thread.sink == sink) {
+                thread.depth += 1;
+                return;
+            };
+            for (self.environments.keys(), self.environments.values()) |its, here| {
+                if (here.kind == .window and here.endpoint.sink == sink) windows.append(self.allocator, .{ .id = its, .endpoint = here.endpoint }) catch return;
+            }
+            break :sink sink;
+        };
+        var thread: Manager.BlockedThread = .of(self.memory, sink, windows.items);
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        self.blocked.append(self.allocator, thread) catch return thread.deinit(self.memory);
+        // What was wanted of its windows meanwhile.
+        var i: usize = self.wanted.items.len;
+        while (i > 0) {
+            i -= 1;
+            const its = self.wanted.items[i];
+            const data = thread.dataOf(its.environment) orelse continue;
+            _ = self.wanted.swapRemove(i);
+            self.tell(.{ .window_data = .{ .query = its.query, .slot = its.slot, .data = data.* } });
+        }
+    }
 
-    pub fn afterBlockingWait(_: *anyopaque, _: u64) void {}
+    pub fn afterBlockingWait(context: *anyopaque, number: u64) void {
+        const manager: *Manager = @ptrCast(@alignCast(context));
+        const self = manager.away.?;
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        const sink = (self.environments.get(number) orelse return).endpoint.sink.?;
+        for (self.blocked.items, 0..) |*thread, i| {
+            if (thread.sink != sink) continue;
+            thread.depth -= 1;
+            if (thread.depth > 0) return;
+            thread.deinit(self.memory);
+            _ = self.blocked.swapRemove(i);
+            return;
+        }
+    }
+
+    /// The window data of the client `number` are wanted: a task of its realm's loop finds them, unless its thread stands still.
+    fn findWindowData(self: *ServiceWorkerChannel, manager: *Manager, number: Number, query: u64, slot: usize) Allocator.Error!void {
+        const sink = sink: {
+            lock(&self.mutex);
+            defer unlock(&self.mutex);
+            const data = for (self.blocked.items) |*thread| {
+                if (thread.dataOf(number)) |data| break data;
+            } else null;
+            const here = self.environments.get(number);
+            if (data != null or here == null) return self.tell(.{ .window_data = .{ .query = query, .slot = slot, .data = if (data) |its| its.* else null } });
+            try self.wanted.append(self.allocator, .{ .environment = number, .query = query, .slot = slot });
+            break :sink here.?.endpoint.sink.?.retain();
+        };
+        defer sink.release();
+        try manager_mod.WindowDataTask.post(manager, number, sink, query, slot);
+    }
 
     // ------------------------------------------------------------------
     // Hearing: the channel's thread
@@ -612,16 +689,7 @@ pub const ServiceWorkerChannel = struct {
                 const known: ?Controller = if (its.controller) |*controller| try controller.clone(self.allocator) else null;
                 self.controlled(manager.?, its.environment, known);
             },
-            .window_data => |its| {
-                const sink = sink: {
-                    lock(&self.mutex);
-                    defer unlock(&self.mutex);
-                    const here = self.environments.get(its.environment) orelse break :sink null;
-                    break :sink here.endpoint.sink.?.retain();
-                } orelse return self.windowDataFound(its.query, its.slot, null);
-                defer sink.release();
-                try manager_mod.WindowDataTask.post(manager.?, its.environment, sink, its.query, its.slot);
-            },
+            .window_data => |its| try self.findWindowData(manager.?, its.environment, its.query, its.slot),
             .start => |*start| try manager.?.startHere(start),
             .terminate => |worker| manager.?.terminateHere(worker),
             .lifecycle => |its| manager.?.dispatchHere(its.worker, its.event, its.op),
