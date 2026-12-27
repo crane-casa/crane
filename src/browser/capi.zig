@@ -315,6 +315,8 @@ fn statusOf(err: anyerror) Status {
         // A second live Browser on a profile directory (Browser.init's
         // profile lock).
         error.ProfileInUse => .profile_in_use,
+        // One that a newer Crane used, in a form that this one does not know.
+        error.ProfileTooNew => .profile_too_new,
         // crane_tab_close: the page's beforeunload prompt was answered
         // "stay" (Browser.closeTab). Until GitHub #538 it fell to internal.
         error.CloseCanceled => .close_canceled,

@@ -45,6 +45,8 @@
 //!   and sync'd"); the jar would drop them at its first garbage collection,
 //!   and no page could see them in between, so the sweep is that deletion
 //!   made at once.
+//! - A cookie for a whole domain that is a public suffix now is loaded and kept,
+//!   and sent to nobody (`Cookie.of_a_suffix`; GitHub #1627).
 //! - A failed commit is logged; its operations are dropped (DoCommit
 //!   records the error and carries on) and the jar keeps its cookies.
 //!
@@ -72,6 +74,7 @@ const PartitionKey = cookie_mod.PartitionKey;
 const Priority = cookie_mod.Priority;
 const SourceScheme = cookie_mod.SourceScheme;
 const CookieJar = @import("jar.zig").CookieJar;
+const domain_matching = @import("domain_matching.zig");
 
 const log = std.log.scoped(.cookie_persistence);
 
@@ -193,6 +196,12 @@ pub const CookiePersistence = struct {
                     continue;
                 }
                 cookie.persisted_access_time = cookie.last_access_time;
+                if (!cookie.host_only) if (cookie.domain) |domain| {
+                    cookie.of_a_suffix = domain_matching.isPublicSuffix(self.allocator, domain) catch |err| {
+                        cookie.deinit();
+                        return err;
+                    };
+                };
                 self.jar.cookies.append(self.jar.allocator, cookie) catch |err| {
                     cookie.deinit();
                     return err;
@@ -788,6 +797,102 @@ test "a cookie commit is written on the storage sequence, never on the thread th
     held.gate.set();
     sequence.barrier();
     try testing.expectEqual(@as(usize, 1), try countCookieRecords(browser));
+}
+
+/// A cookie as a profile has it: `domain` with every host below it, or for that host alone.
+fn storedCookie(name: []const u8, domain: []const u8, host_only: bool, secure: bool) !Cookie {
+    var cookie = try testCookie(name, "1", 3_600_000);
+    errdefer cookie.deinit();
+    try cookie.setDomain(domain);
+    cookie.host_only = host_only;
+    cookie.secure = secure;
+    return cookie;
+}
+
+/// The names of the cookies that a request to `host` is given, joined.
+fn sentTo(jar: *CookieJar, host: []const u8) ![]u8 {
+    var cookies = try jar.retrieve(.{ .host = host, .is_http = true, .is_secure = true });
+    defer {
+        for (cookies.items) |*cookie| cookie.deinit();
+        cookies.deinit(jar.allocator);
+    }
+    var names: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer names.deinit(std.testing.allocator);
+    for (cookies.items) |cookie| {
+        if (names.items.len != 0) try names.append(std.testing.allocator, ' ');
+        try names.appendSlice(std.testing.allocator, cookie.name);
+    }
+    return names.toOwnedSlice(std.testing.allocator);
+}
+
+fn expectSent(jar: *CookieJar, host: []const u8, names: []const u8) !void {
+    const sent = try sentTo(jar, host);
+    defer std.testing.allocator.free(sent);
+    errdefer std.debug.print("to {s}: {s}\n", .{ host, sent });
+    try std.testing.expectEqualStrings(names, sent);
+}
+
+test "a cookie of a profile whose whole domain is a public suffix now is sent to nobody, and kept (GitHub #1627)" {
+    const testing = std.testing;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(base);
+    const directory = try std.fs.path.join(testing.allocator, &.{ base, "profile" });
+    defer testing.allocator.free(directory);
+    // As a Crane wrote them whose list had no rule for abyme.dev: one of its
+    // customers set the first for all the others.
+    {
+        const browser = try platform.createBrowserPlatform(testing.allocator, &.{ .profile_dir = platform.Str.from(directory) }, no_events);
+        defer platform.destroyBrowserPlatform(browser);
+        var jar = CookieJar.init(testing.allocator);
+        defer jar.deinit();
+        var sequence = storage.StorageSequence.init(testing.allocator);
+        defer sequence.deinit();
+        try sequence.start();
+        try jar.attachProfile(browser, null, &sequence);
+        for ([_]struct { []const u8, []const u8, bool }{
+            .{ "everybodys", "abyme.dev", false },
+            .{ "own", "shop.abyme.dev", true },
+            .{ "below", "shop.abyme.dev", false },
+            .{ "suffixs-own", "abyme.dev", true },
+            .{ "elsewhere", "example.com", false },
+        }, 0..) |made, i| {
+            var cookie = try storedCookie(made[0], made[1], made[2], true);
+            defer cookie.deinit();
+            // One after the other, which is the order that they are sent in.
+            cookie.creation_time += @intCast(i);
+            try jar.store(cookie);
+        }
+        jar.flush();
+    }
+    // Twice: what a Browser leaves is what the next one finds.
+    for (0..2) |_| {
+        const browser = try platform.createBrowserPlatform(testing.allocator, &.{ .profile_dir = platform.Str.from(directory) }, no_events);
+        defer platform.destroyBrowserPlatform(browser);
+        var jar = CookieJar.init(testing.allocator);
+        defer jar.deinit();
+        var sequence = storage.StorageSequence.init(testing.allocator);
+        defer sequence.deinit();
+        try sequence.start();
+        try jar.attachProfile(browser, null, &sequence);
+        try expectSent(&jar, "shop.abyme.dev", "own below");
+        try expectSent(&jar, "www.shop.abyme.dev", "below");
+        try expectSent(&jar, "other.abyme.dev", "");
+        // Not to the suffix's own host either: any customer may have set it.
+        try expectSent(&jar, "abyme.dev", "suffixs-own");
+        try expectSent(&jar, "www.example.com", "elsewhere");
+        try testing.expectEqual(@as(usize, 5), jar.count());
+        // Nor does it hold up a cookie of its name that a page of http sets.
+        const http = @import("http_integration.zig");
+        try testing.expectEqual(http.StoreResult.stored, try http.parseAndStoreCookie(testing.allocator, &jar, "everybodys=mine", "/", .{ .is_secure = false, .host = "plain.abyme.dev", .http_only_allowed = true }));
+        try testing.expect(!http.hasCookiesForHost(&jar, "third.abyme.dev"));
+        jar.flush();
+    }
+    const browser = try platform.createBrowserPlatform(testing.allocator, &.{ .profile_dir = platform.Str.from(directory) }, no_events);
+    defer platform.destroyBrowserPlatform(browser);
+    // The session cookie of the http page was never written.
+    try testing.expectEqual(@as(usize, 5), try countCookieRecords(browser));
 }
 
 /// A profile's commit timer whose time the test moves.

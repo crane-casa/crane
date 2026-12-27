@@ -4230,6 +4230,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "release_sentry", .module = b.createModule(.{ .root_source_file = b.path("tools/release/sentry.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_notes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/notes.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_changes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/changes.zig"), .target = target, .optimize = optimize }) },
+            .{ .name = "release_suffix_age", .module = b.createModule(.{ .root_source_file = b.path("tools/release/suffix_age.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_scan", .module = b.createModule(.{ .root_source_file = b.path("tools/release/scan.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_panic_sites", .module = b.createModule(.{ .root_source_file = b.path("tools/release/panic_sites.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_signing", .module = b.createModule(.{ .root_source_file = b.path("tools/release/signing.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "crane_channel", .module = release_channel }} }) },
@@ -4248,6 +4249,7 @@ pub fn build(b: *std.Build) void {
                     options.addOptionPath("install_script", b.path("install"));
                     options.addOptionPath("notices", b.path("THIRD_PARTY_NOTICES.md"));
                     options.addOptionPath("zon", b.path("build.zig.zon"));
+                    options.addOptionPath("suffix_list", b.path("src/url/public_suffix_data.zig"));
                     options.addOptionPath("changelog", b.path("CHANGELOG.md"));
                     options.addOptionPath("releasing", b.path("docs/releasing.md"));
                     options.addOptionPath("c_consumer", b.path("examples/c-consumer/main.c"));
@@ -4685,6 +4687,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "host", .module = testing_graph.host },
             .{ .name = "clock", .module = testing_graph.clock },
             .{ .name = "service_worker", .module = testing_graph.service_worker },
+            .{ .name = "storage", .module = testing_graph.storage },
             .{ .name = "html", .module = testing_graph.html },
             .{ .name = "html_core", .module = testing_graph.html_core },
             .{ .name = "runtime", .module = testing_graph.runtime },
@@ -4980,6 +4983,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "storage", .module = testing_graph.storage },
             // infra.tombstones: the slot counts of storage's long-lived maps.
             .{ .name = "infra", .module = testing_graph.infra },
+            .{ .name = "platform", .module = testing_graph.platform },
         };
         if (addTestFilesFromDirCompile(b, test_step, "tests/storage", target, &storage_imports, false, test_selection) catch |err| blk: {
             std.debug.print("Warning: Failed to add storage test files: {}\n", .{err});
@@ -6373,6 +6377,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "release_sentry", .module = b.createModule(.{ .root_source_file = b.path("tools/release/sentry.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_notes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/notes.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_changes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/changes.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
+                .{ .name = "release_suffix_age", .module = b.createModule(.{ .root_source_file = b.path("tools/release/suffix_age.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_scan", .module = b.createModule(.{ .root_source_file = b.path("tools/release/scan.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_panic_sites", .module = b.createModule(.{ .root_source_file = b.path("tools/release/panic_sites.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_signing", .module = b.createModule(.{ .root_source_file = b.path("tools/release/signing.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .imports = &.{.{ .name = "crane_channel", .module = release_tool_channel }} }) },
@@ -8716,6 +8721,9 @@ pub fn build(b: *std.Build) void {
     // The generated tables' tools (`addGeneratedTables`): their own tests.
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = module_config.tables.reverse_index_tool }), "tools-reverse_index_table", null).step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = module_config.tables.psl_tool }), "tools-psl_table", null).step);
+    // What makes src/url/public_suffix_data.zig, by hand before each release (docs/releasing.md).
+    const generate_psl_module = b.createModule(.{ .root_source_file = b.path("tools/url/generate_psl.zig"), .target = b.graph.host, .optimize = .Debug });
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = generate_psl_module }), "tools-generate_psl", null).step);
 
     // ========================================================================
     // The code-size report
@@ -8879,13 +8887,12 @@ pub fn build(b: *std.Build) void {
     // This includes:
     // - CLDR v46.0.0 JSON data (~745MB) for internationalization
     // - Unicode data files (UnicodeData.txt, IdnaMappingTable.txt, etc.)
-    // - Public Suffix List (PSL) for domain parsing
     // - IDNA test data for URL conformance tests
     // - Encoding index files for legacy encoding support
     //
     // Run: zig build setup
 
-    const setup_step = b.step("setup", "Download external data files (CLDR, Unicode, PSL, etc.)");
+    const setup_step = b.step("setup", "Download external data files (CLDR, Unicode, etc.)");
 
     const setup_data = b.addSystemCommand(&.{
         "bash", "-c",
@@ -8940,22 +8947,6 @@ pub fn build(b: *std.Build) void {
         \\    echo "    Unicode data downloaded successfully"
         \\else
         \\    echo "==> Unicode data already present"
-        \\fi
-        \\
-        \\# ========================================
-        \\# Public Suffix List (~320KB)
-        \\# ========================================
-        \\PSL_DIR="$DATA_DIR/psl"
-        \\
-        \\if [ ! -f "$PSL_DIR/public_suffix_list.dat" ]; then
-        \\    echo "==> Downloading Public Suffix List..."
-        \\    mkdir -p "$PSL_DIR"
-        \\    
-        \\    curl -sL "https://publicsuffix.org/list/public_suffix_list.dat" -o "$PSL_DIR/public_suffix_list.dat"
-        \\    
-        \\    echo "    PSL downloaded successfully"
-        \\else
-        \\    echo "==> PSL already present"
         \\fi
         \\
         \\# ========================================
@@ -11541,8 +11532,10 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // The Browser owns the user agent's cookie jar.
     browser_mod.addImport("cookiestore", cookiestore_mod);
     // The Browser hands its profile directory's stores to its storage
-    // (src/browser/profile_stores.zig).
+    // (src/browser/profile_stores.zig), and the directory says which Crane
+    // used it last (build_options.crane_version).
     browser_mod.addImport("storage", storage_mod);
+    browser_mod.addImport("build_options", config.build_options_module);
     browser_mod.addImport("webidl", webidl_mod);
     browser_mod.addImport("dom", dom_mod);
     browser_mod.addImport("html", html_mod);

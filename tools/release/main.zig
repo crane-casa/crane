@@ -168,6 +168,7 @@ const smoke = @import("release_smoke");
 const targets = @import("release_targets");
 const window_common = @import("window_common");
 const nightly_hold = @import("release_nightly_hold");
+const suffix_age = @import("release_suffix_age");
 const engine_age = @import("release_engine_age");
 const signing = @import("release_signing");
 const Channel = @import("crane_channel").Channel;
@@ -631,6 +632,13 @@ pub fn main(init: std.process.Init) !u8 {
     return 2;
 }
 
+/// How old the list of public suffixes is that the checkout compiles in
+/// (tools/release/suffix_age.zig).
+fn suffixAge(c: *Context) !suffix_age.Age {
+    const path = try std.fs.path.join(c.arena, &.{ c.paths.repo, "src", "url", "public_suffix_data.zig" });
+    return suffix_age.of(c.arena, try Io.Dir.cwd().readFileAlloc(c.io, path, c.arena, .limited(4 << 20)), nowSeconds(c.io));
+}
+
 const EngineAge = struct { verdict: engine_age.Verdict, text: []const u8 };
 
 /// Whether the V8 of this tool's releases still gets repairs and how many it
@@ -761,6 +769,13 @@ fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8,
         for (left) |place| c.log.line("{s}{s}: still to be filled in: {s}", .{ if (c.dry_run) "WARNING: release " else "release ", tag, place });
         if (left.len > 0 and !c.dry_run) return 1;
     }
+
+    // How old the list of public suffixes is that this tree compiles in. An
+    // answer that cannot be had holds nothing up.
+    if (suffixAge(c)) |age| {
+        c.log.line("{s}", .{age.text});
+        if (age.late() and !c.dry_run) c.alert(age.text);
+    } else |err| c.log.line("the list of public suffixes does not say how old it is ({t})", .{err});
 
     const staging = try std.fmt.allocPrint(c.arena, "{s}/{s}.staging", .{ c.paths.builds, tag });
     Io.Dir.cwd().deleteTree(io, staging) catch {};
