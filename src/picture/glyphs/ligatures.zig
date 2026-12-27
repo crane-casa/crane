@@ -36,11 +36,13 @@ pub const Ligatures = struct {
                 const number = try u16At(its, 4 + 2 * j);
                 if (std.mem.indexOfScalar(u16, lookups[0..count], number) != null) continue;
                 if (count == most) return error.BadFont;
-                lookups[count] = number;
+                // (They are applied by their numbers, whichever feature each is of.)
+                var at = count;
+                while (at != 0 and lookups[at - 1] > number) : (at -= 1) lookups[at] = lookups[at - 1];
+                lookups[at] = number;
                 count += 1;
             }
         }
-        std.mem.sortUnstable(u16, lookups[0..count], {}, std.sort.asc(u16));
         var all: std.ArrayList([]const u8) = .empty;
         errdefer all.deinit(allocator);
         const list = try bytes.from(gsub, try u16At(gsub, 8));

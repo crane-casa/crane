@@ -14,6 +14,7 @@ const std = @import("std");
 const platform = @import("platform");
 const glyphs = @import("glyphs");
 const invariant = @import("invariant");
+const sorting = @import("sorting");
 const box_tree = @import("box_tree.zig");
 const control_text = @import("control_text.zig");
 const fragments = @import("fragments.zig");
@@ -686,7 +687,7 @@ pub const Painter = struct {
     fn drawBetween(self: *Painter, line: *const platform.TextLine, from: f64, until: f64, top: f64, thick: f64) Error!void {
         const gaps = self.gaps.items;
         if (gaps.len == 0) return self.draw(line, from, until, top, thick);
-        std.sort.pdq([2]f64, gaps, {}, struct {
+        sorting.unstable([2]f64, gaps, {}, struct {
             fn before(_: void, a: [2]f64, b: [2]f64) bool {
                 return a[0] < b[0];
             }
@@ -743,14 +744,15 @@ pub const Painter = struct {
                 });
             },
             .wavy => {
-                // A wave is as long as six lines are thick, and goes as far up as down.
+                // A wave is as long as six lines are thick, and as high as three: so it is in Chrome 160. (Of 20 px letters: 6 px; Firefox 162 has 3, Safari 27.3 4, whose waves are
+                // hard to tell from a line at a glance.)
                 const step = 3 * thick;
-                const high = 1.5 * thick;
+                const high = 1.1 * thick;
                 const middle = top + high + thick / 2;
                 try to.beginPath();
                 try to.moveTo(number(from), number(middle));
                 var x = from;
-                var up = true;
+                var up = false;
                 while (x < until) : (up = !up) {
                     const y = middle + if (up) -2 * high else 2 * high;
                     try to.quadTo(.{ .x = number(x + step / 2), .y = number(y) }, .{ .x = number(x + step), .y = number(middle) });
