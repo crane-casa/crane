@@ -40,7 +40,7 @@ pub fn deinit(instance: *runtime.Instance) void {
     _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
 }
 
-/// Getter for metadata
+// not yet: #275
 pub fn get_metadata(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

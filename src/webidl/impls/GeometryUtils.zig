@@ -19,7 +19,7 @@ pub const ImplError = error{
 
 pub const InternalState = struct {};
 
-/// Operation: getBoxQuads
+// not yet: #1465
 pub fn call_getBoxQuads(instance: *runtime.Instance, options: webidl.Opt(dictionaries.BoxQuadOptions)) anyerror!runtime.JSValue {
     _ = instance;
     _ = options;

@@ -39,15 +39,14 @@ pub fn deinit(instance: *runtime.Instance) void {
     _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
 }
 
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+// not yet: #266
 pub fn call_constructor(instance: *runtime.Instance, init_data: dictionaries.AudioDataInit) !void {
     _ = instance;
     _ = init_data;
     // TODO: Implement constructor logic with parameters
 }
 
-/// Getter for format
+// not yet: #266
 pub fn get_format(instance: *runtime.Instance) anyerror!?enums.AudioSampleFormat {
     _ = instance;
     return null;

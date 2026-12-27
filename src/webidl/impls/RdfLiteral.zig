@@ -58,7 +58,7 @@ pub fn get_datatype(instance: *runtime.Instance) anyerror!runtime.USVString {
     return error.NotImplemented;
 }
 
-/// Getter for language
+// not yet: #1465
 pub fn get_language(instance: *runtime.Instance) anyerror!?runtime.USVString {
     _ = instance;
     return null;

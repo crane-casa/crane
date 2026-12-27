@@ -39,12 +39,12 @@ pub fn deinit(instance: *runtime.Instance) void {
     _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
 }
 
-/// HTML 16.3.3: AddSearchProvider() must do nothing.
+// spec: "The AddSearchProvider() and IsSearchProviderInstalled() methods must do nothing" (HTML 16.3.3).
 pub fn call_AddSearchProvider(instance: *runtime.Instance) anyerror!void {
     _ = instance;
 }
 
-/// HTML 16.3.3: IsSearchProviderInstalled() must do nothing.
+// spec: "The AddSearchProvider() and IsSearchProviderInstalled() methods must do nothing" (HTML 16.3.3).
 pub fn call_IsSearchProviderInstalled(instance: *runtime.Instance) anyerror!void {
     _ = instance;
 }

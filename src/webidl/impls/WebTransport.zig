@@ -40,8 +40,7 @@ pub fn deinit(instance: *runtime.Instance) void {
     _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
 }
 
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+// not yet: #269
 pub fn call_constructor(instance: *runtime.Instance, url: runtime.USVString, options: webidl.Opt(dictionaries.WebTransportOptions)) !void {
     _ = instance;
     _ = url;
@@ -67,13 +66,13 @@ pub fn get_congestionControl(instance: *runtime.Instance) anyerror!enums.WebTran
     return error.NotImplemented;
 }
 
-/// Getter for anticipatedConcurrentIncomingUnidirectionalStreams
+// not yet: #269
 pub fn get_anticipatedConcurrentIncomingUnidirectionalStreams(instance: *runtime.Instance) anyerror!?u16 {
     _ = instance;
     return null;
 }
 
-/// Getter for anticipatedConcurrentIncomingBidirectionalStreams
+// not yet: #269
 pub fn get_anticipatedConcurrentIncomingBidirectionalStreams(instance: *runtime.Instance) anyerror!?u16 {
     _ = instance;
     return null;
@@ -120,6 +119,7 @@ pub fn get_incomingUnidirectionalStreams(instance: *runtime.Instance) anyerror!*
 ///
 /// True if the user agent supports WebTransport sessions over exclusively
 /// reliable connections. Crane has no WebTransport transport at all.
+/// not yet: #269
 pub fn get_static_supportsReliableOnly(instance: *runtime.Instance) anyerror!bool {
     _ = instance;
     return false;

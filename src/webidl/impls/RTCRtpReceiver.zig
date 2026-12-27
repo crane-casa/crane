@@ -45,19 +45,19 @@ pub fn get_track(instance: *runtime.Instance) anyerror!*runtime.Instance {
     return error.NotImplemented;
 }
 
-/// Getter for transport
+// not yet: #267
 pub fn get_transport(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
 }
 
-/// Getter for jitterBufferTarget
+// not yet: #267
 pub fn get_jitterBufferTarget(instance: *runtime.Instance) anyerror!?typedefs.DOMHighResTimeStamp {
     _ = instance;
     return null;
 }
 
-/// Getter for transform
+// not yet: #267
 pub fn get_transform(instance: *runtime.Instance) anyerror!?typedefs.RTCRtpReceiverTransform {
     _ = instance;
     return null;
@@ -83,7 +83,7 @@ pub fn call_getContributingSources(instance: *runtime.Instance) anyerror!runtime
     return error.NotImplemented;
 }
 
-/// Operation: getCapabilities
+// not yet: #267
 pub fn call_static_getCapabilities(instance: *runtime.Instance, kind: runtime.DOMString) anyerror!?dictionaries.RTCRtpCapabilities {
     _ = instance;
     _ = kind;

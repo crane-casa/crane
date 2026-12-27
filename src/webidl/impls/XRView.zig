@@ -51,13 +51,13 @@ pub fn get_index(instance: *runtime.Instance) anyerror!u32 {
     return error.NotImplemented;
 }
 
-/// Getter for recommendedViewportScale
+// not yet: #1465
 pub fn get_recommendedViewportScale(instance: *runtime.Instance) anyerror!?f64 {
     _ = instance;
     return null;
 }
 
-/// Getter for camera
+// not yet: #1465
 pub fn get_camera(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

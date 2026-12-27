@@ -1344,6 +1344,7 @@ pub fn get_part(instance: *runtime.Instance) anyerror!*runtime.Instance {
 /// Spec: https://drafts.csswg.org/css-view-transitions-2/#dom-element-activeviewtransition
 ///
 /// Note: Returns null - View Transitions API requires rendering engine.
+/// not yet: #1465
 pub fn get_activeViewTransition(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     // View Transitions require rendering engine - return null

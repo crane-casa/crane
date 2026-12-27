@@ -46,7 +46,7 @@ pub fn get_onavailabilitychanged(instance: *runtime.Instance) anyerror!typedefs.
     return error.NotImplemented;
 }
 
-/// Getter for referringDevice
+// not yet: #1465
 pub fn get_referringDevice(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

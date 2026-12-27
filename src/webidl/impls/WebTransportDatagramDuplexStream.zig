@@ -52,13 +52,13 @@ pub fn get_maxDatagramSize(instance: *runtime.Instance) anyerror!u32 {
     return error.NotImplemented;
 }
 
-/// Getter for incomingMaxAge
+// not yet: #269
 pub fn get_incomingMaxAge(instance: *runtime.Instance) anyerror!?f64 {
     _ = instance;
     return null;
 }
 
-/// Getter for outgoingMaxAge
+// not yet: #269
 pub fn get_outgoingMaxAge(instance: *runtime.Instance) anyerror!?f64 {
     _ = instance;
     return null;
