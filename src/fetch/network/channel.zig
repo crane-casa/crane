@@ -1,0 +1,382 @@
+//! The network of a page's process: it has none, and asks the browser's process for
+//! every transfer (messages.zig; GitHub #691).
+//!
+//! It stands where the network thread stands in one process (`FarEnd`): an agent's
+//! scheduler starts a transfer, and its Exchange, its Port and `pump` are what
+//! they always are. Who publishes the news is the thread that reads the process's
+//! channel instead of the network thread, and what an agent has read of a body is
+//! said to the browser's process, which sends no more than `max_buffered` past
+//! it.
+//!
+//! One for a page's process, made before anything runs in it, for the one network
+//! context that its Browser has (`NetworkContext.channel`).
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const invariant = @import("invariant");
+const ipc = @import("ipc");
+const platform = @import("platform");
+const backend = @import("backend.zig");
+const messages = @import("messages.zig");
+const scheduler = @import("scheduler.zig");
+const Exchange = scheduler.Exchange;
+const Port = scheduler.Port;
+const NetworkRequest = backend.NetworkRequest;
+const NetworkResponse = backend.NetworkResponse;
+const NetworkError = backend.NetworkError;
+const BlockingWait = @import("../internal/blocking_wait.zig").BlockingWait;
+const FromPage = messages.FromPage;
+const FromBrowser = messages.FromBrowser;
+const FarSocket = @import("sockets.zig").FarSocket;
+
+fn lock(mutex: *std.Io.Mutex) void {
+    std.Io.Threaded.mutexLockUncancelable(mutex);
+}
+
+fn unlock(mutex: *std.Io.Mutex) void {
+    std.Io.Threaded.mutexUnlock(mutex);
+}
+
+/// How much of a body an agent reads before it says so: a small one costs no
+/// message, and a long one never waits, with three times as much still allowed.
+const said_from: usize = scheduler.max_buffered / 4;
+/// A request's body goes in pieces of this, so that neither process holds it twice
+/// at once.
+const upload_piece: usize = 256 * 1024;
+/// What the reading thread keeps of the memory that a message took to read.
+const kept_arena: usize = 64 * 1024;
+
+pub const NetworkChannel = struct {
+    /// Thread-safe, and there after every agent: the network context's.
+    allocator: Allocator,
+    /// BORROWED: the process's.
+    channel: *ipc.Channel,
+    mutex: std.Io.Mutex = .init,
+    /// Under `mutex`: each transfer that the browser's process has and that has not
+    /// ended, with a reference.
+    transfers: std.AutoHashMapUnmanaged(messages.Id, *Exchange) = .empty,
+    /// And each WebSocket that the page has not let go of.
+    sockets: std.AutoHashMapUnmanaged(messages.Id, *FarSocket) = .empty,
+    last: messages.Id = 0,
+    /// Nobody hears what is asked any more.
+    is_over: bool = false,
+    /// The reading thread's, for one message at a time.
+    arena: std.heap.ArenaAllocator,
+
+    /// Before `channel` runs, and there until it has (`destroy`).
+    pub fn create(allocator: Allocator, channel: *ipc.Channel) Allocator.Error!*NetworkChannel {
+        const self = try allocator.create(NetworkChannel);
+        self.* = .{ .allocator = allocator, .channel = channel, .arena = .init(allocator) };
+        channel.listen(.network, .{ .context = self, .heard = heard, .over = over });
+        return self;
+    }
+
+    /// The channel runs no more, and every agent has ended.
+    pub fn destroy(self: *NetworkChannel) void {
+        self.settleAll();
+        self.transfers.deinit(self.allocator);
+        self.sockets.deinit(self.allocator);
+        self.arena.deinit();
+        self.allocator.destroy(self);
+    }
+
+    /// Ask for `request`, whose news is `ex`'s. Any thread. It waits until the system
+    /// has the request, as any write does: from then on the browser's process sends it,
+    /// whatever becomes of this one.
+    pub fn start(self: *NetworkChannel, ex: *Exchange, request: *const NetworkRequest) Allocator.Error!void {
+        {
+            lock(&self.mutex);
+            defer unlock(&self.mutex);
+            self.last += 1;
+            ex.id = self.last;
+            if (!self.is_over) {
+                try self.transfers.put(self.allocator, ex.id, ex);
+                _ = ex.retain();
+            }
+        }
+        const body = request.body orelse "";
+        var first: messages.Request = .of(request);
+        if (first.body) |all| first.body = all[0..@min(all.len, upload_piece)];
+        var is_heard = self.tell(.{ .start = .{ .id = ex.id, .request = first, .body_len = body.len } });
+        var at: usize = @min(body.len, upload_piece);
+        while (is_heard and at < body.len) {
+            const piece = body[at..@min(body.len, at + upload_piece)];
+            is_heard = self.tell(.{ .more_body = .{ .id = ex.id, .bytes = piece } });
+            at += piece.len;
+        }
+        if (is_heard) return ex.sent.store(true, .release);
+        // The channel is over. Unless `over` had it among the others, it ends here.
+        const had = self.take(ex.id);
+        if (had or self.isOver()) settle(ex, NetworkError.ConnectionReset, .{});
+        if (had) ex.release();
+    }
+
+    /// The agent wants nothing more of `ex` (`Exchange.cancelled`).
+    pub fn cancel(self: *NetworkChannel, ex: *Exchange) void {
+        if (!self.take(ex.id)) return;
+        _ = self.tell(.{ .cancel = ex.id });
+        ex.release();
+    }
+
+    /// The agent has read `bytes` more of `ex`'s body.
+    pub fn taken(self: *NetworkChannel, ex: *Exchange, bytes: usize) void {
+        ex.owed += bytes;
+        if (ex.owed < said_from) return;
+        _ = self.tell(.{ .taken = .{ .id = ex.id, .bytes = ex.owed } });
+        ex.owed = 0;
+    }
+
+    // -- WebSockets -----------------------------------------------------------
+
+    /// Ask for the connection of `socket`, which hears of it from here on.
+    pub fn openSocket(self: *NetworkChannel, socket: *FarSocket, request: messages.Socket.Open) Allocator.Error!void {
+        {
+            lock(&self.mutex);
+            defer unlock(&self.mutex);
+            self.last += 1;
+            socket.id = self.last;
+            if (self.is_over) return socket.end(error.ConnectionLost);
+            try self.sockets.put(self.allocator, socket.id, socket);
+            _ = socket.ref();
+        }
+        var its = request;
+        its.id = socket.id;
+        _ = self.tellSocket(.{ .open = its });
+    }
+
+    pub fn tellSocket(self: *NetworkChannel, said: messages.Socket.Ask) bool {
+        return self.tell(.{ .socket = said });
+    }
+
+    /// The page lets `socket` go.
+    pub fn releaseSocket(self: *NetworkChannel, socket: *FarSocket) void {
+        const its = self.takeSocket(socket.id) orelse return;
+        _ = self.tellSocket(.{ .release = socket.id });
+        its.unref();
+    }
+
+    fn takeSocket(self: *NetworkChannel, id: messages.Id) ?*FarSocket {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        return (self.sockets.fetchRemove(id) orelse return null).value;
+    }
+
+    fn findSocket(self: *NetworkChannel, id: messages.Id) ?*FarSocket {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        return (self.sockets.get(id) orelse return null).ref();
+    }
+
+    /// `request` and its whole answer, for a thread that has nothing else to do until
+    /// it is there, or until `blocking` is over. `sent` is how many times the network
+    /// sent it, and whether by a proxy.
+    pub fn sendAndWait(self: *NetworkChannel, request: *const NetworkRequest, blocking: ?*BlockingWait, sent: *scheduler.StreamClient.Ended) NetworkError!NetworkResponse {
+        const port = Port.create(self.allocator) catch return NetworkError.OutOfMemory;
+        defer {
+            port.close();
+            port.release();
+        }
+        const ex = try Exchange.create(self.allocator, .{ .channel = self }, port, request, false);
+        defer ex.release();
+        if (blocking) |wait| wait.enter(.{ .context = port, .wake = Port.look });
+        defer if (blocking) |wait| wait.leave();
+        self.start(ex, request) catch return NetworkError.OutOfMemory;
+        while (true) {
+            const seen = port.seq.load(.acquire);
+            lock(&ex.mutex);
+            const ended = ex.end;
+            ex.end = null;
+            if (ended == null) if (blocking) |wait| if (wait.over()) {
+                ex.cancelled = true;
+                unlock(&ex.mutex);
+                self.cancel(ex);
+                return NetworkError.Aborted;
+            };
+            unlock(&ex.mutex);
+            if (ended) |end| {
+                sent.* = .{ .at_ns = end.at_ns, .requests_sent = end.requests_sent, .by_proxy = end.by_proxy };
+                return end.result.complete;
+            }
+            port.waitBehind(seen, std.time.ms_per_s);
+        }
+    }
+
+    fn tell(self: *NetworkChannel, said: FromPage) bool {
+        return self.channel.tell(.network, FromPage, said);
+    }
+
+    fn isOver(self: *NetworkChannel) bool {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        return self.is_over;
+    }
+
+    /// `id` is a transfer no more: whether it was one, whose reference is the
+    /// caller's now.
+    fn take(self: *NetworkChannel, id: messages.Id) bool {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        return self.transfers.remove(id);
+    }
+
+    /// The transfer `id`, with a reference. Null: it was cancelled meanwhile.
+    fn find(self: *NetworkChannel, id: messages.Id) ?*Exchange {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        return (self.transfers.get(id) orelse return null).retain();
+    }
+
+    // -- The reading thread ---------------------------------------------------
+
+    fn heard(context: *anyopaque, _: *ipc.Channel, message: ipc.Message) ipc.wire.Error!void {
+        const self: *NetworkChannel = @ptrCast(@alignCast(context));
+        defer _ = self.arena.reset(.{ .retain_with_limit = kept_arena });
+        const all = try ipc.wire.decode(message.bytes, self.arena.allocator(), FromBrowser);
+        switch (all) {
+            .head => |said| {
+                const ex = self.find(said.id) orelse return;
+                defer ex.release();
+                const response = said.head.toResponse(ex.allocator) catch return self.giveUp(ex);
+                lock(&ex.mutex);
+                const is_wanted = !ex.cancelled;
+                if (is_wanted) ex.head = response;
+                unlock(&ex.mutex);
+                if (!is_wanted) {
+                    var dropped = response;
+                    dropped.deinit();
+                } else if (ex.streamed) ex.port.post(ex);
+            },
+            .data => |said| {
+                const ex = self.find(said.id) orelse return;
+                defer ex.release();
+                lock(&ex.mutex);
+                const kept = ex.cancelled or keep(ex, said.bytes);
+                ex.encoded = said.encoded;
+                unlock(&ex.mutex);
+                if (!kept) return self.giveUp(ex);
+                // A whole answer is read as it comes: it has no bound in one process
+                // either.
+                if (ex.streamed) ex.port.post(ex) else self.taken(ex, said.bytes.len);
+            },
+            .end => |said| {
+                const ex = self.find(said.id) orelse return;
+                defer ex.release();
+                if (!self.take(said.id)) return;
+                defer ex.release();
+                lock(&ex.mutex);
+                ex.encoded = said.encoded;
+                unlock(&ex.mutex);
+                settle(ex, said.result, .{ .at_ns = said.at_ns, .requests_sent = said.requests_sent, .by_proxy = said.by_proxy });
+            },
+            .socket => |*news| {
+                const socket = self.findSocket(news.id()) orelse return;
+                defer socket.unref();
+                socket.hear(news) catch {
+                    // It goes no further: what comes next would have a hole before it.
+                    socket.end(error.OutOfMemory);
+                    self.releaseSocket(socket);
+                };
+            },
+        }
+    }
+
+    /// The browser's process has gone.
+    fn over(context: *anyopaque, _: *ipc.Channel) void {
+        const self: *NetworkChannel = @ptrCast(@alignCast(context));
+        self.settleAll();
+    }
+
+    fn settleAll(self: *NetworkChannel) void {
+        lock(&self.mutex);
+        self.is_over = true;
+        var transfers = self.transfers;
+        self.transfers = .empty;
+        var sockets = self.sockets;
+        self.sockets = .empty;
+        unlock(&self.mutex);
+        var each_socket = sockets.valueIterator();
+        while (each_socket.next()) |socket| {
+            socket.*.end(error.ConnectionLost);
+            socket.*.unref();
+        }
+        sockets.deinit(self.allocator);
+        var each = transfers.valueIterator();
+        while (each.next()) |ex| {
+            settle(ex.*, NetworkError.ConnectionReset, .{});
+            ex.*.release();
+        }
+        transfers.deinit(self.allocator);
+    }
+
+    /// There is no memory for what came.
+    fn giveUp(self: *NetworkChannel, ex: *Exchange) void {
+        if (!self.take(ex.id)) return;
+        _ = self.tell(.{ .cancel = ex.id });
+        settle(ex, NetworkError.OutOfMemory, .{});
+        ex.release();
+    }
+
+    /// Under `ex.mutex`: `bytes` behind what there is of the body, in the buffer that is
+    /// being filled while there is room in it, or in one that the agent has given
+    /// back. False: no memory.
+    fn keep(ex: *Exchange, bytes: []const u8) bool {
+        if (bytes.len == 0) return true;
+        const allocator = ex.allocator;
+        const filling = if (ex.body.items.len == 0) null else &ex.body.items[ex.body.items.len - 1];
+        if (filling) |buffer| if (buffer.unusedCapacitySlice().len >= bytes.len) {
+            buffer.appendSliceAssumeCapacity(bytes);
+            ex.body_len += bytes.len;
+            return true;
+        };
+        ex.body.ensureUnusedCapacity(allocator, 1) catch return false;
+        var buffer = ex.spare.pop() orelse Exchange.Bytes.empty;
+        ex.spare_capacity -= buffer.capacity;
+        // A small body has a small block; one that has filled one has more to come.
+        const want = if (filling == null) std.math.ceilPowerOfTwo(usize, bytes.len) catch bytes.len else @max(bytes.len, messages.piece_len);
+        buffer.ensureTotalCapacityPrecise(allocator, @max(want, buffer.capacity)) catch {
+            buffer.deinit(allocator);
+            return false;
+        };
+        buffer.appendSliceAssumeCapacity(bytes);
+        ex.body.appendAssumeCapacity(buffer);
+        ex.body_len += bytes.len;
+        return true;
+    }
+
+    const Told = struct { at_ns: u64 = 0, requests_sent: u32 = 0, by_proxy: bool = false };
+
+    /// `ex` is over, for its agent to hear.
+    fn settle(ex: *Exchange, result: NetworkError!void, told: Told) void {
+        lock(&ex.mutex);
+        if (!ex.cancelled) ex.end = .{
+            .result = if (ex.streamed) .{ .stream = result } else .{ .complete = if (result) |_| whole(ex) else |err| err },
+            .at_ns = if (told.at_ns != 0) told.at_ns else platform.monotonicNow().ns,
+            .requests_sent = told.requests_sent,
+            .by_proxy = told.by_proxy,
+        };
+        unlock(&ex.mutex);
+        ex.port.post(ex);
+    }
+
+    /// Under `ex.mutex`: the head with all of the body.
+    fn whole(ex: *Exchange) NetworkError!NetworkResponse {
+        const allocator = ex.allocator;
+        var response = ex.head orelse return NetworkError.ProtocolError;
+        ex.head = null;
+        errdefer response.deinit();
+        response.encoded_body_size = ex.encoded;
+        if (ex.body_len == 0) return response;
+        if (ex.body.items.len == 1) {
+            response.body = ex.body.items[0].toOwnedSlice(allocator) catch return NetworkError.OutOfMemory;
+            return response;
+        }
+        const body = allocator.alloc(u8, ex.body_len) catch return NetworkError.OutOfMemory;
+        var at: usize = 0;
+        for (ex.body.items) |buffer| {
+            @memcpy(body[at..][0..buffer.items.len], buffer.items);
+            at += buffer.items.len;
+        }
+        response.body = body;
+        return response;
+    }
+};

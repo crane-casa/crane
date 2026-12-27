@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const fetch = @import("fetch");
+const cookies = fetch.algorithms.cookies;
 const ClientHeaders = @import("client_headers.zig").ClientHeaders;
 
 const no_client_headers: ClientHeaders = .{};
@@ -62,7 +63,8 @@ pub const FrameKind = platform.WebSocketFrameKind;
 pub const WebSocketTransport = struct {
     allocator: std.mem.Allocator,
 
-    handle: ?*platform.WebSocket = null,
+    /// Whose connection it is.
+    line: ?Line = null,
 
     /// URL of the WebSocket server.
     url: []const u8,
@@ -137,7 +139,53 @@ pub const WebSocketTransport = struct {
     /// The status of the answer to it.
     status: u16 = 0,
 
+    /// In a page's process: the browser's, which has its connections. BORROWED: the
+    /// network context's.
+    channel: ?*fetch.network.NetworkChannel = null,
+
     const Self = @This();
+
+    /// A socket of the platform's, or one that the browser's process has for this
+    /// one, which has the same operations (fetch/network/sockets.zig).
+    const Line = union(enum) {
+        own: *platform.WebSocket,
+        far: *fetch.network.FarSocket,
+
+        fn pollHandshake(self: Line) platform.HttpError!?platform.WebSocketHandshake {
+            return switch (self) {
+                .own => |socket| platform.pollWebSocketHandshake(socket),
+                .far => |socket| socket.pollHandshake(),
+            };
+        }
+
+        fn handshakeText(self: Line) platform.WebSocketHandshakeText {
+            return switch (self) {
+                .own => |socket| platform.webSocketHandshakeText(socket),
+                .far => |socket| socket.handshakeText(),
+            };
+        }
+
+        fn send(self: Line, kind: FrameKind, remaining: []const u8) platform.WebSocketError!usize {
+            return switch (self) {
+                .own => |socket| platform.sendWebSocketFrame(socket, kind, .from(remaining)),
+                .far => |socket| socket.send(kind, remaining),
+            };
+        }
+
+        fn receive(self: Line, buffer: []u8) platform.WebSocketError!platform.WebSocketChunk {
+            return switch (self) {
+                .own => |socket| platform.receiveWebSocketFrame(socket, buffer),
+                .far => |socket| socket.receive(buffer),
+            };
+        }
+
+        fn release(self: Line) void {
+            switch (self) {
+                .own => |socket| platform.releaseWebSocket(socket),
+                .far => |socket| socket.release(),
+            }
+        }
+    };
 
     pub const Failure = union(enum) {
         none,
@@ -267,6 +315,7 @@ pub const WebSocketTransport = struct {
             .proxy = if (options.network) |network| network.proxyFor(url) else null,
             .proxy_password = proxy_password,
             .keeps_text = options.keeps_text,
+            .channel = if (options.network) |network| network.channel else null,
         };
 
         return self;
@@ -274,8 +323,8 @@ pub const WebSocketTransport = struct {
 
     /// Clean up the backend and free resources. Closes the socket, if any.
     pub fn deinit(self: *Self) void {
-        if (self.handle) |h| platform.releaseWebSocket(h);
-        self.handle = null;
+        if (self.line) |line| line.release();
+        self.line = null;
 
         if (self.negotiated_protocol) |p| {
             self.allocator.free(p);
@@ -303,7 +352,7 @@ pub const WebSocketTransport = struct {
     }
 
     pub fn startConnect(self: *Self) !void {
-        if (self.handle != null) return error.AlreadyConnected;
+        if (self.line != null) return error.AlreadyConnected;
         const said = self.client_headers;
         // Ten of the browser's own at most, and the client's.
         const headers = try self.allocator.alloc(platform.Header, 10 + said.others.items.len);
@@ -363,9 +412,9 @@ pub const WebSocketTransport = struct {
             count += 1;
         }
         // Credentials include; generate at handshake time, including Lax-by-default.
-        const cookies = try self.requestCookieHeader();
-        defer if (cookies) |value| self.allocator.free(value);
-        if (cookies) |value| {
+        const cookie = try self.requestCookieHeader();
+        defer if (cookie) |value| self.allocator.free(value);
+        if (cookie) |value| {
             headers[count] = .{ .name = .from("Cookie"), .value = .from(value) };
             count += 1;
         }
@@ -379,10 +428,15 @@ pub const WebSocketTransport = struct {
             };
             slot.* = .{ .name = .from(header.name), .value = .from(header.value) };
         }
+        if (self.channel) |channel| {
+            self.line = .{ .far = try self.askFor(channel, headers[0..count]) };
+            _ = try self.pollConnect();
+            return;
+        }
         const proxy = self.proxy;
         const username = if (self.proxy_password) |kept| kept.username else if (proxy) |p| p.username else null;
         const password = if (self.proxy_password) |kept| kept.password else if (proxy) |p| p.password else null;
-        self.handle = try platform.openWebSocket(self.allocator, &.{
+        self.line = .{ .own = try platform.openWebSocket(self.allocator, &.{
             .url = .from(self.url),
             .keeps_text = self.keeps_text,
             .headers = .from(headers[0..count]),
@@ -403,9 +457,28 @@ pub const WebSocketTransport = struct {
                 .proxy_password = .from(password orelse ""),
                 .no_proxy = .from(if (proxy) |p| p.no_proxy orelse "" else ""),
             },
-        });
+        }) };
         // Ownership already passed: only deinit frees a failed first poll.
         _ = try self.pollConnect();
+    }
+
+    /// The connection, from the browser's process: with this handshake, and by its own
+    /// proxy and certificate checks.
+    fn askFor(self: *Self, channel: *fetch.network.NetworkChannel, sent: []const platform.Header) !*fetch.network.FarSocket {
+        const headers = try self.allocator.alloc(fetch.network.messages.Request.Header, sent.len);
+        defer self.allocator.free(headers);
+        for (sent, headers) |header, *to| to.* = .{ .name = header.name.slice(), .value = header.value.slice() };
+        var gate: [@import("connection.zig").max_host_key]u8 = undefined;
+        return .open(channel, .{
+            .id = 0,
+            .url = self.url,
+            .headers = headers,
+            .user_agent = self.client_headers.user_agent orelse self.user_agent orelse "",
+            .reach = .{ .local = self.reach.local, .loopback = self.reach.loopback, .named = self.reach.named },
+            .gate = @import("connection.zig").hostKey(&gate, self.url),
+            .cookies = if (self.cookie_jar != null) self.cookieFacts() else null,
+            .keeps_text = self.keeps_text,
+        });
     }
 
     /// The URL of the request that the handshake of the socket `url` is: `ws` is `http` in it and `wss` is `https` (WebSockets 2.2 "establish
@@ -423,12 +496,12 @@ pub const WebSocketTransport = struct {
 
     pub fn pollConnect(self: *Self) !bool {
         if (self.connected) return true;
-        const handle = self.handle orelse return error.NotConnected;
-        const result = (try platform.pollWebSocketHandshake(handle)) orelse return false;
+        const line = self.line orelse return error.NotConnected;
+        const result = (try line.pollHandshake()) orelse return false;
         self.storeResponseCookies(result.head.headers.slice());
         self.status = result.head.status;
         if (!result.verified or !acceptsHandshake(result.head.version == .http2, result.head.status)) {
-            const outcome = platform.webSocketHandshakeText(handle).outcome;
+            const outcome = line.handshakeText().outcome;
             self.failure = if (outcome != .ok) .{ .no_connection = outcome } else if (result.head.status == 0) .no_answer else if (acceptsHandshake(result.head.version == .http2, result.head.status)) .unverified else .{ .status = result.head.status };
             return error.HandshakeFailed;
         }
@@ -445,58 +518,30 @@ pub const WebSocketTransport = struct {
 
     /// The handshake as it was on the wire, as far as it has come; borrowed.
     pub fn handshakeText(self: *const Self) platform.WebSocketHandshakeText {
-        return platform.webSocketHandshakeText(self.handle orelse return .{});
+        const line = self.line orelse return .{};
+        return line.handshakeText();
+    }
+
+    /// What its cookies go by.
+    fn cookieFacts(self: *const Self) cookies.SocketFacts {
+        return .{ .origin = self.origin, .client_has_cross_site_ancestor = self.client_has_cross_site_ancestor, .top_level_site = self.client_top_level_site };
     }
 
     /// Fetch "append a request `Cookie` header" for the handshake: the
-    /// value, or null when there is none to send. OWNED.
+    /// value, or null when there is none to send. OWNED. (Where the browser's
+    /// process has the connection it has the jar too, and adds them.)
     fn requestCookieHeader(self: *Self) !?[]u8 {
-        const jar = self.cookie_jar orelse return null;
-        const url = cookiestore.RequestUrl.of(self.url) orelse return null;
-        if (!cookiestore.http_integration.hasCookiesForHost(jar, url.host)) return null;
-        // Fetch "determine the same-site mode" step 4: a client with a
-        // cross-site ancestor makes the handshake cross-site.
-        const same_site = !self.client_has_cross_site_ancestor and try cookiestore.websocketSameSite(self.allocator, self.origin, self.url);
-        const value = try cookiestore.http_integration.generateCookieHeader(self.allocator, jar, .{
-            .host = url.host,
-            .path = url.path,
-            .is_http = true,
-            .is_secure = url.secure,
-            // A handshake is a subresource, never a top-level navigation.
-            // A cross-site handshake sends only SameSite=None cookies: a cookie
-            // without SameSite is Lax (Lax-by-default, the user's ruling 2026-10-20).
-            .same_site = if (same_site) .strict_or_less else .none,
-            .partition_key = try self.partition(),
-        });
-        if (value.len == 0) {
-            self.allocator.free(value);
-            return null;
-        }
-        return value;
-    }
-
-    /// The partition of the handshake's cookies (cookiestore.partitionOf).
-    fn partition(self: *const Self) !?cookiestore.PartitionKey {
-        return cookiestore.partitionOf(self.allocator, self.client_top_level_site, self.url, self.client_has_cross_site_ancestor);
+        if (self.channel != null) return null;
+        return cookies.socketHeaderOf(self.allocator, self.cookie_jar orelse return null, &self.cookieFacts(), self.url);
     }
 
     /// Fetch stores Set-Cookie even when the opening handshake fails.
     fn storeResponseCookies(self: *Self, headers: []const platform.Header) void {
+        if (self.channel != null) return;
         const jar = self.cookie_jar orelse return;
-        const url = cookiestore.RequestUrl.of(self.url) orelse return;
-        const same_site = !self.client_has_cross_site_ancestor and (cookiestore.websocketSameSite(self.allocator, self.origin, self.url) catch return);
         for (headers) |header| {
             if (!std.ascii.eqlIgnoreCase(header.name.slice(), "Set-Cookie")) continue;
-            _ = cookiestore.http_integration.parseAndStoreCookie(self.allocator, jar, header.value.slice(), url.path, .{
-                .is_secure = url.secure,
-                .host = url.host,
-                .http_only_allowed = true,
-                .same_site_strict_or_lax_allowed = same_site,
-                .partition = self.partition() catch null,
-                // Its source scheme and port: the handshake's URL (ws, wss),
-                // as Chromium's CanonicalCookie::Create records them.
-                .source = url.source(.network),
-            }) catch |err| {
+            cookies.storeSocketCookie(self.allocator, jar, &self.cookieFacts(), self.url, header.value.slice()) catch |err| {
                 log.warn("handshake Set-Cookie not stored: {s}", .{@errorName(err)});
             };
         }
@@ -543,10 +588,10 @@ pub const WebSocketTransport = struct {
     /// abandoning a frame whose header had already gone out - every byte sent
     /// after that was read by the peer as the rest of the abandoned frame.
     pub fn sendPart(self: *Self, remaining: []const u8, kind: FrameKind) !usize {
-        const handle = self.handle orelse return error.NotConnected;
+        const line = self.line orelse return error.NotConnected;
         if (!self.connected) return error.NotConnected;
 
-        return platform.sendWebSocketFrame(handle, kind, .from(remaining));
+        return line.send(kind, remaining);
     }
 
     /// One chunk of one received frame.
@@ -570,10 +615,10 @@ pub const WebSocketTransport = struct {
     /// `error.ConnectionLost` when the peer closed the TCP connection (with or
     /// without a Close frame first - the caller knows which).
     pub fn receive(self: *Self, buffer: []u8) !ReceivedChunk {
-        const handle = self.handle orelse return error.NotConnected;
+        const line = self.line orelse return error.NotConnected;
         if (!self.connected) return error.NotConnected;
 
-        const chunk = try platform.receiveWebSocketFrame(handle, buffer);
+        const chunk = try line.receive(buffer);
         return .{
             .data = chunk.bytes.slice(),
             .kind = chunk.kind,
@@ -594,7 +639,7 @@ pub const WebSocketTransport = struct {
 
     /// Check if the connection is established.
     pub fn isConnected(self: *const Self) bool {
-        return self.connected and self.handle != null;
+        return self.connected and self.line != null;
     }
 };
 
@@ -611,7 +656,7 @@ test "WebSocketTransport - initialization" {
 
     try std.testing.expectEqualStrings("wss://example.com/socket", ws.url);
     try std.testing.expect(!ws.connected);
-    try std.testing.expect(ws.handle == null);
+    try std.testing.expect(ws.line == null);
 }
 
 test "WebSocketTransport - initialization with protocols" {

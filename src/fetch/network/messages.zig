@@ -1,0 +1,355 @@
+//! What a page's process and the browser's say to each other of the network
+//! (GitHub #691): the browser's process has it - connections, proxies,
+//! certificates - and a page's asks. `NetworkChannel` (channel.zig) is the end in
+//! the page's process, `NetworkRelay` (relay.zig) the one in the browser's.
+//!
+//! A TRANSFER has a number that the page's process gives, never the same twice.
+//!
+//!   page                                  browser
+//!   start (the request; its body,         looks whether it may be sent
+//!     or the first piece of it)             (`Relay.refusal`), and sends it
+//!   more_body, until it is whole
+//!                                         head, as soon as it is there
+//!                                         data, a piece of the body, decoded
+//!   taken, how much of that is read       reads on once enough is
+//!   cancel: nothing more is wanted
+//!                                         end, once, the last word
+//!
+//! A WebSocket's messages are in `Socket`: the same, with frames both ways.
+//!
+//! How much of a body is under way - sent, and not said to be taken - is bounded
+//! (`scheduler.max_buffered`), as in one process: a page that does not read holds
+//! its server back, and no memory. Nothing else says that a reader stands still.
+//!
+//! Chrome's network service is asked so by its renderers (services/network/public/
+//! mojom/url_loader.mojom: CreateLoaderAndStart, URLLoaderClient::
+//! OnReceiveResponse, OnComplete), with a data pipe for the body; Firefox's
+//! parent process through PHttpChannel (netwerk/protocol/http/PHttpChannel.ipdl,
+//! OnStartRequest, OnTransportAndData, OnStopRequest, and SendBytesRead for how much
+//! is taken); WebKit's networking process through NetworkConnectionToWebProcess and
+//! WebResourceLoader (Source/WebKit/WebProcess/Network). Messages alone here, and
+//! no shared memory: a body's bytes are copied into the system and out of it.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const platform = @import("platform");
+const backend = @import("backend.zig");
+const cookies = @import("../algorithms/cookies.zig");
+const NetworkRequest = backend.NetworkRequest;
+const NetworkResponse = backend.NetworkResponse;
+const NetworkError = backend.NetworkError;
+
+/// How a transfer is called.
+pub const Id = u64;
+
+/// How much of a body one message has at most, either way.
+pub const piece_len: usize = 64 * 1024;
+
+pub const FromPage = union(enum) {
+    start: Start,
+    more_body: Piece,
+    /// How many bytes of the body the page has read since it last said so.
+    taken: struct { id: Id, bytes: u64 },
+    cancel: Id,
+    socket: Socket.Ask,
+
+    pub const Start = struct {
+        id: Id,
+        /// `body` is its beginning, or all of it (`body_len`).
+        request: Request,
+        body_len: u64,
+    };
+    pub const Piece = struct { id: Id, bytes: []const u8 };
+};
+
+pub const FromBrowser = union(enum) {
+    head: struct { id: Id, head: Head },
+    data: struct {
+        id: Id,
+        bytes: []const u8,
+        /// How many bytes of the body have arrived so far, before their content
+        /// codings were undone (HTTP-network fetch 18.1.1.1.8).
+        encoded: u64,
+    },
+    end: End,
+    socket: Socket.News,
+
+    pub const End = struct {
+        id: Id,
+        result: NetworkError!void,
+        encoded: u64,
+        /// The monotonic clock, which all processes of a machine share.
+        at_ns: u64,
+        requests_sent: u32,
+        /// It went through a proxy, whose failures are not the server's.
+        by_proxy: bool,
+    };
+};
+
+/// A WebSocket's (sockets.zig): its number is one of the transfers'.
+pub const Socket = struct {
+    pub const Ask = union(enum) {
+        open: Open,
+        /// The next piece of a frame.
+        frame: struct { id: Id, kind: platform.WebSocketFrameKind, bytes: []const u8, is_last: bool },
+        /// How much of what arrived the page has read since it last said so.
+        taken: struct { id: Id, bytes: u64 },
+        release: Id,
+    };
+
+    pub const Open = struct {
+        id: Id,
+        url: []const u8,
+        headers: []const Request.Header,
+        user_agent: []const u8,
+        reach: Request.Reach,
+        /// The host and port to which one connection may be CONNECTING at a time.
+        gate: ?[]const u8,
+        /// By what its cookies are found, and its answer's kept.
+        cookies: ?cookies.SocketFacts,
+        /// Somebody is shown the handshake.
+        keeps_text: bool,
+    };
+
+    pub const News = union(enum) {
+        /// The request went out: its text.
+        request: struct { id: Id, text: []const u8 },
+        answer: struct {
+            id: Id,
+            status: u16,
+            version: @FieldType(platform.HttpResponseHead, "version"),
+            headers: []const Request.Header,
+            verified: bool,
+            text: []const u8,
+            outcome: platform.TransferOutcome,
+        },
+        chunk: struct { id: Id, kind: platform.WebSocketFrameKind, bytes: []const u8, bytes_left: u64, more_fragments: bool },
+        /// So much more may be sent.
+        took: struct { id: Id, bytes: u64 },
+        /// The connection has ended: lost, or what came was no WebSocket's.
+        over: struct { id: Id, lost: bool },
+
+        pub fn id(self: *const News) Id {
+            return switch (self.*) {
+                inline else => |its| its.id,
+            };
+        }
+    };
+};
+
+/// Whether `text` is an HTTP token (RFC 9110 5.6.2).
+pub fn isToken(text: []const u8) bool {
+    if (text.len == 0) return false;
+    for (text) |byte| switch (byte) {
+        '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~', '0'...'9', 'A'...'Z', 'a'...'z' => {},
+        else => return false,
+    };
+    return true;
+}
+
+/// `NetworkRequest`, as far as a page's process says it. What is not here the
+/// browser's process has its own values for: how long a connection may take, that
+/// curl follows no redirect (Fetch does), what it writes to a log.
+pub const Request = struct {
+    url: []const u8,
+    method: []const u8,
+    headers: []const Header,
+    body: ?[]const u8,
+    connection_key: ConnectionKey,
+    priority: ?backend.StreamPriority,
+    navigation: bool,
+    urgent_start: bool,
+    keepalive: bool,
+    force_new_connection: bool,
+    require_http2: bool,
+    reach: Reach,
+    emulated_latency_ms: u32,
+    max_recv_speed_bps: u64,
+    max_send_speed_bps: u64,
+    /// By what its cookies are found, and its response's kept, in the browser's
+    /// process: the header `Cookie` in `headers` is where they go.
+    cookies: ?cookies.Facts,
+    /// That header is a DevTools client's own.
+    cookie_given: bool,
+
+    pub const Header = NetworkRequest.Header;
+    pub const ConnectionKey = struct { partition: ?[]const u8, credentials: bool };
+    /// `address_space.Reach`, whose bits no message may choose.
+    pub const Reach = struct { local: bool, loopback: bool, named: Named };
+    const Named = @FieldType(@import("address_space.zig").Reach, "named");
+
+    pub fn of(request: *const NetworkRequest) Request {
+        return .{
+            .url = request.url,
+            .method = request.method,
+            .headers = request.headers,
+            .body = request.body,
+            .connection_key = .{ .partition = request.connection_key.partition, .credentials = request.connection_key.credentials },
+            .priority = request.priority,
+            .navigation = request.navigation,
+            .urgent_start = request.urgent_start,
+            .keepalive = request.keepalive,
+            .force_new_connection = request.force_new_connection,
+            .require_http2 = request.require_http2,
+            .reach = .{ .local = request.reach.local, .loopback = request.reach.loopback, .named = request.reach.named },
+            .emulated_latency_ms = request.emulated_latency_ms,
+            .max_recv_speed_bps = request.max_recv_speed_bps,
+            .max_send_speed_bps = request.max_send_speed_bps,
+            .cookies = request.cookies,
+            .cookie_given = request.cookie_given,
+        };
+    }
+
+    /// BORROWED from `self`.
+    pub fn asked(self: *const Request) NetworkRequest {
+        return .{
+            .url = self.url,
+            .method = self.method,
+            .headers = self.headers,
+            .body = self.body,
+            .http_version = .http_2,
+            .connection_key = .{ .partition = self.connection_key.partition, .credentials = self.connection_key.credentials },
+            .priority = self.priority,
+            .navigation = self.navigation,
+            .urgent_start = self.urgent_start,
+            .keepalive = self.keepalive,
+            .force_new_connection = self.force_new_connection,
+            .require_http2 = self.require_http2,
+            .reach = .{ .local = self.reach.local, .loopback = self.reach.loopback, .named = self.reach.named },
+            .emulated_latency_ms = self.emulated_latency_ms,
+            .max_recv_speed_bps = self.max_recv_speed_bps,
+            .max_send_speed_bps = self.max_send_speed_bps,
+            .cookies = self.cookies,
+            .cookie_given = self.cookie_given,
+        };
+    }
+};
+
+/// A response without its body: every field of `NetworkResponse` that says
+/// something of it, by the same name.
+pub const Head = struct {
+    status: u16,
+    status_message: []const u8,
+    http_version: backend.HttpVersion,
+    headers: []const NetworkResponse.Header,
+    encoded_body_size: ?u64,
+    final_url: ?[]const u8,
+    total_time_ms: u64,
+    time_to_first_byte_ms: f64,
+    first_interim_response_us: u32,
+    redirect_count: u16,
+    remote_ip: ?[]const u8,
+    remote_port: ?u16,
+    address_space: ?@import("address_space.zig").AddressSpace,
+    dns_lookup_time_ms: f64,
+    connect_time_ms: f64,
+    app_connect_time_ms: f64,
+    pretransfer_time_ms: f64,
+    redirect_time_ms: u64,
+    connection_reused: bool,
+    queue_wait_ms: f64,
+
+    // A field that `NetworkResponse` gets has to cross as well.
+    comptime {
+        for (@typeInfo(NetworkResponse).@"struct".field_names) |name| {
+            if (std.mem.eql(u8, name, "allocator") or std.mem.eql(u8, name, "body")) continue;
+            if (!@hasField(Head, name)) @compileError("NetworkResponse." ++ name ++ " does not cross to the page's process: messages.Head has no such field");
+        }
+    }
+
+    /// BORROWED from `response`.
+    pub fn of(response: *const NetworkResponse) Head {
+        var head: Head = undefined;
+        inline for (@typeInfo(Head).@"struct".field_names) |name| @field(head, name) = @field(response, name);
+        return head;
+    }
+
+    /// OWNED, as a response is.
+    pub fn toResponse(self: *const Head, allocator: Allocator) Allocator.Error!NetworkResponse {
+        var response: NetworkResponse = undefined;
+        inline for (@typeInfo(Head).@"struct".field_names) |name| @field(response, name) = if (comptime std.mem.eql(u8, name, "headers")) &.{} else @field(self, name);
+        response.allocator = allocator;
+        response.body = null;
+        // From here on `response` has what is its own, and nothing else.
+        response.status_message = "";
+        response.final_url = null;
+        response.remote_ip = null;
+        errdefer response.deinit();
+        if (self.status_message.len > 0) response.status_message = try allocator.dupe(u8, self.status_message);
+        if (self.final_url) |url| response.final_url = try allocator.dupe(u8, url);
+        if (self.remote_ip) |ip| response.remote_ip = try allocator.dupe(u8, ip);
+        const headers = try allocator.alloc(NetworkResponse.Header, self.headers.len);
+        var made: usize = 0;
+        errdefer {
+            for (headers[0..made]) |header| {
+                allocator.free(header.name);
+                allocator.free(header.value);
+            }
+            allocator.free(headers);
+        }
+        for (self.headers, headers) |header, *to| {
+            const name = try allocator.dupe(u8, header.name);
+            errdefer allocator.free(name);
+            to.* = .{ .name = name, .value = try allocator.dupe(u8, header.value) };
+            made += 1;
+        }
+        response.headers = headers;
+        return response;
+    }
+};
+
+const testing = std.testing;
+
+test "a response's head crosses whole, and nothing of it is lost when memory ends" {
+    var headers = [_]NetworkResponse.Header{ .{ .name = "content-type", .value = "text/html" }, .{ .name = "x", .value = "" } };
+    const response: NetworkResponse = .{
+        .allocator = testing.allocator,
+        .status = 203,
+        .status_message = "Fine",
+        .http_version = .http_2,
+        .headers = &headers,
+        .body = null,
+        .final_url = "https://a.test/",
+        .total_time_ms = 5,
+        .time_to_first_byte_ms = 1.5,
+        .redirect_count = 0,
+        .remote_ip = "127.0.0.1",
+        .remote_port = 443,
+        .address_space = .loopback,
+        .connection_reused = true,
+        .queue_wait_ms = 0.25,
+    };
+    try testing.checkAllAllocationFailures(testing.allocator, struct {
+        fn cross(allocator: Allocator, from: *const NetworkResponse) !void {
+            const head: Head = .of(from);
+            var made = try head.toResponse(allocator);
+            defer made.deinit();
+            try testing.expectEqualDeep(head, Head.of(&made));
+        }
+    }.cross, .{&response});
+}
+
+test "what a request says is what the browser's process hears" {
+    const request: NetworkRequest = .{
+        .url = "https://a.test/x",
+        .method = "PATCH",
+        .headers = &.{.{ .name = "a", .value = "b" }},
+        .body = "body",
+        .http_version = .http_2,
+        .connection_key = .{ .partition = "https://a.test", .credentials = true },
+        .priority = .{ .urgency = 1, .incremental = true },
+        .navigation = true,
+        .urgent_start = true,
+        .keepalive = true,
+        .force_new_connection = true,
+        .require_http2 = true,
+        .reach = .{ .local = false, .loopback = true, .named = .local },
+        .emulated_latency_ms = 3,
+        .max_recv_speed_bps = 4,
+        .max_send_speed_bps = 5,
+        .cookies = .{ .is_top_level_navigation = true, .client_has_cross_site_ancestor = false, .initiator = "https://b.test", .url_list = &.{ "https://b.test/", "https://a.test/x" }, .dropped_cross_site = true, .method = "PATCH", .top_level_site = null },
+        .cookie_given = true,
+    };
+    const said: Request = .of(&request);
+    try testing.expectEqualDeep(request, said.asked());
+}

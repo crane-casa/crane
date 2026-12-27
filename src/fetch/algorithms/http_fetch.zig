@@ -1744,7 +1744,10 @@ fn httpRequestHeaders(allocator: Allocator, request: *InternalRequest, added: *s
     // 8.21. If includeCredentials is true, then:
     if (httpNetworkFetchUsesCookies(request)) {
         // 8.21.1. Append a request `Cookie` header for httpRequest.
-        if (!has(given, "Cookie")) if (try cookies.requestCookieHeader(allocator, request)) |value| {
+        //         (In a page's process the browser's fills it in.)
+        if (!has(given, "Cookie")) if (cookies.factsFor(request) != null) {
+            try addHeader(allocator, added, "Cookie", "");
+        } else if (try cookies.requestCookieHeader(allocator, request)) |value| {
             added.append(allocator, .{ .name = "Cookie", .value = value }) catch |err| {
                 allocator.free(value);
                 return err;
@@ -2003,11 +2006,12 @@ pub fn reachOf(request: *const InternalRequest) error{OutOfMemory}!network.addre
     return reach;
 }
 
-/// The proxy `request` goes through: its Browser's for its URL (null: the
-/// system's).
-fn proxyOf(request: *const InternalRequest) ?network.ProxyConfig {
-    const context = request.network orelse return null;
-    return context.proxyFor(request.currentUrl());
+/// By which way `request` goes: its Browser's for its URL - the proxy, and the
+/// TLS options, `verify_peer` and `verify_host` against the system trust store
+/// unless the Browser said otherwise - and its Browser's connections.
+pub fn routeOf(request: *const InternalRequest) network.Route {
+    const context = request.network orelse return .{};
+    return context.routeFor(request.currentUrl());
 }
 
 /// Fetch "append a request `Origin` header" for `request`: the value to
@@ -2370,19 +2374,13 @@ fn buildNetworkRequest(allocator: Allocator, request: *InternalRequest, added: [
         // a top-level navigation's (GH #523) and a request made while its
         // client handled user input (GH #560; `urgentStart`).
         .urgent_start = urgentStart(request),
+        .keepalive = request.keepalive,
         // The browsers' connect limit (network.backend.connect_cap_ms): the
         // operating system's own TCP timeout under Chrome's 4 minutes.
         .connect_timeout_ms = network.backend.connect_cap_ms,
         .timeout_ms = 0, // No timeout by default
         .follow_redirects = false, // WHATWG Fetch handles redirects
         .max_redirects = 20,
-        // Its Browser's proxy for the URL.
-        .proxy = proxyOf(request),
-        // Its Browser's TLS options - `verify_peer` and `verify_host`
-        // against the system trust store unless the Browser said otherwise -
-        // and its Browser's connections.
-        .cert_options = if (request.network) |context| context.certOptions() else .{},
-        .network = request.network,
         // HTTP-network fetch: "Let networkPartitionKey be the result of
         // determining the network partition key given request", then
         // "obtain a connection, given networkPartitionKey, request's URL,
@@ -2394,6 +2392,7 @@ fn buildNetworkRequest(allocator: Allocator, request: *InternalRequest, added: [
         },
         .verbose = false,
         .owned_values = owned_values,
+        .cookies = if (httpNetworkFetchUsesCookies(request) and !has(clientHeaders(request), "Cookie")) cookies.factsFor(request) else null,
         .cookie_given = has(clientHeaders(request), "Cookie"),
     };
 }
@@ -2699,9 +2698,6 @@ fn buildPreflightRequest(allocator: Allocator, request: *InternalRequest) !Netwo
         // trip, and an urgent request's waits no more than it would.
         .urgent_start = urgentStart(request),
         .follow_redirects = false,
-        .proxy = proxyOf(request),
-        .cert_options = if (request.network) |context| context.certOptions() else .{},
-        .network = request.network,
         // The preflight's connection key: the ORIGINAL request's network
         // partition key, and no credentials ([ruling net11-3]; GH #611).
         // CORS-preflight fetch step 1 makes `preflight` a new request with

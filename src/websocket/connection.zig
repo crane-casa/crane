@@ -509,7 +509,9 @@ pub const WebSocketConnection = struct {
         const backend = self.backend orelse return error.NotConnected;
 
         var buffer: [max_host_key]u8 = undefined;
-        if (self.network) |network| if (hostKey(&buffer, self.url)) |key| {
+        // (Where the browser's process has the connections, it is held there, for the
+        // sockets of all pages.)
+        if (self.network) |network| if (network.channel == null) if (hostKey(&buffer, self.url)) |key| {
             const free = network.tryAcquireConnecting(key, self) catch |err| {
                 self.fail();
                 return err;

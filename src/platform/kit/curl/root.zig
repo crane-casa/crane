@@ -119,5 +119,6 @@ pub const pollWebSocketHandshake = websocket.pollHandshake;
 pub const webSocketHandshakeText = websocket.handshakeText;
 pub const sendWebSocketFrame = websocket.send;
 pub const receiveWebSocketFrame = websocket.receive;
+pub const webSocketWaits = websocket.waits;
 pub const closeWebSocket = websocket.close;
 pub const releaseWebSocket = websocket.release;

@@ -35,7 +35,7 @@ test "a zstd body reaches Fetch decoded, as Chrome, Firefox and Safari decode it
     const request = get(try server.url(&url_buf, "/foo.text.zst"));
     const backend = try network.LibcurlBackend.init(testing.allocator);
     defer backend.deinit();
-    var response = try backend.getBackend().send(testing.allocator, &request);
+    var response = try backend.getBackend().send(testing.allocator, &request, &.{});
     defer response.deinit();
     try testing.expectEqual(@as(u16, 200), response.status);
     try testing.expectEqualStrings(text, response.body orelse "");
@@ -58,7 +58,7 @@ test "a streamed zstd body arrives decoded, in pieces, as it comes" {
     const request = get(try server.url(&url_buf, "/big.text.zst"));
     var record: Record = .{};
     defer record.bytes.deinit(testing.allocator);
-    _ = try scheduler.startStreaming(testing.allocator, &request, .{ .context = &record, .head = Record.head, .data = Record.data, .end = Record.end });
+    _ = try scheduler.startStreaming(testing.allocator, &request, &.{}, .{ .context = &record, .head = Record.head, .data = Record.data, .end = Record.end });
     const deadline = clock.monotonicMillis() + 10_000;
     while (!record.ended and clock.monotonicMillis() < deadline) {
         _ = scheduler.pump();
@@ -106,7 +106,7 @@ test "the network sends no Accept-Encoding of its own: Fetch's header list says 
     const request = get(try server.url(&url_buf, "/"));
     const backend = try network.LibcurlBackend.init(testing.allocator);
     defer backend.deinit();
-    var response = try backend.getBackend().send(testing.allocator, &request);
+    var response = try backend.getBackend().send(testing.allocator, &request, &.{});
     defer response.deinit();
     try testing.expectEqual(@as(u16, 204), response.status);
     try testing.expect(std.ascii.findIgnoreCase(server.request(), "accept-encoding") == null);
@@ -174,7 +174,7 @@ test "a transfer scans its header blocks for the final one once: the codings, th
     defer server.stop();
     var url_buf: [64]u8 = undefined;
     const request = get(try server.url(&url_buf, "/small.gz"));
-    const transfer = try network.Transfer.create(testing.allocator, &request, .{});
+    const transfer = try network.Transfer.create(testing.allocator, &request, &.{}, .{});
     defer transfer.destroy();
     const result = network.curl_ffi.easy_perform(transfer.handle);
     var response = try transfer.finish(result);

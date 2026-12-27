@@ -1577,6 +1577,33 @@ pub inline fn receiveWebSocketFrame(socket: *WebSocket, buffer: []u8) WebSocketE
     return impl.receiveWebSocketFrame(socket, buffer);
 }
 
+/// What a WebSocket waits for, for whoever sleeps on several of them, and on more, at
+/// once (GitHub #691).
+pub const WebSocketWait = extern struct {
+    /// The platform's own handle of a connection, as the platform's network waits on
+    /// one.
+    handle: i64,
+    /// Until something has arrived there, and until something may be sent.
+    reads: bool,
+    writes: bool,
+};
+
+pub const WebSocketWaits = struct {
+    /// How many of `into` were written.
+    count: usize = 0,
+    /// And no longer than this, if anything: a name's lookup, a time that is up.
+    ms: ?u32 = null,
+};
+
+/// What `socket` waits for: nothing is to be done for it before one of those comes.
+/// `reads`: whoever has it takes what arrives; else only what is still to be sent
+/// counts. Asked after a step of it said that there was nothing more
+/// (`pollWebSocketHandshake`'s null, WouldBlock). Null: the platform cannot say, or
+/// `into` is too short; whoever waits looks again after a time.
+pub inline fn webSocketWaits(socket: *WebSocket, reads: bool, into: []WebSocketWait) ?WebSocketWaits {
+    return impl.webSocketWaits(socket, reads, into);
+}
+
 /// Best-effort closing handshake. Protocol state and close-code validation are
 /// above this layer; releaseWebSocket cancels immediately without callbacks.
 pub inline fn closeWebSocket(socket: *WebSocket, code: u16, reason: Str) void {

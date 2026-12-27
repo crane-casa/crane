@@ -354,6 +354,7 @@ pub const protocol = struct {
     pub const pollWebSocketHandshake = curl.pollWebSocketHandshake;
     pub const webSocketHandshakeText = curl.webSocketHandshakeText;
     pub const receiveWebSocketFrame = curl.receiveWebSocketFrame;
+    pub const webSocketWaits = curl.webSocketWaits;
     pub const sendWebSocketFrame = curl.sendWebSocketFrame;
     pub const closeWebSocket = curl.closeWebSocket;
     pub const releaseWebSocket = curl.releaseWebSocket;

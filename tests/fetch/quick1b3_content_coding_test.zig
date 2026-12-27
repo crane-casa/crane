@@ -333,7 +333,7 @@ fn sendCanned(head: []const u8, body: []const u8) NetworkError!NetworkResponse {
     const request = get(server.url(&url_buf, "/x") catch unreachable);
     const backend = network.LibcurlBackend.init(testing.allocator) catch return NetworkError.Unknown;
     defer backend.deinit();
-    return backend.getBackend().send(testing.allocator, &request);
+    return backend.getBackend().send(testing.allocator, &request, &.{});
 }
 
 test "the network's response carries the decoded body and the encoded size" {
@@ -378,7 +378,7 @@ test "a streamed body reports its encoded size before it ends" {
     const request = get(try server.url(&url_buf, "/big.text.gz"));
     var record: Record = .{};
     defer record.bytes.deinit(testing.allocator);
-    _ = try scheduler.startStreaming(testing.allocator, &request, .{ .context = &record, .head = Record.head, .data = Record.data, .end = Record.end, .encoded = Record.encoded });
+    _ = try scheduler.startStreaming(testing.allocator, &request, &.{}, .{ .context = &record, .head = Record.head, .data = Record.data, .end = Record.end, .encoded = Record.encoded });
     const deadline = clock.monotonicMillis() + 10_000;
     while (!record.ended and clock.monotonicMillis() < deadline) {
         _ = scheduler.pump();

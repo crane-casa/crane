@@ -91,10 +91,8 @@ const Harness = struct {
         var url_buf: [256]u8 = undefined;
         var wire = step.request.*;
         wire.url = try self.server.url(&url_buf, path);
-        wire.network = &self.context;
-        wire.cert_options = self.context.certOptions();
         var outcome: Outcome = .{};
-        _ = try self.scheduler.start(testing.allocator, &wire, Outcome.record, &outcome);
+        _ = try self.scheduler.start(testing.allocator, &wire, &.{ .network = &self.context, .cert_options = self.context.certOptions() }, Outcome.record, &outcome);
         const deadline = clock.monotonicMillis() + 10_000;
         while (outcome.calls == 0) {
             if (clock.monotonicMillis() >= deadline) return error.TestTimedOut;
@@ -318,10 +316,8 @@ test "each request's HEADERS carries Chrome's priority: weight by urgency, exclu
         };
         wires[i] = step.request.*;
         wires[i].url = try harness.server.url(&url_bufs[i], kind.path);
-        wires[i].network = &harness.context;
-        wires[i].cert_options = harness.context.certOptions();
         const before = harness.server.counts().requests;
-        _ = try harness.scheduler.start(testing.allocator, &wires[i], Outcome.record, &outcomes[i]);
+        _ = try harness.scheduler.start(testing.allocator, &wires[i], &.{ .network = &harness.context, .cert_options = harness.context.certOptions() }, Outcome.record, &outcomes[i]);
         const deadline = clock.monotonicMillis() + 10_000;
         while (harness.server.counts().requests == before) {
             if (clock.monotonicMillis() >= deadline) return error.TestTimedOut;
