@@ -3189,7 +3189,15 @@ pub const Server = struct {
     fn letGoOfWorkers(self: *Server, page: *targets.Target) void {
         while (for (self.sessions.items) |s| {
             if (sessionOnLeftWorker(s, page)) break s;
-        } else null) |s| self.detach(s, true);
+        } else null) |s| {
+            // The workers of a dedicated one before it, each told, as Chrome 160
+            // does (workerkept.txt) and as they are where the page ends them.
+            var last = s;
+            if (s.target.?.type == .worker) while (self.lastSessionWhere(last, sessionChildOf)) |child| {
+                last = child;
+            };
+            self.detach(last, true);
+        }
     }
 
     /// Whether `s` is on a worker that a session of `page`, its parent, attaches by itself no more.
