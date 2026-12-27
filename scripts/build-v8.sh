@@ -9,7 +9,7 @@
 # libc++'s headers and the compile flags a consumer needs, read from the build), icu/ (ICU's public
 # headers and the defines a consumer compiles them with, read from the build), checks.tsv (see "THE
 # CHECKS"), args.gn, PROVENANCE, SHA256SUMS, LICENSES.txt (see "LICENSES"), ninja-tail.txt, rust.txt and
-# smoke.txt. Five small changes of the sources are Crane's ("THE PATCHES").
+# smoke.txt. V8 is stock: its sources are never changed ("STOCK").
 #
 #   scripts/build-v8.sh [--static|--dynamic] [--profile=none|builtins|published] [--thinlto|--no-thinlto] <step>...
 #                (in this order the first time; `all` runs them all)
@@ -64,18 +64,19 @@
 # libc++ in one library. The other way, v8_enable_sandbox = false, departs from Chrome.
 #
 # THE C++ RUNTIME ON A MAC. Below its libc++ Chromium has a libc++abi of its own too, but not on a Mac any more:
-# since 16.0 it is the system's there, so that types, casts and exceptions are one with the system's frameworks. A
-# program linked that way loads /usr/lib/libc++.1.dylib, and says nothing of it: the archives of 16.0.141.32-1 were
-# made so, every test passed on them, and the release tool refused the programs (tools/release/linkage.zig: a release
-# loads what every machine has and brings all else along; the user, 2026-11-26). So 0004 has it compiled on a Mac as
-# on Linux, and libc++_chromium.a holds both on every system. `verify` counts its __cxa_throw.
+# since 16.0 it is the system's libc++abi.dylib there, so that types, casts and exceptions are one with the
+# system's frameworks (buildtools/third_party/libc++/BUILD.gn; the target of its own asserts !is_apple). So a
+# Mac's libc++_chromium.a holds the libc++ alone, and d8's link names -lc++abi. system-libs.txt says -lc++.1 for
+# it: Zig takes the name c++abi for a library that it compiles itself, a second C++ runtime in the program
+# (std.zig.target.isLibCxxLibName), and the SDK has the system's under no other name. libc++.1.dylib is the
+# system's libc++, which every process has loaded and which gives on each name of libc++abi's. Nothing else of it
+# comes in: its own names are std::__1's, and `smoke` counts those. A release of Crane may load it, on a Mac alone
+# (tools/release/linkage.zig).
 #
-# THE PATCHES. V8 and Chromium's build files are the pinned commits' but for scripts/v8-patches/*.patch, applied in
-# the order of their names by `checkout`. Each says what it is for, which commit of V8 it is or which function it
-# changes, how it is tested, and when it goes. Two are repairs of V8's own that its 16.0 branch did not have on the day
-# of the build, two are repairs that V8 does not have, and one is the C++ runtime on a Mac. A patch is for a fault that
-# ends the browser or lets a page keep it from ending, and that no setting of V8's takes away; the archive names each
-# with its SHA-256 (PROVENANCE) and brings the files along (patches/).
+# STOCK. What is compiled is the pinned commit of V8 and the commits that its DEPS names, with nothing changed in
+# them (the user, 2026-12-27): no patch, no file of Crane's in their place. `checkout` and `build` ask it of each of
+# these checkouts (step_stock) and refuse a tree that differs, by the name of the file. (16.0.141.32-2, of December 26,
+# had five changes, and Crane linked it for a day.)
 #
 # ELF RELOCATIONS (Linux; lane v8up b3d, 2026-11-11). Chromium compiles every object with
 # `-Wa,--crel,--allow-experimental-crel` when it targets Linux with lld (build/config/compiler/BUILD.gn:673-679
@@ -270,8 +271,9 @@ TARBALL_OUT="${TARBALL_OUT:-$CRANE_V8}"
 # replaced, and a checkout names the archives that it links (src/runtime/engines/v8/build/archives.zig): another way
 # to build them is the next number, in a directory and a release of its own, beside the ones that older checkouts link.
 # (Of 15.7.112.43 there were four: without ICU, with it, and 2 and 3 with the profiles and link-time optimization, of
-# which 2 had no unwind tables on arm64 Macs and was never published. Of 16.0.141.32, 1 has none of the patches.)
-V8_BUILD=2
+# which 2 had no unwind tables on arm64 Macs and was never published. Of 16.0.141.32, 2 had changes
+# of V8's sources, and is not used: "STOCK". So the next way to build that V8 is 3.)
+V8_BUILD=1
 INSTALL_NAME="$V8_TAG-$V8_BUILD"
 DEST="$CRANE_V8/$INSTALL_NAME"
 ZIG="${ZIG:-$HOME/crane-toolchains/zig-0.17.1/bin/zig}"
@@ -346,30 +348,26 @@ CXX_PROFILE_HERE="chrome/build/pgo_profiles/v8-$CXX_PROFILE"
 if command -v sha256sum > /dev/null; then SHA256=sha256sum; else SHA256="shasum -a 256"; fi
 PIDFILE="$V8_ROOT/build.pid"
 
-# Crane's changes of the sources ("THE PATCHES"), in the order in which they are applied, and the files that they change.
-patches() { find "$CRANE/scripts/v8-patches" -name '*.patch' | LC_ALL=C sort; }
-patched_files() { patches | while IFS= read -r p; do sed -n 's#^+++ b/##p' "$p"; done | LC_ALL=C sort -u; }
-patches_say() { patches | while IFS= read -r p; do echo "patch: $(basename "$p") (SHA-256 $($SHA256 "$p" | cut -c1-64))"; done; }
-
-# Each file that a patch changes, or that the patches of an earlier build changed, is put back as its own checkout has it
-# (build/ and buildtools/ are checkouts of their own), then the patches are applied. Nothing is written when the sources
-# are as they should be: ninja goes by a file's time.
-step_patch() {
-  local done_by="$V8_ROOT/patches.applied" now f repo
-  cd "$V8"
-  now=$(patches_say; for f in $(patched_files); do $SHA256 "$f"; done)
-  if [ -s "$done_by" ] && [ "$(cat "$done_by")" = "$now" ]; then log "patches: applied already"; return; fi
-  { [ ! -s "$done_by" ] || sed -n 's/^[0-9a-f]\{64\}  *//p' "$done_by"; patched_files; } | LC_ALL=C sort -u | while IFS= read -r f; do
-    repo=$(git -C "$(dirname "$f")" rev-parse --show-toplevel)
-    git -C "$repo" checkout -q HEAD -- "$(cd "$(dirname "$f")" && pwd -P)/$(basename "$f")" || exit 1
-  done || die "a file that a patch changes is not in the checkout"
-  patches | while IFS= read -r f; do git apply "$f" || exit 1; log "patch: $(basename "$f")"; done || die "a patch does not apply to $V8_TAG"
-  { patches_say; for f in $(patched_files); do $SHA256 "$f"; done; } > "$done_by"
-}
-
 log() { echo "[build-v8 $(date -u +%H:%M:%SZ)] $*"; }
 die() { echo "build-v8: $*" >&2; exit 1; }
 check_stop() { [ ! -e "$STOP" ] || die "STOP file $STOP exists; stopping before: $*"; }
+
+# "STOCK": V8 and everything that its DEPS names are at their pinned commits, and no file of theirs is changed.
+step_stock() {
+  local gclient="$V8_ROOT/depot_tools/gclient" changed pins moved
+  cd "$V8_ROOT"
+  changed=$(find v8 -name .git -prune | LC_ALL=C sort | while IFS= read -r repo; do
+    repo=${repo%/.git}; git -C "$repo" status --porcelain --untracked-files=no | sed "s#^...#$repo/#"; done)
+  [ -z "$changed" ] || { echo "$changed" | head -20 >&2; die "V8 is built from its own sources alone, and these files are changed (STOCK)"; }
+  pins=$(DEPOT_TOOLS_METRICS=0 DEPOT_TOOLS_UPDATE=0 "$gclient" revinfo | sed -n 's#^\([^ ]*\): .*@\([0-9a-f]\{40\}\)$#\1 \2#p')
+  [ "$(echo "$pins" | grep -c .)" -gt 20 ] || die "gclient names no pinned commits"
+  moved=$(echo "$pins" | while read -r dir pin; do
+    [ -e "$dir/.git" ] || continue
+    [ "$(git -C "$dir" rev-parse HEAD)" = "$pin" ] || echo "$dir is at $(git -C "$dir" rev-parse HEAD), and DEPS says $pin"; done)
+  [ -z "$moved" ] || { echo "$moved" | head -20 >&2; die "V8 is built from its pinned commits alone (STOCK)"; }
+  [ "$(git -C v8 rev-parse HEAD)" = "$V8_COMMIT" ] || die "v8 is not at $V8_TAG ($V8_COMMIT)"
+  log "stock: V8 at $V8_COMMIT, what its DEPS names at the commits named there, and no file changed"
+}
 
 # A long child runs in the background so a TERM reaches it between bash's foreground commands; the
 # trap kills it, and ninja stops the compiles it started. The pid file names this script for a stop.
@@ -581,7 +579,7 @@ GCLIENT
   done
   [ -d "$V8/third_party/libc++/src/include" ] || die "the checkout has no Chromium libc++ (third_party/libc++/src)"
   grep -q "V8_PATCH_LEVEL ${V8_TAG##*.}\$" v8/include/v8-version.h || die "include/v8-version.h is not $V8_TAG"
-  step_patch
+  step_stock
   log "checkout: $("$LLVM/bin/clang" --version | head -1); $("$V8/third_party/rust-toolchain/bin/rustc" --version); $(du -sh "$V8_ROOT" | cut -f1)"
 }
 
@@ -641,12 +639,12 @@ step_profile() {
 
 # The ninja names of Chromium's libc++ and libc++abi targets (source sets GN reaches through
 # //build/config:common_deps, so a static library such as the monolith does not carry them), and where their
-# objects are.
+# objects are. A Mac has no libc++abi of its own there ("THE C++ RUNTIME ON A MAC").
 libcxx_targets() {
   "$V8/third_party/ninja/ninja" -C "$V8/$OUT" -t targets all \
     | sed -n 's#^\(buildtools/third_party/libc++\(abi\)\{0,1\}:libc++\(abi\)\{0,1\}\): phony$#\1#p' | LC_ALL=C sort -u
 }
-libcxx_parts() { echo libc++ libc++abi; }
+libcxx_parts() { if [ "$HOST_OS" = mac ]; then echo libc++; else echo libc++ libc++abi; fi; }
 libcxx_objects() {
   local part
   for part in $(libcxx_parts); do find "$1/buildtools/third_party/$part" -name '*.o'; done | LC_ALL=C sort
@@ -901,6 +899,7 @@ PY
 
 step_build() {
   check_stop build
+  step_stock
   cd "$V8"
   mkdir -p "$OUT"
   if [ "$V8_LINK" = dynamic ]; then
@@ -957,7 +956,7 @@ step_build() {
     "$LLVM/bin/llvm-ar" rcs libv8_monolith.a $("$LLVM/bin/llvm-ar" t libv8_monolith_thin.a)
     rm libv8_monolith_thin.a
   fi
-  # Chromium's libc++ and libc++abi: one archive.
+  # Chromium's libc++ and, but for a Mac's, libc++abi: one archive.
   rm -f libc++_chromium.a
   "$LLVM/bin/llvm-ar" rcs libc++_chromium.a $(libcxx_objects .)
   if [ "$V8_PROFILE" = published ]; then
@@ -1105,8 +1104,6 @@ step_verify() {
   done
   [ "$crel_bad" = 0 ] || die "an archive member carries CREL relocations, which Zig's ELF linker does not apply (ELF RELOCATIONS)"
   [ "$bad" = 0 ] || die "an archive names another C++ library than Chromium's std::__Cr"
-  [ "$("$nm" --defined-only libc++_chromium.a 2>/dev/null | grep -c -E ' T _?__cxa_throw$' || true)" = 1 ] \
-    || die "libc++_chromium.a has no libc++abi: a program would take it from the system (THE C++ RUNTIME ON A MAC)"
   [ "$HOST_OS" != mac ] || unwind_entries
   libcxx_consumer_flags > "$V8/$OUT/libcxx-flags.txt"
   log "libc++ consumer flags ($(wc -l < "$V8/$OUT/libcxx-flags.txt" | tr -d ' ') lines):"
@@ -1245,13 +1242,13 @@ PYIN
   # The system libraries and frameworks, as link flags.
   # (grep finding nothing is no failure here: Linux names no framework.)
   { { grep '^framework ' "$OUT/d8-link-inputs.txt" || true; } | while read -r _ f; do echo "-framework $f"; done
-    { grep '^lib ' "$OUT/d8-link-inputs.txt" || true; } | while read -r _ f; do echo "-l$f"; done
+    # (A Mac's C++ ABI library: "THE C++ RUNTIME ON A MAC".)
+    { grep '^lib ' "$OUT/d8-link-inputs.txt" || true; } | while read -r _ f; do case "$f" in c++abi) echo "-lc++.1" ;; *) echo "-l$f" ;; esac; done
     # Linux: the unwinder. Chromium's libc++abi and Rust's std call _Unwind_*; d8's clang++ link
     # gets libgcc_s from the clang driver itself (Linux toolchain AddRunTimeLibs: -lgcc_s, which
     # -nostdlib++ leaves in; use_custom_libunwind is off on Linux), so the response file does not
     # name it. Zig's link adds no unwinder unless it links its own libc++, which this one must not.
     [ "$HOST_OS" != linux ] || echo "-lgcc_s"; } > "$OUT/system-libs.txt"
-  ! grep -q -- '^-lc++' "$OUT/system-libs.txt" || die "d8 links a C++ library of the system's ($(grep -- '^-lc++' "$OUT/system-libs.txt" | tr '\n' ' ')): THE C++ RUNTIME ON A MAC"
   if [ "$V8_LINK" = static ]; then
     log "librust_v8.a: $(ls -la "$OUT/obj/librust_v8.a" | awk '{print $5}') bytes, $("$LLVM/bin/llvm-ar" t "$OUT/obj/librust_v8.a" | wc -l | tr -d ' ') objects; system libs: $(tr '\n' ' ' < "$OUT/system-libs.txt")"
   else
@@ -1835,7 +1832,6 @@ step_install() {
       echo "clang: $("$LLVM/bin/clang" --version | head -1)"
       echo "rustc: $("$V8/third_party/rust-toolchain/bin/rustc" --version)"
       echo "libc++: Chromium's (third_party/libc++ at this tag's DEPS, std::__Cr, hardened); $(dynamic_libcxx_name)"
-      patches_say
       [ "$HOST_OS" != mac ] || echo "SDK: macOS $(xcrun --sdk macosx --show-sdk-version)"
       [ -z "${PROVENANCE_NOTE:-}" ] || echo "$PROVENANCE_NOTE"
     } > "$DYN_NEW/PROVENANCE"
@@ -1876,7 +1872,6 @@ step_install() {
   sed "s# $V8/# #" "$OUT/d8-link-inputs.txt" > "$DEST/d8-link-inputs.txt"
   [ -s "$OUT/LICENSES.txt" ] || die "install: no $OUT/LICENSES.txt: run step licenses first (THIRD_PARTY_NOTICES.md is held to it)"
   cp "$OUT/LICENSES.txt" "$DEST/"
-  mkdir "$DEST/patches"; patches | while IFS= read -r f; do cp "$f" "$DEST/patches/"; done
   {
     echo "V8 $V8_TAG ($(git rev-parse HEAD)) for $HOST_OS $TARGET_CPU, built $(date -u +%FT%TZ) on $(uname -s) $(uname -m) by scripts/build-v8.sh"
     echo "ICU: $(icu_major) (third_party/icu at this tag's DEPS, $(git -C third_party/icu rev-parse --short=12 HEAD 2> /dev/null || echo '?')); data linked in (icu_use_data_file = false, $(wc -c < third_party/icu/common/icudtl.dat | tr -d ' ') bytes of common/icudtl.dat)"
@@ -1887,7 +1882,6 @@ step_install() {
     else echo "profile of V8's builtins: $BUILTINS_PROFILE_URL (SHA-256 $BUILTINS_PROFILE_SHA256)"; fi
     [ "$V8_PROFILE" != published ] || echo "profile of the C++: $CXX_PROFILE_URL/$CXX_PROFILE (SHA-256 $CXX_PROFILE_SHA256), its names as a checkout of V8 alone has them"
     [ "$V8_THINLTO" = 0 ] || echo "link-time optimization: ThinLTO, in a link of V8 alone"
-    patches_say
     [ "$HOST_OS" != mac ] || echo "SDK: macOS $(xcrun --sdk macosx --show-sdk-version)"
     if [ "$HOST_OS" = linux ]; then
       echo "sysroot: Chromium's Debian Bullseye ($(sed -n 's/^use_sysroot = //p' "$OUT/args.gn" | head -1)); glibc floor $LINUX_GLIBC_FLOOR, the smoke linked at -target <arch>-linux-gnu.$LINUX_GLIBC_FLOOR"
@@ -1926,7 +1920,7 @@ step_tarball() {
   else
     [ -s "$DEST/SHA256SUMS" ] || die "static build not installed at $DEST; run 'install' first"
     local items=() f
-    for f in out/static include libcxx icu patches system-libs.txt args.gn checks.tsv LICENSES.txt PROVENANCE SHA256SUMS; do
+    for f in out/static include libcxx icu system-libs.txt args.gn checks.tsv LICENSES.txt PROVENANCE SHA256SUMS; do
       [ -e "$DEST/$f" ] && items+=("$f")
     done
     tar "${nobody[@]}" -C "$DEST" -czf "$archive" "${items[@]}"
