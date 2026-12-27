@@ -31,6 +31,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 const engine = @import("engine");
+const platform = @import("platform");
 
 const WorkerLink = @import("worker_link.zig").WorkerLink;
 const WorkerEventLoop = @import("worker_event_loop.zig").WorkerEventLoop;
@@ -95,18 +96,19 @@ pub const WorkerThread = struct {
             .registry = registry,
         };
         errdefer link.release();
-        const thread = try std.Thread.spawn(.{ .stack_size = stack_size, .allocator = allocator }, main, .{self});
-        // Its name, which a crash report's Context line reads as the worker
-        // role (tools/crash_handler.zig, queue 270). macOS names only the
-        // calling thread, so there it stays unnamed (and reads as "other").
-        thread.setName(std.Options.debug_io, "crane-worker") catch {};
+        // The platform's thread names itself before it runs `main`, and has
+        // its alternate signal stack, for a stack overflow's report (6.4). A
+        // crash report's Context line reads the worker role from the name
+        // (tools/crash_handler.zig, queue 270). It is not given from here:
+        // macOS names the calling thread only, and a worker whose start
+        // fails can have ended by then (GitHub #1899).
+        const thread = try platform.spawnThread(.{ .name = .from("crane-worker"), .stack_size = stack_size, .qos = .user_initiated }, main, self);
         link.setThread(thread);
     }
 
-    fn main(self: *WorkerThread) void {
-        // This thread's alternate signal stack, for a stack overflow's report (platform 6.4).
-        const signal_stack = @import("platform").attachSignalStack();
-        defer @import("platform").detachSignalStack(signal_stack);
+    /// The thread, from its first step to its last.
+    fn main(context: ?*anyopaque) callconv(.c) void {
+        const self: *WorkerThread = @ptrCast(@alignCast(context.?));
         const link = self.link;
         const loop_made = blk: {
             self.loop = WorkerEventLoop.init(self.allocator, link) catch break :blk false;

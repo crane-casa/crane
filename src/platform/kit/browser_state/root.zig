@@ -209,6 +209,15 @@ pub fn BrowserState(comptime Extra: type) type {
             memory_store.closeCursor(cursor);
         }
 
+        /// kit/memory_store keeps what it has and no more.
+        pub fn compactStore(browser: *platform.BrowserPlatform, store: ?*platform.Store, readers: platform.StoreReaders) bool {
+            if (store) |one| return !persistentHandle(one) or Persistent.emptyLog(one, readers);
+            if (has_persistent) {
+                if (of(browser).persistent) |*opened| return opened.emptyLogs(readers);
+            }
+            return true;
+        }
+
         pub fn storeSize(store: *platform.Store) platform.StoreError!u64 {
             if (persistentHandle(store)) return Persistent.storeSize(store);
             return memory_store.storeSize(store);
