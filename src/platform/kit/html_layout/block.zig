@@ -3346,7 +3346,8 @@ pub fn roomOf(tree: *const Tree, viewport: platform.Size, index: Index) Room {
     }
     const root = tree.get(tree.root).style;
     const room: Room = .{ .x = 0, .y = 0, .width = viewport.width, .height = viewport.height, .direction = root.direction, .writing_mode = root.writing_mode };
-    return if (tree.has_turned) roomTurned(&room, .{}, tree.page, tree.spaceOf(index)) else room;
+    if (!tree.has_turned) return room;
+    return roomTurned(&room, .{}, tree.page, tree.spaceOf(index));
 }
 
 /// The padding box of `at`.
@@ -3437,7 +3438,7 @@ const Alignment = struct {
         const last: Edge = if (from_last) .first else .last;
         const own_first: Edge = if (beginsLast(own.writing_mode, own.direction, axis)) .last else .first;
         // "If the property's axis is not parallel with either left/right axis, this value behaves as start" (4.1): to its left is where a line begins.
-        const left_edge: Edge = if (!isAlongLines(container.writing_mode, axis)) first else if (container.writing_mode == .sideways_lr) .last else .first;
+        const left_edge: Edge = if (!isAlongLines(container.writing_mode, axis)) first else if (beginsLast(container.writing_mode, .ltr, axis)) .last else .first;
         const edge: Edge = switch (asked.position) {
             .normal, .auto, .stretch, .start, .flex_start, .space_between => first,
             // Baselines are of what is beside one another ("fallback alignment", 4.2).
@@ -3610,16 +3611,17 @@ pub fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     const down = inset_top != null and inset_bottom != null;
     // The static position: where it was met in its parent's flow. (A copy: its
     // own layout records the positioned boxes in it, which may move the list.)
-    // The top layer's are zero from its containing block (CSS Position 4 3.1).
-    const static: box_tree.Static = if (!style.top_layer) tree.positioned.get(index).? else .{
-        .origin_box = box_tree.none,
-        .x = startSide(tree.get(tree.root).style, cb.width),
-        .y = 0,
-        .x_edge = if (tree.get(tree.root).style.direction == .rtl) .last else .first,
-        .room = tree.positioned.get(index).?.room,
-        .filled = tree.positioned.get(index).?.filled,
-    };
-    const origin = tree.contentOrigin(static.origin_box);
+    // The top layer's are zero from its containing block, the window's (CSS Position 4 3.1).
+    var static = tree.positioned.get(index).?;
+    var origin: platform.Point = .{ .x = cb.x, .y = cb.y };
+    if (style.top_layer) {
+        const x_edge: box_tree.Static.Edge = if (beginsLast(cb.writing_mode, cb.direction, .across)) .last else .first;
+        const y_edge: box_tree.Static.Edge = if (beginsLast(cb.writing_mode, cb.direction, .down)) .last else .first;
+        static = .{ .origin_box = box_tree.none, .x = along(x_edge, cb.width), .y = along(y_edge, cb.height), .x_edge = x_edge, .y_edge = y_edge, .room = static.room, .filled = static.filled };
+    } else {
+        const from = tree.contentOrigin(static.origin_box);
+        origin = .{ .x = from.x, .y = from.y };
+    }
     // Moved with the relatively positioned inline boxes it was met in.
     var moved_with: platform.Point = .{};
     if (!style.top_layer) _ = tree.moveInFrame(index, &moved_with);

@@ -915,16 +915,16 @@ pub const Marker = struct {
     above: f64,
     below: f64,
 
-    /// Of a ::marker of `style`, which stands outside of its item; null for one without a picture. (APPROXIMATION: letters of another size than
+    /// Of a ::marker of `style`, which stands outside of its item and in `space`; null for one without a picture. (APPROXIMATION: letters of another size than
     /// the item's make its line higher too.)
-    pub fn of(style: *const LayoutStyle) ?Marker {
+    pub fn of(style: *const LayoutStyle, space: Turn) ?Marker {
         const pictures = style_mod.picturesOf(style);
         if (pictures.len == 0) return null;
         const font: text_metrics.Font = .of(style);
         const line = style_mod.lineHeight(style, font);
         const above = font.ascent() + style_mod.leadingAbove(line - (font.ascent() + font.descent()));
         var out: Marker = .{ .above = above, .below = line - above };
-        for (pictures) |*picture| out.above = @max(out.above, replaced_mod.ownHeight(&picture.size));
+        for (pictures) |*picture| out.above = @max(out.above, replaced_mod.ownHeight(&turn_mod.pictureIn(picture.size, space)));
         return out;
     }
 };
@@ -3624,7 +3624,7 @@ pub const Builder = struct {
                 // An outside ::marker sits outside its list item's content
                 // box, and moves nothing in it but the first line (`Marker`).
                 if (kind == .marker and style.list_style_position == .outside) {
-                    const marker: ?Marker = .of(style);
+                    const marker: ?Marker = .of(style, self.space);
                     self.tree.styles.release(self.allocator, style);
                     self.noBox(child);
                     if (marker != null) _ = try self.tree.setMarker(self.allocator, parent, marker);

@@ -179,8 +179,12 @@ pub fn inside(own: *const LayoutStyle, space: Turn) LayoutStyle {
 /// The natural size of a picture, whose style is `style`, as its space sees it: it is as wide on the page as it is, whichever way the lines run. That of a
 /// control has as many letters along its own lines.
 pub fn turnNatural(own: platform.NaturalSize, style: *const LayoutStyle, is_control: bool) platform.NaturalSize {
-    const turn: Turn = if (is_control) .of(style.writing_mode) else @bitCast(style.space);
-    if (!turn.crosses) return own;
+    return pictureIn(own, if (is_control) .of(style.writing_mode) else @bitCast(style.space));
+}
+
+/// The natural size of a picture as a space sees it that lies `space` on the page.
+pub fn pictureIn(own: platform.NaturalSize, space: Turn) platform.NaturalSize {
+    if (!space.crosses) return own;
     var out = own;
     std.mem.swap(f64, &out.width, &out.height);
     std.mem.swap(bool, &out.has_width, &out.has_height);

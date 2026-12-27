@@ -1427,7 +1427,7 @@ const Pass = struct {
                     }
                     const boxed = tree.of(pseudo) orelse {
                         if (self.isBoxless(index, pseudo, slot, &value)) {
-                            if (slot == 0 and value.list_style_position == .outside and !std.meta.eql(box_tree.Marker.of(&value), tree.markers.get(tree.insideOf(index))))
+                            if (slot == 0 and value.list_style_position == .outside and !std.meta.eql(box_tree.Marker.of(&value, tree.spaceOf(tree.insideOf(index))), tree.markers.get(tree.insideOf(index))))
                                 std.debug.panic("html_layout: styleChanged answered unchanged for a list item whose marker is as high as another", .{});
                             continue;
                         }
@@ -1520,7 +1520,7 @@ const Pass = struct {
     fn recheckMarker(self: *Pass, index: Index, style: ?*const LayoutStyle) Error!void {
         const tree = self.tree;
         const inside = tree.insideOf(index);
-        if (!try tree.setMarker(self.allocator, inside, if (style) |its| .of(its) else null)) return;
+        if (!try tree.setMarker(self.allocator, inside, if (style) |its| .of(its, tree.spaceOf(inside)) else null)) return;
         try self.markLayout(inside);
         // (That line may be of the first block of nobody's in it.)
         var it = tree.children(inside);

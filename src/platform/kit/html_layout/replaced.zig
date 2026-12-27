@@ -219,12 +219,14 @@ fn withinLimits(w: f64, h: f64, ratio: f64, least: [2]f64, most: [2]f64) struct 
 /// Safari 27.3 have all of these, but for a pixel or two of a box to tick in the last
 /// two. A text area: its first line's, which is not where it stands on a line
 /// (block.zig `endsOnEdge`).
+/// One whose lines do not run as those around it has none here.
 pub fn baseline(box: *const Box, content_height: f64) ?f64 {
+    if (box.style.writing_mode != .horizontal_tb) return null;
     const border = box.border();
     const start = border[style_mod.top] + box.padding[style_mod.top];
     const font = text_metrics.Font.of(box.style);
     return switch (box.replaced) {
-        .text_input => start + inTheMiddle(content_height, textLine(box.style, content_height, font), font),
+        .text_input => start + inTheMiddle(content_height, textLine(box.style, &box.style.height, content_height, font), font),
         .date_input => start + inTheMiddle(content_height, fieldLine(box.style, font), font),
         // (A block with that line in it, which `align-content` moves: Chrome and Firefox.)
         .file => blk: {
@@ -257,9 +259,11 @@ fn fieldLine(style: *const platform.LayoutStyle, font: text_metrics.Font) f64 {
 /// but for the font's line gap. Blink's TextControlInnerEditorElement::
 /// CreateInnerEditorStyle, which asks the declared height, whatever it is a
 /// percentage of; Gecko and WebKit have the letters in the middle of both.
-pub fn textLine(style: *const platform.LayoutStyle, height: f64, font: text_metrics.Font) f64 {
+///
+/// `said` is what the page says of that height: its `height`, or its `width` where its line goes down.
+pub fn textLine(style: *const platform.LayoutStyle, said: *const platform.LayoutLength, height: f64, font: text_metrics.Font) f64 {
     const line = fieldLine(style, font);
-    const is_higher = style.height.kind == .length and if (style.height.has_percent) height != line else style.height.px > line;
+    const is_higher = said.kind == .length and if (said.has_percent) height != line else said.px > line;
     return if (is_higher) font.normalLineHeight() else line;
 }
 

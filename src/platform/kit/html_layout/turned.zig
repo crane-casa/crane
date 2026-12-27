@@ -90,6 +90,10 @@ pub noinline fn widths(ctx: *block.Context, index: Index) Allocator.Error!block.
 fn lineWithin(ctx: *block.Context, index: Index, own: Index, around: ?f64, basis: f64) Allocator.Error!f64 {
     const tree = ctx.tree;
     const style = tree.get(index).style;
+    // (It asks this itself, and lays it out next: what is as it was measured is laid out up to there.)
+    const known = ctx.known;
+    ctx.known = .{ .box = own, .height = if (std.math.isNan(tree.itemOf(own).?.offered.height)) null else tree.itemOf(own).?.offered.height };
+    defer ctx.known = known;
     const wants = try block.intrinsicContent(ctx, own);
     switch (style.height.kind) {
         .min_content => return wants.min,
