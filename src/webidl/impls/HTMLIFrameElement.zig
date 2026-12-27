@@ -8136,8 +8136,14 @@ fn iframesDelayLoadEvent(document: *runtime.Instance) bool {
 /// the iframe load event steps, and a stopped load must release it as
 /// Blink's DocumentLoader::StopLoading -> LoadFailed -> DidFinishNavigation
 /// runs the parent's CheckCompleted without the owner's load event.
+///
+/// So too where a navigation that the page started ended it, and its load task
+/// finds nothing to fire (completeLoading). The navigable may be on its way to
+/// another page then, by that same navigation: the delay is that one's, and
+/// ends with it.
 fn contentDocumentLoadStopped(document: *runtime.Instance) void {
     const integration = navigableOfDocument(document) orelse return;
+    if (navigationOnItsWay(integration) != .none or hasCommittingNavigation(integration)) return;
     endLoadDelay(integration);
 }
 
