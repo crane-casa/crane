@@ -288,7 +288,7 @@ pub fn inspectorStackTrace(_: *Agent, _: u32, _: std.mem.Allocator) Error!?[]u8 
 /// has no text to look at: NotSupported. The parse error is at the script's
 /// first character: line 1, column 1 of a script of its own, an embedded
 /// one's start in its document.
-pub fn runClassicScript(realm: Context, source: engine.ScriptSource, url: []const u8, _: ?*anyopaque, reporter: engine.Reporter) Error!void {
+pub fn runClassicScript(realm: Context, source: engine.ScriptSource, url: []const u8, _: ?engine.ScriptHostDefined, reporter: engine.Reporter) Error!void {
     const text, const start: engine.SourcePosition = switch (source) {
         .utf8 => |bytes| .{ bytes, .{} },
         .embedded => |embedded| .{ embedded.utf8, embedded.start },
@@ -317,7 +317,7 @@ pub fn runClassicScriptWithOptions(realm: Context, source: engine.ScriptSource, 
     return runClassicScript(realm, source, url, options.host_defined, reporter);
 }
 
-pub fn runClassicScriptRethrowingErrors(_: Context, source: engine.ScriptSource, _: []const u8, _: ?*anyopaque, muted_errors: bool) Error!void {
+pub fn runClassicScriptRethrowingErrors(_: Context, source: engine.ScriptSource, _: []const u8, _: ?engine.ScriptHostDefined, muted_errors: bool) Error!void {
     const text = switch (source) {
         .utf8 => |bytes| bytes,
         .embedded => |embedded| embedded.utf8,
@@ -328,10 +328,10 @@ pub fn runClassicScriptRethrowingErrors(_: Context, source: engine.ScriptSource,
     if (muted_errors) return error.MutedScriptError;
     return error.NotSupported;
 }
-pub fn evaluateClassicScript(_: Context, _: engine.ScriptSource, _: []const u8, _: ?*anyopaque, _: engine.Reporter) Error!Owned {
+pub fn evaluateClassicScript(_: Context, _: engine.ScriptSource, _: []const u8, _: ?engine.ScriptHostDefined, _: engine.Reporter) Error!Owned {
     return error.NotSupported;
 }
-pub fn evaluateClassicScriptToString(_: Context, _: engine.ScriptSource, _: []const u8, _: ?*anyopaque, _: Allocator, _: engine.Reporter) Error![]u8 {
+pub fn evaluateClassicScriptToString(_: Context, _: engine.ScriptSource, _: []const u8, _: ?engine.ScriptHostDefined, _: Allocator, _: engine.Reporter) Error![]u8 {
     return error.NotSupported;
 }
 pub fn evaluateReplScript(_: Context, _: []const u8, _: *const engine.PromiseReactionSteps, _: ?*anyopaque) Error!engine.ReplInput {
@@ -371,7 +371,7 @@ pub fn runningScriptLocation(_: *Agent, _: Allocator) Error!?engine.ScriptLocati
 pub fn functionDefinitionLocation(_: Context, _: JSValue, _: Allocator) Error!?engine.FunctionDefinitionLocation {
     return null;
 }
-pub fn parseModule(_: Context, _: []const u8, _: engine.SourcePosition, _: []const u8, _: ?*anyopaque) Error!engine.ParseResult {
+pub fn parseModule(_: Context, _: []const u8, _: engine.SourcePosition, _: []const u8, _: ?engine.ModuleHostDefined) Error!engine.ParseResult {
     return error.NotSupported;
 }
 pub fn parseJSONModule(_: Context, _: []const u8, _: []const u8, _: ?*anyopaque) Error!engine.ParseResult {
