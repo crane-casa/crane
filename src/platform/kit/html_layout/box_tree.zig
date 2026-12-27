@@ -1644,7 +1644,7 @@ pub const Tree = struct {
         if (box.flags.offset) _ = self.offsets.swapRemove(index);
         if (box.flags.block_line) _ = self.line_areas.swapRemove(index);
         if (box.more.contents_shifted) _ = self.content_shifts.swapRemove(index);
-        if (box.html_role == .fieldset) _ = self.legend_rooms.swapRemove(index);
+        if (box.html_role == .fieldset or box.html_role == .turned) _ = self.legend_rooms.swapRemove(index);
         if (box.flags.beside_floats) {
             _ = self.rooms.swapRemove(index);
             _ = self.trimmed.swapRemove(index);
@@ -2188,10 +2188,19 @@ pub const Tree = struct {
         self.linkAfter(index, none, legend);
     }
 
+    /// Whether the rendered legend of a fieldset is in box `index`: it is one, or the turned box in one that has the border.
+    pub fn isFieldset(self: *const Tree, index: Index) bool {
+        return switch (self.get(index).html_role) {
+            .fieldset => self.framedIn(index) == none,
+            .turned => self.get(self.get(index).parent).html_role == .fieldset and self.framedIn(self.get(index).parent) == index,
+            else => false,
+        };
+    }
+
     /// The rendered legend of `index`, a fieldset that has one; `none` for every other box.
     pub fn legendOf(self: *const Tree, index: Index) Index {
         const box = self.get(index);
-        if (box.html_role != .fieldset or box.first_child == none) return none;
+        if (box.first_child == none or !self.isFieldset(index)) return none;
         return if (self.get(box.first_child).out_of_flow == .legend) box.first_child else none;
     }
 
@@ -2203,7 +2212,8 @@ pub const Tree = struct {
     /// How much room `index`'s legend takes below its border; 0 for a box that is no fieldset,
     /// for which that is one test wherever it is asked.
     pub fn legendRoom(self: *const Tree, index: Index) callconv(hot) f64 {
-        return if (self.get(index).html_role == .fieldset) self.fieldsetRoom(index) else 0;
+        const role = self.get(index).html_role;
+        return if (role == .fieldset or role == .turned) self.fieldsetRoom(index) else 0;
     }
 
     noinline fn fieldsetRoom(self: *const Tree, index: Index) f64 {
@@ -2212,6 +2222,8 @@ pub const Tree = struct {
 
     /// The paddings of `index`'s box without that.
     pub fn ownPaddings(self: *const Tree, index: Index) [4]f64 {
+        const framed = self.framedIn(index);
+        if (framed != none) return self.turnOf(framed).sidesOut(f64, self.ownPaddings(framed));
         var own = self.get(index).padding;
         own[0] -= self.legendRoom(index);
         return own;
@@ -2300,10 +2312,10 @@ pub const Tree = struct {
         if (frame == none) return Origin.into(.{}, self.page, self.window);
         const box = self.get(frame);
         var moved: platform.Point = .{};
-        const around = self.turnedOrigin(self.moveInFrame(frame, &moved)).at(moved.x + box.x, moved.y + box.y);
+        var around = self.turnedOrigin(self.moveInFrame(frame, &moved)).at(moved.x + box.x, moved.y + box.y);
         if (box.html_role == .turned) {
             const turn = self.turnOf(frame);
-            return around.into(turn, turn.size(.{ .width = box.width, .height = box.height }));
+            around = around.into(turn, turn.size(.{ .width = box.width, .height = box.height }));
         }
         const border = box.border();
         return around.at(border[left] + box.padding[left], border[top] + box.padding[top] + self.contentShift(frame));
@@ -2327,6 +2339,32 @@ pub const Tree = struct {
         if (!self.has_turned) return none;
         const first = self.get(index).first_child;
         return if (first != none and self.get(first).html_role == .turned) first else none;
+    }
+
+    /// The turned box in `index` where that has the border and the paddings of the element, and `index` has none: a table's captions stand outside of its
+    /// border and a fieldset's legend on it, on the sides that their lines say (turn.zig `framesInside`). None for any other box.
+    pub inline fn framedIn(self: *const Tree, index: Index) Index {
+        const own = self.turnedIn(index);
+        return if (own != none and turn_mod.framesInside(self.get(index).html_role, self.get(own).style.display.inner, self.get(index).style)) own else none;
+    }
+
+    /// The edges of turned box `index` that has the border (`Box.edges`), and the room of its legend.
+    pub noinline fn framedEdges(self: *const Tree, index: Index) [4]f64 {
+        var edges = self.get(index).edges();
+        edges[0] += self.legendRoom(index);
+        return edges;
+    }
+
+    /// How far in the padding edge is of what box `index` is of (`Box.edges`), wherever its border is.
+    pub fn edgesOf(self: *const Tree, index: Index) [4]f64 {
+        const own = self.framedIn(index);
+        return if (own == none) self.get(index).edges() else self.turnOf(own).sidesOut(f64, self.get(own).edges());
+    }
+
+    /// Its border.
+    pub fn borderOf(self: *const Tree, index: Index) [4]f64 {
+        const own = self.framedIn(index);
+        return if (own == none) self.get(index).border() else self.turnOf(own).sidesOut(f64, self.get(own).border());
     }
 
     /// The box that is around what box `index` holds: itself, or the turned one in it.
@@ -2781,7 +2819,7 @@ pub const Builder = struct {
     pub fn seat(self: *Builder, style: *const LayoutStyle, space: Turn, role: HtmlRole, replaced: Replaced) Allocator.Error!*const LayoutStyle {
         var value = style.*;
         turn_mod.turnStyle(&value, space);
-        if (turnsInside(&value, role, replaced)) turn_mod.outside(&value) else if (replaced == .no) value.writing_mode = .horizontal_tb;
+        if (turnsInside(&value, role, replaced)) turn_mod.outside(&value, role) else if (replaced == .no) value.writing_mode = .horizontal_tb;
         return self.tree.styles.intern(self.allocator, &value);
     }
 
@@ -2800,7 +2838,7 @@ pub const Builder = struct {
 
     /// The style of the box of nobody in `box`, whose element's own is `style`.
     pub fn insideStyle(box: *const Box, style: *const LayoutStyle) LayoutStyle {
-        var value = turn_mod.inside(style, Turn.of(box.style.writing_mode).within(@bitCast(box.style.space)));
+        var value = turn_mod.inside(style, Turn.of(box.style.writing_mode).within(@bitCast(box.style.space)), box.html_role);
         // (A button has its contents in its middle, HTML 15.5.3: here that is across.)
         if (box.html_role == .button and value.display.inner == .flow_root) value.align_content = .{ .position = .center };
         return value;
@@ -2813,6 +2851,7 @@ pub const Builder = struct {
         const made = try self.append(index, .{ .node = .none, .node_kind = .none, .kind = .block, .style = kept, .html_role = .turned });
         try self.tree.hearColumns(self.allocator, made, kept);
         self.tree.has_turned = true;
+        if (kept.display.inner == .table and kept.border_collapse) try self.tree.collapsing.put(self.allocator, made, true);
         try self.tree.keepNear(self.allocator, true, true);
         if (self.offered) |offered| if (offered.holds(index)) try offered.inner.append(self.reader.scratch, made);
         return made;
@@ -2976,7 +3015,7 @@ pub const Builder = struct {
     /// (HTML 15.3.12). It is made as such, or as one block among others, and made again where it is the other one then (`takeOffered`).
     fn isRendered(self: *const Builder, parent: Index, style: *const LayoutStyle) bool {
         const tree = self.tree;
-        if (parent == none or tree.get(parent).html_role != .fieldset) return false;
+        if (parent == none or !tree.isFieldset(parent)) return false;
         if (style.float != .none or style.position == .absolute or style.position == .fixed) return false;
         var it = tree.children(parent);
         while (it.next()) |child| if (tree.get(child).out_of_flow == .legend) return false;
@@ -3830,7 +3869,7 @@ pub const Builder = struct {
         const tree = self.tree;
         const box = tree.get(index);
         if (box.kind == .text or box.kind == .line_break or box.replaced != .no) return;
-        if (box.html_role == .fieldset) tree.raiseLegend(index);
+        if (tree.isFieldset(index)) tree.raiseLegend(index);
         if (box.part().isTabular()) return self.fixupTable(index);
         var shape = shapeOf(tree, index);
         if (shape.has_part) {

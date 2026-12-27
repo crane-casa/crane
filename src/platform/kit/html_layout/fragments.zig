@@ -154,7 +154,7 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
             // border edge, as Chrome and Safari have it and WPT css/cssom-view/
             // offsetTopLeft-inline-offsetParent.html asks; Firefox has the
             // padding edge (docs/deviations.md).
-            const p_border: [4]f64 = if (pb.kind == .inline_box) @splat(0) else tree.spaceOf(p).sidesOut(f64, pb.edges());
+            const p_border: [4]f64 = if (pb.kind == .inline_box) @splat(0) else tree.spaceOf(p).sidesOut(f64, tree.edgesOf(p));
             offset.x = own.x - (its.x + p_border[left]);
             offset.y = own.y - (its.y + p_border[top]);
         }
@@ -210,12 +210,27 @@ pub fn sizes(tree: *const Tree, frame: Frame, index: Index) platform.BoxSize {
     };
 }
 
-/// How high the content box of a fieldset is with the room of its legend: as its `height` says it.
-fn contentWithLegend(tree: *const Tree, index: Index) f64 {
-    const box = tree.get(index);
+/// The content box of `index`, in its padding box (`contentBox`): that of a fieldset with the room of its legend, as its `height` says it.
+fn contentWithLegend(tree: *const Tree, index: Index) Rect {
+    const framed = tree.framedIn(index);
+    if (framed != box_tree.none) return turnedContent(tree, framed, contentWithLegend(tree, framed));
+    var content = contentBox(tree, index);
+    const room = tree.legendRoom(index);
+    if (room > 0) {
+        const box = tree.get(index);
+        const border = box.border();
+        const padding = tree.ownPaddings(index);
+        content.y -= room;
+        content.height = @max(0, box.height - border[top] - border[bottom] - padding[top] - padding[bottom]);
+    }
+    return content;
+}
+
+/// `own`, a rectangle in the padding box of turned box `framed`, which has the border, as the box around that sees it.
+noinline fn turnedContent(tree: *const Tree, framed: Index, own: Rect) Rect {
+    const box = tree.get(framed);
     const border = box.border();
-    const padding = tree.ownPaddings(index);
-    return @max(0, box.height - border[top] - border[bottom] - padding[top] - padding[bottom]);
+    return tree.turnOf(framed).rectIn(own, .{ .width = box.width - border[left] - border[right], .height = box.height - border[top] - border[bottom] });
 }
 
 /// The node's content box, placed in its padding box, and its border box's size
@@ -223,15 +238,10 @@ fn contentWithLegend(tree: *const Tree, index: Index) f64 {
 pub fn contentOf(tree: *const Tree, index: Index) platform.ContentBox {
     const box = tree.get(index);
     const inline_box = isInline(box);
-    var content: Rect = if (inline_box) .{} else contentBox(tree, index);
-    const room = tree.legendRoom(index);
-    if (room > 0) {
-        content.y -= room;
-        content.height = contentWithLegend(tree, index);
-    }
+    var content: Rect = if (inline_box) .{} else contentWithLegend(tree, index);
     const space = tree.spaceOf(index);
     if (!space.isNone() and !inline_box) {
-        const border = box.border();
+        const border = tree.borderOf(index);
         content = space.rectIn(content, .{ .width = box.width - border[left] - border[right], .height = box.height - border[top] - border[bottom] });
     }
     return .{
@@ -252,13 +262,13 @@ pub fn usedBox(tree: *const Tree, frame: Frame, index: Index) platform.UsedBox {
     const style = box.style;
     const inline_box = isInline(box);
     const around = basisOf(tree, frame.viewport, index);
-    const content = contentBox(tree, index);
+    const content: Rect = if (inline_box) .{} else contentWithLegend(tree, index);
     // A margin has no effect on the boxes in a table (CSS 2 8.3).
     const in_table = style.display.box == .internal and style.display.internal != .table_caption;
     var used: platform.UsedBox = .{
-        .content = if (inline_box) .{} else .{ .width = content.width, .height = if (tree.legendRoom(index) > 0) contentWithLegend(tree, index) else content.height },
+        .content = .{ .width = content.width, .height = content.height },
         .margin = @splat(0),
-        .border = box.border(),
+        .border = tree.borderOf(index),
         .padding = if (inline_box) style_mod.paddings(style, around.width) else tree.ownPaddings(index),
         .inset = usedInsets(tree, frame.viewport, index, around),
         .inline_box = inline_box,
@@ -361,6 +371,8 @@ fn isInline(box: *const Box) bool {
 /// Chrome that has the captions in it, in Firefox it does not).
 pub fn contentBox(tree: *const Tree, index: Index) Rect {
     const box = tree.get(index);
+    const framed = tree.framedIn(index);
+    if (framed != box_tree.none) return turnedContent(tree, framed, contentBox(tree, framed));
     const size = tree.sizeOf(index);
     const border = box.border();
     const padding = box.padding;
@@ -393,6 +405,7 @@ fn standsForWindow(tree: *const Tree, frame: Frame, index: Index) callconv(hot) 
 fn clientBox(tree: *const Tree, index: Index) callconv(hot) Rect {
     const box = tree.get(index);
     if (isInline(box)) return .{};
+    if (tree.has_turned) if (framedClientBox(tree, index)) |own| return own;
     const size = tree.sizeOf(index);
     const border = box.edges();
     if (box.replaced == .text_input) return fieldClientBox(box, border);
@@ -403,6 +416,14 @@ fn clientBox(tree: *const Tree, index: Index) callconv(hot) Rect {
         .width = @max(0, size.width - border[left] - border[right]),
         .height = @max(0, size.height - from - border[bottom]),
     };
+}
+
+/// That of a table or a fieldset whose turned box has its border.
+noinline fn framedClientBox(tree: *const Tree, index: Index) ?Rect {
+    const framed = tree.framedIn(index);
+    if (framed == box_tree.none) return null;
+    const own = tree.get(framed);
+    return tree.turnOf(framed).rectIn(clientBox(tree, framed), .{ .width = own.width, .height = own.height });
 }
 
 /// That of a field, whose `border` is this: what is before and after its line is none of it.
@@ -431,6 +452,8 @@ fn paddingTop(tree: *const Tree, index: Index, box: *const Box, border: f64) cal
 /// client box `client`.
 fn scrollSize(tree: *Tree, index: Index, client: Rect) platform.Size {
     if (control_text.isControl(tree.get(index))) return controlScrollSize(tree, index, client);
+    const framed = tree.framedIn(index);
+    if (framed != box_tree.none) return tree.turnOf(framed).size(scrollSize(tree, framed, clientBox(tree, framed)));
     const overflow_width, const overflow_height = overflow(tree, index);
     return .{ .width = @max(client.width, overflow_width), .height = @max(client.height, overflow_height) };
 }

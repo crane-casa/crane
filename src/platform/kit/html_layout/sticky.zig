@@ -189,7 +189,7 @@ fn holderOf(tree: *const Tree, index: Index) Index {
 
 fn contentArea(tree: *const Tree, index: Index) [2]Span {
     const box = tree.get(index);
-    const border = box.border();
+    const border = tree.borderOf(index);
     const content = if (box.isFrame()) fragments.contentBox(tree, index) else platform.Rect{};
     const own = tree.cornerOf(index).at(border[left], border[top]).rect(content);
     return .{ .of(own.x, own.width), .of(own.y, own.height) };
