@@ -139,8 +139,9 @@ fn clearStoredError(stream: *Stream) void {
 pub const Request = union(enum) {
     /// Handed out: script's, or an algorithm's that shows it to script.
     promise: Deferred,
-    /// A pipe's, which nobody but the pipe ever sees: none is made. The pipe's steps that wait for it, if any do. (Blink's PipeToEngine makes one for each
-    /// write and marks it as handled, core/streams/pipe_to_engine.cc; WebKit's StreamPipeToState too.)
+    /// A pipe's, which nobody but the pipe ever sees: none is made. The pipe's steps that wait for it, if any do. (Blink makes one for each write,
+    /// core/streams/pipe_to_engine.cc last_write_; Gecko, dom/streams/ReadableStreamPipeTo.cpp mLastWritePromise; WebKit,
+    /// Modules/streams/StreamPipeToUtilities.cpp m_pendingWritePromise, which it marks as handled.)
     pipe: ?*Reaction,
 
     const Reaction = runtime.InternalPromise.Reaction;
