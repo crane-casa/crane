@@ -13,6 +13,8 @@ const Allocator = std.mem.Allocator;
 pub const Font = struct {
     /// The file, borrowed.
     data: []const u8,
+    /// Where its list of tables begins.
+    face: usize,
     units_per_em: f32,
     glyph_count: u32,
     /// How far lines go above the baseline and below it, in em (`hhea`).
@@ -34,7 +36,7 @@ pub const Font = struct {
         const units = try bytes.u16At(head, 18);
         if (units == 0) return error.BadFont;
         const count = try bytes.u16At(try tableOf(data, face, "maxp"), 4);
-        var self: Font = .{ .data = data, .units_per_em = @floatFromInt(units), .glyph_count = count, .shapes = undefined };
+        var self: Font = .{ .data = data, .face = face, .units_per_em = @floatFromInt(units), .glyph_count = count, .shapes = undefined };
         if (tableOf(data, face, "hhea")) |hhea| {
             self.ascent = @as(f32, @floatFromInt(bytes.i16At(hhea, 4) catch 0)) / self.units_per_em;
             self.descent = -@as(f32, @floatFromInt(bytes.i16At(hhea, 6) catch 0)) / self.units_per_em;
@@ -73,6 +75,21 @@ pub const Font = struct {
         return @as(f32, @floatFromInt(units)) / self.units_per_em;
     }
 
+    /// The two in units of the font: how wide a letter is, and where its outline begins.
+    pub fn metricsOf(self: *const Font, glyph: u16) bytes.Error!struct { advance: u16, bearing: i16 } {
+        if (self.metrics == 0) return error.BadFont;
+        const others = @as(usize, glyph) -| self.metrics;
+        return .{
+            .advance = try bytes.u16At(self.hmtx, 4 * @as(usize, @min(glyph, self.metrics - 1))),
+            .bearing = try bytes.i16At(self.hmtx, if (glyph < self.metrics) 4 * @as(usize, glyph) + 2 else 4 * @as(usize, self.metrics) + 2 * others),
+        };
+    }
+
+    /// The bytes of a table, for who puts the font into another file.
+    pub fn table(self: *const Font, tag: *const [4]u8) bytes.Error![]const u8 {
+        return tableOf(self.data, self.face, tag);
+    }
+
     /// Adds letter `glyph` to `out`, `size` to the em, with its origin at 0, 0 and y down. One that the file has no good outline of adds nothing.
     pub fn outline(self: *const Font, allocator: Allocator, glyph: u16, size: f32, look: outlines.Look, out: *outlines.Outline) Allocator.Error!void {
         const placing: outlines.Placing = .{ .scale = size / self.units_per_em, .slant = look.slant };
@@ -82,7 +99,7 @@ pub const Font = struct {
         var few: [4096]u8 align(8) = undefined;
         var first: std.heap.BufferFirstAllocator = .init(&few, allocator);
         (switch (self.shapes) {
-            .glyf => |*table| table.outline(first.allocator(), allocator, glyph, &placing, out),
+            .glyf => |*shapes| shapes.outline(first.allocator(), allocator, glyph, &placing, out),
         }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.BadFont => {

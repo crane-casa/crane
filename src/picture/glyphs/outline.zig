@@ -4,8 +4,7 @@ const std = @import("std");
 const list = @import("display_list");
 const Allocator = std.mem.Allocator;
 
-pub const Point = list.Point;
-pub const Verb = list.Verb;
+const Point = list.Point;
 
 /// How the letters of a run are other than the font has them (`GlyphRun`).
 pub const Look = struct {
@@ -28,6 +27,8 @@ pub const Placing = struct {
 };
 
 pub const Outline = struct {
+    pub const Verb = list.Verb;
+
     verbs: std.ArrayList(Verb) = .empty,
     points: std.ArrayList(Point) = .empty,
 

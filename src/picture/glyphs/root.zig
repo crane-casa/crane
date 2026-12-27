@@ -9,6 +9,7 @@
 //! | outline.zig | an outline, and how a bolder and a slanted one is made of it |
 //! | coverage.zig | how much of each pixel an outline covers |
 //! | masks.zig | that of letters, kept for the next one |
+//! | builtin.zig | the fonts for a page that brings none |
 
 pub const Font = @import("font.zig").Font;
 pub const Look = @import("outline.zig").Look;
@@ -16,6 +17,9 @@ pub const Outline = @import("outline.zig").Outline;
 pub const Mask = @import("coverage.zig").Mask;
 pub const cover = @import("coverage.zig").cover;
 pub const Masks = @import("masks.zig").Masks;
+pub const builtin = @import("builtin.zig");
+/// A font every number of which is known, for the tests of who uses this.
+pub const sample = @import("display_list").samples.font.data;
 
 test {
     _ = @import("outline.zig");

@@ -78,3 +78,24 @@ test "a letter's mask stands at a quarter of a pixel, is made once, and the olde
     try testing.expectEqual(512 * 512, (try masks.at(&font, 7, 1, 512, .{}, .{})).?.coverage.len);
     try testing.expectEqual(null, try masks.at(&font, 7, 1, 512, .{}, .{ .x = std.math.nan(f32) }));
 }
+
+test "the built-in faces open, and have the letters that a page's text has" {
+    for (std.enums.values(glyphs.builtin.Face)) |face| {
+        const data = try glyphs.builtin.data(testing.allocator, face);
+        defer testing.allocator.free(data);
+        var font: glyphs.Font = try .open(testing.allocator, data, 0, &.{});
+        defer font.deinit(testing.allocator);
+        try testing.expectEqual(2048, font.units_per_em);
+        var outline: glyphs.Outline = .{};
+        defer outline.deinit(testing.allocator);
+        // Letters of three scripts, with an accent, and signs.
+        for ([_]u21{ 'a', 'g', 'W', '&', 0xC9, 0xDF, 0x3A9, 0x3AE, 0x416, 0x451, 0x2014, 0x201C, 0x20AC }) |character| {
+            const glyph = font.glyphOf(character);
+            try testing.expect(glyph != 0);
+            outline.clear();
+            try font.outline(testing.allocator, glyph, 1, .{}, &outline);
+            const box = outline.bounds().?;
+            try testing.expect(box.least.x > -0.3 and box.most.x < font.advanceOf(glyph) + 0.3 and box.least.y > -1.1 and box.most.y < 0.4);
+        }
+    }
+}
