@@ -144,6 +144,47 @@ pub const OverrideStore = struct {
         };
     }
 
+    /// What the store has for one permission, as another process is told it (away.zig).
+    pub const Entry = struct {
+        name: types.PermissionName,
+        /// For every key at once (`everywhere`), and not for the one that was asked for.
+        is_everywhere: bool,
+        /// `strength`'s two.
+        weak: ?State,
+        strong: ?State,
+    };
+
+    /// All that `get` could answer for `permission_key`. `arena`'s.
+    pub fn entriesOf(self: *OverrideStore, arena: std.mem.Allocator, permission_key: []const u8) std.mem.Allocator.Error![]const Entry {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        var found: std.ArrayListUnmanaged(Entry) = .empty;
+        var each = self.entries.iterator();
+        while (each.next()) |entry| {
+            const is_everywhere = entry.key_ptr.permission_key.len == 0;
+            if (!is_everywhere and !std.mem.eql(u8, entry.key_ptr.permission_key, permission_key)) continue;
+            try found.append(arena, .{ .name = entry.key_ptr.name, .is_everywhere = is_everywhere, .weak = entry.value_ptr[0], .strong = entry.value_ptr[1] });
+        }
+        return found.items;
+    }
+
+    /// `entries` is all that there is for `permission_key` and for every key at once. For want
+    /// of memory less of it.
+    pub fn replace(self: *OverrideStore, permission_key: []const u8, entries: []const Entry) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        for (std.enums.values(types.PermissionName)) |name| for ([_][]const u8{ permission_key, everywhere }) |key| {
+            const gone = self.entries.fetchRemove(.{ .permission_key = key, .name = name }) orelse continue;
+            self.allocator.free(gone.key.permission_key);
+        };
+        for (entries) |entry| {
+            const key = self.allocator.dupe(u8, if (entry.is_everywhere) everywhere else permission_key) catch return;
+            const place = self.entries.getOrPut(self.allocator, .{ .permission_key = key, .name = entry.name }) catch return self.allocator.free(key);
+            if (place.found_existing) self.allocator.free(key);
+            place.value_ptr.* = .{ entry.weak, entry.strong };
+        }
+    }
+
     /// Every override gone: the store as a new Browser's (the automation's
     /// reset, BrowserStore.resetOverrides).
     pub fn clear(self: *OverrideStore) void {
@@ -180,6 +221,20 @@ pub const OverrideStore = struct {
             .midi, .camera, .push => true,
             else => false,
         };
+    }
+
+    /// `strength`, as a word that crosses to another process (away.zig), and back.
+    pub fn isStrong(descriptor: Descriptor) bool {
+        return strength(descriptor) == 1;
+    }
+
+    pub fn descriptorOf(name: types.PermissionName, is_strong: bool) Descriptor {
+        return .{ .name = name, .extra = switch (name) {
+            .midi => .{ .midi = .{ .sysex = is_strong } },
+            .camera => .{ .camera = .{ .pan_tilt_zoom = is_strong } },
+            .push => .{ .push = .{ .user_visible_only = !is_strong } },
+            else => .none,
+        } };
     }
 
     /// The feature specifications' descriptor defaults and partial orders:

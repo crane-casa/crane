@@ -226,6 +226,34 @@ test "two pages of a site in two processes have one localStorage, and hear each 
     try one.expect(fixture.client, loaded ++ "Object.entries(localStorage).join())", "c,later");
 }
 
+test "a client's word for a permission is every page's, in whichever process, and a page's own answer too" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{.{ "/", "page", "" }});
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    var tabs: [2]Tab = undefined;
+    for (&tabs, 0..) |*tab, made| {
+        errdefer for (tabs[0..made]) |one| one.deinit();
+        tab.* = try Tab.open(fixture.client, allocator);
+    }
+    defer for (tabs) |tab| tab.deinit();
+    try testing.expect(try processOf(fixture.server, tabs[0].target) != try processOf(fixture.server, tabs[1].target));
+    for (tabs) |tab| {
+        try tab.navigateIn(fixture.client, site, "/");
+        try tab.expect(fixture.client, loaded ++ "navigator.permissions.query({ name: 'geolocation' })).then((s) => { globalThis.status = s; globalThis.heard = new Promise((r) => { s.onchange = () => r(s.state); }); return s.state; })", "prompt");
+    }
+    (try send(fixture.client, "Browser.setPermission", "{\"permission\":{\"name\":\"geolocation\"},\"setting\":\"granted\"}", "")).deinit();
+    for (tabs) |tab| {
+        try tab.expect(fixture.client, "heard", "granted");
+        try tab.expect(fixture.client, "navigator.permissions.query({ name: 'geolocation' }).then((s) => s.state)", "granted");
+    }
+    // Nobody is there to be asked: the answer is the site's from then on.
+    try tabs[0].expect(fixture.client, "Notification.requestPermission()", "denied");
+    try tabs[1].expect(fixture.client, "new Promise((r) => { const look = () => Notification.permission === 'denied' ? r('denied') : setTimeout(look, 1); look(); })", "denied");
+}
+
 test "a worker of a page in a process of its own is a target: it waits for its client, answers it, and goes" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const fixture = try Fixture.start(testing.allocator);

@@ -12,6 +12,7 @@ const ipc = @import("ipc");
 const cookiestore = @import("cookiestore");
 const network = @import("fetch").network;
 const storage = @import("storage");
+const permissions = @import("permissions");
 const Profile = @import("Profile.zig").Profile;
 
 /// The asking ends, in a page's process.
@@ -19,6 +20,7 @@ pub const Away = struct {
     cookies: *cookiestore.CookieChannel,
     network: *network.NetworkChannel,
     local_storage: *storage.LocalStorageChannel,
+    permissions: *permissions.PermissionChannel,
 
     /// Before `channel` runs, and before there is a Browser.
     pub fn create(allocator: Allocator, channel: *ipc.Channel) Allocator.Error!Away {
@@ -26,11 +28,14 @@ pub const Away = struct {
         errdefer cookies.destroy();
         const local_storage: *storage.LocalStorageChannel = try .create(allocator, channel);
         errdefer local_storage.destroy();
-        return .{ .cookies = cookies, .network = try .create(allocator, channel), .local_storage = local_storage };
+        const asked: *permissions.PermissionChannel = try .create(allocator, channel);
+        errdefer asked.destroy();
+        return .{ .cookies = cookies, .network = try .create(allocator, channel), .local_storage = local_storage, .permissions = asked };
     }
 
     /// Once `channel` runs no more, and the Browser has ended.
     pub fn destroy(self: Away) void {
+        self.permissions.destroy();
         self.network.destroy();
         self.local_storage.destroy();
         self.cookies.destroy();
@@ -42,6 +47,7 @@ pub const Relays = struct {
     cookies: *cookiestore.CookieRelay,
     network: *network.NetworkRelay,
     local_storage: *storage.LocalStorageRelay,
+    permissions: *permissions.PermissionRelay,
 
     /// Before `channel` runs. What they answer from is `profile`'s, which outlives them.
     pub fn create(allocator: Allocator, profile: *Profile, channel: *ipc.Channel) !Relays {
@@ -50,11 +56,14 @@ pub const Relays = struct {
         errdefer cookies.destroy();
         const local_storage: *storage.LocalStorageRelay = try .create(allocator, try profile.scope.of(storage.UserAgentStorage), channel);
         errdefer local_storage.destroy();
-        return .{ .cookies = cookies, .network = try .create(try profile.scope.of(network.NetworkContext), jar, channel), .local_storage = local_storage };
+        const asked: *permissions.PermissionRelay = try .create(allocator, try profile.scope.of(permissions.BrowserStore), channel);
+        errdefer asked.destroy();
+        return .{ .permissions = asked, .cookies = cookies, .network = try .create(try profile.scope.of(network.NetworkContext), jar, channel), .local_storage = local_storage };
     }
 
     /// Once `channel` runs no more: the page's process has gone, and what it held here is let go.
     pub fn destroy(self: Relays) void {
+        self.permissions.destroy();
         self.network.release();
         self.local_storage.destroy();
         self.cookies.destroy();
