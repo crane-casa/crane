@@ -3983,6 +3983,10 @@ pub extern fn v8_Isolate_AnyMicrotaskQueueRunning(isolate: *Isolate) bool;
 /// helpers) is open, and no queue of the isolate runs a checkpoint.
 pub extern fn v8_Isolate_HostCheckpointAllowed(isolate: *Isolate) bool;
 
+/// Between two tasks of the agent: V8's young collection has its turn when the young generation is as full as V8's own rule has it
+/// (v8_wrapper.cpp "YOUNG COLLECTIONS BETWEEN TASKS").
+pub extern fn v8_Isolate_YoungCollectionWhenFull(isolate: *Isolate) void;
+
 /// Run one foreground task V8 has posted to the platform for `isolate`, if
 /// one is due. Returns whether a task ran. Never blocks; call with `isolate`
 /// entered.

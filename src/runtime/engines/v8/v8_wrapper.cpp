@@ -2992,8 +2992,11 @@ const char* v8_V8_GetVersion() {
 // of its tasks:
 // - when what its objects hold has grown by enough, or by a little and the event loop has
 //   had nothing to do for a while (young_rounds.zig);
-// - when the event loop is about to wait and the young generation is as full as V8's
-//   own 80 percent (youngGenerationIsFull), as Chrome's queue has it.
+// - when the young generation is as full as V8's own 80 percent (youngGenerationIsFull):
+//   when the event loop is about to wait, and between any two tasks of one that never does.
+//   (Chrome's queue lets this task wait for as long as another is there. A page that always
+//   has its next one posted reached V8's limit for a full collection first, by what its array
+//   buffers hold, and had none but full ones from there on.)
 // Whatever collects sooner cancels it: it does nothing then, and the next one comes in
 // its place.
 //
@@ -12179,12 +12182,11 @@ bool v8_Isolate_HasJavaScriptOnStack(Isolate* isolate);
 /// given back. So a wait right after somebody else asked V8 for its heap's figures asks
 /// nothing, and the first after script made anything more does.) The new space is the
 /// second that V8 lists, after the read-only one.
-static bool youngGenerationIsFull(Isolate* isolate, IsolateData* record) {
+static bool youngGenerationIsFull(Isolate* isolate, IsolateData* record, uintptr_t step = 64 * 1024) {
     constexpr size_t percent = 80;
-    constexpr uintptr_t step = 64 * 1024;
     const uintptr_t top = reinterpret_cast<const uintptr_t*>(reinterpret_cast<const char*>(isolate) + internal::Internals::kNewAllocationInfoOffset)[1];
-    if (top == 0 || top / step == record->young_asked_at) return false;
-    record->young_asked_at = top / step;
+    if (top == 0 || top / step == record->young_asked_at / step) return false;
+    record->young_asked_at = top;
     COUNT_FOR_TESTS(record->young_asked, 1);
     for (size_t i = 1; i < isolate->NumberOfHeapSpaces(); i++) {
         HeapSpaceStatistics statistics;
@@ -12204,6 +12206,15 @@ bool v8_Isolate_NextForegroundTaskDelay(Isolate* isolate, uint64_t* nanoseconds)
     ForegroundTaskRunner* runner = record->foreground_tasks->runnerOfYoungCollection();
     if (runner && youngGenerationIsFull(isolate, record)) runner->queueYoungCollection();
     return record->foreground_tasks->nextDelay(nanoseconds);
+}
+
+/// Between two tasks of the agent, whatever else waits: V8's young collection has its turn
+/// when it is due by V8's own rule. Asked once for each page of the young generation that
+/// script fills, 256 KB: a loop that never waits comes here after each of its tasks.
+extern "C" void v8_Isolate_YoungCollectionWhenFull(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    if (!record || !youngGenerationIsFull(isolate, record, 256 * 1024)) return;
+    if (ForegroundTaskRunner* runner = record->foreground_tasks->runnerOfYoungCollection()) runner->queueYoungCollection();
 }
 
 /// Between two tasks of the agent: a young collection now, when what its objects hold has
