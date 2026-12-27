@@ -4000,8 +4000,8 @@ pub fn call_checkVisibility(instance: *runtime.Instance, options: webidl.Opt(dic
     // Steps 2, 3 and 5 on its flat-tree ancestors: content-visibility:
     // hidden; opacity 0. Step 5's "skips its contents due to
     // content-visibility: auto" depends on relevance to the user, which
-    // needs the viewport's intersection (phase 4): no ancestor is taken to
-    // skip (APPROXIMATION).
+    // needs the viewport's intersection: no ancestor is taken to skip
+    // (APPROXIMATION, GitHub #1396).
     var at = dom.style.engine.flatTreeParentElement(instance);
     while (at) |ancestor| : (at = dom.style.engine.flatTreeParentElement(ancestor)) {
         const held = (try dom.style.engine.computedStyle(ancestor, null)) orelse break;
