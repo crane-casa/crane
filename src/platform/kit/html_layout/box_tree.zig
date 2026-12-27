@@ -2113,9 +2113,14 @@ pub const Tree = struct {
         if (room != 0) try self.legend_rooms.put(allocator, index, room) else _ = self.legend_rooms.swapRemove(index);
     }
 
-    /// How much room `index`'s legend takes below its border; 0 for a box that is no fieldset.
-    pub fn legendRoom(self: *const Tree, index: Index) f64 {
-        return if (self.get(index).html_role == .fieldset) self.legend_rooms.get(index) orelse 0 else 0;
+    /// How much room `index`'s legend takes below its border; 0 for a box that is no fieldset,
+    /// for which that is one test wherever it is asked.
+    pub inline fn legendRoom(self: *const Tree, index: Index) f64 {
+        return if (self.get(index).html_role == .fieldset) self.fieldsetRoom(index) else 0;
+    }
+
+    noinline fn fieldsetRoom(self: *const Tree, index: Index) f64 {
+        return self.legend_rooms.get(index) orelse 0;
     }
 
     /// The paddings of `index`'s box without that.

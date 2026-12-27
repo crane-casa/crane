@@ -383,7 +383,7 @@ inline fn clientBox(tree: *const Tree, index: Index) Rect {
     const size = tree.sizeOf(index);
     const border = box.edges();
     const in_left, const in_right = if (box.replaced == .text_input) .{ box.padding[left], box.padding[right] } else .{ 0, 0 };
-    const from = paddingTop(tree, index, border[top]);
+    const from = paddingTop(tree, index, box, border[top]);
     return .{
         .x = border[left] + in_left,
         .y = from,
@@ -392,8 +392,10 @@ inline fn clientBox(tree: *const Tree, index: Index) Rect {
     };
 }
 
-/// Where the padding box of what `index`'s box scrolls begins, whose top border is `border` high: below that, and below the legend of a fieldset.
-fn paddingTop(tree: *const Tree, index: Index, border: f64) f64 {
+/// Where the padding box of what `index`'s box, `box`, scrolls begins, whose top border is `border` high: below that, and below the legend of a fieldset.
+/// (A read of `scrollHeight` asks twice, of any box: one that is no fieldset answers with one test.)
+inline fn paddingTop(tree: *const Tree, index: Index, box: *const Box, border: f64) f64 {
+    if (box.html_role != .fieldset) return border;
     const room = tree.legendRoom(index);
     return if (room != 0 and isScrollContainer(tree, index)) border + room else border;
 }
@@ -571,7 +573,7 @@ pub fn overflow(tree: *Tree, index: Index) struct { f64, f64 } {
     const contents_right, const contents_bottom = extent(tree, index);
     const flat_right, const flat_bottom = if (box.more.flat_reaches) flatReach(tree, index) else nowhere;
     const border = box.border();
-    const from = paddingTop(tree, index, border[top]);
+    const from = paddingTop(tree, index, box, border[top]);
     return .{
         if (tree.keeps_lefts and scrollsTo(.left, tree, index))
             @max(0, box.width - border[right] - @min(border[left], Near.left.contentsOf(tree, index)))
