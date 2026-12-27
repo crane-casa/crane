@@ -589,6 +589,110 @@ test "a function of a library that was made anew is known without its file's num
     try testing.expect(!try wanted.loosen(arena));
 }
 
+/// A section for `objectOf`, 16 bytes with a symbol for all of it, and the
+/// symbols that it names.
+const Made = struct { name: []const u8, symbol: []const u8, flags: u64, names: []const []const u8 = &.{} };
+
+const code_flags = elf.SHF_ALLOC | elf.SHF_EXECINSTR;
+
+/// An ELF object of these sections, the first of which is its section 1. A
+/// symbol that none of them has is another object's.
+fn objectOf(arena: Allocator, made: []const Made) ![]u8 {
+    var strings: std.ArrayList(u8) = .empty;
+    try strings.append(arena, 0);
+    var table: std.ArrayList(elf.Elf64_Shdr) = .empty;
+    try table.append(arena, std.mem.zeroes(elf.Elf64_Shdr));
+    var content: std.ArrayList(u8) = .empty;
+    try content.appendNTimes(arena, 0, @sizeOf(elf.Elf64_Ehdr));
+    var symbols: std.ArrayList(elf.Elf64_Sym) = .empty;
+    try symbols.append(arena, std.mem.zeroes(elf.Elf64_Sym));
+    var known: std.StringHashMapUnmanaged(u32) = .empty;
+    const add = struct {
+        fn section(a: Allocator, to: *std.ArrayList(elf.Elf64_Shdr), text: *std.ArrayList(u8), bytes: *std.ArrayList(u8), name: []const u8, kind: u32, flags: u64, data: []const u8, link: u32, info: u32) !void {
+            var it = std.mem.zeroes(elf.Elf64_Shdr);
+            it.sh_name = @intCast(text.items.len);
+            try text.print(a, "{s}\x00", .{name});
+            it.sh_type = kind;
+            it.sh_flags = flags;
+            it.sh_offset = bytes.items.len;
+            it.sh_size = data.len;
+            it.sh_link = link;
+            it.sh_info = info;
+            try bytes.appendSlice(a, data);
+            try to.append(a, it);
+        }
+    };
+    for (made, 1..) |it, i| {
+        try add.section(arena, &table, &strings, &content, it.name, elf.SHT_PROGBITS, it.flags, &@as([16]u8, @splat(0)), 0, 0);
+        try known.put(arena, it.symbol, @intCast(symbols.items.len));
+        try symbols.append(arena, .{ .st_name = @intCast(strings.items.len), .st_info = @as(u8, elf.STB_GLOBAL) << 4 | @as(u8, if (it.flags & elf.SHF_EXECINSTR != 0) elf.STT_FUNC else elf.STT_OBJECT), .st_other = 0, .st_shndx = @intCast(i), .st_value = 0, .st_size = 16 });
+        try strings.print(arena, "{s}\x00", .{it.symbol});
+    }
+    for (made) |it| for (it.names) |name| if (!known.contains(name)) {
+        try known.put(arena, name, @intCast(symbols.items.len));
+        try symbols.append(arena, .{ .st_name = @intCast(strings.items.len), .st_info = @as(u8, elf.STB_GLOBAL) << 4, .st_other = 0, .st_shndx = 0, .st_value = 0, .st_size = 0 });
+        try strings.print(arena, "{s}\x00", .{name});
+    };
+    const named = named: {
+        var n: u32 = 0;
+        for (made) |it| n += @intFromBool(it.names.len > 0);
+        break :named n;
+    };
+    const symbols_at: u32 = @intCast(made.len + 1 + named);
+    for (made, 1..) |it, i| {
+        if (it.names.len == 0) continue;
+        const relocations = try arena.alloc(elf.Elf64_Rela, it.names.len);
+        for (relocations, it.names) |*r, name| r.* = .{ .r_offset = 0, .r_info = @as(u64, known.get(name).?) << 32 | 1, .r_addend = 0 };
+        try add.section(arena, &table, &strings, &content, try std.fmt.allocPrint(arena, ".rela{s}", .{it.name}), elf.SHT_RELA, 0, std.mem.sliceAsBytes(relocations), symbols_at, @intCast(i));
+    }
+    try add.section(arena, &table, &strings, &content, ".symtab", elf.SHT_SYMTAB, 0, std.mem.sliceAsBytes(symbols.items), symbols_at + 1, 0);
+    try strings.appendSlice(arena, ".strtab\x00");
+    var its_strings = std.mem.zeroes(elf.Elf64_Shdr);
+    its_strings.sh_name = @intCast(strings.items.len - ".strtab\x00".len);
+    its_strings.sh_type = elf.SHT_STRTAB;
+    its_strings.sh_offset = content.items.len;
+    its_strings.sh_size = strings.items.len;
+    try content.appendSlice(arena, strings.items);
+    try table.append(arena, its_strings);
+    var head = std.mem.zeroes(elf.Elf64_Ehdr);
+    @memcpy(head.e_ident[0..4], elf.MAGIC);
+    head.e_ident[elf.EI.CLASS] = elf.ELFCLASS64;
+    head.e_ident[elf.EI.DATA] = elf.ELFDATA2LSB;
+    head.e_shoff = content.items.len;
+    head.e_shnum = @intCast(table.items.len);
+    head.e_shstrndx = @intCast(symbols_at + 1);
+    try content.appendSlice(arena, std.mem.sliceAsBytes(table.items));
+    @memcpy(content.items[0..@sizeOf(elf.Elf64_Ehdr)], std.mem.asBytes(&head));
+    return content.items;
+}
+
+test "the constants that a marked function names stand with it, and those that these name" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const functions = try functionsNamed(arena, &.{});
+    const list = [_]Listed{ .{ .use = .start, .name = "start" }, .{ .use = .visit, .name = "draw" } };
+    var wanted: Wanted = try .init(arena, &list, &functions);
+    const object = try objectOf(arena, &.{
+        .{ .name = ".text.start", .symbol = "start", .flags = code_flags, .names = &.{ "table", "text", "state", "idle" } },
+        .{ .name = ".text.draw", .symbol = "draw", .flags = code_flags, .names = &.{ "table", "colors" } },
+        .{ .name = ".text.idle", .symbol = "idle", .flags = code_flags, .names = &.{"unused"} },
+        .{ .name = ".rodata.table", .symbol = "table", .flags = elf.SHF_ALLOC, .names = &.{"row"} },
+        .{ .name = ".rodata.row", .symbol = "row", .flags = elf.SHF_ALLOC },
+        .{ .name = ".rodata.colors", .symbol = "colors", .flags = elf.SHF_ALLOC },
+        .{ .name = ".rodata.unused", .symbol = "unused", .flags = elf.SHF_ALLOC },
+        // The linker makes one of all that are alike, in the group of each.
+        .{ .name = ".rodata.str1.1", .symbol = "text", .flags = elf.SHF_ALLOC | elf.SHF_MERGE | elf.SHF_STRINGS },
+        .{ .name = ".data.state", .symbol = "state", .flags = elf.SHF_ALLOC | elf.SHF_WRITE },
+    });
+    try mark(arena, &wanted, object);
+    const uses = [_]?Use{ .start, .visit, null, .start, .start, .visit, null, null, null };
+    for (uses, 1..) |use, section| {
+        errdefer std.debug.print("section {d}\n", .{section});
+        try testing.expectEqual(use, try useOf(object, section));
+    }
+}
+
 test "an archive's objects are marked where they stand" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
