@@ -167,6 +167,20 @@ test "pages in two processes have the browser's cookies and its network" {
     try other.navigateIn(fixture.client, site, "/echo");
     try other.expect(fixture.client, loaded ++ "/^Cookie: (.*)$/m.exec(document.body.textContent)[1])", "sid=secret; seen=1");
 
+    // A client hears of the cookies that went and of those that came, which no page's process has.
+    (try send(fixture.client, "Network.enable", "{}", one.session)).deinit();
+    try one.navigateIn(fixture.client, site, "/set");
+    const sent = try fixture.client.waitEventOn("Network.requestWillBeSentExtraInfo", one.session);
+    defer sent.deinit();
+    try testing.expectEqualStrings("sid=secret; seen=1", cdp.stringAt(sent.value, "params.headers.Cookie").?);
+    const answered = try fixture.client.waitEventOn("Network.responseReceivedExtraInfo", one.session);
+    defer answered.deinit();
+    try testing.expectEqualStrings("sid=secret; HttpOnly\nseen=1", cdp.stringAt(answered.value, "params.headers.Set-Cookie").?);
+    const received = try fixture.client.waitEventOn("Network.responseReceived", one.session);
+    defer received.deinit();
+    for ([_]std.json.Value{ sent.value, answered.value }) |event| try testing.expectEqualStrings(cdp.stringAt(received.value, "params.requestId").?, cdp.stringAt(event, "params.requestId").?);
+    (try send(fixture.client, "Network.disable", "{}", one.session)).deinit();
+
     // One page hears what the other sets.
     try other.expect(fixture.client, "globalThis.heard = new Promise((r) => { cookieStore.onchange = (e) => r(e.changed.map((c) => c.name + '=' + c.value).join()); }), 'hears'", "hears");
     try one.expect(fixture.client, "document.cookie = 'late=2', document.cookie", "seen=1; late=2");

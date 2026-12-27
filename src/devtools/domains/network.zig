@@ -166,6 +166,7 @@ pub fn enable(session: *PageSession, params: N.enable.Params) !N.enable.Result {
     state.resources.?.setLimits(total, one);
     state.max_post_data_size = network_resources.mostPostData(params.maxPostDataSize, one);
     state.enabled = true;
+    session.link.hearNetwork(true);
     // Headers and rules set while disabled apply from now on.
     if (state.extra_headers.len > 0) try applyHeaders(session);
     if (state.rules.network_rules.items.len > 0) try applyRules(session);
@@ -176,6 +177,7 @@ pub fn enable(session: *PageSession, params: N.enable.Params) !N.enable.Result {
 /// cleared (`extra_headers_.clear()`).
 pub fn disable(session: *PageSession, _: N.disable.Params) !N.disable.Result {
     clear(session);
+    session.link.hearNetwork(false);
     return .{};
 }
 
@@ -760,6 +762,7 @@ pub fn carryIn(session: *PageSession, carry: *Carry) void {
         if (s.resources == null) s.resources = NetworkResources.init(session.allocator);
         s.resources.?.setLimits(carry.max_total, carry.max_resource);
         s.enabled = true;
+        session.link.hearNetwork(true);
         if (s.extra_headers.len > 0) applyHeaders(session) catch {};
     }
     if (s.rules.network_rules.items.len > 0 and (carry.enabled or s.by_rule)) applyRules(session) catch {};

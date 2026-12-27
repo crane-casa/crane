@@ -34,6 +34,10 @@ const dispatch = @import("dispatch.zig");
 const browser_side = @import("browser_side.zig");
 const host_bridge = @import("host_bridge.zig");
 const cookies = @import("cookies.zig");
+const events = @import("network_events.zig");
+const json_rpc = @import("json_rpc.zig");
+const requestIdTextFor = @import("fetch_observer.zig").requestIdTextFor;
+const Watched = fetch.network.NetworkRequest.Watched;
 const N = @import("protocol/root.zig").Network;
 const BrowserSide = browser_side.BrowserSide;
 const PageSession = @import("page_session.zig").PageSession;
@@ -92,6 +96,8 @@ pub const RemoteRenderer = struct {
     /// The browser's record of this renderer. The channel's thread holds it until it
     /// has told the record's sink of the end.
     side: *BrowserSide,
+    /// `side`'s, for what outlives it here (`NetworkTold`).
+    token: u64,
     /// The system's number of the process, until it was waited for.
     process: i64,
     channel: *ipc.Channel,
@@ -141,6 +147,11 @@ pub const RemoteRenderer = struct {
         link: *outbound.SessionLink,
         /// It waits for one answer, and is let go with it.
         once: bool,
+        /// Whose session it is: a page's tab, or a worker by its number.
+        tab: TabId = 0,
+        worker: u64 = 0,
+        /// Its Network domain is enabled.
+        hears_network: bool = false,
     };
 
     /// `process` (Program.startProcess) is `side`'s from here on, of `profile`'s browser context,
@@ -166,8 +177,11 @@ pub const RemoteRenderer = struct {
         errdefer relayed.destroy();
         profile.retain();
         errdefer profile.release();
-        self.* = .{ .allocator = allocator, .side = side.retain(), .process = process.id, .channel = channel, .profile = profile, .relayed = relayed };
+        self.* = .{ .allocator = allocator, .side = side.retain(), .token = side.token, .process = process.id, .channel = channel, .profile = profile, .relayed = relayed };
         errdefer side.release();
+        // (Its reference is made with the thread, below.)
+        relayed.network.watcher = .{ .context = self, .sent = NetworkTold.sent, .answered = NetworkTold.answered, .release = NetworkTold.release };
+        errdefer relayed.network.watcher = null;
         channel.listen(.devtools, .{ .context = self, .heard = heard });
         // It is there before the process looks: the channel holds it.
         if (!channel.tell(.process, messages.Start, .{
@@ -177,6 +191,8 @@ pub const RemoteRenderer = struct {
             .tells_log = tells_log,
             .settings = settings,
         })) return error.BrowserGone;
+        _ = self.retain();
+        errdefer _ = self.refs.fetchSub(1, .acq_rel);
         self.reader = try platform.spawnThread(.{ .name = .from("crane-page-in"), .stack_size = 1024 * 1024 }, readerMain, self);
         return self;
     }
@@ -227,6 +243,9 @@ pub const RemoteRenderer = struct {
     pub fn join(self: *RemoteRenderer) void {
         if (self.reader) |reader| platform.joinThread(reader);
         self.reader = null;
+        // Not with the last reference: that may go on the network's thread, which the
+        // Profile's end waits for.
+        self.profile.release();
         self.release();
     }
 
@@ -243,7 +262,6 @@ pub const RemoteRenderer = struct {
         self.markers.deinit(self.allocator);
         self.workers.deinit(self.allocator);
         self.channel.release();
-        self.profile.release();
         self.allocator.destroy(self);
     }
 
@@ -265,11 +283,11 @@ pub const RemoteRenderer = struct {
         if (!self.channel.tell(.devtools, messages.ToPage, what)) return error.BrowserGone;
     }
 
-    fn addLine(self: *RemoteRenderer, link: *outbound.SessionLink, once: bool) Allocator.Error!Line {
+    fn addLine(self: *RemoteRenderer, link: *outbound.SessionLink, whose: struct { once: bool = false, tab: TabId = 0, worker: u64 = 0 }) Allocator.Error!Line {
         lock(&self.lines_lock);
         defer unlock(&self.lines_lock);
         self.last_line += 1;
-        try self.lines.put(self.allocator, self.last_line, .{ .link = link.retain(), .once = once });
+        try self.lines.put(self.allocator, self.last_line, .{ .link = link.retain(), .once = whose.once, .tab = whose.tab, .worker = whose.worker });
         return self.last_line;
     }
 
@@ -283,7 +301,7 @@ pub const RemoteRenderer = struct {
     /// `AttachTask`: `session`, the browser's half, has its own in the page's process
     /// from here on, by the line it is given.
     pub fn attach(self: *RemoteRenderer, session: *PageSession) error{ OutOfMemory, BrowserGone }!void {
-        const line = try self.addLine(session.link, false);
+        const line = try self.addLine(session.link, .{ .tab = session.tab });
         session.line = line;
         self.tell(.{ .attach = .{
             .line = line,
@@ -315,7 +333,7 @@ pub const RemoteRenderer = struct {
 
     /// `worker_session.AttachTask`: whether it was said.
     pub fn attachWorker(self: *RemoteRenderer, session: *WorkerSession) bool {
-        const line = self.addLine(session.link, false) catch return false;
+        const line = self.addLine(session.link, .{ .worker = session.relay.id }) catch return false;
         session.line = line;
         self.tell(.{ .attach_worker = .{
             .line = line,
@@ -350,7 +368,7 @@ pub const RemoteRenderer = struct {
     /// caller's: it lets go of it once the question is said, or answers it itself and
     /// forgets this (`forgetAnswer`).
     pub fn answerFor(self: *RemoteRenderer, reply: anytype) Allocator.Error!messages.Answer {
-        return .{ .line = try self.addLine(reply.link, true), .command = reply.id, .session_id = reply.link.sessionId() };
+        return .{ .line = try self.addLine(reply.link, .{ .once = true }), .command = reply.id, .session_id = reply.link.sessionId() };
     }
 
     pub fn forgetAnswer(self: *RemoteRenderer, answer: messages.Answer) void {
@@ -406,6 +424,11 @@ pub const RemoteRenderer = struct {
             .run_if_waiting => |e| self.post(.{ .run_if_waiting = .{ .tab = e.tab, .session_id = e.session_id } }),
             .dialog_opening => |tab| self.post(.{ .dialog_opening = .{ .tab = tab, .answer = .{ .context = self, .answer = answeredByTab } } }),
             .dialog_closed => |tab| self.post(.{ .dialog_closed = .{ .tab = tab } }),
+            .hears_network => |h| {
+                lock(&self.lines_lock);
+                defer unlock(&self.lines_lock);
+                if (self.lines.getPtr(h.line)) |waiting| waiting.hears_network = h.hears;
+            },
             .log => |l| self.post(.{ .log = .{ .tab = l.tab, .text = try self.allocator.dupe(u8, l.text) } }),
             .cookies_of => |asked| try self.answerCookies(arena_state.allocator(), asked),
             .worker_created => |w| try self.workerCreated(w),
@@ -419,7 +442,11 @@ pub const RemoteRenderer = struct {
                 self.postOfWorker(relay, .{ .run_if_waiting = .{ .relay = relay.retain(), .session_id = w.session_id } });
             },
             .worker_destroyed => |worker| {
-                const relay = (self.workers.fetchRemove(worker) orelse return error.Malformed).value;
+                const relay = relay: {
+                    lock(&self.lines_lock);
+                    defer unlock(&self.lines_lock);
+                    break :relay (self.workers.fetchRemove(worker) orelse return error.Malformed).value;
+                };
                 // (The event has the reference.)
                 self.postOfWorker(relay, .{ .destroyed = relay });
             },
@@ -432,10 +459,18 @@ pub const RemoteRenderer = struct {
     fn workerCreated(self: *RemoteRenderer, w: anytype) ipc.wire.Error!void {
         // Its context is going.
         const door = self.side.worker_door orelse return;
-        try self.workers.ensureUnusedCapacity(self.allocator, 1);
-        if (self.workers.contains(w.worker)) return error.Malformed;
+        {
+            lock(&self.lines_lock);
+            defer unlock(&self.lines_lock);
+            try self.workers.ensureUnusedCapacity(self.allocator, 1);
+            if (self.workers.contains(w.worker)) return error.Malformed;
+        }
         const relay: *WorkerRelay = try .createRemote(door, self, w.worker, w.kind, w.tab, w.frame, w.parent, w.url, .{ .text = w.target_id });
-        self.workers.putAssumeCapacity(w.worker, relay);
+        {
+            lock(&self.lines_lock);
+            defer unlock(&self.lines_lock);
+            self.workers.putAssumeCapacity(w.worker, relay);
+        }
         self.postOfWorker(relay, .{ .created = relay.retain() });
     }
 
@@ -445,12 +480,97 @@ pub const RemoteRenderer = struct {
 
     /// The process has gone, and each worker of it: `crashed` tells their sessions so.
     fn endWorkers(self: *RemoteRenderer, was_crash: bool) void {
-        var each = self.workers.valueIterator();
+        lock(&self.lines_lock);
+        var workers = self.workers;
+        self.workers = .empty;
+        unlock(&self.lines_lock);
+        defer workers.deinit(self.allocator);
+        var each = workers.valueIterator();
         while (each.next()) |relay| {
             if (was_crash) relay.*.closed_by_devtools.store(true, .release);
             self.postOfWorker(relay.*, .{ .destroyed = relay.* });
         }
-        self.workers.clearAndFree(self.allocator);
+    }
+
+    // ------------------------------------------------------------------
+    // The network: what goes over it for the page, told to the sessions that hear it. The
+    // relay's calls, on the network's thread or the channel's (NetworkRelay.Watcher).
+    // ------------------------------------------------------------------
+
+    /// Network.requestWillBeSentExtraInfo and responseReceivedExtraInfo, as fetch_observer.zig says
+    /// them in one process, and Chrome's NetworkHandler in the browser's
+    /// (DevToolsObserver::OnRawRequest, OnRawResponse): the page's process has neither the
+    /// cookies that went nor those that came.
+    const NetworkTold = struct {
+        fn of(context: *anyopaque) *RemoteRenderer {
+            return @ptrCast(@alignCast(context));
+        }
+
+        fn release(context: *anyopaque) void {
+            of(context).release();
+        }
+
+        fn sent(context: *anyopaque, watched: Watched, url: []const u8, headers: []const fetch.network.NetworkRequest.Header) void {
+            const self = of(context);
+            var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
+            defer arena_state.deinit();
+            const arena = arena_state.allocator();
+            var object: std.json.ObjectMap = .empty;
+            for (headers) |h| events.putHeader(arena, &object, h.name, h.value) catch return;
+            if (events.headerOf(&object, "host") == null) if (events.hostOf(url)) |host| events.putHeader(arena, &object, "Host", host) catch return;
+            events.sortHeaders(&object);
+            self.tellSessions(arena, watched, N.requestWillBeSentExtraInfo, .{
+                .requestId = "",
+                .associatedCookies = &.{},
+                .headers = .{ .object = object },
+                .connectTiming = .{ .requestTime = events.monotonicSeconds() },
+            });
+        }
+
+        fn answered(context: *anyopaque, watched: Watched, response: *const fetch.network.NetworkResponse) void {
+            const self = of(context);
+            var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
+            defer arena_state.deinit();
+            const arena = arena_state.allocator();
+            var object: std.json.ObjectMap = .empty;
+            for (response.headers) |h| events.putHeader(arena, &object, h.name, h.value) catch return;
+            events.sortHeaders(&object);
+            self.tellSessions(arena, watched, N.responseReceivedExtraInfo, .{
+                .requestId = "",
+                .blockedCookies = &.{},
+                .headers = .{ .object = object },
+                .resourceIPAddressSpace = events.addressSpaceOf(response.address_space),
+                .statusCode = response.status,
+            });
+        }
+    };
+
+    /// `E` with `given` to each session that hears of `watched`: those of its tab, or, of none, those
+    /// of its worker.
+    fn tellSessions(self: *RemoteRenderer, arena: Allocator, watched: Watched, comptime E: type, given: E.Params) void {
+        var params = given;
+        var buffer: [48]u8 = undefined;
+        params.requestId = if (watched.request != 0) requestIdTextFor(self.token, watched.request, &buffer) else "";
+        var links: std.ArrayListUnmanaged(*outbound.SessionLink) = .empty;
+        defer for (links.items) |link| link.release();
+        {
+            lock(&self.lines_lock);
+            defer unlock(&self.lines_lock);
+            // A worker's own script is named by its target.
+            if (watched.request == 0) {
+                const relay = self.workers.get(watched.worker) orelse return;
+                buffer[0..32].* = relay.target_id.?.text;
+                params.requestId = buffer[0..32];
+            }
+            var each = self.lines.valueIterator();
+            while (each.next()) |waiting| {
+                if (!waiting.hears_network) continue;
+                if (if (watched.tab != 0) waiting.tab != watched.tab else waiting.worker != watched.worker) continue;
+                links.append(arena, waiting.link) catch return;
+                _ = waiting.link.retain();
+            }
+        }
+        for (links.items) |link| link.send(json_rpc.encodeEvent(link.allocator, E, params, link.sessionId()) catch continue);
     }
 
     /// Network.getCookies for the page and its frames, whose URLs only its process knows:

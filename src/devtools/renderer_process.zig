@@ -292,7 +292,7 @@ const RendererProcess = struct {
     /// its number there. OWNED.
     fn linkOf(self: *RendererProcess, line: Line, session_id: []const u8, is_local: bool) Allocator.Error!*outbound.SessionLink {
         const link: *outbound.SessionLink = try .create(self.allocator, self.nobody, session_id);
-        link.away = .{ .context = self, .line = line, .say = say, .cookies_of = askCookies };
+        link.away = .{ .context = self, .line = line, .say = say, .cookies_of = askCookies, .hears_network = hearNetwork };
         link.is_local = is_local;
         return link;
     }
@@ -432,6 +432,12 @@ const RendererProcess = struct {
     fn say(context: *anyopaque, line: Line, message: []const u8) void {
         const self: *RendererProcess = @ptrCast(@alignCast(context));
         self.tell(.{ .said = .{ .line = line, .message = message } });
+    }
+
+    /// SessionLink.away's.
+    fn hearNetwork(context: *anyopaque, line: Line, hears: bool) void {
+        const self: *RendererProcess = @ptrCast(@alignCast(context));
+        self.tell(.{ .hears_network = .{ .line = line, .hears = hears } });
     }
 
     /// LogSink's.
