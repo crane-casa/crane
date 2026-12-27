@@ -260,6 +260,7 @@ pub fn install(isolate: *ffi.Isolate, state: *State, data: *anyopaque, comptime 
     var used: usize = 0;
     ffi.v8_Isolate_HeapSizeLimit(isolate, &heap_size_limit, &used);
     state.young_max = heap_size_limit -| grant.old;
+    ffi.v8_Isolate_SetYoungGenerationMost(isolate, state.young_max);
     // The young generation as V8 made it: the start's charge was the build's.
     _ = chargeYoung(cage_budget.process(), state, ffi.v8_Isolate_YoungSemispace(isolate), true);
     ffi.v8_Isolate_AddNearHeapLimitCallback(isolate, Callback(agentOf).call, data);

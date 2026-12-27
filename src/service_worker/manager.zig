@@ -933,6 +933,9 @@ pub const Manager = struct {
         environment: u64,
         promise: u64,
         origin: []u8,
+        /// Its navigation begins, on the client's thread: one that ends before
+        /// it is another's.
+        has_begun: bool = false,
     };
 
     const PendingFetch = struct {
@@ -1860,6 +1863,44 @@ pub const Manager = struct {
 
     fn navigateFailed(self: *Manager, environment_id: u64, promise: u64) void {
         self.postDeliveryTo(environment_id, .{ .reject = .{ .promise = promise, .kind = .type_error, .message = "The client could not be navigated" } });
+    }
+
+    /// Step 7.3 from the client's thread: the navigation `id` begins now.
+    pub fn navigateBegins(self: *Manager, id: u64) void {
+        self.lock();
+        defer self.unlock();
+        for (self.navigates.items) |*pending| if (pending.id == id) {
+            pending.has_begun = true;
+        };
+    }
+
+    /// A navigation of the browsing context `navigable` is over and brings no
+    /// new client: each navigate() waiting for one resolves with the client
+    /// `environment_id`, of the document within which it stayed, or - null, it
+    /// came to nothing - rejects with a TypeError.
+    pub fn navigateOver(self: *Manager, navigable: usize, environment_id: ?u64) void {
+        var requests: std.ArrayListUnmanaged(WindowDataRequest) = .empty;
+        defer requests.deinit(self.allocator);
+        {
+            self.lock();
+            defer self.unlock();
+            const client = if (environment_id) |id| self.registry.findEnvironment(id) else null;
+            var index: usize = 0;
+            while (index < self.navigates.items.len) {
+                const pending = self.navigates.items[index];
+                if (pending.navigable != navigable or !pending.has_begun) {
+                    index += 1;
+                    continue;
+                }
+                _ = self.navigates.swapRemove(index);
+                self.allocator.free(pending.origin);
+                if (client) |found| {
+                    if (self.resolveGetClient(&requests, pending.environment, found, pending.promise)) |_| continue else |_| {}
+                }
+                self.navigateFailed(pending.environment, pending.promise);
+            }
+        }
+        self.postWindowDataRequests(requests.items);
     }
 
     /// Step 7.2/7.4 from the client's thread: the navigation `id` could not

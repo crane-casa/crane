@@ -180,8 +180,8 @@ pub const Target = struct {
     /// that the back/forward cache keeps included (BrowserSide's `navigated`),
     /// and, of a worker that a page made, the number of that page: a kept
     /// page's worker is there and stands still, and is none of the page that
-    /// its tab shows (GitHub #1959).
-    page_number: u16 = 0,
+    /// its tab shows (GitHub #1959). Null: that page has gone, and the worker goes.
+    page_number: ?u16 = 0,
     /// A worker's script is about to run or ran: it has its URL, and
     /// sessions auto-attach to it.
     started: bool = false,

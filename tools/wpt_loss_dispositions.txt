@@ -2755,3 +2755,52 @@ kind = user-ruling
 why = 243 -> 241 in generation 258 (main 7d30a8bf5a): "Underlying connection is closed when aborting after receiving response - no-cors", in two of the file's variants. A race of the web tests' own server, whose store can lose a value that it did not hand out (web-platform-tests/wpt#67022, GitHub #738): read in the records of three comparisons, lost in none of the re-runs, passed again in generation 259.
 date = 2026-12-26
 decision = main's ruling train-155 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[css/css-overflow/scroll-markers/column-scroll-marker-focus-002.html]
+generation = 261
+kind = user-ruling
+why = 3 -> 1 in generation 261 (main 746cdf78c): two subtests that passed by chance while the text of a page with columns stood in one column. Firefox 162 and WebKit 27.2 fail the same four as Crane now; Chrome 160 has the scroll markers and `column-wrap` that the file asks for. They come back with GitHub #1404 and #1602.
+date = 2026-12-27
+decision = main's ruling train-177 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[css/css-transitions/starting-style-adjustment.html]
+generation = 261
+kind = user-ruling
+why = 1 -> 0 in generation 261 (main 746cdf78c): the file asks the computed `display` of a legend outside of a fieldset to be a block, which HTML 15.3.12 does not say; Crane keeps what the page wrote, as Firefox 162 does (Chrome 160 and Safari 27.3 say block), and 56 subtests of legend-display.html came with it (GitHub #1630).
+date = 2026-12-27
+decision = main's ruling sel667-118 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[css/cssom-view/getClientRects-br-vlr-ltr.html]
+generation = 261
+kind = user-ruling
+why = 1 -> 0 in generation 261 (main 746cdf78c): it passed by a rounding while `vertical-lr` is laid out as lines from left to right, and comes back with vertical writing modes (GitHub #1431).
+date = 2026-12-27
+decision = main's ruling evt657-106 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[service-workers/service-worker/redirected-response.https.html]
+generation = 261
+kind = user-ruling
+why = 26 -> 25 in generation 261 (main 746cdf78c): "mode: follow, generated relative redirect response" asks a relative redirect that a worker made to fail, as a note in Fetch has it. Chrome 159, Firefox 162 and Safari 27.3 follow it and fail this one subtest alone, 25 of 26 each, and Crane follows it now too (GitHub #1748; docs/deviations.md).
+date = 2026-12-27
+decision = main's ruling cmds1-52 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[service-workers/service-worker/windowclient-navigate.https.html]
+generation = 262
+kind = user-ruling
+why = 20 -> 13 in generation 262 (main 4e4cc0fe7): `WindowClient.navigate()` to an address without a document never settled since GitHub #1926. Repaired the same day (GitHub #1970), before any nightly had it.
+date = 2026-12-27
+decision = main's ruling train-197 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[crane/nf-parent-load-with-last-child.html]
+generation = 262
+kind = user-ruling
+why = 2 -> 1 in generation 262 (main 4e4cc0fe7): one run of five in which a message came before the load of the frame that it came through; passed in the other runs of the same program. GitHub #1971.
+date = 2026-12-27
+decision = main's ruling train-198 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[fetch/api/abort/general.any.js]
+generation = 261
+kind = user-ruling
+why = 244 -> 242 in generation 261 (main 746cdf78c): "Underlying connection is closed when aborting after receiving response - no-cors" in two of the file's variants, lost in none of three re-runs: the race of the web tests' own server (web-platform-tests/wpt#67022, GitHub #738).
+date = 2026-12-27
+decision = main's ruling train-183 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation

@@ -828,6 +828,7 @@ fn urlAndHistoryUpdate(
         .push => .push,
         .replace => .replace,
     } } } });
+    if (intercepted) @import("dom").service_worker_clients.navigationOver(window, bc, .same_document);
     // Step 12: "Update the navigation API entries for a same-document
     // navigation given document's relevant global object's navigation API,
     // newEntry, and historyHandling."
