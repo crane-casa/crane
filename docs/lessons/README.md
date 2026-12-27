@@ -989,6 +989,7 @@ A lane brief now carries the lessons chosen for its batch.
 - [An idle program holds the code around each page that it touched](performance-an-idle-program-holds-the-code-around-each-page-that-it-touched.md) - Ask which code runs and where it lies before you ask why there is so much of it; and build one tree both ways before you name a cause for the difference between two nightlies.
 - [Count a row behind its page's other rows before you say that it costs the same](performance-count-a-row-behind-its-pages-other-rows-before-you-say-that-it-costs-the-same.md) - a collector's limits are state: a row that costs the same alone in a fresh page cost 18 percent more behind the rows that the suite has before it
 - [What makes dropped objects cheap needs a row that keeps them](performance-what-makes-the-dropped-cheap-needs-a-row-that-keeps.md) - **A shortcut for what dies is a detour for what lives. Count both pages, and put the second one into the suite.**
+- [A step that is tried again needs a measure that goes one way](architecture-a-step-tried-again-needs-a-measure-that-goes-one-way.md) - Before a loop of trying again is written, name what goes one way in it, and hold every step after the trial to that too; then run the random rounds (GitHub #1866)
 
 ### Spec Compliance
 - [A standard's own test file comes in with its table](spec-compliance-a-standards-own-test-file-comes-in-with-its-table.md) - **Before you write a rule of Unicode's by hand, look for the test file that lies beside its data.**
