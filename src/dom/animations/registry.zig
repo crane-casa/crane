@@ -383,7 +383,7 @@ pub fn needsFrames(document: *runtime.Instance) bool {
     return false;
 }
 
-/// Something in `document` that was skipped may be seen from now on: a frame tells what
+/// Something in `document` that was skipped may be seen from now on, or has left it: a frame tells what
 /// its animations have to say, where some wait for that.
 pub fn mayBeSeen(document: *runtime.Instance) void {
     const entry = (of(document.ctx) orelse return).entryFor(document) orelse return;
@@ -578,7 +578,7 @@ pub fn updateAnimationsAndSendEvents(document: *runtime.Instance, frame: update_
         const is_finished = animation.holdAtItsEnd(false);
         // (Nothing moves its time from here on.)
         const at = if (animation.css != null) @import("css_events.zig").ask(animation) else null;
-        if (@import("css_events.zig").waitsToBeSeen(animation, at)) {
+        if (@import("css_events.zig").noteWaits(animation, at)) {
             some_wait = true;
             animation.settle();
             continue;
@@ -642,7 +642,7 @@ pub fn commitPendingAnimations(document: *runtime.Instance) void {
         // change when the start time is set, PendingAnimations::Update).
         if (animation.css != null) {
             const at = @import("css_events.zig").ask(animation);
-            if (@import("css_events.zig").waitsToBeSeen(animation, at)) {
+            if (@import("css_events.zig").noteWaits(animation, at)) {
                 if (registry.entryFor(document)) |entry| entry.some_wait = true;
             } else @import("css_events.zig").updateAt(animation, at);
         }
