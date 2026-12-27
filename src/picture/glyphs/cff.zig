@@ -312,7 +312,7 @@ const Program = struct {
     const most_numbers = 513;
     const most_depth = 16;
     /// What a letter may take, whatever it says: operators and numbers. (The longest of Noto Sans CJK takes 3,000.)
-    const most_steps = 1 << 19;
+    const most_steps = 1 << 18;
 
     fn letter(self: *Program, glyph: u32) Error!void {
         try self.run(try self.table.letters.get(glyph), 0);
@@ -439,6 +439,7 @@ const Program = struct {
         const count = whole(try self.pop(), most_numbers + 1) orelse return error.BadFont;
         const each = self.shares.len;
         if (count * (each + 1) > self.count) return error.BadFont;
+        self.steps += count * each;
         const all = self.stack[self.count - count * (each + 1) .. self.count];
         for (all[0..count], 0..) |*number, i| for (self.shares, all[count + i * each ..][0..each]) |part, more| {
             number.* += part * more;
@@ -603,6 +604,7 @@ const Program = struct {
                 const by = try self.pop();
                 const count = whole(try self.pop(), self.count + 1) orelse return error.BadFont;
                 if (count == 0 or !(@abs(by) < 1e6)) return;
+                self.steps += count;
                 std.mem.rotate(f32, self.stack[self.count - count .. self.count], @intFromFloat(@mod(-by, @as(f32, @floatFromInt(count)))));
             },
             else => self.count = 0,

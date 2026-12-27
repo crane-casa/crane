@@ -31,4 +31,5 @@ test {
     _ = @import("masks.zig");
     _ = @import("glyphs_test.zig");
     _ = @import("kinds_test.zig");
+    _ = @import("damage_test.zig");
 }

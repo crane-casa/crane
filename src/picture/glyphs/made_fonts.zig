@@ -212,3 +212,29 @@ pub fn axes(arena: Allocator) ![]const u8 {
     try out.int(u16, &.{ 0, 256 });
     return out.all.items;
 }
+
+/// `gvar` for the sample font: at the end of the axis the block (letter 1) is 100 wider and its lower right corner alone goes 40 down too, and the triangle in the letter
+/// that is made of two (letter 4) goes 32 to the left.
+pub fn gvar(arena: Allocator) ![]const u8 {
+    var block: Bytes = .{ .arena = arena };
+    // One region, with its own points: the first, the last and the second of the four that are no points of the outline.
+    try block.int(u16, &.{ 1, 10, 20, 0xA000, 16384 });
+    try block.put("\x03\x02\x00\x03\x02" ++ "\x42");
+    try block.int(i16, &.{ 0, 100, 100 });
+    try block.put("\x02\x00\xD8\x00" ++ "\x00\x00\x00\x00");
+    var two: Bytes = .{ .arena = arena };
+    // All points: two parts and the four.
+    try two.int(u16, &.{ 1, 10, 10, 0x8000, 16384 });
+    try two.put("\x00\xE0" ++ "\x84" ++ "\x85" ++ "\x00\x00\x00\x00\x00\x00");
+    var out: Bytes = .{ .arena = arena };
+    try out.int(u16, &.{ 1, 0, 1, 0 });
+    try out.int(u32, &.{34});
+    try out.int(u16, &.{ 6, 0 });
+    try out.int(u32, &.{34});
+    const first: u16 = @intCast(block.all.items.len / 2);
+    const second: u16 = @intCast(two.all.items.len / 2);
+    try out.int(u16, &.{ 0, 0, first, first, first, first + second, first + second });
+    try out.put(block.all.items);
+    try out.put(two.all.items);
+    return out.all.items;
+}
