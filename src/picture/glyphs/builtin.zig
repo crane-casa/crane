@@ -1,7 +1,7 @@
 //! The fonts that a page's text is drawn with where the page brings none: small ones that tools/fonts/make_built_in_faces.zig made, whose widths the layout has.
 //!
-//! There is no bold italic of any, no bold one of those for code and no italic of DejaVu's: who wants one takes the nearest and has it lean or be bolder (`Look`), as
-//! the three browsers do with a family that has no such face.
+//! There is no bold one of those for code, and none of them or of DejaVu's leans: who wants one takes the nearest and has it lean or be bolder (`Look`), as the three
+//! browsers do with a family that has no such face.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -10,9 +10,11 @@ pub const Face = enum(u8) {
     serif,
     serif_bold,
     serif_italic,
+    serif_bold_italic,
     sans,
     sans_bold,
     sans_italic,
+    sans_bold_italic,
     mono,
     dejavu_serif,
     dejavu_serif_bold,

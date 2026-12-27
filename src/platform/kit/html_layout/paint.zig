@@ -792,7 +792,9 @@ pub const Painter = struct {
                 return .{ .{ .font = its, .drawing = drawing }, its.file.glyphOf(character) };
             },
             .installed => |face| {
-                const drawing = BuiltIn.of(face, style);
+                var drawing = BuiltIn.of(face, style);
+                if (!look.may_embolden) drawing.embolden = 0;
+                if (!look.may_lean) drawing.slant = 0;
                 // (Those of the first one that has it: the layout has its width from the same two then.)
                 for ([3]glyphs.builtin.Face{ drawing.face, .dejavu_sans, .serif }) |one_of_them| {
                     const its = try self.builtInFont(one_of_them);
@@ -821,10 +823,16 @@ pub const Painter = struct {
             } else .serif;
             // 14 degrees (CSS Fonts 4 2.4: "a default oblique angle").
             const lean = 0.25;
-            // (The two for code have no bold ones here. Those of the serif that lean are not as wide as the upright ones, which the layout goes by.)
-            const embolden: f32 = if (style.font_weight >= 600 and (own == .mono or own == .dejavu_sans_mono)) bolder else 0;
-            if (!style.font_italic) return .{ .face = own, .embolden = embolden };
-            return if (own == .sans) .{ .face = .sans_italic } else .{ .face = own, .slant = lean, .embolden = embolden };
+            // (The two for code have no bold ones here, and neither they nor DejaVu's have any that lean.)
+            const leans = switch (own) {
+                .serif_italic, .serif_bold_italic, .sans_italic, .sans_bold_italic => true,
+                else => false,
+            };
+            return .{
+                .face = own,
+                .slant = if (style.font_italic and !leans) lean else 0,
+                .embolden = if (style.font_weight >= 600 and (own == .mono or own == .dejavu_sans_mono)) bolder else 0,
+            };
         }
 
         /// How much wider a letter is made on each side, in em: Skia's outline is a 24th of it wider in all at the size of a text.
@@ -833,8 +841,12 @@ pub const Painter = struct {
         const installed = [_]struct { *const text_metrics.Face, glyphs.builtin.Face }{
             .{ &text_metrics.liberation_serif, .serif },
             .{ &text_metrics.liberation_serif_bold, .serif_bold },
+            .{ &text_metrics.liberation_serif_italic, .serif_italic },
+            .{ &text_metrics.liberation_serif_bold_italic, .serif_bold_italic },
             .{ &text_metrics.liberation_sans, .sans },
             .{ &text_metrics.liberation_sans_bold, .sans_bold },
+            .{ &text_metrics.liberation_sans_italic, .sans_italic },
+            .{ &text_metrics.liberation_sans_bold_italic, .sans_bold_italic },
             .{ &text_metrics.liberation_mono, .mono },
             .{ &text_metrics.dejavu_serif, .dejavu_serif },
             .{ &text_metrics.dejavu_serif_bold, .dejavu_serif_bold },
