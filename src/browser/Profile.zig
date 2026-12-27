@@ -117,8 +117,11 @@ pub const Profile = struct {
         // entries - in its profile directory when it has one (B5c-1; the
         // platform locks it), else in memory - so every Browser of it reads
         // and writes the same data. Each Browser keeps its own platform
-        // state for its clock, its seed and its platform events.
-        const store_platform = html.platform_state.createWith(scope, &.{ .profile_dir = if (profile_dir) |dir| platform.Str.from(dir) else null }, no_events) catch |err| return switch (err) {
+        // state for its clock, its seed and its platform events. What it
+        // hears of the system's memory is for the Profile's thread, which
+        // is the scope's earlier supplement for that: it ends later.
+        const thread = try scope.of(profile_thread.ProfileThread);
+        const store_platform = html.platform_state.createWith(scope, &.{ .profile_dir = if (profile_dir) |dir| platform.Str.from(dir) else null }, .{ .context = thread, .post = hearEvent }) catch |err| return switch (err) {
             // Another live Profile (or Browser) holds the profile directory.
             error.Busy => error.ProfileInUse,
             else => err,
@@ -133,7 +136,6 @@ pub const Profile = struct {
         // answer to memory pressure, apart from any Browser. Its HTTP cache
         // gives memory back there (`releaseMemory`), and the Profile heap's
         // pressure hook reports there.
-        const thread = try scope.of(profile_thread.ProfileThread);
         thread.on_pressure = .{ .context = scope, .call = releaseMemory };
         try thread.start(allocator);
         if (scope.existingHeapEngine()) |heap| heap.pressure_hook = .{ .context = thread, .call = profile_thread.ProfileThread.heapPressure };
@@ -202,16 +204,18 @@ pub const Profile = struct {
         return profile;
     }
 
-    /// Its network as `config` asks for it, which the first Browser of a Profile says as it
-    /// starts: where its pages are processes of their own (GitHub #691) it has none, and the
-    /// network is this process's.
-    pub fn configureNetwork(self: *Profile, config: @import("Browser.zig").BrowserConfig) !void {
+    /// What `config` says of what is this process's where the Profile's pages are processes of
+    /// their own (GitHub #691): the network's configuration, which the first Browser of a Profile says as it
+    /// starts elsewhere, and the folder for downloads.
+    pub fn configureForProcesses(self: *Profile, config: @import("Browser.zig").BrowserConfig) !void {
         switch (config.proxy) {
             .system, .direct, .manual, .rules => {},
             .pac, .autodetect => return error.NotSupported,
         }
         const network = try self.scope.of(fetch.network.NetworkContext);
         try network.configureShared(@import("Browser.zig").Browser.networkOptions(config, null));
+        // And the host's folder for what they download.
+        if (config.downloads) |own| try (try self.scope.of(html.downloads.Store)).setOwn(own, null);
     }
 
     /// Whether `dir` names this Profile's own profile directory: a Browser
@@ -245,13 +249,33 @@ pub const Profile = struct {
         };
     }
 
-    /// The store platform's sink: a Profile has no event loop, and nothing
-    /// it stores observes platform events (memory pressure goes to each
-    /// Browser's own platform state).
-    fn ignoreEvent(context: ?*anyopaque, event: *const platform.PlatformEvent) callconv(.c) void {
-        _ = .{ context, event };
+    /// The store platform's sink: a Profile has no event loop, and of the platform's events
+    /// only the system's memory is its business. (A Browser that is not a page's process hears
+    /// it from its own platform state as well, and tells the thread too.) The platform's thread.
+    fn hearEvent(context: ?*anyopaque, event: *const platform.PlatformEvent) callconv(.c) void {
+        const thread: *profile_thread.ProfileThread = @ptrCast(@alignCast(context.?));
+        if (event.kind == .memory_pressure) thread.systemPressure(event.memory_pressure);
     }
-    const no_events: platform.EventSink = .{ .context = null, .post = ignoreEvent };
+
+    /// Who hears that the system's memory runs short, on any thread (ProfileThread.hearPressure).
+    pub const PressureHearer = profile_thread.ProfileThread.OnPressure;
+
+    pub fn hearPressure(self: *Profile, hearer: PressureHearer) std.mem.Allocator.Error!void {
+        return self.ownThread().hearPressure(hearer);
+    }
+
+    pub fn unhearPressure(self: *Profile, hearer: PressureHearer) void {
+        self.ownThread().unhearPressure(hearer);
+    }
+
+    /// Memory.simulatePressureNotification, for a Profile whose pages are other processes.
+    pub fn simulatePressure(self: *Profile, level: platform.MemoryPressureLevel) void {
+        self.ownThread().simulatePressure(level);
+    }
+
+    fn ownThread(self: *Profile) *profile_thread.ProfileThread {
+        return self.scope.existing(profile_thread.ProfileThread) orelse invariant.fail(@src(), "a Profile is made with its thread");
+    }
 
     /// One more holder: a Browser made with this Profile (Browser.init).
     pub fn retain(self: *Profile) void {

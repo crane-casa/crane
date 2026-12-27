@@ -640,6 +640,8 @@ pub const Browser = struct {
             // A Profile's Browser opens no directory: its stores are the Profile's.
             .profile_dir = if (config.profile == null) if (config.profile_dir) |dir| platform.Str.from(dir) else null else null,
             .preferences = config.preferences,
+            // In a page's process the browser's says it (devtools/remote_renderer.zig).
+            .watches_memory = config.away == null,
         }, platform_events.eventSink()) catch |err| return switch (err) {
             // Another live Browser holds the profile directory.
             error.Busy => error.ProfileInUse,
@@ -855,9 +857,17 @@ pub const Browser = struct {
         // its shared local storage, for the storage event (lane conc1 B3;
         // dom.storage_events): on its window thread, through its loop's
         // sink, from before any realm can change the storage until its end.
-        if (config.profile != null) {
+        // In a page's process it is the browser's process that tells of them.
+        if (config.profile != null or config.away != null) {
             const user_agent_storage = try scope.of(@import("storage").UserAgentStorage);
+            if (config.away) |away| away.local_storage.serve(user_agent_storage);
             if (user_agent_storage.shared) (try scope.of(@import("dom").storage_events.Relay)).hearIn(user_agent_storage, scope, event_loop.taskSink());
+        }
+        if (config.away) |away| {
+            away.permissions.serve(try scope.of(@import("permissions").BrowserStore));
+            try away.broadcast_channels.serve(try scope.of(@import("dom").broadcast_channels.Registry));
+            away.web_locks.serve(try scope.of(@import("html").web_locks.Registry));
+            away.blob_urls.serve(try scope.of(@import("dom").browser_state.BlobURLStore));
         }
         // The Browser's network: its connections, its TLS options, its
         // WebSocket gate - every request of its realms carries it. A
@@ -938,7 +948,9 @@ pub const Browser = struct {
         // And its download hook (html.navigation.download_events), with the
         // host's own folder for them.
         navigables.downloads = .{ .context = browser, .changed = downloadChanged };
-        if (config.downloads) |own| try (try scope.of(html_mod.downloads.Store)).setOwn(own, null);
+        const downloads = try scope.of(html_mod.downloads.Store);
+        if (config.away) |away| downloads.away = away.downloads;
+        if (config.downloads) |own| try downloads.setOwn(own, null);
         // And its file chooser hook (html.navigation.file_chooser).
         navigables.file_chooser = .{ .context = browser, .opening = fileChooserOpening };
         // And its first-touch hook for frames on their initial about:blank.

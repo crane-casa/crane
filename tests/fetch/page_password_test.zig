@@ -3,11 +3,14 @@
 
 const std = @import("std");
 const testing = std.testing;
+const clock = @import("clock");
+const give_up = @import("give_up");
 const fetch = @import("fetch");
 const network = fetch.network;
 const InternalRequest = fetch.internal.InternalRequest;
 const Rig = @import("page_network_rig").Rig;
 const Server = @import("page_server.zig").Server;
+const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
 const allocator = testing.allocator;
 
@@ -126,7 +129,12 @@ test "what a preflight allowed is remembered in the browser's process, until the
     // Its answer is not for a.test, whatever the preflight said.
     for (0..2) |_| try testing.expect(!try putFrom(&its, "/broken"));
     try testing.expectEqual(7, its.server.count());
-    try testing.expectEqual(1, its.rig.browser.preflight_cache.count());
+    // (The page's process has said so and does not wait: the next request is behind it.)
+    const deadline = give_up.Deadline.default();
+    while (its.rig.browser.preflight_cache.count() != 1) {
+        try deadline.check("the preflight to be forgotten");
+        clock.sleep(std.time.ns_per_ms / 2);
+    }
 }
 
 test "the proxy's password goes with every request once a page was given it, and is forgotten when the proxy refuses it" {
@@ -136,20 +144,75 @@ test "the proxy's password goes with every request once a page was given it, and
     var proxy_buf: [64]u8 = undefined;
     try its.rig.init(.{ .proxy = .{ .manual = .{ .http = try its.server.url(&proxy_buf, "", "") } } });
     defer its.rig.deinit();
-    const Case = struct { given: ?[]const u8, status: u16 };
-    for ([_]Case{ .{ .given = null, .status = 407 }, .{ .given = "Basic cHJveHk6cGFzcw==", .status = 200 }, .{ .given = null, .status = 200 }, .{ .given = "Basic cHJveHk6d3Jvbmc=", .status = 407 }, .{ .given = null, .status = 407 } }) |case| {
+    // Asked for, given, remembered; and another one, which it refuses.
+    var number: u32 = 0;
+    for ([_]?[]const u8{ null, "Basic cHJveHk6cGFzcw==", null, "Basic cHJveHk6d3Jvbmc=", null }, [_]u16{ 407, 200, 200, 407, 407 }) |given, status| {
         const asked: network.NetworkRequest = .{
             .url = "http://a.test/",
             .method = "GET",
-            .headers = if (case.given) |value| &.{.{ .name = "Proxy-Authorization", .value = value }} else &.{},
+            .headers = if (given) |value| &.{.{ .name = "Proxy-Authorization", .value = value }} else &.{},
             .body = null,
-            .proxy_password_given = case.given != null,
+            .proxy_password_for = if (given != null) number else 0,
         };
         var ended: network.scheduler.StreamClient.Ended = .{ .at_ns = 0, .requests_sent = 0 };
         var response = try its.rig.channel.sendAndWait(&asked, null, &ended);
         defer response.deinit();
-        try testing.expectEqual(case.status, response.status);
+        try testing.expectEqual(status, response.status);
+        try testing.expectEqual(status == 407, response.asked_by_proxy != 0);
+        if (status == 407) number = response.asked_by_proxy;
         try testing.expect(ended.by_proxy);
     }
     try testing.expect(its.rig.browser.auth_entries.isEmpty());
+}
+
+test "a proxy is sent no password that the page was given for another one" {
+    var its: Fixture = undefined;
+    try its.server.start(answerTo);
+    defer its.server.stop();
+    var proxy_buf: [64]u8 = undefined;
+    try its.rig.init(.{ .proxy = .{ .manual = .{ .http = try its.server.url(&proxy_buf, "", "") } } });
+    defer its.rig.deinit();
+    const asked: network.NetworkRequest = .{
+        .url = "http://a.test/",
+        .method = "GET",
+        .headers = &.{.{ .name = "Proxy-Authorization", .value = "Basic cHJveHk6cGFzcw==" }},
+        .body = null,
+        // (None has asked yet: it is not this one's.)
+        .proxy_password_for = 1,
+    };
+    var ended: network.scheduler.StreamClient.Ended = .{ .at_ns = 0, .requests_sent = 0 };
+    var response = try its.rig.channel.sendAndWait(&asked, null, &ended);
+    defer response.deinit();
+    try testing.expectEqual(407, response.status);
+    try testing.expect(!its.server.saw("Proxy-Authorization: Basic cHJveHk6cGFzcw=="));
+    try testing.expect(its.rig.browser.auth_entries.isEmpty());
+}
+
+test "a page's request that goes on to the next proxy has that one's password, or none" {
+    var its: Fixture = undefined;
+    try its.server.start(answerTo);
+    defer its.server.stop();
+    // A port that nobody listens at any more.
+    var gone = try LoopbackListener.open(.{});
+    const nobody = gone.port();
+    gone.stop();
+    gone.close();
+    var rules_buf: [96]u8 = undefined;
+    var rules = try network.NetworkContext.ProxyRules.parse(allocator, try std.fmt.bufPrint(&rules_buf, "http=127.0.0.1:{d},127.0.0.1:{d}", .{ nobody, its.server.listener.port() }), "");
+    defer rules.deinit();
+    try its.rig.init(.{ .proxy = .{ .rules = &rules } });
+    defer its.rig.deinit();
+    const browser = &its.rig.browser;
+    const asked: network.NetworkRequest = .{ .url = "http://a.test/", .method = "GET", .headers = &.{}, .body = null };
+    var name_buf: [64]u8 = undefined;
+    browser.keepProxyPassword(try std.fmt.bufPrint(&name_buf, "http://127.0.0.1:{d}", .{nobody}), "other", "secret");
+    for ([_]u16{ 407, 200 }) |status| {
+        var ended: network.scheduler.StreamClient.Ended = .{ .at_ns = 0, .requests_sent = 0 };
+        var response = try its.rig.channel.sendAndWait(&asked, null, &ended);
+        defer response.deinit();
+        try testing.expectEqual(status, response.status);
+        try testing.expect(!its.server.saw("Proxy-Authorization: Basic b3RoZXI6c2VjcmV0"));
+        // The second one has taken this.
+        browser.keepProxyPassword(try std.fmt.bufPrint(&name_buf, "http://127.0.0.1:{d}", .{its.server.listener.port()}), "proxy", "pass");
+    }
 }

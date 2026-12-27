@@ -33,7 +33,9 @@ In the middle of a script:
 | `localStorage` | one call for the whole area at its first use, the writes together when the task ends, others' writes as messages: as in all three |
 | synchronous XHR, `importScripts`, `alert()` | the page waits for the browser's messages |
 | `window.open()` | a popup that can reach its opener is made in the same process |
-| IndexedDB, Cache Storage, Web Locks, BroadcastChannel, ports | nothing waits: messages |
+| permissions | one call for a site at its first question, then the browser's word of each change |
+| a blob URL that a page of another process made | a call for its data; of the page's own nothing but the name crosses, as they are made and as they go |
+| IndexedDB, Cache Storage, Web Locks (but `query()`, a call), BroadcastChannel, ports | nothing waits: messages |
 
 ## A page's process, from start to end
 
@@ -79,7 +81,7 @@ Each lands alone, behind the switch, from the day after 0.2 (December 30). A to 
 | | **First landing: with `--process-per-tab` a page's crash is held in** | | **December 31** |
 | 5 | The network in the browser's process: WebSockets, the cookies' headers, the HTTP cache, passwords, preflights | C | run; December 31 |
 | 6 | Cache Storage, IndexedDB | D | December 31; January 4 |
-| 7 | localStorage, permissions, Web Locks, BroadcastChannel, blob URLs, downloads, Clear-Site-Data | first free | January 4 |
+| 7 | localStorage, permissions, Web Locks, BroadcastChannel, blob URLs, Clear-Site-Data; downloads | C; A | run but downloads; January 4 |
 | 8 | Shared and service workers in processes of their own, message ports across processes | B | January 8 |
 | 9 | A process that waits ready (runs); limits of heaps and of all pages together, memory pressure; every host (WebDriver, the web platform tests' runner, the performance tools) | A, C | January 8 |
 | | **On by default**, after a whole run of the web platform tests and the clients' suites in this form | all | **January 11** |

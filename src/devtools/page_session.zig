@@ -78,6 +78,9 @@ pub const PageSession = struct {
     /// order, each OWNED (held_commands.zig: Chrome's suspended
     /// DevToolsSession keeps them in pending_messages_).
     held: std.ArrayListUnmanaged([]u8) = .empty,
+    /// How many of them, from the first, go to the page whatever becomes of
+    /// its navigations (`ReleaseTask`).
+    batch: usize = 0,
     /// The posted session message that sends them on, if one is posted; a
     /// detach cancels it.
     release: ?*ReleaseTask = null,
@@ -255,6 +258,7 @@ pub const PageSession = struct {
         self.release = null;
         for (self.held.items) |raw| self.allocator.free(raw);
         self.held.clearAndFree(self.allocator);
+        self.batch = 0;
     }
 
     /// Browser thread: one message from the client. Parsed into an arena
@@ -351,6 +355,13 @@ pub const PageSession = struct {
     /// every pending message at once) - unless the tab is navigating again
     /// by then, when they wait for that navigation too. Commands that came
     /// while they went follow them.
+    ///
+    /// Each is a session message of its own, as each is one of the agent's
+    /// in Chrome: the document that committed may stand at a breakpoint by
+    /// now, whose nested loop (BrowserPause.pauseUntil) ends after the
+    /// message that lets the page go. What follows a `Debugger.disable` or
+    /// a step finds the page running then, and what follows one that comes
+    /// to a breakpoint itself has its turn in that loop.
     pub const ReleaseTask = struct {
         /// Null once the session detached.
         session: ?*PageSession,
@@ -360,11 +371,9 @@ pub const PageSession = struct {
             _ = browser;
             const task: *ReleaseTask = @ptrCast(@alignCast(context.?));
             defer task.allocator.destroy(task);
-            const first = task.session orelse return;
-            if (first.holdNavigating()) {
-                first.release = null;
-                return;
-            }
+            const session = task.session orelse return;
+            session.release = null;
+            if (session.batch == 0 and session.holdNavigating()) return;
             // The tab closed while they were held: its navigation ended
             // with the close (aborted), and this release was posted before
             // the session's detach (DetachTask, a session message the
@@ -372,31 +381,21 @@ pub const PageSession = struct {
             // answers none of them - its held messages go to an agent that
             // is going away, and ForceDetachAllSessions drops the rest - so
             // they wait here for the detach, which drops them unanswered.
-            if (first.tabGone()) {
-                first.release = null;
-                return;
-            }
+            if (session.tabGone()) return;
             // The batch is what is held now: it goes whole, even if one of
             // its commands starts a navigation (Chrome sent them all to the
             // page before it could).
-            var batch = first.held.items.len;
-            while (true) {
-                const session = task.session orelse return;
-                if (session.held.items.len == 0) break;
-                if (batch == 0) {
-                    if (session.holdNavigating()) break;
-                    batch = session.held.items.len;
-                }
-                const raw = session.held.orderedRemove(0);
-                batch -= 1;
-                const allocator = session.allocator;
-                defer allocator.free(raw);
-                // A handler may detach the session (inside a debugger pause's
-                // nested loop): the detach clears `task.session`, and the
-                // session is freed when the handler has returned.
-                session.handle(raw, false);
-            }
-            if (task.session) |session| session.release = null;
+            if (session.batch == 0) session.batch = session.held.items.len;
+            const raw = session.held.orderedRemove(0);
+            session.batch -= 1;
+            const allocator = session.allocator;
+            defer allocator.free(raw);
+            // The next has its turn posted before this one runs, which may
+            // detach the session (inside a debugger pause's nested loop): the
+            // detach takes the session from that turn, and the session is
+            // freed when the handler has returned.
+            session.scheduleRelease();
+            session.handle(raw, false);
         }
 
         fn drop(context: ?*anyopaque) void {

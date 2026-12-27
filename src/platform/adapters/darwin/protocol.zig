@@ -125,8 +125,8 @@ const Extra = struct {
     }
 
     /// kit/browser_state calls this once the state is at its final address.
-    pub fn start(self: *Extra, events: platform.EventSink) void {
-        self.memory_pressure.start(events);
+    pub fn start(self: *Extra, options: *const platform.BrowserOptions, events: platform.EventSink) void {
+        if (options.watches_memory) self.memory_pressure.start(events);
     }
 
     pub fn deinit(self: *Extra) void {

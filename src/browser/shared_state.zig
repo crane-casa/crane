@@ -4,71 +4,102 @@
 //!
 //! Each part has two ends, which know nothing of each other but their messages: `Away`, with
 //! which a page's Browser is made (BrowserConfig.away), and `Relays`, one for each page's
-//! process. A part that moves to the browser's process gets its line in each.
+//! process. A part that moves to the browser's process gets its line in each: they are made in
+//! the order of those lines, and let go in the other.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const ipc = @import("ipc");
-const cookiestore = @import("cookiestore");
-const html = @import("html");
-const network = @import("fetch").network;
-const caches = @import("service_worker").cache;
-const indexeddb = @import("storage").indexeddb;
+const platform = @import("platform");
 const Profile = @import("Profile.zig").Profile;
 
 /// The asking ends, in a page's process.
 pub const Away = struct {
-    cookies: *cookiestore.CookieChannel,
-    network: *network.NetworkChannel,
-    cache_storage: *caches.CacheChannel,
-    indexed_db: *indexeddb.DatabaseChannel,
+    cookies: *@import("cookiestore").CookieChannel,
+    local_storage: *@import("storage").LocalStorageChannel,
+    permissions: *@import("permissions").PermissionChannel,
+    broadcast_channels: *@import("dom").broadcast_away.BroadcastLink,
+    web_locks: *@import("html").web_locks.LockChannel,
+    blob_urls: *@import("dom").blob_urls_away.BlobURLChannel,
+    downloads: *@import("html").downloads.DownloadChannel,
+    cache_storage: *@import("service_worker").cache.CacheChannel,
+    indexed_db: *@import("storage").indexeddb.DatabaseChannel,
+    network: *@import("fetch").network.NetworkChannel,
 
     /// Before `channel` runs, and before there is a Browser.
     pub fn create(allocator: Allocator, channel: *ipc.Channel) Allocator.Error!Away {
-        const cookies: *cookiestore.CookieChannel = try .create(allocator, channel);
-        errdefer cookies.destroy();
-        const cache_storage: *caches.CacheChannel = try .create(allocator, channel);
-        errdefer cache_storage.destroy();
-        const indexed_db: *indexeddb.DatabaseChannel = try .create(allocator, channel);
-        errdefer indexed_db.destroy();
-        return .{ .cookies = cookies, .cache_storage = cache_storage, .indexed_db = indexed_db, .network = try .create(allocator, channel) };
+        var self: Away = undefined;
+        inline for (Parts(Away).names, Parts(Away).types, 0..) |name, Part, made| {
+            errdefer letGo(Away, self, made);
+            @field(self, name) = try Part.create(allocator, channel);
+        }
+        return self;
     }
 
     /// Once `channel` runs no more, and the Browser has ended.
     pub fn destroy(self: Away) void {
-        self.network.destroy();
-        self.indexed_db.destroy();
-        self.cache_storage.destroy();
-        self.cookies.destroy();
+        letGo(Away, self, Parts(Away).names.len);
     }
 };
 
 /// The answering ends for one page's process, in the browser's.
 pub const Relays = struct {
-    cookies: *cookiestore.CookieRelay,
-    network: *network.NetworkRelay,
-    cache_storage: *caches.CacheRelay,
-    indexed_db: *indexeddb.DatabaseRelay,
+    cookies: *@import("cookiestore").CookieRelay,
+    local_storage: *@import("storage").LocalStorageRelay,
+    permissions: *@import("permissions").PermissionRelay,
+    broadcast_channels: *@import("dom").broadcast_away.BroadcastRelay,
+    web_locks: *@import("html").web_locks.LockRelay,
+    blob_urls: *@import("dom").blob_urls_away.BlobURLRelay,
+    downloads: *@import("html").downloads.DownloadRelay,
+    cache_storage: *@import("service_worker").cache.CacheRelay,
+    indexed_db: *@import("storage").indexeddb.DatabaseRelay,
+    network: *@import("fetch").network.NetworkRelay,
 
-    /// Before `channel` runs. What they answer from is `profile`'s, which outlives them.
+    /// Before `channel` runs. What they answer from is `profile`'s, which outlives them, and
+    /// each says what that is with the parameters of its `create`.
     pub fn create(allocator: Allocator, profile: *Profile, channel: *ipc.Channel) !Relays {
-        const jar = try profile.scope.of(cookiestore.CookieJar);
-        const cookies: *cookiestore.CookieRelay = try .create(allocator, jar, channel);
-        errdefer cookies.destroy();
-        // (A Profile has its stores from its making on: Profile.create.)
-        const stores = profile.scope.existing(html.platform_state.PlatformState).?.browser.?;
-        const cache_storage: *caches.CacheRelay = try .create(allocator, try profile.scope.of(caches.store.Storage), stores, channel);
-        errdefer cache_storage.destroy();
-        const indexed_db: *indexeddb.DatabaseRelay = try .create(allocator, try profile.scope.of(indexeddb.IDBServer), channel);
-        errdefer indexed_db.destroy();
-        return .{ .cookies = cookies, .cache_storage = cache_storage, .indexed_db = indexed_db, .network = try .create(try profile.scope.of(network.NetworkContext), jar, channel) };
+        var self: Relays = undefined;
+        inline for (Parts(Relays).names, Parts(Relays).types, 0..) |name, Part, made| {
+            errdefer letGo(Relays, self, made);
+            var given: std.meta.ArgsTuple(@TypeOf(Part.create)) = undefined;
+            inline for (0..given.len) |i| given[i] = switch (@TypeOf(given[i])) {
+                Allocator => allocator,
+                *ipc.Channel => channel,
+                // (A Profile has its stores from its making on: Profile.create.)
+                *platform.BrowserPlatform => profile.scope.existing(@import("html").platform_state.PlatformState).?.browser.?,
+                else => |Store| try profile.scope.of(std.meta.Child(if (@typeInfo(Store) == .optional) std.meta.Child(Store) else Store)),
+            };
+            @field(self, name) = try @call(.auto, Part.create, given);
+        }
+        return self;
     }
 
     /// Once `channel` runs no more: the page's process has gone, and what it held here is let go.
     pub fn destroy(self: Relays) void {
-        self.network.release();
-        self.indexed_db.destroy();
-        self.cache_storage.destroy();
-        self.cookies.destroy();
+        letGo(Relays, self, Parts(Relays).names.len);
     }
 };
+
+fn Parts(comptime Ends: type) type {
+    return struct {
+        const names = @typeInfo(Ends).@"struct".field_names;
+        const types = blk: {
+            var all: [names.len]type = undefined;
+            for (&all, @typeInfo(Ends).@"struct".field_types) |*one, Field| one.* = std.meta.Child(Field);
+            break :blk all;
+        };
+    };
+}
+
+/// The first `made` of `ends`, the last one first.
+fn letGo(comptime Ends: type, ends: Ends, made: usize) void {
+    comptime var i = Parts(Ends).names.len;
+    inline while (i > 0) {
+        i -= 1;
+        if (i < made) {
+            const end = @field(ends, Parts(Ends).names[i]);
+            // (The network's is counted: a transfer that still runs has it too.)
+            if (@hasDecl(Parts(Ends).types[i], "destroy")) end.destroy() else end.release();
+        }
+    }
+}

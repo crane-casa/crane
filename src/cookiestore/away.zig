@@ -33,7 +33,7 @@ const PartitionKey = cookie_mod.PartitionKey;
 const RetrieveOptions = jar_mod.RetrieveOptions;
 const SetCookieOptions = algorithms.SetCookieOptions;
 const StoreOptions = http_integration.StoreOptions;
-const clock = @import("clock");
+const platform = @import("platform");
 
 const log = std.log.scoped(.cookie_jar);
 
@@ -104,6 +104,9 @@ const FromPage = union(enum) {
         line: []const u8,
         request_path: []const u8,
         host: []const u8,
+        /// It is of a response that a client has made (`CookieRelay.grant`): no other is the page's
+        /// process's to store.
+        http_only_allowed: bool,
         is_secure: bool,
         allow_non_host_only_cookie_for_public_suffix: bool,
         same_site_strict_or_lax_allowed: bool,
@@ -197,7 +200,7 @@ pub const CookieChannel = struct {
         fn holds(self: *const Kept, question: *const Retrieval) bool {
             if (!self.question.eql(question)) return false;
             const until = self.answer.until_ms orelse return true;
-            return clock.wallMillis() < until;
+            return platform.wallMillis() < until;
         }
     };
 
@@ -310,14 +313,14 @@ pub const CookieChannel = struct {
         return result;
     }
 
-    /// http_integration.parseAndStoreCookie for script: said, and nobody waits for what becomes of it.
+    /// http_integration.parseAndStoreCookie: said, and nobody waits for what becomes of it.
     pub fn storeLine(self: *CookieChannel, line: []const u8, request_path: []const u8, options: StoreOptions) error{BrowserGone}!void {
-        invariant.assert(!options.http_only_allowed, @src());
         self.noteWrite();
         if (!self.channel.tell(.cookies, FromPage, .{ .line = .{
             .line = line,
             .request_path = request_path,
             .host = options.host,
+            .http_only_allowed = options.http_only_allowed,
             .is_secure = options.is_secure,
             .allow_non_host_only_cookie_for_public_suffix = options.allow_non_host_only_cookie_for_public_suffix,
             .same_site_strict_or_lax_allowed = options.same_site_strict_or_lax_allowed,
@@ -411,6 +414,8 @@ pub const CookieRelay = struct {
     /// jar that changes a thousand times is one message for a page that does not ask between.
     /// 0: it was.
     true_yet: std.atomic.Value(u64) = .init(0),
+    /// How many cookies of responses the page's process may store yet (`grant`).
+    granted: std.atomic.Value(u32) = .init(0),
 
     /// Before `channel` runs. It is let go (`destroy`) once that runs no more.
     pub fn create(allocator: Allocator, jar: *CookieJar, channel: *ipc.Channel) Allocator.Error!*CookieRelay {
@@ -427,6 +432,20 @@ pub const CookieRelay = struct {
         self.allocator.destroy(self);
     }
 
+    /// A client answers a request of the page's in its server's place, with `count` `Set-Cookie`
+    /// headers: those are the page's process's to say. All others of responses are stored where they
+    /// come in (fetch/network/relay.zig), and one that a page says by itself is a script's. Any
+    /// thread, before the answer goes to the page.
+    pub fn grant(self: *CookieRelay, count: u32) void {
+        _ = self.granted.fetchAdd(count, .acq_rel);
+    }
+
+    fn takeGrant(self: *CookieRelay) bool {
+        var left = self.granted.load(.acquire);
+        while (left != 0) left = self.granted.cmpxchgWeak(left, left - 1, .acq_rel, .acquire) orelse return true;
+        return false;
+    }
+
     fn heard(context: *anyopaque, _: *ipc.Channel, message: ipc.Message) ipc.wire.Error!void {
         const self: *CookieRelay = @ptrCast(@alignCast(context));
         var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
@@ -440,7 +459,7 @@ pub const CookieRelay = struct {
                 _ = http_integration.parseAndStoreCookie(arena, self.jar, l.line, l.request_path, .{
                     .host = l.host,
                     .is_secure = l.is_secure,
-                    .http_only_allowed = false,
+                    .http_only_allowed = l.http_only_allowed and self.takeGrant(),
                     .allow_non_host_only_cookie_for_public_suffix = l.allow_non_host_only_cookie_for_public_suffix,
                     .same_site_strict_or_lax_allowed = l.same_site_strict_or_lax_allowed,
                     .partition = Partition.keyOf(l.partition),

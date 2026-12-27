@@ -44,6 +44,29 @@ const Reply = dispatch.Reply;
 
 const F = protocol.Fetch;
 const N = protocol.Network;
+
+/// How many `Set-Cookie` headers there are in a client's answer in a server's place, a command as it
+/// came (fulfillRequest, continueResponse; none in any other). Where the page is a process of
+/// its own the browser lets it store so many (cookiestore.CookieRelay.grant).
+pub fn cookiesSetBy(arena: std.mem.Allocator, params: std.json.Value) u32 {
+    if (params != .object) return 0;
+    var count: u32 = 0;
+    if (params.object.get("responseHeaders")) |given| if (given == .array) for (given.array.items) |header| {
+        if (header != .object) continue;
+        const name = header.object.get("name") orelse continue;
+        if (name == .string and std.ascii.eqlIgnoreCase(name.string, "set-cookie")) count += 1;
+    };
+    if (params.object.get("binaryResponseHeaders")) |given| if (given == .string) {
+        const encoded = given.string;
+        const lines = arena.alloc(u8, std.base64.standard.Decoder.calcSizeForSlice(encoded) catch return count) catch return count;
+        std.base64.standard.Decoder.decode(lines, encoded) catch return count;
+        var each = std.mem.splitScalar(u8, lines, 0);
+        while (each.next()) |line| if (std.ascii.startsWithIgnoreCase(std.mem.trim(u8, line, " "), "set-cookie")) {
+            count += 1;
+        };
+    };
+    return count;
+}
 const observer = fetch.network.observer;
 
 pub const PatternStage = enum { request, response };

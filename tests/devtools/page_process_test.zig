@@ -195,6 +195,154 @@ test "pages in two processes have the browser's cookies and its network" {
         try testing.expectEqualStrings("sid", cdp.stringAt(cookies[0], "name").?);
         try testing.expectEqualStrings("secret", cdp.stringAt(cookies[0], "value").?);
     }
+
+    // An answer that a client makes sets cookies as a server's does, one that script may not see too.
+    (try send(fixture.client, "Fetch.enable", "{\"patterns\":[{\"urlPattern\":\"*/made\"}]}", one.session)).deinit();
+    var command_buffer: [256]u8 = undefined;
+    try fixture.client.sendText(try one.commandText(&command_buffer, 9001, "Runtime.evaluate", "{\"expression\":\"globalThis.made = fetch('/made').then((r) => r.text())\"}"));
+    const paused = try fixture.client.waitEventOn("Fetch.requestPaused", one.session);
+    defer paused.deinit();
+    const fulfilled = try std.fmt.allocPrint(allocator, "{{\"requestId\":\"{s}\",\"responseCode\":200,\"responseHeaders\":[{{\"name\":\"Set-Cookie\",\"value\":\"made=1; HttpOnly\"}},{{\"name\":\"set-cookie\",\"value\":\"open=1\"}}],\"body\":\"b2s=\"}}", .{cdp.stringAt(paused.value, "params.requestId").?});
+    defer allocator.free(fulfilled);
+    (try send(fixture.client, "Fetch.fulfillRequest", fulfilled, one.session)).deinit();
+    try one.expect(fixture.client, "made", "ok");
+    try one.expect(fixture.client, "document.cookie", "seen=1; late=2; open=1");
+    try other.navigateIn(fixture.client, site, "/echo");
+    try other.expect(fixture.client, loaded ++ "/^Cookie: (.*)$/m.exec(document.body.textContent)[1])", "sid=secret; seen=1; late=2; made=1; open=1");
+}
+
+test "two pages of a site in two processes have one localStorage, and hear each other's writes" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{ .{ "/one", "one", "" }, .{ "/two", "two", "" } });
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const one = try Tab.open(fixture.client, allocator);
+    defer one.deinit();
+    const other = try Tab.open(fixture.client, allocator);
+    defer other.deinit();
+    try testing.expect(try processOf(fixture.server, one.target) != try processOf(fixture.server, other.target));
+    try one.navigateIn(fixture.client, site, "/one");
+    try one.expect(fixture.client, loaded ++ "(localStorage.setItem('a', 1), localStorage.b = 2, localStorage.length + ''))", "2");
+    // Its script has not read localStorage, and hears.
+    try other.navigateIn(fixture.client, site, "/two");
+    try other.expect(fixture.client, loaded ++ "(globalThis.heard = [], onstorage = (e) => heard.push(`${e.key}: ${e.oldValue} to ${e.newValue} by ${new URL(e.url).pathname}`), 'hears'))", "hears");
+    try one.expect(fixture.client, "localStorage.setItem('a', 3), localStorage.removeItem('b'), localStorage.length + ''", "1");
+    const all_heard = "new Promise((r) => { const look = () => heard.length >= 2 ? r(heard.join('; ')) : setTimeout(look, 1); look(); })";
+    try other.expect(fixture.client, all_heard, "a: 1 to 3 by /one; b: 2 to null by /one");
+    try other.expect(fixture.client, "localStorage.a + ' ' + localStorage.length", "3 1");
+    // And the other way, a page that has left for another site and is back again too.
+    try one.navigate(fixture.client, "data:text/html,<p>elsewhere");
+    try one.expect(fixture.client, loaded ++ "'there')", "there");
+    try other.expect(fixture.client, "localStorage.clear(), localStorage.c = 'later'", "later");
+    try one.navigateIn(fixture.client, site, "/one");
+    try one.expect(fixture.client, loaded ++ "Object.entries(localStorage).join())", "c,later");
+}
+
+test "a BroadcastChannel reaches a page in another process, after what was stored before it" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{.{ "/", "page", "" }});
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const one: Tab = try .open(fixture.client, allocator);
+    defer one.deinit();
+    const two: Tab = try .open(fixture.client, allocator);
+    defer two.deinit();
+    try testing.expect(try processOf(fixture.server, one.target) != try processOf(fixture.server, two.target));
+    for ([_]Tab{ one, two }) |tab| {
+        try tab.navigateIn(fixture.client, site, "/");
+        try tab.expect(fixture.client, loaded ++ "(globalThis.news = new BroadcastChannel('news'), globalThis.heard = new Promise((r) => { news.onmessage = r; }), 'open'))", "open");
+    }
+    try one.expect(fixture.client, "(localStorage.edition = '7', news.postMessage({ at: new Date(0), cover: new Blob(['ink'], { type: 'image/x' }) }), 'said')", "said");
+    try two.expect(fixture.client, "heard.then(async (e) => [e.origin === origin, e.data.at.getTime(), e.data.cover.type, await e.data.cover.text(), localStorage.edition].join())", "true,0,image/x,ink,7");
+    // The other way, from a worker of the page.
+    try two.expect(fixture.client, "(new Worker(URL.createObjectURL(new Blob([\"new BroadcastChannel('news').postMessage('from a worker')\"]))), 'started')", "started");
+    try one.expect(fixture.client, "heard.then((e) => e.data)", "from a worker");
+}
+
+test "a Web Lock is held by one page at a time, in whichever process, and a page that closes lets go of its own" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{.{ "/", "page", "" }});
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const one: Tab = try .open(fixture.client, allocator);
+    defer one.deinit();
+    const two: Tab = try .open(fixture.client, allocator);
+    defer two.deinit();
+    try testing.expect(try processOf(fixture.server, one.target) != try processOf(fixture.server, two.target));
+    for ([_]Tab{ one, two }) |tab| {
+        try tab.navigateIn(fixture.client, site, "/");
+        try tab.expect(fixture.client, loaded ++ "'loaded')", "loaded");
+    }
+    try one.expect(fixture.client, "new Promise((r) => navigator.locks.request('printer', (lock) => { r(lock.mode); return new Promise(() => {}); }))", "exclusive");
+    try two.expect(fixture.client, "navigator.locks.request('printer', { ifAvailable: true }, (lock) => String(lock))", "null");
+    try two.expect(fixture.client, "(globalThis.waits = navigator.locks.request('printer', () => 'mine'), navigator.locks.query().then((s) => [s.held.length, s.pending.length, s.held[0].name].join()))", "1,1,printer");
+    var buffer: [96]u8 = undefined;
+    (try send(fixture.client, "Target.closeTarget", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{one.target}), "")).deinit();
+    try two.expect(fixture.client, "waits", "mine");
+}
+
+test "a blob URL that a page made is read and revoked by a page of its site in another process, and goes with its page" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{.{ "/", "page", "" }});
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const one: Tab = try .open(fixture.client, allocator);
+    defer one.deinit();
+    const two: Tab = try .open(fixture.client, allocator);
+    defer two.deinit();
+    try testing.expect(try processOf(fixture.server, one.target) != try processOf(fixture.server, two.target));
+    for ([_]Tab{ one, two }) |tab| {
+        try tab.navigateIn(fixture.client, site, "/");
+        try tab.expect(fixture.client, loaded ++ "'loaded')", "loaded");
+    }
+    const read = "fetch(localStorage.url).then(async (r) => r.headers.get('content-type') + ' ' + await r.text(), (e) => e.name)";
+    try one.expect(fixture.client, "(localStorage.url = URL.createObjectURL(new Blob(['ink'], { type: 'image/x' })), 'made')", "made");
+    try two.expect(fixture.client, read, "image/x ink");
+    try two.expect(fixture.client, "(globalThis.kept = new Request(localStorage.url), URL.revokeObjectURL(localStorage.url), 'revoked')", "revoked");
+    try two.expect(fixture.client, read, "TypeError");
+    try two.expect(fixture.client, "fetch(kept).then((r) => r.text())", "ink");
+    // It goes with its page.
+    try one.expect(fixture.client, "(localStorage.url = URL.createObjectURL(new Blob(['more'], { type: 'image/x' })), 'made')", "made");
+    try two.expect(fixture.client, read, "image/x more");
+    var buffer: [96]u8 = undefined;
+    (try send(fixture.client, "Target.closeTarget", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{one.target}), "")).deinit();
+    try two.expect(fixture.client, "(async () => { while (true) { const said = await " ++ read ++ "; if (said !== 'image/x more') return said; } })()", "TypeError");
+}
+
+test "a client's word for a permission is every page's, in whichever process, and a page's own answer too" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{.{ "/", "page", "" }});
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    var tabs: [2]Tab = undefined;
+    for (&tabs, 0..) |*tab, made| {
+        errdefer for (tabs[0..made]) |one| one.deinit();
+        tab.* = try Tab.open(fixture.client, allocator);
+    }
+    defer for (tabs) |tab| tab.deinit();
+    try testing.expect(try processOf(fixture.server, tabs[0].target) != try processOf(fixture.server, tabs[1].target));
+    for (tabs) |tab| {
+        try tab.navigateIn(fixture.client, site, "/");
+        try tab.expect(fixture.client, loaded ++ "navigator.permissions.query({ name: 'geolocation' })).then((s) => { globalThis.status = s; globalThis.heard = new Promise((r) => { s.onchange = () => r(s.state); }); return s.state; })", "prompt");
+    }
+    (try send(fixture.client, "Browser.setPermission", "{\"permission\":{\"name\":\"geolocation\"},\"setting\":\"granted\"}", "")).deinit();
+    for (tabs) |tab| {
+        try tab.expect(fixture.client, "heard", "granted");
+        try tab.expect(fixture.client, "navigator.permissions.query({ name: 'geolocation' }).then((s) => s.state)", "granted");
+    }
+    // Nobody is there to be asked: the answer is the site's from then on.
+    try tabs[0].expect(fixture.client, "Notification.requestPermission()", "denied");
+    try tabs[1].expect(fixture.client, "new Promise((r) => { const look = () => Notification.permission === 'denied' ? r('denied') : setTimeout(look, 1); look(); })", "denied");
 }
 
 test "pages in two processes have one Cache Storage, and what one holds goes with it" {
@@ -382,6 +530,70 @@ test "what a page's thread stands in is answered in its process: a held request,
     try popup.expect(client, loaded ++ "document.body.textContent + (opener !== null))", "a popuptrue");
 }
 
+test "what a page downloads is the browser's to save: its client hears of it, cancels it, and hears of its end when the process goes" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{ .{ "/", "a page", "" }, .{ "/long.bin", "twenty bytes and more of them", "Content-Disposition: attachment\r\n" } });
+    defer site.stop();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const folder = try tmp.dir.realPathFileAlloc(testing.io, ".", allocator);
+    defer allocator.free(folder);
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    const tab = try Tab.open(client, allocator);
+    defer tab.deinit();
+    try tab.navigateIn(client, site, "/");
+    const allow = try std.fmt.allocPrint(allocator, "{{\"behavior\":\"allowAndName\",\"eventsEnabled\":true,\"downloadPath\":{f}}}", .{std.json.fmt(folder, .{})});
+    defer allocator.free(allow);
+    (try send(client, "Browser.setDownloadBehavior", allow, "")).deinit();
+    try tab.expect(client, "globalThis.save = (href, download) => Object.assign(document.createElement('a'), { href, download }).click(), 'there'", "there");
+
+    // All of it there at once.
+    try tab.expect(client, "save('data:text/plain,hello', 'hello.txt'), 'clicked'", "clicked");
+    const begun = try client.waitEvent("Browser.downloadWillBegin");
+    defer begun.deinit();
+    const guid = cdp.stringAt(begun.value, "params.guid").?;
+    try testing.expectEqualStrings("hello.txt", cdp.stringAt(begun.value, "params.suggestedFilename").?);
+    const done = try waitDownload(client, guid, "completed");
+    defer done.deinit();
+    const path = try std.fs.path.join(allocator, &.{ folder, guid });
+    defer allocator.free(path);
+    try testing.expectEqualStrings(path, cdp.stringAt(done.value, "params.filePath").?);
+    const saved = try tmp.dir.readFileAlloc(testing.io, guid, allocator, .unlimited);
+    defer allocator.free(saved);
+    try testing.expectEqualStrings("hello", saved);
+
+    // Two that are on their way: a client cancels the one, and the other ends with its process.
+    site.holdHalf("/long.bin", false);
+    for ([_]bool{ true, false }) |cancels| {
+        try tab.expect(client, "save('/long.bin', ''), 'clicked'", "clicked");
+        const long = try client.waitEvent("Browser.downloadWillBegin");
+        defer long.deinit();
+        const its = cdp.stringAt(long.value, "params.guid").?;
+        var buffer: [96]u8 = undefined;
+        if (cancels) {
+            (try send(client, "Browser.cancelDownload", try std.fmt.bufPrint(&buffer, "{{\"guid\":\"{s}\"}}", .{its}), "")).deinit();
+        } else platform.killPageProcess(try processOf(fixture.server, tab.target));
+        (try waitDownload(client, its, "canceled")).deinit();
+    }
+    // Nothing is left of either.
+    var files: usize = 0;
+    var entries = tmp.dir.iterate();
+    while (try entries.next(testing.io)) |_| files += 1;
+    try testing.expectEqual(1, files);
+}
+
+/// The Browser.downloadProgress of `guid` that has `state`. OWNED.
+fn waitDownload(client: *cdp.Client, guid: []const u8, state: []const u8) !Parsed {
+    while (true) {
+        const event = try client.waitEvent("Browser.downloadProgress");
+        if (std.mem.eql(u8, cdp.stringAt(event.value, "params.guid").?, guid) and std.mem.eql(u8, cdp.stringAt(event.value, "params.state").?, state)) return event;
+        event.deinit();
+    }
+}
+
 test "a process waits ready for the next tab, and one that was killed as it waited is not missed" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const fixture = try Fixture.startWith(testing.allocator, .{ .keeps_one_ready = true });
@@ -392,13 +604,35 @@ test "a process waits ready for the next tab, and one that was killed as it wait
         try tab.expect(fixture.client, "String(6 * 7)", "42");
         // The devtools thread has heard by now that the tab was made, and has nothing to do.
         (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
-        const ready = fixture.server.ready_process.?.id;
+        const ready = fixture.server.ready.?.process;
         if (killed) platform.killPageProcess(ready);
         const next = try Tab.open(fixture.client, testing.allocator);
         defer next.deinit();
         try next.expect(fixture.client, "String(6 * 7)", "42");
         try testing.expectEqual(!killed, try processOf(fixture.server, next.target) == ready);
     }
+}
+
+test "the system's memory runs short: the browser tells its pages, and lets the process go that waits ready" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const fixture = try Fixture.startWith(testing.allocator, .{ .keeps_one_ready = true });
+    defer fixture.stop();
+    const tab = try Tab.open(fixture.client, testing.allocator);
+    defer tab.deinit();
+    // Nothing else holds it: a page that is told collects it.
+    try tab.expect(fixture.client, "globalThis.weak = new WeakRef({}), 'held'", "held");
+    (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
+    try testing.expect(fixture.server.ready != null);
+    (try send(fixture.client, "Memory.simulatePressureNotification", "{\"level\":\"critical\"}", "")).deinit();
+    try tab.expect(fixture.client, "new Promise((r) => { const look = () => weak.deref() ? setTimeout(look, 1) : r('gone'); look(); })", "gone");
+    (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
+    try testing.expect(fixture.server.ready == null);
+    // The next tab starts its own, and one waits behind it again.
+    const next = try Tab.open(fixture.client, testing.allocator);
+    defer next.deinit();
+    try next.expect(fixture.client, "String(6 * 7)", "42");
+    (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
+    try testing.expect(fixture.server.ready != null);
 }
 
 test "a server that cannot start leaves no page's process behind" {

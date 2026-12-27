@@ -118,7 +118,9 @@ fn randomReads() !void {
     const page = try helpers.Page.open();
     defer page.close();
     try page.run(random_page);
-    try check(page, "for (let seed = 1; seed <= 30; seed++) { const bad = random(seed * 7919); if (bad) return 'page ' + seed + ', ' + bad; }");
+    // Eight pages, others in each run: which, says the seed of the launch, and a failure names its page. (There were the same 30 in every run before, which took 21 s: GitHub #1894.)
+    var source: [200]u8 = undefined;
+    try check(page, try std.fmt.bufPrint(&source, "for (let k = 1; k <= 8; k++) {{ const seed = {d} + k, bad = random(seed * 7919); if (bad) return 'page ' + seed + ', ' + bad; }}", .{(testing.random_seed % 100_000) * 8}));
 }
 
 test "reads of one element after the other, after changes of any kind, have the rules that match" {

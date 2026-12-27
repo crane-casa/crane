@@ -78,8 +78,9 @@ Browser (D2), as the testing platform does. Linking one out to the OS
   generic) - a missing or mis-typed operation is a compile error naming it, whether or not anything
   calls it (docs/lessons/architecture-a-forwarding-facade-checks-only-what-gets-called.md). It also
   requires the declarations of section 1.3. Helpers built over operations (`monotonicMillis`,
-  `Stopwatch`) are plain `pub fn`s. In a test build the implementation's functions are compiled whole,
-  so a stub nothing calls still type-checks.
+  `Stopwatch`) are plain `pub fn`s. The contract's own tests compile the implementation's functions
+  whole, once for each platform, so a stub nothing calls still type-checks; a program has the code of
+  what it calls and no more.
 - **`platform` is a leaf.** The facade imports only std, `platform_impl` and `platform_options` - the
   binding's -Dplatform-* choices, a module of each graph's own, since two graphs in one invocation
   differ in them (corrected in step 0: this said `build_options`, which every graph shares). Until
@@ -196,6 +197,7 @@ pub inline fn destroyBrowserPlatform(browser: *BrowserPlatform) void
 | `proxy: ?ProxyConfig` | Explicit proxies only for 0.1 (docs/instances.md). |
 | `extra_trust_anchors_pem: Bytes` | Added to the platform's trust store (the WPT runner's cacert.pem). |
 | `preferences: UserPreferences` | The user's preferences (Media Queries 5 section 12) that `userPreferences` (6.10.4) answers: the embedder's, never read from the OS (main's ruling icon2-1, 2026-11-29). Default `.{}`: light, no-preference, no forced colors, on every OS - what headless Chrome answers on Linux. BrowserConfig.preferences and the C ABI's `color_scheme` set it; CDP Emulation.setEmulatedMedia overrides it per tab. |
+| `watches_memory: bool` | Whether the platform watches the system's memory for this Browser and posts `memory_pressure` (section 7). False: its host tells it, as the browser's process tells its pages that are processes of their own (6.13), so that one thread watches for all of them. Default: true. |
 | `platform: PlatformBrowserOptions` | The platform's own options (3.2). |
 
 ### 3.2 The platform's own options
@@ -401,7 +403,7 @@ today; a lane that implements the capability flips the constant.
 | `joinThread` | `(thread: Thread) void` | any | |
 | `detachThread` | `(thread: Thread) void` | any | The thread releases itself when its entry returns; never joined. For a thread whose end nobody waits for by its handle (a release of the allocator's free memory). |
 | `currentThreadToken` | `() usize` | any | Cheap non-zero token uniquely identifying the calling thread among live threads, stable for the thread's lifetime (Darwin aarch64: `mrs tpidrro_el0 & ~7`, Apple `libpthread` TSD base; Linux/other: `std.Thread.getCurrentId()`). Used on hot allocator paths (`runtime.heap`). |
-| `attachSignalStack` | `() SignalStack` | any | Gives the calling thread an alternate signal stack (POSIX sigaltstack): where the process's fault handler runs when the thread's own stack ran out, so a stack overflow is reported instead of ending the process silently. OWNED until `detachSignalStack`; handle 0 when the thread keeps one it already has (at least as large) or the platform has none. Every `spawnThread` thread has one; this is for a thread the platform did not start - a root's main thread (first statement of `main`; the root sets `std_options.signal_stack_size = null`, because std's own stack is a 256 KB thread-local every thread that touches a thread-local pays for), a host's own threads, and the worker and IndexedDB threads until they move to `spawnThread`. kit/posix maps it with a guard page each side, as Crashpad's `InitializeSignalStackForThread` does; never thread-local storage. A thread nobody attached (the JavaScript engine's own worker threads) has none, as before: a stack overflow there ends the process without a report. |
+| `attachSignalStack` | `() SignalStack` | any | Gives the calling thread an alternate signal stack (POSIX sigaltstack): where the process's fault handler runs when the thread's own stack ran out, so a stack overflow is reported instead of ending the process silently. OWNED until `detachSignalStack`; handle 0 when the thread keeps one it already has (at least as large) or the platform has none. Every `spawnThread` thread has one; this is for a thread the platform did not start - a root's main thread (first statement of `main`; the root sets `std_options.signal_stack_size = null`, because std's own stack is a 256 KB thread-local every thread that touches a thread-local pays for), a host's own threads, and the IndexedDB threads until they move to `spawnThread`. kit/posix maps it with a guard page each side, as Crashpad's `InitializeSignalStackForThread` does; never thread-local storage. A thread nobody attached (the JavaScript engine's own worker threads) has none, as before: a stack overflow there ends the process without a report. |
 | `detachSignalStack` | `(stack: SignalStack) void` | the thread that attached it | Before that thread ends. Handle 0: nothing. |
 
 Mutexes, conditions, futexes, atomics, `std.Thread.yield` and thread ids stay std - synchronisation,
@@ -792,6 +794,12 @@ before it, after it and in it, how many of its lines are to stay together at one
 is in the style of every box (`break_before`, `break_after`, `avoids_break`, `orphans`, `widows`, `column_span`). A box
 that is in several columns has a rectangle in each (`clientRects`); its offset box is the smallest one around them, and
 its content box and its client box are as high as its pieces are together.
+
+**The edges of text** (CSS Inline 3 6; GitHub #1495). Whether the first line of a box begins with its letters and its last
+one ends with them (`text_box_trim_start`, `text_box_trim_end`), and at which edges of its font (`text_box_over`,
+`text_box_under`; `auto` is said as `text`), is in the style of every box. Which lines those are the renderer finds: they may be
+a child's, whose own edges they go by then. An inline box that is trimmed reaches from the one edge to the other, and the line
+that it is on stays as it is. How high the letters of a font are the renderer asks its fonts.
 
 **The top layer** (CSS Position 4 3; GitHub #1048). A popover that shows, a modal dialog and a fullscreen element have
 their box where the element is in the tree, with `LayoutStyle.top_layer`, and so does their `::backdrop`, a node of its

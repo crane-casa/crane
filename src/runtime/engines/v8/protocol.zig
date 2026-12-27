@@ -412,6 +412,11 @@ pub fn windowDocumentChanged(window: *engine.Instance) Error!void {
     return protocol_realms.windowDocumentChanged(window);
 }
 
+/// engine.windowEmulationChanged, in each of the Window's realms (protocol_realms).
+pub fn windowEmulationChanged(window: *engine.Instance, emulates: runtime.Emulates) Error!void {
+    return protocol_realms.windowEmulationChanged(window, emulates);
+}
+
 /// engine.documentNamedPropertyChanged: Document's binding keeps the named
 /// shadow of a name its prototype chain has on each wrapper of `document`
 /// (interface.zig, `shadows_as_own_properties`).
