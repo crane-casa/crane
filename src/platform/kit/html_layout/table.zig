@@ -502,8 +502,8 @@ const Table = struct {
         if (self.style.width.kind == .max_content) return false;
         const tree = self.ctx.tree;
         var up = tree.get(self.index).parent;
-        // (An item has one answer, for its container and for itself: it is kept, `box_tree.Item`.)
-        if (self.ctx.known.box == self.index and (up == box_tree.none or !tree.get(up).isItemContainer())) return true;
+        // (An item has one answer, for its container and for itself: it is kept, `box_tree.Item`. So has a turned box.)
+        if (self.ctx.known.box == self.index and (up == box_tree.none or !tree.get(up).isItemContainer()) and tree.get(self.index).html_role != .turned) return true;
         while (up != box_tree.none) : (up = tree.get(up).parent) {
             const around = tree.get(up);
             if (around.part() == .cell or around.isItemContainer()) return false;
