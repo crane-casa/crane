@@ -80,7 +80,7 @@ pub const OwnSnapshot = union(enum) {
     /// A test build's: the file its build graph's generator made (build.zig
     /// ModuleConfig.startup_data), named by an absolute path - never one
     /// found from the working directory. The link says it, and so no
-    /// constant is it (GitHub #1892).
+    /// constant is it (GitHub #1936).
     file: *const fn () []const u8,
     /// A product's: the snapshot built into the program. Static data in the
     /// program's read-only segment, owned by nobody; the engine borrows it

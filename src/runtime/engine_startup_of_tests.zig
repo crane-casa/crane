@@ -8,7 +8,7 @@
 //! The path has a hash of the file's bytes in it, so it is another one after
 //! every change of what the generator is made of. A test program that had it in
 //! its own code was compiled only after the generator had run, and machine code
-//! was made again that no change had touched (GitHub #1892). So the link says
+//! was made again that no change had touched (GitHub #1936). So the link says
 //! it: the build makes an object with this name and the path, and nothing else.
 
 const std = @import("std");

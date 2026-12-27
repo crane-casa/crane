@@ -170,7 +170,7 @@ Each is an issue of its own under [#1453](https://github.com/crane-casa/crane/is
 
 ### 7. Unchanged parts are not compiled again
 
-- **What** ([#1892](https://github.com/crane-casa/crane/issues/1892)): 64 parts in place of four, each with tables of its own. LLVM's work does not grow with their number any more: 687 billion instructions for the tests of `html` in four parts, 692 in 32 (arm64 Linux). The largest process of LLVM's holds 0.7 GB in place of 3.3.
+- **What** ([#1936](https://github.com/crane-casa/crane/issues/1936)): 64 parts in place of four, each with tables of its own. LLVM's work does not grow with their number any more: 687 billion instructions for the tests of `html` in four parts, 692 in 32 (arm64 Linux). The largest process of LLVM's holds 0.7 GB in place of 3.3.
 - **A part says nothing of the rest of the program,** so its bytes are the same as long as nothing of its own changes:
   - its numbers count its own entries, in the order in which its functions ask for them;
   - a number that the compiler put into a name is made of what it stands for: of a function's code, of a constant's value, of the place of a structure among those of its name;
