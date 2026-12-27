@@ -363,7 +363,7 @@ fn ask(tree: *const Tree, index: Index, size: platform.Size) ?platform.BoxTransf
     const transform = src.transform orelse return null;
     const box = tree.get(index);
     const space = tree.spaceOf(index);
-    const border = space.sidesOut(f64, box.border());
+    const border = space.sidesOut(f64, tree.borderOf(index));
     const whole = space.size(size);
     var content = fragments.contentOf(tree, index).content;
     content.x += border[style_mod.left];

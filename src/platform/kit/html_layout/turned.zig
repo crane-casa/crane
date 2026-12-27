@@ -56,7 +56,7 @@ pub noinline fn widths(ctx: *block.Context, index: Index) Allocator.Error!block.
     const own = tree.turnedIn(index);
     const turn = tree.turnOf(own);
     const record = try tree.keepItem(ctx.allocator, own);
-    if (!turn.crosses) return block.intrinsicContent(ctx, own);
+    if (!turn.crosses) return block.intrinsicOuter(ctx, own);
     // Its layout is that of the box around it, which may not be laid out again for a question: it has what it had then.
     const box = tree.get(own);
     const is_current = box.flags.laid_out and !box.flags.needs_layout and !std.math.isNan(box.cache.width);
@@ -100,7 +100,7 @@ fn lineWithin(ctx: *block.Context, index: Index, own: Index, around: [2]?f64) Al
     const known = ctx.known;
     ctx.known = .{ .box = own, .height = if (std.math.isNan(tree.itemOf(own).?.offered.height)) null else tree.itemOf(own).?.offered.height };
     defer ctx.known = known;
-    const wants = try block.intrinsicContent(ctx, own);
+    const wants = try block.intrinsicOuter(ctx, own);
     switch (style.height.kind) {
         .min_content => return wants.min,
         .max_content => return wants.max,

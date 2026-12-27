@@ -154,20 +154,48 @@ pub fn turnStyle(style: *LayoutStyle, space: Turn) void {
     if (style.aspect_ratio > 0) style.aspect_ratio = 1 / style.aspect_ratio;
 }
 
+/// Whether the turned box in an element of `role` and `style` has the border and the paddings of that, `display` being what it says of its contents: the
+/// captions of a table stand outside of its border, and the legend of a fieldset on it, at the sides that the lines in there say. (A fieldset that scrolls has
+/// its own: they are not scrolled. Its legend is a block among the others then.)
+pub fn framesInside(role: box_tree.HtmlRole, display: platform.LayoutDisplay.Inner, style: *const LayoutStyle) bool {
+    return display == .table or (role == .fieldset and style.overflow_x == .visible and style.overflow_y == .visible);
+}
+
 /// `style`, of an element's box as the space sees it that it is in, says nothing of what is in the box any more, but how that lies (`writing_mode`): it is
 /// a block, or stands on a line, where the box of nobody in it is a flex container or a table.
-pub fn outside(style: *LayoutStyle) void {
+pub fn outside(style: *LayoutStyle, role: box_tree.HtmlRole) void {
     const initial: LayoutStyle = .{};
+    if (style.display.box == .normal and framesInside(role, style.display.inner, style)) {
+        // (What it says of its size is of all of the turned box. APPROXIMATION: a border that is one with those of the cells is taken for half of its own, and
+        // a percentage of a padding for nothing, where a table's size is one of its contents.)
+        if (style.box_sizing == .content_box) {
+            const part: f64 = if (style.border_collapse and style.display.inner == .table) 0.5 else 1;
+            const pad: [4]f64 = if (part != 1) @splat(0) else style_mod.paddings(style, 0);
+            const frame: [2]f64 = .{ pad[left] + pad[right] + part * (style.border[left] + style.border[right]), pad[top] + pad[bottom] + part * (style.border[top] + style.border[bottom]) };
+            inline for (.{ "width", "min_width", "max_width" }, .{ "height", "min_height", "max_height" }) |across, down| {
+                if (@field(style, across).kind == .length) @field(style, across).px += frame[0];
+                if (@field(style, down).kind == .length) @field(style, down).px += frame[1];
+            }
+        }
+        style.border = initial.border;
+        style.border_hidden = 0;
+        style.padding = initial.padding;
+    }
     if (style.display.box == .normal) style.display.inner = .flow_root;
     inline for (.{ "flex_direction", "flex_wrap", "justify_content", "align_content", "align_items", "justify_items", "column_gap", "row_gap", "column_count", "column_width", "column_fill_auto", "line_clamp", "grid", "margin_trim_block_start", "margin_trim_block_end", "line_if_empty" }) |name| @field(style, name) = @field(initial, name);
 }
 
 /// The style of the box of nobody that holds what is in an element of `own` style, in a space that lies `space` on the page: all that the element says of
-/// what is in it, and of its text. It fills the element's box, as far as that has a size of its own.
-pub fn inside(own: *const LayoutStyle, space: Turn) LayoutStyle {
+/// what is in it, and of its text. How large it is the element's box says (turned.zig).
+pub fn inside(own: *const LayoutStyle, space: Turn, role: box_tree.HtmlRole) LayoutStyle {
     var turned = own.*;
     turnStyle(&turned, space);
     var out = box_tree.anonymousStyle(&turned);
+    if (own.display.box == .normal and framesInside(role, own.display.inner, own)) {
+        out.border = turned.border;
+        out.border_hidden = turned.border_hidden;
+        out.padding = turned.padding;
+    }
     out.display.inner = if (own.display.box == .normal and own.display.inner != .flow) own.display.inner else .flow_root;
     out.space = @bitCast(space);
     inline for (.{ "flex_direction", "flex_wrap", "justify_content", "align_content", "align_items", "justify_items", "column_gap", "row_gap", "column_count", "column_width", "column_fill_auto", "line_clamp", "grid", "margin_trim_block_start", "margin_trim_block_end", "line_if_empty", "table_layout_fixed", "border_spacing", "details", "details_open" }) |name| @field(out, name) = @field(own, name);

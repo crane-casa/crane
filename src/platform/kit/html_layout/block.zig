@@ -1348,7 +1348,7 @@ pub const Midway = struct {
         if (part == .table) content_width = try table.shownWidth(ctx, index, content_width, &known);
         var legend_room: f64 = 0;
         level.legend_inside = 0;
-        if (box.html_role == .fieldset) {
+        if (tree.isFieldset(index)) {
             // "if the computed 'block-size' is not 'auto', the space allocated for the rendered legend's margin box that spills out past the border, if any, is
             // expected to be subtracted from the 'block-size'. If the content box's block-size would be negative, then let the content box's block-size be 0"
             // (HTML 15.3.12). So with each other height that its style says.
@@ -1619,7 +1619,7 @@ pub const Midway = struct {
         }
         try tree.setContentShift(ctx.allocator, index, shift);
         // (A legend is none of the contents.)
-        if (shift != 0 and box.html_role == .fieldset) {
+        if (shift != 0 and tree.isFieldset(index)) {
             const legend = tree.legendOf(index);
             if (legend != box_tree.none) tree.get(legend).y -= shift;
         }
@@ -3306,7 +3306,8 @@ pub fn roomOf(tree: *const Tree, viewport: platform.Size, index: Index) Room {
 fn roomOfFrame(tree: *const Tree, at: Index) Room {
     const a = tree.get(at);
     const corner = tree.cornerOf(at);
-    var edges = a.edges();
+    const framed = tree.framedIn(at);
+    var edges = if (framed == box_tree.none) a.edges() else tree.turnOf(framed).sidesOut(f64, tree.framedEdges(framed));
     // (Of a fieldset it is the box of its contents, which begins below the legend.)
     edges[top] += tree.legendRoom(at);
     return .{

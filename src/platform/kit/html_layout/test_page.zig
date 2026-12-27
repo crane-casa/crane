@@ -426,6 +426,20 @@ pub const Style = struct {
         if (eql(u8, name, "margin")) return fourLengths(&out.margin, value);
         if (eql(u8, name, "padding")) return fourLengths(&out.padding, value);
         if (eql(u8, name, "inset")) return fourLengths(&out.inset, value);
+        if (eql(u8, name, "text-indent")) {
+            out.text_indent = try length(value);
+            return;
+        }
+        // (`place-items: a b`: the one across the lines first.)
+        inline for (.{ "content", "items", "self" }) |what| if (eql(u8, name, "place-" ++ what)) {
+            const at = std.mem.indexOfScalar(u8, value, ' ') orelse value.len;
+            try declare(grids, out, "align-" ++ what, value[0..at]);
+            return declare(grids, out, "justify-" ++ what, if (at == value.len) value else value[at + 1 ..]);
+        };
+        if (eql(u8, name, "vertical-align") and std.mem.endsWith(u8, value, "px")) {
+            out.vertical_align = .{ .kind = .length, .length = try length(value) };
+            return;
+        }
         if (eql(u8, name, "border")) return @memset(&out.border, try pixels(firstWord(value)));
         if (eql(u8, name, "display")) out.display = try display(value) else if (eql(u8, name, "position")) out.position = try keyword(LayoutStyle.Position, value) else if (eql(u8, name, "float")) out.float = try keyword(LayoutStyle.Float, value) else if (eql(u8, name, "clear")) out.clear = try keyword(LayoutStyle.Clear, value) else if (eql(u8, name, "box-sizing")) out.box_sizing = try keyword(LayoutStyle.BoxSizing, value) else if (eql(u8, name, "overflow")) {
             out.overflow_x = try keyword(LayoutStyle.Overflow, value);
