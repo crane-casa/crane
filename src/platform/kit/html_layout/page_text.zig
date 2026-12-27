@@ -1414,6 +1414,12 @@ pub fn seenFromLeft(text: []const u8, is_turned: bool, scratch: Allocator) Alloc
         const from = at;
         const cp = text_metrics.decoded(text, &at);
         turns = turns or bidi.turns(cp);
+        // (A mark stays behind the letter that it stands on: L3.)
+        while (at < text.len) {
+            var next = at;
+            if (!text_metrics.isZeroWidth(text_metrics.decoded(text, &next))) break;
+            at = next;
+        }
         try characters.append(scratch, .of(cp));
         try places.append(scratch, .{ from, at });
     }
@@ -1431,6 +1437,7 @@ pub fn seenFromLeft(text: []const u8, is_turned: bool, scratch: Allocator) Alloc
             var bytes: [4]u8 = undefined;
             const len = std.unicode.utf8Encode(mirrored(cp), &bytes) catch 0;
             try out.appendSlice(scratch, bytes[0..len]);
+            try out.appendSlice(scratch, own[first..]);
         }
     }
     return out.items;

@@ -2763,10 +2763,10 @@ pub const layout_longhands = [_]Longhand{
     .break_before,            .break_after,              .break_inside,          .orphans,
     .widows,                  .font_size_adjust,         .text_align_last,       .text_wrap_style,
     .shape_outside,           .shape_margin,             .shape_image_threshold, .text_emphasis_style,
-    .text_emphasis_position,  .text_box_trim,            .text_box_edge,         .tab_size,
-    .hyphenate_character,     .text_autospace,           .white_space_trim,      .wrap_inside,
-    .zoom,                    .grid_lanes_direction,     .grid_lanes_pack,       .fit_tolerance,
-    .column_rule_style,       .row_rule_style,
+    .text_emphasis_position,  .ruby_position,            .text_box_trim,         .text_box_edge,
+    .tab_size,                .hyphenate_character,      .text_autospace,        .white_space_trim,
+    .wrap_inside,             .zoom,                     .grid_lanes_direction,  .grid_lanes_pack,
+    .fit_tolerance,           .column_rule_style,        .row_rule_style,
 } ++ longhands_of_own_fonts;
 
 /// What a font of the page's own goes by, beside what every text does (style/layout_fonts.zig).
@@ -3211,6 +3211,7 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     };
     out.text_wrap_mode = if (computed.keyword(.text_wrap_mode) == .nowrap) .nowrap else .wrap;
     out.avoids_wrap = computed.keyword(.wrap_inside) == .avoid;
+    out.ruby_under = computed.keyword(.ruby_position) == .under;
     const emphasis = computed.get(.text_emphasis_style);
     if (emphasis != .keyword or emphasis.keyword != .none) out.emphasis = if (emphasisIsUnder(computed.style, null)) .under else .over;
     const trim = computed.get(.white_space_trim);

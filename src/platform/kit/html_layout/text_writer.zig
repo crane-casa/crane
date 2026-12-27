@@ -375,7 +375,7 @@ pub const Writer = struct {
                 const until = row.right - if (is_turned) at_start else at_end;
                 if (until <= from) continue;
                 const baseline = row.top + row.baseline + line.below;
-                const top = @round(switch (line.where) {
+                const top = @round(if (line.is_across) (if (line.where == .under) baseline - ascent - thick - (if (std.math.isNan(line.offset)) 0 else line.offset) else baseline + descent) else switch (line.where) {
                     // As far below the baseline as half of it is thick, and a pixel at least. (A line that goes by its middle has none that it could be near to.)
                     .under => baseline + if (line.is_below or font.central) descent + if (std.math.isNan(line.offset)) 0 else line.offset else if (std.math.isNan(line.offset)) @max(1, @ceil(thick / 2)) else line.offset,
                     // (One that is thicker than usual grows upwards.)

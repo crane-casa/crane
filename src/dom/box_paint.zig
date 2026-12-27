@@ -891,7 +891,14 @@ fn endOf(keep: Allocator, value: css.style_values.Value, is_turned: bool) Error!
         while (token.token_type == .whitespace) token = tokenizer.next();
         end.* = switch (token.token_type) {
             .ident => if (std.mem.eql(u8, token.value, "ellipsis")) dots else "",
-            .string => try css.tokenizer.decode(keep, token.stringContents()),
+            .string => written: {
+                const words = try css.tokenizer.decode(keep, token.stringContents());
+                // (They are on one line: a line break in them is a space.)
+                for (words) |*byte| if (byte.* < ' ') {
+                    byte.* = ' ';
+                };
+                break :written words;
+            },
             else => null,
         };
     }
@@ -1118,6 +1125,14 @@ fn addLines(picturing: *Picturing, scratch: Allocator, style: *const ComputedSty
         .decoration_keywords => |all| std.mem.indexOfScalar(css.style_values.Keyword, all.items[0..all.count], .under) != null,
         else => false,
     };
+    // "In vertical typographic modes [...] the underline is aligned as for under, except it is always aligned to the right edge of the text. If this causes the underline to be drawn on the "over" side of
+    // the text, then an overline also switches sides and is drawn on the "under" side" (CSS Text Decoration 4 2.6).
+    const mode = style.keyword(.writing_mode);
+    const is_across = (mode == .vertical_rl or mode == .vertical_lr) and switch (place) {
+        .keyword => |keyword| keyword == .right,
+        .decoration_keywords => |all| std.mem.indexOfScalar(css.style_values.Keyword, all.items[0..all.count], .right) != null,
+        else => false,
+    };
     var inset: [2]f64 = @splat(0);
     var inset_percent: [2]f64 = @splat(0);
     switch (style.get(.text_decoration_inset)) {
@@ -1152,6 +1167,7 @@ fn addLines(picturing: *Picturing, scratch: Allocator, style: *const ComputedSty
             .offset = if (where == .under) try box_picture.lengths.of(scratch, style.get(.text_underline_offset), size) orelse nan else nan,
             .font_size = size,
             .is_below = is_below and where == .under,
+            .is_across = is_across and where != .through,
             .inset = inset,
             .inset_percent = inset_percent,
             .clones = style.keyword(.box_decoration_break) == .clone,

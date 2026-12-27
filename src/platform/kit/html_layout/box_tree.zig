@@ -3804,6 +3804,18 @@ pub const Builder = struct {
                             met.* = .{ .style = try self.placed(style), .kind = kind };
                             return .contents;
                         }
+                        // What a pseudo-element writes stands in the element, and it has no box itself: it is one on a line that nothing is seen of.
+                        if (kind == .before or kind == .after) {
+                            var value = anonymousStyle(style);
+                            value.display = style.display;
+                            value.display.outer = .inline_;
+                            value.pictures = style.pictures;
+                            value.picture_count = style.picture_count;
+                            const kept = try self.tree.styles.intern(self.allocator, &value);
+                            self.tree.styles.release(self.allocator, style);
+                            met.* = .{ .style = kept, .kind = kind };
+                            return .box;
+                        }
                         self.tree.styles.release(self.allocator, style);
                         return .passed;
                     },
@@ -4393,6 +4405,7 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.text_wrap_mode = parent.text_wrap_mode;
     style.text_wrap_style = parent.text_wrap_style;
     style.word_break = parent.word_break;
+    style.ruby_under = parent.ruby_under;
     style.line_break = parent.line_break;
     style.line_break_ideographic = parent.line_break_ideographic;
     style.hyphens = parent.hyphens;

@@ -45,6 +45,8 @@ pub const Finder = struct {
     tree: *const Tree,
     /// Where the content box begins on the page.
     origin: [2]f64,
+    /// Which piece of the box is asked of, where it is in several columns of another container.
+    piece: usize = 0,
     lines: std.ArrayList(Line) = .empty,
     parts: std.ArrayList(Part) = .empty,
 
@@ -155,15 +157,24 @@ pub const Finder = struct {
     /// The columns between two boxes across them: "column gaps in multicol containers do not overlap row gaps, similar to flex" (3.1), and between two lines of columns there is a row gap.
     fn ofColumns(self: *Finder, kept: *const columns.Kept, row: *const columns.Row) Allocator.Error!void {
         const shape = &kept.shape;
-        // (Those that go on in a column of another container are not in this piece of it.)
-        var lines: usize = 1;
-        if (row.tops.len != 0) while (lines < row.tops.len and row.tops[lines].at == row.tops[0].at) : (lines += 1) {};
+        // (Of one that goes on in other columns of the container around: the lines in the one that is asked of, or its part there.)
         const has_lines = row.tops.len != 0;
-        for (0..lines) |n| {
-            const before = n * shape.count;
-            const used = if (has_lines) @min(shape.count, row.used - before) else row.used;
+        const has_parts = !has_lines and row.folds.len != 0;
+        var begin: usize = 0;
+        var lines: usize = 1;
+        if (self.piece < row.fold) return;
+        const behind: usize = self.piece - row.fold;
+        if (has_lines) {
+            while (begin < row.tops.len and row.tops[begin].at < behind) begin += 1;
+            lines = begin;
+            while (lines < row.tops.len and row.tops[lines].at == behind) lines += 1;
+        } else if (behind >= @max(1, row.folds.len)) return;
+        for (begin..lines) |n| {
+            const before = (if (has_parts) behind else n) * shape.count;
+            const used = if (has_lines or has_parts) @min(shape.count, row.used -| before) else row.used;
             const count = @max(used, shape.count);
-            const range: Interval = if (has_lines) .{ row.tops[n].y, row.tops[n].y + row.folds[n] } else .{ row.y, row.y + row.height };
+            const above = if (behind == 0) row.y else 0;
+            const range: Interval = if (has_lines) .{ row.tops[n].y, row.tops[n].y + row.folds[n] } else .{ above, above + if (has_parts) row.folds[behind] else row.height };
             for (1..count) |i| {
                 const first = self.parts.items.len;
                 var one = self.part(1, range, false);
@@ -171,7 +182,7 @@ pub const Finder = struct {
                 one.has_far = i < used;
                 try self.parts.append(self.allocator, one);
                 const line = try self.add(0, true, i - 1, count - 1, kept.gapBefore(@intCast(i)), first);
-                if (n > 0) line.before = self.moved(1, betweenLines(row, n - 1));
+                if (n > begin) line.before = self.moved(1, betweenLines(row, n - 1));
                 if (n + 1 < lines) line.behind = self.moved(1, betweenLines(row, n));
             }
             if (n + 1 == lines) return;

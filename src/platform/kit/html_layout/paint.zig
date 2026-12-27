@@ -92,8 +92,9 @@ pub const Painter = struct {
     }
 
     /// The page, whose boxes are painted in `order`.
-    pub fn page(self: *Painter, order: []const Index) Error!void {
+    pub fn page(self: *Painter, given: []const Index) Error!void {
         if (self.tree.root == box_tree.none) return;
+        const order = try self.byDepth(given);
         const root = self.tree.root;
         _ = try self.ask(root, .canvas, self.canvas, .{ .whole = try self.placeOf(root) });
         const last = try self.lastCells(order);
@@ -107,6 +108,68 @@ pub const Painter = struct {
         try self.replacedBefore(null);
         try self.outlinesBefore(null);
         try self.close(0);
+    }
+
+    /// `order` with the boxes of each 3D rendering context from the farthest to the nearest: "the final value of the accumulated transforms of the elements is used to compute a depth", by which the planes
+    /// are sorted (CSS Transforms 2 4.1.2).
+    ///
+    /// APPROXIMATION: a plane is as near as its middle is, and of two that go through one another the one is wholly over the other. (The text would have Newell's algorithm, which parts them.)
+    fn byDepth(self: *Painter, order: []const Index) Error![]const Index {
+        const tree = self.tree;
+        if (!tree.any_moved) return order;
+        const all = self.matrices();
+        const Item = struct { index: Index, depth: f64 };
+        var planes: std.AutoHashMapUnmanaged(Index, Plane) = .empty;
+        var out: ?[]Index = null;
+        var i: usize = 0;
+        while (i < order.len) {
+            const first = try self.planeOf(all, &planes, order[i]) orelse {
+                i += 1;
+                continue;
+            };
+            var items: std.ArrayList(Item) = .empty;
+            var end = i;
+            while (end < order.len) : (end += 1) {
+                const plane = try self.planeOf(all, &planes, order[end]) orelse break;
+                if (plane.space != first.space) break;
+                try items.append(self.scratch(), .{ .index = order[end], .depth = plane.depth });
+            }
+            sorting.stable(Item, items.items, {}, struct {
+                fn isBefore(_: void, a: Item, b: Item) bool {
+                    return a.depth < b.depth;
+                }
+            }.isBefore);
+            if (out == null) out = try self.scratch().dupe(Index, order);
+            for (items.items, out.?[i..end]) |*item, *to| to.* = item.index;
+            i = end;
+        }
+        return out orelse order;
+    }
+
+    const Plane = struct { space: Index, depth: f64 };
+
+    /// The plane that box `index` is drawn on, where that is one of a 3D rendering context: the box that has the context, and how near the plane is. Null: it is in none.
+    fn planeOf(self: *Painter, all: moved.Matrices, planes: *std.AutoHashMapUnmanaged(Index, Plane), index: Index) Error!?Plane {
+        const tree = self.tree;
+        var own: Index = box_tree.none;
+        var at = index;
+        while (at != box_tree.none) : (at = tree.get(at).parent) {
+            const box = tree.get(at);
+            if (box.isTopLayer()) return null;
+            const in_space = all.isInSpace(at);
+            if (own == box_tree.none and (in_space or box.style.preserves_3d and box.isTransformable())) own = at;
+            if (own != box_tree.none and !in_space and box.style.preserves_3d and box.isTransformable()) break;
+            // (What is drawn flat on it is in the space that it is in itself.)
+        }
+        if (own == box_tree.none or at == box_tree.none) return null;
+        const known = try planes.getOrPut(self.scratch(), own);
+        if (!known.found_existing) {
+            const place = try self.placeOf(own);
+            const depth = all.depthOf(own, .{ .x = place.x + place.width / 2, .y = place.y + place.height / 2 });
+            // (Two that are on one plane but for the last digits are painted as they come.)
+            known.value_ptr.* = .{ .space = at, .depth = if (std.math.isNan(depth)) 0 else @round(depth * 1e5) / 1e5 };
+        }
+        return known.value_ptr.*;
     }
 
     /// What is in a block that is a replaced element - a picture, a frame - is painted with the texts, and over the backgrounds of the blocks behind it (CSS 2.2 E.2 step 7): before `next`, the first
@@ -235,6 +298,8 @@ pub const Painter = struct {
             return;
         }
         if (box.node.id == 0) return if (box.replaced == .image) self.generatedPicture(index) else if (box.out_of_flow.isFloat()) self.sign(index);
+        // (Nor of a pseudo-element with `display: contents`.)
+        if (box.style.display.box == .contents) return;
         try self.decorate(index, .box);
         if (box.style.display.list_item) {
             // (It is in the item, whose clip leaves nothing of one that stands beside it.)
@@ -277,9 +342,10 @@ pub const Painter = struct {
             .width = @max(0, seen.width - border[3] - border[1] - box.padding[3] - box.padding[1]),
             .height = @max(0, seen.height - border[0] - border[2] - box.padding[0] - box.padding[2]),
         };
-        var finder: gaps.Finder = .{ .allocator = self.scratch(), .tree = self.tree, .origin = .{ at.x, at.y } };
-        var found = try finder.of(index) orelse return;
-        if (!space.isNone()) finder.turn(&found, space);
+        // In the columns of another container each piece of it has its own.
+        const pieces = if (self.tree.columns.contains(index)) self.tree.piecesOf(index) else null;
+        const found = try self.gapsIn(index, at, space, 0);
+        if (found == null and pieces == null) return;
         if (scroll_mod.shows(self.tree, own, self.tree.sizeOf(own)) != null) {
             const held = try self.under(own);
             const all = try self.scratch().alloc(Held, held.len + 1);
@@ -287,8 +353,22 @@ pub const Painter = struct {
             all[held.len] = .{ .kind = .clip, .box = own };
             try self.open(all);
         }
-        const on_page = space.rect(at);
-        _ = try self.askOf(self.tree.get(own).node, .{ .part = .rules, .box = on_page, .whole = on_page, .viewport = self.window(), .gaps = &found });
+        if (found) |*its| try self.askRules(own, space.rect(at), its);
+        if (pieces) |all| for (all[1..], 1..) |*piece, n| {
+            const its: Rect = .{ .x = at.x + piece.x - all[0].x, .y = seen.y + piece.y - all[0].y, .width = at.width, .height = piece.height };
+            if (try self.gapsIn(index, its, space, n)) |*other| try self.askRules(own, space.rect(its), other);
+        };
+    }
+
+    fn gapsIn(self: *Painter, index: Index, at: Rect, space: Turn, piece: usize) Error!?platform.GapLines {
+        var finder: gaps.Finder = .{ .allocator = self.scratch(), .tree = self.tree, .origin = .{ at.x, at.y }, .piece = piece };
+        var found = try finder.of(index) orelse return null;
+        if (!space.isNone()) finder.turn(&found, space);
+        return found;
+    }
+
+    fn askRules(self: *Painter, index: Index, at: Rect, found: *const platform.GapLines) Error!void {
+        _ = try self.askOf(self.tree.get(index).node, .{ .part = .rules, .box = at, .whole = at, .viewport = self.window(), .gaps = found });
     }
 
     /// Whether the box, or one that it is in, shows its back and says that nothing is seen there.

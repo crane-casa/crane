@@ -147,7 +147,7 @@ fn letterIn(text: []const u8, style: *const LayoutStyle, of_two: bool) Found {
     if (at == text.len or std.ascii.isWhitespace(text[at])) return if (marked == from) .nothing else .{ .letter = .{ from, marked } };
     const pair = of_two and (std.mem.startsWith(u8, text[at..], "ij") or std.mem.startsWith(u8, text[at..], "IJ"));
     if (pair) at += 1;
-    at += text_metrics.letterLength(text[at..]);
+    at += syllableLength(text[at..]);
     var end = at;
     while (at < text.len) {
         var next = at;
@@ -158,6 +158,46 @@ fn letterIn(text: []const u8, style: *const LayoutStyle, of_two: bool) Found {
         } else if (isSpace(cp) and cp != ' ' and cp != 0xA0) at = next else break;
     }
     return .{ .letter = .{ from, end } };
+}
+
+/// The first letter of `text` as those who read it have it: of the scripts of India all consonants that are joined, and the signs of the vowel that stands behind them (UAX #29, GB9a and GB9c).
+fn syllableLength(text: []const u8) usize {
+    var end: usize = 0;
+    while (true) {
+        var last = end;
+        end += text_metrics.letterLength(text[end..]);
+        var joins = false;
+        while (last < end) joins = isJoiner(text_metrics.decoded(text, &last));
+        while (end < text.len) {
+            var next = end;
+            const cp = text_metrics.decoded(text, &next);
+            if (!isVowelSign(cp)) break;
+            joins = isJoiner(cp);
+            end = next;
+        }
+        var next = end;
+        if (!joins or end == text.len or !isIndic(text_metrics.decoded(text, &next))) return end;
+    }
+}
+
+fn isJoiner(cp: u21) bool {
+    return switch (cp) {
+        0x94D, 0x9CD, 0xACD, 0xB4D, 0xC4D, 0xD4D => true,
+        else => false,
+    };
+}
+
+fn isIndic(cp: u21) bool {
+    return cp >= 0x900 and cp < 0xD80;
+}
+
+/// Those that have room of their own (Mc).
+fn isVowelSign(cp: u21) bool {
+    if (!isIndic(cp)) return false;
+    return switch (cp & 0x7F) {
+        0x03, 0x3E...0x40, 0x46...0x4C, 0x4E, 0x4F => true,
+        else => isJoiner(cp),
+    };
 }
 
 /// The class Zs without the ideographic space.

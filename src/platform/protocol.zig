@@ -2277,6 +2277,8 @@ pub const LayoutStyle = extern struct {
     /// `text-emphasis`: there is a mark half as large as the letters over each of them, or under it, for which a line has room: "as if the emphasis marks were ruby annotations"
     /// (CSS Text Decoration 3 3.4). What marks they are is `TextLook.emphasis`.
     emphasis: Emphasis = .none,
+    /// `ruby-position: under` (CSS Ruby 1 4.1): what the box says of a base stands under it.
+    ruby_under: bool = false,
     /// `wrap-inside: avoid` of an inline box (CSS Text 4 5.4): a line ends in it where there is no other place for that.
     avoids_wrap: bool = false,
     /// `white-space-trim` of an inline box (4.2): the spaces that collapse before it, behind it, and at both of its ends in it are none.
@@ -3292,6 +3294,8 @@ pub const TextLine = extern struct {
     font_size: f64,
     /// Below all of the letters, and not at the font's place (`text-underline-position: under`).
     is_below: bool = false,
+    /// A line under the text is on the other side of its letters, and one over it where that would be: beside a line that goes down, `text-underline-position` says which side is which.
+    is_across: bool = false,
     /// `text-decoration-inset`: how much shorter it is where the element begins, and where that ends.
     inset: [2]f64 = @splat(0),
     /// ... and so many percent of how long that is, on all of its lines; `clones`: each of them is as one of its own (`box-decoration-break: clone`).
