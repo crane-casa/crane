@@ -7,6 +7,7 @@
 //! | characters.zig | `cmap` |
 //! | glyf.zig | outlines of TrueType |
 //! | cff.zig | those of PostScript |
+//! | ligatures.zig | one letter for several |
 //! | variations.zig | where a variable font stands, and what that adds to its numbers |
 //! | outline.zig | an outline, and how a bolder and a slanted one is made of it |
 //! | coverage.zig | how much of each pixel an outline covers |

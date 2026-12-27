@@ -9,6 +9,7 @@ const outlines = @import("outline.zig");
 const Glyf = @import("glyf.zig").Table;
 const Cff = @import("cff.zig").Table;
 const variations = @import("variations.zig");
+const ligatures = @import("ligatures.zig");
 const Map = @import("characters.zig").Map;
 const list = @import("display_list");
 const Allocator = std.mem.Allocator;
@@ -27,6 +28,7 @@ pub const Font = struct {
     hmtx: []const u8 = &.{},
     metrics: u32 = 0,
     shapes: Shapes,
+    ligatures: ligatures.Ligatures = .{},
     /// Where a variable font stands on its axes.
     place: variations.Place = .{},
     /// What that does to the widths, where a table says it.
@@ -36,8 +38,6 @@ pub const Font = struct {
 
     /// The face `which` of `data`, a file or a collection of them; of a variable font as it is at `settings`.
     pub fn open(allocator: Allocator, data: []const u8, which: u32, settings: []const list.Axis) (error{BadFont} || Allocator.Error)!Font {
-        // (Nothing has to be made of the file yet. Who opens one closes it, so that something may.)
-        _ = allocator;
         const face = try faceOf(data, which);
         const head = try tableOf(data, face, "head");
         const units = try bytes.u16At(head, 18);
@@ -69,6 +69,12 @@ pub const Font = struct {
             .metrics = self.metrics,
             .gvar = tableOf(data, face, "gvar") catch none,
         } } else |_| .{ .cff = try .of(tableOf(data, face, "CFF2") catch try tableOf(data, face, "CFF "), self.units_per_em, self.place.count) };
+        if (tableOf(data, face, "GSUB")) |gsub| {
+            self.ligatures = ligatures.Ligatures.of(allocator, gsub) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.BadFont => .{},
+            };
+        } else |_| {}
         return self;
     }
 
@@ -79,7 +85,7 @@ pub const Font = struct {
     }
 
     pub fn deinit(self: *Font, allocator: Allocator) void {
-        _ = allocator;
+        self.ligatures.deinit(allocator);
         self.* = undefined;
     }
 
@@ -87,6 +93,12 @@ pub const Font = struct {
     pub fn glyphOf(self: *const Font, character: u21) u16 {
         const glyph = self.characters.glyphOf(character);
         return if (glyph < self.glyph_count) glyph else 0;
+    }
+
+    /// The one letter that the text of `letters` begins with instead of the first two of them or more: "fi", or a symbol for its name. Null for most.
+    pub fn ligatureOf(self: *const Font, letters: []const u16) ?ligatures.Ligature {
+        const found = self.ligatures.begins(letters) orelse return null;
+        return if (found.glyph < self.glyph_count) found else null;
     }
 
     /// How wide letter `glyph` is, in em.

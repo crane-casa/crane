@@ -107,6 +107,38 @@ test "a PostScript font whose letters have 2,000 units to the em is as large as 
     try testing.expectEqualStrings("m 512 0 l 1024 0 l 1024 1024 z", try said(arena, &font, 0));
 }
 
+test "one letter for two, for a word, and by a lookup that is far away" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var gsub: made.Bytes = .{ .arena = arena };
+    // Scripts, features and lookups; Latin has two features, of which `calt` is not read.
+    try gsub.int(u16, &.{ 1, 0, 10, 32, 58 });
+    try gsub.int(u16, &.{1});
+    try gsub.put("latn");
+    try gsub.int(u16, &.{ 8, 4, 0, 0, 0xFFFF, 2, 0, 1 });
+    try gsub.int(u16, &.{2});
+    try gsub.put("calt");
+    try gsub.int(u16, &.{14});
+    try gsub.put("liga");
+    try gsub.int(u16, &.{ 20, 0, 1, 1, 0, 1, 0 });
+    // One lookup of two subtables: the first one says where another is.
+    try gsub.int(u16, &.{ 1, 4, 7, 0, 1, 8, 1, 4, 0, 8 });
+    // Letters 1 to 3 each have a set, in a run: 1 2 3 is 5 and 1 2 is 4; 2 has none that is a pair; 3 3 is 1.
+    try gsub.int(u16, &.{ 1, 12, 3, 22, 42, 44 });
+    try gsub.int(u16, &.{ 2, 1, 1, 3, 0 });
+    try gsub.int(u16, &.{ 2, 6, 14, 5, 3, 2, 3, 4, 2, 2 });
+    try gsub.int(u16, &.{ 0, 1, 4, 1, 2, 3 });
+    const data = try made.with(arena, &.{.{ "GSUB", gsub.all.items }});
+    var font: glyphs.Font = try .open(testing.allocator, data, 0, &.{});
+    defer font.deinit(testing.allocator);
+    try testing.expectEqual(1, font.ligatures.subtables.len);
+    try testing.expectEqualDeep(@TypeOf(font.ligatureOf(&.{}).?){ .glyph = 5, .count = 3 }, font.ligatureOf(&.{ 1, 2, 3, 3 }).?);
+    try testing.expectEqual(4, font.ligatureOf(&.{ 1, 2, 2 }).?.glyph);
+    try testing.expectEqual(1, font.ligatureOf(&.{ 3, 3 }).?.glyph);
+    for ([_][]const u16{ &.{}, &.{1}, &.{ 1, 3 }, &.{ 2, 2 }, &.{ 4, 4 }, &.{ 0, 1 } }) |none| try testing.expectEqual(null, font.ligatureOf(none));
+}
+
 test "a part of a TrueType letter that is turned" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
