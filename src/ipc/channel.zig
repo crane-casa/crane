@@ -60,8 +60,9 @@ pub const Service = enum(u16) {
     downloads,
     /// Message ports whose two ends are in two processes.
     ports,
-    /// Shared and service workers.
+    /// Shared workers.
     workers,
+    service_workers,
 
     pub const count = @typeInfo(Service).@"enum".field_names.len;
 };
