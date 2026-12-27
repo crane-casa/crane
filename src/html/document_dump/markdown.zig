@@ -10,10 +10,12 @@
 //!   when none are assigned; a host's unassigned light children are not in
 //!   it.
 //! - VISIBILITY comes from computed style, not attributes guessed at: an
-//!   element is skipped when its computed `display` is `none`, its
-//!   `visibility` is `hidden` or `collapse` (#465 skips the subtree, where
-//!   CSS would still show a `visible` descendant), its contents when
-//!   `content-visibility` skips them. `hidden` is a style (the UA sheet's
+//!   element is skipped when its computed `display` is `none`, its contents
+//!   when `content-visibility` skips them. Of one whose `visibility` is
+//!   `hidden` or `collapse` its own text and marks are skipped, and not the
+//!   elements in it: one of them may be `visible` again (CSS 2.2, 11.2; GitHub
+//!   #1801), and has the heading, the link or the list around it that a reader
+//!   sees it in. `hidden` is a style (the UA sheet's
 //!   `display: none`, or `content-visibility: hidden` for until-found), so a
 //!   page that shows such an element with its own CSS shows it here; `inert`
 //!   hides nothing from a reader, it only stops focus and clicks - the page
@@ -424,6 +426,8 @@ const Frame = struct {
     /// document's frame): its children's inheritance reads it.
     tag: Tag = .other,
     kind: Kind,
+    /// Its own text is: it is not `visibility: hidden`.
+    shown: bool = true,
     children: Children,
     white_space: WhiteSpace,
     /// The children are flex or grid items.
@@ -608,6 +612,7 @@ const Walker = struct {
 
     fn textNode(self: *Walker, node: *NodeBase, parent_index: usize) !void {
         const parent = &self.frames.items[parent_index];
+        if (!parent.shown) return;
         const instance = instanceOf(node) orelse return;
         const data = dom.character_data.dataOf(instance) orelse return;
         // White space between a list's items or a table's parts is the
@@ -629,8 +634,10 @@ const Walker = struct {
         // SVG: a non-content embed. MathML: its TeX, alttext or text.
         if (names.namespace == .svg) return;
         if (names.namespace == .mathml) {
-            if (std.mem.eql(u8, names.local, "math")) try self.math(element, node);
-            return;
+            if (!std.mem.eql(u8, names.local, "math")) return;
+            // A formula is shown whole or not at all.
+            if (try readStyle(&self.styles, element)) |style| if (style.display.box == .none or !style.visible) return;
+            return self.math(element, node);
         }
         const tag = names.tag;
         if (alwaysDropped(tag)) return;
@@ -646,7 +653,12 @@ const Walker = struct {
         if (self.besideCodeBlock(element, node, tag)) return;
 
         const style = (try readStyle(&self.styles, element)) orelse defaultStyle(tag);
-        if (style.display.box == .none or !style.visible) return;
+        if (style.display.box == .none) return;
+        // Nothing is in these that could be shown again.
+        if (!style.visible) switch (tag) {
+            .br, .hr, .img, .input, .iframe, .frame => return,
+            else => {},
+        };
         // Fit mode's scoring (fit_scoring.zig): chrome the landmarks did not
         // name. Never inside code, whose text is the code's.
         if (self.scorer) |*scorer| if (!is_root and parent_in.code == .none and names.namespace == .html) {
@@ -673,19 +685,22 @@ const Walker = struct {
         var frame: Frame = .{
             .node = node,
             .tag = tag,
-            .kind = kind,
+            // (A quotation's marks are its own.)
+            .kind = if (kind == .q and !style.visible) .transparent else kind,
+            .shown = style.visible,
             .children = if (style.skips_contents) .none else childrenOf(node, element, tag),
             .white_space = style.white_space,
             .flex_container = style.display.box == .normal and (style.display.inner == .flex or style.display.inner == .grid),
             .in = parent_in,
         };
         errdefer self.freeKind(&frame.kind);
-        if (parent_index) |i| {
+        // What is hidden stands between no two atoms.
+        if (parent_index) |i| if (style.visible) {
             const parent = &self.frames.items[i];
             const atom = frame.kind == .link or frame.kind == .spaced;
             if (atom and parent.previous == .atom) self.sink().space();
             parent.previous = if (atom) .atom else .other;
-        }
+        };
         try self.open(&frame);
         try self.frames.append(self.allocator, frame);
     }
@@ -1935,14 +1950,20 @@ fn isSmallForm(element: *runtime.Instance) bool {
 }
 
 /// The bytes of text (not white space) a subtree fit mode removed would
-/// have shown: its text nodes outside `display: none`, `visibility:
-/// hidden`, and the elements every mode leaves out.
+/// have shown: its text nodes outside `display: none` and the elements every
+/// mode leaves out, but for those directly in a hidden element.
 fn visibleTextLength(styles: *StyleReader, root: *NodeBase) usize {
     var total: usize = 0;
+    // One of the elements so far is hidden: a text's parent is asked from there on.
+    var some_hidden = false;
     var it = TreeIterator.init(root);
     while (it.next()) |n| {
         switch (n.node_type) {
             NodeBase.TEXT_NODE => {
+                if (some_hidden) if (n.parent_node) |parent| if (instanceOf(parent)) |around| {
+                    const style = readStyle(styles, around) catch null;
+                    if (style != null and !style.?.visible) continue;
+                };
                 const e = instanceOf(n) orelse continue;
                 const data = dom.character_data.dataOf(e) orelse continue;
                 for (data) |c| if (!(c == ' ' or c == '\t' or c == '\n' or c == '\r' or c == 0x0c)) {
@@ -1954,7 +1975,8 @@ fn visibleTextLength(styles: *StyleReader, root: *NodeBase) usize {
                 const names = namesOf(e) orelse continue;
                 const hidden = alwaysDropped(names.tag) or names.namespace == .svg or blk: {
                     const style = (readStyle(styles, e) catch null) orelse break :blk false;
-                    break :blk style.display.box == .none or !style.visible;
+                    if (!style.visible) some_hidden = true;
+                    break :blk style.display.box == .none;
                 };
                 if (hidden) it.skipChildren();
             },
