@@ -3324,6 +3324,40 @@ test "a foreignObject that comes to a drawing in an element that was in another 
     try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
 }
 
+test "a foreignObject that comes so to a drawing with a new one of its own before it has its box there too (GitHub #1482)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    f.tree.draws = true;
+    _, const body = try test_tree.page(&f.tree);
+    // (A document with a size container: what a node left in another place is of no use there.)
+    _ = try f.tree.element(body, "div", sizeContainer(200));
+    // The drawing that it comes to is asked before the one that it was in.
+    const to = try f.tree.element(body, "svg", test_tree.block());
+    const from = try f.tree.element(body, "svg", test_tree.block());
+    const holder = try f.tree.element(from, "foreignObject", test_tree.block());
+    const group = try f.tree.element(holder, "g", test_tree.block());
+    const shown = try f.tree.element(group, "foreignObject", test_tree.block());
+    for ([_]u64{ to, from }) |drawing| f.tree.at(drawing).namespace = .svg;
+    for ([_]u64{ holder, shown }) |foreign| f.tree.at(foreign).foreign = .{ .width = 100, .height = 50, .matrix = .{ .a = 1, .b = 0, .c = 0, .d = 1, .e = 0, .f = 0 } };
+    const elsewhere = try f.tree.element(body, "div", test_tree.block());
+    try f.start();
+    f.tree.remove(group);
+    f.removed(holder, group);
+    // (With this one the drawing's boxes are others whatever else is in it, and are made again before the other drawing gives the element's box up.)
+    const own = try f.tree.element(to, "foreignObject", test_tree.block());
+    f.tree.at(own).foreign = f.tree.at(shown).foreign;
+    f.inserted(to, own);
+    try f.tree.insertBefore(to, group, 0);
+    f.inserted(to, group);
+    f.tree.remove(holder);
+    f.removed(from, holder);
+    try f.tree.insertBefore(elsewhere, holder, 0);
+    f.inserted(elsewhere, holder);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 100), (try f.rect(shown)).width);
+    try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
+}
+
 test "an element that goes into a new one beside it, right after its parent's children got another style, is laid out in that (GitHub #1125)" {
     // The new element was in no document and never had a style: nobody is told of what comes into it. And that its old parent's children have another
     // style is said of those that are there by now.
