@@ -605,6 +605,24 @@ test "a build's processes: the memory of two grandchildren at one moment is one 
     try testing.expectEqual(most, watch.memory);
 }
 
+test "of a process its name is kept, and not its arguments" {
+    if (!proc.supported) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var child = try std.process.spawn(testing.io, .{ .argv = &.{ fixture.path, "parent", "2", "4096" }, .stdin = .pipe, .stdout = .pipe });
+    var watch: Watch = .{ .arena = arena_state.allocator(), .io = testing.io, .root = child.id.? };
+    var said: [1]u8 = undefined;
+    _ = child.stdout.?.readStreaming(testing.io, &.{&said}) catch 0;
+    // A run of every suite has twenty thousand processes, and each is asked for its name again and again.
+    const looked = for (0..2 * Watch.names_until) |_| watch.look() catch |err| break err else {};
+    child.stdin.?.close(testing.io);
+    child.stdin = null;
+    try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try child.wait(testing.io));
+    try looked;
+    try testing.expectEqual(@as(usize, 3), watch.processes.items.len);
+    try testing.expect(arena_state.queryCapacity() < 16 << 10);
+}
+
 test "a build that ends with a fault keeps its own exit status" {
     if (!proc.supported) return error.SkipZigTest;
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
