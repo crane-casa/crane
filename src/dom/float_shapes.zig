@@ -117,7 +117,7 @@ fn markImage(of: *const Of, allocator: Allocator, style: *const ComputedStyle, b
     var to: platform.display_list.Builder = .init(allocator);
     defer to.deinit();
     const box: Rect = .{ .width = content.width, .height = content.height };
-    const what: platform.BoxToPaint = .{ .part = .contents, .box = box, .whole = box };
+    const what: platform.BoxToPaint = .{ .part = .contents, .box = box, .whole = box, .viewport = box };
     box_paint.shapeImage(&.{ .source = of.source, .picturing = &picturing, .node = of.node, .pseudo = of.pseudo, .what = &what, .to = &to, .scratch = keep.allocator() }, style) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory;
     var list = to.finish(.{ .x = @floatCast(box.width), .y = @floatCast(box.height) }) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory;
     defer list.deinit();

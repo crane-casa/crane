@@ -1395,6 +1395,75 @@ test "items on one baseline, and the one of the grid itself (CSS Grid 2 11.6, CS
     });
 }
 
+test "a subgrid has the tracks of the grid that it is in, and what is in it makes them as large as it needs (CSS Grid 2 9)" {
+    // (Worked out from the text. Chrome 160, Firefox 162 and Safari 27.3 have subgrids; the reference tests of css/css-grid/subgrid compare them.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "the columns of the grid around, inside of its own edges",
+            .page =
+            \\<div t=g style="display:grid;justify-content:start;grid-template-columns:50px 100px 30px;column-gap:10px"><div t=s style="display:grid;grid-template-columns:subgrid;grid-column:2/4;padding-left:5px;border-right:3px solid"><div t=a style="height:10px"></div><div t=b style="height:10px"></div></div></div>
+            ,
+            .browser = "g=0,0,400,10 | s=60,0,140,10 | a=65,0,95,10 | b=170,0,27,10",
+        },
+        .{
+            .what = "columns as wide as what is in it needs, with its edges",
+            .page =
+            \\<div t=g style="display:grid;justify-content:start;grid-template-columns:auto auto auto"><div t=s style="display:grid;grid-template-columns:subgrid;grid-column:1/3;padding-left:5px;margin-right:7px"><div t=a style="width:40px;height:10px"></div><div t=b style="width:70px;height:10px"></div></div><div t=c style="width:20px;height:10px"></div></div>
+            ,
+            .browser = "g=0,0,400,10 | s=0,0,115,10 | a=5,0,40,10 | b=45,0,70,10 | c=122,0,20,10",
+        },
+        .{
+            .what = "rows of cards beside one another",
+            .page =
+            \\<div t=g style="display:grid;justify-content:start;grid-template-columns:100px 100px"><div t=s style="display:grid;grid-template-rows:subgrid;grid-row:span 2"><div t=a style="height:20px"></div><div t=b style=""></div></div><div t=u style="display:grid;grid-template-rows:subgrid;grid-row:span 2;padding-top:3px"><div t=c style="height:40px"></div><div t=d style="height:30px"></div></div></div>
+            ,
+            .browser = "g=0,0,400,73 | s=0,0,100,73 | a=0,0,100,20 | b=0,43,100,30 | u=100,0,100,73 | c=100,3,100,40 | d=100,43,100,30",
+        },
+        .{
+            .what = "a gap of its own is in the middle of the other's",
+            .page =
+            \\<div t=g style="display:grid;justify-content:start;grid-template-columns:50px 50px;column-gap:20px"><div t=s style="display:grid;grid-template-columns:subgrid;grid-column:span 2;column-gap:10px"><div t=a style="height:10px"></div><div t=b style="height:10px"></div></div></div>
+            ,
+            .browser = "g=0,0,400,10 | s=0,0,120,10 | a=0,0,55,10 | b=65,0,55,10",
+        },
+        .{
+            .what = "... and what is in it has so much more room",
+            .page =
+            \\<div t=g style="display:grid;justify-content:start;grid-template-columns:auto auto;column-gap:10px"><div t=s style="display:grid;grid-template-columns:subgrid;grid-column:span 2;column-gap:20px"><div t=a style="height:10px;width:30px"></div><div t=b style="height:10px;width:40px"></div></div></div>
+            ,
+            .browser = "g=0,0,400,10 | s=0,0,90,10 | a=0,0,30,10 | b=50,0,40,10",
+        },
+        .{
+            .what = "the names of the lines around, and its own",
+            .page =
+            \\<div t=g style="display:grid;justify-content:start;grid-template-columns:20px [x] 30px [y] 40px [z] 50px"><div t=s style="display:grid;grid-template-columns:subgrid [m] [n];grid-column:2/5"><div t=a style="grid-column:y/z;height:10px"></div><div t=b style="grid-column:n;height:10px"></div><div t=c style="grid-column:m;height:10px;grid-row:1"></div></div></div>
+            ,
+            .browser = "g=0,0,400,20 | s=20,0,120,20 | a=50,0,40,10 | b=50,10,40,10 | c=20,0,30,10",
+        },
+        .{
+            .what = "no tracks but those: what is placed beyond them is in the last",
+            .page =
+            \\<div t=g style="display:grid;justify-content:start;grid-template-columns:20px 30px"><div t=s style="display:grid;grid-template-columns:subgrid;grid-column:span 2"><div t=a style="grid-column:5;height:10px"></div><div t=b style="grid-column:1/9;height:10px"></div></div></div>
+            ,
+            .browser = "g=0,0,400,20 | s=0,0,50,20 | a=20,0,30,10 | b=0,10,50,10",
+        },
+        .{
+            .what = "one in one",
+            .page =
+            \\<div t=g style="display:grid;justify-content:start;grid-template-columns:auto auto auto"><div t=s style="display:grid;grid-template-columns:subgrid;grid-column:span 3;padding-left:2px"><div t=u style="display:grid;grid-template-columns:subgrid;grid-column:2/4;padding-left:3px"><div t=a style="height:10px;width:30px"></div><div t=b style="height:10px;width:40px"></div></div></div><div t=c style="width:10px;height:10px"></div></div>
+            ,
+            .browser = "g=0,0,400,20 | s=0,0,83,10 | u=10,0,73,10 | a=13,0,30,10 | b=43,0,40,10 | c=0,10,10,10",
+        },
+        .{
+            .what = "a size of its own is none, nor an alignment",
+            .page =
+            \\<div t=g style="display:grid;justify-content:start;grid-template-columns:50px 50px"><div t=s style="display:grid;grid-template-columns:subgrid;grid-column:span 2;width:10px;justify-self:end"><div t=a style="height:10px"></div></div></div>
+            ,
+            .browser = "g=0,0,400,10 | s=0,0,100,10 | a=0,0,50,10",
+        },
+    });
+}
+
 test "an item that stands by its first line is on one with what does so in the first row of a subgrid beside it, which fills its area (CSS Grid 2 9, 11.6)" {
     // (Chrome 160 and Safari 27.3's WebKit. Firefox 162 lines up the items of the two grids apart: `a` stays where it is.)
     try test_page.expectBrowser(&.{

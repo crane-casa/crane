@@ -2233,7 +2233,9 @@ const Pass = struct {
                 // ends is of all that is in it: columns.zig.)
                 const by_contents = tree.get(at).flags.shrink and tree.get(at).part() != .table;
                 // (So is a list box, of the highest row that is in it, however deep: list_box.zig.)
-                if (by_contents or tree.get(at).html_role == .list_box or (has_items and flex.isMeasuredOtherwise(tree, at)) or (tree.has_columns and tree.columns.contains(at))) try self.markLayout(at);
+                if (by_contents or tree.get(at).html_role == .list_box or (has_items and flex.isMeasuredOtherwise(tree, at)) or (tree.has_columns and tree.columns.contains(at)) or
+                    // (The tracks of a grid may be of what is in a subgrid in it.)
+                    (tree.subgrids.count() != 0 and tree.get(at).isGridContainer())) try self.markLayout(at);
             }
         }
         var order: std.ArrayList(Root) = .empty;

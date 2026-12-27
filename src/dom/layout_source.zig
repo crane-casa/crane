@@ -3629,14 +3629,14 @@ fn tracksOf(template: Value, automatic: Value, calculations: Calculations) std.m
     const grids = calculations.grids;
     var tracks: std.ArrayList(platform.LayoutTrack) = .empty;
     var names: std.ArrayList(platform.LayoutLineName) = .empty;
-    if (template == .grid_tracks) {
+    if (template == .grid_tracks and template.grid_tracks.subgrid) {
+        try subgridNames(template.grid_tracks.items, grids, &names, &out);
+    } else if (template == .grid_tracks) {
         const list = template.grid_tracks;
-        out.subgrid = list.subgrid;
         for (list.items) |item| switch (item) {
             .names => |own| for (own) |line_name| try names.append(grids, .{ .name = nameOf(line_name, ""), .line = @intCast(tracks.items.len) }),
             .track => |track| if (tracks.items.len < most_tracks) try tracks.append(grids, try trackOf(track, calculations)),
             .repeat => |repeat| {
-                // A subgrid's names alone, however often: `repeat()` has no tracks there.
                 const times: usize = switch (repeat.count) {
                     .integer => |count| @trunc(std.math.clamp(count.number(), 1, most_tracks)),
                     .auto_fill, .auto_fit => once: {
@@ -3669,6 +3669,36 @@ fn tracksOf(template: Value, automatic: Value, calculations: Calculations) std.m
         out.automatic_count = @intCast(implicit.items.len);
     }
     return out;
+}
+
+/// 9: the names of a subgrid's lines, a list for each: `repeat()` has no tracks there.
+fn subgridNames(items: []const css.grid_tracks.Item, grids: std.mem.Allocator, names: *std.ArrayList(platform.LayoutLineName), out: *platform.LayoutTracks) std.mem.Allocator.Error!void {
+    out.subgrid = true;
+    var line: u32 = 0;
+    for (items) |item| switch (item) {
+        .names => |own| {
+            for (own) |line_name| try names.append(grids, .{ .name = nameOf(line_name, ""), .line = line });
+            line += 1;
+        },
+        .track => {},
+        .repeat => |repeat| {
+            const fills = repeat.count != .integer;
+            const times: usize = switch (repeat.count) {
+                .integer => |count| @trunc(std.math.clamp(count.number(), 1, most_tracks)),
+                .auto_fill, .auto_fit => 1,
+            };
+            if (fills) out.repeat_first = line;
+            for (0..times) |_| {
+                if (line >= most_tracks) break;
+                for (repeat.items) |repeated| if (repeated == .names) {
+                    for (repeated.names) |line_name| try names.append(grids, .{ .name = nameOf(line_name, ""), .line = line, .repeated = fills });
+                    line += 1;
+                };
+            }
+            if (fills) out.repeat_count = line - out.repeat_first;
+        },
+    };
+    out.subgrid_lines = line - out.repeat_count;
 }
 
 fn trackOf(track: css.grid_tracks.Track, calculations: Calculations) std.mem.Allocator.Error!platform.LayoutTrack {

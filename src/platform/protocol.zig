@@ -2631,8 +2631,9 @@ pub const LayoutTracks = extern struct {
     /// `auto-fit`: a repeated track with nothing in it collapses.
     fits: bool = false,
     /// `subgrid`: the tracks are those of the grid around (9). It has names, and no
-    /// tracks.
+    /// tracks: `line` of a name is which of its lists it is in, `repeat_count` how many of these `repeat(auto-fill)` has, and `subgrid_lines` how many the others are.
     subgrid: bool = false,
+    subgrid_lines: u32 = 0,
 
     pub fn explicit(self: *const LayoutTracks) []const LayoutTrack {
         return if (self.tracks) |tracks| tracks[0..self.track_count] else &.{};

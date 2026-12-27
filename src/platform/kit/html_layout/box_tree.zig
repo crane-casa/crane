@@ -67,6 +67,7 @@ const text_metrics = @import("text_metrics.zig");
 const gaps_mod = @import("gaps.zig");
 const ruby = @import("ruby.zig");
 const grid_mod = @import("grid.zig");
+const subgrid_mod = @import("subgrid.zig");
 const columns_mod = @import("columns.zig");
 const text_trim = @import("text_trim.zig");
 const Few = @import("few.zig").Few;
@@ -811,10 +812,12 @@ pub const Item = struct {
         height: f64 = nan,
         contents: f64 = nan,
         baseline: f64 = nan,
+        /// `Tree.subgridNumber`.
+        tracks: u64 = 0,
 
         /// Whether it answers what `question` asks, which has no answer in it.
         pub fn isOf(self: *const Measure, question: *const Measure) bool {
-            return self.available_width == question.available_width and same(self.available_height, question.available_height) and
+            return self.tracks == question.tracks and self.available_width == question.available_width and same(self.available_height, question.available_height) and
                 same(self.given_width, question.given_width) and self.by_contents == question.by_contents and self.restricted == question.restricted and
                 (!question.placed or (self.placed and self.asked == question.asked));
         }
@@ -845,13 +848,15 @@ pub const Item = struct {
         /// It is asked how high its contents are, and has no height of its own for that,
         /// whatever its style says (CSS Sizing 3 5.1).
         by_contents: bool = false,
+        /// `Tree.subgridNumber`.
+        tracks: u64 = 0,
 
         pub fn isNone(self: *const Given) bool {
             return std.math.isNan(self.width) and std.math.isNan(self.height);
         }
 
         pub fn eql(self: *const Given, other: *const Given) bool {
-            return same(self.width, other.width) and same(self.height, other.height) and
+            return self.tracks == other.tracks and same(self.width, other.width) and same(self.height, other.height) and
                 (if (std.math.isNan(self.height)) self.by_contents == other.by_contents else self.definite == other.definite);
         }
     };
@@ -957,6 +962,8 @@ pub const Tree = struct {
     line_tops: std.AutoArrayHashMapUnmanaged(Index, []f64) = .empty,
     /// Where the lines of each grid container are that was laid out (grid.zig `Kept`).
     grid_lines: std.AutoArrayHashMapUnmanaged(Index, grid_mod.Kept) = .empty,
+    /// What the grid around has told each subgrid, and the other way round (subgrid.zig).
+    subgrids: std.AutoArrayHashMapUnmanaged(Index, subgrid_mod.Kept) = .empty,
     /// The lines of each flex container that has rules between its items (gaps.zig).
     flex_lines: std.AutoArrayHashMapUnmanaged(Index, gaps_mod.Lines) = .empty,
     /// The rows of columns of each multi-column container, whose contents were laid out in one
@@ -1187,6 +1194,8 @@ pub const Tree = struct {
         self.grid_lines.deinit(allocator);
         for (self.flex_lines.values()) |*lines| lines.deinit(allocator);
         self.flex_lines.deinit(allocator);
+        for (self.subgrids.values()) |*kept| kept.deinit(allocator);
+        self.subgrids.deinit(allocator);
         self.clearColumns(allocator);
         self.columns.deinit(allocator);
         self.line_boxes.deinit(allocator);
@@ -1266,6 +1275,8 @@ pub const Tree = struct {
         self.grid_lines.clearRetainingCapacity();
         for (self.flex_lines.values()) |*lines| lines.deinit(allocator);
         self.flex_lines.clearRetainingCapacity();
+        for (self.subgrids.values()) |*kept| kept.deinit(allocator);
+        self.subgrids.clearRetainingCapacity();
         self.trims.clearRetainingCapacity();
         self.has_run_ins = false;
         self.has_rubies = false;
@@ -1648,6 +1659,7 @@ pub const Tree = struct {
         self.showAll(index);
         self.dropLineTops(allocator, index);
         self.dropGridLines(allocator, index);
+        self.dropSubgrid(allocator, index);
         if (self.has_columns) {
             if (self.columns.contains(index)) self.containers_moved = true;
             self.dropColumns(allocator, index);
@@ -1838,6 +1850,26 @@ pub const Tree = struct {
     pub fn dropGridLines(self: *Tree, allocator: Allocator, index: Index) void {
         if (self.grid_lines.count() != 0) if (self.grid_lines.fetchSwapRemove(index)) |entry| entry.value.deinit(allocator);
         if (self.flex_lines.count() != 0) if (self.flex_lines.fetchSwapRemove(index)) |entry| entry.value.deinit(allocator);
+    }
+
+    /// `subgrids` of `index`, new where it was none before.
+    pub fn subgridOf(self: *Tree, allocator: Allocator, index: Index) Allocator.Error!*subgrid_mod.Kept {
+        const entry = try self.subgrids.getOrPut(allocator, index);
+        if (!entry.found_existing) entry.value_ptr.* = .{};
+        return entry.value_ptr;
+    }
+
+    pub fn dropSubgrid(self: *Tree, allocator: Allocator, index: Index) void {
+        if (self.subgrids.count() != 0) if (self.subgrids.fetchSwapRemove(index)) |entry| {
+            var kept = entry.value;
+            kept.deinit(allocator);
+        };
+    }
+
+    /// What `index` was told as a subgrid, as a number; 0 for one that is none.
+    pub inline fn subgridNumber(self: *const Tree, index: Index) u64 {
+        if (self.subgrids.count() == 0) return 0;
+        return if (self.subgrids.getPtr(index)) |kept| kept.number() else 0;
     }
 
     /// `flex_lines` of `index`, which the tree has from here on.

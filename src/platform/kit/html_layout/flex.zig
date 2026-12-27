@@ -273,6 +273,7 @@ pub fn keepMeasure(ctx: *const block.Context, index: Index, offer: *const block.
         // (A fieldset's have its legend above them: so high is it of itself, and at the least.)
         .contents = if (style_mod.holdsHeight(box.style)) @max(0, box.style.contain_intrinsic_height) else record.contents.height + ctx.tree.legendRoom(index),
         .baseline = box.baseline,
+        .tracks = ctx.tree.subgridNumber(index),
     });
 }
 
@@ -324,7 +325,8 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     // height and in one that had none. One may have answered already, to a box around
     // the container that asked for its widths.
     if (box.replaced != .no or box.style.visibility == .collapse or before.widths_by_height or before.measured_before or before.widths_moved or !std.math.isNan(before.across.height)) return false;
-    if (isMeasuredOtherwise(tree, index)) return false;
+    // (What a subgrid tells its grid is not in its own sizes.)
+    if (isMeasuredOtherwise(tree, index) or tree.subgridNumber(index) != 0) return false;
     if (!std.math.isNan(before.least)) {
         const known = ctx.known;
         ctx.known = .{ .box = index };

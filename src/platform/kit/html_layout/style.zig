@@ -187,7 +187,7 @@ fn sameGrid(one: ?*const LayoutGrid, other: ?*const LayoutGrid) bool {
     if (a.area_columns != b.area_columns or a.area_rows != b.area_rows or a.area_count != b.area_count or a.by_columns != b.by_columns or a.dense != b.dense or
         a.lanes != b.lanes or a.fill_reverse != b.fill_reverse or a.track_reverse != b.track_reverse or a.packs != b.packs or !std.meta.eql(a.tolerance, b.tolerance)) return false;
     for ([_]*const LayoutTracks{ &a.columns, &a.rows }, [_]*const LayoutTracks{ &b.columns, &b.rows }) |x, y| {
-        if (x.repeat_first != y.repeat_first or x.repeat_count != y.repeat_count or x.fits != y.fits or x.subgrid != y.subgrid) return false;
+        if (x.repeat_first != y.repeat_first or x.repeat_count != y.repeat_count or x.fits != y.fits or x.subgrid != y.subgrid or x.subgrid_lines != y.subgrid_lines) return false;
         if (!sameItems(x.explicit(), y.explicit()) or !sameItems(x.implicit(), y.implicit()) or !sameItems(x.lineNames(), y.lineNames())) return false;
     }
     return sameItems(a.areasOf(), b.areasOf());

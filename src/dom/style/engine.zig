@@ -6484,7 +6484,8 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
     };
     // GitHub #637: as an element's resolution (resolvedStyleWith), whether a
     // value the layout reads of the pseudo-element's box moved.
-    const laid_out = @import("../refcount.zig").layoutWatched(res.document);
+    // (A highlight has no box: a picture reads its style, and the page is as it was.)
+    const laid_out = !res.highlight and @import("../refcount.zig").layoutWatched(res.document);
     const layout_same = laid_out and if (had) |prev|
         prev.rendered == resolved.rendered and !@import("../layout_source.zig").layoutValuesDiffer(prev.style, resolved.style)
     else
