@@ -5764,6 +5764,10 @@ test "fuzz rounds that once differed (version 44): the first columns of a page a
     }) |round| try fuzzRoundWith(round[0], 44, .{ .marks = round[1], .changes = round[2] });
 }
 
+test "a fuzz round that once differed (version 46): a container of columns is scrolled over a column more, where a box was met that has its place elsewhere, wherever that was last time (GitHub #1372)" {
+    try fuzzRoundWith(0x31f8edae68f42a92, 46, .{ .marks = false, .changes = 3 });
+}
+
 test "what stands in the columns of a container is known until something in it is another one: a change beside it shares nothing out again (GitHub #1372)" {
     var f = try Fixture.init();
     defer f.deinit();
