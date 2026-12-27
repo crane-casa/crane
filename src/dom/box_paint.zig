@@ -36,6 +36,10 @@ pub const Picturing = struct {
     keep: Allocator,
     /// Whom a drawing asks how wide its letters are.
     drawing_host: *const svg_geometry.Host,
+    /// The document that a frame shows; null for none.
+    documentIn: *const fn (container: *Instance) ?*Instance,
+    /// How deep the page that is being painted is in others.
+    depth: u32 = 0,
     /// The pictures that are in the list already.
     images: std.AutoHashMapUnmanaged(*const anyopaque, ?u32) = .empty,
     lines: std.ArrayList(platform.TextLine) = .empty,
@@ -198,6 +202,7 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
     if (asked.pseudo != null) return;
     const data = element_data.of(asked.node) orelse return;
     if (data.name.is(.svg, "svg")) return drawing(asked);
+    if (data.name.is(.html, "iframe") or data.name.is(.html, "frame") or data.name.is(.html, "object") or data.name.is(.html, "embed")) if (asked.picturing.documentIn(asked.node)) |document| return page(asked, style, document);
     const is_image = data.name.is(.html, "img");
     const usability: image_sources.Usability = if (is_image) image_sources.imageUsability(asked.node) else if (data.name.is(.html, "canvas")) image_sources.canvasUsability(asked.node) else return;
     if (usability != .good) return;
@@ -208,6 +213,25 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
     } else .{ .width = @floatFromInt(usability.good.width), .height = @floatFromInt(usability.good.height) };
     var it = asked.styled(style);
     return it.object(.{ .picture = .{ .width = natural.width, .height = natural.height, .ratio = natural.ratio, .what = .{ .pixels = .{ .image = image, .width = usability.good.width, .height = usability.good.height } } } });
+}
+
+/// The page that a frame shows, in its content box: a list of its own in this one's place, by the same renderer.
+fn page(asked: *const Asked, style: *const ComputedStyle, document: *Instance) Error!void {
+    // (As deep as a page may have frames in frames; one that shows itself has an end.)
+    if (platform.capabilities.layout == .unsupported or asked.picturing.depth == 64) return;
+    const browser = asked.source.browser orelse return;
+    const it = asked.styled(style);
+    var by = asked.what.border;
+    for (&by, asked.what.padding) |*side, more| side.* += more;
+    const inner = try it.edge(&by);
+    if (inner.rect.width <= 0 or inner.rect.height <= 0) return;
+    asked.picturing.depth += 1;
+    defer asked.picturing.depth -= 1;
+    try asked.to.add(.clip_rect, .{ .shape = inner });
+    try asked.to.add(.transform, .translation(inner.rect.x, inner.rect.y));
+    _ = platform.displayList(browser, layout_source.nodeId(document), .{ .width = inner.rect.width, .height = inner.rect.height }, asked.to) catch return error.OutOfMemory;
+    try asked.to.pop();
+    try asked.to.pop();
 }
 
 /// An svg element of the page: what it draws, in its content box.

@@ -8,6 +8,7 @@ const dom = @import("dom");
 const platform = @import("platform");
 const plain = @import("plain");
 const runtime = @import("runtime");
+const focus = @import("focus.zig");
 const layout_reads = @import("layout_reads.zig");
 const platform_state = @import("platform_state.zig");
 
@@ -36,7 +37,7 @@ pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator
     _ = platform.boxSize(browser, id, id);
     var keep: std.heap.ArenaAllocator = .init(allocator);
     errdefer keep.deinit();
-    var picturing: dom.box_paint.Picturing = .{ .keep = keep.allocator(), .drawing_host = &layout_reads.drawing_host };
+    var picturing: dom.box_paint.Picturing = .{ .keep = keep.allocator(), .drawing_host = &layout_reads.drawing_host, .documentIn = &focus.contentDocumentOf };
     source.picturing = &picturing;
     defer source.picturing = null;
     var to: platform.display_list.Builder = .init(allocator);
