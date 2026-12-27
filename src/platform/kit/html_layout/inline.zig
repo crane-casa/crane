@@ -960,7 +960,7 @@ const Breaker = struct {
             .strut = metricsOf(style, Font.of(style)),
             .wraps = style.text_wrap_mode == .wrap,
             .from_right = style.direction == .rtl,
-            .marked = block.hasMarker(style) and !collector.has_block,
+            .marked = block.hasMarker(style) and !collector.has_block and !columns.asksFor(style),
             .marker = tree.markerOn(index),
             .has_block = collector.has_block,
             .indent = indentOf(tree, index, collector.container_width),
