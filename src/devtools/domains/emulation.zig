@@ -633,6 +633,7 @@ pub fn carryOut(session: *PageSession, carry: *Carry) void {
         .device = if (s.device_emulation_enabled) s.device_emulation_params else null,
         .focus_emulated = s.focus_emulated,
         .scripting_disabled = s.scripting_disabled,
+        .background = s.background,
         .cpu_throttling_rate = s.cpu_throttling_rate,
     };
     const bc = tabOf(session) orelse return;
@@ -657,6 +658,7 @@ pub fn carryOut(session: *PageSession, carry: *Carry) void {
 /// Browser.
 pub fn carryIn(session: *PageSession, carry: *Carry) void {
     if (carry.device) |params| _ = setDeviceMetricsOverride(session, params) catch {};
+    session.states.Emulation.background = carry.background;
     const bc = tabOf(session) orelse return;
     const o = owner(session);
     const overrides = &bc.getTop().host_overrides;
