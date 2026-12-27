@@ -2365,6 +2365,18 @@ pub const Tree = struct {
         return if (own == none) self.get(index).baseline else self.turnedBaseline(index, own);
     }
 
+    /// `baselineOf` box `index`, whose lines cross those around it, as it was when it was asked last how wide it is by its contents (turned.zig `widths`).
+    /// NaN for any other box.
+    pub fn askedBaselineOf(self: *const Tree, index: Index) f64 {
+        const own = self.turnedIn(index);
+        if (own == none) return std.math.nan(f64);
+        const turn = self.turnOf(own);
+        const across = &(self.itemOf(own) orelse return std.math.nan(f64)).across;
+        if (!turn.crosses) return std.math.nan(f64);
+        const box = self.get(index);
+        return box.border()[3] + style_mod.paddings(box.style, 0)[3] + (if (turn.from_right) across.width - across.baseline else across.baseline);
+    }
+
     noinline fn turnedBaseline(self: *const Tree, index: Index, own: Index) f64 {
         const inside = self.get(own);
         const turn = self.turnOf(own);

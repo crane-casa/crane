@@ -388,6 +388,8 @@ const Item = struct {
     /// How far the baseline that it is aligned by, with others of its row, is from the start of
     /// its area, or from the end where it is their last one.
     line: f64 = 0,
+    /// What it takes of the columns by itself, without what the baseline moves it by (`shimColumns`).
+    own: Takes = .{},
 
     fn span(self: *const Item, side: usize) u32 {
         return self.last[side] - self.first[side];
@@ -658,8 +660,8 @@ const Grid = struct {
                     item.before = takes;
                     item.by_height = self.isByHeight(item) and (self.depends or goesAgain(self.ctx.tree, self.index));
                     self.depends = self.depends or item.by_height;
-                } else if (!takes.eql(item.takes[0])) self.moved = true;
-                item.takes[0] = takes;
+                } else if (!takes.eql(item.own)) self.moved = true;
+                item.own = takes;
                 const record = self.ctx.tree.itemOf(item.box).?;
                 item.contents = .{ .min = record.least, .max = record.most };
             },
@@ -722,7 +724,7 @@ const Grid = struct {
         }
         self.widths.min = width;
         self.constraint = .most;
-        for (self.items) |*item| item.takes[0] = item.before;
+        for (self.items) |*item| item.own = item.before;
         self.sides[1].size = block.definiteHeight(self.ctx, self.index);
         self.remake(1);
         try self.sizeColumns();
@@ -731,6 +733,7 @@ const Grid = struct {
 
     fn sizeColumns(self: *Grid) Allocator.Error!void {
         self.remake(0);
+        try self.shimColumns();
         try self.sizeTracks(0);
         self.alignTracks(&self.sides[0]);
     }
@@ -801,13 +804,6 @@ const Grid = struct {
             item.fill[s] = .always;
             if (item.place[s] == .middle or item.place[s] == .end) item.place[s] = .start;
         }
-        // Of columns there is a baseline for vertical items alone: "safe self-start" (CSS Align
-        // 3 4.2).
-        if (s == 0) item.place[s] = switch (item.place[s]) {
-            .first_baseline => .start,
-            .last_baseline => .end,
-            else => |place| place,
-        };
     }
 
     /// Whether `item` is as large as its area on side `s`, where the height of that is `known`
@@ -1886,7 +1882,7 @@ const Grid = struct {
             const start = if (side.far) near ^ 2 else near;
             const area = self.areaOf(item, s);
             const at = side.tracks[item.first[s]].at;
-            if (s == 1 and isByBaseline(item)) continue;
+            if (item.place[s] == .first_baseline or item.place[s] == .last_baseline) continue;
             const free = area - own - margin[near] - margin[near ^ 2];
             var offset: f64 = 0;
             if (item.auto[near] or item.auto[near ^ 2]) {
@@ -1912,6 +1908,7 @@ const Grid = struct {
     /// the height of its row has its last line farther from its end now than when the row was
     /// sized.
     fn standByBaselines(self: *Grid) Allocator.Error!void {
+        try self.standAcrossByBaselines();
         const side = &self.sides[1];
         if (for (self.items) |*item| (if (isByBaseline(item)) break false) else true) return;
         try self.shareBaselines(true);
@@ -1923,6 +1920,79 @@ const Grid = struct {
             const from_top = if (side.far) side.size.? - at - area else at;
             box.y = from_top + if (item.place[1] == .first_baseline) item.line - along else area - item.line - along;
             self.end = @max(self.end, box.y + box.height + box.margin[bottom]);
+        };
+    }
+
+    fn isByBaselineAcross(item: *const Item) bool {
+        return item.place[0] == .first_baseline or item.place[0] == .last_baseline;
+    }
+
+    /// The baseline of `item`, which is `width` wide, on the side of the columns: how far it is from the edge of its area that it stands by, with its margin
+    /// there, and whether that is the one at the start. `own`: `Tree.baselineOf`.
+    const AcrossLine = struct { from: f64, by_first: bool, from_left: bool };
+
+    fn acrossLineOf(self: *const Grid, item: *const Item, width: f64, own: f64, margins: *const [4]f64) AcrossLine {
+        const place = block.standOf(self.ctx.tree, self.index, item.box, .across, own, width);
+        const by_first = (item.place[0] == .first_baseline) != place.is_opposite;
+        const from_left = by_first != self.sides[0].far;
+        return .{ .from = if (from_left) margins[left] + place.at else margins[right] + width - place.at, .by_first = by_first, .from_left = from_left };
+    }
+
+    /// Those of a column that stand by a baseline share the one that is the farthest from the edge that it is counted from (11.6), and take more of the column by as much as that moves
+    /// them (12.5 step 1), at the least and at the most.
+    fn shimColumns(self: *Grid) Allocator.Error!void {
+        for (self.items) |*item| item.takes[0] = item.own;
+        if (for (self.items) |*item| (if (isByBaselineAcross(item)) break false) else true) return;
+        const tree = self.ctx.tree;
+        const most = try self.allocator.alloc([2]f64, self.sides[0].tracks.len);
+        for ([_]bool{ false, true }) |is_most| {
+            @memset(most, @splat(-inf));
+            for ([_]bool{ true, false }) |is_asked| for (self.items) |*item| if (isByBaselineAcross(item)) {
+                const style = tree.get(item.box).style;
+                const own = tree.askedBaselineOf(item.box);
+                // (As for rows: `shareBaselines`.)
+                if (std.math.isNan(own) and (style.width.has_percent or style.min_width.has_percent or style.max_width.has_percent) and self.isAsked(item, 0)) {
+                    item.place[0] = if (item.place[0] == .first_baseline) .start else .end;
+                    continue;
+                }
+                const found = style_mod.margins(style, 0);
+                const margins: [4]f64 = .{ found[top] orelse 0, found[right] orelse 0, found[bottom] orelse 0, found[left] orelse 0 };
+                const outer = if (is_most) item.own.max else item.own.min;
+                const line = self.acrossLineOf(item, outer - margins[left] - margins[right], own, &margins);
+                const shared = &most[if (line.by_first) item.first[0] else item.last[0] - 1][@intFromBool(line.by_first)];
+                if (is_asked) {
+                    shared.* = @max(shared.*, line.from);
+                    continue;
+                }
+                const more = shared.* - line.from;
+                if (is_most) item.takes[0].max += more else {
+                    item.takes[0].min += more;
+                    item.takes[0].least += more;
+                }
+            };
+        }
+    }
+
+    /// ... and stand there, once each is as wide as it is.
+    noinline fn standAcrossByBaselines(self: *Grid) Allocator.Error!void {
+        if (for (self.items) |*item| (if (isByBaselineAcross(item)) break false) else true) return;
+        const tree = self.ctx.tree;
+        const side = &self.sides[0];
+        const most = try self.allocator.alloc([2]f64, side.tracks.len);
+        @memset(most, @splat(-inf));
+        for ([_]bool{ true, false }) |is_asked| for (self.items) |*item| if (isByBaselineAcross(item)) {
+            const box = tree.get(item.box);
+            const line = self.acrossLineOf(item, box.width, tree.baselineOf(item.box), &box.margin);
+            const shared = &most[if (line.by_first) item.first[0] else item.last[0] - 1][@intFromBool(line.by_first)];
+            if (is_asked) {
+                shared.* = @max(shared.*, line.from);
+                continue;
+            }
+            const area = self.areaOf(item, 0);
+            const at = side.tracks[item.first[0]].at;
+            const from_left = if (side.far) side.size.? - at - area else at;
+            const moved = shared.* - line.from;
+            box.x = if (line.from_left) from_left + box.margin[left] + moved else from_left + area - box.margin[right] - moved - box.width;
         };
     }
 
