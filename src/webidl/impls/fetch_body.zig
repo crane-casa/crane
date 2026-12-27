@@ -1035,9 +1035,10 @@ const Package = struct {
             .json => try engine.parseJsonToValue(realm, self.bytes),
             // text(): "UTF-8 decode".
             .text => blk: {
-                const text = try utf8Decode(realm.allocator, self.bytes);
-                defer realm.allocator.free(text);
-                break :blk try engine.retainValue(realm, runtime.JSValue.fromStringRef(text));
+                // (Most often the bytes themselves: the engine takes UTF-8.)
+                const text = try encoding.text.ofUtf8(realm.allocator, self.bytes);
+                defer text.deinit(realm.allocator);
+                break :blk try engine.retainValue(realm, runtime.JSValue.fromStringRef(text.chars));
             },
             // blob() and formData(): the object's own.
             .blob, .form_data => blk: {
@@ -1120,22 +1121,6 @@ pub fn parseFormData(allocator: std.mem.Allocator, mime_type: ?*const @import("m
     }
     for (tuples) |tuple| try form_data.appendString(tuple.name, tuple.value);
     return form_data;
-}
-
-/// Encoding "UTF-8 decode" of `bytes` - a leading BOM stripped, each invalid
-/// sequence U+FFFD - held as UTF-8, as the engine takes a string. OWNED.
-fn utf8Decode(allocator: std.mem.Allocator, bytes: []const u8) error{OutOfMemory}![]u8 {
-    const code_units = encoding.utf8Decode(allocator, bytes) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        // Only the fatal error mode reports one.
-        error.InvalidUtf8Sequence => invariant.fail(@src(), "only the fatal error mode reports an invalid sequence"),
-    };
-    defer allocator.free(code_units);
-    // A decoder's output is scalar values: no surrogate is unpaired.
-    return std.unicode.utf16LeToUtf8Alloc(allocator, code_units) catch |err| switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        else => invariant.fail(@src(), "a decoder's output has no unpaired surrogate"),
-    };
 }
 
 /// Fetch "fully read a body": read every byte, then queue a fetch task for
