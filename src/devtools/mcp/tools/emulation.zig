@@ -177,7 +177,7 @@ fn emulate(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
     // the page session and, if open, the DevTools universe secondary session.
     const cpu_params = try std.fmt.allocPrint(ctx.arena, "{{\"rate\":{d}}}", .{cpu_rate});
     try send(ctx, target, "Emulation.setCPUThrottlingRate", cpu_params);
-    if (target.debugger_session_id) |secondary| {
+    if (try target.universe(ctx.arena)) |secondary| {
         var r = try ctx.session.client.call("Emulation.setCPUThrottlingRate", cpu_params, secondary, session_mod.command_timeout_ms);
         defer r.deinit();
         if (r.errorMessage()) |message| return ctx.fail("Protocol error (Emulation.setCPUThrottlingRate): {s}", .{message});

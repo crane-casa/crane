@@ -19,6 +19,7 @@ const Page = session_mod.Page;
 const Response = @import("../response.zig").Response;
 const json_value = @import("../json_value.zig");
 const console = @import("../console.zig");
+const collectors = @import("../collectors.zig");
 const lp = @import("../logpoints.zig");
 
 pub const list = [_]Tool{
@@ -67,9 +68,16 @@ fn listConsoleMessages(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, re
     const page_size = pageSize(args);
     var shown = try paginate(ctx.arena, groups.items.len, page_size, pageIdx(args), &lines);
     try sayGone(ctx.arena, target.console.goneOf(include_preserved), "message", &shown, &lines);
+    const of_page = groups.items[shown.start..shown.end];
+    // A stack trace takes commands and source maps, and the page goes on meanwhile: the messages are the call's own from here on.
+    if (include_stacks) for (of_page) |*group| {
+        const copy = try ctx.arena.create(console.Message);
+        copy.* = try collectors.copyIn(ctx.arena, group.message.*);
+        group.message = copy;
+    };
     var any_stack = false;
     var items: std.json.Array = .init(ctx.arena);
-    for (groups.items[shown.start..shown.end]) |group| {
+    for (of_page) |group| {
         var out: std.Io.Writer.Allocating = .init(ctx.arena);
         var stack: ?[]const u8 = null;
         if (include_stacks) {
@@ -84,7 +92,7 @@ fn listConsoleMessages(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, re
         }
         try console.writeConcise(&out.writer, group.message, group.count, stack);
         try lines.append(ctx.arena, out.written());
-        try items.append(try conciseJson(ctx.arena, group.message, group.count, stack));
+        if (ctx.session.experimental_structured_content) try items.append(try conciseJson(ctx.arena, group.message, group.count, stack));
     }
     if (any_stack) try lines.append(ctx.arena, "Note: stack trace line and column numbers use 1-based indexing");
     response.console_list = lines.items;
@@ -101,7 +109,7 @@ fn getConsoleMessage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, resp
     // Looked up in McpResponse.handle: its failure is the message alone.
     if (id_value < 1 or id_value != @floor(id_value) or id_value > std.math.maxInt(u32)) return ctx.failPlain("Request not found for selected page", .{});
     const id: u32 = @intFromFloat(id_value);
-    const message = target.console.byId(id) orelse return ctx.failPlain("Request not found for selected page", .{});
+    const message = try target.console.copyOf(ctx.arena, id) orelse return ctx.failPlain("Request not found for selected page", .{});
     const formatted = try detailed(ctx, target, message);
     response.detailed_console = formatted.text;
     response.console_detail_json = formatted.json;
@@ -114,8 +122,9 @@ fn getConsoleMessage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, resp
 /// for a run of the same message.
 fn conciseJson(arena: Allocator, message: *const console.Message, count: u32, stack: ?[]const u8) !std.json.Value {
     var o: std.json.ObjectMap = .empty;
-    try o.put(arena, "type", .{ .string = message.type });
-    try o.put(arena, "text", .{ .string = message.text });
+    // Copies: the message may be gone before the answer is written.
+    try o.put(arena, "type", .{ .string = try arena.dupe(u8, message.type) });
+    try o.put(arena, "text", .{ .string = try arena.dupe(u8, message.text) });
     try o.put(arena, "argsCount", .{ .integer = message.arg_count });
     try o.put(arena, "id", .{ .integer = message.id });
     if (stack) |s| if (s.len != 0) try o.put(arena, "stackTrace", .{ .string = s });
@@ -125,7 +134,8 @@ fn conciseJson(arena: Allocator, message: *const console.Message, count: u32, st
 
 /// toStringDetailed of ConsoleFormatter.from(message, {fetchDetailedData}),
 /// and its toJSONDetailed: `{id, type, text, argsCount, args (each
-/// formatArg), stackTrace}` (undefined when there is none).
+/// formatArg), stackTrace}` (undefined when there is none). `message` is the
+/// call's own (`copyOf`): the page is asked for what it logged.
 fn detailed(ctx: *Context, page: *Page, message: *console.Message) !struct { text: []const u8, json: std.json.Value } {
     const arena = ctx.arena;
     var text: []const u8 = message.text;

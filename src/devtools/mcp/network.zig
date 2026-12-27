@@ -471,9 +471,10 @@ pub fn concise(arena: Allocator, id: u32, method: []const u8, url: []const u8, s
 pub fn conciseJson(arena: Allocator, id: ?u32, method: []const u8, url: []const u8, status: []const u8) !std.json.Value {
     var o: std.json.ObjectMap = .empty;
     if (id) |n| try o.put(arena, "requestId", .{ .integer = n });
-    try o.put(arena, "method", .{ .string = method });
-    try o.put(arena, "url", .{ .string = url });
-    try o.put(arena, "status", .{ .string = status });
+    // Copies: the request may be gone before the answer is written.
+    try o.put(arena, "method", .{ .string = try arena.dupe(u8, method) });
+    try o.put(arena, "url", .{ .string = try arena.dupe(u8, url) });
+    try o.put(arena, "status", .{ .string = try arena.dupe(u8, status) });
     return .{ .object = o };
 }
 

@@ -279,7 +279,8 @@ pub const Page = struct {
     /// McpResponse prints for a page tool's answer ("Emulating ...").
     emulation: Emulation = .{},
     /// McpPage's DevTools universe: the second session on the page
-    /// (logpoints.initUniverse), its Debugger enabled. OWNED.
+    /// (logpoints.initUniverse), its Debugger enabled. OWNED; a tool asks for
+    /// `universe`.
     debugger_session_id: ?[]u8 = null,
     /// set_logpoints' scripts and logpoints (logpoints.zig).
     logpoints: logpoints_mod.State = .{},
@@ -478,6 +479,12 @@ pub const Page = struct {
             _ = self.contexts.orderedRemove(at);
             return;
         };
+    }
+
+    /// The session of its DevTools universe, in `arena`. The page's own goes when that session is over, which the browser says while a tool
+    /// still asks for things there (GitHub #1851).
+    pub fn universe(self: *const Page, arena: Allocator) Allocator.Error!?[]const u8 {
+        return if (self.debugger_session_id) |id| try arena.dupe(u8, id) else null;
     }
 
     /// Whether a frame of this id is one of the page's.

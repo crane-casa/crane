@@ -284,7 +284,7 @@ fn tell(ctx: *Context, page: *Page, wanted: []const Wanted, found: Found, after_
             try event.put(a, "reqid", .{ .integer = one.ref });
             try event.put(a, "method", .{ .string = try a.dupe(u8, request.method) });
             try event.put(a, "url", .{ .string = try a.dupe(u8, request.url) });
-            try event.put(a, "status", .{ .string = status });
+            try event.put(a, "status", .{ .string = try a.dupe(u8, status) });
         },
         .websocket, .eventsource => {
             const words = try a.dupe(u8, try text_util.truncateText(a, one.text.?, most_of_text, .{}));

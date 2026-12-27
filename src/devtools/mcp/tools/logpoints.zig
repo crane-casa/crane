@@ -53,7 +53,7 @@ pub fn syncSourceMaps(ctx: *Context, page: *Page) !void {
     }
     if (!state.rebind_needed) return;
     state.rebind_needed = false;
-    const debugger_session = page.debugger_session_id orelse return;
+    const debugger_session = try page.universe(ctx.arena) orelse return;
     for (state.records.items) |record| {
         if (!record.from_source_map) continue;
         try updateInBackend(ctx, page, debugger_session, record);
@@ -81,7 +81,7 @@ fn setLogpoints(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response:
         if (target.debugger_session_id == null) return ctx.fail("DevTools universe is not available for page {d}.", .{target.id});
         state.manager = true;
     }
-    const debugger_session = target.debugger_session_id orelse return ctx.fail("DevTools universe is not available for page {d}.", .{target.id});
+    const debugger_session = try target.universe(ctx.arena) orelse return ctx.fail("DevTools universe is not available for page {d}.", .{target.id});
 
     // Reap any completed background source map loads before lookups.
     _ = state.pollLoads();
@@ -264,7 +264,8 @@ fn findSource(ctx: *Context, page: *Page, url: []const u8) !lp.UiSource {
 
 /// LogpointManager.#matchUISourceCode: exact URL wins; otherwise unique path
 /// suffix (`/<url>`); when both a served script and a source-mapped original
-/// source share the same URL, the source-mapped source wins.
+/// source share the same URL, the source-mapped source wins. In `ctx.arena`:
+/// the page is waited for with it.
 fn matchSource(ctx: *Context, page: *Page, url: []const u8) !?lp.UiSource {
     const sources = try page.logpoints.uiSources(ctx.arena, page.url);
     const suffix = try std.fmt.allocPrint(ctx.arena, "/{s}", .{url});
@@ -281,14 +282,14 @@ fn matchSource(ctx: *Context, page: *Page, url: []const u8) !?lp.UiSource {
         }
     }
     for (candidates.items) |c| {
-        if (std.mem.eql(u8, c.url, url)) return c;
+        if (std.mem.eql(u8, c.url, url)) return try c.copyIn(ctx.arena);
     }
     if (candidates.items.len > 1) {
         const urls = try ctx.arena.alloc([]const u8, candidates.items.len);
         for (candidates.items, urls) |c, *u| u.* = c.url;
         return ctx.fail("\"{s}\" matches multiple sources: {s}. Specify a longer path.", .{ url, try std.mem.join(ctx.arena, ", ", urls) });
     }
-    if (candidates.items.len == 1) return candidates.items[0];
+    if (candidates.items.len == 1) return try candidates.items[0].copyIn(ctx.arena);
     return null;
 }
 
@@ -393,33 +394,38 @@ fn substituteForRawLocation(
     expression: []const u8,
     default_condition: []const u8,
 ) ![]const u8 {
-    if (loc.script_idx >= state.scripts.items.len) return default_condition;
-    const script = &state.scripts.items[loc.script_idx];
+    if ((state.scriptById(loc.script_id) orelse return default_condition).map_state != .loaded) return default_condition;
+    try fetchScriptSource(ctx, debugger_session, state, loc.script_id);
+    // As it is now: the page may have let go of it, and of its source map, while its text was fetched.
+    const script = state.scriptById(loc.script_id) orelse return default_condition;
+    const script_source = script.source orelse return default_condition;
     const sm = switch (script.map_state) {
         .loaded => |m| m,
         else => return default_condition,
     };
-    const script_source = try ensureScriptSource(ctx, debugger_session, script) orelse return default_condition;
     const rel = script.rawToRelative(@intCast(loc.line), @intCast(loc.column));
     const substituted = try js_scopes.substituteAtLocation(ctx.arena, script_source, sm, rel.line, rel.column, expression);
     if (std.mem.eql(u8, substituted, expression)) return default_condition;
     return lp.backendCondition(ctx.arena, substituted);
 }
 
-fn ensureScriptSource(ctx: *Context, debugger_session: []const u8, script: *lp.Script) !?[]const u8 {
-    if (script.source_fetched) return script.source;
-    script.source_fetched = true;
-    const params = try std.fmt.allocPrint(ctx.arena, "{{\"scriptId\":{f}}}", .{std.json.fmt(script.id, .{})});
+/// The page's script of `id` has its text, if there is one to have. It is asked for once.
+fn fetchScriptSource(ctx: *Context, debugger_session: []const u8, state: *lp.State, id: []const u8) !void {
+    const asked = state.scriptById(id) orelse return;
+    if (asked.source_fetched) return;
+    asked.source_fetched = true;
+    const params = try std.fmt.allocPrint(ctx.arena, "{{\"scriptId\":{f}}}", .{std.json.fmt(id, .{})});
     var r = ctx.session.client.call("Debugger.getScriptSource", params, debugger_session, session_mod.command_timeout_ms) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return null,
+        else => return,
     };
     defer r.deinit();
-    const result = r.result() orelse return null;
+    const result = r.result() orelse return;
     const text = str(result.object.get("scriptSource"));
-    if (text.len == 0) return null;
-    script.source = try ctx.session.allocator.dupe(u8, text);
-    return script.source;
+    if (text.len == 0) return;
+    // Another one of that id would have been told by an event, with no text.
+    const script = state.scriptById(id) orelse return;
+    if (script.source == null) script.source = try ctx.session.allocator.dupe(u8, text);
 }
 
 /// ModelBreakpoint.resetBreakpoint: Debugger.removeBreakpoint for every backend id.
