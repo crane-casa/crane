@@ -27044,7 +27044,8 @@ struct ArrayBufferTransferData {
 ///
 /// `read` reads one back from `deserializer` with the v8_ValueDeserializer_*
 /// primitives (sub-deserializations with ReadValue) and returns its wrapper
-/// as a Global the caller disposes; or nullptr with an exception pending.
+/// as a Global that is the binding's, and is looked at before anything else
+/// runs; or nullptr with an exception pending.
 ///
 /// `refuse` throws the "DataCloneError" DOMException for what V8 itself cannot
 /// clone, with `length` bytes of UTF-8 for its message: the binding makes it,
@@ -27492,7 +27493,6 @@ class HostObjectDeserializerDelegate final : public ValueDeserializer::Delegate 
             return MaybeLocal<Object>();
         }
         Local<Value> value = made->Get(isolate);
-        v8_Global_Dispose(made);
         if (value.IsEmpty() || !value->IsObject()) {
             throwDeserializationError(isolate, String::NewFromUtf8Literal(isolate, "A platform object could not be deserialized."));
             return MaybeLocal<Object>();
