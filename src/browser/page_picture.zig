@@ -31,13 +31,9 @@ pub fn ofTraversable(browser: *Browser, id: u64, allocator: Allocator, request: 
     const area: platform.Rect = request.area orelse .{ .width = @floatFromInt(try interfaces.Window.get_innerWidth(window)), .height = @floatFromInt(try interfaces.Window.get_innerHeight(window)) };
     var picture = (try html.page_picture.of(document, area, allocator)) orelse return error.NoDocument;
     defer picture.deinit();
-    const pixels = try html.page_picture.pixels(&picture, area, request.scale, request.background, allocator);
-    defer allocator.free(pixels);
-    const file = try platform.encodeImage(allocator, .from(request.mime_type), .{
-        .width = html.page_picture.widthOf(area.width, request.scale),
-        .height = html.page_picture.widthOf(area.height, request.scale),
-        .pixels = .from(pixels),
-    }, request.quality);
+    var rows: html.page_picture.Rows = try .init(&picture, area, request.scale, request.background, allocator);
+    defer rows.deinit();
+    const file = try platform.encodeImage(allocator, .from(request.mime_type), .{ .width = rows.width, .height = rows.height, .rows = &rows.source() }, request.quality);
     return file.slice();
 }
 
