@@ -285,7 +285,8 @@ pub inline fn isStillLive(instance: *const Instance, generation: u64) bool {
 
 /// `generationOf(instance) == generation` and not `isCleanedUpOrCollected`, in one read of the slot's stamp.
 pub inline fn isStillOffered(instance: *const Instance, generation: u64) bool {
-    checkSaysSo(instance);
+    // (Another object may have the slot by now, and is not the one that is asked about.)
+    if (comptime @import("builtin").mode == .debug) if (SlabAllocator.generationOf(instance) == generation) checkSaysSo(instance);
     return SlabAllocator.isStill(instance, generation, comptime @bitCast(LifecycleFlags{ .cleanup_complete = true, .wrapper_collected = true }));
 }
 
