@@ -702,12 +702,13 @@ const Style = struct {
 
     /// The style of `element`, of innerText's walk, whose facts are `facts`.
     inline fn ofFacts(element: *runtime.Instance, facts: TextFacts) Style {
-        return .{
-            .facts = facts,
-            // Only content-visibility skips, `auto` while nobody sees the element, and
-            // not every box's contents (CSS Contain 2 section 4).
-            .skips_contents = (facts.contents_hidden or (facts.contents_auto and dom.style.content_visibility.isIrrelevant(element))) and dom.style.content_visibility.applies(element, facts.display()),
-        };
+        return .{ .facts = facts, .skips_contents = (facts.contents_hidden or facts.contents_auto) and skipsContents(element, facts) };
+    }
+
+    /// Whether the contents of `element`, whose `content-visibility` is no `visible` by `facts`, are skipped: `auto` skips them while nobody
+    /// sees the element, and neither skips every box's (CSS Contain 2 section 4). (Asked of such an element alone, and out of the walk.)
+    noinline fn skipsContents(element: *runtime.Instance, facts: TextFacts) bool {
+        return (facts.contents_hidden or dom.style.content_visibility.isIrrelevant(element)) and dom.style.content_visibility.applies(element, facts.display());
     }
 };
 
@@ -1214,10 +1215,8 @@ const Collector = struct {
         const bounded = reads == .bounded;
         const style: Style = switch (reads) {
             // GitHub #598: from its node, its instance not asked.
-            .unprepared => style: {
-                const facts = self.styles.?.textFacts(node) orelse return error.NotProven;
-                break :style if (facts.contents_hidden or facts.contents_auto) .ofFacts(instanceOf(node) orelse return, facts) else .{ .facts = facts };
-            },
+            // (Whether what is in it is skipped is `enterChain`'s to ask: one that may skip it is not ordinary.)
+            .unprepared => .{ .facts = self.styles.?.textFacts(node) orelse return error.NotProven },
             .bounded, .reader => style: {
                 const element = instanceOf(node) orelse return;
                 break :style (try if (self.proven)
@@ -1354,15 +1353,16 @@ const Collector = struct {
             // The rendered legend of a fieldset is a block, whatever its style says. Otherwise a legend is as any other element.
             kind = .other;
             if (!style.facts.block and style.facts.box != .contents and dom.style.rendered_legend.isRendered(node)) style.facts = style.facts.blockified();
-            self.frames.items[own_index].style = style;
         }
         const element = instanceOf(node) orelse {
             self.frames.items.len -= 1;
             return;
         };
+        if (style.facts.contents_hidden or style.facts.contents_auto) style.skips_contents = Style.skipsContents(element, style.facts);
         const facts = style.facts;
         const parent: ?*const Frame = if (parent_index) |index| &self.frames.items[index] else null;
         const frame = &self.frames.items[own_index];
+        frame.style = style;
         if (bounded) {
             const inherited = if (parent != null and parentElement(node) == parent.?.node)
                 parent.?.used_user_select
