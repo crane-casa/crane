@@ -3010,6 +3010,8 @@ pub extern fn v8_ArrayBufferView_Buffer(view: *Value) ?*Value;
 pub extern fn v8_ArrayBufferView_New(kind: ViewKind, buffer: *Value, byte_offset: usize, length: usize) ?*Value;
 /// AllocateArrayBuffer(%ArrayBuffer%, byteLength). New owned Global, or null on failure.
 pub extern fn v8_ArrayBuffer_Allocate(byte_length: usize) ?*Value;
+/// A new one with a copy of the bytes. Null where there is no memory for them.
+pub extern fn v8_ArrayBuffer_OfBytes(bytes: [*]const u8, length: usize) ?*Value;
 /// Streams § 8.3 CanTransferArrayBuffer(O).
 pub extern fn v8_ArrayBuffer_CanTransfer(buffer: *Value) bool;
 /// Streams § 8.3 TransferArrayBuffer(O): detach and return a new owned

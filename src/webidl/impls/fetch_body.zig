@@ -17,6 +17,7 @@
 //! bytes, which is the same stream: nothing can read or disturb it before.
 
 const std = @import("std");
+const infra = @import("infra");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -1093,7 +1094,7 @@ pub fn parseFormData(allocator: std.mem.Allocator, mime_type: ?*const @import("m
         // Step 2, multipart branch: MIME parsing keeps the first boundary,
         // removes HTTP quoted-string escapes and preserves its case.
         const index = fetch.internal.mime.parameterIndex(mime.*, "boundary") orelse return error.TypeError;
-        const boundary = try @import("infra").bytes.isomorphicEncode(allocator, mime.parameters.entries.items()[index].value);
+        const boundary = try infra.bytes.isomorphicEncode(allocator, mime.parameters.entries.items()[index].value);
         defer allocator.free(boundary);
         // RFC 2046 section 5.1.1 requires a nonempty boundary. MIME parsing
         // accepts an empty quoted parameter, but it is not a delimiter.
@@ -1429,6 +1430,15 @@ fn pipeFailure(ctx: runtime.Context, realm: js.Realm, pipe: *const BodyPipe) ?js
     return realm.fromRuntime(exception.value) catch null;
 }
 
+/// "Enqueue" a copy of `chunk` in a byte stream, a Uint8Array.
+fn enqueueBytes(realm: js.Realm, controller: *runtime.Instance, chunk: []const u8) js.Error!void {
+    const buffer = js.bufferOf(realm, chunk) orelse return error.V8Failure;
+    defer js.dispose(buffer);
+    const view = try js.newView(.uint8, buffer, 0, chunk.len);
+    defer js.dispose(view);
+    try srd.byteControllerEnqueue(realm, controller, view);
+}
+
 /// Underlying byte source for a body made from a file-backed Blob or a
 /// FormData with file-backed Files (its lazy source is a file.BlobData,
 /// `blob_lazy_ops`): FileAPI "get stream" - each pull reads one chunk in a
@@ -1543,15 +1553,6 @@ const LazyStream = struct {
             try srd.byteControllerClose(realm, controller);
         }
         return .resolved;
-    }
-
-    fn enqueueBytes(realm: js.Realm, controller: *runtime.Instance, chunk: []const u8) js.Error!void {
-        const buffer = js.allocateBufferIn(realm, chunk.len) orelse return error.V8Failure;
-        defer js.dispose(buffer);
-        if (js.bufferBytes(buffer)) |dest| @memcpy(dest[0..chunk.len], chunk);
-        const view = try js.newView(.uint8, buffer, 0, chunk.len);
-        defer js.dispose(view);
-        try srd.byteControllerEnqueue(realm, controller, view);
     }
 
     /// Error the stream with the read failure's DOMException.
@@ -1818,9 +1819,10 @@ const PipeStream = struct {
         }
         if (pipe.hasBytes()) {
             const from = pipe.allocator;
-            const bytes = pipe.take() catch return false;
-            defer from.free(bytes);
-            self.enqueue(realm, controller, bytes);
+            const bytes = pipe.takeWithRoom();
+            enqueueBytes(realm, controller, bytes.items) catch {};
+            // (The reader may have let the pipe go meanwhile.)
+            if (self.pipe == pipe) pipe.giveRoom(bytes) else infra.bytes.freePayload(from, bytes.allocatedSlice());
             if (self.detached) return true;
             if (pipe.state == .closed) srd.byteControllerClose(realm, controller) catch {};
             return true;
@@ -1830,16 +1832,6 @@ const PipeStream = struct {
             return true;
         }
         return false;
-    }
-
-    fn enqueue(self: *PipeStream, realm: js.Realm, controller: *runtime.Instance, bytes: []const u8) void {
-        _ = self;
-        const buffer = js.allocateBufferIn(realm, bytes.len) orelse return;
-        defer js.dispose(buffer);
-        if (js.bufferBytes(buffer)) |dest| @memcpy(dest[0..bytes.len], bytes);
-        const view = js.newView(.uint8, buffer, 0, bytes.len) catch return;
-        defer js.dispose(view);
-        srd.byteControllerEnqueue(realm, controller, view) catch {};
     }
 
     /// Error the stream with the pipe's failure.

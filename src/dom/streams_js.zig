@@ -1225,6 +1225,11 @@ pub fn allocateBufferIn(realm: Realm, byte_length: usize) ?Value {
     return adopt(realm.ctx, buffer);
 }
 
+/// The same with a copy of `bytes` in it, which no zeros were written for before.
+pub fn bufferOf(realm: Realm, bytes: []const u8) ?Value {
+    return adopt(realm.ctx, engine.createArrayBuffer(realm.ctx, bytes) catch return null);
+}
+
 /// What a start algorithm returned: its completion, or - a TransformStream's,
 /// "an algorithm that returns startPromise" - a promise script never reaches,
 /// BORROWED from its stream.

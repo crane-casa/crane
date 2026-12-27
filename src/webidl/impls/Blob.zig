@@ -765,9 +765,8 @@ const BlobStream = struct {
             if (self.position < bytes.len) {
                 const chunk = bytes[self.position..][0..@min(chunk_size, bytes.len - self.position)];
                 self.position += chunk.len;
-                const buffer = js.allocateBufferIn(realm, chunk.len) orelse return error.V8Failure;
+                const buffer = js.bufferOf(realm, chunk) orelse return error.V8Failure;
                 defer js.dispose(buffer);
-                if (js.bufferBytes(buffer)) |dest| @memcpy(dest[0..chunk.len], chunk);
                 const view = try js.newView(.uint8, buffer, 0, chunk.len);
                 defer js.dispose(view);
                 try srd.byteControllerEnqueue(realm, controller, view);
@@ -802,9 +801,8 @@ const BlobStream = struct {
 
         if (chunk.len > 0) {
             self.position += chunk.len;
-            const buffer = js.allocateBufferIn(realm, chunk.len) orelse return error.V8Failure;
+            const buffer = js.bufferOf(realm, chunk) orelse return error.V8Failure;
             defer js.dispose(buffer);
-            if (js.bufferBytes(buffer)) |dest| @memcpy(dest[0..chunk.len], chunk);
             const view = try js.newView(.uint8, buffer, 0, chunk.len);
             defer js.dispose(view);
             try srd.byteControllerEnqueue(realm, controller, view);

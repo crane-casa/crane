@@ -2422,6 +2422,16 @@ Global<Value>* v8_ArrayBuffer_Allocate(size_t byte_length) {
     return trackHandle(new Global<Value>(isolate, ab));
 }
 
+/// A new ArrayBuffer with a copy of `length` bytes, for which no zeros are written before. nullptr where there is no memory for it.
+Global<Value>* v8_ArrayBuffer_OfBytes(const uint8_t* bytes, size_t length) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<ArrayBuffer> buffer;
+    if (!ArrayBuffer::MaybeNew(isolate, length, BackingStoreInitializationMode::kUninitialized).ToLocal(&buffer)) return nullptr;
+    if (length != 0) memcpy(buffer->Data(), bytes, length);
+    return trackHandle(new Global<Value>(isolate, buffer));
+}
+
 /// Streams § 8.3 CanTransferArrayBuffer(O), for an ArrayBuffer `buffer`.
 bool v8_ArrayBuffer_CanTransfer(Global<Value>* buffer) {
     if (!buffer || buffer->IsEmpty()) return false;

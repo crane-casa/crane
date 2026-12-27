@@ -62,6 +62,7 @@
 //! NetworkLoad pause the same way, on a reader that falls behind.
 
 const std = @import("std");
+const infra = @import("infra");
 const Allocator = std.mem.Allocator;
 
 pub const State = enum { open, closed, errored };
@@ -333,6 +334,24 @@ pub const BodyPipe = struct {
         const bytes = try self.buffered.toOwnedSlice(self.allocator);
         self.source.goOnIfCaughtUp();
         return bytes;
+    }
+
+    /// `take`, with the room that they came in, for a reader that is done with them at once and has more to come: `giveRoom` gives it back.
+    pub fn takeWithRoom(self: *BodyPipe) std.ArrayListUnmanaged(u8) {
+        const bytes = self.buffered;
+        self.buffered = .empty;
+        self.source.goOnIfCaughtUp();
+        return bytes;
+    }
+
+    /// The most room that waits for more.
+    const most_room = 256 << 10;
+
+    /// `room` is `takeWithRoom`'s, of this pipe.
+    pub fn giveRoom(self: *BodyPipe, room: std.ArrayListUnmanaged(u8)) void {
+        if (self.state != .open or self.buffered.capacity != 0 or room.capacity > most_room) return infra.bytes.freePayload(self.allocator, room.allocatedSlice());
+        self.buffered = room;
+        self.buffered.items.len = 0;
     }
 
     /// Whether there is anything to take.

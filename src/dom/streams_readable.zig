@@ -1909,21 +1909,23 @@ fn byteEnqueueChunkToQueue(c: *ByteController, buffer: Value, byte_offset: usize
     c.queue_total_size += byte_length;
 }
 
+/// CloneArrayBuffer(buffer, byteOffset, byteLength, %ArrayBuffer%). Owned; null
+/// without the memory for it. (One that has been detached has no bytes: zeros.)
+fn cloneArrayBuffer(realm: Realm, buffer: Value, byte_offset: usize, byte_length: usize) ?Value {
+    if (js.bufferBytes(buffer)) |source| if (byte_offset + byte_length <= source.len) return js.bufferOf(realm, source[byte_offset..][0..byte_length]);
+    return js.allocateBufferIn(realm, byte_length);
+}
+
 /// ReadableByteStreamControllerEnqueueClonedChunkToQueue(controller, buffer, byteOffset, byteLength)
 fn byteEnqueueClonedChunkToQueue(realm: Realm, controller_instance: *runtime.Instance, c: *ByteController, buffer: Value, byte_offset: usize, byte_length: usize) js.Error!void {
     // Step 1: Let cloneResult be CloneArrayBuffer(buffer, byteOffset, byteLength, %ArrayBuffer%).
-    const clone_buffer = js.allocateBufferIn(realm, byte_length) orelse {
+    const clone_buffer = cloneArrayBuffer(realm, buffer, byte_offset, byte_length) orelse {
         const e = try realm.rangeError("Array buffer allocation failed");
         defer js.dispose(e);
         // Step 2: error the controller and return the completion.
         byteControllerError(realm, controller_instance, e);
         return realm.throwValue(e);
     };
-    if (js.bufferBytes(buffer)) |src| {
-        if (js.bufferBytes(clone_buffer)) |dst| {
-            if (byte_offset + byte_length <= src.len) @memcpy(dst[0..byte_length], src[byte_offset..][0..byte_length]);
-        }
-    }
     // Step 3
     byteEnqueueChunkToQueue(c, clone_buffer, 0, byte_length);
 }
@@ -3764,13 +3766,8 @@ fn cloneAsUint8Array(view: Value) ?Value {
     const info = js.describeView(view) orelse return null;
     const buffer = js.viewBuffer(view) catch return null;
     defer js.dispose(buffer);
-    const clone_buffer = js.allocateBufferIn(.{ .ctx = view.realm }, info.byte_length) orelse return null;
+    const clone_buffer = cloneArrayBuffer(.{ .ctx = view.realm }, buffer, info.byte_offset, info.byte_length) orelse return null;
     defer js.dispose(clone_buffer);
-    if (js.bufferBytes(buffer)) |src| {
-        if (js.bufferBytes(clone_buffer)) |dst| {
-            if (info.byte_offset + info.byte_length <= src.len) @memcpy(dst[0..info.byte_length], src[info.byte_offset..][0..info.byte_length]);
-        }
-    }
     return js.newView(.uint8, clone_buffer, 0, info.byte_length) catch null;
 }
 
