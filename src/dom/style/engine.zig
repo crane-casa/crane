@@ -5728,15 +5728,13 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             const layout_was = state.layout;
             if (laid_out and !layout_same) noteCounted(engine, entry.node, if (state.cached) |*old| old.style else null, resolved.style, if (state.cached) |*old| was_shown != (resolved.rendered != .no) or old.generated != res.generated else false);
             // The images and fonts that it uses are looked for at the next
-            // rendering turn, unless it is the style that it was, to itself and
-            // to what inherits from it. Contents that it skipped and shows now
-            // are shown whatever their own styles are.
-            // (Nobody makes the style of a ::first-line anew because another rule
-            // is for it: where a sheet gives such a pseudo-element a picture, its
-            // element's own style, made again, is all that says so.)
-            if (engine.resourceState()) |resources| if (resources.interested() and (resources.pictured.count() != 0 or serial != serial_before or if (state.cached) |*old| old.base_serial != base_serial else true)) {
-                const shown = resources.font_interested and if (state.cached) |*old| contentsSkipped(e, old.style) and !contentsSkipped(e, resolved.style) else false;
-                resources.touch(e, shown);
+            // rendering turn, where they may be others than its last ones.
+            // Contents that it skipped and shows now are shown whatever their
+            // own styles are.
+            if (engine.resourceState()) |resources| if (resources.interested()) {
+                const old = if (state.cached) |*old| old else null;
+                const below = resources.font_interested and if (old) |was| contentsSkipped(e, was.style) and !contentsSkipped(e, resolved.style) else false;
+                resources.styleMade(e, false, if (old) |was| was.style else null, resolved.style, if (old) |was| was.rendered != resolved.rendered or was.generated != res.generated else true, below);
             };
             const deps: element_style.SingletonDeps = .{
                 .any_focus = reads.any_focus,
@@ -6472,6 +6470,7 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
     const is_moved = layout_same and @import("../layout_source.zig").transformsDiffer(had.?.style, resolved.style);
     const layout_was = state.layout;
     if (laid_out and !layout_same) noteCounted(res.engine, node, if (had) |prev| prev.style else null, resolved.style, false);
+    if (res.engine.resourceState()) |resources| resources.styleMade(element, true, if (had) |prev| prev.style else null, resolved.style, if (had) |prev| prev.rendered != resolved.rendered else true, false);
     try state.setPseudoCached(p, .{
         .style = resolved.style,
         .base = resolved.base,
@@ -6487,7 +6486,6 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
     });
     if (layout_same) state.layout.restorePseudo(p, layout_was) else if (laid_out and !res.in_layout) @import("../layout_source.zig").changed(element, .style);
     if (is_moved) @import("../layout_source.zig").changed(element, .transform);
-    if (res.engine.resourceState()) |resources| if (resources.interested()) resources.touch(element, false);
     return &state.pseudoCached(p).?.cached;
 }
 
@@ -11729,6 +11727,12 @@ pub fn fontStyleForText(selection: ?*ResourceSelection, node: *NodeBase) Error!?
     ResourceSelection.noteRead(selection);
     const style = (try resolvedStyle(parent, null)) orelse return null;
     return if (contentsSkipped(parent, style)) null else held_style.hold(parent.ctx, style);
+}
+
+/// Whether the element `node` is where `fontStyleForText` finds a style for a text: rendered in the flat tree, for all that the frames
+/// around its document are.
+pub fn showsTexts(selection: ?*ResourceSelection, node: *NodeBase) Error!bool {
+    return renderedInFlatTree(selection, instanceOf(node) orelse return false, .{ .delegates = true, .in_document = true });
 }
 
 /// Q62's control probe: only a rendered control's displayed text and

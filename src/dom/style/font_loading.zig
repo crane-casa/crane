@@ -2825,7 +2825,14 @@ pub fn selectUsedFonts(set: *Set, selection: ?*ResourceSelection, which: Which) 
     }
     errdefer if (!which.auditing) set.named.forget(set.allocator);
     var walk: ShadowIncludingWalk = .init(root);
-    while (walk.next()) |node| try selector.selectNode(selection, node);
+    while (walk.next()) |node| {
+        // No text is shown in what is not shown itself, and no style is made there for the asking (resource_loading.selectResourcesIn).
+        if (node.node_type == NodeBase.ELEMENT_NODE and !try @import("engine.zig").showsTexts(selection, node)) {
+            walk.passOver(node);
+            continue;
+        }
+        try selector.selectNode(selection, node);
+    }
 }
 
 /// Q63: value writes change rendered glyphs without a DOM mutation. The
