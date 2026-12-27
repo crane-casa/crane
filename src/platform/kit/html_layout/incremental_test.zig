@@ -3606,21 +3606,21 @@ const Fuzz = struct {
     }
 
     fn hasLegends(self: *const Fuzz) bool {
-        return self.version >= 34 and self.version < 44 or self.version == 47 or self.version == 51;
+        return self.version >= 34 and self.version < 44 or self.version == 47 or self.version == 53;
     }
 
     fn hasPictures(self: *const Fuzz) bool {
-        return self.version >= 37 and self.version < 44 or self.version == 47 or self.version == 51;
+        return self.version >= 37 and self.version < 44 or self.version == 47 or self.version == 53;
     }
 
     /// Whether most of the styles differ from the element's own in a few properties.
     fn isCalm(self: *const Fuzz) bool {
-        return self.version >= 46 and self.version != 47 and self.version != 51;
+        return self.version >= 46 and self.version != 47 and self.version != 53;
     }
 
     /// Whether lines run in more ways than one all over the page.
     fn hasTurns(self: *const Fuzz) bool {
-        return self.version == 51 or self.version == 52;
+        return self.version == 53 or self.version == 52;
     }
 
     fn chooseLines(self: *Fuzz) LayoutStyle.WritingMode {
@@ -6274,9 +6274,9 @@ test "fuzz (version 45): tables and grids in columns: every box has its pieces w
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 45, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
-test "fuzz (versions 51 and 52): lines that run in any way in one another, in all that boxes can be, and a page whose lines turn: every box is where the whole layout has it (GitHub #1431)" {
+test "fuzz (versions 52 and 53): lines that run in any way in one another, in all that boxes can be, and a page whose lines turn: every box is where the whole layout has it (GitHub #1431)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1431_0051);
-    for (0..80) |n| try fuzzRoundWith(prng.random().int(u64), if (n % 4 < 2) 51 else 52, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+    for (0..80) |n| try fuzzRoundWith(prng.random().int(u64), if (n % 4 < 2) 53 else 52, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
 test "a fuzz round that once differed (version 34): the cells of a table in a grid were asked how wide they are with the height of the table around them, and the grid read what they had said last (GitHub #512)" {

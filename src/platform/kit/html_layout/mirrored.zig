@@ -27,7 +27,7 @@ const apart = [_][2]u21{
 /// `character`, or the one that it is seen as from right to left.
 pub fn mirrored(character: u21) u21 {
     // (Of the letters that such lines are of, none is.)
-    if (character > beside[beside.len - 1][1] and character > apart[apart.len - 1][1] or character >= 0x100 and character < 0xF3A) return character;
+    if (character >= 0x100 and character < beside[1][0]) return character;
     for (&beside) |*pairs| if (character >= pairs[0] and character <= pairs[1]) return if ((character - pairs[0]) % 2 == 0) character + 1 else character - 1;
     for (&apart) |*pair| {
         if (character == pair[0]) return pair[1];
