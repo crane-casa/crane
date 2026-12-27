@@ -1579,12 +1579,14 @@ pub const FetchJob = struct {
         self.network_route = http_fetch.routeOf(self.request);
         self.network_request_is_preflight = true;
         self.empty_response_retried = false;
+        try self.giveProxyPassword();
         self.network_start_time = http_fetch.getCurrentTimeMs();
         // (Where the browser's process may answer it by what an earlier one allowed, it is told
         // of once it is known that it went out: `hearPreflight`.)
         if (self.request.network == null or self.request.network.?.channel == null) self.observePreflight(&self.network_request.?);
-        // A CORS-preflight request never carries credentials: its
-        // credentials mode is "same-origin" and its tainting "cors".
+        // A CORS-preflight request never carries credentials for its server: its
+        // credentials mode is "same-origin" and its tainting "cors". (Its proxy's
+        // password is the proxy's.)
         return .{ .network = .{ .request = &self.network_request.? } };
     }
 
@@ -1593,6 +1595,7 @@ pub const FetchJob = struct {
     fn corsPreflightAnswered(self: *FetchJob, network_response: *const NetworkResponse) FetchError!Step {
         self.network_request_is_preflight = false;
         self.observePreflightEnd(.{ .answered = network_response });
+        if (network_response.status == 407) self.forgetRefusedProxyPassword();
         const allowed = http_fetch.corsPreflightFetchFinish(self.allocator, self.request, network_response) catch {
             return FetchError.OutOfMemory;
         };
@@ -1644,7 +1647,8 @@ pub const FetchJob = struct {
         }
     }
 
-    /// HTTP-network-or-cache fetch step 8.22 for the waiting request: "If there's a
+    /// HTTP-network-or-cache fetch step 8.22 for the waiting request, a preflight too
+    /// (CORS-preflight fetch step 6 runs that algorithm for it): "If there's a
     /// proxy-authentication entry, use it as appropriate" - the entry of the proxy that
     /// it goes by, which is what a prompt of this fetch was answered with, or what that
     /// proxy took of an earlier one. A request that goes on to another proxy loses the
@@ -1748,17 +1752,19 @@ pub const FetchJob = struct {
         return self.resumeHttpCache();
     }
 
+    /// A 407 to a request that had a password with it: that one is refused, and no
+    /// other request is sent with it (Chromium's HttpAuthController::HandleAuthChallenge,
+    /// INVALIDATE_HANDLER_AND_CACHED_CREDENTIALS).
+    fn forgetRefusedProxyPassword(self: *FetchJob) void {
+        const refused = self.proxy_credentials orelse return;
+        if (self.request.network) |context| context.forgetProxyPassword(self.proxy_credentials_for, refused.username, refused.password);
+        refused.deinit(self.allocator);
+        self.proxy_credentials = null;
+    }
+
     /// HTTP fetch, once HTTP-network-or-cache fetch has returned `response`.
     fn httpNetworkOrCacheFetchReturned(self: *FetchJob, network_response: *InternalResponse) FetchError!Step {
-        // A 407 to a request that had a password with it: that one is refused,
-        // and no other request is sent with it (Chromium's
-        // HttpAuthController::HandleAuthChallenge,
-        // INVALIDATE_HANDLER_AND_CACHED_CREDENTIALS).
-        if (network_response.status == 407) if (self.proxy_credentials) |refused| {
-            if (self.request.network) |context| context.forgetProxyPassword(self.proxy_credentials_for, refused.username, refused.password);
-            refused.deinit(self.allocator);
-            self.proxy_credentials = null;
-        };
+        if (network_response.status == 407) self.forgetRefusedProxyPassword();
         // The rest of HTTP-network-or-cache fetch (steps 15-17: a 401, a
         // 407, a 421).
         const finished = http_fetch.httpNetworkOrCacheFetchFinish(self.allocator, self.params, self.networkOrCacheOptions(), network_response) catch |err| {
