@@ -21,8 +21,9 @@
 const std = @import("std");
 const invariant = @import("invariant");
 const Deflate = @import("deflate.zig").Deflate;
+const Rows = @import("rows.zig").Rows;
 
-pub const Error = error{ OutOfMemory, TooLarge, UnsupportedFormat };
+pub const Error = @import("rows.zig").Error;
 
 /// PNG 11.2.1: "The maximum for each [width and height] is 2^31 - 1".
 pub const max_dimension: u32 = (1 << 31) - 1;
@@ -32,18 +33,17 @@ const signature = [8]u8{ 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
 /// 96 dpi in pixels per metre: 96 / 0.0254 = 3779.53, rounded.
 const pixels_per_metre_96dpi: u32 = 3780;
 
-/// Encode `width` x `height` RGBA8 pixels (straight alpha, rows top down;
-/// `pixels.len` must be width * height * 4) as a PNG datastream, OWNED by
-/// `allocator`. A dimension of zero or above `max_dimension`, or a size whose
-/// bytes cannot be counted, is TooLarge, found before anything is allocated;
-/// `pixels` of another length is UnsupportedFormat.
-pub fn encode(allocator: std.mem.Allocator, width: u32, height: u32, pixels: []const u8) Error![]u8 {
+/// Encode `width` x `height` RGBA8 pixels (straight alpha, rows top down) as a
+/// PNG datastream, OWNED by `allocator`. A dimension of zero or above
+/// `max_dimension`, or a size whose bytes cannot be counted, is TooLarge, found
+/// before anything is allocated.
+pub fn encode(allocator: std.mem.Allocator, width: u32, height: u32, rows: *const Rows) Error![]u8 {
     if (width == 0 or height == 0 or width > max_dimension or height > max_dimension) return error.TooLarge;
     const stride = std.math.mul(usize, width, 4) catch return error.TooLarge;
     const total = std.math.mul(usize, stride, height) catch return error.TooLarge;
     // The filtered stream adds one filter byte per row.
     _ = std.math.add(usize, total, height) catch return error.TooLarge;
-    if (pixels.len != total) return error.UnsupportedFormat;
+    try rows.check(width, height);
 
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
@@ -54,7 +54,7 @@ pub fn encode(allocator: std.mem.Allocator, width: u32, height: u32, pixels: []c
     std.mem.writeInt(u32, ihdr[0..4], width, .big);
     std.mem.writeInt(u32, ihdr[4..8], height, .big);
     ihdr[8] = 8; // bit depth
-    const channels: usize = if (isOpaque(pixels)) 3 else 4;
+    const channels: usize = if (if (rows.made) |made| made.is_opaque else isOpaque(rows.whole)) 3 else 4;
     ihdr[9] = if (channels == 3) 2 else 6; // colour type: truecolour, or that with alpha
     ihdr[10] = 0; // compression method: deflate
     ihdr[11] = 0; // filter method: adaptive, five types
@@ -71,7 +71,7 @@ pub fn encode(allocator: std.mem.Allocator, width: u32, height: u32, pixels: []c
     phys[8] = 1;
     try writeChunk(allocator, &out, "pHYs", &phys);
 
-    try writeRows(allocator, &out, stride, channels, pixels);
+    try writeRows(allocator, &out, stride, channels, height, rows);
 
     // IEND (PNG 11.2.4).
     try writeChunk(allocator, &out, "IEND", &.{});
@@ -123,37 +123,45 @@ const V = @Vector(16, u8);
 /// 0) of every scanline, each its filter type byte then its filtered bytes
 /// (PNG 9.2). A chunk's length is at most 2^31 - 1, so a larger stream is
 /// split over several, as PNG 10.1 allows.
-fn writeRows(allocator: std.mem.Allocator, out: *std.ArrayList(u8), stride: usize, channels: usize, pixels: []const u8) Error!void {
+fn writeRows(allocator: std.mem.Allocator, out: *std.ArrayList(u8), stride: usize, channels: usize, height: u32, rows: *const Rows) Error!void {
     const len = stride / 4 * channels;
     const held = len + 2 * margin;
-    // The row, the one above it, and the row in each of the five filters, each of those behind its type byte.
-    const rows = try allocator.alloc(u8, 2 * held + 5 * (held + 1));
-    defer allocator.free(rows);
-    @memset(rows, 0);
-    var now = rows[0..held];
-    var above = rows[held..][0..held];
+    // The row, the one above it, and the row in each of the five filters, each of those behind its type byte. And the last of the rows that came together.
+    const memory = try allocator.alloc(u8, 2 * held + 5 * (held + 1) + stride);
+    defer allocator.free(memory);
+    @memset(memory, 0);
+    var now = memory[0..held];
+    var above = memory[held..][0..held];
     var filtered: [5][]u8 = undefined;
     for (&filtered, 0..) |*f, i| {
-        f.* = rows[2 * held + i * (held + 1) ..][0 .. held + 1];
+        f.* = memory[2 * held + i * (held + 1) ..][0 .. held + 1];
         f.*[0] = @intCast(i);
     }
+    const last = memory[memory.len - stride ..];
 
     var chunk = try beginChunk(allocator, out, "IDAT");
     var deflate: Deflate = try .init(allocator, out);
     defer deflate.deinit();
-    var from: usize = 0;
-    while (from < pixels.len) : (from += stride) {
-        const row = pixels[from..][0..stride];
-        if (channels == 4) @memcpy(now[margin..][0..len], row) else packOpaque(now[margin..], row);
-        if (isDrawn(row, if (from == 0) null else pixels[from - stride ..][0..stride])) {
-            try deflate.write(&.{0});
-            try deflate.write(now[margin..][0..len]);
-        } else try deflate.write(filterRow(&filtered, now, above, len, channels)[0 .. len + 1]);
-        std.mem.swap([]u8, &now, &above);
-        if (out.items.len - chunk > 1 << 30) {
-            try endChunk(allocator, out, chunk);
-            chunk = try beginChunk(allocator, out, "IDAT");
+    var y: u32 = 0;
+    while (y < height) {
+        const some = try rows.from(y, height, stride);
+        var from: usize = 0;
+        while (from < some.len) : (from += stride) {
+            const row = some[from..][0..stride];
+            const upper: ?[]const u8 = if (from != 0) some[from - stride ..][0..stride] else if (y != 0) last else null;
+            if (channels == 4) @memcpy(now[margin..][0..len], row) else packOpaque(now[margin..], row);
+            if (isDrawn(row, upper)) {
+                try deflate.write(&.{0});
+                try deflate.write(now[margin..][0..len]);
+            } else try deflate.write(filterRow(&filtered, now, above, len, channels)[0 .. len + 1]);
+            std.mem.swap([]u8, &now, &above);
+            if (out.items.len - chunk > 1 << 30) {
+                try endChunk(allocator, out, chunk);
+                chunk = try beginChunk(allocator, out, "IDAT");
+            }
         }
+        y += @intCast(some.len / stride);
+        @memcpy(last, some[some.len - stride ..]);
     }
     try deflate.finish();
     try endChunk(allocator, out, chunk);
@@ -378,7 +386,7 @@ test "pictures of every kind and size come back, opaque ones without their alpha
         };
         // One pixel that is not is enough.
         if (round % 3 == 1) pixels[random.uintLessThan(usize, width * height) * 4 + 3] = 0xfe;
-        const file = try encode(allocator, width, height, pixels);
+        const file = try encode(allocator, width, height, &.{ .whole = pixels });
         defer allocator.free(file);
         const back = try decoded(allocator, file, width, height);
         defer allocator.free(back.pixels);

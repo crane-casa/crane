@@ -1,6 +1,6 @@
-/* libjpeg-turbo's compressor, asked for a picture that is in memory whole: a
- * baseline JPEG in YCbCr with Huffman tables of its own, at 96 dpi. Its file
- * is in the caller's memory (codec_memory.h). */
+/* libjpeg-turbo's compressor, a baseline JPEG in YCbCr at 96 dpi. It asks for
+ * the picture's rows as it goes. Its file is in the caller's memory
+ * (codec_memory.h). */
 #include <stdint.h>
 #include <stdio.h>
 #include <setjmp.h>
@@ -58,7 +58,12 @@ static const unsigned char *on_black(struct encoder *self, const unsigned char *
     return self->row;
 }
 
-int crane_jpeg_encode(const unsigned char *pixels, uint32_t width, uint32_t height, int quality, unsigned char **bytes, size_t *length) {
+/* A picture up to this many pixels has Huffman tables of its own, a tenth
+ * smaller: for that the library keeps six bytes of each until it has seen the
+ * last. A larger one has the format's own tables, and is never there whole. */
+static const uint64_t most_pixels_twice = 1u << 24;
+
+int crane_jpeg_encode(const struct crane_rows *rows, uint32_t width, uint32_t height, int quality, unsigned char **bytes, size_t *length) {
     struct encoder *self = calloc(1, sizeof(*self));
     if (!self) return CRANE_OOM;
     self->codec.err = jpeg_std_error(&self->error);
@@ -99,14 +104,22 @@ int crane_jpeg_encode(const unsigned char *pixels, uint32_t width, uint32_t heig
      * Firefox has it (nsJPEGEncoder): a letter in a colour has soft edges
      * otherwise. Below it a colour for four pixels, the library's own way. */
     if (quality >= 90) self->codec.comp_info[0].h_samp_factor = self->codec.comp_info[0].v_samp_factor = 1;
-    self->codec.optimize_coding = TRUE;
+    self->codec.optimize_coding = (uint64_t)width * height <= most_pixels_twice;
     self->codec.density_unit = 1;
     self->codec.X_density = self->codec.Y_density = 96;
     jpeg_start_compress(&self->codec, TRUE);
     while (self->codec.next_scanline < height) {
-        /* The library reads a row and writes nothing to it. */
-        JSAMPROW row = (JSAMPROW)on_black(self, pixels + (size_t)self->codec.next_scanline * width * 4, width);
-        jpeg_write_scanlines(&self->codec, &row, 1);
+        uint32_t count = 0;
+        const unsigned char *some = rows->from(rows->context, self->codec.next_scanline, &count);
+        if (!some) {
+            self->failure = CRANE_OOM;
+            longjmp(self->jump, 1);
+        }
+        for (; count; --count, some += (size_t)width * 4) {
+            /* The library reads a row and writes nothing to it. */
+            JSAMPROW row = (JSAMPROW)on_black(self, some, width);
+            jpeg_write_scanlines(&self->codec, &row, 1);
+        }
     }
     jpeg_finish_compress(&self->codec);
     *bytes = self->bytes;
