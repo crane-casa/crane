@@ -57,6 +57,9 @@ pub const Options = struct {
     /// that only documents read, and it has no Browser. (The engine's first step, before
     /// the process's first thread, is not for it either: engine.initializeBeforeThreadCreation.)
     runs_pages: bool = true,
+    /// Whether the process has connections of its own: a page's process asks its browser's for
+    /// all that goes over the network, and starts none of what those need.
+    has_network: bool = true,
 };
 
 pub const Error = error{
@@ -132,8 +135,9 @@ pub const Process = struct {
     /// engine started from the snapshot built into the program (static data
     /// nobody frees) or from none.
     snapshot: ?[]u8,
-    /// Options.runs_pages.
+    /// Options.runs_pages, and .has_network.
     runs_pages: bool,
+    has_network: bool,
 
     /// The process's own allocations (a snapshot file's bytes): not any
     /// Browser's.
@@ -164,7 +168,7 @@ pub const Process = struct {
             };
         }
         // curl's global state, held until `deinit`.
-        @import("fetch").network.globalInit() catch {
+        if (options.has_network) @import("fetch").network.globalInit() catch {
             process_start.end();
             return error.NetworkStartFailed;
         };
@@ -173,13 +177,13 @@ pub const Process = struct {
         // ruling Q2 of the style design).
         if (options.runs_pages) @import("dom").style.ua_sheet.build();
         if (options.runs_pages) process_start.finish(start.taken) else process_start.finishWithoutEngine();
-        return .{ .snapshot = start.owned, .runs_pages = options.runs_pages };
+        return .{ .snapshot = start.owned, .runs_pages = options.runs_pages, .has_network = options.has_network };
     }
 
     /// End the process, after its last Browser: the engine forgets the
     /// snapshot, which is freed. V8 keeps its platform until exit.
     pub fn deinit(self: *Process) void {
-        @import("fetch").network.globalCleanup();
+        if (self.has_network) @import("fetch").network.globalCleanup();
         if (self.runs_pages) {
             @import("dom").style.ua_sheet.release();
             engine.deinitializeEngine();

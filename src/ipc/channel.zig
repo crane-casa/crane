@@ -239,6 +239,11 @@ pub const Channel = struct {
         self.finish(.closed);
     }
 
+    /// `error.Malformed` of a message that its listener has handed on, as `close`.
+    pub fn refuseMessage(self: *Channel, service: Service) void {
+        self.finish(self.refusedMessage("none of its service's", @backingInt(service)));
+    }
+
     pub fn isOver(self: *const Channel) bool {
         return self.ended.load(.acquire) != .open;
     }
@@ -459,11 +464,11 @@ pub const Channel = struct {
             var wants: usize = @sizeOf(Header);
             while (have - at >= @sizeOf(Header)) {
                 const header = std.mem.bytesToValue(Header, buffer[at..][0..@sizeOf(Header)]);
-                if (header.length > max_frame) return self.refusedMessage("longer than any may be");
+                if (header.length > max_frame) return self.refusedMessage("longer than any may be", header.service);
                 wants = @sizeOf(Header) + header.length;
                 if (have - at < wants) break;
                 self.dispatch(header, buffer[at + @sizeOf(Header) ..][0..header.length]) catch |err| switch (err) {
-                    error.Malformed => return self.refusedMessage("none of its service's"),
+                    error.Malformed => return self.refusedMessage("none of its service's", header.service),
                     error.OutOfMemory => return .closed,
                 };
                 at += wants;
@@ -482,8 +487,8 @@ pub const Channel = struct {
         }
     }
 
-    fn refusedMessage(self: *const Channel, what: []const u8) End {
-        log.warn("the {s} said what is no message: {s}", .{ if (self.side == .browser) "page's process" else "browser", what });
+    fn refusedMessage(self: *const Channel, what: []const u8, service: u16) End {
+        log.warn("the {s} said what is no message: {s} ({s})", .{ if (self.side == .browser) "page's process" else "browser", what, if (std.enums.fromInt(Service, service)) |its| @tagName(its) else "no service" });
         return .malformed;
     }
 

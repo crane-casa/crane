@@ -212,13 +212,19 @@ fn relayOf(context: *anyopaque) *WorkerRelay {
     return @ptrCast(@alignCast(context));
 }
 
-fn idPrefix(relay: *const WorkerRelay) u64 {
-    return 100000 + relay.id;
+fn idPrefix(worker: u64) u64 {
+    return 100000 + worker;
 }
 
 /// The Network.RequestId text of the worker's request `id`.
 pub fn requestIdText(relay: *const WorkerRelay, id: u64, buffer: *[48]u8) []const u8 {
-    return std.fmt.bufPrint(buffer, "{d}.{d}", .{ idPrefix(relay), id }) catch "";
+    return requestIdTextFor(relay.id, id, buffer);
+}
+
+/// `requestIdText` for the worker whose relay has the number `worker`, in whichever process it is
+/// (remote_renderer.zig).
+pub fn requestIdTextFor(worker: u64, id: u64, buffer: *[48]u8) []const u8 {
+    return std.fmt.bufPrint(buffer, "{d}.{d}", .{ idPrefix(worker), id }) catch "";
 }
 
 /// The request id `text` names, if `requestIdText` could have printed it for
@@ -228,7 +234,7 @@ pub fn parseRequestId(relay: *const WorkerRelay, text: []const u8) ?u64 {
     if (relay.target_id) |target| if (target.eql(text)) return relay.net.script.id;
     const dot = std.mem.indexOfScalar(u8, text, '.') orelse return null;
     const prefix = std.fmt.parseInt(u64, text[0..dot], 10) catch return null;
-    if (prefix != idPrefix(relay)) return null;
+    if (prefix != idPrefix(relay.id)) return null;
     return std.fmt.parseInt(u64, text[dot + 1 ..], 10) catch null;
 }
 

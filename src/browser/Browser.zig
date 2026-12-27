@@ -868,13 +868,17 @@ pub const Browser = struct {
             try away.broadcast_channels.serve(try scope.of(@import("dom").broadcast_channels.Registry));
             away.web_locks.serve(try scope.of(@import("html").web_locks.Registry));
             away.blob_urls.serve(try scope.of(@import("dom").browser_state.BlobURLStore));
+            away.shared_workers.serve(try scope.of(@import("html").worker_host.SharedWorkerManager), scope, event_loop.taskSink(), event_loop.timerInterface());
         }
         // The Browser's network: its connections, its TLS options, its
         // WebSocket gate - every request of its realms carries it. A
         // Profile's when the Browser shares one, configured at the start
         // (`init`, lane conc1 B5b).
         const network = try scope.of(@import("fetch").network.NetworkContext);
-        if (config.away) |away| network.channel = away.network;
+        if (config.away) |away| {
+            network.channel = away.network;
+            away.cache_storage.serve(try scope.of(@import("service_worker").cache.store.Storage));
+        }
         if (config.profile == null) try network.configure(networkOptions(config, if (scope.existing(@import("html").platform_state.PlatformState)) |state| state.browser else null));
         // What a response's Clear-Site-Data header clears: this Browser's
         // state, never another's (src/browser/clear_site_data.zig) - or,
@@ -899,6 +903,7 @@ pub const Browser = struct {
                 // store platform, which Profile.create attached (lane conc1
                 // B3).
                 if (config.profile == null) try @import("profile_stores.zig").attachPlatform(scope, browser_platform);
+                if (config.away) |away| away.indexed_db.serve(try scope.of(@import("storage").indexeddb.IDBServer));
                 if (config.profile == null) if (config.profile_dir) |profile_dir| try @import("profile_stores.zig").attach(scope, browser_platform, event_loop, profile_dir);
             }
         }
