@@ -10,6 +10,7 @@
 //! Reference: https://v8.github.io/api/head/
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 /// RUNTIME_V8_FLAGS: the flags v8_Isolate_New starts V8 with (startForIsolate).
 const snapshot_loader = @import("snapshot_loader.zig");
 
@@ -385,15 +386,15 @@ pub const FunctionCallbackInfo = opaque {
 
     /// The call's isolate and argument count, read from the call's own frame
     /// (v8_layout.zig, lane bind621): no call across the FFI.
-    pub inline fn getIsolate(self: *const FunctionCallbackInfo) *Isolate {
+    pub fn getIsolate(self: *const FunctionCallbackInfo) callconv(hot) *Isolate {
         return v8_layout.isolateOf(self);
     }
 
-    pub inline fn length(self: *const FunctionCallbackInfo) c_int {
+    pub fn length(self: *const FunctionCallbackInfo) callconv(hot) c_int {
         return v8_layout.argumentCount(self);
     }
 
-    pub inline fn get(self: *const FunctionCallbackInfo, index: c_int) *Value {
+    pub fn get(self: *const FunctionCallbackInfo, index: c_int) callconv(hot) *Value {
         return v8_FunctionCallbackInfo_GetArgument(self, index);
     }
 
@@ -409,7 +410,7 @@ pub const FunctionCallbackInfo = opaque {
         return v8_FunctionCallbackInfo_Holder(self);
     }
 
-    pub inline fn setReturnValue(self: *const FunctionCallbackInfo, value: *Value) void {
+    pub fn setReturnValue(self: *const FunctionCallbackInfo, value: *Value) callconv(hot) void {
         // Use the Global variant - our FFI functions (v8_String_NewFromUtf8, v8_Number_New, etc.)
         // return Global<T>* handles, not Local<Value> internal pointers.
         // The Global variant properly converts Global to Local before setting.
@@ -537,7 +538,7 @@ pub const PropertyCallbackInfo = opaque {
     /// answers for (a Value one says false in strict mode too).
     pub extern fn v8_PropertyCallbackInfo_ShouldThrowOnError(self: *const PropertyCallbackInfo) bool;
 
-    pub inline fn getIsolate(self: *const PropertyCallbackInfo) *Isolate {
+    pub fn getIsolate(self: *const PropertyCallbackInfo) callconv(hot) *Isolate {
         return v8_PropertyCallbackInfo_GetIsolate(self);
     }
 
@@ -561,7 +562,7 @@ pub const PropertyCallbackInfo = opaque {
         v8_PropertyCallbackInfo_SetReturnValueBool(self, value);
     }
 
-    pub inline fn setReturnValue(self: *const PropertyCallbackInfo, value: *Value) void {
+    pub fn setReturnValue(self: *const PropertyCallbackInfo, value: *Value) callconv(hot) void {
         v8_PropertyCallbackInfo_SetReturnValue(self, value);
     }
 
@@ -612,7 +613,7 @@ pub const PropertyCallbackInfoBoolean = opaque {
     /// Object.defineProperty's TypeError, Reflect.defineProperty's false.
     pub extern fn v8_PropertyCallbackInfo_Boolean_SetFalse(self: *const PropertyCallbackInfoBoolean) void;
 
-    pub inline fn getIsolate(self: *const PropertyCallbackInfoBoolean) *Isolate {
+    pub fn getIsolate(self: *const PropertyCallbackInfoBoolean) callconv(hot) *Isolate {
         return v8_PropertyCallbackInfo_Boolean_GetIsolate(self);
     }
 

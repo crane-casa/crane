@@ -21,6 +21,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const log = std.log.scoped(.v8_conv);
 const debug = @import("debug.zig");
 const v8 = @import("ffi.zig");
@@ -2003,14 +2004,14 @@ pub fn fromArgumentRead(
 /// `v8_FunctionCallbackInfo_ReadArgument` and `fromArgumentRead` make of the
 /// same value, 387 instructions of `parent.appendChild(child)` before. Null for
 /// every other value: read it. A missing argument is one of those.
-pub inline fn quickArgument(
+pub fn quickArgument(
     comptime T: type,
     comptime Interface: ?type,
     comptime integer: IntegerConversion,
     isolate: *v8.Isolate,
     info: *const v8.FunctionCallbackInfo,
     index: c_int,
-) ConversionError!?T {
+) callconv(hot) ConversionError!?T {
     const layout = v8.v8_layout;
     const type_info = @typeInfo(T);
     if (comptime type_info == .optional) {
@@ -2076,7 +2077,7 @@ pub fn argReadBorrows(comptime T: type) bool {
 
 /// Whether `argument` (`argReadBorrows`), converted by a call that had `buffer` for its text, is a slice of it: nothing to free. A
 /// DOMString says so itself (`.interned`).
-pub inline fn standsIn(comptime T: type, argument: T, buffer: []const u8) bool {
+pub fn standsIn(comptime T: type, argument: T, buffer: []const u8) callconv(hot) bool {
     const info = @typeInfo(T);
     if (comptime T == runtime.DOMString) return false;
     if (comptime T == []const u8) return @intFromPtr(argument.ptr) -% @intFromPtr(buffer.ptr) < buffer.len;
@@ -2239,7 +2240,7 @@ pub fn platformObjectOf(value: *v8.Value) ?*runtime.Instance {
 /// vtable has one (`runtime.buildVTable`), and only a hand-made test vtable
 /// lacks it - it was accepted as everything, which is how a mock reached an
 /// impl as any interface.
-pub inline fn implements(instance: *const runtime.Instance, comptime I: type) bool {
+pub fn implements(instance: *const runtime.Instance, comptime I: type) callconv(hot) bool {
     // The ancestry is the brand, not the State's bytes: a node implements
     // EventTarget and nests no EventTarget State (runtime.Instance.implements).
     return instance.implements(I.State);
@@ -3209,7 +3210,7 @@ fn dictionaryFrom(
 /// counted in `converted` once there is something to free, and then the checks
 /// that codegen's tables add to its type. In place, as the steps were before
 /// a failure had to be told with the member's name: nothing more is called.
-inline fn presentMember(
+fn presentMember(
     comptime T: type,
     comptime Interface: ?type,
     comptime field: Zig017Field,
@@ -3218,7 +3219,7 @@ inline fn presentMember(
     read: v8.MemberRead,
     out: *field.type,
     converted: *usize,
-) ConversionError!void {
+) callconv(hot) ConversionError!void {
     // A boolean or numeric member: the Get and the ECMAScript
     // operation its type starts with (ToBoolean, ToNumber) were one
     // step of the adapter's, with no handle; WebIDL's own rules are

@@ -76,6 +76,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const runtime = @import("runtime");
 const adapter_options = @import("adapter_options");
 const ffi = @import("ffi.zig");
@@ -354,7 +355,7 @@ pub inline fn recordAsked(isolate: *ffi.Isolate, object: layout.Tagged) ?*const 
 
 /// What the object that was asked last is known by, when it is `object`; null for any other, and for one whose turn it is to get its
 /// anchor.
-pub inline fn askedLast(isolate: *ffi.Isolate, object: layout.Tagged) ?usize {
+pub fn askedLast(isolate: *ffi.Isolate, object: layout.Tagged) callconv(hot) ?usize {
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
     const last = &storage.young.asked[0];
     if (last.object != object) return null;

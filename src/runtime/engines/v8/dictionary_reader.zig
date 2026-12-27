@@ -31,6 +31,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const v8 = @import("ffi.zig");
 const CallFrame = @import("call_frame.zig").CallFrame;
 
@@ -75,7 +76,7 @@ pub const DictionaryReader = struct {
     /// Member `index`, read now if it was not: the members are asked for in
     /// order, each when those before it have converted. Its handle, if it has
     /// one, is the caller's.
-    pub inline fn member(self: *DictionaryReader, index: usize) v8.MemberRead {
+    pub fn member(self: *DictionaryReader, index: usize) callconv(hot) v8.MemberRead {
         if (index == self.end) {
             const end = self.readFrom(index);
             // The value was an object when it was opened.

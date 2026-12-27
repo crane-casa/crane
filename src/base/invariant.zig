@@ -59,6 +59,7 @@
 //! bare `unreachable` in src/ (tools/lint_invariants.zig).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const SourceLocation = std.builtin.SourceLocation;
 
 /// Whether a failed check panics (Debug, ReleaseSafe) or is the optimizer's
@@ -77,10 +78,39 @@ pub const unexpected_prefix = "unexpected error ";
 pub const site_separator = " at ";
 pub const fn_separator = " in ";
 
+/// The calling convention of a function that is inline for its speed alone:
+/// `fn word(self: Reads) callconv(hot) u64`. Inline where the optimizer runs,
+/// a plain function in a Debug build, which gets no speed from it and pays
+/// for every call: its body is analysed again, compiled again and described
+/// to a debugger again, and where LLVM makes the code the time for the last
+/// grows with the square of the calls (GitHub #1453: 630,000 of them took
+/// 20 minutes before LLVM began). `inline fn` stays for a function whose
+/// caller must know its result, or an argument, at compile time.
+pub const hot: std.builtin.CallingConvention = if (builtin.mode == .debug) .auto else .@"inline";
+
 /// Asserts `ok`, as std.debug.assert does, naming this site when it fails:
 /// `invariant.assert(list.items.len == 0, @src());`. The check is inline
-/// (a compare and a branch); only a failure makes a call.
-pub inline fn assert(ok: bool, comptime src: SourceLocation) void {
+/// (a compare and a branch), and only a failure makes a call; a Debug build,
+/// which has 124,000 of these, calls one function (`hot`).
+pub const assert = if (builtin.mode == .debug) assertShared else assertInline;
+
+fn assertShared(ok: bool, src: SourceLocation) void {
+    if (!ok) {
+        @branchHint(.cold);
+        assertionFailedAt(&src, @returnAddress());
+    }
+}
+
+/// `assertionFailed` for a site that comes as a value: the same line 1.
+noinline fn assertionFailedAt(src: *const SourceLocation, site: usize) noreturn {
+    @branchHint(.cold);
+    var buffer: [1024]u8 = undefined;
+    var message: std.Io.Writer = .fixed(&buffer);
+    message.print(assertion_kind ++ site_separator ++ site_text, .{ src.module, src.file, src.line, src.column, src.fn_name }) catch {}; // Cut where it is full.
+    std.builtin.panic.call(message.buffered(), site);
+}
+
+inline fn assertInline(ok: bool, comptime src: SourceLocation) void {
     if (comptime !safe) {
         // std.debug.assert's body: the optimizer may assume `ok`.
         if (!ok) unreachable;
@@ -110,8 +140,10 @@ pub fn siteMessage(comptime kind: []const u8, comptime src: SourceLocation) []co
 }
 
 /// `<module>:<file>:<line>:<column> in <function>`.
+const site_text = "{s}:{s}:{d}:{d}" ++ fn_separator ++ "{s}";
+
 fn siteText(comptime src: SourceLocation) []const u8 {
-    return comptime std.fmt.comptimePrint("{s}:{s}:{d}:{d}{s}{s}", .{ src.module, src.file, src.line, src.column, fn_separator, src.fn_name });
+    return comptime std.fmt.comptimePrint(site_text, .{ src.module, src.file, src.line, src.column, src.fn_name });
 }
 
 /// `fail`'s whole message: line 1, then its words on line 2.

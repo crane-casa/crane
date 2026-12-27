@@ -174,11 +174,15 @@ fn reentrantDispatchWithoutBound() !void {
         \\// RangeError, which dispatch reports like any listener's exception.
         \\globalThis.stackErrorsExpected = true;
         \\let level = 0, reached = 0;
+        \\// Where the stack ends depends on the build's frames: at the entry to
+        \\// a listener, or in a call that the deepest one makes, which then
+        \\// throws out of it.
         \\leaf.addEventListener('forever', ev => {
         \\  level++; reached = Math.max(reached, level);
-        \\  if (level <= 10) same(ev.composedPath(), full, 'level ' + level);
-        \\  leaf.dispatchEvent(new Event('forever', { bubbles: true }));
-        \\  level--;
+        \\  try {
+        \\    if (level <= 10) same(ev.composedPath(), full, 'level ' + level);
+        \\    leaf.dispatchEvent(new Event('forever', { bubbles: true }));
+        \\  } finally { level--; }
         \\});
         \\leaf.dispatchEvent(new Event('forever', { bubbles: true }));
         \\globalThis.stackErrorsExpected = false;

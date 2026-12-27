@@ -29,6 +29,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const log = std.log.scoped(.v8_interface);
 const debug = @import("debug.zig");
 const v8 = @import("ffi.zig");
@@ -1236,7 +1237,7 @@ pub fn convertArgAt(
     };
 }
 
-inline fn argumentAt(
+fn argumentAt(
     comptime T: type,
     comptime mode: ArgMode,
     comptime null_to_empty: bool,
@@ -1245,7 +1246,7 @@ inline fn argumentAt(
     frame: *CallFrame,
     info: *const v8.FunctionCallbackInfo,
     index: c_int,
-) !T {
+) callconv(hot) !T {
     var value: T = converted: {
         if (comptime argHandleIsCopied(T) and conv.argReadConverts(T, mode.interface)) {
             if (try quickArgAt(T, mode, null_to_empty, isolate, info, index)) |quick| break :converted quick;
@@ -1308,7 +1309,7 @@ pub fn convertArgAtBorrowing(
     };
 }
 
-inline fn argumentAtBorrowing(
+fn argumentAtBorrowing(
     comptime T: type,
     comptime mode: ArgMode,
     comptime null_to_empty: bool,
@@ -1318,7 +1319,7 @@ inline fn argumentAtBorrowing(
     info: *const v8.FunctionCallbackInfo,
     index: c_int,
     buffer: []align(@alignOf(usize)) u8,
-) !T {
+) callconv(hot) !T {
     if (comptime isCallbackValueShape(T)) {
         comptime std.debug.assert(!null_to_empty and !mode.object and !mode.restricted and !mode.byte_string);
         invariant.assert(buffer.len == @sizeOf(usize), @src());
@@ -1363,13 +1364,13 @@ fn argBorrows(comptime T: type, comptime mode: ArgMode) bool {
 }
 
 /// `freeArgument` of one converted with the caller's `buffer` (`convertArgAtBorrowing`): a text that stands in it is nobody's to free.
-inline fn freeBorrowing(comptime T: type, comptime mode: ArgMode, allocator: std.mem.Allocator, arg: T, buffer: []const u8) void {
+fn freeBorrowing(comptime T: type, comptime mode: ArgMode, allocator: std.mem.Allocator, arg: T, buffer: []const u8) callconv(hot) void {
     if (comptime argBorrows(T, mode)) if (conv.standsIn(T, arg, buffer)) return;
     freeArgument(T, allocator, arg);
 }
 
 /// Debug: what a call lent its member is written over once the call is done with it, so that a text the member kept is not the text.
-inline fn endOfLoan(buffer: []u8) void {
+fn endOfLoan(buffer: []u8) callconv(hot) void {
     if (comptime @import("builtin").mode == .debug) @memset(buffer, 0xaa);
 }
 
@@ -2092,7 +2093,7 @@ fn ArgView(comptime mask: u32) type {
         raw: *const v8.FunctionCallbackInfo,
         isolate: *v8.Isolate,
 
-        pub inline fn length(self: @This()) c_int {
+        pub fn length(self: @This()) callconv(hot) c_int {
             return self.raw.length();
         }
 

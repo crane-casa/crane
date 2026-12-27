@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 
 /// How the state arena rounds a request to a block it can recycle.
 ///
@@ -69,7 +70,7 @@ pub fn SizeClasses(comptime scheme: ClassScheme) type {
         };
 
         /// The class of a request of `size` bytes, 1 <= size <= max_size.
-        pub inline fn of(size: usize) usize {
+        pub fn of(size: usize) callconv(hot) usize {
             invariant.assert(size >= 1 and size <= max_size, @src());
             switch (scheme) {
                 .quantum16 => {

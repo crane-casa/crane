@@ -21,6 +21,7 @@ const callbacks = @import("callbacks");
 const webidl = @import("webidl");
 const infra = @import("infra");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const EventTarget = interfaces.EventTarget;
 
 pub const State = EventTarget.State;
@@ -768,7 +769,7 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
 /// target is made with is that Browser's. Once a realm, whose targets are one
 /// Browser's: it was 80 instructions of every `new EventTarget()`, of every
 /// signal and of every node, to find the same.
-inline fn noteScope(instance: *runtime.Instance, allocator: std.mem.Allocator) !void {
+fn noteScope(instance: *runtime.Instance, allocator: std.mem.Allocator) callconv(hot) !void {
     if (instance.ctx.event_targets_noted and builtin.mode != .debug) return;
     return noteFirst(instance, allocator);
 }

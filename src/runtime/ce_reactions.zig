@@ -7,6 +7,7 @@
 //! a reaction was queued. Blink, WebKit and Gecko make the queue lazily too: CEReactionsScope::EnqueueToCurrentQueue
 //! pushes it, CustomElementReactionStack::m_queue starts null, AutoCEReaction enters the stack and creates no queue.
 const infra = @import("infra");
+const hot = @import("invariant").hot;
 const Instance = @import("instance.zig").Instance;
 const Agent = @import("engine_types.zig").Agent;
 const Hook = @import("process").Hook;
@@ -36,7 +37,7 @@ pub fn install(implementation: Hooks) void {
 
 /// [CEReactions] step 1: push an element queue on the relevant agent's stack - `instance`'s, or a static member's
 /// current realm's.
-pub inline fn begin(instance: ?*Instance) Scope {
+pub fn begin(instance: ?*Instance) callconv(hot) Scope {
     if (instance) |object| {
         if (object.ctx.reaction_scopes) |scopes| {
             scopes.depth += 1;
@@ -52,7 +53,7 @@ fn beginInOwner(instance: ?*Instance) Scope {
 }
 
 /// [CEReactions] steps 3 and 4: pop the queue, and invoke what is in it.
-pub inline fn end(scope: Scope) void {
+pub fn end(scope: Scope) callconv(hot) void {
     const scopes = scope.scopes orelse return;
     // Looked at after the steps, whatever ran in them: script inside this very member may have defined the first
     // custom element, and the reaction it caused is in this scope's queue.

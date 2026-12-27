@@ -3056,6 +3056,34 @@ fn addEngineLateRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Bui
     return run;
 }
 
+/// The crane CLI over the shared graph.
+const CraneProgram = struct {
+    name: []const u8,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    imports: []const std.Build.Module.Import,
+    /// The graph's C has the full sanitizer.
+    full_c: bool,
+
+    /// `strip`: without debug information.
+    fn exe(program: CraneProgram, b: *std.Build, engine: *const engine_build.Engine, strip: bool) *std.Build.Step.Compile {
+        const crane = b.addExecutable(.{
+            .name = program.name,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tools/crane.zig"),
+                .target = program.target,
+                .optimize = program.optimize,
+                .strip = strip,
+                .imports = program.imports,
+            }),
+        });
+        if (program.full_c) crane.bundle_ubsan_rt = true;
+        engine.link(b, crane.root_module, .{});
+        platform_build.linkArtifact(crane.root_module, program.target);
+        return crane;
+    }
+};
+
 /// An executable that is compiled and never linked - nothing asks for its
 /// binary, so Zig analyses all the Zig it reaches (-fno-emit-bin) and still
 /// compiles the engine adapter's own sources, but links nothing: no archive
@@ -4447,10 +4475,11 @@ pub fn build(b: *std.Build) void {
         // tests/infra/: never compiled until lane flakes2 (2026-11-02) - no
         // suite named the directory (checkEveryTestDirectoryIsASuite).
         // invariant_sites_test.zig (queue 273) runs its fixture built
-        // ReleaseSafe, where LLVM merges std.debug.assert's panic calls, and
-        // ReleaseFast, where invariant.assert must be std.debug.assert's code.
+        // ReleaseSafe, where LLVM merges std.debug.assert's panic calls,
+        // ReleaseFast, where invariant.assert must be std.debug.assert's code,
+        // and Debug, where invariant.assert is one function for every site.
         const invariant_fixtures = b.addOptions();
-        for ([_]std.builtin.OptimizeMode{ .safe, .fast }) |mode| {
+        for ([_]std.builtin.OptimizeMode{ .debug, .safe, .fast }) |mode| {
             const fixture = b.addExecutable(.{
                 .name = b.fmt("invariant_sites_fixture_{s}", .{@tagName(mode)}),
                 .root_module = b.createModule(.{
@@ -4465,7 +4494,11 @@ pub fn build(b: *std.Build) void {
                     }) }},
                 }),
             });
-            invariant_fixtures.addOptionPath(if (mode == .safe) "release_safe" else "release_fast", fixture.getEmittedBin());
+            invariant_fixtures.addOptionPath(switch (mode) {
+                .debug => "debug",
+                .safe => "release_safe",
+                else => "release_fast",
+            }, fixture.getEmittedBin());
         }
         const infra_imports = [_]std.Build.Module.Import{
             .{ .name = "infra", .module = testing_graph.infra },
@@ -6227,19 +6260,8 @@ pub fn build(b: *std.Build) void {
         .{ .name = "crane_channel", .module = craneChannelModule(b, target, optimize) },
         .{ .name = "browser_cli", .module = browserCliModule(b, target, optimize, crane_graph.browser, crane_graph.devtools, crane_graph.platform, crash_handler_mod) },
     };
-    const crane_exe = b.addExecutable(.{
-        .name = channel.binaryName(),
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/crane.zig"),
-            .target = target,
-            .optimize = optimize,
-            .strip = strip_programs,
-            .imports = &crane_cli_imports,
-        }),
-    });
-    if (shared_c.compilesFull()) crane_exe.bundle_ubsan_rt = true;
-    engine.link(b, crane_exe.root_module, .{});
-    platform_build.linkArtifact(crane_exe.root_module, target);
+    const crane_cli_program: CraneProgram = .{ .name = channel.binaryName(), .target = target, .optimize = optimize, .imports = &crane_cli_imports, .full_c = shared_c.compilesFull() };
+    const crane_exe = crane_cli_program.exe(b, &engine, strip_programs);
 
     // The engine's startup data is inside it: the browser module's, written
     // by the engine adapter's generator for this target (its
@@ -7331,6 +7353,98 @@ pub fn build(b: *std.Build) void {
     thread_local_size_run.setCwd(b.path("."));
     thread_local_size_run.addPassthruArgs();
     b.step("thread-local-size", "Report a binary's thread-local block and its largest thread-local symbols (-- [--budget=tools/thread_local_size_budget.txt] <binary>; -- --budget=<file> --lower=<bytes> records a lower budget)").dependOn(&thread_local_size_run.step);
+
+    // ========================================================================
+    // The calls of `inline fn` in a Debug program
+    // ========================================================================
+    // tools/inlined_calls.zig counts them from a program's debug information.
+    // `check-inlined-calls` asks it of a Debug crane, against
+    // tools/inlined_calls_budget.txt, which only goes down
+    // (`zig build inlined-calls -- --budget=<file> --lower=<calls>`). Its
+    // tests read one program made by each back end of the compiler's, and one
+    // without debug information. Each has C with an inlined call, which is not
+    // Zig's.
+    const inlined_calls_fixture_c = b.addWriteFiles().add("inlined_calls_fixture.c",
+        \\static inline __attribute__((always_inline)) int inlinedByClang(int v) { volatile int twice = v * 2; return twice; }
+        \\int fixtureInC(int v) { return inlinedByClang(v) + inlinedByClang(v + 1); }
+        \\
+    );
+    const inlined_calls_fixture_source = b.addWriteFiles().add("inlined_calls_fixture.zig",
+        \\extern fn fixtureInC(v: c_int) c_int;
+        \\var seen: u32 = 0;
+        \\inline fn doubles(v: u32) u32 {
+        \\    const twice = v *% 2;
+        \\    return twice;
+        \\}
+        \\inline fn addsUp(v: u32) void {
+        \\    seen +%= doubles(v);
+        \\}
+        \\noinline fn standsAlone(v: u32) void {
+        \\    seen +%= v;
+        \\}
+        \\noinline fn first(v: u32) void {
+        \\    addsUp(v);
+        \\    addsUp(v +% 1);
+        \\    standsAlone(v);
+        \\}
+        \\noinline fn second(v: u32) void {
+        \\    addsUp(v);
+        \\    addsUp(v +% 3);
+        \\    standsAlone(v);
+        \\}
+        \\pub fn main() void {
+        \\    first(1);
+        \\    second(2);
+        \\    _ = fixtureInC(3);
+        \\}
+        \\
+    );
+    const inlined_calls_fixtures = b.addOptions();
+    for (platform_build.object_format_fixtures) |format| if (std.mem.eql(u8, format.name, "elf")) {
+        const fixture_target = b.resolveTargetQuery(std.Target.Query.parse(.{ .arch_os_abi = format.target }) catch @panic("fixture target"));
+        for ([_][]const u8{ "self_hosted", "llvm", "stripped" }) |variant| {
+            const fixture = b.addExecutable(.{
+                .name = b.fmt("inlined_calls_fixture_{s}", .{variant}),
+                .use_llvm = std.mem.eql(u8, variant, "llvm"),
+                .root_module = b.createModule(.{
+                    .root_source_file = inlined_calls_fixture_source,
+                    .target = fixture_target,
+                    .optimize = .Debug,
+                    .strip = std.mem.eql(u8, variant, "stripped"),
+                }),
+            });
+            fixture.root_module.addCSourceFile(.{ .file = inlined_calls_fixture_c, .flags = &.{} });
+            inlined_calls_fixtures.addOptionPath(variant, fixture.getEmittedBin());
+        }
+    };
+    const inlined_calls_module = b.createModule(.{
+        .root_source_file = b.path("tools/inlined_calls.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+    });
+    inlined_calls_module.addOptions("inlined_calls_fixtures", inlined_calls_fixtures);
+    const inlined_calls_exe = b.addExecutable(.{ .name = "inlined_calls", .root_module = inlined_calls_module });
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = inlined_calls_module }), "tools-inlined_calls", null).step);
+    const inlined_calls_run = b.addRunArtifact(inlined_calls_exe);
+    inlined_calls_run.has_side_effects = true;
+    inlined_calls_run.setCwd(b.path("."));
+    inlined_calls_run.addPassthruArgs();
+    b.step("inlined-calls", "Count the calls of `inline fn` in a Debug program with its debug information (-- <program>; -- --budget=tools/inlined_calls_budget.txt --lower=<calls> records a lower budget)").dependOn(&inlined_calls_run.step);
+    // A step of its own, not a part of `test`: it needs a program with its debug
+    // information, and a run of the tests builds them without (-Dstrip-tests).
+    const inlined_calls_check = b.step("check-inlined-calls", "Build a Debug crane with its debug information and fail if it has more calls of `inline fn` than tools/inlined_calls_budget.txt allows");
+    if (target.result.ofmt != .elf or optimize != .debug) {
+        inlined_calls_check.dependOn(&b.addFail("check-inlined-calls: it reads a Debug program that has its debug information in itself, as an ELF file does; a release has other calls").step);
+    } else {
+        const counted = if (strip_programs) crane_cli_program.exe(b, &engine, false) else crane_exe;
+        const check = b.addRunArtifact(inlined_calls_exe);
+        check.setName("inlined calls of a Debug crane");
+        check.addPrefixedFileArg("--budget=", b.path("tools/inlined_calls_budget.txt"));
+        check.addArg("--name=crane");
+        check.addFileArg(counted.getEmittedBin());
+        check.expectExitCode(0);
+        inlined_calls_check.dependOn(&check.step);
+    }
 
     // ========================================================================
     // PERFORMANCE: the benchmark suite's runner and /performance/ (tools/perf_bench/)
@@ -8698,6 +8812,34 @@ pub fn build(b: *std.Build) void {
     lint_realm_global_step.dependOn(&lint_realm_global.step);
     lints_step.dependOn(&lint_realm_global.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_realm_global_module }), "tools-lint_realm_global", null).step);
+
+    // ========================================================================
+    // LINT: a new `inline fn` says why it must be one
+    // ========================================================================
+    // A Debug build pays for each call of one, and gains nothing by it
+    // (GitHub #1813). tools/lint_inline.zig counts them for each file of src/
+    // against tools/inline_baseline.txt, which only goes down (`-- --update`;
+    // `-- --list` prints every one). A function that is inline for its speed
+    // alone is `callconv(hot)` (src/base/invariant.zig); one that must be
+    // inline has a line `// inline: <why>` above it.
+    const lint_inline_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_inline.zig"),
+        // Build-time tool: runs on the host, as codegen does.
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const lint_inline_exe = b.addExecutable(.{ .name = "lint_inline", .root_module = lint_inline_module });
+    const lint_inline = b.addRunArtifact(lint_inline_exe);
+    // It reads src/ and the baseline, which the build graph does not track.
+    lint_inline.has_side_effects = true;
+    lint_inline.setCwd(b.path("."));
+    lint_inline.addPassthruArgs();
+    b.step("lint-inline", "Fail when a file of src/ has more `inline fn` than its baseline without a line `// inline: <why>` above (-- --update after making some plain, -- --list to see them)").dependOn(&lint_inline.step);
+    const lint_inline_check = b.addRunArtifact(lint_inline_exe);
+    lint_inline_check.has_side_effects = true;
+    lint_inline_check.setCwd(b.path("."));
+    lints_step.dependOn(&lint_inline_check.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_inline_module }), "tools-lint_inline", null).step);
 
     // ========================================================================
     // LINT: a construction that fails frees its object whole
