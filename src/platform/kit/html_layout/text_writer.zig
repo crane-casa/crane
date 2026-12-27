@@ -1,0 +1,738 @@
+//! The letters of a text, written into a display list with its lines and its shadows (GitHub #717): for the texts of a page (paint.zig), for those of a drawing in it (`platform.LetterWriter`), and for a
+//! canvas's (protocol 6.10 `textGlyphs`). Which letter stands where is the layout's to know (page_text.zig `Drawn`, letters.zig); here each gets its glyph, in the page's font or in the built-in one
+//! that has it, and its marks their places.
+
+const std = @import("std");
+const platform = @import("platform");
+const glyphs = @import("glyphs");
+const invariant = @import("invariant");
+const sorting = @import("sorting");
+const page_text = @import("page_text.zig");
+const text_metrics = @import("text_metrics.zig");
+const TextLine = @import("inline.zig").TextLine;
+
+const dl = platform.display_list;
+const Allocator = std.mem.Allocator;
+const Rect = platform.Rect;
+const Error = error{ OutOfMemory, TooLarge };
+
+pub const Writer = struct {
+    to: *dl.Builder,
+    /// Freed when the list is made.
+    scratch: Allocator,
+    files: *Files,
+    /// Who has the files of the page's fonts (LayoutSource.fontFile).
+    font_file: @FieldType(platform.LayoutSource, "fontFile") = null,
+    font_context: ?*anyopaque = null,
+    /// The fonts of the list, by the page's font that they are.
+    fonts: std.AutoArrayHashMapUnmanaged(*const platform.LayoutFace, ?*const Font) = .empty,
+    /// Those that have the same letters are one, by their masks' key.
+    fonts_by_key: std.AutoArrayHashMapUnmanaged(u64, *const Font) = .empty,
+    built_in: [glyphs.builtin.count]?Font = @splat(null),
+    /// Of one line that goes on under some letters, and of one letter.
+    gaps: std.ArrayList([2]f64) = .empty,
+    outline: glyphs.Outline = .{},
+    /// A font of the list: `index`. A page's own is bolder or leans where the style says so and it has no such letters.
+    const Font = struct { index: u32, file: glyphs.Font, drawing: Drawing };
+
+    /// `text` with its lines and its shadows, as `look` has it.
+    pub fn write(self: *Writer, text: *page_text.Drawn, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
+        const placed = try self.placeLetters(text, font, style, look);
+        try self.linesOf(look, text.lines, placed, font, false);
+        if (look.shadows) |shadows| {
+            var i = look.shadow_count;
+            while (i != 0) {
+                i -= 1;
+                const shadow = &shadows[i];
+                if (shadow.color.alpha == 0) continue;
+                const blurs = shadow.blur > 0;
+                if (blurs) {
+                    const sigma = number(shadow.blur / 2);
+                    try self.to.add(.layer, .{ .bounds = everywhere, .filters = try self.to.filtersOf(&.{.{ .kind = .blur, .numbers = .{ sigma, sigma } ++ @as([18]f32, @splat(0)) }}) });
+                }
+                try self.drawLetters(placed, &.{ .fill = .of(shadow.color) }, .{ .x = shadow.x, .y = shadow.y });
+                if (blurs) try self.to.pop();
+            }
+        }
+        if (look.color.alpha != 0 or look.stroke > 0) try self.drawLetters(placed, &inkOf(look), .{});
+        if (look.emphasis != 0 and look.emphasis_color.alpha != 0) try self.emphasize(placed, font, style, look);
+        // CSS Text Decoration 3 2.1: "line-through ... drawn over text", and the others below it.
+        try self.linesOf(look, text.lines, placed, font, true);
+    }
+
+    /// CSS Text Decoration 4 3: a mark over each letter, or under it, in the middle and outside of what the font takes of the line: half as large as the letter is.
+    ///
+    /// APPROXIMATION: a line whose height leaves no room for them is not higher for them (3.4 has it grow, "as ruby annotations").
+    fn emphasize(self: *Writer, placed: []const Placed, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
+        const mark: u21 = @intCast(@min(look.emphasis, 0x10FFFF));
+        var bytes: [4]u8 = undefined;
+        const shown = bytes[0 .. std.unicode.utf8Encode(mark, &bytes) catch return];
+        var half = font.*;
+        half.size /= 2;
+        half.letter_spacing = 0;
+        half.word_spacing = 0;
+        const row = [1]page_text.Drawn.Letter{.{ .character = mark, .x = 0, .y = 0, .shown = shown, .begins_line = false }};
+        var one_mark: std.ArrayList(Placed) = .empty;
+        try self.placeRow(&row, 0, &half, style, look, &one_mark);
+        if (one_mark.items.len == 0) return;
+        const wide = half.width(shown);
+        const down = if (look.emphasis_under) font.descent() + half.ascent() else -font.ascent() - half.descent();
+        const ink: Ink = .{ .fill = .of(look.emphasis_color) };
+        var run: Run = .{ .writer = self, .ink = &ink };
+        for (placed) |*letter| {
+            if (isPunctuation(letter.character)) continue;
+            const own = if (letter.font) |of_it| of_it.file.advanceOf(letter.id) * letter.size else letter.size;
+            for (one_mark.items) |*each| {
+                var here = each.*;
+                here.line = letter.line;
+                // (It is no character of the text.)
+                here.shown = "";
+                try run.addPlaced(&here, .{ .x = letter.x + (own - wide) / 2, .y = letter.y + down });
+            }
+        }
+        try run.end();
+    }
+
+    /// Those that have no mark: "punctuation characters", but signs that are read as words.
+    fn isPunctuation(character: u21) bool {
+        return switch (character) {
+            '!', '"', '\'', '(', ')', '*', ',', '-', '.', '/', ':', ';', '?', '[', '\\', ']', '_', '{', '}', 0xA1, 0xAB, 0xB7, 0xBB, 0xBF => true,
+            0x2010...0x2027, 0x2030...0x205E, 0x3001...0x3003, 0x3008...0x3011, 0x3014...0x301F, 0xFF01, 0xFF08, 0xFF09, 0xFF0C, 0xFF0E, 0xFF1A, 0xFF1B, 0xFF1F => true,
+            else => false,
+        };
+    }
+
+    /// Where a group's contents are: anywhere.
+    const everywhere: dl.Rect = .of(-1e6, -1e6, 2e6, 2e6);
+
+    /// A letter where it stands.
+    const Placed = struct {
+        /// Null for one of Ahem's, which are squares.
+        font: ?*const Font,
+        drawing: Drawing = .{ .index = 0 },
+        id: u16 = 0,
+        size: f64,
+        x: f64,
+        y: f64,
+        character: u21,
+        shown: []const u8,
+        /// Of the text's lines.
+        line: usize,
+    };
+
+    /// Every letter of the text that somebody has one for.
+    pub fn placeLetters(self: *Writer, text: *page_text.Drawn, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error![]const Placed {
+        var all: std.ArrayList(Placed) = .empty;
+        var row: std.ArrayList(page_text.Drawn.Letter) = .empty;
+        var line: usize = 0;
+        while (true) {
+            const letter = text.next();
+            if (letter == null or letter.?.begins_line) {
+                try self.placeRow(row.items, line, font, style, look, &all);
+                row.clearRetainingCapacity();
+                line = text.line;
+            }
+            try row.append(self.scratch, letter orelse return all.items);
+        }
+    }
+
+    /// The letters of a line, which stand in it as the text has them. Several that a page's font has one for are one (page_fonts.zig `unitsOfWord`, `ofOne`).
+    fn placeRow(self: *Writer, row: []const page_text.Drawn.Letter, line: usize, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook, all: *std.ArrayList(Placed)) Error!void {
+        // Of the letter that marks stand on, with those that do already.
+        var base: ?[4]f64 = null;
+        var i: usize = 0;
+        while (i < row.len) {
+            const first = &row[i];
+            i += 1;
+            const owner: Owner = .of(font.face, first.character);
+            if (owner == .installed and owner.installed.square) {
+                try all.append(self.scratch, .{ .font = null, .size = font.size, .x = first.x, .y = first.y, .character = first.character, .shown = first.shown, .line = line });
+                continue;
+            }
+            const its, var glyph = try self.glyphOf(owner, style, look, first.character) orelse continue;
+            var x = first.x;
+            var shown = first.shown;
+            if (owner == .page) if (joinedOf(owner.page, its, row[i - 1 ..], font.face, glyph)) |joined| {
+                glyph = joined.glyph;
+                // (Where the line runs to the left, the last one is where they begin.)
+                for (row[i..][0 .. joined.count - 1]) |*other| {
+                    x = @min(x, other.x);
+                    shown.len += other.shown.len;
+                }
+                i += joined.count - 1;
+            };
+            const scale: f64 = if (owner == .page) owner.page.scale else 1;
+            var placed: Placed = .{ .font = its.font, .drawing = its.drawing, .id = glyph, .size = font.size * scale, .x = x, .y = first.y, .character = first.character, .shown = shown, .line = line };
+            const stands: Stands = .of(first.character);
+            if (stands == .no) {
+                base = null;
+            } else if (all.items.len != 0 and i > 1 and row[i - 2].shown.ptr + row[i - 2].shown.len == first.shown.ptr) {
+                if (base == null) {
+                    const letter = &all.items[all.items.len - 1];
+                    // (An "i" gives up its dot for what stands over it, and a "j".)
+                    const plain: u21 = switch (letter.character) {
+                        'i' => 0x131,
+                        'j' => 0x237,
+                        else => 0,
+                    };
+                    if (plain != 0 and stands == .above) if (letter.font) |of_it| {
+                        const dotless = of_it.file.glyphOf(plain);
+                        if (dotless != 0) letter.id = dotless;
+                    };
+                    base = try self.boxOf(letter);
+                }
+                if (base) |*box| try self.standOn(box, &placed, stands);
+            }
+            try all.append(self.scratch, placed);
+        }
+    }
+
+    /// Where a mark stands that is a character of its own, "e" and U+0301 for "é" (Unicode's combining classes 230, 220 and 202, and those that go through).
+    const Stands = enum {
+        no,
+        above,
+        below,
+        /// In the middle, as high as its font has it.
+        through,
+
+        fn of(character: u21) Stands {
+            return switch (character) {
+                0x300...0x314, 0x33D...0x344, 0x346, 0x34A...0x34C, 0x350...0x352, 0x357, 0x35B, 0x363...0x36F, 0x1AB0...0x1AB4, 0x1DC0...0x1DC1, 0x20D0...0x20D1, 0x20D6...0x20D7 => .above,
+                0x316...0x319, 0x31C...0x320, 0x323...0x326, 0x329...0x333, 0x339...0x33C, 0x347...0x349, 0x34D...0x34E, 0x353...0x356 => .below,
+                0x327, 0x328, 0x334...0x338, 0x591...0x5C7 => .through,
+                // (Those of the other scripts have a place of their own beside each letter, which only the font knows: they are where it draws them by themselves.)
+                else => .no,
+            };
+        }
+    };
+
+    /// What a letter covers: its left, upper, right and lower edge; null for one with nothing to see.
+    fn boxOf(self: *Writer, letter: *const Placed) Error!?[4]f64 {
+        const font = letter.font orelse return null;
+        self.outline.clear();
+        try font.file.outline(self.scratch, letter.id, number(letter.size), .{ .slant = letter.drawing.slant }, &self.outline);
+        const box = self.outline.bounds() orelse return null;
+        return .{ letter.x + box.least.x, letter.y + box.least.y, letter.x + box.most.x, letter.y + box.most.y };
+    }
+
+    /// Puts `mark` over or under the middle of what is in `base`, which it is a part of then: for a font that says nothing of it, as HarfBuzz does it
+    /// (hb-ot-shape-fallback.cc `position_mark`, read for the rule: a sixteenth of an em between the two, and one that has more stays where it is).
+    ///
+    /// APPROXIMATION: what a font says itself (`GPOS`, `mark`) is not read.
+    fn standOn(self: *Writer, base: *[4]f64, mark: *Placed, stands: Stands) Error!void {
+        const own = try self.boxOf(mark) orelse return;
+        const across = (base[0] + base[2] - own[0] - own[2]) / 2;
+        const gap = mark.size / 16;
+        const down = switch (stands) {
+            .above => @min(0, base[1] - gap - own[3]),
+            .below => @max(0, base[3] + gap - own[1]),
+            else => 0,
+        };
+        mark.x += across;
+        mark.y += down;
+        base.* = .{ base[0], @min(base[1], own[1] + down), base[2], @max(base[3], own[3] + down) };
+    }
+
+    /// The one glyph that `face` has for the first letters of `row` together, whose first one's is `glyph`.
+    fn joinedOf(face: *const platform.LayoutFace, its: Glyph, row: []const page_text.Drawn.Letter, own: *const text_metrics.Face, glyph: u16) ?glyphs.Ligature {
+        if (!face.ligatures and !face.advances.ligatures.are_required or row.len < 2) return null;
+        const file = &its.font.file;
+        if (!file.ligatures.mayBegin(glyph)) return null;
+        var ids: [platform.FontLigatures.most_letters]u16 = undefined;
+        ids[0] = glyph;
+        var count: usize = 1;
+        for (row[1..], row[0 .. row.len - 1]) |*letter, *before| {
+            if (count == ids.len) break;
+            // (A space between them, which nobody draws, or another font.)
+            if (letter.shown.ptr != before.shown.ptr + before.shown.len) break;
+            const owner: Owner = .of(own, letter.character);
+            if (owner != .page or owner.page != face) break;
+            ids[count] = file.glyphOf(letter.character);
+            count += 1;
+        }
+        return file.ligatureOf(ids[0..count]);
+    }
+
+    pub fn drawLetters(self: *Writer, placed: []const Placed, ink: *const Ink, by: platform.Point) Error!void {
+        var run: Run = .{ .writer = self, .ink = ink };
+        for (placed) |*letter| try run.addPlaced(letter, by);
+        try run.end();
+    }
+
+    /// The lines under, over and through the text, on each line of it from its beginning to its end.
+    fn linesOf(self: *Writer, look: *const platform.TextLook, rows: []const TextLine, placed: []const Placed, font: *const text_metrics.Font, through: bool) Error!void {
+        const all = look.lines orelse return;
+        for (all[0..look.line_count]) |*line| {
+            if ((line.where == .through) != through or line.color.alpha == 0) continue;
+            // 2.4: "auto: the user agent chooses an appropriate thickness". A tenth of the letters' size is Blink's (`TextDecorationInfo::ComputeThickness`) and WebKit's
+            // (`computeUnderlineOffset`, a sixteenth more or less); Gecko asks the font, which says much the same for most.
+            const thick = @max(1, if (std.math.isNan(line.thickness)) @floor(@max(1, line.font_size / 10) + 0.25) else line.thickness);
+            var behind: usize = 0;
+            for (rows, 0..) |*row, i| {
+                while (behind < placed.len and placed[behind].line < i) behind += 1;
+                const from = row.left;
+                const until = row.right;
+                if (until <= from) continue;
+                const top = @round(switch (line.where) {
+                    // As far below the baseline as half of it is thick, and a pixel at least.
+                    .under => (row.top + row.baseline) + if (std.math.isNan(line.offset)) @max(1, @ceil(thick / 2)) else line.offset,
+                    .over => (row.top + row.baseline) - font.ascent() - if (line.style == .double) thick else 0,
+                    .through => (row.top + row.baseline) - font.ascent() / 3 - thick / 2,
+                    _ => continue,
+                });
+                // CSS Text Decoration 4 2.8 `text-decoration-skip-ink`: a gap on each side of a letter as wide as the line is thick (Blink's and WebKit's; Gecko has a pixel at least).
+                self.gaps.clearRetainingCapacity();
+                if (!through and look.gaps != .none) {
+                    const high = switch (line.style) {
+                        .double => 3 * thick,
+                        .wavy => 4 * thick,
+                        else => thick,
+                    };
+                    for (placed[behind..]) |*letter| {
+                        if (letter.line != i) break;
+                        if (look.gaps == .letters and isIdeograph(letter.character)) continue;
+                        const gap = try self.crossing(letter, top, top + high) orelse continue;
+                        try self.gaps.append(self.scratch, .{ gap[0] - thick, gap[1] + thick });
+                    }
+                }
+                try self.drawBetween(line, from, until, top, thick);
+            }
+        }
+    }
+
+    /// Those of the scripts whose letters fill their squares: a line under them goes through nearly all.
+    fn isIdeograph(character: u21) bool {
+        return switch (character) {
+            0x2E80...0x9FFF, 0xA960...0xA97F, 0xAC00...0xD7FF, 0xF900...0xFAFF, 0xFF00...0xFFEF, 0x20000...0x3FFFF => true,
+            else => false,
+        };
+    }
+
+    /// From where to where the outline of a letter is between `top` and `bottom`; null where it is not.
+    fn crossing(self: *Writer, letter: *const Placed, top: f64, bottom: f64) Error!?[2]f64 {
+        const font = letter.font orelse return if (letter.y + 0.2 * letter.size > top and letter.y - 0.8 * letter.size < bottom) .{ letter.x, letter.x + letter.size } else null;
+        self.outline.clear();
+        try font.file.outline(self.scratch, letter.id, number(letter.size), .{ .slant = letter.drawing.slant, .embolden = letter.drawing.embolden }, &self.outline);
+        const between = self.outline.between(number(top - @round(letter.y)), number(bottom - @round(letter.y))) orelse return null;
+        return .{ letter.x + between[0], letter.x + between[1] };
+    }
+
+    /// `line` without its gaps.
+    fn drawBetween(self: *Writer, line: *const platform.TextLine, from: f64, until: f64, top: f64, thick: f64) Error!void {
+        const gaps = self.gaps.items;
+        if (gaps.len == 0) return self.draw(line, from, until, top, thick);
+        sorting.unstable([2]f64, gaps, {}, struct {
+            fn before(_: void, a: [2]f64, b: [2]f64) bool {
+                return a[0] < b[0];
+            }
+        }.before);
+        // One of dots, dashes or waves goes on behind a gap as if there were none.
+        const is_even = switch (line.style) {
+            .dotted, .dashed, .wavy => false,
+            else => true,
+        };
+        if (!is_even) try self.to.beginPath();
+        var any = false;
+        var x = from;
+        for (0..gaps.len + 1) |i| {
+            const stop = if (i == gaps.len) until else @min(until, gaps[i][0]);
+            defer if (i < gaps.len) {
+                x = @max(x, gaps[i][1]);
+            };
+            // (Less than a dot between two letters is none.)
+            if (stop - x < @min(1, thick)) continue;
+            any = true;
+            if (is_even) {
+                try self.draw(line, x, stop, top, thick);
+                continue;
+            }
+            const high = 6 * thick;
+            try self.to.moveTo(number(x), number(top - high));
+            for ([3][2]f64{ .{ stop, top - high }, .{ stop, top + high }, .{ x, top + high } }) |corner| try self.to.lineTo(number(corner[0]), number(corner[1]));
+            try self.to.close();
+        }
+        if (is_even) return;
+        const path = try self.to.endPath();
+        if (!any) return;
+        try self.to.add(.clip_path, .{ .path = path });
+        try self.draw(line, from, until, top, thick);
+        try self.to.pop();
+    }
+
+    fn draw(self: *Writer, like: *const platform.TextLine, from: f64, until: f64, top: f64, thick: f64) Error!void {
+        const to = self.to;
+        const paint: dl.Paint = .of(like.color);
+        switch (like.style) {
+            .double => for ([2]f64{ top, top + 2 * thick }) |y| try to.add(.fill_rect, .{ .rect = rectOf(.{ .x = from, .y = y, .width = until - from, .height = thick }), .paint = paint }),
+            .dotted, .dashed => {
+                const is_dotted = like.style == .dotted;
+                try to.beginPath();
+                try to.moveTo(number(from + if (is_dotted) thick / 2 else 0), number(top + thick / 2));
+                try to.lineTo(number(until), number(top + thick / 2));
+                try to.add(.stroke_path, .{
+                    .path = try to.endPath(),
+                    .paint = paint,
+                    .width = number(thick),
+                    .cap = if (is_dotted) .round else .butt,
+                    .dashes = try to.numbersOf(if (is_dotted) &.{ 0, number(2 * thick) } else &.{ number(3 * thick), number(2 * thick) }),
+                });
+            },
+            .wavy => {
+                // A wave is as long as six lines are thick, and as high as three: so it is in Chrome 160. (Of 20 px letters: 6 px; Firefox 162 has 3, Safari 27.3 4, whose waves are
+                // hard to tell from a line at a glance.)
+                const step = 3 * thick;
+                const high = 1.1 * thick;
+                const middle = top + high + thick / 2;
+                try to.beginPath();
+                try to.moveTo(number(from), number(middle));
+                var x = from;
+                var up = false;
+                while (x < until) : (up = !up) {
+                    const y = middle + if (up) -2 * high else 2 * high;
+                    try to.quadTo(.{ .x = number(x + step / 2), .y = number(y) }, .{ .x = number(x + step), .y = number(middle) });
+                    x += step;
+                }
+                const path = try to.endPath();
+                try to.add(.clip_rect, .{ .shape = .{ .rect = rectOf(.{ .x = from, .y = top - 4 * thick, .width = until - from, .height = 12 * thick }) }, .edges = .exact });
+                try to.add(.stroke_path, .{ .path = path, .paint = paint, .width = number(thick) });
+                try to.pop();
+            },
+            else => try to.add(.fill_rect, .{ .rect = rectOf(.{ .x = from, .y = top, .width = until - from, .height = thick }), .paint = paint }),
+        }
+    }
+
+    /// In which font a character is shown that is measured in `face`: one of the page's, or a built-in face of text_metrics.zig.
+    const Owner = union(enum) {
+        page: *const platform.LayoutFace,
+        installed: *const text_metrics.Face,
+
+        fn of(face: *const text_metrics.Face, character: u21) Owner {
+            const fonts = face.page orelse return .{ .installed = face };
+            return switch (fonts.fontOf(character)) {
+                .page => |own| .{ .page = own },
+                .installed => |installed| .{ .installed = installed },
+            };
+        }
+    };
+
+    const Glyph = struct { font: *const Font, drawing: Drawing };
+
+    /// The letter for `character`; null where nobody has one to draw.
+    fn glyphOf(self: *Writer, owner: Owner, style: *const platform.LayoutStyle, look: *const platform.TextLook, character: u21) Error!?struct { Glyph, u16 } {
+        switch (owner) {
+            .page => |face| {
+                const its = try self.pageFont(face) orelse return null;
+                var drawing = its.drawing;
+                if (!look.may_embolden) drawing.embolden = 0;
+                if (!look.may_lean) drawing.slant = 0;
+                return .{ .{ .font = its, .drawing = drawing }, its.file.glyphOf(character) };
+            },
+            .installed => |face| {
+                var drawing = BuiltIn.of(face, style);
+                if (!look.may_embolden) drawing.embolden = 0;
+                if (!look.may_lean) drawing.slant = 0;
+                // (Those of the first one that has it: the layout has its width from the same two then.)
+                for ([3]glyphs.builtin.Face{ drawing.face, .dejavu_sans, .serif }) |one_of_them| {
+                    const its = try self.builtInFont(one_of_them);
+                    const glyph = its.file.glyphOf(character);
+                    if (glyph != 0) return .{ .{ .font = its, .drawing = .{ .index = its.index, .slant = drawing.slant, .embolden = drawing.embolden } }, glyph };
+                }
+                // The frame that a font has for what it has not, so that somebody sees that there is a letter: all three browsers have one.
+                const its = try self.builtInFont(.dejavu_sans);
+                return .{ .{ .font = its, .drawing = .{ .index = its.index } }, 0 };
+            },
+        }
+    }
+
+    /// A font of the list, and what is done to its letters.
+    const Drawing = struct { index: u32, slant: f32 = 0, embolden: f32 = 0 };
+
+    /// Which built-in font has the letters of a face that the layout measures in.
+    const BuiltIn = struct {
+        face: glyphs.builtin.Face,
+        slant: f32 = 0,
+        embolden: f32 = 0,
+
+        fn of(face: *const text_metrics.Face, style: *const platform.LayoutStyle) BuiltIn {
+            const own: glyphs.builtin.Face = for (installed) |pair| {
+                if (pair[0] == face) break pair[1];
+            } else .serif;
+            // 14 degrees (CSS Fonts 4 2.4: "a default oblique angle").
+            const lean = 0.25;
+            // (The two for code have no bold ones here, and neither they nor DejaVu's have any that lean.)
+            const leans = switch (own) {
+                .serif_italic, .serif_bold_italic, .sans_italic, .sans_bold_italic => true,
+                else => false,
+            };
+            return .{
+                .face = own,
+                .slant = if (style.font_italic and !leans) lean else 0,
+                .embolden = if (text_metrics.Cut.isBold(style.font_weight) and (own == .mono or own == .dejavu_sans_mono)) bolder else 0,
+            };
+        }
+
+        /// How much wider a letter is made on each side, in em: Skia's outline is a 24th of it wider in all at the size of a text.
+        const bolder = 1.0 / 48.0;
+
+        const installed = [_]struct { *const text_metrics.Face, glyphs.builtin.Face }{
+            .{ &text_metrics.liberation_serif, .serif },
+            .{ &text_metrics.liberation_serif_bold, .serif_bold },
+            .{ &text_metrics.liberation_serif_italic, .serif_italic },
+            .{ &text_metrics.liberation_serif_bold_italic, .serif_bold_italic },
+            .{ &text_metrics.liberation_sans, .sans },
+            .{ &text_metrics.liberation_sans_bold, .sans_bold },
+            .{ &text_metrics.liberation_sans_italic, .sans_italic },
+            .{ &text_metrics.liberation_sans_bold_italic, .sans_bold_italic },
+            .{ &text_metrics.liberation_mono, .mono },
+            .{ &text_metrics.dejavu_serif, .dejavu_serif },
+            .{ &text_metrics.dejavu_serif_bold, .dejavu_serif_bold },
+            .{ &text_metrics.dejavu_sans, .dejavu_sans },
+            .{ &text_metrics.dejavu_sans_bold, .dejavu_sans_bold },
+            .{ &text_metrics.dejavu_sans_mono, .dejavu_sans_mono },
+        };
+    };
+
+    fn builtInFont(self: *Writer, face: glyphs.builtin.Face) Error!*const Font {
+        const own = &self.built_in[@backingInt(face)];
+        if (own.*) |*font| return font;
+        const data = try self.files.of(face);
+        const file = glyphs.Font.open(self.scratch, data, 0, &.{}) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // (They are Crane's own.)
+            error.BadFont => invariant.fail(@src(), "a built-in font does not open"),
+        };
+        const index = try self.to.font(.{ .data = data, .key = 1 + @as(u64, @backingInt(face)) }, &.{});
+        own.* = .{ .index = index, .file = file, .drawing = .{ .index = index } };
+        return &own.*.?;
+    }
+
+    /// The page's font as the list has it, which it has once for each place on its axes; null for one whose letters nobody can draw.
+    fn pageFont(self: *Writer, face: *const platform.LayoutFace) Error!?*const Font {
+        const entry = try self.fonts.getOrPut(self.scratch, face);
+        if (entry.found_existing) return entry.value_ptr.*;
+        entry.value_ptr.* = null;
+        const ask_file = self.font_file orelse return null;
+        var file: platform.FontFile = .{ .data = "" };
+        if (!ask_file(self.font_context, face.font, &file)) return null;
+        const axes = try self.axesOf(&face.axes);
+        const own = glyphs.Font.open(self.scratch, file.data, file.face, axes) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.BadFont => return null,
+        };
+        const is_moved = !own.place.isOwn();
+        const key = if (is_moved) std.hash.Wyhash.hash(file.key, std.mem.sliceAsBytes(own.place.at[0..own.place.count])) | 1 << 63 else file.key;
+        // (The axis has made them so where the font has it.)
+        const drawing: Drawing = .{
+            .index = undefined,
+            .embolden = if (face.wants_bold and !(face.axes.weight >= 600 and own.hasAxis("wght"))) BuiltIn.bolder else 0,
+            .slant = if (face.wants_lean != 0 and !own.hasAxis("slnt") and !own.hasAxis("ital")) number(@tan(std.math.degreesToRadians(face.wants_lean))) else 0,
+        };
+        const font = try self.scratch.create(Font);
+        font.* = .{ .index = 0, .file = own, .drawing = drawing };
+        const same = try self.fonts_by_key.getOrPut(self.scratch, key);
+        if (same.found_existing) font.index = same.value_ptr.*.index else {
+            same.value_ptr.* = font;
+            font.index = try self.to.font(.{ .data = file.data, .face = file.face, .key = key }, if (is_moved) axes else &.{});
+        }
+        font.drawing.index = font.index;
+        self.fonts.getPtr(face).?.* = font;
+        return font;
+    }
+
+    /// The settings by the axes' names, as kit/sfnt/variation.zig `placeOf` has them.
+    fn axesOf(self: *const Writer, axes: *const platform.FontAxes) Error![]const dl.Axis {
+        var all: std.ArrayList(dl.Axis) = .empty;
+        try all.appendSlice(self.scratch, &.{
+            .{ .tag = "wght".*, .value = axes.weight },
+            .{ .tag = "wdth".*, .value = axes.width },
+            .{ .tag = "slnt".*, .value = -axes.slant },
+            .{ .tag = "ital".*, .value = if (axes.italic) 1 else 0 },
+        });
+        if (axes.size) |size| try all.append(self.scratch, .{ .tag = "opsz".*, .value = size });
+        for (axes.settings) |setting| try all.append(self.scratch, .{ .tag = std.mem.toBytes(std.mem.nativeToBig(u32, setting.tag)), .value = setting.value });
+        return all.items;
+    }
+
+    /// Protocol 6.9 textGlyphs: the letters of one line that begins at 0, 0, filled, or their edge.
+    pub fn oneLine(self: *Writer, style: *const platform.LayoutStyle, text: []const u8, paint: dl.Paint, outline: f32) Error!void {
+        // Its white space is as it is to be shown (letters.zig `ink`).
+        var own = style.*;
+        own.white_space_collapse = .preserve;
+        own.text_wrap_mode = .nowrap;
+        const font: text_metrics.Font = .of(&own);
+        var letters: page_text.Drawn = try .written(text, &own, 0, 0, self.scratch);
+        const ink: Ink = if (outline > 0) .{ .fill = .of(.{ .alpha = 0 }), .stroke = paint, .stroke_width = outline } else .{ .fill = paint };
+        try self.drawLetters(try self.placeLetters(&letters, &font, &own, &.{}), &ink, .{});
+    }
+
+    /// `platform.LetterWriter`, for a drawing in the page.
+    pub fn writeLetters(context: *anyopaque, style: *const platform.LayoutStyle, all: [*]const platform.LetterWriter.PlacedLetter, count: u32, ink: *const Ink) callconv(.c) bool {
+        const self: *Writer = @ptrCast(@alignCast(context));
+        self.writeEach(style, all[0..count], ink) catch return false;
+        return true;
+    }
+
+    fn writeEach(self: *Writer, style: *const platform.LayoutStyle, all: []const platform.LetterWriter.PlacedLetter, ink: *const Ink) Error!void {
+        const font: text_metrics.Font = .of(style);
+        var run: Run = .{ .writer = self, .ink = ink };
+        for (all) |*letter| {
+            const shown = letter.text.slice();
+            const turns = letter.turn != 0;
+            if (turns) {
+                try run.end();
+                try self.to.add(.transform, turnedAt(letter));
+            }
+            const x = if (turns) 0 else letter.x;
+            const y = if (turns) 0 else letter.y;
+            var at: usize = 0;
+            var width: f64 = 0;
+            while (at < shown.len) {
+                const from = at;
+                const character = text_metrics.decoded(shown, &at);
+                // (A mark stands where the letter before it ends.)
+                const row = [1]page_text.Drawn.Letter{.{ .character = character, .x = x + width, .y = y, .shown = shown[from..at], .begins_line = false }};
+                width += font.width(shown[from..at]);
+                var placed: std.ArrayList(Placed) = .empty;
+                try self.placeRow(&row, 0, &font, style, &.{}, &placed);
+                for (placed.items) |*one_of_them| try run.addPlaced(one_of_them, .{});
+            }
+            if (turns) {
+                try run.end();
+                try self.to.pop();
+            }
+        }
+        try run.end();
+    }
+
+    fn turnedAt(letter: *const platform.LetterWriter.PlacedLetter) dl.Matrix {
+        const way = std.math.degreesToRadians(letter.turn);
+        const c = number(@cos(way));
+        const s = number(@sin(way));
+        return .{ .a = c, .b = s, .c = -s, .d = c, .e = number(letter.x), .f = number(letter.y) };
+    }
+
+    const Ink = platform.LetterWriter.Ink;
+
+    fn inkOf(look: *const platform.TextLook) Ink {
+        return .{ .fill = .of(look.color), .stroke_width = look.stroke, .stroke = .of(look.stroke_color) };
+    }
+
+    /// Letters beside one another that are one command: of one font, on one line.
+    const Run = struct {
+        writer: *Writer,
+        ink: *const Ink,
+        size: f64 = 0,
+        line: usize = 0,
+        font: Drawing = .{ .index = 0 },
+        letters: std.ArrayList(dl.Builder.Glyph) = .empty,
+        text: std.ArrayList(u8) = .empty,
+
+        fn addPlaced(self: *Run, letter: *const Placed, by: platform.Point) Error!void {
+            const x = letter.x + by.x;
+            const y = letter.y + by.y;
+            if (letter.font != null) return self.add(letter, .{ .id = letter.id, .x = number(x), .y = number(y) });
+            try self.end();
+            if (self.ink.fill.color.alpha == 0) return;
+            try self.writer.to.add(.fill_rect, .{ .rect = rectOf(.{ .x = x, .y = y - 0.8 * letter.size, .width = letter.size, .height = letter.size }), .paint = self.ink.fill });
+        }
+
+        fn add(self: *Run, letter: *const Placed, glyph: dl.Builder.Glyph) Error!void {
+            if (self.letters.items.len != 0 and (!std.meta.eql(letter.drawing, self.font) or letter.size != self.size or letter.line != self.line)) try self.end();
+            self.font = letter.drawing;
+            self.size = letter.size;
+            self.line = letter.line;
+            var own = glyph;
+            own.text = @intCast(self.text.items.len);
+            try self.letters.append(self.writer.scratch, own);
+            try self.text.appendSlice(self.writer.scratch, letter.shown);
+        }
+
+        fn end(self: *Run) Error!void {
+            defer {
+                self.letters.clearRetainingCapacity();
+                self.text.clearRetainingCapacity();
+            }
+            if (self.letters.items.len == 0) return;
+            const to = self.writer.to;
+            const run: dl.GlyphRun = .{
+                .font = self.font.index,
+                .slant = self.font.slant,
+                .embolden = self.font.embolden,
+                .size = number(self.size),
+                .glyphs = try to.glyphsOf(self.letters.items),
+                .text = try to.textOf(self.text.items),
+                .paint = self.ink.fill,
+            };
+            var edge = run;
+            edge.outline = number(self.ink.stroke_width);
+            edge.paint = self.ink.stroke;
+            const has_edge = edge.outline > 0 and edge.paint.color.alpha != 0;
+            if (has_edge and self.ink.stroke_first) try to.add(.glyphs, edge);
+            if (run.paint.color.alpha != 0) try to.add(.glyphs, run);
+            if (has_edge and !self.ink.stroke_first) try to.add(.glyphs, edge);
+        }
+    };
+};
+
+/// The built-in fonts as they are drawn from, each unpacked when it is asked for first: a Browser's, for as long as it is there (a list has slices of them).
+///
+/// A canvas in a worker writes its letters while the page is painted, so two threads may ask for one: the first that has it unpacked puts it there.
+pub const Files = struct {
+    allocator: Allocator,
+    each: [glyphs.builtin.count]std.atomic.Value(?*const []const u8) = @splat(.init(null)),
+
+    pub fn deinit(self: *Files) void {
+        for (&self.each) |*file| if (file.raw) |data| self.free(data);
+    }
+
+    fn free(self: *Files, data: *const []const u8) void {
+        self.allocator.free(data.*);
+        self.allocator.destroy(data);
+    }
+
+    fn of(self: *Files, face: glyphs.builtin.Face) Allocator.Error![]const u8 {
+        const place = &self.each[@backingInt(face)];
+        if (place.load(.acquire)) |data| return data.*;
+        const made = try self.allocator.create([]const u8);
+        errdefer self.allocator.destroy(made);
+        made.* = try glyphs.builtin.data(self.allocator, face);
+        const other = place.cmpxchgStrong(null, made, .acq_rel, .acquire) orelse return made.*;
+        self.free(made);
+        return other.?.*;
+    }
+};
+/// A number that a list may have: none that is infinite.
+pub fn number(n: f64) f32 {
+    return @floatCast(std.math.clamp(if (std.math.isNan(n)) 0 else n, -1e9, 1e9));
+}
+
+pub fn rectOf(rect: Rect) dl.Rect {
+    return .of(number(rect.x), number(rect.y), number(@max(0, rect.width)), number(@max(0, rect.height)));
+}
+
+test "the letters of a canvas's text stand where its measure has them, filled or as a line around them" {
+    const allocator = std.testing.allocator;
+    var files: Files = .{ .allocator = allocator };
+    defer files.deinit();
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    var to: dl.Builder = .init(allocator);
+    defer to.deinit();
+    var style: platform.LayoutStyle = .{ .font_size = 2048, .font_generic = .sans_serif, .letter_spacing = 10, .word_spacing = 100 };
+    const red: dl.Paint = .of(.hex(0xff0000));
+    var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .files = &files };
+    try writer.oneLine(&style, "AV  g", red, 0);
+    try writer.oneLine(&style, "A", red, 3);
+    try writer.oneLine(&style, " ", red, 0);
+    var made = try to.finish(.{ .x = 1, .y = 1 });
+    defer made.deinit();
+    const runs = made.list.tables.glyphs;
+    try std.testing.expectEqual(2, runs.len);
+    // Liberation Sans: an A and a V are 1366 wide each, and 152 nearer together; a space is 569, and here both are kept.
+    const places = dl.some(made.list.tables.glyph_places, runs[0].glyphs);
+    for ([_]f32{ 0, 1366 - 152 + 10, 2 * 1366 - 152 + 20 + 2 * (569 + 110) }, places) |x, place| try std.testing.expectEqual(dl.Point{ .x = x }, place);
+    try std.testing.expectEqual(@import("letters.zig").ink(&style, "AV  g").width, places[2].x + 1139 + 10);
+    try std.testing.expectEqualStrings("AVg", made.list.textOf(runs[0].text));
+    try std.testing.expectEqual([2]f32{ 0, 3 }, [2]f32{ runs[0].outline, runs[1].outline });
+    for (runs) |*run| try std.testing.expectEqual(red, run.paint);
+}
