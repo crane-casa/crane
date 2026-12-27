@@ -222,12 +222,15 @@ pub fn inheritedPageChannel() Error!PageChannel {
     // base/posix/unix_domain_socket.cc and process/launch_posix.cc, CloseSuperfluousFds.)
     if (is_linux) closeFrom(channel_descriptor + 1);
     if (is_linux) standBeforeTheBrowser();
-    // The terminal's Ctrl-C is sent to the browser and to every process it
-    // started, and it is the browser's to answer: it ends its pages in their
-    // order. Chrome's child processes ignore it for the same reason.
+    // Who asks for the end asks all of the browser's processes at once: a terminal at Ctrl-C and
+    // when it goes away, a service manager with SIGTERM (systemd's KillMode=control-group,
+    // its default). It is the browser's to answer: it ends its pages in their order, and what
+    // they write in `pagehide` is kept. Chrome's child processes ignore SIGINT and SIGHUP and
+    // Firefox's SIGINT, and end by SIGTERM (160.0.8195.19 and 162.0, /proc/<pid>/status); Safari's are
+    // the system's own. SIGKILL ends one page.
     var ignore: c.Sigaction = std.mem.zeroes(c.Sigaction);
     ignore.handler = .{ .handler = c.SIG.IGN };
-    for ([_]c.SIG{ .INT, .QUIT, .HUP, .PIPE }) |signal| _ = c.sigaction(signal, &ignore, null);
+    for ([_]c.SIG{ .INT, .QUIT, .HUP, .TERM, .PIPE }) |signal| _ = c.sigaction(signal, &ignore, null);
     return .{ .handle = channel_descriptor };
 }
 

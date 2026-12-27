@@ -2211,11 +2211,6 @@ pub fn firstWindow(options: *const Options) devtools.ServerOptions.Window {
 /// has no page, and is a DevTools client of its own pages (dump_client.zig).
 fn runDumpOfProcesses(allocator: std.mem.Allocator, program: []const u8, options: Options, out: *std.Io.Writer, err_out: *std.Io.Writer) !u8 {
     const dump_client = @import("dump_client.zig");
-    if (dump_client.missing(&options)) |name| {
-        try err_out.print("{s}: {s}: not with --process-per-tab yet\n", .{ program, name });
-        try err_out.flush();
-        return 2;
-    }
     var proxy_rules = try chromeProxyRules(allocator, options);
     defer if (proxy_rules) |*rules| rules.deinit();
     const default_profile = defaultProfile(allocator, options) catch |err| return couldNotStart(allocator, program, options, err, err_out);
@@ -2234,7 +2229,7 @@ fn runDumpOfProcesses(allocator: std.mem.Allocator, program: []const u8, options
 
 /// Whether `mime_type` (a Content-Type value) is text/markdown: its
 /// essence, ASCII case-insensitive.
-fn isMarkdownType(mime_type: []const u8) bool {
+pub fn isMarkdownType(mime_type: []const u8) bool {
     const essence = std.mem.trim(u8, mime_type[0 .. std.mem.indexOfScalar(u8, mime_type, ';') orelse mime_type.len], " \t");
     return std.ascii.eqlIgnoreCase(essence, "text/markdown");
 }
@@ -2298,10 +2293,12 @@ fn loadMarkdownAlternates(allocator: std.mem.Allocator, browser: *Browser, progr
         if (text) |markdown| {
             page.markdown = markdown;
             page.markdown_source = .alternate;
-        } else {
-            try err_out.print("{s}: {s}: --html-markdown-alternate: {s} did not load as text/markdown or text/plain; the page is converted\n", .{ program, page.requested, alternate.requested });
-        }
+        } else try writeAlternateFailure(err_out, program, page.requested, alternate.requested);
     }
+}
+
+pub fn writeAlternateFailure(err_out: *std.Io.Writer, program: []const u8, requested: []const u8, alternate: []const u8) !void {
+    try err_out.print("{s}: {s}: --html-markdown-alternate: {s} did not load as text/markdown or text/plain; the page is converted\n", .{ program, requested, alternate });
 }
 
 /// The HTML engine's request for `format`, from the command line.
@@ -2319,7 +2316,7 @@ fn dumpRequest(options: *const Options, format: DumpFormat) browser_mod.page_dum
 /// attachment) has no HTML document for `format` (html, links): stderr says
 /// so, and true. A text/markdown answer that committed a text document has
 /// one, and is dumped as any document.
-fn noDocumentFor(err_out: *std.Io.Writer, program: []const u8, page: *const DumpPage, format: DumpFormat) !bool {
+pub fn noDocumentFor(err_out: *std.Io.Writer, program: []const u8, page: anytype, format: DumpFormat) !bool {
     if (!page.handed_off or format == .markdown) return false;
     try err_out.print("{s}: {s}: the server answered text/markdown: no HTML document for --html-dump={t}\n", .{ program, page.requested, format });
     return true;
