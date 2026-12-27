@@ -67,7 +67,8 @@ pub noinline fn widths(ctx: *block.Context, index: Index) Allocator.Error!block.
     const before = .{ ctx.known, ctx.placing, ctx.beside, ctx.across, ctx.measuring, ctx.unfinished };
     defer ctx.known, ctx.placing, ctx.beside, ctx.across, ctx.measuring, ctx.unfinished = before;
     const style = tree.get(index).style;
-    const line = block.definiteHeight(ctx, index) orelse held: {
+    const known_line = block.definiteHeight(ctx, index);
+    const line = known_line orelse held: {
         const parent = tree.get(index).parent;
         // (Its own layout asks in what it was offered, and so is as wide as the line that it has then.
         // A cell is asked before its row has a height.)
@@ -81,7 +82,13 @@ pub noinline fn widths(ctx: *block.Context, index: Index) Allocator.Error!block.
         _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = null }, .normal);
         tree.itemOf(own).?.across = .{ .available_width = 0, .height = line, .width = tree.get(own).height };
     }
-    const width = tree.itemOf(own).?.across.width;
+    var width = tree.itemOf(own).?.across.width;
+    // (A ratio makes the width of the lines' length, and that is by what is in them: CSS Sizing 4 5.1. Of a height that is known it is made elsewhere.)
+    if (style.aspect_ratio > 0 and known_line == null) {
+        const pad = style_mod.paddings(style, 0);
+        const by_ratio = block.ratioWidth(style, line, style_mod.sizingExtra(style, pad, style.border, true), style_mod.sizingExtra(style, pad, style.border, false));
+        width = if (block.hasRatioMinimum(style)) @max(by_ratio, width) else by_ratio;
+    }
     if (is_current) {
         // (All of it, whoever is only measured now. It answers so itself where nothing was laid out.)
         ctx.measuring = false;

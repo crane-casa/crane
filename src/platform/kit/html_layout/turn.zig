@@ -201,6 +201,8 @@ pub fn inside(own: *const LayoutStyle, space: Turn, role: box_tree.HtmlRole) Lay
         out.border = turned.border;
         out.border_hidden = turned.border_hidden;
         out.padding = turned.padding;
+        // (A table with a width of its own may go by that alone, `table-layout: fixed`.)
+        if (own.display.inner == .table) out.width = turned.width;
     }
     out.display.inner = if (own.display.box == .normal and own.display.inner != .flow) own.display.inner else .flow_root;
     out.space = @bitCast(space);

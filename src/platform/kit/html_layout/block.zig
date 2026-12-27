@@ -688,7 +688,7 @@ pub fn ratioWidth(style: *const LayoutStyle, height: f64, extra_h: f64, extra_v:
 /// automatic minimum size in the ratio-dependent axis of a box with a preferred
 /// aspect ratio that is neither a replaced element nor a scroll container is its
 /// min-content size").
-fn hasRatioMinimum(style: *const LayoutStyle) bool {
+pub fn hasRatioMinimum(style: *const LayoutStyle) bool {
     return style.min_width.kind == .auto and !style_mod.scrolls(style.overflow_x);
 }
 

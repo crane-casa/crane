@@ -2801,13 +2801,13 @@ pub const Builder = struct {
     }
 
     /// Whether what is in a box has a space of its own there, whose style in the space that it is in is `style`. (A writing mode is no matter of the rows
-    /// and the columns of a table, CSS Writing Modes 4 3.2. TODO: a list box, what a drawing shows, and a button of an `<input>` have their contents by the
+    /// and the columns of a table, CSS Writing Modes 4 3.2. TODO: a list box, a customizable select and what a drawing shows have their contents by the
     /// lines around them still.)
     pub fn turnsInside(style: *const LayoutStyle, role: HtmlRole, replaced: Replaced) bool {
         if (style.writing_mode == .horizontal_tb or replaced != .no) return false;
         switch (role) {
-            .other, .root, .body, .table, .cell, .button, .fieldset, .legend => {},
-            .column, .input_button, .drawing, .word_break, .frameset, .foreign_object, .alternative, .list_box, .option, .drawn_option, .option_group, .group_label, .turned => return false,
+            .other, .root, .body, .table, .cell, .button, .input_button, .alternative, .fieldset, .legend => {},
+            .column, .drawing, .word_break, .frameset, .foreign_object, .list_box, .option, .drawn_option, .option_group, .group_label, .turned => return false,
         }
         if (style.base_select) return false;
         return style.display.box != .internal or style.display.internal == .table_cell or style.display.internal == .table_caption;
@@ -2817,7 +2817,9 @@ pub const Builder = struct {
     pub fn insideStyle(box: *const Box, style: *const LayoutStyle) LayoutStyle {
         var value = turn_mod.inside(style, Turn.of(box.style.writing_mode).within(@bitCast(box.style.space)), box.html_role);
         // (A button has its contents in its middle, HTML 15.5.3: here that is across.)
-        if (box.html_role == .button and value.display.inner == .flow_root) value.align_content = .{ .position = .center };
+        if (box.html_role == .input_button or (box.html_role == .button and value.display.inner == .flow_root)) value.align_content = .{ .position = .center };
+        // (One that says nothing is as high as a line all the same.)
+        if (box.html_role == .input_button) value.line_if_empty = true;
         return value;
     }
 
@@ -3173,9 +3175,9 @@ pub const Builder = struct {
         }
         if (self.tree.get(index).more.waits) return index;
         if (self.tree.skips(style) or self.tree.get(index).isBarren()) return index;
-        if (role == .alternative) try self.signIn(index, style);
         const turns = turnsInside(style, role, replaced);
-        if (turns) _ = try self.turnedInside(index, own_style);
+        const holder = if (turns) try self.turnedInside(index, own_style) else index;
+        if (role == .alternative) try self.signIn(holder, self.tree.get(holder).style);
         if (node_kind != .element or role == .input_button or role == .alternative) {
             try self.write(index);
             return index;
