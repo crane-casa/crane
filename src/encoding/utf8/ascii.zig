@@ -9,8 +9,9 @@ pub fn countAsciiPrefix(bytes: []const u8) usize {
     const Lanes = @Vector(16, u8);
     var i: usize = 0;
     while (bytes.len - i >= 64) : (i += 64) {
-        const four: [4]Lanes = @bitCast(bytes.ptr[i..][0..64].*);
-        if (!allAscii(four[0] | four[1] | four[2] | four[3])) break;
+        const at = bytes.ptr[i..];
+        const a: Lanes, const b: Lanes, const c: Lanes, const d: Lanes = .{ at[0..16].*, at[16..32].*, at[32..48].*, at[48..64].* };
+        if (!allAscii(a | b | c | d)) break;
     }
     while (bytes.len - i >= 16) : (i += 16) {
         const lanes: Lanes = bytes.ptr[i..][0..16].*;

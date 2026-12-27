@@ -374,6 +374,9 @@ pub const Decoder = struct {
     /// text_codec_latin1.cc, and goes byte by byte in the others, as WebKit
     /// does: TextCodecSingleByte.cpp has a FIXME for it.)
     fn decodeByRuns(self: *Decoder, steps: DecodeToUtf8Fn, input: []const u8, output: []u8, is_last: bool) streaming.DecodeToUtf8Result {
+        // No room for any character that may come: decodeToUtf8Fallback goes
+        // nowhere then, and the others know what to do.
+        if (output.len < 3) return steps(self, input, output, is_last);
         var in_pos: usize = 0;
         var out_pos: usize = 0;
         while (true) {

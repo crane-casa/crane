@@ -137,8 +137,10 @@ test "ASCII is not decoded byte by byte, whatever comes between" {
             // One in the first bytes, or some in all of it: two bytes that are a character in each of these.
             for (0..others) |i| bytes[i * (size / 256) ..][100..102].* = "\u{e9}".*;
             const count = try instruction_count.ofThisThread(decodeOnce, .{ bytes, of });
-            std.debug.print("{s}, {d} characters that are not ASCII: {d} instructions for 100 bytes\n", .{ of.name, others, count * 100 / size });
-            try testing.expect(count < instruction_count.budget(12 * size));
+            for (0..size / 2) |i| bytes[2 * i ..][0..2].* = "\u{e9}".*;
+            const without_ascii = try instruction_count.ofThisThread(decodeOnce, .{ bytes, of });
+            std.debug.print("{s}, {d} characters that are not ASCII: {d} instructions for 100 bytes, where all are not {d}\n", .{ of.name, others, count * 100 / size, without_ascii * 100 / size });
+            try testing.expect(count < without_ascii / 4);
         }
     }
 }
