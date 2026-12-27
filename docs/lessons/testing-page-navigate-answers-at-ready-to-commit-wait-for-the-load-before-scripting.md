@@ -10,3 +10,5 @@
 **Fix**: Enable Page on the page session, drop any queued Page.loadEventFired, navigate, and await the next Page.loadEventFired before scripting the page (tests/devtools/cdp3_browser_fetch_pages_test.zig `navigateAndLoad`, `navigateHeld`).
 
 **Takeaway**: **A CDP command's answer is not the state change it asked for: Page.navigate's answer means "about to commit", so wait for the new document's own event before touching it.**
+
+**Again, 2026-12-26** (GitHub #1869): it holds for what the test lets loose after the answer, too. A test had one frame's Back wait for its page, gave another frame an address, and let the Back's page go once Page.navigate was answered. It took the address's page for shown by then. On a host that was out of memory the tab's thread stood still right behind its answer, the Back's page came in first, and the history had two entries for three: right for that order, and the test had meant the other. Two tests now, each of which says which page comes first: one waits for the address's Page.frameNavigated, and in the other the site holds both pages.
