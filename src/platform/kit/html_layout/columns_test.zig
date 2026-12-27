@@ -8842,6 +8842,27 @@ test "how large a box in columns says that it is, and how far it can be scrolled
             ,
             .wanted = "m=300,50,200,50,0,0,200,50 | r=100,110,100,30,0,0,100,30 | p=10,110,10,110,0,0,210,50",
         },
+        .{
+            .what = "the columns are full where a box is met that they do not hold: there is no other column for it",
+            .page =
+            \\<div t=m style="columns:2;column-gap:0;column-fill:auto;overflow:hidden;width:100px;height:20px"><div style="height:20px"></div><div style="height:20px"></div><div t=p style="position:absolute;left:0;top:0;width:5px;height:5px"></div></div>
+            ,
+            .wanted = "m=100,20,100,20,0,0,100,20",
+        },
+        .{
+            .what = "nor where it stays where it was met",
+            .page =
+            \\<div t=m style="columns:2;column-gap:0;column-fill:auto;overflow:hidden;width:100px;height:20px"><div style="height:20px"></div><div style="height:20px"></div><div t=p style="position:absolute;width:5px;height:5px"></div></div>
+            ,
+            .wanted = "m=100,20,100,20,0,0,100,20",
+        },
+        .{
+            .what = "nor below a break that is asked for (Chrome 160 has a column with nothing in it there: 150)",
+            .page =
+            \\<div t=m style="columns:2;column-gap:0;column-fill:auto;overflow:hidden;width:100px;height:20px"><div style="height:20px"></div><div style="height:20px;break-after:column"></div><div t=p style="position:absolute;left:0;top:0;width:5px;height:5px"></div></div>
+            ,
+            .wanted = "m=100,20,100,20,0,0,100,20",
+        },
     }) |row| {
         var page = try test_page.Page.init(row.page, "line-height:20px");
         defer page.deinit();
