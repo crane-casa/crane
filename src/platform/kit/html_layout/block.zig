@@ -381,6 +381,19 @@ pub const FloatContext = struct {
 
     const Looked = if (counts_floats) usize else void;
 
+    /// There are none, whatever was here: as `.{}`, but for what else is in `before_waiting` than its lists, which nobody reads before one waits.
+    fn makeEmpty(self: *FloatContext) void {
+        self.left = .{};
+        self.right = .{};
+        self.count = 0;
+        self.last_top = -std.math.inf(f64);
+        self.waiting = .empty;
+        self.waiting_at = 0;
+        self.before_waiting.left.stretches = .empty;
+        self.before_waiting.right.stretches = .empty;
+        if (counts_floats) self.looked = 0;
+    }
+
     pub const Side = enum { left, right };
 
     /// A float's margin box, and the edges of its containing block.
@@ -908,16 +921,29 @@ pub fn relativeOffset(tree: *const Tree, index: Index, width: f64, height: ?f64)
 
 /// Lay out block-level (or atomic) box `index` in `available`: its used
 /// width, margins, borders, paddings, its contents and its height.
+///
+/// (Of it this has the declaration of what a layout keeps, and nothing else: ReleaseSafe fills
+/// what is `undefined` where it is declared, 584 bytes for each box here, and `begin` says all of
+/// it. So this declaration alone is without runtime safety there, which is lexical: `layoutWith`,
+/// `inline` for the stack, keeps every check, as src/html/inner_text.zig has it.)
 pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode: WidthMode) Allocator.Error!Result {
-    if (try isCurrent(ctx, index, &available, mode)) return ctx.tree.get(index).result();
+    @setRuntimeSafety(fills_undefined);
     var level: Midway = undefined;
+    return layoutWith(&level, ctx, index, available, mode);
+}
+
+/// A Debug build fills what is declared `undefined`, so that a test finds what nobody has said.
+const fills_undefined = builtin.mode == .debug;
+
+inline fn layoutWith(level: *Midway, ctx: *Context, index: Index, available: Available, mode: WidthMode) Allocator.Error!Result {
+    if (try isCurrent(ctx, index, &available, mode)) return ctx.tree.get(index).result();
     try level.begin(ctx, index, &available, mode);
     defer level.end(ctx, index);
     switch (level.contents) {
         .none => {},
         .inline_level => try level.layoutLines(ctx, index),
         .blocks => level.flow = try layoutBlockChildren(ctx, index, &level.child_available, level.top_separated, &level.result.top),
-        else => try layoutInside(ctx, index, &level, &available),
+        else => try layoutInside(ctx, index, level, &available),
     }
     return level.finish(ctx, index, &available, mode);
 }
@@ -1335,7 +1361,7 @@ pub const Midway = struct {
             .clamp = if (shares) available.clamp else null,
         };
 
-        level.own_floats = .{};
+        level.own_floats.makeEmpty();
         level.result = .{ .top = Strut.of(box.margin[top]), .bottom = Strut.of(box.margin[bottom]) };
         const top_separated = bfc or border[top] > 0 or box.padding[top] > 0 or box.replaced != .no;
         const bottom_separated = bfc or border[bottom] > 0 or box.padding[bottom] > 0 or specified_height != null or box.replaced != .no;
@@ -2059,7 +2085,13 @@ pub fn endsOnEdge(tree: *const Tree, index: Index) bool {
 /// top strut joins `parent_top` and the child sits at the content box's
 /// top. (`available` learns where that is: `follow`.)
 fn layoutBlockChildren(ctx: *Context, index: Index, available: *Available, top_separated: bool, parent_top: *Strut) Allocator.Error!FlowResult {
+    // (The declaration alone, as in `layoutBlockLevel`: 264 bytes that `begin` says right away.)
+    @setRuntimeSafety(fills_undefined);
     var children: Children = undefined;
+    return layoutChildrenWith(&children, ctx, index, available, top_separated, parent_top);
+}
+
+inline fn layoutChildrenWith(children: *Children, ctx: *Context, index: Index, available: *Available, top_separated: bool, parent_top: *Strut) Allocator.Error!FlowResult {
     children.begin(ctx, index, available, top_separated);
     defer children.trailing_through.deinit(ctx.allocator);
     while (true) switch (try children.next(ctx, index, available, parent_top)) {
