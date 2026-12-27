@@ -486,6 +486,24 @@ test "a page's process that says what no such process says is ended, and the oth
     try transaction.commit();
 }
 
+test "a database whose name is longer than a message is one database to every page" {
+    var home = idb.IDBServer.init(testing.allocator);
+    defer home.deinit();
+    var agent = FakeAgent.init(testing.allocator);
+    defer agent.deinit();
+    var one: Page = undefined;
+    try one.start(&home);
+    defer one.end();
+    const name = try testing.allocator.alloc(u8, 2 * ipc.asking.piece + 717);
+    defer testing.allocator.free(name);
+    @memset(name, 'n');
+    closed(try openWithStores(&one.server, &agent, name));
+    const infos = try home.databaseInfos(server_mod.firstPartyKey(origin), testing.allocator);
+    defer server_mod.freeInfos(testing.allocator, infos);
+    try testing.expectEqual(1, infos.len);
+    try testing.expectEqual(name.len, infos[0].name.len);
+}
+
 test "databases that are cleared are gone for every page, whose connections close by force" {
     var home = idb.IDBServer.init(testing.allocator);
     defer home.deinit();

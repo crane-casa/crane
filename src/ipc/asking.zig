@@ -158,12 +158,7 @@ pub fn Asker(comptime service: Service, comptime Question: type, comptime Note: 
         /// thread but the reading one. Where this fails nothing was asked, and nothing is answered.
         /// error.TooLong: `most_asked`.
         pub fn ask(self: *Self, waiting: *Waiting, question: Question) error{ OutOfMemory, TooLong }!void {
-            const id = id: {
-                lock(&self.mutex);
-                defer unlock(&self.mutex);
-                self.last += 1;
-                break :id self.last;
-            };
+            const id = self.nextId();
             var writer: wire.Writer = .init(self.allocator);
             defer writer.deinit();
             try writer.put(Said, .{ .ask = .{ .id = id, .question = question } });
@@ -178,6 +173,18 @@ pub fn Asker(comptime service: Service, comptime Question: type, comptime Note: 
             };
             if (!is_heard) return waiting.answered(waiting, null);
             // (Where the channel is over meanwhile, `over` answers.)
+            self.send(id, bytes);
+        }
+
+        fn nextId(self: *Self) Id {
+            lock(&self.mutex);
+            defer unlock(&self.mutex);
+            self.last += 1;
+            return self.last;
+        }
+
+        /// A question or a note, encoded, in pieces where it is long.
+        fn send(self: *Self, id: Id, bytes: []const u8) void {
             if (bytes.len <= piece) {
                 _ = self.channel.send(service, bytes);
                 return;
@@ -192,9 +199,15 @@ pub fn Asker(comptime service: Service, comptime Question: type, comptime Note: 
             }
         }
 
-        /// Say `said`, which has no answer. Any thread.
+        /// Say `said` (BORROWED), which has no answer. Any thread. Where there is no memory for it, or
+        /// it is longer than `most_asked`, the process is at its end: what the browser has of it is
+        /// not what it has itself.
         pub fn note(self: *Self, said: Note) void {
-            _ = self.channel.tell(service, Said, .{ .note = said });
+            var writer: wire.Writer = .init(self.allocator);
+            defer writer.deinit();
+            writer.put(Said, .{ .note = said }) catch return self.channel.close();
+            if (writer.bytes.items.len > most_asked) return self.channel.close();
+            self.send(self.nextId(), writer.bytes.items);
         }
 
         /// `ask`, and stand still until the answer is there. Never on the reading thread. Null: the

@@ -24,8 +24,11 @@ const store = @import("store.zig");
 const Job = storage_mod.sequence.Job;
 const Storage = store.Storage;
 
+const log = std.log.scoped(.service_worker);
+
 const Question = struct {
-    /// The caller's storage key, serialized.
+    /// The caller's storage key, serialized. Of what a Cache object asks (`Work.cacheOf`) nobody
+    /// looks at it.
     key: []const u8,
     work: calls.Work,
 };
@@ -200,9 +203,11 @@ pub const CacheRelay = struct {
         const self: *CacheRelay = @ptrCast(@alignCast(context));
         var its = question;
         errdefer its.deinit();
-        if (!isKey(its.value.key)) return error.Malformed;
-        // Of a cache that it has not been given it knows nothing.
-        if (its.value.work.cacheOf()) |cache| if (!self.has(cache)) return error.Malformed;
+        // What a Cache object asks names its cache, and one that it has not been given it does not
+        // know of; the rest names a key.
+        if (its.value.work.cacheOf()) |cache| {
+            if (!self.has(cache)) return refused("a cache that it has not");
+        } else if (!isKey(its.value.key)) return refused("what lies under a key that is none");
         const call = try self.allocator.create(Asked);
         _ = self.refs.fetchAdd(1, .monotonic);
         call.* = .{ .relay = self, .id = id, .question = its };
@@ -218,6 +223,11 @@ pub const CacheRelay = struct {
         return key.len != 0 and std.mem.indexOfScalar(u8, key, ' ') == null;
     }
 
+    fn refused(what: []const u8) error{Malformed} {
+        log.warn("a page's process asks for {s}", .{what});
+        return error.Malformed;
+    }
+
     fn noted(context: *anyopaque, note: Answerer.Noted) ipc.wire.Error!void {
         const self: *CacheRelay = @ptrCast(@alignCast(context));
         var its = note;
@@ -226,8 +236,8 @@ pub const CacheRelay = struct {
         {
             self.lock();
             defer self.unlock();
-            const opens = self.opened.getPtr(said.cache) orelse return error.Malformed;
-            if (said.opens == 0 or said.opens > opens.*) return error.Malformed;
+            const opens = self.opened.getPtr(said.cache) orelse return refused("a cache let go that it has not");
+            if (said.opens == 0 or said.opens > opens.*) return refused("a cache let go more often than opened");
             opens.* -= said.opens;
             if (opens.* == 0) _ = self.opened.swapRemove(said.cache);
         }
