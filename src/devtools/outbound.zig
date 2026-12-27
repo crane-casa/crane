@@ -414,6 +414,9 @@ pub const SessionLink = struct {
         say_paused: *const fn (context: *anyopaque, line: u64, message: []const u8, waiting: *const NetworkRequest) void,
         /// The other process has the network, and tells the session what goes over it.
         hears_network: *const fn (context: *anyopaque, line: u64, hears: bool) void,
+        /// `hold` and `letGo`: the other process knows whether the session has sessions on workers, and holds
+        /// what this one says from here on.
+        hold: *const fn (context: *anyopaque, line: u64, holds: bool) void,
     };
 
     /// The session's Network domain was enabled, or disabled.
@@ -493,6 +496,7 @@ pub const SessionLink = struct {
     /// what the one says of a commit comes before what the other says of the new page
     /// (GitHub #1967). Once for each such news.
     pub fn hold(self: *SessionLink) void {
+        if (self.away) |away| return away.hold(away.context, away.line, true);
         std.Io.Threaded.mutexLockUncancelable(&self.hold_lock);
         defer std.Io.Threaded.mutexUnlock(&self.hold_lock);
         _ = self.holds.fetchAdd(1, .acq_rel);
@@ -500,6 +504,7 @@ pub const SessionLink = struct {
 
     /// `hold` is over: with the last one what has waited goes out. Any thread.
     pub fn letGo(self: *SessionLink) void {
+        if (self.away) |away| return away.hold(away.context, away.line, false);
         std.Io.Threaded.mutexLockUncancelable(&self.hold_lock);
         defer std.Io.Threaded.mutexUnlock(&self.hold_lock);
         const holds = self.holds.load(.monotonic);
