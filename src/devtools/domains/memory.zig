@@ -134,6 +134,10 @@ fn simulatePressureNotification(session: *Session, arena: std.mem.Allocator, com
     const server: *Server = @ptrCast(@alignCast(session.server));
     for (server.contexts.items) |context| {
         if (context.disposed) continue;
+        if (context.side.remote) |remote| {
+            remote.tell(.{ .memory_pressure = levels[level] }) catch {};
+            continue;
+        }
         _ = context.host.post(@ptrCast(@constCast(&levels[level])), notify, dropNothing);
     }
     // 3.

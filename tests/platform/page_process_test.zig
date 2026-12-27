@@ -2,6 +2,7 @@
 //! in every way that a process ends, by the platform's operations alone.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const testing = std.testing;
 const platform = @import("platform");
 const fixture = @import("page_process_fixture").program;
@@ -80,12 +81,29 @@ test "a page's process has its three and its channel open, and nothing else of t
     defer platform.pageChannelClose(other.channel);
     defer _ = platform.waitPageProcess(other.id);
     defer platform.killPageProcess(other.id);
+    var few: [64]u8 = undefined;
+    try openInOne(&few);
+    // Nor what nobody marked as the browser's alone.
+    var unmarked: [8]std.c.fd_t = undefined;
+    for (&unmarked) |*fd| fd.* = std.c.dup(@intCast(other.channel.handle));
+    defer for (unmarked) |fd| {
+        _ = std.c.close(fd);
+    };
+    var many: [64]u8 = undefined;
+    try openInOne(&many);
+    try testing.expectEqualStrings(&few, &many);
+    try testing.expectEqualStrings("1111", few[0..4]);
+    // (macOS: libmalloc opens one for itself where a test's environment has MallocScribble.)
+    const most: usize = if (builtin.os.tag.isDarwin()) 5 else 4;
+    try testing.expect(std.mem.count(u8, &few, "1") <= most);
+}
+
+/// Which descriptors a page's process has open, a byte for each.
+fn openInOne(open: *[64]u8) !void {
     const process = try start("open");
     defer platform.pageChannelClose(process.channel);
-    var buffer: [64]u8 = undefined;
-    const none: [60]u8 = @splat('0');
-    try testing.expectEqualStrings("1111" ++ none, try readAll(process.channel, &buffer));
-    _ = platform.waitPageProcess(process.id);
+    defer _ = platform.waitPageProcess(process.id);
+    try testing.expectEqual(open.len, (try readAll(process.channel, open)).len);
 }
 
 test "a program that is not there is an error, and starts nothing" {

@@ -208,6 +208,8 @@ pub fn main(init: std.process.Init.Minimal) void {
     if (suite.engine != null) threads_at_main = threadCount();
     const args = init.args.toSlice(fba.allocator()) catch |err| panic("unable to parse command line args: {t}", .{err});
 
+    if (args.len == 2 and std.mem.eql(u8, args[1], "--type=page")) bePageProcess(init.environ);
+
     var listen = false;
     for (args[1..]) |arg| {
         if (std.mem.eql(u8, arg, "--listen=-")) {
@@ -232,6 +234,19 @@ pub fn main(init: std.process.Init.Minimal) void {
     } else {
         return mainTerminal(init);
     }
+}
+
+/// A test's browser started this very program as a page's process (GitHub #691,
+/// devtools.renderer_process): it runs no test, and ends with the browser.
+fn bePageProcess(environ: std.process.Environ) noreturn {
+    inline for (suite.roots) |root| if (comptime std.mem.eql(u8, root[0], "src/devtools/")) {
+        // hasdecl: the devtools module of a build without CDP has none of it.
+        if (comptime @hasDecl(root[1], "renderer_process")) {
+            startEngineOnce(environ);
+            root[1].renderer_process.main(std.heap.c_allocator) catch |err| panic("a page's process could not start: {t}", .{err});
+        }
+    };
+    panic("this suite has no page's process", .{});
 }
 
 /// SIGTRAP reported as std reports the other faults. A check of the engine's own

@@ -1,0 +1,375 @@
+//! A renderer that is a process of its own, as the browser's process has it
+//! (GitHub #691): the devtools thread's way to the page's process, and what comes
+//! back (renderer_process.zig is the other end, renderer_messages.zig what is said).
+//!
+//! In one process a renderer is a Browser on a thread (BrowserHost), and the devtools
+//! thread posts tasks to it that carry a pointer to its record (BrowserSide). With a
+//! process the record stays here, installed on no Browser, and has a `remote`: each
+//! task's `post` says to it what the task would have done. The record's host is one
+//! whose Browser has ended (`BrowserHost.ended`): whatever is not said yet but posted
+//! finds the Browser gone, never memory that is another process's.
+//!
+//! Two threads use it: the devtools thread, which says, and the channel's own (one
+//! for each page's process), which hears: a session's answers go to their client from there, as
+//! they went from the Browser's thread, and what the tabs do goes to the devtools
+//! thread, by the record's sink.
+//!
+//! The end. The channel's thread hears the process go, however it went, waits for the
+//! system to say how, and tells the devtools thread that the renderer crashed - unless
+//! the browser ended it itself (`end`), which is no crash. Nothing here waits for the
+//! page's process to do anything.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const invariant = @import("invariant");
+const platform = @import("platform");
+const ipc = @import("ipc");
+const runtime = @import("runtime");
+const browser = @import("browser");
+const cookiestore = @import("cookiestore");
+const messages = @import("renderer_messages.zig");
+const outbound = @import("outbound.zig");
+const dispatch = @import("dispatch.zig");
+const browser_side = @import("browser_side.zig");
+const host_bridge = @import("host_bridge.zig");
+const cookies = @import("cookies.zig");
+const N = @import("protocol/root.zig").Network;
+const BrowserSide = browser_side.BrowserSide;
+const PageSession = @import("page_session.zig").PageSession;
+const Line = messages.Line;
+const TabId = messages.TabId;
+
+const log = std.log.scoped(.devtools);
+
+fn lock(mutex: *std.Io.Mutex) void {
+    std.Io.Threaded.mutexLockUncancelable(mutex);
+}
+
+fn unlock(mutex: *std.Io.Mutex) void {
+    std.Io.Threaded.mutexUnlock(mutex);
+}
+
+/// How a page's process is started: `program` (null: this very program) with
+/// `arguments` behind its name. BORROWED for the server's life.
+pub const Program = struct {
+    path: ?[]const u8 = null,
+    arguments: []const []const u8 = &.{"--type=page"},
+};
+
+pub const RemoteRenderer = struct {
+    /// Thread-safe.
+    allocator: Allocator,
+    /// The record's reference (`BrowserSide.remote`), and the server's, which joins the
+    /// channel's thread (Server.joinRenderer).
+    refs: std.atomic.Value(u32) = .init(2),
+    /// The browser's record of this renderer. The channel's thread holds it until it
+    /// has told the record's sink of the end.
+    side: *BrowserSide,
+    /// The system's number of the process, until it was waited for.
+    process: i64,
+    channel: *ipc.Channel,
+    /// The browser context's: what its pages share is asked of it here. A reference,
+    /// which outlives the channel's thread.
+    profile: *browser.Profile,
+    /// The reading ends of what the page's process asks, there while the channel runs.
+    relayed: Relayed,
+    reader: ?platform.Thread = null,
+    /// The browser ends it: whatever its process does from here on is no crash.
+    ends: std.atomic.Value(bool) = .init(false),
+    /// Set once the process has gone and was waited for.
+    gone: runtime.task_sink.Signal = .{},
+    /// How it went, for whoever saw `gone`.
+    how: platform.PageProcessEnd = .{ .how = .unknown, .code = 0 },
+
+    /// Which session a line is, and which markers are out. Any thread.
+    lines_lock: std.Io.Mutex = .init,
+    lines: std.AutoHashMapUnmanaged(Line, Waiting) = .empty,
+    last_line: Line = 0,
+    markers: std.AutoHashMapUnmanaged(u64, *std.atomic.Value(bool)) = .empty,
+
+    const Relayed = struct {
+        cookies: *cookiestore.CookieRelay,
+
+        /// Before `channel` runs.
+        fn create(allocator: Allocator, profile: *browser.Profile, channel: *ipc.Channel) !Relayed {
+            return .{ .cookies = try .create(allocator, try profile.scope.of(cookiestore.CookieJar), channel) };
+        }
+
+        /// Once it runs no more.
+        fn destroy(self: Relayed) void {
+            self.cookies.destroy();
+        }
+    };
+
+    const Waiting = struct {
+        /// A reference.
+        link: *outbound.SessionLink,
+        /// It waits for one answer, and is let go with it.
+        once: bool,
+    };
+
+    /// Start a page's process for `side`, of `profile`'s browser context, and give it
+    /// `settings`. Its two references are the caller's: the record's, and one for who joins its
+    /// thread (`join`).
+    pub fn start(allocator: Allocator, side: *BrowserSide, profile: *browser.Profile, program: Program, settings: messages.Settings) !*RemoteRenderer {
+        const self = try allocator.create(RemoteRenderer);
+        errdefer allocator.destroy(self);
+        var arguments: [8]platform.Str = undefined;
+        invariant.assert(program.arguments.len <= arguments.len, @src());
+        for (program.arguments, arguments[0..program.arguments.len]) |argument, *out| out.* = .from(argument);
+        const process = try platform.startPageProcess(&.{
+            .program = if (program.path) |path| .from(path) else .empty,
+            .arguments = .from(arguments[0..program.arguments.len]),
+        });
+        errdefer {
+            platform.killPageProcess(process.id);
+            _ = platform.waitPageProcess(process.id);
+        }
+        const channel: *ipc.Channel = ipc.Channel.create(allocator, process.channel, .browser) catch |err| {
+            platform.pageChannelClose(process.channel);
+            return err;
+        };
+        errdefer channel.release();
+        const relayed: Relayed = try .create(allocator, profile, channel);
+        errdefer relayed.destroy();
+        profile.retain();
+        errdefer profile.release();
+        self.* = .{ .allocator = allocator, .side = side.retain(), .process = process.id, .channel = channel, .profile = profile, .relayed = relayed };
+        errdefer side.release();
+        channel.listen(.devtools, .{ .context = self, .heard = heard });
+        // It is there before the process looks: the channel holds it.
+        if (!channel.tell(.process, messages.Start, .{
+            .build = messages.build_id,
+            .token = side.token,
+            .context_id = side.context_id,
+            .settings = settings,
+        })) return error.BrowserGone;
+        self.reader = try platform.spawnThread(.{ .name = .from("crane-page-in"), .stack_size = 1024 * 1024 }, readerMain, self);
+        return self;
+    }
+
+    fn readerMain(context: ?*anyopaque) callconv(.c) void {
+        const self: *RemoteRenderer = @ptrCast(@alignCast(context.?));
+        self.channel.run();
+        self.relayed.destroy();
+        // Its end of the channel is closed. As a rule it is dead; one that is not - it
+        // said what is no message, it does not read - is ended now.
+        platform.killPageProcess(self.process);
+        self.how = platform.waitPageProcess(self.process);
+        const unasked = !self.ends.load(.acquire);
+        self.gone.set();
+        const side = self.side;
+        if (unasked) {
+            log.warn("a page's process ended: {t} {d}", .{ self.how.how, self.how.code });
+            side.sink.post(side.sink.context, side, .{ .crashed = null });
+        }
+        // Whoever waited for an answer gets none from it.
+        self.dropLines();
+        // The last it does: the devtools thread joins it.
+        self.post(.{ .process_gone = self });
+        side.release();
+    }
+
+    /// End the process, wherever it stands. Any thread; returns at once.
+    pub fn end(self: *RemoteRenderer) void {
+        if (self.ends.swap(true, .acq_rel)) return;
+        // Its thread kills it and waits for it (`readerMain`).
+        self.channel.close();
+    }
+
+    /// Wait until the process has gone. Never from the channel's thread.
+    pub fn waitGone(self: *RemoteRenderer) void {
+        self.gone.wait();
+    }
+
+    /// Whether the process went without being told to.
+    pub fn crashed(self: *const RemoteRenderer) bool {
+        return self.gone.isSet() and !self.ends.load(.acquire);
+    }
+
+    /// Wait for the channel's thread to end, once `end` was asked for or the process has
+    /// gone by itself, and let go of the reference that is for this.
+    pub fn join(self: *RemoteRenderer) void {
+        if (self.reader) |reader| platform.joinThread(reader);
+        self.reader = null;
+        self.release();
+    }
+
+    pub fn release(self: *RemoteRenderer) void {
+        if (self.refs.fetchSub(1, .acq_rel) != 1) return;
+        invariant.assert(self.reader == null, @src());
+        self.dropLines();
+        self.lines.deinit(self.allocator);
+        self.markers.deinit(self.allocator);
+        self.channel.release();
+        self.profile.release();
+        self.allocator.destroy(self);
+    }
+
+    fn dropLines(self: *RemoteRenderer) void {
+        while (true) {
+            lock(&self.lines_lock);
+            var each = self.lines.iterator();
+            const found = if (each.next()) |entry| self.lines.fetchRemove(entry.key_ptr.*).?.value.link else null;
+            unlock(&self.lines_lock);
+            (found orelse return).release();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Saying: the devtools thread
+    // ------------------------------------------------------------------
+
+    pub fn tell(self: *RemoteRenderer, what: messages.ToPage) error{BrowserGone}!void {
+        if (!self.channel.tell(.devtools, messages.ToPage, what)) return error.BrowserGone;
+    }
+
+    fn addLine(self: *RemoteRenderer, link: *outbound.SessionLink, once: bool) Allocator.Error!Line {
+        lock(&self.lines_lock);
+        defer unlock(&self.lines_lock);
+        self.last_line += 1;
+        try self.lines.put(self.allocator, self.last_line, .{ .link = link.retain(), .once = once });
+        return self.last_line;
+    }
+
+    fn dropLine(self: *RemoteRenderer, line: Line) void {
+        lock(&self.lines_lock);
+        const found = self.lines.fetchRemove(line);
+        unlock(&self.lines_lock);
+        if (found) |waiting| waiting.value.link.release();
+    }
+
+    /// `AttachTask`: `session`, the browser's half, has its own in the page's process
+    /// from here on, by the line it is given.
+    pub fn attach(self: *RemoteRenderer, session: *PageSession) error{ OutOfMemory, BrowserGone }!void {
+        const line = try self.addLine(session.link, false);
+        session.line = line;
+        self.tell(.{ .attach = .{
+            .line = line,
+            .session_id = session.link.sessionId(),
+            .tab = session.tab,
+            .target_id = session.target_id.text,
+            .is_local = session.link.is_local,
+        } }) catch |err| {
+            self.dropLine(line);
+            session.line = 0;
+            return err;
+        };
+    }
+
+    /// `DetachTask`: the session's half there ends; the browser's half goes here and now.
+    pub fn detach(self: *RemoteRenderer, session: *PageSession) void {
+        if (session.line != 0) {
+            self.dropLine(session.line);
+            self.tell(.{ .detach = session.line }) catch {};
+        }
+        session.discard();
+    }
+
+    pub fn message(self: *RemoteRenderer, session: *PageSession, order: messages.ToPage.Order, raw: []const u8) error{BrowserGone}!void {
+        // Never attached: its process went first.
+        if (session.line == 0) return error.BrowserGone;
+        try self.tell(.{ .message = .{ .line = session.line, .order = order, .raw = raw } });
+    }
+
+    /// The page's process is to answer `reply`, by what this says of it. The reply stays the
+    /// caller's: it lets go of it once the question is said, or answers it itself and
+    /// forgets this (`forgetAnswer`).
+    pub fn answerFor(self: *RemoteRenderer, reply: anytype) Allocator.Error!messages.Answer {
+        return .{ .line = try self.addLine(reply.link, true), .command = reply.id, .session_id = reply.link.sessionId() };
+    }
+
+    pub fn forgetAnswer(self: *RemoteRenderer, answer: messages.Answer) void {
+        self.dropLine(answer.line);
+    }
+
+    /// A marker goes to the page's thread, ahead of what its page has queued: `passed` is set
+    /// once the thread came to it, or never. BORROWED until `forgetMarker`, whose
+    /// number this answers.
+    pub fn mark(self: *RemoteRenderer, passed: *std.atomic.Value(bool)) error{ OutOfMemory, BrowserGone }!u64 {
+        const number = number: {
+            lock(&self.lines_lock);
+            defer unlock(&self.lines_lock);
+            self.last_line += 1;
+            try self.markers.put(self.allocator, self.last_line, passed);
+            break :number self.last_line;
+        };
+        self.tell(.{ .marker = number }) catch |err| {
+            self.forgetMarker(number);
+            return err;
+        };
+        return number;
+    }
+
+    pub fn forgetMarker(self: *RemoteRenderer, number: u64) void {
+        lock(&self.lines_lock);
+        defer unlock(&self.lines_lock);
+        _ = self.markers.remove(number);
+    }
+
+    // ------------------------------------------------------------------
+    // Hearing: the channel's thread
+    // ------------------------------------------------------------------
+
+    fn heard(context: *anyopaque, _: *ipc.Channel, message_: ipc.Message) ipc.wire.Error!void {
+        const self: *RemoteRenderer = @ptrCast(@alignCast(context));
+        if (message_.call != null) return error.Malformed;
+        var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena_state.deinit();
+        switch (try ipc.wire.decode(message_.bytes, arena_state.allocator(), messages.ToBrowser)) {
+            .said => |said| try self.pass(said.line, said.message),
+            .passed => |number| {
+                lock(&self.lines_lock);
+                defer unlock(&self.lines_lock);
+                // Its watch may be over.
+                if (self.markers.fetchRemove(number)) |marker| marker.value.store(true, .release);
+            },
+            .tab_made => |e| self.post(.{ .tab_made = .{ .tab = e.tab, .made = e.made } }),
+            .tab_created => |e| self.post(.{ .tab_created = .{ .tab = e.tab, .opened_by = e.opened_by, .has_opener = e.has_opener, .held = e.held } }),
+            .tab_destroyed => |tab| self.post(.{ .tab_destroyed = .{ .tab = tab } }),
+            .navigated => |e| self.post(.{ .navigated = .{ .navigable = e.navigable, .url = try self.allocator.dupe(u8, e.url), .cross_document = e.cross_document } }),
+            .title_changed => |e| self.post(.{ .title_changed = .{ .tab = e.tab, .title = try self.allocator.dupe(u8, e.title) } }),
+            .run_if_waiting => |e| self.post(.{ .run_if_waiting = .{ .tab = e.tab, .session_id = e.session_id } }),
+            .dialog_opening => |tab| self.post(.{ .dialog_opening = .{ .tab = tab, .answer = .{ .context = self, .answer = answeredByTab } } }),
+            .dialog_closed => |tab| self.post(.{ .dialog_closed = .{ .tab = tab } }),
+            .cookies_of => |asked| try self.answerCookies(arena_state.allocator(), asked),
+        }
+    }
+
+    /// Network.getCookies for the page and its frames, whose URLs only its process knows:
+    /// answered here, where the cookies are.
+    fn answerCookies(self: *RemoteRenderer, arena: Allocator, asked: anytype) ipc.wire.Error!void {
+        const link = self.linkOf(asked.line) orelse return;
+        const reply: dispatch.Reply(N.getCookies) = .{ .link = link, .id = asked.command };
+        const jar = self.profile.scope.existing(cookiestore.CookieJar) orelse return reply.fail(.internal_error, "Internal error");
+        const found = cookies.forUrls(arena, jar, asked.urls, asked.top_level_url) catch return reply.fail(.internal_error, "Out of memory");
+        reply.ok(.{ .cookies = found });
+    }
+
+    /// A dialog of a page's process is answered with its tab's name (Server.answerDialog,
+    /// `ToPage.answer_dialog`).
+    fn answeredByTab(_: *anyopaque, _: bool, _: []const u8) bool {
+        return false;
+    }
+
+    fn post(self: *RemoteRenderer, event: browser_side.TargetEvent) void {
+        self.side.sink.post(self.side.sink.context, self.side, event);
+    }
+
+    /// Whose line `line` is: a reference. Null: its session has gone here, and what it still
+    /// said there comes to nobody.
+    fn linkOf(self: *RemoteRenderer, line: Line) ?*outbound.SessionLink {
+        lock(&self.lines_lock);
+        defer unlock(&self.lines_lock);
+        const waiting = self.lines.get(line) orelse return null;
+        if (waiting.once) _ = self.lines.remove(line) else _ = waiting.link.retain();
+        return waiting.link;
+    }
+
+    /// One message of a session goes to its client.
+    fn pass(self: *RemoteRenderer, line: Line, text: []const u8) ipc.wire.Error!void {
+        const link = self.linkOf(line) orelse return;
+        defer link.release();
+        link.send(try link.allocator.dupe(u8, text));
+    }
+};

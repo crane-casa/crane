@@ -1294,12 +1294,20 @@ const report_log = std.log.scoped(.crash_report);
 /// pending (its reporter could not start, or could not reach the server),
 /// start the reporter now, detached: a start's only part in sending.
 pub fn armAtStart(allocator: std.mem.Allocator, log_dir: []const u8, front: Front) void {
-    if (front.decision(allocator) != .on) return;
+    if (!armForOwn(allocator, log_dir, front)) return;
+    if (hasUnsent(allocator, log_dir)) _ = crash_handler.spawnReporter();
+}
+
+/// `armAtStart` for a process that a front end started (a page's, GitHub #691): its own
+/// crash is reported, and what an earlier one left is the front end's to look for.
+/// Whether the reporter is armed.
+pub fn armForOwn(allocator: std.mem.Allocator, log_dir: []const u8, front: Front) bool {
+    if (front.decision(allocator) != .on) return false;
     arm(allocator, log_dir, front) catch |err| {
         report_log.warn("crash reports are on, but the reporter could not be prepared: {t}", .{err});
-        return;
+        return false;
     };
-    if (hasUnsent(allocator, log_dir)) _ = crash_handler.spawnReporter();
+    return true;
 }
 
 fn arm(allocator: std.mem.Allocator, log_dir: []const u8, front: Front) !void {

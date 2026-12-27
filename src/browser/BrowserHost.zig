@@ -349,6 +349,18 @@ pub const BrowserHost = struct {
         return self;
     }
 
+    /// A host with no Browser, as one is whose Browser has ended: every command is dropped
+    /// (error.BrowserGone). It stands where a renderer is a process of its own
+    /// (GitHub #691): what is posted to it finds the Browser gone, never memory of
+    /// another process's. OWNED until `stop`.
+    pub fn withNoBrowser(allocator: std.mem.Allocator) std.mem.Allocator.Error!*BrowserHost {
+        const self = try allocator.create(BrowserHost);
+        self.* = .{ .allocator = allocator, .config = .{} };
+        self.started.set();
+        self.ended.set();
+        return self;
+    }
+
     /// End the Browser - every tab closed without prompting, as
     /// Browser.deinit closes them (BiDi browser.removeUserContext, CDP
     /// Target.disposeBrowserContext) - on its thread, join the thread, free

@@ -360,6 +360,8 @@ fn refuseWithin(comptime T: type, comptime path: []const u8, comptime seen: []co
         .array => |array| refuseWithin(array.child, path ++ "[]", within),
         .@"struct" => |info| for (info.field_names, info.field_types, info.field_attrs) |name, Field, attrs| {
             if (attrs.@"comptime") @compileError(path ++ "." ++ name ++ " is a comptime field");
+            // It crosses as its bits, and every one of them has to mean something.
+            if (info.layout == .@"packed" and !everyBitsMean(Field)) @compileError(path ++ "." ++ name ++ " is a " ++ @typeName(Field) ++ ", which has bits that are no value of it: say it in a struct that is not packed");
             refuseWithin(Field, path ++ "." ++ name, within);
         },
         .@"union" => |info| {
@@ -373,6 +375,18 @@ fn refuseWithin(comptime T: type, comptime path: []const u8, comptime seen: []co
         },
         else => @compileError(path ++ " is a " ++ @typeName(T) ++ ", which means nothing in another process"),
     }
+}
+
+/// Whether any bits of its width are a value of `T`, a field of a packed struct.
+fn everyBitsMean(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .int, .bool, .void, .float => true,
+        .@"enum" => |info| info.mode == .nonexhaustive or info.field_names.len == 1 << @typeInfo(info.tag_type).int.bits,
+        .@"struct" => |info| info.layout == .@"packed" and for (info.field_types) |Field| {
+            if (!everyBitsMean(Field)) break false;
+        } else true,
+        else => false,
+    };
 }
 
 // ============================================================================
@@ -505,6 +519,13 @@ test "no message of any bytes makes a value that its type does not have, or more
         const again = try encode(testing.allocator, Everything, heard);
         testing.allocator.free(again);
     }
+}
+
+test "a packed struct crosses only where any bits of it are a value" {
+    const Two = enum(u2) { a, b, c, d };
+    const Three = enum(u2) { a, b, c };
+    try testing.expect(comptime everyBitsMean(packed struct(u8) { one: Two, more: packed struct(u4) { x: bool, y: u3 }, rest: enum(u2) { z, _ } }));
+    try testing.expect(comptime !everyBitsMean(packed struct(u8) { one: Three, rest: u6 }));
 }
 
 test "a count is held against what is left of the message" {

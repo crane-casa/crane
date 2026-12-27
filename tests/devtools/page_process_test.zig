@@ -1,0 +1,163 @@
+//! A page in a process of its own (GitHub #691, docs/research/a-process-for-each-page.md),
+//! as a DevTools client sees it: it navigates, its scripts run, and when its process is killed the
+//! page next to it, the client's connection and the browser go on.
+//!
+//! The pages' processes are this very test program, started again
+//! (tests/test_runner/runner.zig `bePageProcess`): what crosses is what crosses in
+//! crane.
+
+const std = @import("std");
+const testing = std.testing;
+const browser = @import("browser");
+const devtools = @import("devtools");
+const platform = @import("platform");
+const cdp = @import("cdp_client.zig");
+
+const Parsed = std.json.Parsed(std.json.Value);
+
+/// A server whose renderers are processes, and a client.
+const Fixture = struct {
+    allocator: std.mem.Allocator,
+    profile: *browser.Profile,
+    server: *devtools.Server,
+    client: *cdp.Client,
+
+    fn start(allocator: std.mem.Allocator) !*Fixture {
+        const self = try allocator.create(Fixture);
+        errdefer allocator.destroy(self);
+        const profile = try browser.Profile.create(allocator, .{});
+        errdefer profile.release();
+        const server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = .{}, .default_profile = profile, .renderer_limit = 8 });
+        errdefer server.stop();
+        self.* = .{ .allocator = allocator, .profile = profile, .server = server, .client = undefined };
+        self.client = try self.connect();
+        return self;
+    }
+
+    fn connect(self: *Fixture) !*cdp.Client {
+        var path_buffer: [96]u8 = undefined;
+        const path = try std.fmt.bufPrint(&path_buffer, "/devtools/browser/{s}", .{self.server.browser_id.slice()});
+        const client = try cdp.Client.openWebSocket(self.allocator, self.server.port, path, null);
+        errdefer client.close();
+        if (client.upgrade_status != 101) return error.UpgradeRefused;
+        return client;
+    }
+
+    fn stop(self: *Fixture) void {
+        self.client.close();
+        self.server.stop();
+        self.profile.release();
+        self.allocator.destroy(self);
+    }
+};
+
+/// `method`'s answer, OWNED; a CDP error fails the test, printed.
+fn send(client: *cdp.Client, method: []const u8, params: []const u8, session: []const u8) !Parsed {
+    const answer = try client.call(method, params, session);
+    errdefer answer.deinit();
+    if (cdp.at(answer.value, "error")) |err| {
+        std.debug.print("{s} failed: {f}\n", .{ method, std.json.fmt(err, .{}) });
+        return error.CommandFailed;
+    }
+    return answer;
+}
+
+/// A tab, and a session on it. OWNED.
+const Tab = struct {
+    allocator: std.mem.Allocator,
+    target: []u8,
+    session: []u8,
+
+    fn open(client: *cdp.Client, allocator: std.mem.Allocator) !Tab {
+        const made = try send(client, "Target.createTarget", "{\"url\":\"about:blank\"}", "");
+        defer made.deinit();
+        const target = try allocator.dupe(u8, cdp.stringAt(made.value, "result.targetId").?);
+        errdefer allocator.free(target);
+        return .{ .allocator = allocator, .target = target, .session = try attach(client, allocator, target) };
+    }
+
+    fn deinit(self: Tab) void {
+        self.allocator.free(self.target);
+        self.allocator.free(self.session);
+    }
+
+    fn navigate(self: Tab, client: *cdp.Client, url: []const u8) !void {
+        const params = try std.fmt.allocPrint(self.allocator, "{{\"url\":{f}}}", .{std.json.fmt(url, .{})});
+        defer self.allocator.free(params);
+        (try send(client, "Page.navigate", params, self.session)).deinit();
+    }
+
+    /// `expression`, whose value is a promise or not, gives the text `expected`.
+    fn expect(self: Tab, client: *cdp.Client, expression: []const u8, expected: []const u8) !void {
+        const params = try std.fmt.allocPrint(self.allocator, "{{\"expression\":{f},\"returnByValue\":true,\"awaitPromise\":true}}", .{std.json.fmt(expression, .{})});
+        defer self.allocator.free(params);
+        const answer = try send(client, "Runtime.evaluate", params, self.session);
+        defer answer.deinit();
+        try testing.expectEqualStrings(expected, cdp.stringAt(answer.value, "result.result.value") orelse "");
+    }
+};
+
+fn attach(client: *cdp.Client, allocator: std.mem.Allocator, target: []const u8) ![]u8 {
+    var buffer: [160]u8 = undefined;
+    const attached = try send(client, "Target.attachToTarget", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\",\"flatten\":true}}", .{target}), "");
+    defer attached.deinit();
+    return allocator.dupe(u8, cdp.stringAt(attached.value, "result.sessionId") orelse return error.NotAttached);
+}
+
+/// The system's number of the process that a tab's page runs in, as the page's process says it itself.
+fn processOf(server: *devtools.Server, target: []const u8) !i64 {
+    for (server.target_list.items) |t| {
+        if (t.type == .page and t.id.eql(target)) return t.context.side.remote.?.process;
+    }
+    return error.NoTarget;
+}
+
+test "a page in a process of its own: it navigates, its script runs, and it lies in another process than the next page" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const fixture = try Fixture.start(testing.allocator);
+    defer fixture.stop();
+    const one = try Tab.open(fixture.client, testing.allocator);
+    defer one.deinit();
+    const other = try Tab.open(fixture.client, testing.allocator);
+    defer other.deinit();
+    try one.navigate(fixture.client, "data:text/html,<title>one</title><body><script>document.body.textContent = 6 * 7</script>");
+    try one.expect(fixture.client, "new Promise((r) => { const look = () => document.readyState === 'complete' ? r(document.title + ' ' + document.body.textContent) : setTimeout(look, 1); look(); })", "one 42");
+    try other.expect(fixture.client, "location.href", "about:blank");
+    try testing.expect(try processOf(fixture.server, one.target) != try processOf(fixture.server, other.target));
+}
+
+test "a server that cannot start leaves no page's process behind" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const fixture = try Fixture.start(testing.allocator);
+    defer fixture.stop();
+    // Its port is taken; its first page's process has been started by then.
+    try testing.expect(std.meta.isError(devtools.Server.start(testing.allocator, .{ .port = fixture.server.port, .page_processes = .{}, .default_profile = fixture.profile })));
+}
+
+test "a page's process is killed: its client hears it, and the other page, its client and the browser go on" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const fixture = try Fixture.start(testing.allocator);
+    defer fixture.stop();
+    const one = try Tab.open(fixture.client, testing.allocator);
+    defer one.deinit();
+    // The other page works, for a client of its own.
+    const second = try fixture.connect();
+    defer second.close();
+    const other = try Tab.open(second, testing.allocator);
+    defer other.deinit();
+    try other.navigate(second, "data:text/html,<title>other</title><script>let turns = 0; const c = new MessageChannel(); c.port1.onmessage = () => { turns++; c.port2.postMessage(0); }; c.port2.postMessage(0);</script>");
+    try other.expect(second, "new Promise((r) => { const look = () => typeof turns !== 'undefined' && turns > 10 ? r('it works') : setTimeout(look, 1); look(); })", "it works");
+
+    platform.killPageProcess(try processOf(fixture.server, one.target));
+    const told = try fixture.client.waitEventOn("Inspector.targetCrashed", one.session);
+    told.deinit();
+
+    // The page beside it has gone on, and goes on.
+    try other.expect(second, "new Promise((r) => { const from = turns, look = () => turns > from + 10 ? r('it works') : setTimeout(look, 1); look(); })", "it works");
+    // So do the killed page's client and the browser: a new tab, and the killed one again.
+    const third = try Tab.open(fixture.client, testing.allocator);
+    defer third.deinit();
+    try third.expect(fixture.client, "String(6 * 7)", "42");
+    (try send(fixture.client, "Page.reload", "{}", one.session)).deinit();
+    try one.expect(fixture.client, "String(1 + 1)", "2");
+}

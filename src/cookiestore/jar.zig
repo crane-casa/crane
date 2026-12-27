@@ -20,6 +20,7 @@ const ChangeType = @import("change_observer.zig").ChangeType;
 const platform = @import("platform");
 const storage = @import("storage");
 const CookiePersistence = @import("storage_integration.zig").CookiePersistence;
+const CookieChannel = @import("away.zig").CookieChannel;
 const persistence_log = std.log.scoped(.cookie_persistence);
 
 fn nowMillis() i64 {
@@ -163,6 +164,11 @@ pub const CookieJar = struct {
     /// `cookies` is recorded there. Null: the jar is in memory alone.
     persistence: ?*CookiePersistence = null,
 
+    /// The jar of a page's process (GitHub #691): it holds no cookie, and the entry points
+    /// in http_integration.zig and algorithms.zig ask the browser's process here
+    /// (away.zig). Null: the cookies are here. Set before anything reads or writes the jar.
+    away: ?*CookieChannel = null,
+
     const PendingChange = struct {
         change_type: ChangeType,
         cookie: Cookie,
@@ -222,6 +228,8 @@ pub const CookieJar = struct {
     pub fn hear(self: *Self, hearer: *Hearer) void {
         std.Io.Threaded.mutexLockUncancelable(&self.hearers_mutex);
         defer std.Io.Threaded.mutexUnlock(&self.hearers_mutex);
+        // (The browser's process never waits for this one, so the lock may be held across it.)
+        if (self.hearers == null) if (self.away) |away| away.hear(true);
         hearer.next = self.hearers;
         self.hearers = hearer;
     }
@@ -240,6 +248,7 @@ pub const CookieJar = struct {
                 }
             }
             hearer.next = null;
+            if (self.hearers == null) if (self.away) |away| away.hear(false);
         }
         // A call another thread began before the unlink ends first.
         while (hearer.calls.load(.acquire) != 0) std.Thread.yield() catch {};
@@ -281,6 +290,12 @@ pub const CookieJar = struct {
             hearer.hook.callback(hearer.hook.context, change_type, cookie);
             _ = hearer.calls.fetchSub(1, .acq_rel);
         }
+    }
+
+    /// The browser's process says that a cookie changed there (`away`): the hearers here are
+    /// told, on the calling thread.
+    pub fn tellOf(self: *Self, change_type: ChangeType, cookie: *const Cookie) void {
+        self.tell(change_type, cookie);
     }
 
     fn notify(self: *Self, change_type: ChangeType, cookie: *const Cookie) void {

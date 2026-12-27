@@ -53,6 +53,7 @@ const cookiestore = @import("cookiestore");
 const worker_relay = @import("worker_relay.zig");
 const frames = @import("frames.zig");
 const worker_inspection = @import("html").worker_inspection;
+const RemoteRenderer = @import("remote_renderer.zig").RemoteRenderer;
 
 const log = std.log.scoped(.devtools);
 
@@ -74,6 +75,13 @@ pub const TargetEvent = union(enum) {
     /// tells (Chrome sends targetInfoChanged for a commit only). `title` is
     /// OWNED by the event.
     title_changed: struct { tab: host_bridge.TabId, title: []u8 },
+    /// A page's process carried out Target.createTarget's making of `tab`: which tab it
+    /// made (null: none). In one process that is a task of its own
+    /// (browser_target.CreatedTab).
+    tab_made: struct { tab: host_bridge.TabId, made: ?host_bridge.TabId },
+    /// A page's process has gone, however it went, and the thread that heard it ends:
+    /// it is to be joined (Server.joinRenderer).
+    process_gone: *RemoteRenderer,
     /// A page session's Runtime.runIfWaitingForDebugger: one of the tab's
     /// waiting sessions is done waiting (the hold is released when all are).
     run_if_waiting: struct { tab: host_bridge.TabId, session_id: [32]u8 },
@@ -255,6 +263,10 @@ pub const BrowserSide = struct {
     /// task that runs now reaches neither it nor the Browser's listeners.
     uninstalled: bool = false,
     host: *host_bridge.BrowserHost,
+    /// The page's process this renderer is, in place of a Browser of `host`'s (GitHub
+    /// #691): the tasks below are said to it. A reference. Set by the server before
+    /// anything is posted.
+    remote: ?*RemoteRenderer = null,
     /// This Browser's half of every frame id (ids.zig).
     token: u64,
     /// The browser context id CDP names this Browser by.
@@ -371,6 +383,7 @@ pub const BrowserSide = struct {
         self.style_starts.deinit(self.allocator);
         self.departures.deinit(self.allocator);
         if (self.worker_door) |door| door.release();
+        if (self.remote) |remote| remote.release();
         self.allocator.destroy(self);
     }
 
@@ -653,6 +666,8 @@ pub const InstallTask = struct {
     side: *BrowserSide,
 
     pub fn post(side: *BrowserSide) !void {
+        // A page's process has a record of its own, and installs that.
+        if (side.remote != null) return;
         const task = try side.allocator.create(InstallTask);
         task.* = .{ .side = side.retain() };
         if (!side.host.post(task, run, drop)) return error.BrowserGone;
@@ -750,6 +765,7 @@ pub const AttachTask = struct {
     side: *BrowserSide,
 
     pub fn post(side: *BrowserSide, session: *PageSession) !void {
+        if (side.remote) |remote| return remote.attach(session);
         const task = try side.allocator.create(AttachTask);
         task.* = .{ .session = session, .side = side.retain() };
         if (!host_bridge.postSessionMessage(side.host, task, run, drop)) return error.BrowserGone;
@@ -827,6 +843,7 @@ pub const MessageTask = struct {
     departs: ?struct { side: *BrowserSide, tab: host_bridge.TabId } = null,
 
     pub fn post(side: *BrowserSide, session: *PageSession, raw: []const u8) !void {
+        if (side.remote) |remote| return remote.message(session, .in_order, raw);
         const task = try make(side, session, raw);
         // Into the Browser thread's nested loop while it is paused (the
         // debugger, a dialog), else in order with every other command.
@@ -837,6 +854,7 @@ pub const MessageTask = struct {
     /// getNavigationHistory): one that stands in a dialog does not hold it up.
     /// A client asks for the history first when it goes back.
     pub fn postBesideDialogs(side: *BrowserSide, session: *PageSession, raw: []const u8) !void {
+        if (side.remote) |remote| return remote.message(session, .beside_dialogs, raw);
         const task = try make(side, session, raw);
         if (!host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop)) return error.BrowserGone;
     }
@@ -848,6 +866,7 @@ pub const MessageTask = struct {
     /// (host_bridge.postSessionMessageUrgent; GH #220). No dialog of the
     /// tab holds it (`Departures`).
     pub fn postUrgent(side: *BrowserSide, session: *PageSession, raw: []const u8) !void {
+        if (side.remote) |remote| return remote.message(session, .navigation, raw);
         const task = try make(side, session, raw);
         // First the tab, then the dialog that is open: one that opens between the two is answered by either.
         if (side.departures.add(side.allocator, session.tab)) {
@@ -1000,6 +1019,7 @@ pub const DetachTask = struct {
     allocator: Allocator,
 
     pub fn post(side: *BrowserSide, session: *PageSession) void {
+        if (side.remote) |remote| return remote.detach(session);
         const task = side.allocator.create(DetachTask) catch {
             // No memory for the task: the session stays attached until its
             // Browser's uninstall detaches it.
@@ -1035,6 +1055,7 @@ pub const TabClosesTask = struct {
     tab: host_bridge.TabId,
 
     pub fn post(side: *BrowserSide, tab: host_bridge.TabId) void {
+        if (side.remote) |remote| return remote.tell(.{ .tab_closes = tab }) catch {};
         const task = side.allocator.create(TabClosesTask) catch return;
         task.* = .{ .side = side.retain(), .tab = tab };
         _ = host_bridge.postSessionMessage(side.host, task, run, drop);
@@ -1069,6 +1090,7 @@ pub const HoldPopupsTask = struct {
 
     pub fn post(side: *BrowserSide, hold: bool) void {
         side.wait_for_debugger.store(hold, .release);
+        if (side.remote) |remote| return remote.tell(.{ .hold_popups = hold }) catch {};
         const task = side.allocator.create(HoldPopupsTask) catch return;
         task.* = .{ .side = side.retain(), .hold = hold };
         _ = side.host.post(task, run, drop);
@@ -1127,6 +1149,8 @@ pub fn uninstallAndWait(side: *BrowserSide) void {
 /// sessions and is not freed: the devtools thread still needs its link, and
 /// discards it later.
 pub fn uninstallAndWaitAborting(side: *BrowserSide, abort_after_ms: u32, kept: ?*PageSession) void {
+    // Its process ends, and all that listened with it: nothing to wait for.
+    if (side.remote) |remote| return remote.end();
     const Wait = struct {
         side: *BrowserSide,
         kept: ?*PageSession,

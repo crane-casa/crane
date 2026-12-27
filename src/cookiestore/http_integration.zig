@@ -19,6 +19,7 @@ const domain_matching = @import("domain_matching.zig");
 const clock = @import("clock");
 const SourceScheme = @import("cookie.zig").SourceScheme;
 const PartitionKey = @import("cookie.zig").PartitionKey;
+const CookieChannel = @import("away.zig").CookieChannel;
 const isPotentiallyTrustworthyOrigin = @import("referrer_policy").determine_referrer.isPotentiallyTrustworthyOrigin;
 
 /// The user agent's cookie age limit: 400 days.
@@ -450,6 +451,7 @@ fn startsWithLower(bytes: []const u8, prefix: []const u8) bool {
 /// path is `request_path`. Then "Garbage Collect Cookies" for its host
 /// (the jar does, as it stores).
 pub fn parseAndStoreCookie(allocator: std.mem.Allocator, jar: *CookieJar, input: []const u8, request_path: []const u8, options: StoreOptions) !StoreResult {
+    if (jar.away) |away| return away.storeLine(allocator, input, request_path, options);
     // 1-2. Parse it; failure stores nothing.
     var parsed = (try parseCookie(allocator, input, request_path)) orelse return .ignored;
     defer parsed.deinit();
@@ -480,6 +482,8 @@ pub fn serializeCookies(allocator: std.mem.Allocator, cookies: []const Cookie) !
 /// and SameSite still belong to retrieval; a false result proves no stored
 /// cookie's host could match, so a site/PSL comparison cannot affect output.
 pub fn hasCookiesForHost(jar: *CookieJar, host: []const u8) bool {
+    // The answer with the cookies costs no more than this one.
+    if (jar.away != null) return true;
     jar.lock();
     defer jar.unlock();
     for (jar.cookies.items) |cookie| {
@@ -494,6 +498,7 @@ pub fn hasCookiesForHost(jar: *CookieJar, host: []const u8) bool {
 /// Whether one of the cookies for `host` is partitioned: whether the partition
 /// of a request, a comparison of sites, makes a difference to what is sent.
 pub fn hasPartitionedCookiesForHost(jar: *CookieJar, host: []const u8) bool {
+    if (jar.away != null) return true;
     jar.lock();
     defer jar.unlock();
     for (jar.cookies.items) |cookie| {
@@ -512,6 +517,7 @@ pub fn generateCookieHeader(
     jar: *CookieJar,
     options: RetrieveOptions,
 ) ![]u8 {
+    if (jar.away) |away| return away.header(allocator, options);
     // The cookies come back as copies: owned once the jar is released.
     var cookies = blk: {
         jar.lock();
@@ -549,7 +555,8 @@ pub fn webdriverAssociatedCookies(jar: *CookieJar, url: []const u8, name: ?[]con
 ///
 /// Of the domains that match, a public suffix below `registered` is somebody else's site: amazonaws.com does not clear the cookies of what is on
 /// compute.amazonaws.com (Chromium's CookieDeletionInfo compares each cookie's own registered domain).
-pub fn clearSiteCookies(allocator: std.mem.Allocator, jar: *CookieJar, url: []const u8, partition: ?PartitionKey) std.mem.Allocator.Error!usize {
+pub fn clearSiteCookies(allocator: std.mem.Allocator, jar: *CookieJar, url: []const u8, partition: ?PartitionKey) CookieChannel.Error!usize {
+    if (jar.away) |away| return away.clearSite(allocator, url, partition);
     const parts = RequestUrl.of(url) orelse return 0;
     const domain = try domain_matching.siteDomain(allocator, parts.host);
     defer allocator.free(domain);

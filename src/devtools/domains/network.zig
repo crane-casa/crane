@@ -448,7 +448,7 @@ fn jarOf(session: *PageSession) ?*cookiestore.CookieJar {
 /// the URL of the page and of each of its frames, breadth first
 /// (ComputeCookieURLs: each frame's last committed URL). The page's
 /// partition is its top-level document's site.
-pub fn getCookies(session: *PageSession, params: N.getCookies.Params) !N.getCookies.Result {
+pub fn getCookies(session: *PageSession, params: N.getCookies.Params, reply: dispatch_mod.Reply(N.getCookies)) !void {
     const jar = jarOf(session) orelse return session.failWithCode(.internal_error, "Internal error");
     const arena = session.arena.?;
     const top = frames.navigable(session, session.tab);
@@ -468,7 +468,12 @@ pub fn getCookies(session: *PageSession, params: N.getCookies.Params) !N.getCook
         }
         break :blk list.items;
     };
-    return .{ .cookies = try cookies.forUrls(arena, jar, urls, top_url) };
+    // In a process of its own the page knows the URLs, and the browser the cookies.
+    if (session.link.away) |away| {
+        away.cookies_of(away.context, away.line, reply.id, urls, top_url);
+        return reply.drop();
+    }
+    reply.ok(.{ .cookies = try cookies.forUrls(arena, jar, urls, top_url) });
 }
 
 /// NetworkHandler::GetAllCookies: every cookie of the browser context.
@@ -587,13 +592,23 @@ fn internalError(link: *SessionLink, id: i64, err: anyerror) void {
     dispatch_mod.sendError(link, id, @backingInt(json_rpc.Code.internal_error), message, null);
 }
 
+/// Whether `command` is one that `answerWithJar` answers whole: Network.getCookies with no
+/// URLs is for those of the page's frames, which its Browser knows.
+pub fn isOfCookies(command: *const json_rpc.Command) bool {
+    for ([_][]const u8{ N.getAllCookies.method, N.deleteCookies.method, N.clearBrowserCookies.method, N.setCookie.method, N.setCookies.method }) |method| {
+        if (std.mem.eql(u8, command.method, method)) return true;
+    }
+    if (!std.mem.eql(u8, command.method, N.getCookies.method)) return false;
+    return command.params == .object and command.params.object.get("urls") != null;
+}
+
 /// A crashed tab's cookie commands (GH #420), answered on the devtools
 /// thread from the cookies its crash kept (browser_side.CrashKeep.jar), as
 /// Chrome's NetworkHandler answers them from the browser context while the
 /// renderer is gone (wpt-results/lanes/crash420/evidence/probe/
 /// result2-chrome-state.txt): getCookies with no URLs has no frame to read
-/// them from - none. False for any other method.
-pub fn answerWithJar(link: *SessionLink, jar: *cookiestore.CookieJar, method: []const u8, raw: []const u8, allocator: Allocator) bool {
+/// them from - none. False for any other method. `page_url`: the page's, whose partition is seen.
+pub fn answerWithJar(link: *SessionLink, jar: *cookiestore.CookieJar, method: []const u8, raw: []const u8, page_url: ?[]const u8, allocator: Allocator) bool {
     const Which = enum { get_all, get, delete, clear, set_cookie, set_cookies };
     const which: Which = if (std.mem.eql(u8, method, N.getAllCookies.method)) .get_all else if (std.mem.eql(u8, method, N.getCookies.method)) .get else if (std.mem.eql(u8, method, N.deleteCookies.method)) .delete else if (std.mem.eql(u8, method, N.clearBrowserCookies.method)) .clear else if (std.mem.eql(u8, method, N.setCookie.method)) .set_cookie else if (std.mem.eql(u8, method, N.setCookies.method)) .set_cookies else return false;
     var arena_state = std.heap.ArenaAllocator.init(allocator);
@@ -626,7 +641,7 @@ pub fn answerWithJar(link: *SessionLink, jar: *cookiestore.CookieJar, method: []
                 dispatch_mod.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
                 return true;
             };
-            const listed = cookies.forUrls(arena, jar, params.urls orelse &.{}, null) catch |err| return blk: {
+            const listed = cookies.forUrls(arena, jar, params.urls orelse &.{}, page_url) catch |err| return blk: {
                 internalError(link, command.id, err);
                 break :blk true;
             };

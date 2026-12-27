@@ -375,6 +375,20 @@ pub const SessionLink = struct {
     tracks: bool = false,
     expect_lock: std.Io.Mutex = .init,
     expected: std.ArrayListUnmanaged(i64) = .empty,
+    /// In a page's process (GitHub #691): what is sent goes to the browser's, which has
+    /// the connection. Null: `outbound` takes it.
+    away: ?Away = null,
+
+    /// The other process, and what it knows this session by.
+    pub const Away = struct {
+        context: *anyopaque,
+        line: u64,
+        /// BORROWED for the call. Any thread.
+        say: *const fn (context: *anyopaque, line: u64, message: []const u8) void,
+        /// The other process answers Network.getCookies `command` for `urls`: the cookies
+        /// are there. BORROWED for the call.
+        cookies_of: *const fn (context: *anyopaque, line: u64, command: i64, urls: []const []const u8, top_level_url: ?[]const u8) void,
+    };
 
     pub fn create(allocator: Allocator, outbound: *Outbound, session_id: []const u8) Allocator.Error!*SessionLink {
         std.debug.assert(session_id.len <= 32);
@@ -408,6 +422,10 @@ pub const SessionLink = struct {
         if (self.ended.load(.acquire)) {
             self.allocator.free(message);
             return;
+        }
+        if (self.away) |away| {
+            defer self.allocator.free(message);
+            return away.say(away.context, away.line, message);
         }
         if (self.tracks) if (responseId(message)) |id| self.answered(id);
         self.outbound.pushLinked(&self.ended, message);

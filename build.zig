@@ -5377,6 +5377,8 @@ pub fn build(b: *std.Build) void {
             .{ .name = "clock", .module = testing_graph.clock },
             .{ .name = "cookiestore", .module = testing_graph.cookiestore },
             .{ .name = "public_suffix", .module = testing_graph.cookiestore.import_table.get("public_suffix").? },
+            .{ .name = "ipc", .module = testing_graph.cookiestore.import_table.get("ipc").? },
+            .{ .name = "platform", .module = testing_graph.platform },
             .{ .name = "interfaces", .module = testing_graph.interfaces },
             .{ .name = "runtime", .module = testing_graph.runtime },
         };
@@ -12014,6 +12016,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     });
     ipc_mod.addImport("platform", platform_mod);
     fetch_mod.addImport("ipc", ipc_mod);
+    cookiestore_mod.addImport("ipc", ipc_mod);
     compression_mod.addImport("platform", platform_mod);
     fetch_mod.addImport("platform", platform_mod);
     // A profile directory's HTTP cache commits on storage's commit timer

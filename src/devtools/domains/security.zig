@@ -55,6 +55,7 @@ pub const InsecureCertsTask = struct {
     ignore: bool,
 
     pub fn post(side: *BrowserSide, ignore: bool) void {
+        if (side.remote) |remote| return remote.tell(.{ .insecure_certs = ignore }) catch {};
         const task = side.allocator.create(InsecureCertsTask) catch return;
         task.* = .{ .side = side.retain(), .ignore = ignore };
         _ = host_bridge.postSessionMessage(side.host, task, run, drop);
