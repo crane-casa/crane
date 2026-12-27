@@ -1072,6 +1072,43 @@ test "a message to a stopped worker starts it, and is answered once its script h
     try testing.expectEqual(@as(u32, 0), worker.events_in_flight);
 }
 
+test "what comes for a worker as it is being stopped waits for its end, and has it started again" {
+    var recorder: Recorder = .{ .allocator = testing.allocator };
+    defer recorder.deinit();
+    var registry = Registry.init(testing.allocator, recorder.effects(), 24);
+    defer registry.deinit();
+    const page = try addWindow(&registry, "https://example.com/page.html");
+    const worker_id = try installAndActivate(&recorder, &registry, page, "https://example.com/sw.js", "https://example.com/", "v1");
+    const worker = registry.findWorker(worker_id).?;
+    // One event is its already, as it is stopped.
+    try registry.runServiceWorker(worker, false, .{ .other = 1 });
+    const first_run = worker.run_generation;
+    const started_before = recorder.started.items.len;
+    registry.workerStopping(worker_id);
+    for ([_]u64{ 2, 3 }) |waiter| try registry.runServiceWorker(worker, false, .{ .other = waiter });
+    try testing.expectEqual(1, recorder.answered.items.len);
+    try testing.expectEqual(started_before, recorder.started.items.len);
+    try testing.expect(!registry.isIdle(worker));
+
+    try registry.workerEnded(worker_id);
+    try testing.expectEqual(started_before + 1, recorder.started.items.len);
+    try testing.expectEqual(1, recorder.answered.items.len);
+    try registry.workerEvaluated(worker_id, true, true);
+    try testing.expect(worker.run_generation != first_run);
+    try testing.expectEqual(3, recorder.answered.items.len);
+    for (recorder.answered.items[1..], [_]u64{ 2, 3 }) |answered, waiter| {
+        try testing.expectEqual(waiter, answered.waiter);
+        try testing.expect(answered.ok);
+    }
+    try testing.expectEqual(2, worker.events_in_flight);
+
+    // Nothing comes for it: it stays stopped.
+    registry.workerStopping(worker_id);
+    try registry.workerEnded(worker_id);
+    try testing.expectEqual(started_before + 1, recorder.started.items.len);
+    try testing.expectEqual(.stopped, worker.run);
+}
+
 test "an event in flight from an earlier run of the worker does not end one of this run" {
     var recorder: Recorder = .{ .allocator = testing.allocator };
     defer recorder.deinit();

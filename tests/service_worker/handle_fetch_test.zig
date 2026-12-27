@@ -27,6 +27,9 @@ const Harness = struct {
     manager: Manager,
     mutex: std.Io.Mutex = .init,
     dispatches: std.ArrayListUnmanaged(Kept) = .empty,
+    /// Its worker was told to end, and was not started again since; and how many fetches it was handed all the same.
+    is_stopping: bool = false,
+    lost: usize = 0,
 
     const Kept = struct { dispatch: *manager_mod.FetchDispatch, worker: u64, generation: u64 };
 
@@ -69,7 +72,15 @@ const keeping_host: manager_mod.Host = .{
     .dispatch = fakeDispatch,
     .post_message = dropPostMessage,
     .dispatch_fetch = keepDispatchFetch,
+    .terminate = noteTerminate,
 };
+
+fn noteTerminate(manager: *Manager, _: manager_mod.Started) void {
+    const harness = Harness.of(manager);
+    std.Io.Threaded.mutexLockUncancelable(&harness.mutex);
+    defer std.Io.Threaded.mutexUnlock(&harness.mutex);
+    harness.is_stopping = true;
+}
 
 fn fakeFetch(manager: *Manager, plan: *const registry.FetchPlan) registry.FetchOutcome {
     var outcome: registry.FetchOutcome = .{ .has_updated_resources = true, .checked_network = true };
@@ -82,6 +93,12 @@ fn fakeFetch(manager: *Manager, plan: *const registry.FetchPlan) registry.FetchO
 }
 
 fn fakeStart(manager: *Manager, start: *const manager_mod.WorkerStart) anyerror!manager_mod.Started {
+    {
+        const harness = Harness.of(manager);
+        std.Io.Threaded.mutexLockUncancelable(&harness.mutex);
+        defer std.Io.Threaded.mutexUnlock(&harness.mutex);
+        harness.is_stopping = false;
+    }
     manager.report(.{ .evaluated = .{ .worker = start.worker_id, .ok = true, .handles_fetch = true } });
     return .{ .link = null };
 }
@@ -99,6 +116,7 @@ fn keepDispatchFetch(manager: *Manager, _: manager_mod.Started, dispatch: *manag
     const harness = Harness.of(manager);
     std.Io.Threaded.mutexLockUncancelable(&harness.mutex);
     defer std.Io.Threaded.mutexUnlock(&harness.mutex);
+    if (harness.is_stopping) harness.lost += 1;
     harness.dispatches.append(manager.allocator, .{ .dispatch = dispatch, .worker = worker_id, .generation = generation }) catch {
         dispatch.fail();
         manager.report(.{ .fetch_done = .{ .worker = worker_id, .generation = generation } });
@@ -705,6 +723,33 @@ test "Handle Fetch step 13: a matching rule's network source goes to the network
         fixture.harness.done(kept);
         _ = event_call.wait(5_000, null) orelse return error.TestUnexpectedTimeout;
     }
+    manager.removeEnvironment(fixture.page_environment);
+    manager.removeEnvironment(fixture.sw_environment);
+}
+
+test "a fetch that comes as its worker is being stopped is not lost with it: the worker starts again" {
+    var fixture: Fixture = .{};
+    try fixture.setUp();
+    defer fixture.tearDown();
+    const manager = &fixture.harness.manager;
+    try claim(manager, fixture.worker_id);
+    // As the idle timeout does.
+    try testing.expectEqual(1, manager.terminateRunning());
+    const route = manager.routeForRealm(fixture.page.endpoint.realm).?;
+    const request = try InternalRequest.init(manager.allocator, "https://example.com/data.txt");
+    defer request.deinit();
+    const call = (try route.handle(route.context, request, route.client)).call;
+    defer call.release();
+    // The job thread has looked at it: what it was told next is done.
+    manager.report(.{ .claim = .{ .worker = fixture.worker_id, .environment = fixture.sw_environment, .promise = 9 } });
+    try drainUntil(fixture.sw_sink, &fixture.worker_realm, "undefined 9", 10_000);
+    manager.reportEnded(fixture.worker_id);
+    const kept = try fixture.harness.nextDispatch();
+    try testing.expectEqual(0, fixture.harness.lost);
+    kept.dispatch.call.answer(.fallback);
+    kept.dispatch.destroy();
+    fixture.harness.done(kept);
+    try testing.expect((call.wait(5_000, null) orelse return error.TestUnexpectedTimeout) == .fallback);
     manager.removeEnvironment(fixture.page_environment);
     manager.removeEnvironment(fixture.sw_environment);
 }

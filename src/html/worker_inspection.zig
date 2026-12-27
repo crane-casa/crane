@@ -140,6 +140,9 @@ pub const Opening = struct {
     report_sink: ?*runtime.TaskSink = null,
     /// A service worker's sessions-attached callback (above); null otherwise.
     attached_changed: ?AttachedChanged = null,
+    /// A service worker's: called on the devtools thread as Target.closeTarget is
+    /// about to end it, while its thread is there; null otherwise.
+    closes: ?Closes = null,
     /// The worker's DevTools override record (set by the worker host as it
     /// opens the relay).
     overrides: ?Overrides = null,
@@ -149,6 +152,12 @@ pub const Opening = struct {
     /// and clears it before the worker ends. BORROWED: the agent's, which
     /// outlives the relay's end.
     fetches: ?*AgentFetches = null,
+};
+
+/// (`Opening.closes`.)
+pub const Closes = struct {
+    context: *anyopaque,
+    call: *const fn (context: *anyopaque) void,
 };
 
 /// DevTools' side of one Browser's workers.

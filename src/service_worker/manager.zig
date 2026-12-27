@@ -1716,6 +1716,9 @@ pub const Manager = struct {
         /// Fire Functional Event step 8 Soft-Updates `registration` if
         /// stale.
         functional_done: struct { worker: u64, generation: u64, registration: u64 },
+        /// The service worker's thread ends from here on, and not at the word of
+        /// the manager: DevTools closes it (`Registry.workerStopping`).
+        stopping: struct { worker: u64 },
         /// The service worker's thread, in a process of its site's workers, has
         /// ended, or that process has (`reportEnded`). `handle`: which of its
         /// runs, compared alone (`Started.handle`).
@@ -1811,6 +1814,7 @@ pub const Manager = struct {
                 // Fire Functional Event step 8.
                 self.softUpdateIfStale(r.registration);
             },
+            .stopping => |r| self.registry.workerStopping(r.worker),
             .ended => |r| {
                 // Its thread and its process may both have said so.
                 const entry = self.findRunning(r.worker) orelse return;
@@ -4179,6 +4183,7 @@ pub const Manager = struct {
             entry.terminate_requested = true;
             return;
         };
+        self.registry.workerStopping(entry.worker_id);
         self.host.terminate(self, started);
     }
 

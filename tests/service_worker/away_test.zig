@@ -585,6 +585,7 @@ test "a process that speaks of what is not its own is no page's" {
         // What a home alone says, of a worker that it runs.
         .{ .report = .{ .evaluated = .{ .worker = active.worker, .ok = true, .handles_fetch = true } } },
         .{ .report = .{ .fetch_done = .{ .worker = active.worker, .generation = 1 } } },
+        .{ .report = .{ .stopping = .{ .worker = active.worker } } },
         .{ .ended = active.worker },
         .{ .skip_waiting = .{ .environment = 1, .promise = 1 } },
         .{ .claim = .{ .environment = 1, .promise = 1 } },

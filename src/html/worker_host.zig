@@ -5709,6 +5709,9 @@ pub const ServiceHooks = struct {
     /// (CDP worker targets, GH #87): the manager's timeouts do not end it
     /// meanwhile (Chromium's ServiceWorkerVersion::SetDevToolsAttached).
     devtools_attached: ?*const fn (manager: *anyopaque, worker_id: u64, attached: bool) void = null,
+    /// A DevTools client ends the worker (Target.closeTarget): before its thread
+    /// hears so. The devtools thread's.
+    devtools_closes: ?*const fn (manager: *anyopaque, worker_id: u64) void = null,
 };
 
 /// The service worker scope of the realm `ctx`, when it is a service
@@ -5974,6 +5977,7 @@ const ServiceThreadHost = struct {
             .parent = 0,
             .link = thread.link,
             .attached_changed = if (self.start.service.hooks.devtools_attached != null) .{ .context = self, .call = devtoolsAttached } else null,
+            .closes = if (self.start.service.hooks.devtools_closes != null) .{ .context = self, .call = devtoolsCloses } else null,
         });
         // 8.1-8.7: the realm, its global a new ServiceWorkerGlobalScope, its
         // URL, type and policy container the service worker's.
@@ -6006,6 +6010,13 @@ const ServiceThreadHost = struct {
         const self: *ServiceThreadHost = @ptrCast(@alignCast(context));
         const service = self.start.service;
         if (service.hooks.devtools_attached) |hook| hook(service.manager, service.worker_id, attached);
+    }
+
+    /// A DevTools client ends the worker. The devtools thread, while this one runs.
+    fn devtoolsCloses(context: *anyopaque) void {
+        const self: *ServiceThreadHost = @ptrCast(@alignCast(context));
+        const service = self.start.service;
+        if (service.hooks.devtools_closes) |hook| hook(service.manager, service.worker_id);
     }
 
     /// The realm's end, with the agent alive and the loop's tasks dropped.

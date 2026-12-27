@@ -1082,7 +1082,7 @@ pub const ServiceWorkerRelay = struct {
     fn checkReport(self: *ServiceWorkerRelay, said: messages.Reported) error{Malformed}!void {
         switch (said) {
             .evaluated => |its| try self.checkRunsHere(its.worker),
-            .extended_events => |its| try self.checkRunsHere(its.worker),
+            inline .extended_events, .stopping => |its| try self.checkRunsHere(its.worker),
             .lifecycle_done => |its| try self.checkRunsHere(self.manager.workerOfOp(its.op) orelse return),
             inline .message_done, .fetch_done, .functional_done => |its| try self.checkRunsHere(its.worker),
         }

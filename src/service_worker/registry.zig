@@ -223,7 +223,8 @@ pub const Worker = struct {
     /// Service Worker step 9.1), for the run now started.
     force_bypass_cache_for_imports: bool = false,
 
-    pub const RunState = enum { stopped, starting, running };
+    /// `stopping`: its thread ends, and it takes no event any more (`workerStopping`).
+    pub const RunState = enum { stopped, starting, running, stopping };
 
     pub fn mainScript(self: *const Worker) ?*const Resource {
         for (self.resources.items) |*entry| {
@@ -1768,13 +1769,14 @@ pub const Registry = struct {
     // ------------------------------------------------------------------
 
     /// Run Service Worker, for `waiter`: a worker that is running answers at
-    /// once (its start status - here: it started); one that is starting
-    /// takes another waiter; a redundant one fails; a stopped one starts.
+    /// once (its start status - here: it started); one that is starting, or
+    /// that starts again once it has ended, takes another waiter; a redundant
+    /// one fails; a stopped one starts.
     pub fn runServiceWorker(self: *Registry, worker: *Worker, force_bypass_cache: bool, waiter: Waiter) Allocator.Error!void {
         switch (worker.run) {
             // 1. If serviceWorker is running, return its start status.
             .running => return self.answer(worker, waiter, true),
-            .starting => return worker.start_waiters.append(self.allocator, waiter),
+            .starting, .stopping => return worker.start_waiters.append(self.allocator, waiter),
             .stopped => {},
         }
         // 2. If its state is "redundant", return failure.
@@ -1827,13 +1829,29 @@ pub const Registry = struct {
         self.noteIfIdle(worker);
     }
 
+    /// The running worker's thread ends from here on (Terminate Service Worker
+    /// step 1): whatever comes for it is not its any more. It waits for the end,
+    /// and has the worker started again (`workerEnded`), as in the browsers: in
+    /// WebKit SWServer::runServiceWorkerIfNecessary waits with
+    /// SWServerWorker::whenTerminated, Chromium's ServiceWorkerVersion::
+    /// OnStoppedInternal starts a version again that has start callbacks, and
+    /// Gecko's ServiceWorkerPrivate spawns another worker at once.
+    pub fn workerStopping(self: *Registry, worker_id: u64) void {
+        const worker = self.findWorker(worker_id) orelse return;
+        if (worker.run == .running) worker.run = .stopping;
+    }
+
     /// The worker's thread has ended - terminated, failed to start, or
     /// closed: it is not running, and whatever waited for its start or its
-    /// lifecycle event hears that it will not come.
+    /// lifecycle event hears that it will not come. What came for it as it
+    /// ended starts it again.
     pub fn workerEnded(self: *Registry, worker_id: u64) Allocator.Error!void {
         const worker = self.findWorker(worker_id) orelse return;
         const was = worker.run;
         worker.run = .stopped;
+        var again: std.ArrayListUnmanaged(Waiter) = .empty;
+        defer again.deinit(self.allocator);
+        if (was == .stopping) std.mem.swap(std.ArrayListUnmanaged(Waiter), &again, &worker.start_waiters);
         worker.active_extended_events = 0;
         // Its functional events ended with it; their late reports carry this
         // run's generation and find a newer one, or none.
@@ -1846,9 +1864,17 @@ pub const Registry = struct {
         // event dispatched.
         var ids: std.ArrayListUnmanaged(u64) = .empty;
         defer ids.deinit(self.allocator);
-        for (self.installs.items) |op| if (op.worker == worker) try ids.append(self.allocator, op.id);
-        for (self.activates.items) |op| if (op.worker == worker) try ids.append(self.allocator, op.id);
+        for (self.installs.items) |op| if (op.worker == worker and !isAmong(again.items, .{ .install = op })) try ids.append(self.allocator, op.id);
+        for (self.activates.items) |op| if (op.worker == worker and !isAmong(again.items, .{ .activate = op })) try ids.append(self.allocator, op.id);
         for (ids.items) |id| try self.lifecycleEventDone(id, true);
+        for (again.items) |waiter| self.runServiceWorker(worker, false, waiter) catch {
+            self.answer(worker, waiter, false) catch {};
+        };
+    }
+
+    fn isAmong(waiters: []const Waiter, which: Waiter) bool {
+        for (waiters) |waiter| if (std.meta.eql(waiter, which)) return true;
+        return false;
     }
 
     fn answerWaiters(self: *Registry, worker: *Worker, ok: bool) Allocator.Error!void {
