@@ -2,6 +2,7 @@
 //! rects, and its offset, client and scroll metrics with its offsetParent.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
@@ -9,6 +10,7 @@ const flex = @import("flex.zig");
 const grid = @import("grid.zig");
 const style_mod = @import("style.zig");
 const scroll_mod = @import("scroll.zig");
+const columns = @import("columns.zig");
 const control_text = @import("control_text.zig");
 const moved_mod = @import("moved.zig");
 
@@ -69,6 +71,12 @@ pub fn clientRects(tree: *const Tree, frame: Frame, index: Index, allocator: All
 fn placesOf(tree: *const Tree, frame: Frame, index: Index, allocator: Allocator) Allocator.Error![]Rect {
     const box = tree.get(index);
     const scroll = frame.scrolledBy(tree, index);
+    if (tree.piecesOf(index)) |pieces| {
+        const x, const y = tree.absolute(index);
+        const out = try allocator.alloc(Rect, pieces.len);
+        for (pieces, out) |r, *o| o.* = .{ .x = x + r.x - scroll.x, .y = y + r.y - scroll.y, .width = r.width, .height = r.height };
+        return out;
+    }
     if (box.kind == .inline_box or box.kind == .text) {
         // Fragments and the box's own position are its frame's.
         const origin_x, const origin_y = tree.flowOrigin(index);
@@ -117,6 +125,11 @@ pub fn inFixedSubtree(tree: *const Tree, index: Index) bool {
 pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
     const box = tree.get(index);
     const parent = offsetParent(tree, index);
+    // (One in several columns has the size of the rectangle around its pieces, as in Chrome 160 and
+    // Firefox 162, and a client box, below, that is as high as these together, as in Chrome and
+    // Safari 27.3: a script that sets something over it by the one, or asks by the other whether
+    // all of it is seen, is right. Safari has the size in one column for both, Firefox the first
+    // piece for the other.)
     var offset: Rect = .{ .width = box.width, .height = box.height };
     // (It is as large as its lines together.)
     const x, const y = firstCorner(tree, index);
@@ -174,10 +187,12 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
 
 /// The corner of the border box of `index`, where the layout has it; of an inline
 /// box where its first line has it, though a later one begins further left ("the
-/// first CSS box associated with the element", CSSOM View 7).
+/// first CSS box associated with the element", CSSOM View 7), and of one in several
+/// columns where the first of these has it.
 fn firstCorner(tree: *const Tree, index: Index) struct { f64, f64 } {
     const box = tree.get(index);
     const x, const y = tree.absolute(index);
+    if (tree.piecesOf(index)) |pieces| return .{ x + pieces[0].x, y + pieces[0].y };
     if (box.fragment_count <= 1) return .{ x, y };
     const first = tree.fragmentsOf(box)[0];
     return .{ x + first.x - box.x, y + first.y - box.y };
@@ -215,7 +230,7 @@ pub fn contentOf(tree: *const Tree, index: Index) platform.ContentBox {
     }
     return .{
         .content = content,
-        .offset = .{ .width = box.width, .height = box.height },
+        .offset = tree.sizeOf(index),
         .inline_box = inline_box,
     };
 }
@@ -334,20 +349,21 @@ fn isInline(box: *const Box) bool {
 /// Chrome that has the captions in it, in Firefox it does not).
 pub fn contentBox(tree: *const Tree, index: Index) Rect {
     const box = tree.get(index);
+    const size = tree.sizeOf(index);
     const border = box.border();
     const padding = box.padding;
     const above, const below = tree.captionsOf(index);
     return .{
         .x = padding[left],
         .y = padding[top] + above,
-        .width = @max(0, box.width - border[left] - border[right] - padding[left] - padding[right]),
-        .height = @max(0, box.height - border[top] - border[bottom] - padding[top] - padding[bottom] - above - below),
+        .width = @max(0, size.width - border[left] - border[right] - padding[left] - padding[right]),
+        .height = @max(0, size.height - border[top] - border[bottom] - padding[top] - padding[bottom] - above - below),
     };
 }
 
 /// Whether the box stands for the window where it is asked how large that is and what there is to
 /// scroll in it (CSSOM View 6): the root, or the body in quirks mode.
-inline fn standsForWindow(tree: *const Tree, frame: Frame, index: Index) bool {
+fn standsForWindow(tree: *const Tree, frame: Frame, index: Index) callconv(hot) bool {
     return if (frame.quirks == .quirks) tree.get(index).html_role == .body else index == tree.root;
 }
 
@@ -362,22 +378,25 @@ inline fn standsForWindow(tree: *const Tree, frame: Frame, index: Index) bool {
 ///
 /// That of a fieldset that scrolls begins below its legend, which is no part of what it scrolls (`paddingTop`; Firefox 162 and Safari 27.3. In Chrome 160 it begins at the
 /// border and is as much too high: with less than that to scroll, `scrollHeight` is less than `clientHeight`).
-inline fn clientBox(tree: *const Tree, index: Index) Rect {
+fn clientBox(tree: *const Tree, index: Index) callconv(hot) Rect {
     const box = tree.get(index);
     if (isInline(box)) return .{};
+    const size = tree.sizeOf(index);
     const border = box.edges();
     const in_left, const in_right = if (box.replaced == .text_input) .{ box.padding[left], box.padding[right] } else .{ 0, 0 };
-    const from = paddingTop(tree, index, border[top]);
+    const from = paddingTop(tree, index, box, border[top]);
     return .{
         .x = border[left] + in_left,
         .y = from,
-        .width = @max(0, box.width - border[left] - border[right] - in_left - in_right),
-        .height = @max(0, box.height - from - border[bottom]),
+        .width = @max(0, size.width - border[left] - border[right] - in_left - in_right),
+        .height = @max(0, size.height - from - border[bottom]),
     };
 }
 
-/// Where the padding box of what `index`'s box scrolls begins, whose top border is `border` high: below that, and below the legend of a fieldset.
-fn paddingTop(tree: *const Tree, index: Index, border: f64) f64 {
+/// Where the padding box of what `index`'s box, `box`, scrolls begins, whose top border is `border` high: below that, and below the legend of a fieldset.
+/// (A read of `scrollHeight` asks twice, of any box: one that is no fieldset answers with one test.)
+fn paddingTop(tree: *const Tree, index: Index, box: *const Box, border: f64) callconv(hot) f64 {
+    if (box.html_role != .fieldset) return border;
     const room = tree.legendRoom(index);
     return if (room != 0 and isScrollContainer(tree, index)) border + room else border;
 }
@@ -545,11 +564,17 @@ pub fn offsetParent(tree: *const Tree, index: Index) ?Index {
 /// its right, or at its bottom edge, which is scrolled up (`tops`). A child with no
 /// area is as the note has it on that side.
 pub fn overflow(tree: *Tree, index: Index) struct { f64, f64 } {
-    const contents_right, const contents_bottom = extent(tree, index);
     const box = tree.get(index);
+    // (One in several columns has what is in it one below the other: docs/deviations.md.)
+    if (tree.pieces.count() != 0) if (tree.pieces.getPtr(index)) |own| {
+        if (!tree.reaches_known) columns.measure(tree);
+        const edges = box.border();
+        return .{ @max(own.reach.width, own.width - edges[left] - edges[right]), @max(own.reach.height, own.height - edges[top] - edges[bottom]) };
+    };
+    const contents_right, const contents_bottom = extent(tree, index);
     const flat_right, const flat_bottom = if (box.more.flat_reaches) flatReach(tree, index) else nowhere;
     const border = box.border();
-    const from = paddingTop(tree, index, border[top]);
+    const from = paddingTop(tree, index, box, border[top]);
     return .{
         if (tree.keeps_lefts and scrollsTo(.left, tree, index))
             @max(0, box.width - border[right] - @min(border[left], Near.left.contentsOf(tree, index)))
@@ -739,6 +764,10 @@ pub fn extent(tree: *Tree, index: Index) Reach {
     while (child != box_tree.none) {
         const contents = extent(tree, child);
         const c = tree.get(child);
+        if (tree.leaves_across and isAcross(tree, child)) {
+            child = c.next_sibling;
+            continue;
+        }
         // (The legend of a fieldset is on its border, and is not scrolled.)
         if (scrolls and c.out_of_flow == .legend) {
             child = c.next_sibling;
@@ -784,6 +813,10 @@ pub fn extent(tree: *Tree, index: Index) Reach {
         if (below.cut) max_bottom = @max(max_bottom, child_y + below.all);
         end_bottom = @max(end_bottom, child_y + below.all);
     };
+    if (columns.farthestOf(tree, index)) |end| if (!isRightToLeft(box.style)) {
+        max_right = @max(max_right, child_x + end);
+        end_right = @max(end_right, child_x + end);
+    };
     if (scrolls) {
         if (tracksOf(tree, index, .left)) |ends| end_right = @max(end_right, child_x + ends[1]);
         if (tracksOf(tree, index, .up)) |ends| end_bottom = @max(end_bottom, child_y + ends[1]);
@@ -805,6 +838,12 @@ pub fn extent(tree: *Tree, index: Index) Reach {
     kept.flags.overflow_valid = true;
     kept.flags.escapes = escapes;
     return .{ max_right, max_bottom };
+}
+
+/// Whether box `child` stands across the columns of a container that its parent is in.
+noinline fn isAcross(tree: *const Tree, child: Index) bool {
+    const holder = tree.across.get(child) orelse return false;
+    return holder != box_tree.none and holder != tree.get(child).parent;
 }
 
 /// Where a scroll container begins, from some box's origin: what is wholly before that
@@ -912,6 +951,7 @@ noinline fn nearReach(comptime side: Near, tree: *const Tree, index: Index, scro
     const child_x, const child_y = childOrigin(tree, index);
     var it = tree.children(index);
     while (it.next()) |child| {
+        if (tree.leaves_across and isAcross(tree, child)) continue;
         const c = tree.get(child);
         // (The legend of a fieldset is on its border, and is not scrolled.)
         if (scrolls and c.out_of_flow == .legend) continue;
@@ -930,6 +970,10 @@ noinline fn nearReach(comptime side: Near, tree: *const Tree, index: Index, scro
     }
     if (ends_there) if (tracksOf(tree, index, side)) |ends| {
         end = @min(end, side.of(child_x, child_y) + ends[0]);
+    };
+    if (side == .left) if (columns.farthestOf(tree, index)) |first| if (isRightToLeft(box.style)) {
+        nearest = @min(nearest, child_x + first);
+        if (ends_there) end = @min(end, child_x + first);
     };
     return @min(nearest, end - tree.ownPaddings(index)[side.edge()]);
 }
@@ -989,7 +1033,7 @@ fn clippedNear(comptime side: Near, tree: *const Tree, index: Index, contents: f
     const box = tree.get(index);
     const clips_x, const clips_y = clipsAt(tree, index);
     if (!takesOverflow(box) or contents == no_near or !(if (side == .left) clips_x else clips_y)) return contents;
-    const edges = clipEdge(tree, index);
+    const edges = clipEdge(tree, index, .{ .width = box.width, .height = box.height });
     return @max(contents, side.of(edges.left, edges.top));
 }
 
@@ -1221,10 +1265,10 @@ pub fn clipsAt(tree: *const Tree, index: Index) [2]bool {
 /// Lines from a border box's origin.
 pub const Edges = struct { left: f64, top: f64, right: f64, bottom: f64 };
 
-/// The overflow clip edge of `index`'s box (CSS Overflow 3 3.2): the edge that
-/// `overflow-clip-margin` names, the padding edge without it, moved out by its
-/// length. (Those of a fieldset are of the box of its contents, below its legend.)
-pub fn clipEdge(tree: *const Tree, index: Index) Edges {
+/// The overflow clip edge of `index`'s box, as large as `size` (CSS Overflow 3 3.2): the
+/// edge that `overflow-clip-margin` names, the padding edge without it, moved out
+/// by its length. (Those of a fieldset are of the box of its contents, below its legend.)
+pub fn clipEdge(tree: *const Tree, index: Index, size: platform.Size) Edges {
     const box = tree.get(index);
     const style = box.style;
     const out: f64 = style.overflow_clip_margin;
@@ -1234,7 +1278,7 @@ pub fn clipEdge(tree: *const Tree, index: Index) Edges {
     if (style.overflow_clip_box == .content_box) for (&in, box.padding) |*side, padding| {
         side.* += padding;
     };
-    return .{ .left = in[left] - out, .top = in[top] - out, .right = box.width - in[right] + out, .bottom = box.height - in[bottom] + out };
+    return .{ .left = in[left] - out, .top = in[top] - out, .right = size.width - in[right] + out, .bottom = size.height - in[bottom] + out };
 }
 
 /// What `index`'s box, which does not let all out (`letsAllOut`), lets out of
@@ -1253,7 +1297,7 @@ noinline fn clippedContents(tree: *const Tree, index: Index, contents: Reach) Re
     const clips_x, const clips_y = clipsAt(tree, index);
     if (!clips_x and !clips_y) return contents;
     var in_right, var in_bottom = contents;
-    const edge = clipEdge(tree, index);
+    const edge = clipEdge(tree, index, .{ .width = box.width, .height = box.height });
     if (clips_x) {
         if (edge.right <= edge.left) return nowhere;
         in_right = @min(in_right, edge.right);

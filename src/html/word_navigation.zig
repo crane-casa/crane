@@ -15,9 +15,8 @@ const SegmentKind = enum { word, separator, space, symbols };
 /// space that no keyboard makes have one at each side.
 fn segmentKind(segment: []const u8, forward: bool) SegmentKind {
     if (word.isWordLike(segment)) return .word;
-    const len = std.unicode.utf8ByteSequenceLength(segment[0]) catch return .symbols;
-    if (len > segment.len) return .symbols;
-    const cp = std.unicode.utf8Decode(segment[0..len]) catch return .symbols;
+    var points = infra.wtf8.codePoints(segment);
+    const cp = points.next() orelse return .symbols;
     if (word.getWordBreakProperty(cp) == .WSegSpace) return if ((if (forward) lastSpaceOf(segment) else cp) == ' ') .separator else .space;
     // Figure space is Zs but Word_Break=Other because it is Glue. Q32's
     // browser probe makes it a stop, while NBSP is skipped.
@@ -32,14 +31,10 @@ fn segmentKind(segment: []const u8, forward: bool) SegmentKind {
 /// Chrome 156 and Firefox 158 have the same; 2026-10-27).
 fn lastSpaceOf(segment: []const u8) u21 {
     var last: u21 = ' ';
-    var at: usize = 0;
-    while (at < segment.len) {
-        const len = std.unicode.utf8ByteSequenceLength(segment[at]) catch break;
-        if (at + len > segment.len) break;
-        const cp = std.unicode.utf8Decode(segment[at..][0..len]) catch break;
-        if (word.getWordBreakProperty(cp) == .WSegSpace) last = cp;
-        at += len;
-    }
+    var points = infra.wtf8.codePoints(segment);
+    while (points.next()) |cp| if (word.getWordBreakProperty(cp) == .WSegSpace) {
+        last = cp;
+    };
     return last;
 }
 

@@ -25,6 +25,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const journal = @import("journal.zig");
+const counted_bar = @import("counted_bar");
 const cost = @import("cost.zig");
 const fences = @import("fences.zig");
 const tripwire = @import("tripwire.zig");
@@ -141,7 +142,19 @@ pub fn check(arena: Allocator, w: *Io.Writer, pass: *const cost.Pass, store: *co
             } else try w.print("  host: as the last round ({s})\n", .{now});
         } else try w.print("  host: {s} (no fingerprint of the last round to compare)\n", .{now});
     }
-    // 5. The anchor, for the long view.
+    // 5. How much of its counted profile today's build could use. A function that has changed since the counting is
+    // compiled as if it never ran much, so slow rows are the profile's until a build with a fresh one has them too
+    // (GitHub #1703). It is no alert by itself: the build that is timed is the one that ships.
+    var aged: []const u8 = "";
+    if (pass.tip_counted) |share| {
+        try w.print("  counted profile: this build could use {d:.1} percent of it", .{share});
+        if (share < counted_bar.least_percent) {
+            try w.print(", less than {d}: a slow row may be the profile's and no change's. Record it again and time the two builds before a change is looked for", .{counted_bar.least_percent});
+            aged = try std.fmt.allocPrint(arena, "; the counted profile fits {d:.1} percent, less than {d}", .{ share, counted_bar.least_percent });
+        }
+        try w.writeByte('\n');
+    }
+    // 6. The anchor, for the long view.
     if (anchor) |ap| {
         const arows = try cost.tripwireStats(arena, ap, .{ .tripwire = trip });
         var ac: std.ArrayList(f64) = .empty;
@@ -156,7 +169,7 @@ pub fn check(arena: Allocator, w: *Io.Writer, pass: *const cost.Pass, store: *co
         if (try tripwire.trimmedGeomean(arena, aw.items, tripwire.suite_trim)) |g| try w.print("{d:.4}", .{g}) else try w.writeAll("not measured");
         try w.writeByte('\n');
     }
-    // 6. The browsers beside themselves.
+    // 7. The browsers beside themselves.
     for (drifts) |d| {
         try w.print("  {s} beside its own figures since round {d}, where nothing they rest on has moved (judged by nothing):", .{ d.browser.label(), d.since });
         for ([_]struct { []const u8, ?f64 }{ .{ "instructions", d.instructions }, .{ "cycles", d.cycles }, .{ "wall", d.time } }) |part| {
@@ -165,8 +178,8 @@ pub fn check(arena: Allocator, w: *Io.Writer, pass: *const cost.Pass, store: *co
         try w.print(" over {d} tests\n", .{d.tests});
     }
     if (alerts.items.len == 0) {
-        try w.writeAll("DAILY CHECK: within\n");
-    } else try w.print("DAILY CHECK: ALERT - {s}\n", .{try std.mem.join(arena, "; ", alerts.items)});
+        try w.print("DAILY CHECK: within{s}\n", .{aged});
+    } else try w.print("DAILY CHECK: ALERT - {s}{s}\n", .{ try std.mem.join(arena, "; ", alerts.items), aged });
     return .{ .tripped_rows = res.trippedRows(), .trimmed_cycles = tc, .trimmed_wall = tw, .groups = groups.items, .host_changed = changed, .alerts = alerts.items };
 }
 
@@ -264,6 +277,36 @@ test "a restart leaves the host as it was: its memory moves by a few MB; a new k
         const r = try check(a, &out.writer, &pass, &store, now, was, null, &.{});
         try testing.expectEqual(c[2], r.host_changed);
         try testing.expect(std.mem.indexOf(u8, out.written(), if (c[2]) "taken within it (the page says on which day the machine changed)\n" else "host: as the last round (host=h kernel=") != null);
+    }
+}
+
+test "slow rows of a build that could use less than nine tenths of its counted profile: the check says so before anybody looks for a change (GitHub #1703)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const store: fences.Store = .{};
+    // The share, whether a row is slow, what the check says of the profile, and its last line.
+    for ([_]struct { ?f64, bool, []const u8, []const u8 }{
+        .{ 80.5, true, "  counted profile: this build could use 80.5 percent of it, less than 90: a slow row may be the profile's and no change's. Record it again and time the two builds before a change is looked for\n", "DAILY CHECK: ALERT - 1 rows over the quiet bars; the counted profile fits 80.5 percent, less than 90\n" },
+        .{ 80.5, false, "  counted profile: this build could use 80.5 percent of it, less than 90", "DAILY CHECK: within; the counted profile fits 80.5 percent, less than 90\n" },
+        .{ 97, true, "  counted profile: this build could use 97.0 percent of it\n", "DAILY CHECK: ALERT - 1 rows over the quiet bars\n" },
+        .{ null, false, "", "DAILY CHECK: within\n" },
+    }) |c| {
+        // So many rows that the one slow one is none of the suite's trimmed means.
+        var rows: [60]Row = undefined;
+        for (&rows, 0..) |*row, i| row.* = .{ .workload = try std.fmt.allocPrint(a, "dom.r{d}", .{i}), .cycles = if (c[1] and i == 0) 1.2 else 1 };
+        const records = try a.dupe(journal.Record, try round(a, &rows));
+        // The last round's console had another share: today's is the one that counts.
+        for (records) |*r| r.engine.counted = if (r.engine.name == .crane) c[0] else 99;
+        const pass = try cost.passOfEngines(a, records, .crane, .crane_control);
+        var out: Io.Writer.Allocating = .init(a);
+        const r = try check(a, &out.writer, &pass, &store, null, null, null, &.{});
+        try testing.expectEqual(c[1], r.alert());
+        if (std.mem.indexOf(u8, out.written(), c[2]) == null or !std.mem.endsWith(u8, out.written(), c[3])) {
+            std.debug.print("not as it should be:\n{s}", .{out.written()});
+            return error.SaysAnother;
+        }
+        if (c[0] == null) try testing.expect(std.mem.indexOf(u8, out.written(), "counted profile") == null);
     }
 }
 

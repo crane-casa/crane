@@ -16,6 +16,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const runtime = @import("runtime");
 const css = @import("css");
 const hooks = @import("hooks.zig");
@@ -524,7 +525,7 @@ pub const ElementStyle = struct {
 
         /// Whether a match asked what is in the element, whichever child it is: one test of three
         /// facts, which nearly no element has.
-        pub inline fn goByContents(self: @This()) bool {
+        pub fn goByContents(self: @This()) callconv(hot) bool {
             return self.empty or self.edge_nodes or self.blank;
         }
 

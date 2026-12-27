@@ -2355,6 +2355,21 @@ pub const LayoutStyle = extern struct {
     flex_shrink: f32 = 1,
     order: i32 = 0,
     flex_basis: LayoutLength = .{},
+    /// A multi-column container (CSS Multi-column Layout 1 3): how many columns it has at the most, and how wide each is at the least, in px. 0 and not a
+    /// number are `auto`, which both are in any other box. Its `column_gap` is 1em where that is `normal`.
+    column_count: u32 = 0,
+    column_width: f64 = std.math.nan(f64),
+    /// `column-fill: auto`: one column is filled after the other. Else they are about as high as each other.
+    column_fill_auto: bool = false,
+    /// `column-span: all`: the box stands across the columns that it is in.
+    column_span: bool = false,
+    /// What the box says of a break between two columns before it, after it and in it (CSS Fragmentation 3 3.1, 3.2), and how many of a block's lines are to
+    /// stand together before one and after it (3.3).
+    break_before: ColumnBreak = .auto,
+    break_after: ColumnBreak = .auto,
+    avoids_break: bool = false,
+    orphans: u16 = 2,
+    widows: u16 = 2,
     /// `border-spacing` of a table, in px: between two columns, and between two rows.
     border_spacing: [2]f64 = @splat(0),
     /// An HTML details element: its first summary child is laid out first, and the rest in a block of their own (the two slots of
@@ -2466,6 +2481,7 @@ pub const LayoutStyle = extern struct {
 
     pub const FlexDirection = enum(u8) { row = 0, row_reverse = 1, column = 2, column_reverse = 3 };
     pub const FlexWrap = enum(u8) { nowrap = 0, wrap = 1, wrap_reverse = 2 };
+    pub const ColumnBreak = enum(u8) { auto = 0, avoid = 1, always = 2 };
 
     pub const Position = enum(u8) { static = 0, relative = 1, absolute = 2, fixed = 3, sticky = 4 };
     pub const Holds = enum(u8) {
@@ -2774,8 +2790,10 @@ pub const LayoutSource = extern struct {
     /// empty (no report says that it is another: `textPlace`); the labels of an
     /// HTML <select>'s options and groups (HTML 15.5.16), in the order of its
     /// list, each after a byte that says what it is (`LayoutLabel`) and with a
-    /// line feed after it - what is in the select changes them, which is reported
-    /// of the node it happens to. Empty otherwise.
+    /// line feed after it, for a drop-down box - what is in the select changes them,
+    /// which is reported of the node it happens to; the label of an option or of a
+    /// group that is in a list box, where each has a row of its own.
+    /// Empty otherwise.
     text: *const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) Str,
     /// An element's local name, and its namespace in `namespace`.
     name: *const fn (context: ?*anyopaque, node: LayoutNode, namespace: *LayoutNamespace) callconv(.c) Str,

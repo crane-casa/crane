@@ -11,6 +11,7 @@
 //! `most_rules`), and so has what is kept of it (`most_bytes`, `most_moves`).
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const platform = @import("platform");
 const bytes = @import("bytes.zig");
 const sfnt = @import("sfnt.zig");
@@ -245,18 +246,18 @@ const Reader = struct {
     }
 
     /// The first character of `glyph`, by its place and one more; 0 for none.
-    inline fn placeOf(self: *const Reader, glyph: u16) u16 {
+    fn placeOf(self: *const Reader, glyph: u16) callconv(hot) u16 {
         return if (glyph < self.first_of.len) self.first_of[glyph] else 0;
     }
 
     /// `units` are between the first letter and the character at `place`, and `move` with them, which the lookup that is read says once.
-    inline fn say(self: *Reader, place: usize, units: i32, move: u16) Error!void {
+    fn say(self: *Reader, place: usize, units: i32, move: u16) callconv(hot) Error!void {
         if (self.said[place] == self.lookup) return;
         self.said[place] = self.lookup;
         if (units != 0 or move != 0) try self.add(place, units, move);
     }
 
-    inline fn add(self: *Reader, place: usize, units: i32, move: u16) Error!void {
+    fn add(self: *Reader, place: usize, units: i32, move: u16) callconv(hot) Error!void {
         self.between[place] +|= units;
         self.is_between[place / 64] |= @as(u64, 1) << @intCast(place % 64);
         if (move == 0) return;
@@ -573,7 +574,7 @@ const Reader = struct {
         }
     }
 
-    inline fn isOf(self: *const Reader, place: usize, script: ?Script) bool {
+    fn isOf(self: *const Reader, place: usize, script: ?Script) callconv(hot) bool {
         const only = script orelse return true;
         const its = self.scripts[place];
         return its == only or its == .common and only == .latin;

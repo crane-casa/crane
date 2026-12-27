@@ -31,12 +31,14 @@ const std = @import("std");
 const builtin = @import("builtin");
 const sorting = @import("sorting");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const platform = @import("platform");
 const bidi = @import("bidi.zig");
 const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
 const line_order = @import("line_order.zig");
 const line_breaks = @import("line_breaks.zig");
+const columns = @import("columns.zig");
 const style_mod = @import("style.zig");
 const text_metrics = @import("text_metrics.zig");
 
@@ -500,7 +502,7 @@ pub const Collector = struct {
     }
 
     /// The word that `it` has begun in `data` ends before `to`; `hyphen` is `Piece.hyphen`.
-    inline fn wordEnds(self: *Collector, it: *Passage, data: []const u8, to: usize, break_after: bool, hyphen: f32) Allocator.Error!void {
+    fn wordEnds(self: *Collector, it: *Passage, data: []const u8, to: usize, break_after: bool, hyphen: f32) callconv(hot) Allocator.Error!void {
         const from = it.start.?;
         const width = it.font.widthAsOne(data[from..to]) orelse it.word.width(it.font);
         try self.append(.{ .kind = .word, .box = it.index, .width = width, .break_after = break_after, .hyphen = hyphen, .from = @intCast(from), .len = @intCast(to - from) });
@@ -1023,6 +1025,21 @@ const Breaker = struct {
             .word, .space, .open, .close, .forced_break, .word_break => {},
         };
         if (collector.has_block) self.result.flow = self.stack.finish();
+        if (tree.has_columns) try self.keepBoxes(pieces);
+    }
+
+    /// Where each line is, in a tree with columns: one of these may end between two (columns.zig).
+    noinline fn keepBoxes(self: *const Breaker, pieces: []const Piece) Allocator.Error!void {
+        const general = self.ctx.allocator;
+        const list = try general.alloc(columns.LineBox, self.lines.items.len);
+        errdefer general.free(list);
+        for (list, self.lines.items) |*own, *line| own.* = .{
+            .top = line.top,
+            .bottom = line.top + line.height,
+            .baseline = if (line.visible) line.baseline else std.math.nan(f64),
+            .block = if (line.block) pieces[line.start].box else box_tree.none,
+        };
+        try self.ctx.tree.keepLineBoxes(general, self.index, list);
     }
 
     /// The band of a line whose top is `y` below the container's content

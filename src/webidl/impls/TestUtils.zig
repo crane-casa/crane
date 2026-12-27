@@ -10,6 +10,8 @@
 //!
 //! - `gc()`: Triggers garbage collection and returns a Promise that resolves
 //!   when GC completes. Per spec, GC runs "in parallel" (on a background thread).
+//! - `collectAt(place, full)`: Crane's own, a collection at a place that a test
+//!   names (specs/supplementary/testutils-collect-at.idl).
 //!
 //! ## Availability: a run-time switch (GitHub #601)
 //!
@@ -72,4 +74,13 @@ pub fn call_gc(ctx: runtime.Context) anyerror!runtime.JSValue {
     // OWNED: the binding takes it.
     const p = try engine.createResolvedPromise(realm, runtime.JSValue.jsUndefined);
     return p.take();
+}
+
+/// Operation: collectAt, Crane's own (specs/supplementary/testutils-collect-at.idl;
+/// GitHub #1662): the current realm's agent collects at the `place`th place from
+/// here on where its engine's adapter asks for memory. How many places were left
+/// to the one named before.
+pub fn call_collectAt(ctx: runtime.Context, place: u32, full: bool) anyerror!u32 {
+    const realm = engine.currentRealm() orelse ctx;
+    return engine.collectAtPlace(realm.agent orelse return TestUtilsError.NoAgent, place, full);
 }

@@ -63,6 +63,7 @@ const range_control = @import("forms/range_control.zig");
 const number_arrows = @import("forms/number_arrows.zig");
 const select_keys = @import("forms/select_keys.zig");
 const select_picker = @import("forms/select_picker.zig");
+const list_press = @import("forms/list_press.zig");
 const date_parts = @import("forms/date_parts.zig");
 const undo = @import("execcommand/undo.zig");
 const touch_pan = @import("touch_pan.zig");
@@ -757,9 +758,9 @@ pub const Pointer = struct {
     slider: ?range_control.Hold = null,
     /// ... or the arrow of a number field (forms/number_arrows.zig): the pointer's events go where they go.
     arrow: ?number_arrows.Hold = null,
-    /// What the primary button went down on, while it is down: the text of a field or of the page. The
-    /// selection follows the pointer, whose events go where they go.
-    selecting: ?union(enum) { field: field_press.Hold, page: page_press.Hold } = null,
+    /// What the primary button went down on, while it is down: the text of a field or of the page, or a
+    /// row of a list box. The selection follows the pointer, whose events go where they go.
+    selecting: ?union(enum) { field: field_press.Hold, page: page_press.Hold, rows: list_press.Hold } = null,
     /// ... and the picker of the select that it went down on, which that press opened.
     opening: ?select_picker.OpeningPress = null,
     /// Where the embedder last put the pointer, and where the primary
@@ -1402,6 +1403,7 @@ fn pointerMoveSteps(pointer: *Pointer, hit: *Instance, modifiers: Modifiers, com
     if (pointer.arrow) |held| return held.move(pointer.point);
     // Whatever the page does with the move (Chrome 160).
     if (pointer.selecting) |*held| return switch (held.*) {
+        .rows => |*own| own.move(there.get(), pointer.point),
         inline else => |*own| own.move(pointer.point),
     };
     // The move that begins a drag is heard, and then the drag begins, whether the
@@ -1688,6 +1690,12 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
                     }
                 }
             };
+        } else if (list_press.around(hit)) |list| {
+            const how: list_press.How = .{ .tap = device.pointer_type == .touch, .toggle = if (commandKeyIsMeta()) modifiers.meta else modifiers.ctrl, .range = modifiers.shift };
+            // (No text of it is selected, whatever the button. And a tap has its mouseup still to come.)
+            if (button == 0) if (list_press.pressed(list, hit, how)) |held| {
+                device.selecting = .{ .rows = held };
+            };
         } else if (@import("platform").capabilities.layout == .unsupported or device.point == null) {
             if (button == 0) @import("selection_focus.zig").caretAtHit(hit);
         } else if (button == 2) {
@@ -1701,12 +1709,7 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
     // skips select focus; Safari27 focuses it). HTML decides the tie,
     // row61 Q19; the helper must not swallow this click-focus default.
     if (mouseTargetNow(pointer, target)) |current| {
-        const platform = @import("platform").identity.navigator_platform.slice();
-        const pressed = select_picker.mouseDown(current, button, .{
-            .touch = device.pointer_type == .touch,
-            .toggle = isCommandModifier(platform, modifiers),
-            .range = modifiers.shift,
-        });
+        const pressed = select_picker.mouseDown(current, button);
         // (A tap is over when it comes here.)
         if (pressed.opened) if (pointer) |p| {
             p.opening = .{ .at = p.point };
@@ -2572,9 +2575,13 @@ fn tap(point: *Pointer, modifiers: Modifiers) void {
     const pressed = fireMouseEvent(target, "mousedown", modifiers, 0, point, 1, null);
     point.buttons = 0;
     if (pressed) mousedownDefaults(null, target, 0, modifiers, point);
+    const selecting = point.selecting;
+    point.selecting = null;
     if (!isReachable(target)) return;
     if (fireMouseEvent(target, "mouseup", modifiers, 0, point, 1, null)) {
         if (isReachable(target)) select_picker.mouseUp(target, 0);
+        // What was chosen in a list box (the rest is over for a tap: `mousedownDefaults`).
+        if (selecting) |held| if (held == .rows) held.rows.released();
     }
     if (!isReachable(target)) return;
     _ = firePointerEventOnly(target, "click", point, modifiers, 0, 1, null);

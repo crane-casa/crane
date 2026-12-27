@@ -476,7 +476,7 @@ pub const LibcurlBackend = struct {
     /// that another thread can wake, and asking `blocking` before each sleep.
     /// A wait that is over ends the transfer as an aborted one.
     fn performUntilOver(self: *Self, transfer: *Transfer, blocking: *BlockingWait) c_uint {
-        const multi = kit_curl.multi.Multi.create() orelse return kit_curl.multi.code_out_of_memory;
+        const multi = kit_curl.multi.Multi.create(1) orelse return kit_curl.multi.code_out_of_memory;
         defer multi.destroy();
         if (!multi.add(transfer.handle)) return kit_curl.multi.code_out_of_memory;
         defer multi.remove(transfer.handle);

@@ -1835,6 +1835,19 @@ pub inline fn requestGarbageCollection(agent: *Agent) void {
     impl.requestGarbageCollection(agent);
 }
 
+/// `agent`, the one whose script runs, collects at the `place`th place from here
+/// on where its adapter asks the engine for memory - everything, or with `full`
+/// false the young objects alone - and with 0 at none. For TestUtils.collectAt()
+/// only: what a native step holds by a handle that keeps nothing, or has stored
+/// where the collector does not look yet, is lost to a collection between two of
+/// its lines, and no test meets one there by chance (GitHub #1662). How many
+/// places were left to the one named before: 0 when that one has come - and
+/// always, with nothing done, where the build names no places: only one that
+/// tests Crane does (V8: collects.h).
+pub inline fn collectAtPlace(agent: *Agent, place: u32, full: bool) u32 {
+    return impl.collectAtPlace(agent, place, full);
+}
+
 /// The host wants `agent`'s memory back: it has just let go of what a page
 /// held (a navigation's old realm, a removed frame's), which is garbage now,
 /// or it is short of memory. The engine collects as `level` asks. No spec

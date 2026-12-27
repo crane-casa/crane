@@ -53,6 +53,30 @@ fn move(f: *Fixture, node: u64, to: platform.BoxTransforms) void {
     _ = f.layout.invalidate(TestTree.document, .{ .id = node }, .transform, .none);
 }
 
+test "what a transformed box holds beside its place counts for a scroll size as far as it is in the scroller, wherever that is (CSS Overflow 3 3.3; GitHub #513)" {
+    // The box in it ends where it begins, and a sum of tenths may say a hair behind that. Chrome 160 and Safari 27.3: at the scroller's left side nothing of it is in that.
+    // (Firefox 162 counts it there too.)
+    var heights: [4]f64 = undefined;
+    for (&heights, [_]f64{ 0, 66.1, 45.2, 12.3 }) |*height, from| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var scrolls = sized(200, 20);
+        scrolls.overflow_x, scrolls.overflow_y = .{ .auto, .auto };
+        const around = try f.tree.element(body, "div", scrolls);
+        var place = sized(0, 0);
+        place.margin[3] = LayoutLength.fixed(from);
+        const box = try f.tree.element(around, "div", transformed(place));
+        var beside = sized(9.9, 39);
+        beside.position = .absolute;
+        beside.inset[3] = LayoutLength.fixed(-9.9);
+        _ = try f.tree.element(box, "i", beside);
+        try f.start();
+        height.* = f.layout.layoutBox(TestTree.document, .{ .id = around }).?.scroll_height;
+    }
+    try testing.expectEqual([4]f64{ 20, 39, 39, 39 }, heights);
+}
+
 test "a transform moves a box and what is in it, lays nothing out, and is asked for once until it changes" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -211,6 +235,132 @@ test "a box that begins to hold and to stack is laid out again for what is posit
     f.restyled(box);
     try f.expectWhole();
     try expectRect(&f, held, 4, 3, 5, 5);
+}
+
+test "a transform moves a box in several columns as one, about where the first of these has it, whatever was read of how far it is scrolled before (GitHub #1372)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var columns = sized(600, 100);
+    columns.column_count = 3;
+    columns.column_gap = LayoutLength.fixed(0);
+    columns.column_fill_auto = true;
+    const container = try f.tree.element(body, "div", columns);
+    _ = try f.tree.element(container, "div", sized(200, 60));
+    const parted = try f.tree.element(container, "div", transformed(test_tree.block()));
+    const above = try f.tree.element(parted, "div", sized(200, 70));
+    var whole = sized(200, 50);
+    whole.avoids_break = true;
+    const below = try f.tree.element(parted, "div", whole);
+    try f.start();
+    // Half as large, from its corner: that is 60 down in the first column, and none of the page's. (The rectangles are those of Chrome 160. Firefox 162 has each
+    // piece at a corner of its own, and Safari 27.3 the box in one column, as large as it is then, and parted: docs/deviations.md.)
+    move(&f, parted, matrix(0.5, 0, 0, 0.5, 0, 0));
+    try expectRect(&f, below, 100, 45, 100, 25);
+    try expectRect(&f, above, 0, 30, 200, 50);
+    try expectHit(&f, 50, 70, above);
+    try expectHit(&f, 150, 40, above);
+    try expectHit(&f, 150, 65, below);
+    try expectHit(&f, 50, 90, container);
+    // What it is moved by is asked for with the size of all of it: 200 by the 40 and the 80 that it has in the two.
+    try testing.expectEqual(platform.Size{ .width = 200, .height = 120 }, f.tree.transform_size);
+    // How far it is scrolled is of the one column that it was laid out in, and leaves nothing of that behind.
+    try testing.expectEqual(@as(f64, 120), f.layout.layoutBox(TestTree.document, .{ .id = parted }).?.scroll_height);
+    try expectRect(&f, below, 100, 45, 100, 25);
+    try testing.expectEqual(platform.Size{ .width = 200, .height = 120 }, f.tree.transform_size);
+}
+
+test "a transform is asked for with the size that a box has in its column, whatever was read before, though it is in that one alone (GitHub #1372)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var columns = sized(200, 50);
+    columns.column_count = 2;
+    columns.column_gap = LayoutLength.fixed(0);
+    columns.column_fill_auto = true;
+    const container = try f.tree.element(body, "div", columns);
+    const around = try f.tree.element(container, "div", test_tree.block());
+    var holds = transformed(test_tree.block());
+    holds.display.inner = .flow_root;
+    const box = try f.tree.element(around, "div", holds);
+    var inner = sized(100, 40);
+    inner.margin[2] = LayoutLength.fixed(30);
+    _ = try f.tree.element(box, "div", inner);
+    _ = try f.tree.element(around, "div", sized(100, 20));
+    try f.start();
+    move(&f, box, matrix(0.5, 0, 0, 0.5, 0, 0));
+    // How far the box around it is scrolled is asked in the one column, where it is 70 high.
+    _ = f.layout.layoutBox(TestTree.document, .{ .id = around }).?.scroll_height;
+    try testing.expectEqual(platform.Size{ .width = 100, .height = 70 }, f.tree.transform_size);
+    // The margin in it ends with its own column: it is 50 of these there.
+    try expectRect(&f, box, 0, 0, 50, 25);
+    try testing.expectEqual(platform.Size{ .width = 100, .height = 50 }, f.tree.transform_size);
+}
+
+test "what a transform moves in a box that columns part counts for how far that one is scrolled, and nothing is laid out for it (GitHub #1372)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var columns = sized(300, 50);
+    columns.column_count = 3;
+    columns.column_gap = LayoutLength.fixed(0);
+    columns.column_fill_auto = true;
+    const container = try f.tree.element(body, "div", columns);
+    _ = try f.tree.element(container, "div", sized(100, 20));
+    const parted = try f.tree.element(container, "div", sized(100, 50));
+    const box = try f.tree.element(parted, "div", transformed(sized(40, 20)));
+    try f.start();
+    try expectRect(&f, parted, 0, 0, 200, 50);
+    const height = struct {
+        fn of(in: *Fixture, node: u64) f64 {
+            return in.layout.layoutBox(TestTree.document, .{ .id = node }).?.scroll_height;
+        }
+    }.of;
+    try testing.expectEqual(@as(f64, 50), height(&f, parted));
+    const passes = f.layout.passes;
+    // (Chrome 160, Firefox 162 and Safari 27.3 say 80 too.)
+    move(&f, box, matrix(1, 0, 0, 1, 30, 60));
+    try testing.expectEqual(@as(f64, 80), height(&f, parted));
+    move(&f, box, matrix(1, 0, 0, 1, 0, 0));
+    try testing.expectEqual(@as(f64, 50), height(&f, parted));
+    try testing.expectEqual(passes, f.layout.passes);
+}
+
+test "what a box in several columns adds to how far a box around it is scrolled: each piece turns about its own middle (CSS Fragmentation 3 5.5; GitHub #1372)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var scrolls = sized(100, 100);
+    scrolls.overflow_x = .auto;
+    scrolls.overflow_y = .auto;
+    const around = try f.tree.element(body, "div", scrolls);
+    var columns = sized(100, 100);
+    columns.column_count = 5;
+    columns.column_gap = LayoutLength.fixed(0);
+    columns.column_fill_auto = true;
+    const container = try f.tree.element(around, "div", columns);
+    const box = try f.tree.element(container, "div", transformed(sized(20, 500)));
+    f.tree.at(box).half_turn = true;
+    try f.start();
+    const expectSize = struct {
+        fn of(in: *Fixture, node: u64, width: f64, height: f64) !void {
+            const found = in.layout.layoutBox(TestTree.document, .{ .id = node }).?;
+            try testing.expectEqual([2]f64{ width, height }, [2]f64{ found.scroll_width, found.scroll_height });
+        }
+    }.of;
+    // (Chrome 160, Firefox 162 and WebKit 27.2; WPT css/css-break/transform-011.html.)
+    try expectSize(&f, around, 100, 100);
+    f.tree.at(box).half_turn = false;
+    // All pieces go the same way.
+    move(&f, box, matrix(1, 0, 0, 1, 10, 20));
+    try expectSize(&f, around, 110, 120);
+    // Each is as large again, from its own corner.
+    move(&f, box, matrix(2, 0, 0, 2, 0, 0));
+    try expectSize(&f, around, 120, 200);
+    // What sticks out of the box at its end does so of its last piece.
+    _ = try f.tree.element(box, "div", sized(20, 530));
+    f.inserted(box, f.tree.at(box).children.items[0]);
+    try f.expectWhole();
 }
 
 /// What the source does for an answer, as Crane's may (GitHub #1646): a style that it reads makes the layout an old one, and wants to know then how large a

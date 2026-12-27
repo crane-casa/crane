@@ -91,6 +91,9 @@ These are the user's (2026-11-02 and 2026-11-04) and the runner enforces what it
   `build=` line names the value.
 - **Browsers launch headless, in the background, never taking focus.** Safari has no headless
   mode: it runs through `safaridriver` in macos-1.local's console session, one session at a time.
+  On a Mac whose screen is locked its page is a hidden one, which macOS runs on the slow cores. So
+  its engine is timed in a web view of the system that is told that it is seen
+  (`tools/perf_bench/safari_view.zig`, a pin with `stand_in=`), and Safari itself for its memory.
   Lightpanda runs through its CDP server. Ladybird runs through the official Alpha release's
   bundled `WebDriver --headless` (performance matrix only: no Ladybird WPT column, and Ladybird
   is never part of golden rule 2's majority).
@@ -1045,7 +1048,8 @@ launches. `perf_bench serve --root=tests/perf` serves the pages alone, to open o
 
 The `.pin` files are `key=value` lines: `name`, `version`, `build`, `binary`, `sha256`; Crane's
 also `commit`, `optimize`, `target_cpu`, `v8`; Safari's and Ladybird's `webdriver`
-(`/usr/bin/safaridriver` and `Ladybird.app/Contents/MacOS/WebDriver`).
+(`/usr/bin/safaridriver` and `Ladybird.app/Contents/MacOS/WebDriver`), and `stand_in` where a web view
+stands in for Safari ("Safari on a Mac whose screen is locked").
 `check` and `run` refuse a binary whose SHA-256 is not its pin's, a Crane pin whose `optimize` is
 not its engine's modes as `build_mode.zig` `describe` writes them (`crane`: root ReleaseSafe ...;
 `crane_fast`: root ReleaseFast ...) - the correctness runner, or one build under the other's name,
@@ -1062,7 +1066,7 @@ its tests byte for byte; `perf_bench validate` reads journals the same way. The 
 | `format` | `crane-perf/1` |
 | `round`, `time` | the perf round (0: the baseline), and the launch's UTC time |
 | `host` | name, OS, arch, CPU, cores, memory; on Linux `tuning`, the CPU's microcode, SMT, governor and boost, and what the kernel lets be counted (`nmi_watchdog`, `perf_event_paranoid`) |
-| `engine` | name (`crane`, `crane_fast`, `crane_base`, `crane_control`, `chrome`, `firefox`, `safari`, `lightpanda`, `ladybird`), version, build; Crane's commit, optimize modes, CPU target (`target_cpu`, absent from round 0's rows) and V8; the binary, its SHA-256, the launch flags |
+| `engine` | name (`crane`, `crane_fast`, `crane_base`, `crane_control`, `chrome`, `firefox`, `safari`, `lightpanda`, `ladybird`), version, build; Crane's commit, optimize modes, CPU target (`target_cpu`, absent from round 0's rows) and V8; the binary, its SHA-256, the launch flags; for Crane also how much of its counted profile fitted (`counted`); for Safari that a web view stood in for it, and how that did in the control (`stand_in`) |
 | `page`, `workload`, `kind`, `run` | what ran: `timed`, `chain`, `idle`, `startup`, `instances`, `gc_bench`, `retained` |
 | `status`, `message` | `ok`, `error`, `timeout`, `crash` or `unsupported`, and why |
 | `ops`, `wall_ms` | operations per sample and each sample's time (a chain: each step's load) |
@@ -2746,13 +2750,16 @@ or a text of the head that names Chrome without Firefox. In order:
    there. Of each measure the total over the tests that all of them finished, and beside it how often each is behind
    another. Where that day's Crane is not the round's, it says that Crane has changed since. A line over the first four
    charts says that Safari is not in them and links to it.
-   A week in which macOS ran more than one in twenty of Safari's tests on the Mac's slow cores (`Week.slowTests`: under
-   3 GHz, the journal's cycles over its CPU time) has no times and no cycles, and the section says why. macOS slows a
-   page down whose window nobody can see, and Safari has no headless mode; Chrome and Firefox run headless there and
-   are not slowed.
+   A run that the Mac made at under 3 GHz (`journal.isSlow`: its cycles over its CPU time) is in no time and in no count of
+   cycles, whichever browser made it, and the section says how many there were; its instructions and its memory count.
+   macOS slows a page down whose window nobody can see, and Safari has no headless mode; Chrome and Firefox run headless
+   there and are not slowed. So a web view of the system stands in for Safari in all but the memory (a pin's `stand_in=`),
+   and the section says how that did against Safari itself. A week in which more than one in twenty of Safari's tests had
+   no run on a fast core (`Week.slowTests`) has no times and no cycles at all, and says why.
 5. **How it is measured**: how often each test ran, from which rounds the other browsers' figures are, the machine (its
    CPU, cores, OS, never its name), what each figure is; behind summaries, what each browser did not finish, and the
-   engines with version, build and flags. Crane's runs and the others' are two numbers where they differ (`runsText`): a
+   engines with version, build and flags. How much of its counted profile the round's Crane could use stands there too, and
+   under "Every round in numbers" for each round under the bar (`countedOf`, GitHub #1703). Crane's runs and the others' are two numbers where they differ (`runsText`): a
    round makes five runs, three on a day of many launches, and the others' figures stand from their own rounds.
 
 **What stands** (`tools/perf_bench/standing.zig`, GitHub #1162). A daily round runs Crane on every page, and another
@@ -2890,7 +2897,7 @@ and Safari's section every week from a Mac. The scripts are pool tooling (`tmp/r
 | 2:30 AM daily | the Linux server that is free (`crane-pick.sh`; systemd user timer `crane-daily-linux-build` on each) | `daily-linux.sh build`: ONE job on that server's keeper - main from GitHub into its own clone, the release crane for `-Dcpu=baseline` with perf_bench, frozen (SHA256SUMS, BUILD_INFO), the pages (`tests/perf`) and the first-parent merges since the last round beside it, copied byte for byte to linux-1 and checked there - never into a window: while linux-1 is closed (`~/crane-pool-closed`) the copy waits, up to 90 min, then ALERTs and no round runs that day. Main that has not moved builds nothing |
 | 4:00 AM daily | linux-1, systemd user timer `crane-daily-linux` | `daily-linux.sh enqueue`: ONE short window on linux-1 (est 80 min; about 170 on the day of the week when every browser runs on every page), drained like any window, after the nightly's hold; another window there, or a job, goes first and the round starts after it |
 | in the window | linux-1 | `daily-linux.sh run`: today's crane (`crane`; a newest one over 20 h old is the day before's: no round, never a stale one) and the last round's (`crane_control`) on every page; Chrome, Firefox, Lightpanda and Ladybird from `~/crane-browsers` (each checked against its sha256 first) where their figures no longer stand ("What stands"), Lightpanda never on `frames.html`, `storage.html`, `observers-mutation-deliver.html` and `native-loops.html` (`--skip=lightpanda:<page>`: it hangs to the page's timeout there); 5 runs, 3 at least on a day of more than 1,000 launches; the journal into `~/crane-perf/linux/<round>/` with its `note.txt` (the merges, for the record: the page does not show them) and `plan.txt`; the report rendered (`perf_bench report --journals=~/crane-perf/linux --archive=~/crane-perf/macos --safari=~/crane-perf/safari`); one events line. A round that is stopped by hand after three whole runs keeps them (`daily-linux.sh finish <its dir>`) |
-| 5:00 AM Sundays | macos-1.local, LaunchAgent `com.crane.safari-weekly` | `safari-weekly.sh enqueue`: ONE short window on macos-1.local (est 100): main's apple_m1 console, built in the window, and Safari, 5 runs, the suite but `blob.html` (Safari hangs there); the journal into `~/crane-work/safari-weekly-bins/week-<date>/` |
+| 5:00 AM Sundays | macos-1.local, LaunchAgent `com.crane.safari-weekly` | `safari-weekly.sh enqueue`: ONE short window on macos-1.local (est 190): the newest nightly's own program for that Mac, Chrome, Firefox and the web view that stands in for Safari, 3 runs, then Safari itself for its memory, the suite but `blob.html` (Safari hangs there); before them, for a Safari whose version is new, the control of the web view; the joined journal into `~/crane-work/safari-weekly-bins/week-<date>/` |
 | 7:00 AM to 10:00 PM daily, hourly | this Mac, LaunchAgent `com.crane.perf-publish` | `perf-publish.sh run`, which does nothing while linux-1 is closed for a window (the daily round's own included; the next hour publishes): Safari's newest week carried to linux-1's store, the report rendered again there, `performance/` fetched into the dedicated worktree `.claude/worktrees/gh-pages-perf` (detached at origin/gh-pages), committed ("performance: round <n>L (<date>)") and pushed (a rejected push: fetch, rebase, three tries), and the Pages build checked (`gh api .../pages/builds/latest`, a build asked for when it lags) |
 
 **Only Crane is timed every day** (since 2026-12-22; the user, 2026-11-06: "I don't want you to remeasure other browsers,
@@ -2900,6 +2907,16 @@ page alone ("What stands"). `DAILY_LINUX_BROWSERS=all` times them all on every p
 Each step's end is one events line through its host's keeper (the relay copies it into held-files.md): a note with
 the round's headline, or an ALERT naming what failed. The rounds are numbered on from 14L: a daily round is the last
 round + 1, labelled `<n>L`, its note generated from the merges.
+
+**Safari on a Mac whose screen is locked** (GitHub #1799). Its page is a hidden one there, and macOS runs it on the slow
+cores from about two seconds after its load. So a web view of the system stands in for it (`tools/perf_bench/safari_view.zig`,
+a pin with `stand_in=<tests> <time> <instructions> <cycles>` whose `webdriver=` is a `perf_bench`), which says of itself that
+it is seen. The control says how good a stand-in it is: 24 tests, each alone on its page, which Safari ends before macOS holds
+it back, run in both. On December 26, 2026 (Safari 27.3) the view took 1.01 of Safari's time, 0.99 of its instructions and 0.96
+of its cycles, and four fifths of its memory, which is why the memory is always Safari's own. The control runs again when
+Safari has another version. Where the time is off by more than 3 in 100, the week has Safari's own rows, and of those the page
+shows memory and instructions alone. A sentence of its own the week has in `remark.txt` beside its journal in linux-1's store.
+No person has to touch the Mac for any of it.
 
 **When other work ran beside a round** (GitHub #1503). The page is made anew every hour from the rounds' journals, so
 nothing that is written into it by hand stays. What it is to say of one day stands in the round's directory on linux-1,

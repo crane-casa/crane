@@ -4,8 +4,9 @@
 // calls, and in no test. A function that has something by a handle that keeps nothing, or by its address, is right as long as that does not
 // happen between the two places where it uses it.
 //
-// The build of the tests (CRANE_FOR_TESTS) collects at the place that a test names, and nowhere else: v8_test_Isolate_CollectAt, which
-// tests/v8/every_allocation.zig goes through a call's places with. -Dv8-collect-young=<n> and -Dv8-collect-full=<n> (engine_build.zig) make a
+// The builds that test Crane (CRANE_FOR_TESTS: the test programs and the bug-finding runner) collect at the place that a test names, and nowhere
+// else: v8_Isolate_CollectAt, which tests/v8/every_allocation.zig goes through a call's places with, and tests/wpt/crane/bst598-gc-places-*.html
+// through those of some 700 attributes and calls of a page's, and some 80 of a worker's (TestUtils.collectAt). -Dv8-collect-young=<n> and -Dv8-collect-full=<n> (engine_build.zig) make a
 // build that collects at one in <n> of them by itself, the young generation or everything: it is for the web tests (docs/wpt.md), and each crash
 // that it finds is one a page can meet. In every other build nothing here is compiled, and each name below is V8's own.
 //

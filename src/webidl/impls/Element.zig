@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const engine = @import("engine");
 const runtime = @import("runtime");
 const exception_text = runtime.exception_text;
@@ -1524,7 +1525,7 @@ noinline fn lengthOfWindow(instance: *runtime.Instance, node: *const dom.NodeBas
 
 /// Whether `node` is the child of a document or the child of one: the root element and the body are
 /// no further in. An element that has no box is asked this first, for most are.
-inline fn isNextToDocument(node: *const dom.NodeBase) bool {
+fn isNextToDocument(node: *const dom.NodeBase) callconv(hot) bool {
     const parent = node.parent_node orelse return false;
     if (parent.node_type == dom.NodeBase.DOCUMENT_NODE) return true;
     return (parent.parent_node orelse return false).node_type == dom.NodeBase.DOCUMENT_NODE;

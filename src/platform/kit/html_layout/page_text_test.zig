@@ -597,6 +597,93 @@ test "the next line is the one under a place, in its own column, over what is ou
     try testing.expect(beyond(&f, .{ out, 1 }, .below, 10, outer) != null or beyond(&f, .{ out, 1 }, .above, 10, outer) != null);
 }
 
+/// Two columns of 100 and 20 between them, `height` high and filled one after the other.
+fn columnsOf(height: f64) LayoutStyle {
+    var style = blockOf(220);
+    style.column_count = 2;
+    style.column_gap = LayoutLength.fixed(20);
+    style.column_fill_auto = true;
+    style.height = LayoutLength.fixed(height);
+    style.orphans = 1;
+    style.widows = 1;
+    return style;
+}
+
+fn inColumns() LayoutStyle {
+    var style = blockOf(null);
+    style.orphans = 1;
+    style.widows = 1;
+    return style;
+}
+
+test "a point is in the column that it is nearest to, whatever is level with it in another one (GitHub #1372)" {
+    // (Chrome 160, Firefox 162 and Safari 27.3 have the same at such points of these pages. Behind the last column Safari has the text of the first one, and beside
+    // a letter with a gap behind it Firefox the end of its word.)
+    {
+        // The second text is in both columns: one line, and two.
+        var f = try open();
+        defer f.deinit();
+        const box = try f.tree.element(3, "div", columnsOf(80));
+        const first = try f.tree.text(try f.tree.element(box, "div", inColumns()), "aaaa bbbb cccc dddd eeee");
+        const second = try f.tree.text(try f.tree.element(box, "div", inColumns()), "ffff gggg hhhh iiii jjjj");
+        try f.start();
+        for ([_]struct { f64, f64, Found }{
+            .{ 4, 10, .{ first, 0 } },     .{ 95, 10, .{ first, 9 } },    .{ 95, 70, .{ second, 9 } },   .{ 108, 10, .{ first, 9 } },
+            .{ 112, 10, .{ second, 10 } }, .{ 124, 10, .{ second, 10 } }, .{ 163, 10, .{ second, 14 } }, .{ 200, 10, .{ second, 18 } },
+            .{ 124, 30, .{ second, 20 } }, .{ 165, 30, .{ second, 24 } }, .{ 124, 70, .{ second, 24 } }, .{ 215, 70, .{ second, 24 } },
+            .{ 4, 70, .{ second, 0 } },    .{ 300, 10, .{ second, 19 } },
+        }) |row| {
+            errdefer std.debug.print("{d}, {d}\n", .{ row[0], row[1] });
+            try testing.expectEqual(row[2], try at(&f, box, row[0], row[1]));
+        }
+        try testing.expectEqual(platform.Rect{ .x = 130, .y = 25, .height = 10 }, (try of(&f, second, 21)).caret);
+        // Its next line is in the next column.
+        try testing.expectEqual(Found{ second, 10 }, beyond(&f, .{ second, 2 }, .below, 20, box).?);
+        try testing.expectEqual(Found{ first, 22 }, beyond(&f, .{ second, 2 }, .above, 20, box).?);
+        try testing.expectEqual(Found{ second, 9 }, beyond(&f, .{ second, 12 }, .above, 140, box).?);
+    }
+    {
+        // Blocks, which are in one of them each.
+        var f = try open();
+        defer f.deinit();
+        const box = try f.tree.element(3, "div", columnsOf(60));
+        var texts: [5]u64 = undefined;
+        for (&texts, [_][]const u8{ "aaaa bbbb", "cc", "dd", "ee", "ff" }) |*text, letters| text.* = try f.tree.text(try f.tree.element(box, "div", inColumns()), letters);
+        try f.start();
+        for ([_]struct { f64, f64, usize, usize }{
+            .{ 4, 30, 1, 0 },   .{ 4, 50, 2, 0 },   .{ 124, 10, 3, 0 }, .{ 124, 30, 4, 0 },
+            .{ 124, 50, 4, 2 }, .{ 200, 50, 4, 2 }, .{ 108, 30, 1, 2 }, .{ 112, 30, 4, 0 },
+        }) |row| {
+            errdefer std.debug.print("{d}, {d}\n", .{ row[0], row[1] });
+            try testing.expectEqual(Found{ texts[row[2]], row[3] }, try at(&f, box, row[0], row[1]));
+        }
+        // From the end of one column to the start of the next, and back.
+        try testing.expectEqual(Found{ texts[3], 0 }, beyond(&f, .{ texts[2], 1 }, .below, 10, box).?);
+        try testing.expectEqual(Found{ texts[2], 2 }, beyond(&f, .{ texts[3], 1 }, .above, 130, box).?);
+        try testing.expectEqual(null, beyond(&f, .{ texts[4], 1 }, .below, 130, box));
+    }
+    {
+        // Three texts on three lines.
+        var f = try open();
+        defer f.deinit();
+        const style = columnsOf(40);
+        const box = try f.tree.element(3, "div", style);
+        const before = try f.tree.text(box, "aaaa ");
+        const bold = try f.tree.text(try f.tree.element(box, "b", spanOf(inColumns())), "bbbb cccc dddd");
+        const behind = try f.tree.text(box, " eeee ffff");
+        try f.start();
+        for ([_]struct { f64, f64, Found }{
+            .{ 4, 10, .{ before, 0 } },   .{ 54, 10, .{ bold, 0 } },    .{ 95, 10, .{ bold, 4 } },     .{ 4, 30, .{ bold, 5 } },      .{ 95, 30, .{ bold, 14 } },
+            .{ 124, 10, .{ behind, 1 } }, .{ 164, 10, .{ behind, 5 } }, .{ 124, 30, .{ behind, 10 } }, .{ 175, 30, .{ behind, 10 } },
+        }) |row| {
+            errdefer std.debug.print("{d}, {d}\n", .{ row[0], row[1] });
+            try testing.expectEqual(row[2], try at(&f, box, row[0], row[1]));
+        }
+        try testing.expectEqual(Found{ behind, 10 }, beyond(&f, .{ behind, 2 }, .line_end, 0, box).?);
+        try testing.expectEqual(Found{ bold, 5 }, beyond(&f, .{ behind, 2 }, .above, 0, box).?);
+    }
+}
+
 test "fuzz: each letter of a text is on one of its lines, whose width its letters make up, a point at a letter finds it, and so do the lines beside its own" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed);
     for (0..300) |i| {

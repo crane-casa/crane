@@ -50,8 +50,8 @@ pub const Shown = struct {
         }
         self.points.clearRetainingCapacity();
         try self.points.ensureTotalCapacity(allocator, own.len);
-        var codepoints = (std.unicode.Wtf8View.init(own) catch return self.text.appendSlice(allocator, own)).iterator();
-        while (codepoints.nextCodepoint()) |cp| self.points.appendAssumeCapacity(cp);
+        var codepoints = infra.wtf8.codePoints(own);
+        while (codepoints.next()) |cp| self.points.appendAssumeCapacity(cp);
         var state = word;
         var from: usize = 0;
         var is_same = true;

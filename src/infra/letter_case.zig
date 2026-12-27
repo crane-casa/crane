@@ -11,7 +11,9 @@
 //! as ICU tailors it, as far as a letter with a case goes by it.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const unicode_case = @import("unicode_case.zig");
+const wtf8 = @import("wtf8.zig");
 
 pub const Mapping = unicode_case.Mapping;
 
@@ -63,7 +65,7 @@ pub const WordState = struct {
 
     /// `step` over each code point of `bytes` (WTF-8), read from its end: the last letter or number decides, or what ends a word behind it. One code
     /// point for nearly every text.
-    pub inline fn advance(self: *WordState, bytes: []const u8) void {
+    pub fn advance(self: *WordState, bytes: []const u8) callconv(hot) void {
         if (bytes.len == 0) return;
         const byte = bytes[bytes.len - 1];
         // (A word that is one "i" is found by going over it.)
@@ -81,7 +83,8 @@ pub const WordState = struct {
         while (at > 0) {
             var start = at - 1;
             while (start > 0 and bytes[start] & 0xc0 == 0x80) start -= 1;
-            const cp = std.unicode.wtf8Decode(bytes[start..at]) catch return;
+            var one = wtf8.codePoints(bytes[start..at]);
+            const cp = one.next() orelse return;
             at = start;
             if (classOf(cp) != .none and cp != 'i' and cp != 'I') {
                 self.* = .{ .last = classOf(cp) };
@@ -93,11 +96,8 @@ pub const WordState = struct {
             }
             end = start;
         }
-        while (end < bytes.len) {
-            const length = std.unicode.utf8ByteSequenceLength(bytes[end]) catch return;
-            self.step(std.unicode.wtf8Decode(bytes[end..][0..length]) catch return);
-            end += length;
-        }
+        var rest = wtf8.codePoints(bytes[end..]);
+        while (rest.next()) |cp| self.step(cp);
     }
 
     /// What `cp` is in a word: `.none` for what is no letter and no number (CSS Text 4 1.4, "typographic letter unit"), and for a letter that only
@@ -312,8 +312,8 @@ const testing = std.testing;
 fn expectShown(case: Case, language: []const u8, text: []const u8, expected: []const u8) !void {
     var points: std.ArrayList(u21) = .empty;
     defer points.deinit(testing.allocator);
-    var codepoints = (try std.unicode.Wtf8View.init(text)).iterator();
-    while (codepoints.nextCodepoint()) |cp| try points.append(testing.allocator, cp);
+    var codepoints = wtf8.codePoints(text);
+    while (codepoints.next()) |cp| try points.append(testing.allocator, cp);
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(testing.allocator);
     var word: WordState = .{};
@@ -359,8 +359,8 @@ test "a text's place in its word read from its end is the one stepped through it
         errdefer std.debug.print("'{s}' after '{s}'\n", .{ text, before });
         var stepped: WordState = .{};
         for ([_][]const u8{ before, text }) |part| {
-            var points = (try std.unicode.Wtf8View.init(part)).iterator();
-            while (points.nextCodepoint()) |cp| stepped.step(cp);
+            var points = wtf8.codePoints(part);
+            while (points.next()) |cp| stepped.step(cp);
         }
         var read: WordState = .{};
         read.advance(before);

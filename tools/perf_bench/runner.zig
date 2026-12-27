@@ -961,6 +961,7 @@ pub const Runner = struct {
     out: Io.Dir = undefined,
     launches: u32 = 0,
     records: u32 = 0,
+    slow_rows: journal.SlowRows = .{},
     /// How the last launch ended, as text (`noteEnd`).
     last_end_buf: [256]u8 = undefined,
     last_end_len: usize = 0,
@@ -1009,6 +1010,10 @@ pub const Runner = struct {
         const outcome = if (self.config.at_once == 1) try self.work() else try self.workers();
         try self.journal_writer.interface.flush();
         std.debug.print("perf_bench: {d} launches, {d} records -> {s}/journal.jsonl\n", .{ self.launches, self.records, self.config.out_dir });
+        var said: [512]u8 = undefined;
+        var slow: Io.Writer = .fixed(&said);
+        self.slow_rows.write(&slow) catch {};
+        std.debug.print("{s}", .{slow.buffered()});
         return outcome;
     }
 
@@ -1113,6 +1118,7 @@ pub const Runner = struct {
         for (all[0..started]) |*w| {
             self.launches += w.runner.launches;
             self.records += w.runner.records;
+            self.slow_rows.addAll(&w.runner.slow_rows);
             const end = w.end catch |err| {
                 failure = failure orelse err;
                 continue;
@@ -1276,18 +1282,7 @@ pub const Runner = struct {
                 .round = self.config.round,
                 .time = time,
                 .host = self.config.host,
-                .engine = .{
-                    .name = pin.name,
-                    .version = pin.version,
-                    .build = pin.build,
-                    .commit = pin.commit,
-                    .optimize = pin.optimize,
-                    .target_cpu = pin.target_cpu,
-                    .v8 = pin.v8,
-                    .binary = pin.binary,
-                    .binary_sha256 = pin.sha256,
-                    .flags = &.{},
-                },
+                .engine = pin.engine(),
                 .page = page.page,
                 .run = run_index,
             },
@@ -1614,18 +1609,7 @@ pub const Runner = struct {
             .round = self.config.round,
             .time = try self.nowRfc3339(arena),
             .host = self.config.host,
-            .engine = .{
-                .name = pin.name,
-                .version = pin.version,
-                .build = pin.build,
-                .commit = pin.commit,
-                .optimize = pin.optimize,
-                .target_cpu = pin.target_cpu,
-                .v8 = pin.v8,
-                .binary = pin.binary,
-                .binary_sha256 = pin.sha256,
-                .flags = &.{},
-            },
+            .engine = pin.engine(),
             .page = page.page,
             .run = run_index,
         };
@@ -1639,6 +1623,7 @@ pub const Runner = struct {
             };
             try journal.writeLine(&self.journal_writer.interface, r);
             self.records += 1;
+            self.slow_rows.add(&r);
         }
         try self.journal_writer.interface.flush();
     }

@@ -163,26 +163,31 @@ pub fn isOffered(option: *Instance, select: *Instance) bool {
     return true;
 }
 
-fn isSelected(option: *Instance) bool {
+pub fn isSelected(option: *Instance) bool {
     return interfaces.HTMLOptionElement.get_selected(option) catch false;
 }
 
 /// A select's list of options, as it is now: no script runs while one is held but what `tellOfChange` fires, which comes last. (That may end the select's realm,
 /// so `deinit` asks nothing of the select.)
-const Rows = struct {
+pub const Rows = struct {
     select: *Instance,
     items: []*Instance,
     allocator: std.mem.Allocator,
 
-    fn of(select: *Instance) ?Rows {
+    pub fn of(select: *Instance) ?Rows {
         var list: std.ArrayList(*Instance) = .empty;
         defer list.deinit(select.ctx.allocator);
         options.collect(select, select.ctx.allocator, &list) catch return null;
         return .{ .select = select, .items = list.toOwnedSlice(select.ctx.allocator) catch return null, .allocator = select.ctx.allocator };
     }
 
-    fn deinit(self: *Rows) void {
+    pub fn deinit(self: *Rows) void {
         self.allocator.free(self.items);
+    }
+
+    /// Whether more than one of them may be chosen.
+    pub fn isOfMany(self: *const Rows) bool {
+        return associated.hasAttribute(self.select, "multiple");
     }
 
     /// The row `by` further on from `from`, or the first behind that which a user may choose; the last one before it where there is none so far. From before the
@@ -233,7 +238,7 @@ const Rows = struct {
     }
 
     /// Which of them are selected, as one number.
-    fn selection(self: *const Rows) u64 {
+    pub fn selection(self: *const Rows) u64 {
         var hash: std.hash.Wyhash = .init(self.items.len);
         for (self.items, 0..) |item, i| if (isSelected(item)) hash.update(std.mem.asBytes(&i));
         return hash.final();

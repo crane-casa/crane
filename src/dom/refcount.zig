@@ -586,8 +586,8 @@ pub const DocumentCounts = struct {
     boxes_asked: bool = false,
     /// ... as this layout of it had them (platform.currentLayout), 0 where no layout could be named.
     boxes_layout: u32 = 0,
-    /// The user has moved a caret in this document, or in one in it, since anybody asked where something is: the first who asks
-    /// is told after its line is in view (html.caret_view).
+    /// The user has moved a caret in this document, or in one in it, or the page has chosen an option of a list box there, since
+    /// anybody asked where something is: the first who asks is told after its line is in view, or the option (html.caret_view).
     caret_unseen: bool = false,
     /// The kinds of element, by the places of their names (dom.element_name ElementName.place), of whose attributes the layout read one:
     /// a box may be another one for an attribute of such an element, and for no other's (`attributeChanged`; dom.layout_source).
@@ -677,7 +677,7 @@ pub const DocumentCounts = struct {
     }
 
     /// Whether the layout has read the labels of a select.
-    pub inline fn readsLabels(self: *const DocumentCounts) bool {
+    pub fn readsLabels(self: *const DocumentCounts) callconv(hot) bool {
         return self.boxed_kinds & select_kind != 0;
     }
 
@@ -1274,7 +1274,7 @@ pub inline fn wrapperLeavesHere(node: *NodeBase) ?bool {
 /// Whether nothing but the wrapper in `slot` leads to that wrapper's node, or ever will: it is in no tree, and that reference is the last
 /// hold of what is below it. A young collection asks, of a wrapper that script has changed (engines/v8/young_nodes.zig `begins`). False
 /// for a node that another has without a hold of its own - an attribute its element, a shadow root or a template's contents their host.
-pub inline fn onlyItsWrapperHolds(slot: *engine.NodeWrapperSlot) bool {
+pub fn onlyItsWrapperHolds(slot: *engine.NodeWrapperSlot) callconv(hot) bool {
     const node = nodeOfWrapperSlot(slot);
     if (node.rc != NodeBase.rc_one or node.subtree_holds != 1 or node.rc_flags.hosted) return false;
     return switch (node.node_type) {

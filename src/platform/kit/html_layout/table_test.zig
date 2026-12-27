@@ -5,6 +5,7 @@
 const std = @import("std");
 const testing = std.testing;
 const platform = @import("platform");
+const table_columns = @import("table_columns.zig");
 const test_grid = @import("test_grid.zig");
 const test_tree = @import("test_tree.zig");
 const Fixture = @import("incremental_test.zig").Fixture;
@@ -36,6 +37,21 @@ fn laidOutBy(f: *Fixture, node: u64, reason: platform.InvalidationReason) !u64 {
     if (reason == .style) f.restyled(node) else f.mutated(node, reason);
     try f.expectWhole();
     return f.doc().tree.layouts - before;
+}
+
+test "the columns of a table in fixed mode that say that they have no width share all of it where there is no other, and have none beside one that says nothing (CSS 2 17.5.2.1)" {
+    const none: table_columns.Column = .of(null, 0, null, false, true);
+    const automatic: table_columns.Column = .of(null, null, null, false, true);
+    for ([_][2]table_columns.Column{ .{ none, none }, .{ none, automatic } }, [_][2]f64{ .{ 69, 69 }, .{ 0, 138 } }) |asked, wanted| {
+        var list = asked;
+        const columns: table_columns.Columns = .{ .list = &list, .fixed = true, .spacing = 0 };
+        var scratch: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer scratch.deinit();
+        try columns.hear(&.{}, scratch.allocator());
+        var sizes: [2]f64 = undefined;
+        columns.divide(138, &sizes);
+        try testing.expectEqual(wanted, sizes);
+    }
 }
 
 test "a cell that comes to be in a table whose borders do not collapse has its own borders again" {

@@ -397,39 +397,6 @@ The nightly says each night how old the list is, and raises an ALERT when it is 
 
 The last lines are of the list of what runs when: how many of its functions the program has, and how much of its code stands in front. **A list is old when the engine is another one**, whose functions have other names, and it grows old as Crane changes, more slowly than the counts do: it asks for a function's name, not for its shape. Below 75 % the report says `THE LIST IS TOO OLD`, and `check-counted-profile` fails. Until the profile is recorded again the program is laid out by what the list still knows, which costs memory and nothing else. With a profile that has no list the report says that there is none.
 
-### The form of a profile
-
-A profile directory outlives the program: the next version opens it, and after `--rollback` the version before does. What is out does not learn any more, so the new version has to keep to what the old one can take ([a lesson](lessons/testing-go-back-after-the-new-version-has-written.md)). In this order:
-
-1. **A record keeps its form.** A new field stands at its end, and the old version has to read past it.
-2. **Else the record gets another key**, one that the version before does not look at. It is not there then for the older one. That is right for a cache, whose entries a page fetches again (Cache Storage, GitHub #1697), and wrong for what cannot be had again.
-3. **Else the number goes up:** `form` in [`src/browser/profile_stores.zig`](../src/browser/profile_stores.zig), which a profile says in its file `CRANE_VERSION` (GitHub #1699). Each Crane that knows only a lower number stays away from the profile and says why. Without that it would delete the cookies that it cannot read, and open databases empty. Whoever goes back needs another directory then, so the release's notes say it under "Breaking".
-
-0.1.0 looks at no number. It is of form 1, and so is 0.2.0. `step check` tries it before each release's page says that both versions use one directory: there, back and there again, and each of them writes.
-
-### The list of public suffixes
-
-Mozilla's [Public Suffix List](https://publicsuffix.org/) says which hosts are one site: `a.example.com` and `b.example.com` are, two customers of a shared host are not. Cookies, `SameSite` and the partitions of storage go by it, and the cookie standard asks for a recent one (RFC 6265bis, 8.9). Crane compiles it in: [`src/url/public_suffix_data.zig`](../src/url/public_suffix_data.zig), with its version and its commit at the top. From November 8, 2025 to December 23, 2026, 797 rules came and 129 went (GitHub #1627).
-
-It is made anew before the freeze of each release, as a change with its own gates:
-
-```bash
-curl -fsSL -o tmp/public_suffix_list.dat https://publicsuffix.org/list/public_suffix_list.dat
-zig run tools/url/generate_psl.zig -- tmp/public_suffix_list.dat src/url/public_suffix_data.zig
-rm tmp/public_suffix_list.dat
-```
-
-The tool refuses a list that is cut off, and writes a rule with letters outside ASCII as hosts are sent (`xn--55qx5d.cn`). `tests/url/nightly1_suffix_list_test.zig` holds the file to publicsuffix.org's own test vectors. It names some rules that came and two that went, and one of those can change again.
-
-The nightly says each night how old the list is, and raises an ALERT when it is more than 60 days ([`tools/release/suffix_age.zig`](../tools/release/suffix_age.zig)).
-
-**A newer list and a profile directory that an older Crane wrote** (GitHub #1628). A new rule cuts a host's pages into more sites, and one that goes joins them:
-
-- A page that is not inside another site's page finds its `localStorage`, its databases and its caches again, under the name that they had (`StorageKey.keptName`, [`src/storage/standard.zig`](../src/storage/standard.zig)). The older Crane finds them there too, after a `--rollback`.
-- A page inside another site's page has the storage of the site that the new list gives, and that is empty at first. The older one was of several sites together.
-- A cookie for a whole domain that is a public suffix now is sent to nobody. It stays in the profile until it runs out.
-- A partitioned cookie is of the site at the top, and is not found under another one.
-
 ### The release notes
 
 A release's are its section of CHANGELOG.md ([above](#readme-changelog-and-crane-www)). A nightly's "## Changes since <previous>" section is built at publish time ([`tools/release/changes.zig`](../tools/release/changes.zig), `render`) from the first-parent commits of the window, and the notes are the merge commits' own trailers, written by the integrator at merge time ([docs/agents/working-on-crane.md](agents/working-on-crane.md), "The release note on every merge"):

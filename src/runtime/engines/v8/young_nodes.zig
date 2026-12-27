@@ -70,6 +70,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const dom = @import("dom");
 const ffi = @import("ffi.zig");
 const layout = @import("v8_layout.zig");
@@ -146,12 +147,12 @@ pub const Young = struct {
         self.* = .{};
     }
 
-    inline fn list(self: *const Young) []*Anchor {
+    fn list(self: *const Young) callconv(hot) []*Anchor {
         return self.first[0 .. (@intFromPtr(self.next) - @intFromPtr(self.first)) / @sizeOf(*Anchor)];
     }
 
     /// No young collection is under way: nothing that wraps, or ends a wrapper, may be called out of one.
-    pub inline fn apart(self: *const Young) void {
+    pub fn apart(self: *const Young) callconv(hot) void {
         if (comptime enabled) invariant.assert(!self.collecting, @src());
     }
 
@@ -184,7 +185,7 @@ pub const Young = struct {
 
     /// A copy of the object that `prepared` holds, its realm's prepared one of its interface, is the wrapper of the node whose empty slot
     /// `slot` is, and young. False, with nothing done, when it needs a handle from the start.
-    pub inline fn make(self: *Young, isolate: *ffi.Isolate, prepared: *const ffi.Object, slot: *NodeWrapperSlot) bool {
+    pub fn make(self: *Young, isolate: *ffi.Isolate, prepared: *const ffi.Object, slot: *NodeWrapperSlot) callconv(hot) bool {
         if (comptime !enabled) return false;
         if (self.next != self.end) if (self.shared.spare.*) |anchor| {
             const object = layout.copyPlain(isolate, prepared, entryOf(anchor));
@@ -200,7 +201,7 @@ pub const Young = struct {
 
     /// The object that V8 made for the construct call `info` is the wrapper of the node whose empty slot `slot` is, and young. False as
     /// `make` says.
-    pub inline fn takeReceiver(self: *Young, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, slot: *NodeWrapperSlot) bool {
+    pub fn takeReceiver(self: *Young, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, slot: *NodeWrapperSlot) callconv(hot) bool {
         if (comptime !enabled) return false;
         // Not while V8 marks: a thread of its own may come to this object as soon as something leads to it, before it sees what is written
         // here, and Object::Wrap marks the anchor itself. (A copy is still where V8 lets none of them: v8_wrapper.cpp setTableEntry.)
@@ -217,7 +218,7 @@ pub const Young = struct {
     }
 
     /// `anchor`, the first of the spare ones, is that of the young wrapper at `object`, `slot`'s node's, and on the list.
-    inline fn link(self: *Young, isolate: *ffi.Isolate, anchor: *Anchor, slot: *NodeWrapperSlot, object: layout.Tagged) void {
+    fn link(self: *Young, isolate: *ffi.Isolate, anchor: *Anchor, slot: *NodeWrapperSlot, object: layout.Tagged) callconv(hot) void {
         self.shared.spare.* = @ptrFromInt(anchor.object);
         anchor.slot = @intFromPtr(slot);
         anchor.object = object;
@@ -265,7 +266,7 @@ pub const Young = struct {
     }
 
     /// Debug builds: V8 has a weak handle beside the last one on the list, `slot`'s node's wrapper.
-    inline fn shadow(self: *Young, isolate: *ffi.Isolate, slot: *NodeWrapperSlot) void {
+    fn shadow(self: *Young, isolate: *ffi.Isolate, slot: *NodeWrapperSlot) callconv(hot) void {
         if (comptime compared) self.shadowOf(isolate, slot);
     }
 
@@ -274,7 +275,7 @@ pub const Young = struct {
         invariant.assert(self.shadows.beside.items.len == self.list().len, @src());
     }
 
-    inline fn leaveShadows(self: *Young) void {
+    fn leaveShadows(self: *Young) callconv(hot) void {
         if (comptime compared) self.shadows.keep(0);
     }
 
@@ -285,7 +286,7 @@ pub const Young = struct {
     }
 
     /// `at` of the list takes the place `to`, which is no later.
-    inline fn move(self: *Young, to: usize, at: usize) void {
+    fn move(self: *Young, to: usize, at: usize) callconv(hot) void {
         self.first[to] = self.first[at];
         if (comptime compared) std.mem.swap(*usize, &self.shadows.beside.items[to], &self.shadows.beside.items[at]);
     }
@@ -489,12 +490,12 @@ const Shadows = struct {
 };
 
 /// Where V8's table of pointers has `anchor`, a spare one.
-inline fn entryOf(anchor: *const Anchor) u32 {
+fn entryOf(anchor: *const Anchor) callconv(hot) u32 {
     return @truncate(anchor.slot >> Anchor.entry_shift);
 }
 
 /// The slot of the node whose young wrapper `anchor` has, or null when that is young no more.
-inline fn slotOf(anchor: *const Anchor) ?*NodeWrapperSlot {
+fn slotOf(anchor: *const Anchor) callconv(hot) ?*NodeWrapperSlot {
     return if (anchor.isYoung()) @ptrFromInt(anchor.slot) else null;
 }
 
@@ -510,13 +511,13 @@ const Known = struct {
 
     const places = 64;
 
-    inline fn placeOf(map: u32) usize {
+    fn placeOf(map: u32) callconv(hot) usize {
         // (Two maps are ten words apart at the least.)
         return map >> 5 & (places - 1);
     }
 
     /// Whether the wrapper at `object` is as one of those is.
-    inline fn has(self: *const Known, object: layout.Tagged) bool {
+    fn has(self: *const Known, object: layout.Tagged) callconv(hot) bool {
         const shape = layout.shapeOf(object);
         return self.maps[placeOf(shape.map)] == shape.map and self.rest == shape.rest;
     }
