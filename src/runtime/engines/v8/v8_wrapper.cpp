@@ -34971,6 +34971,20 @@ public:
 
     // ---- V8InspectorClient ----
 
+    /// A session is about to enable the Runtime domain (V8RuntimeAgentImpl::enable, its only caller). From here on V8 asks for the line of each
+    /// Error that is made, and for that of every function on the stack (Isolate::CaptureAndSetErrorStack, while
+    /// capture_stack_trace_for_uncaught_exceptions_), and it compiles functions with no table of their positions, to save the memory: the first
+    /// Error in one has it parsed a second time, whole (SharedFunctionInfo::EnsureSourcePositionsAvailable). Pages make many: 7.5 of 100 of what
+    /// the page's thread did until `load` on 43 recorded pages. So an agent with such a client keeps the positions from the first compile, as V8 does
+    /// where the Debugger domain is enabled or a profile is taken (Isolate::NeedsSourcePositions), as SpiderMonkey always does (its source notes)
+    /// and JavaScriptCore (UnlinkedCodeBlock's expression info). An agent without a client does without them. V8 collects those of what is
+    /// compiled already, once; nothing takes it back when the client goes.
+    void beginEnsureAllContextsInGroup(int) override {
+        if (keeps_source_positions_) return;
+        keeps_source_positions_ = true;
+        CpuProfiler::UseDetailedSourcePositionsForProfiling(isolate_);
+    }
+
     /// The inspector's ids (each context's unique id, the isolate's) from a
     /// counter of the agent's own: by default it draws them from the
     /// isolate's random number generator, which a seeded agent's Math.random
@@ -35104,6 +35118,8 @@ private:
     std::unique_ptr<v8_inspector::V8Inspector> inspector_;
     CraneInspectorHooks hooks_{};
     int64_t unique_id_ = 0x63726e65;
+    /// Functions are compiled with their positions (`beginEnsureAllContextsInGroup`).
+    bool keeps_source_positions_ = false;
     /// The contexts made known, by execution context id: weak handles.
     std::unordered_map<int, Known> contexts_;
 };
