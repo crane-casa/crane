@@ -1075,6 +1075,17 @@ test "a line is beside each float that it reaches down to with what stands on it
     });
 }
 
+test "a table whose lines go down is as high as its columns need, a cell's lines are no longer than its largest height, and a scroller whose lines go down has no baseline for those across (GitHub #1431)" {
+    try test_page.expectBrowser(&.{
+        // row-progression-slr-023 and table-column-order-slr-007 of css-writing-modes: 60, 40 and 40 px of letters in 100 px.
+        .{ .what = "a height less than the columns need", .page = "<table t=t style=\"border-spacing:0;border:20px solid blue;height:140px;writing-mode:sideways-lr;font-size:20px;line-height:20px\"><tbody><tr><td t=a style=\"padding:0\">AAA x x</td><td t=b style=\"padding:0\">BB C D EE</td><td t=c style=\"padding:0\">FF x G JJ</td></tr></tbody></table>", .browser = "t=0,0,120,180 | a=20,100,80,60 | b=20,60,80,40 | c=20,20,80,40" },
+        // table-cell-002.
+        .{ .what = "a largest height of a cell", .page = "<table style=\"border-spacing:0\"><tbody><tr><td t=a style=\"padding:0;max-height:100px;font-size:50px;line-height:50px;writing-mode:vertical-rl\">xx xx</td></tr></tbody></table>", .browser = "a=0,0,100,100" },
+        // baseline-with-orthogonal-flow-001: both stand by the line of their own letters.
+        .{ .what = "a scroller of other lines at the end", .page = "aaa <div t=b style=\"display:inline-block\">bbb<div style=\"writing-mode:vertical-rl\">vvv</div></div> <div t=c style=\"display:inline-block\">ccc<div style=\"writing-mode:vertical-rl;overflow:hidden\">ooo</div></div>", .browser = "b=40,0,30,40 | c=80,0,30,40" },
+    });
+}
+
 test "a cell of a height has lines as long as that where they go down, and what is in one of other lines than its table stands by its own (CSS Align 3 5.1.1; GitHub #1431; as Chrome 160, Firefox 162 and Safari 27.3)" {
     try test_page.expectBrowser(&.{
         .{ .what = "a cell of a height, its lines as long", .page =

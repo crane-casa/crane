@@ -33,7 +33,8 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
     // (What is asked of its contents before it is laid out is asked of them as they will be: `block.heightOf`.)
     (try tree.keepItem(ctx.allocator, own)).offered = if (turn.crosses and !by_contents) .{ .height = width, .definite = true } else .{ .by_contents = true };
     if (turn.crosses) {
-        const line = known orelse level.usedHeight(ctx, index, available, try lineWithin(ctx, index, own, .{ available.width, available.height }));
+        const said = known orelse level.usedHeight(ctx, index, available, try lineWithin(ctx, index, own, .{ available.width, available.height }));
+        const line = try longEnough(ctx, own, said);
         tree.itemOf(own).?.offered = .{ .width = line, .height = width, .definite = !by_contents };
         _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = if (by_contents) null else width, .baseline = available.baseline }, .normal);
     } else {
@@ -68,7 +69,7 @@ pub noinline fn widths(ctx: *block.Context, index: Index) Allocator.Error!block.
     defer ctx.known, ctx.placing, ctx.beside, ctx.across, ctx.measuring, ctx.unfinished = before;
     const style = tree.get(index).style;
     const known_line = if (tree.get(index).part() == .cell) null else block.definiteHeight(ctx, index);
-    const line = known_line orelse held: {
+    const line = if (known_line) |said| try longEnough(ctx, own, said) else held: {
         const parent = tree.get(index).parent;
         // (Its own layout asks in what it was offered, and so is as wide as the line that it has then.
         // A cell is asked before its row has a height.)
@@ -98,6 +99,11 @@ pub noinline fn widths(ctx: *block.Context, index: Index) Allocator.Error!block.
     return block.evenly(width);
 }
 
+/// `said`, which box `own` is to have for its lines: a table takes no less than its columns need ("the greater of [...] and the used min-width of the table", CSS Tables 3 3.8.1).
+fn longEnough(ctx: *block.Context, own: Index, said: f64) Allocator.Error!f64 {
+    return if (ctx.tree.get(own).style.display.inner == .table) @max(said, (try block.intrinsicOuter(ctx, own)).min) else said;
+}
+
 /// How long the lines of box `index` are that says nothing of its height, or says it by its contents: as long as these want, in the room that what is
 /// around it leaves, `around` wide and high, or where that height is not known `roomAround` (CSS Writing Modes 4 7.3.2, 7.3.3).
 fn lineWithin(ctx: *block.Context, index: Index, own: Index, around: [2]?f64) Allocator.Error!f64 {
@@ -124,7 +130,15 @@ fn lineWithin(ctx: *block.Context, index: Index, own: Index, around: [2]?f64) Al
     const margins = style_mod.margins(style, basis);
     const pad = style_mod.paddings(style, basis);
     const inside = room - (margins[top] orelse 0) - (margins[bottom] orelse 0) - pad[top] - pad[bottom] - style.border[top] - style.border[bottom];
-    return @max(wants.min, @min(wants.max, inside));
+    // (The largest height of a cell holds its lines, as the largest width of one in a horizontal table does.)
+    const most = if (tree.get(index).part() == .cell) fixed(style, &style.max_height, style_mod.sizingExtra(style, pad, style.border, false)) orelse std.math.inf(f64) else std.math.inf(f64);
+    const by_contents = @max(wants.min, @min(wants.max, inside, most));
+    if (known_room != null or !(style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent)) return by_contents;
+    // "In such cases a percentage of the containing block's inline size cannot be defined [...] an additional constraint is used as a fallback in place of the available inline space for calculations
+    // that require a definite available inline space" (7.3.1): a part of the same room. (So have it Chrome 160, Firefox 162 and Safari 27.3.)
+    const extra = style_mod.sizingExtra(style, pad, style.border, false);
+    const said = if (style.height.has_percent) style_mod.contentSize(style, style.height, room, extra) orelse by_contents else by_contents;
+    return style_mod.clamp(style, said, style.min_height, style.max_height, room, extra);
 }
 
 /// "An additional constraint is used as a fallback in place of the available inline space [...] the smallest of": the largest height that the containing

@@ -1747,7 +1747,8 @@ pub const Midway = struct {
         if (ctx.quirks == .quirks) if (quirkFill(ctx, index, available.*, level)) |high| {
             height = @max(height, high - level.frame_v);
         };
-        return height;
+        // (Nor is a table whose lines run another way lower than its columns or its rows need: turned.zig `longEnough`.)
+        return if (level.contents == .turned and ctx.tree.get(ctx.tree.turnedIn(index)).style.display.inner == .table) @max(height, contents) else height;
     }
 
     /// Whether the content box is `height` high because it is the body's, or the html element's, that
@@ -2167,7 +2168,8 @@ pub fn baselineGiven(tree: *const Tree, child: Index, asked: box_tree.AskedBasel
     const box = tree.get(child);
     if (asked == .last_line) {
         if (isOfTable(box.style)) return null;
-        if (endsOnEdge(tree, child)) return box.height + box.margin[bottom];
+        // (One whose lines go down here has none that lines across could stand on.)
+        if (endsOnEdge(tree, child) and !crossesLines(box.style)) return box.height + box.margin[bottom];
     }
     return box.baselineOrNull();
 }

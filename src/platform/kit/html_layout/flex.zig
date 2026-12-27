@@ -316,7 +316,9 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     if (isMeasuredOtherwise(tree, index)) return false;
     if (!std.math.isNan(before.least)) {
         const known = ctx.known;
-        ctx.known = .{ .box = index };
+        // (Lines that go down in it are as long as there is room in its container: `block.heightsOf`.)
+        const room = if (block.crossesLines(box.style)) block.definiteHeight(ctx, box.parent) else null;
+        ctx.known = .{ .box = index, .around = .{ null, room } };
         const now = try block.intrinsicContent(ctx, index);
         ctx.known = known;
         if (tree.itemOf(index).?.widths_by_height or now.min != before.least or now.max != before.most) return false;
