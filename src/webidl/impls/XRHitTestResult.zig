@@ -45,7 +45,7 @@ pub fn call_createAnchor(instance: *runtime.Instance) anyerror!runtime.JSValue {
     return error.NotImplemented;
 }
 
-/// Operation: getPose
+// not yet: #1465
 pub fn call_getPose(instance: *runtime.Instance, baseSpace: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     _ = baseSpace;

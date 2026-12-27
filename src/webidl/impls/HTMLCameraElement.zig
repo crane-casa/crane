@@ -41,13 +41,13 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
     // TODO: Implement constructor logic with parameters
 }
 
-/// Getter for track
+// not yet: #1465
 pub fn get_track(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
 }
 
-/// Getter for error
+// not yet: #1465
 pub fn get_error(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

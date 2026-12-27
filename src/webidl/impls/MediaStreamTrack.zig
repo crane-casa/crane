@@ -185,7 +185,7 @@ pub fn call_getCapabilities(instance: *runtime.Instance) anyerror!dictionaries.M
     return error.NotImplemented;
 }
 
-/// Operation: getCaptureHandle
+// not yet: #270
 pub fn call_getCaptureHandle(instance: *runtime.Instance) anyerror!?dictionaries.CaptureHandle {
     _ = instance;
     return null;

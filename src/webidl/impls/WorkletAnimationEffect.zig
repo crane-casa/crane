@@ -39,7 +39,7 @@ pub fn deinit(instance: *runtime.Instance) void {
     _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
 }
 
-/// Getter for localTime
+// not yet: #1465
 pub fn get_localTime(instance: *runtime.Instance) anyerror!?f64 {
     _ = instance;
     return null;

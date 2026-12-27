@@ -1173,9 +1173,7 @@ pub fn get_fragmentDirective(instance: *runtime.Instance) anyerror!*runtime.Inst
     return error.NotImplemented;
 }
 
-/// Getter for prerendering
-/// Returns whether this document is currently in prerendering mode.
-/// In a server-side/headless context, this is always false.
+// spec: "return true if this has a prerendering browsing context" (Prerendering Revamped 2.2): no page is loaded before its user asks for it.
 pub fn get_prerendering(instance: *runtime.Instance) anyerror!bool {
     _ = instance;
     return false;
@@ -1203,17 +1201,13 @@ pub fn get_timeline(instance: *runtime.Instance) anyerror!*runtime.Instance {
     return @import("dom").animations.defaultTimeline(instance);
 }
 
-/// Getter for pictureInPictureEnabled
-/// Returns whether Picture-in-Picture mode is enabled for this document.
-/// In a server-side/headless context, this is always false.
+// spec: false where "Picture-in-Picture support is false" (Picture-in-Picture 4.2): there is no window to show a video in.
 pub fn get_pictureInPictureEnabled(instance: *runtime.Instance) anyerror!bool {
     _ = instance;
     return false;
 }
 
-/// Getter for wasDiscarded
-/// Returns whether this document was discarded.
-/// In a server-side/headless context, this is always false.
+// spec: true for the page of a tab that was discarded and is loaded again (Page Lifecycle 5.2), and none is.
 pub fn get_wasDiscarded(instance: *runtime.Instance) anyerror!bool {
     _ = instance;
     return false;
@@ -2869,11 +2863,7 @@ fn globalOfRealm(realm: runtime.Context) ?*runtime.Instance {
     return @ptrCast(@alignCast(engine_realm.global_object orelse return null));
 }
 
-/// Picture-in-Picture 4.2: "run the exit Picture-in-Picture algorithm", whose
-/// step 1 is "If pictureInPictureElement is null, throw a InvalidStateError and
-/// abort these steps" (the binding rejects the promise with it). It is null in
-/// every document: no request is granted
-/// (HTMLVideoElement.requestPictureInPicture).
+// spec: "If pictureInPictureElement is null, throw a InvalidStateError" (Picture-in-Picture 3.3), and it is in every document. (The binding makes the promise.)
 pub fn call_exitPictureInPicture(_: *runtime.Instance) anyerror!runtime.JSValue {
     return error.InvalidStateError;
 }
@@ -3033,8 +3023,7 @@ pub fn createHTMLElement(
     };
 }
 
-/// Operation: releaseEvents
-/// Legacy no-op method for event capture.
+// spec: "The clear(), captureEvents(), and releaseEvents() methods must do nothing" (HTML 16.3.3).
 pub fn call_releaseEvents(instance: *runtime.Instance) anyerror!void {
     _ = instance;
     // No-op - legacy method
@@ -3697,8 +3686,7 @@ fn newAttribute(document: *const NodeBase, namespace: ?[]const u8, prefix: ?[]co
     return attr_nodes.make(@constCast(document), instance.ctx, name);
 }
 
-/// Operation: clear
-/// Legacy method - does nothing.
+// spec: "The clear(), captureEvents(), and releaseEvents() methods must do nothing" (HTML 16.3.3).
 pub fn call_clear(instance: *runtime.Instance) anyerror!void {
     _ = instance;
     // No-op - legacy method
@@ -6958,10 +6946,7 @@ pub fn call_createElementNS(instance: *runtime.Instance, namespace: ?runtime.DOM
     });
 }
 
-/// Operation: captureEvents - HTML 16.3.3, "Other elements, attributes and
-/// APIs" (Document's obsolete members): "The clear(), captureEvents(), and
-/// releaseEvents() methods must do nothing." All three browsers ship it, and
-/// pages call it without feature detection.
+// spec: "The clear(), captureEvents(), and releaseEvents() methods must do nothing" (HTML 16.3.3). All three browsers have it, and pages call it without asking whether it is there.
 pub fn call_captureEvents(instance: *runtime.Instance) anyerror!void {
     _ = instance;
 }

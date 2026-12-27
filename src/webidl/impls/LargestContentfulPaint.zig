@@ -69,7 +69,7 @@ pub fn get_url(instance: *runtime.Instance) anyerror!runtime.DOMString {
     return error.NotImplemented;
 }
 
-/// Getter for element
+// not yet: #277
 pub fn get_element(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

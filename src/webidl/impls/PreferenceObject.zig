@@ -39,7 +39,7 @@ pub fn deinit(instance: *runtime.Instance) void {
     _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
 }
 
-/// Getter for override
+// not yet: #1465
 pub fn get_override(instance: *runtime.Instance) anyerror!?runtime.DOMString {
     _ = instance;
     return null;

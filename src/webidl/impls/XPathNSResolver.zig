@@ -39,7 +39,7 @@ pub fn deinit(instance: *runtime.Instance) void {
     _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
 }
 
-/// Operation: lookupNamespaceURI
+// spec: the interface is a callback interface (DOM 8.3): an object of the page has the operation, and nothing calls this one.
 pub fn call_lookupNamespaceURI(instance: *runtime.Instance, prefix: ?runtime.DOMString) anyerror!?runtime.DOMString {
     _ = instance;
     _ = prefix;

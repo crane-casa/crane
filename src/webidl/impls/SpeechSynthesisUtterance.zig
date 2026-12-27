@@ -40,8 +40,7 @@ pub fn deinit(instance: *runtime.Instance) void {
     _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
 }
 
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+// not yet: #268
 pub fn call_constructor(instance: *runtime.Instance, text: webidl.Opt(runtime.DOMString)) !void {
     _ = instance;
     _ = text;
@@ -60,7 +59,7 @@ pub fn get_lang(instance: *runtime.Instance) anyerror!runtime.DOMString {
     return error.NotImplemented;
 }
 
-/// Getter for voice
+// not yet: #268
 pub fn get_voice(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

@@ -1648,8 +1648,7 @@ pub fn call_cloneRange(instance: *runtime.Instance) anyerror!*runtime.Instance {
     return newRange;
 }
 
-/// DOM §5 - Range.detach()
-/// Does nothing. Kept for compatibility.
+// spec: "The detach() method steps are to do nothing" (DOM 5.6).
 pub fn call_detach(instance: *runtime.Instance) anyerror!void {
     _ = instance;
     // Historical artifact - does nothing per spec
