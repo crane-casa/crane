@@ -28,10 +28,21 @@ const Way = struct {
     /// Where the page is then, and whether it is the document of before.
     to: []const u8,
 
-    fn begin(self: Way, session: Tab, entries: []const i64) !i64 {
+    /// As a client does it: one that goes back asks for the history first, beside the dialog too.
+    fn begin(self: Way, session: Tab) !i64 {
+        return self.beginTo(session, if (self.step == 0) null else try self.entry(session));
+    }
+
+    fn beginTo(self: Way, session: Tab, entry_id: ?i64) !i64 {
         if (self.url) |url| return session.tell(self.method, .{ .url = try session.format("{s}{s}", .{ session.fx.origin, url }) });
-        if (self.step != 0) return session.tell(self.method, .{ .entryId = entries[entries.len - 1 - @as(usize, @intCast(-self.step))] });
-        return session.tell(self.method, .{});
+        return if (entry_id) |id| session.tell(self.method, .{ .entryId = id }) else session.tell(self.method, .{});
+    }
+
+    /// The history's entry that it goes to.
+    fn entry(self: Way, session: Tab) !i64 {
+        const history = try session.ok("Page.getNavigationHistory", .{});
+        const index = cdp.at(history, "currentIndex").?.integer + self.step;
+        return cdp.at(cdp.at(history, "entries").?.array.items[@intCast(index)], "id").?.integer;
     }
 };
 
@@ -42,15 +53,11 @@ const ways = [_]Way{
     .{ .method = "Page.navigateToHistoryEntry", .step = -1, .to = "/first" },
 };
 
-/// The page at /page, which it came to from /first, and its history's entries.
-fn arrive(page: Tab) ![]const i64 {
+/// The page at /page, which it came to from /first.
+fn arrive(page: Tab) !void {
     try page.go("/first");
     try page.go("/page");
     try page.run("var here = 1");
-    const history = try page.ok("Page.getNavigationHistory", .{});
-    var entries: std.ArrayList(i64) = .empty;
-    for (cdp.at(history, "entries").?.array.items) |entry| try entries.append(page.fx.arena_state.allocator(), cdp.at(entry, "id").?.integer);
-    return entries.items;
 }
 
 /// `way`'s command `id` has done what it is there for.
@@ -87,11 +94,11 @@ test "a client's navigation, reload and history step answer the page's open dial
     for ([_]struct { []const u8, []const u8 }{ .{ "alert('?')", "undefined" }, .{ "confirm('?')", "false" }, .{ "prompt('?', 'yes')", "null" } }) |dialog| {
         for (ways) |way| for ([_]Tab{ page, other }) |session| {
             errdefer std.debug.print("{s} beside {s}, by {s} session\n", .{ way.method, dialog[0], if (session.session.ptr == page.session.ptr) "the page's own" else "another" });
-            const entries = try arrive(page);
+            try arrive(page);
             const from = fx.rec.log.items.len;
             const asking = try page.tell("Runtime.evaluate", .{ .expression = try page.format("String({s})", .{dialog[0]}) });
             _ = try page.hears("Page.javascriptDialogOpening", from, &.{});
-            const going = try way.begin(session, entries);
+            const going = try way.begin(session);
             try went(page, session, going, way);
             for ([_]Tab{ page, other }) |each| {
                 const closed = fx.rec.at(try each.hears("Page.javascriptDialogClosed", from, &.{}));
@@ -113,7 +120,7 @@ test "what a page asks while a client takes it elsewhere is answered no, and no 
     _ = try other.ok("Page.enable", .{});
     for (ways) |way| {
         errdefer std.debug.print("{s}\n", .{way.method});
-        const entries = try arrive(page);
+        try arrive(page);
         const from = fx.rec.log.items.len;
         // Three in one script, and one in each of two that wait for it.
         const asking = [_]i64{
@@ -122,7 +129,7 @@ test "what a page asks while a client takes it elsewhere is answered no, and no 
             try other.tell("Runtime.evaluate", .{ .expression = "String(confirm(5))" }),
         };
         _ = try page.hears("Page.javascriptDialogOpening", from, &.{});
-        try went(page, page, try way.begin(page, entries), way);
+        try went(page, page, try way.begin(page), way);
         for (asking, [_]Tab{ page, page, other }, [_][]const u8{ "false,false,false", "false", "false" }) |id, session, no| {
             const said = fx.rec.at(try session.answerAt(id));
             if (cdp.stringAt(said, "result.result.value")) |value| try testing.expectEqualStrings(no, value);
@@ -146,12 +153,14 @@ test "a page whose script never ends, and one that asks without end, are taken e
     const page: Tab = .first(&fx);
     for ([_][]const u8{ "for (;;) alert('?')", "console.log('runs'); for (;;);" }) |script| for (ways) |way| {
         errdefer std.debug.print("{s} beside {s}\n", .{ way.method, script });
-        const entries = try arrive(page);
+        try arrive(page);
+        // Beside a script that runs nothing is answered but what stops it.
+        const entry_id = if (way.step == 0) null else try way.entry(page);
         _ = try page.ok("Runtime.enable", .{});
         const from = fx.rec.log.items.len;
         const running = try page.tell("Runtime.evaluate", .{ .expression = script });
         _ = try page.hears(if (script[0] == 'c') "Runtime.consoleAPICalled" else "Page.javascriptDialogOpening", from, &.{});
-        try went(page, page, try way.begin(page, entries), way);
+        try went(page, page, try way.beginTo(page, entry_id), way);
         _ = try page.answerAt(running);
         try testing.expect(told(page, "Page.javascriptDialogOpening", from) <= 1);
     };
@@ -162,11 +171,11 @@ test "a client's navigation answers no to a page that asks whether it may be lef
     try fx.start(.{}, &pages);
     defer fx.stop();
     const page: Tab = .first(&fx);
-    _ = try arrive(page);
+    try arrive(page);
     const from = fx.rec.log.items.len;
     _ = try page.says("onbeforeunload = event => event.preventDefault(), setTimeout(() => location.href = '/first'), 1");
     const first = try page.hears("Page.javascriptDialogOpening", from, &.{.{ .path = "params.type", .equals = "beforeunload" }});
-    const going = try ways[0].begin(page, &.{});
+    const going = try ways[0].begin(page);
     const closed = try page.hears("Page.javascriptDialogClosed", first, &.{});
     try testing.expect(!cdp.at(fx.rec.at(closed), "params.result").?.bool);
     _ = try page.hears("Page.javascriptDialogOpening", closed, &.{.{ .path = "params.type", .equals = "beforeunload" }});
@@ -179,13 +188,13 @@ test "a client's navigation leaves the dialog of another tab open" {
     try fx.start(.{}, &pages);
     defer fx.stop();
     const page: Tab = .first(&fx);
-    _ = try arrive(page);
+    try arrive(page);
     const beside = try page.beside("/page");
     _ = try beside.ok("Page.enable", .{});
     const from = fx.rec.log.items.len;
     const asking = try page.tell("Runtime.evaluate", .{ .expression = "String(confirm('?'))" });
     _ = try page.hears("Page.javascriptDialogOpening", from, &.{});
-    const going = try ways[0].begin(beside, &.{});
+    const going = try ways[0].begin(beside);
     _ = try page.ok("Page.handleJavaScriptDialog", .{ .accept = true });
     try testing.expectEqualStrings("true", cdp.stringAt(fx.rec.at(try page.answerAt(asking)), "result.result.value").?);
     try went(beside, beside, going, ways[0]);
