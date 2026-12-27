@@ -5044,6 +5044,40 @@ test "a column that has no room for its first thing ends behind that, wherever i
     };
 }
 
+test "the legend of a fieldset in several columns is with its first piece, wherever that begins (HTML 15.3.12; GitHub #1372, #1432)" {
+    // Chrome 160's. Firefox 162 and Safari 27.3 have the same but on the third page, where they part the legend: 10 at the end of the first column, and 10 in the next.
+    try test_page.expectPieces(&.{
+        .{
+            .what = "below a margin, in the first of three columns",
+            .page =
+            \\<div t=c style="columns:2;column-gap:10px;column-fill:auto;height:60px;width:320px"><fieldset t=f style="border:0;padding:0;margin:10px 0 0;min-width:0;height:130px"><legend t=l style="padding:0;height:20px">AA</legend><div t=d style="height:20px"></div></fieldset></div>
+            ,
+            .browser = "c=0,0,320,60 | f=0,10,155,50 + 165,0,155,60 + 330,0,155,20 | l=0,10,20,20 | d=0,30,155,20",
+        },
+        .{
+            .what = "below something, in the first of three",
+            .page =
+            \\<div t=c style="columns:2;column-gap:10px;column-fill:auto;height:60px;width:320px"><div style="height:35px"></div><fieldset t=f style="border:0;padding:0;margin:0;min-width:0;height:130px"><legend t=l style="padding:0;height:20px">AA</legend><div t=d style="height:20px"></div></fieldset></div>
+            ,
+            .browser = "c=0,0,320,60 | f=0,35,155,25 + 165,0,155,60 + 330,0,155,45 | l=0,35,20,20 | d=0,55,155,5 + 165,0,155,15",
+        },
+        .{
+            .what = "with no room for the legend at the end of a column",
+            .page =
+            \\<div t=c style="columns:2;column-gap:10px;column-fill:auto;height:60px;width:320px"><div style="height:50px"></div><fieldset t=f style="border:0;padding:0;margin:0;min-width:0;height:130px"><legend t=l style="padding:0;height:20px">AA</legend><div t=d style="height:20px"></div></fieldset></div>
+            ,
+            .browser = "c=0,0,320,60 | f=165,0,155,60 + 330,0,155,60 + 495,0,155,10 | l=165,0,20,20 | d=165,20,155,20",
+        },
+        .{
+            .what = "as high as what is in it",
+            .page =
+            \\<div t=c style="columns:2;column-gap:10px;column-fill:auto;height:60px;width:320px"><div style="height:25px"></div><fieldset t=f style="border:0;padding:0;margin:0;min-width:0;"><legend t=l style="padding:0;height:20px">AA</legend><div t=d style="height:100px"></div></fieldset></div>
+            ,
+            .browser = "c=0,0,320,60 | f=0,25,155,35 + 165,0,155,60 + 330,0,155,25 | l=0,25,20,20 | d=0,45,155,15 + 165,0,155,60 + 330,0,155,25",
+        },
+    });
+}
+
 test "a container that goes on in a hundred columns of another one is not filled again for each of them (GitHub #1372)" {
     // Of 9 pages of a container that goes on in many low columns of another one the three browsers are alike on none; Chrome and Firefox on 2.
     const work = try workOf(
