@@ -101,8 +101,9 @@ const Tasks = struct {
     fn expectOneForFour(seen: Seen, count: usize, name: []const u8) !void {
         errdefer std.debug.print("{s}: at most {d} KB waited of {d} tasks of 1 MB, with {d} young collections and {d} full ones, {d} of them by the clock\n", .{ name, seen.most / 1024, count, seen.youngs, seen.fulls, seen.by_the_clock });
         try testing.expect(seen.most <= 6 * mb);
-        // (One may be a full one still: of what the page kept for a while.)
-        try testing.expect(seen.fulls <= 1);
+        // (One may be a full one still: of what the page kept for a while. And V8 has two when some seconds have gone by, of whatever is
+        // there: of a page that works as slowly as one does under the thread checker they come in the middle of this.)
+        try testing.expect(seen.fulls - seen.by_the_clock <= 1);
         try testing.expect(seen.youngs + seen.fulls >= count / 6);
     }
 };
@@ -129,8 +130,8 @@ fn keptAndThenDropped() !void {
     // V8's next collection is waited for first, whose last had found them alive. (Another may have begun to mark meanwhile.)
     {
         const seen = try tasks.run(160);
-        errdefer std.debug.print("the same page, which drops 160 MB: {d} young collections, and {d} full ones\n", .{ seen.youngs, seen.fulls });
-        try testing.expect(seen.fulls <= 3);
+        errdefer std.debug.print("the same page, which drops 160 MB: {d} young collections, and {d} full ones, {d} of them by the clock\n", .{ seen.youngs, seen.fulls, seen.by_the_clock });
+        try testing.expect(seen.fulls - seen.by_the_clock <= 3);
     }
     try Tasks.expectOneForFour(try tasks.run(40), 40, "elements again");
 }
