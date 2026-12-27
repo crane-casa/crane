@@ -829,12 +829,11 @@ test "the constants that a marked function names stand with it, and those that t
         .{ .name = ".rodata.row", .symbol = "row", .flags = elf.SHF_ALLOC },
         .{ .name = ".rodata.colors", .symbol = "colors", .flags = elf.SHF_ALLOC },
         .{ .name = ".rodata.unused", .symbol = "unused", .flags = elf.SHF_ALLOC },
-        // The linker makes one of all that are alike, in the group of each.
-        .{ .name = ".rodata.str1.1", .symbol = "text", .flags = elf.SHF_ALLOC | elf.SHF_MERGE | elf.SHF_STRINGS },
+        .{ .name = ".rodata.str1.1.text", .symbol = "text", .flags = elf.SHF_ALLOC | elf.SHF_MERGE | elf.SHF_STRINGS },
         .{ .name = ".data.state", .symbol = "state", .flags = elf.SHF_ALLOC | elf.SHF_WRITE },
     });
     try mark(arena, &wanted, object);
-    const uses = [_]?Use{ .start, .visit, null, .start, .start, .visit, null, null, null };
+    const uses = [_]?Use{ .start, .visit, null, .start, .start, .visit, null, .start, null };
     for (uses, 1..) |use, section| {
         errdefer std.debug.print("section {d}\n", .{section});
         try testing.expectEqual(use, try useOf(object, section));
