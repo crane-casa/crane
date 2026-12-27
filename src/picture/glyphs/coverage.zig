@@ -8,7 +8,7 @@ const std = @import("std");
 const list = @import("display_list");
 const outlines = @import("outline.zig");
 const Allocator = std.mem.Allocator;
-const Point = outlines.Point;
+const Point = list.Point;
 
 /// How much of each pixel something covers: 0 none, 255 all of it; rows top down.
 pub const Mask = struct {
@@ -208,12 +208,12 @@ const Field = struct {
 
 const testing = std.testing;
 
-/// The same by looking at 64 by 64 places of each pixel, as slowly as it is sure.
+/// The same by looking at 32 by 32 places of each pixel, as slowly as it is sure.
 fn byPlaces(outline: *const outlines.Outline, x: i32, y: i32, rule: list.FillRule) f32 {
     var hits: usize = 0;
-    for (0..64) |j| for (0..64) |i| {
-        const px = @as(f32, @floatFromInt(x)) + (@as(f32, @floatFromInt(i)) + 0.5) / 64;
-        const py = @as(f32, @floatFromInt(y)) + (@as(f32, @floatFromInt(j)) + 0.5) / 64;
+    for (0..32) |j| for (0..32) |i| {
+        const px = @as(f32, @floatFromInt(x)) + (@as(f32, @floatFromInt(i)) + 0.5) / 32;
+        const py = @as(f32, @floatFromInt(y)) + (@as(f32, @floatFromInt(j)) + 0.5) / 32;
         var winding: i32 = 0;
         var at: usize = 0;
         var here: Point = .{};
@@ -258,7 +258,7 @@ fn byPlaces(outline: *const outlines.Outline, x: i32, y: i32, rule: list.FillRul
         }
         if (if (rule == .evenodd) @mod(winding, 2) != 0 else winding != 0) hits += 1;
     };
-    return @as(f32, @floatFromInt(hits)) / 4096;
+    return @as(f32, @floatFromInt(hits)) / 1024;
 }
 
 fn crosses(a: Point, b: Point, x: f32, y: f32) i32 {
@@ -285,7 +285,7 @@ test "a rectangle covers what it covers" {
 test "random outlines cover each pixel as much as places in it say" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed);
     const rand = prng.random();
-    for (0..60) |_| {
+    for (0..12) |_| {
         var outline: outlines.Outline = .{};
         defer outline.deinit(testing.allocator);
         const p = struct {

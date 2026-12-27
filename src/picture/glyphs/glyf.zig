@@ -49,7 +49,8 @@ pub const Table = struct {
         return bytes.i16At(self.hmtx, if (glyph < self.metrics) 4 * @as(usize, glyph) + 2 else 4 * @as(usize, self.metrics) + 2 * @as(usize, glyph - self.metrics)) catch null;
     }
 
-    fn dataOf(self: *const Table, glyph: u32) bytes.Error![]const u8 {
+    /// A letter as the file has it.
+    pub fn dataOf(self: *const Table, glyph: u32) bytes.Error![]const u8 {
         if (glyph >= self.count) return error.BadFont;
         const at: usize = glyph;
         const first: usize, const last: usize = if (self.is_long)

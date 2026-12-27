@@ -3563,6 +3563,8 @@ const picture_parts = [_]struct { name: []const u8, root: []const u8, imports: [
     .{ .name = "plain", .root = "src/picture/plain/root.zig", .imports = &.{ "display_list", "glyphs" } },
     .{ .name = "raster", .root = "src/picture/raster/root.zig", .imports = &.{ "display_list", "glyphs", "plain" } },
     .{ .name = "png_writer", .root = "src/platform/kit/image_encoding/png.zig" },
+    .{ .name = "font_advances", .root = "src/platform/kit/html_layout/font_advances.zig" },
+    .{ .name = "built_in_faces", .root = "tools/fonts/make_built_in_faces.zig", .imports = &.{ "glyphs", "font_advances" } },
     .{ .name = "picture_judge", .root = "tools/picture_judge/main.zig", .imports = &.{ "display_list", "plain", "png_writer" } },
 };
 
@@ -3571,7 +3573,7 @@ fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
     const judge = b.step("picture-judge", "Build the judge of Crane's pictures alone (zig-out/bin/picture_judge)");
     var modules: [picture_parts.len]*std.Build.Module = undefined;
     // For the tests, and in the judge's own mode for its program.
-    inline for (.{ null, std.builtin.OptimizeMode.ReleaseSafe }) |mode| {
+    for ([_]?std.builtin.OptimizeMode{ null, .ReleaseSafe }) |mode| {
         for (picture_parts, &modules) |part, *module| {
             module.* = b.createModule(.{ .root_source_file = b.path(part.root), .target = target, .optimize = mode });
             module.*.addImport("invariant", if (mode == null) invariant else b.createModule(.{ .root_source_file = b.path("src/base/invariant.zig"), .target = target, .optimize = mode }));
@@ -3582,10 +3584,17 @@ fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
         for (picture_parts, modules) |part, module| {
             if (mode != null) {
                 if (std.mem.eql(u8, part.name, "picture_judge")) judge.dependOn(&b.addInstallArtifact(b.addExecutable(.{ .name = "picture_judge", .root_module = module }), .{}).step);
+                if (std.mem.eql(u8, part.name, "built_in_faces")) {
+                    const make = b.addRunArtifact(b.addExecutable(.{ .name = "built_in_faces", .root_module = module }));
+                    make.setCwd(b.path("."));
+                    make.has_side_effects = true;
+                    make.addPassthruArgs();
+                    b.step("picture-faces", "Make the fonts that Crane draws with from the released ones: -- <their folder> src/picture/glyphs/faces").dependOn(&make.step);
+                }
                 continue;
             }
-            // (kit/image_encoding's own tests are the platform's: kit_build.zig `tested_parts`.)
-            if (std.mem.eql(u8, part.name, "png_writer")) continue;
+            // (kit/image_encoding's own tests are the platform's: kit_build.zig `tested_parts`; and a table has none.)
+            if (std.mem.eql(u8, part.name, "png_writer") or std.mem.eql(u8, part.name, "font_advances")) continue;
             const run = addSuiteRun(b, launch, b.addTest(.{ .root_module = module }), b.fmt("{s}-{s}", .{ if (std.mem.startsWith(u8, part.root, "tools/")) "tools" else "src", part.name }), null);
             test_step.dependOn(&run.step);
             all.dependOn(&run.step);
