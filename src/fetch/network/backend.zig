@@ -195,6 +195,8 @@ pub const NetworkRequest = struct {
     /// HTTP-network-or-cache fetch step 17's retry of a 421 (Misdirected
     /// Request), which a reused (coalesced) connection answered.
     force_new_connection: bool = false,
+    /// Not a request, but what one will need, made before anybody asks for it.
+    early: Early = .no,
     /// The IP address spaces that the request may connect to (Local Network
     /// Access 3.1.1): one whose connection turns out to be in another ends
     /// before a byte of it goes out (NetworkError.LocalNetworkAccess). Of the
@@ -219,6 +221,15 @@ pub const NetworkRequest = struct {
     pub const Header = struct {
         name: []const u8,
         value: []const u8,
+    };
+
+    /// HTML's link types that name a site the page will go to soon (NetworkScheduler.startEarly).
+    pub const Early = enum {
+        no,
+        /// "preconnect": the connection, which its pool keeps for a request to come.
+        connection,
+        /// "dns-prefetch": the address of the site's name.
+        lookup,
     };
 
     /// Whether the request may be sent again whatever became of the first:

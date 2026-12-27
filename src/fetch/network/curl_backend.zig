@@ -31,6 +31,7 @@ const platform = @import("platform");
 const kit_curl = @import("kit_curl_share");
 const scheduler = @import("scheduler.zig");
 const network_context = @import("network_context.zig");
+const trust_ahead = @import("trust_ahead.zig");
 const content_coding = @import("../content_coding/root.zig");
 const BlockingWait = @import("../internal/blocking_wait.zig").BlockingWait;
 
@@ -90,7 +91,10 @@ pub fn globalCleanup() void {
 
     if (global_init_count > 0) {
         global_init_count -= 1;
-        if (global_init_count == 0) curl.global_cleanup();
+        if (global_init_count == 0) {
+            trust_ahead.settle();
+            curl.global_cleanup();
+        }
     } else {
         log.warn("globalCleanup called with the reference count already 0", .{});
     }
@@ -278,6 +282,8 @@ pub const LibcurlBackend = struct {
         requests_sent: u32 = 0,
         /// `NetworkRequest.isSafe`, for `mayGoOutAgain`.
         safe: bool = false,
+        /// `NetworkRequest.early`: no request goes out (`beforeEachRequest`).
+        early: bool = false,
         /// The TLS handshake's own cap (NetworkRequest.
         /// tls_handshake_timeout_ms, Chrome's 30 s), timed from the moment a
         /// handshake begins - kit/curl counts each in `handshakes`, through
@@ -642,6 +648,12 @@ pub const LibcurlBackend = struct {
         _ = curl.easy_setopt(handle, curl.c.CURLOPT_PREREQFUNCTION, beforeEachRequest);
         _ = curl.easy_setopt(handle, curl.c.CURLOPT_PREREQDATA, @as(?*anyopaque, @ptrCast(ctx)));
         ctx.safe = request.isSafe();
+        ctx.early = request.early != .no;
+        if (!switch (request.early) {
+            .no => true,
+            .connection => kit_curl.options.connectAhead(handle),
+            .lookup => kit_curl.options.lookUpAhead(handle),
+        }) return error.OutOfMemory;
         kit_curl.options.askBeforeSendingAgain(handle, mayGoOutAgain);
 
         // Connection reuse is the request's network context's share
@@ -670,6 +682,10 @@ pub const LibcurlBackend = struct {
         if (request.follow_redirects) {
             _ = curl.easy_setopt(handle, curl.CURLOPT_MAXREDIRS, @as(c_long, @intCast(request.max_redirects)));
         }
+
+        // What the platform trusts is read while the connection is made, not when its handshake asks for it: which it does of a server that need not
+        // prove itself too (the trust anchors that Chrome's ClientHello names, kit/curl/chrome_tls.zig).
+        if (std.mem.startsWith(u8, request.url, "https:")) trust_ahead.begin();
 
         // The Browser's network options - TLS verification and trust, and
         // its proxy - applied by the platform's kit (kit/curl options.zig),
@@ -1777,7 +1793,8 @@ fn beforeEachRequest(clientp: ?*anyopaque, address: [*c]u8, _: [*c]u8, port: c_i
         }
     };
     const goes = !joins and (!ctx.require_http2 or ctx.connection_http2);
-    if (goes) {
+    // (Early, only its connection was asked for, and curl goes no further.)
+    if (goes and !ctx.early) {
         ctx.requests_sent +|= 1;
         ctx.sent_on = kit_curl.multi.connectionId(ctx.easy.?);
     }

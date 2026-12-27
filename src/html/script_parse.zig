@@ -54,7 +54,7 @@ pub const Parse = struct {
     }
 };
 
-/// The parse of a script that the speculative parser fetched: when the parser comes to its element, the page's thread only finishes it. (Blink begins to parse a
+/// The parse of a script that the speculative parser fetched, or a link preloaded: when the parser comes to its element, the page's thread only finishes it. (Blink begins to parse a
 /// script of its scanner's as the bytes come, script_streamer.cc; Gecko once they are there, dom/script/ScriptLoader.cpp PrepareLoadedRequest.) The text is
 /// that of the response that the document keeps for the element's fetch (dom.document_resources), and is not kept here. One of the objects of the document's
 /// realm until that fetch has it, or until nobody will: the document has been parsed, or goes.
