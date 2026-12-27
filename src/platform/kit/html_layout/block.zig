@@ -252,6 +252,9 @@ pub const Available = struct {
     /// The line-clamp container whose lines are counted, where the box is in its
     /// formatting context and before the last of them.
     clamp: ?*Clamp = null,
+    /// Given to layoutBlockLevel: a box around it asks that its first line, or its last one, ends with its letters (`text-box-trim`); given to a box's contents:
+    /// what is so of them.
+    trims: box_tree.Trims = .{},
 };
 
 /// The lines that a line-clamp container still shows (CSS Overflow 4 5.3.1),
@@ -805,6 +808,9 @@ fn isAsBefore(ctx: *const Context, index: Index, available: Available, mode: Wid
     if (cache.width != available.width) return false;
     if (!sameOptional(cache.height, available.height)) return false;
     if (box.more.asked != available.baseline) return false;
+    if (box.flags.beside_floats) {
+        if (ctx.tree.trimsOf(index) != available.trims) return false;
+    } else if (available.trims.any()) return false;
     if (ctx.tree.itemOf(index)) |item| if (!item.given.eql(&item.offered)) return false;
     if (ctx.quirks == .quirks) {
         if (!sameOptional(cache.quirk_height, available.quirk_height)) return false;
@@ -838,7 +844,7 @@ const Unchanged = struct {
     /// Null where a child has to be asked for more: a quirk's height, another
     /// baseline than the first one's.
     fn of(ctx: *const Context, parent: *const Box, available: *const Available) ?Unchanged {
-        if (ctx.quirks == .quirks or available.baseline != .first or parent.more.asked_inside != .first) return null;
+        if (ctx.quirks == .quirks or available.baseline != .first or parent.more.asked_inside != .first or available.trims.any()) return null;
         return .{ .width = @bitCast(available.width), .height = @bitCast(optional(available.height)) };
     }
 
@@ -1110,6 +1116,28 @@ noinline fn layOutLegend(ctx: *Context, index: Index, width: f64, height: ?f64, 
     return room;
 }
 
+/// What is asked of the lines of `index` by its own `text-box-trim`, and by that of a box around it, `asked`. "This property does not apply to, or propagate through, flex, grid, or
+/// table formatting contexts", and "if there is intervening non-zero padding or borders, there is no effect" (CSS Inline 3 6.2): a cell and a caption are block containers of their own,
+/// and one with a formatting context of its own among others in its parent's is passed (Chrome 160, and WPT css/css-inline/text-box-trim/new-fc-001.html; Firefox 162 passes one that clips
+/// and no `flow-root`, Safari 27.3 neither, and Firefox a flex container, a grid and a table too). In a multi-column container "every column" is trimmed by its own property, and none by that
+/// of a box around it (Firefox and Safari; Chrome trims the start of the first).
+noinline fn trimsInside(tree: *const Tree, index: Index, asked: box_tree.Trims) box_tree.Trims {
+    const box = tree.get(index);
+    const style = box.style;
+    var inside: box_tree.Trims = .{};
+    const display = style.display;
+    const holds_lines = box.replaced == .no and box.html_role != .list_box and if (display.box == .internal) (display.internal == .table_cell or display.internal == .table_caption) else display.inner == .flow or display.inner == .flow_root;
+    if (!holds_lines) return .{};
+    if (!columns.asksFor(style)) {
+        const border = box.border();
+        inside.start = asked.start and border[top] == 0 and box.padding[top] == 0;
+        inside.end = asked.end and border[bottom] == 0 and box.padding[bottom] == 0;
+    }
+    inside.start = inside.start or style.text_box_trim_start;
+    inside.end = inside.end or style.text_box_trim_end;
+    return inside;
+}
+
 const LegendSide = enum { start, left, center, right };
 
 /// Which side of the contents `legend` is at (HTML 15.3.12's rules for its `align` attribute).
@@ -1366,6 +1394,8 @@ pub const Midway = struct {
             .baseline = askedInside(box, available.baseline),
             .clamp = if (shares) available.clamp else null,
         };
+        if (available.trims.any() or box.flags.beside_floats) try tree.setTrimmed(ctx.allocator, index, available.trims);
+        if (available.trims.any() or style.text_box_trim_start or style.text_box_trim_end) level.child_available.trims = trimsInside(tree, index, available.trims);
 
         level.own_floats.makeEmpty();
         level.result = .{ .top = Strut.of(box.margin[top]), .bottom = Strut.of(box.margin[bottom]) };
@@ -1445,7 +1475,10 @@ pub const Midway = struct {
             // editable block a line too, for the caret. So does a button made
             // with <input> that says nothing, and a list item, whose marker is on
             // that line.
-            const line = loneLine(ctx.tree, index);
+            var line = loneLine(ctx.tree, index);
+            const font: text_metrics.Font = .of(style);
+            if (level.child_available.trims.start) line.above = font.over(style.text_box_over);
+            if (level.child_available.trims.end) line.below = font.under(style.text_box_under);
             level.content_height = line.above + line.below;
             if (level.child_available.clamp) |clamp| clamp.left -|= 1;
             box.baseline = border[top] + box.padding[top] + line.above;
@@ -1578,7 +1611,7 @@ pub const Midway = struct {
         box.flags.placed_floats = level.shares and available.floats.?.count > level.floats_before;
         // (One that is cut off is looked at by its parent's next layout too, which may show it.)
         box.flags.beside_floats = (level.shares and (level.floats_before > 0 or level.child_available.clamp != null)) or (tree.rooms.count() != 0 and tree.rooms.contains(index)) or
-            (tree.suppressed.count() != 0 and tree.suppressed.contains(index)) or asksAround(tree, box) or (style.column_span and columns.spannedBy(tree, box) != box_tree.none);
+            (tree.suppressed.count() != 0 and tree.suppressed.contains(index)) or asksAround(tree, box) or available.trims.any() or (style.column_span and columns.spannedBy(tree, box) != box_tree.none);
         box.flags.bfc_floats = bfc and own_floats.count > 0;
         box.flags.laid_out = true;
         box.flags.needs_layout = false;
@@ -2135,6 +2168,11 @@ const Children = struct {
     trailing_through: std.ArrayList(Index),
     unchanged: ?Unchanged,
     it: box_tree.ChildIterator,
+    /// What is asked of the first line and the last one in the box, the first until a child was met that is in the flow: "the first formatted line of its first in-flow block-level
+    /// child" is the box's (CSS Pseudo-Elements 4 2.1.1), and no other where that has none (so it is in the three browsers).
+    trims: box_tree.Trims,
+    /// The last child in the flow, where that matters for them.
+    last: Index,
     /// The next child, and what it is laid out in.
     child: Index,
     offer: Offer,
@@ -2145,6 +2183,8 @@ const Children = struct {
             .trailing_through = .empty,
             .unchanged = if (available.clamp == null and ctx.restricted != index) Unchanged.of(ctx, ctx.tree.get(index), available) else null,
             .it = ctx.tree.children(index),
+            .trims = available.trims,
+            .last = if (available.trims.end) lastInFlow(ctx.tree, index) else box_tree.none,
             .child = box_tree.none,
             .offer = undefined,
         };
@@ -2172,7 +2212,12 @@ const Children = struct {
                 if (c.out_of_flow != .legend) try meetPositioned(ctx, self.child, index, available, self.stack.next());
                 continue;
             }
-            if (c.style.column_span or self.stack.across) if (try self.standsAcross(ctx, available)) return .block;
+            const trims: box_tree.Trims = .{ .start = self.trims.start, .end = self.trims.end and self.child == self.last };
+            self.trims.start = false;
+            if (c.style.column_span or self.stack.across) if (try self.standsAcross(ctx, available)) {
+                self.offer.available.trims = trims;
+                return .block;
+            };
             if (no_floats and self.unchanged != null and self.unchanged.?.holds(c)) {
                 self.offer.shift = 0;
                 self.offer.clears = null;
@@ -2181,6 +2226,7 @@ const Children = struct {
                 continue;
             }
             try offerOf(ctx, self.child, available, parent_top, &self.stack, &self.offer);
+            self.offer.available.trims = trims;
             if (available.clamp) |clamp| if (clamp.left == 0) {
                 try self.cutOff(ctx, index, clamp);
                 // One that is cut off is laid out as if nothing were.
@@ -2273,6 +2319,16 @@ const Children = struct {
         return self.stack.finish();
     }
 };
+
+/// The last child of `index` that is in its flow; `none` without one.
+fn lastInFlow(tree: *const Tree, index: Index) Index {
+    var last = box_tree.none;
+    var it = tree.children(index);
+    while (it.next()) |child| if (tree.get(child).out_of_flow == .no) {
+        last = child;
+    };
+    return last;
+}
 
 /// `offerOf`, the layout and the place of a block that is no child of the box
 /// that lays it out: one in an inline box (inline.zig), below what `stack` has.
@@ -2665,6 +2721,7 @@ pub fn placeFloat(ctx: *Context, child: Index, available: *const Available, stat
     var inside = available.*;
     inside.floats = null;
     inside.clamp = null;
+    inside.trims = .{};
     _ = try layoutBlockLevel(ctx, child, inside, .shrink);
     try floatPlaced(ctx, child, available, static_y, at_top);
 }

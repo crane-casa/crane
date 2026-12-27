@@ -13,6 +13,7 @@ const box_tree = @import("box_tree.zig");
 const block_mod = @import("block.zig");
 const columns = @import("columns.zig");
 const style_mod = @import("style.zig");
+const text_metrics = @import("text_metrics.zig");
 
 const Allocator = std.mem.Allocator;
 const Index = box_tree.Index;
@@ -269,6 +270,10 @@ pub const List = struct {
     inner_units: std.ArrayList(u32) = .empty,
     /// The units that say where a positioned box was met.
     mets: std.ArrayList(u32) = .empty,
+    /// How much less high each line is that a column begins with, and that it ends with, in a container that trims them (CSS Inline 3 6.2: `text-box-trim` is
+    /// "on each column of a multi-column container"); and the most that one is.
+    trimmed: std.AutoArrayHashMapUnmanaged(u32, [2]f64) = .empty,
+    most_trimmed: f64 = 0,
 
     /// What is in `container`. The first flow is that of its contents.
     pub fn of(tree: *Tree, scratch: Allocator, container: Index, is_inner: bool) Allocator.Error!List {
@@ -698,6 +703,23 @@ pub const List = struct {
         return .{ .appeal = if (after != .always and before != .always and (after == .avoid or before == .avoid)) .avoided else .perfect, .forced = after == .always or before == .always };
     }
 
+    /// What the container trims of the lines of block container `index`, in each of its columns. "If multiple ancestors specify trimming on the same line box,
+    /// the metric used is that of the innermost block container that requests trimming on that side" (CSS Inline 3 6.2): and that one trims its own first and
+    /// last line alone, for it is parted by the columns. Nothing does through a flex or a grid container, or a table.
+    fn trimsAround(self: *const List, index: Index) box_tree.Trims {
+        const tree = self.tree;
+        const container = tree.get(self.container).style;
+        var out: box_tree.Trims = .{ .start = container.text_box_trim_start, .end = container.text_box_trim_end };
+        var at = index;
+        while (out.any() and at != self.container) : (at = tree.get(at).parent) {
+            const around = tree.get(at);
+            if (around.isItemContainer() or around.part() != .none) return .{};
+            if (around.style.text_box_trim_start) out.start = false;
+            if (around.style.text_box_trim_end) out.end = false;
+        }
+        return out;
+    }
+
     pub fn isAcross(self: *const List, index: Index) bool {
         const box = self.tree.get(index);
         return box.style.column_span and columns.spannedBy(self.tree, box) == self.container;
@@ -1051,6 +1073,8 @@ pub const List = struct {
         // behind such a block stays with it where there is room for one.)
         const run = try self.scratch.alloc(u32, list.len);
         const of_run = self.runs.items.len;
+        const trims = self.trimsAround(index);
+        const font: text_metrics.Font = .of(style);
         if (list.len != 0) try self.runs.append(self.scratch, .{ .units = &.{}, .orphans = style.orphans, .widows = style.widows });
         var counted: usize = 0;
         var empty: std.ArrayList(struct { unit: u32, above: usize }) = .empty;
@@ -1089,6 +1113,11 @@ pub const List = struct {
                 continue;
             }
             _ = try self.append(.{ .kind = .line, .appeal = if (is_below_float) .perfect else before.appeal, .forced = before.forced, .avoid = avoid, .box = index, .parent = parent, .link = @intCast(of_run), .count = @intCast(n), .top = corner.y + line.top, .bottom = corner.y + line.bottom, .above = if (is_below_float) .float else .other });
+            if (trims.any() and !std.math.isNan(line.baseline)) {
+                const own: [2]f64 = .{ if (trims.start) line.baseline - font.over(style.text_box_over) else 0, if (trims.end) line.bottom - line.top - line.baseline - font.under(style.text_box_under) else 0 };
+                try self.trimmed.put(self.scratch, units[n], own);
+                self.most_trimmed = @max(self.most_trimmed, own[0] + own[1]);
+            }
             // (One with nothing on it, before a block or where a float is behind a line break, is none that is to be kept with others.)
             if (line.bottom > line.top or list.len == 1) {
                 run[counted] = units[n];
