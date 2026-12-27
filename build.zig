@@ -1448,8 +1448,10 @@ fn makeWithLlvm(b: *std.Build) void {
 /// one with the thread checker or without debug information - made in `parts` parts
 /// (tools/llvm_parts/program_in_parts.zig): the analysis ends before LLVM begins, and
 /// LLVM gets a part at a time. Read once every step exists, and after every check of
-/// the programs' modules: it changes what they are made from.
-fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath, tool: *std.Build.Step.Compile, parts: u32) void {
+/// the programs' modules: it changes what they are made from. Fails `check` with the names
+/// of the programs that say in their own code where the startup data is
+/// (src/runtime/engine_startup_of_tests.zig); the engine adapter's own tests may.
+fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath, tool: *std.Build.Step.Compile, parts: u32, check: *std.Build.Step) void {
     const makers = startupDataMakers(b, startup_inputs);
     var programs: std.ArrayList(*std.Build.Step.Compile) = .empty;
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
@@ -1469,14 +1471,18 @@ fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_buil
     const with_names: Memory = .{ .analysis = 8_000_000_000, .of_four = 6_100_000_000, .of_many = 1_800_000_000 };
     const thread_checked: Memory = .{ .analysis = 8_000_000_000, .of_four = 5_800_000_000, .of_many = 1_800_000_000 };
     var made: program_in_parts.Programs = .{ .b = b, .tool = tool, .parts = parts };
+    var waiting: std.ArrayList(u8) = .empty;
     for (programs.items) |program| {
         const root = program.root_module;
+        if (made.waitsFor(root, makers) and !(engine.facts.startup != null and root.import_table.contains(engine.facts.startup.?.test_import)))
+            waiting.print(b.allocator, "\n  {s} ({s})", .{ program.name, moduleRootName(b, root) }) catch @panic("OOM");
         const memory = if (threadCheckedModule(graph, root) != null) thread_checked else if (root.strip != true) with_names else bare;
         made.analysis_memory = memory.analysis;
         // What a part holds goes with its size, down to one with some of the largest functions.
         made.llvm_memory = memory.of_many + (memory.of_four -| memory.of_many) * 4 / parts;
         _ = made.make(program);
     }
+    if (waiting.items.len > 0) check.dependOn(&b.addFail(b.fmt("these programs have the path of the engine's startup data in their code, and are compiled again whenever its bytes change (src/runtime/engine_startup_of_tests.zig):{s}", .{waiting.items})).step);
 }
 
 /// Whether LLVM makes the code of `program`, a Debug one with the whole browser in it.
@@ -10150,7 +10156,7 @@ pub fn build(b: *std.Build) void {
     giveFunctionsTheirSections(b);
     makeWithLlvm(b);
     if (llvm_parts > 0) {
-        compileInParts(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_exe, llvm_parts);
+        compileInParts(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_exe, llvm_parts, llvm_parts_check);
         checkNoneIsWhole(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_check);
     }
     claimMemory(b, &module_graph, &engine, engine_startup_inputs.items);

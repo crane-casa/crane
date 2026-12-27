@@ -156,6 +156,18 @@ pub const Programs = struct {
         return if (file == .src_path) file.src_path.sub_path else program.name;
     }
 
+    /// Whether a module of the program of `root` is a file that the build writes from what one of
+    /// `makers` made: the program is analysed after that one ran.
+    pub fn waitsFor(self: *Programs, root: *Module, makers: std.AutoHashMapUnmanaged(*Build.Step, void)) bool {
+        for (self.below(root)) |module| {
+            const file = module.root_source_file orelse continue;
+            if (file != .generated) continue;
+            const writer = self.b.graph.generated_files.items[@backingInt(file.generated.index)];
+            for (writer.dependencies.items) |before| if (before.cast(Run) != null and makers.contains(before)) return true;
+        }
+        return false;
+    }
+
     /// `module` and all below it, in the build system's order: the module, then what it
     /// imports, then what those import.
     fn below(self: *Programs, module: *Module) []const *Module {
