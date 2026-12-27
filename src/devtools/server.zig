@@ -921,8 +921,8 @@ pub const Server = struct {
     }
 
     /// A new renderer of `context`: a Browser on its own thread made with
-    /// the context's Profile and configuration, its own first page closed
-    /// (a renderer has the tabs placed on it, no other), the remote end's
+    /// the context's Profile and configuration and no page of its own (a
+    /// renderer has the tabs placed on it, no other), the remote end's
     /// listener posted to it.
     fn startRenderer(self: *Server, context: *targets.Context) !*targets.Context {
         var config = self.options.context_config;
@@ -936,14 +936,8 @@ pub const Server = struct {
             rules = try ProxyRules.parse(self.allocator, proxy, context.proxy_bypass orelse "");
             config.proxy = .{ .rules = &rules.? };
         }
+        config.first_page = false;
         const host = try host_bridge.BrowserHost.start(self.allocator, config);
-        const CloseFirstPage = struct {
-            fn run(_: ?*anyopaque, b: *host_bridge.Browser) void {
-                const first = b.hostTraversableId() orelse return;
-                b.closeTab(first, .{}) catch |err| log.warn("devtools: a new renderer's first page did not close: {t}", .{err});
-            }
-        };
-        host.call(null, CloseFirstPage.run) catch {};
         const renderer = self.addContextWith(host, true, .post, context) catch |err| {
             host.stop();
             return err;
@@ -2839,14 +2833,8 @@ pub const Server = struct {
             rules = try ProxyRules.parse(self.allocator, proxy, group.proxy_bypass orelse "");
             config.proxy = .{ .rules = &rules.? };
         }
+        config.first_page = false;
         const host = try host_bridge.BrowserHost.start(self.allocator, config);
-        const CloseFirstPage = struct {
-            fn run(_: ?*anyopaque, b: *host_bridge.Browser) void {
-                const first = b.hostTraversableId() orelse return;
-                b.closeTab(first, .{}) catch |err| log.warn("devtools: a revived renderer's first page did not close: {t}", .{err});
-            }
-        };
-        host.call(null, CloseFirstPage.run) catch {};
         const side = BrowserSide.create(self.allocator, host, context.side.token, context.id.text, .{ .context = self, .post = postTargetEvent }) catch |err| {
             host.stop();
             return err;
