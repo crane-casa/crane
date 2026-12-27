@@ -86,7 +86,7 @@ pub const TargetEvent = union(enum) {
     /// event.
     log: struct { tab: host_bridge.TabId, text: []u8 },
     /// A page's process has gone, however it went, and the thread that heard it ends:
-    /// it is to be joined (Server.joinRenderer).
+    /// it is to be joined (Server.joinRenderer). A reference, the event's.
     process_gone: *RemoteRenderer,
     /// A page session's Runtime.runIfWaitingForDebugger: one of the tab's
     /// waiting sessions is done waiting (the hold is released when all are).

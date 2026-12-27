@@ -1031,10 +1031,23 @@ pub const Server = struct {
     }
 
     /// `remote`'s process has gone and its channel's thread ends: join that, and let go of what
-    /// it held.
+    /// it held. (Not listed: its context was disposed of, whose end joins it.)
     fn joinRenderer(self: *Server, remote: *RemoteRenderer) void {
         const at = std.mem.indexOfScalar(*RemoteRenderer, self.renderers.items, remote) orelse return;
         self.renderers.swapRemove(at).join();
+    }
+
+    /// The processes of the browser context `first`, which the caller joins from here on.
+    fn takeRenderers(self: *Server, first: *targets.Context) std.ArrayList(*RemoteRenderer) {
+        var taken: std.ArrayList(*RemoteRenderer) = .empty;
+        // Without the memory for it they stay listed: each is joined when it says that it has gone.
+        taken.ensureTotalCapacity(self.allocator, self.renderers.items.len) catch return taken;
+        for (self.contexts.items) |c| {
+            const remote = if (c.group() == first) c.side.remote orelse continue else continue;
+            const at = std.mem.indexOfScalar(*RemoteRenderer, self.renderers.items, remote) orelse continue;
+            taken.appendAssumeCapacity(self.renderers.swapRemove(at));
+        }
+        return taken;
     }
 
     /// How many renderers a browser context may have (Options.renderer_limit).
@@ -3650,6 +3663,9 @@ const Ending = struct {
     /// `disposed` and has no target; the devtools thread reads nothing of them
     /// but that until `EndedTask` has them.
     renderers: []*targets.Context,
+    /// The processes of those that have one each (GitHub #691): gone, and no more waited for,
+    /// before the Profile ends.
+    processes: std.ArrayList(*RemoteRenderer) = .empty,
     profile: ?*host_bridge.Profile,
     /// The page half of the session whose command disposes of the context.
     kept: ?struct { page: *PageSession, side: *BrowserSide } = null,
@@ -3659,7 +3675,7 @@ const Ending = struct {
         for (server.contexts.items) |c| {
             if (c.group() == first) count += 1;
         }
-        var self: Ending = .{ .server = server, .renderers = &.{}, .profile = Server.takeProfile(first) };
+        var self: Ending = .{ .server = server, .renderers = &.{}, .processes = server.takeRenderers(first), .profile = Server.takeProfile(first) };
         if (server.running_halves.page) |*half| if (half.side) |side| for (server.contexts.items) |c| {
             if (c.side != side or c.group() != first) continue;
             self.kept = .{ .page = half.page, .side = side };
@@ -3700,7 +3716,7 @@ const Ending = struct {
 
     fn run(self: Ending) void {
         for (self.renderers) |c| self.end(c);
-        if (self.profile) |profile| self.server.releaseProfile(profile);
+        self.endProfile();
         // Dropped when the server stops: it frees what it lists.
         _ = self.server.postTask(EndedTask, .{ .first = self.renderers[self.renderers.len - 1], .renderers = self.renderers, .kept = if (self.kept) |k| k.page else null });
     }
@@ -3709,6 +3725,14 @@ const Ending = struct {
         const kept: ?*PageSession = if (self.kept) |k| (if (k.side == c.side) k.page else null) else null;
         browser_side.uninstallAndWaitAborting(c.side, stopAbortAfterMs(c), kept);
         if (c.owned) c.host.stop();
+    }
+
+    /// Once all its renderers were ended.
+    fn endProfile(self: *const Ending) void {
+        var processes = self.processes;
+        for (processes.items) |remote| remote.join();
+        processes.deinit(self.server.allocator);
+        if (self.profile) |profile| self.server.releaseProfile(profile);
     }
 
     /// `run`, with no memory for the list: the contexts stay listed until the
@@ -3721,7 +3745,7 @@ const Ending = struct {
             if (c != first and c.group() == first) self.end(c);
         }
         self.end(first);
-        if (self.profile) |profile| self.server.releaseProfile(profile);
+        self.endProfile();
         _ = self.server.postTask(EndedTask, .{ .first = first, .renderers = &.{}, .kept = if (self.kept) |k| k.page else null });
     }
 };
@@ -3798,6 +3822,7 @@ const TargetEventTask = struct {
             .title_changed => |e| allocator.free(e.title),
             .log => |l| allocator.free(l.text),
             .download => |change| change.destroy(),
+            .process_gone => |remote| remote.release(),
             else => {},
         }
     }
