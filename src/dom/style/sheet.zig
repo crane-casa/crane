@@ -2158,11 +2158,47 @@ const Compiler = struct {
 
 /// The steps that file a rule in its bucket (`Contents.file`).
 const Filing = struct {
+    /// The class that a rule is filed under: of those of its subject compound the one that the fewest rules are filed under so far, the first of those that are as many.
+    /// Tools that write style sheets put one class in front of every rule (`.dir.r1`, `.dir.r2`), and each element has it: under that one all of the rules would be tried
+    /// on every element (GitHub #1597). So does WebKit (RuleSet::addRule, by rulesCountForName; RuleSet.cpp, read for the design). Gecko and Blink take the last class of
+    /// the compound (Stylo's find_bucket, Blink's ExtractBucketingValues), which helps where the common one is written first and not where it is written last.
+    const RarestClass = struct {
+        name: ?[]const u8 = null,
+        /// How many rules are filed under `name`; null while there was no other to compare it with.
+        filed: ?usize = null,
+
+        const Map = std.StringHashMapUnmanaged(std.ArrayList(u32));
+
+        /// In a sheet of no more rules than these the first class is taken, uncounted: a component's own sheet has some tens of rules and one element or two to ask
+        /// them, and there the counting takes longer than what it saves. (Of a public component library's button, 31 rules in each component's own `<style>`: 6 in a
+        /// hundred of all the instructions of a component that comes into the page.)
+        const few_rules = 50;
+
+        fn meet(self: *RarestClass, contents: *const Contents, map: *const Map, class: []const u8) void {
+            const known = self.name orelse {
+                self.name = class;
+                return;
+            };
+            if (contents.rules.items.len <= few_rules) return;
+            const before = self.filed orelse filedUnder(contents, map, known);
+            const now = filedUnder(contents, map, class);
+            self.* = if (now < before) .{ .name = class, .filed = now } else .{ .name = known, .filed = before };
+        }
+
+        /// (A name that is too long for `lower` counts as one that no rule is filed under, in a sheet whose names are folded.)
+        fn filedUnder(contents: *const Contents, map: *const Map, class: []const u8) usize {
+            var lower: [64]u8 = undefined;
+            const key = if (contents.folds and class.len <= lower.len) std.ascii.lowerString(&lower, class) else class;
+            return if (map.getPtr(key)) |list| list.items.len else 0;
+        }
+    };
+
     /// File rule `index` under its subject compound's most selective simple
     /// selector: dedicated pseudo-class buckets (:autofill, :focus/:focus-visible,
     /// :root) first (at most one element per document matches them, matching
-    /// Blink's RuleSet::AddRule and WebKit's RuleSet::addRule), else ID, class,
-    /// attribute name, type, :link/:visited/:any-link, or universal.
+    /// Blink's RuleSet::AddRule and WebKit's RuleSet::addRule), else ID, class
+    /// (`RarestClass`), attribute name, type, :link/:visited/:any-link, or
+    /// universal.
     fn bucket(contents: *Contents, index: u32, rule: *RuleData) Allocator.Error!void {
         const a = contents.allocator;
         const b = &contents.buckets;
@@ -2174,23 +2210,23 @@ const Filing = struct {
             if (!isGenerated(name)) return;
             // The subject compound's most selective key, in the element
             // rules' order: ID, class, attribute name, type.
+            const g = &b.generated;
             var id: ?[]const u8 = null;
-            var class: ?[]const u8 = null;
+            var class: RarestClass = .{};
             var attribute: ?[]const u8 = null;
             var tag: ?[]const u8 = null;
             for (complex.compound.simple_selectors) |*simple| switch (simple.*) {
                 .Id => |sel| id = id orelse sel.id,
-                .Class => |sel| class = class orelse sel.class_name,
+                .Class => |sel| class.meet(contents, &g.class, sel.class_name),
                 .Attribute => |sel| if (sel.namespace == .none) {
                     attribute = attribute orelse sel.lower_name;
                 },
                 .Type => |sel| tag = tag orelse sel.lower_name,
                 else => {},
             };
-            const g = &b.generated;
             g.filed += 1;
             const key: ?struct { map: *std.StringHashMapUnmanaged(std.ArrayList(u32)), value: []const u8 } =
-                if (id) |k| .{ .map = &g.id, .value = try contents.nameKey(k) } else if (class) |k| .{ .map = &g.class, .value = try contents.nameKey(k) } else if (attribute) |k| .{ .map = &g.attribute, .value = k } else if (tag) |k| .{ .map = &g.tag, .value = k } else null;
+                if (id) |k| .{ .map = &g.id, .value = try contents.nameKey(k) } else if (class.name) |k| .{ .map = &g.class, .value = try contents.nameKey(k) } else if (attribute) |k| .{ .map = &g.attribute, .value = k } else if (tag) |k| .{ .map = &g.tag, .value = k } else null;
             const found = key orelse {
                 if (sharedArgumentKey(&complex.compound)) |shared| return fileByArgumentKey(contents, index, shared, true);
                 const types = argumentTypes(&complex.compound);
@@ -2203,7 +2239,7 @@ const Filing = struct {
             return slot.value_ptr.append(a, index);
         }
         var id: ?[]const u8 = null;
-        var class: ?[]const u8 = null;
+        var class: RarestClass = .{};
         var attribute: ?[]const u8 = null;
         var tag: ?[]const u8 = null;
         var has_focus = false;
@@ -2213,7 +2249,7 @@ const Filing = struct {
         var in_svg = false;
         for (complex.compound.simple_selectors) |*simple| switch (simple.*) {
             .Id => |s| id = id orelse s.id,
-            .Class => |s| class = class orelse s.class_name,
+            .Class => |s| class.meet(contents, &b.class, s.class_name),
             .Attribute => |s| if (s.namespace == .none) {
                 attribute = attribute orelse s.lower_name;
             },
@@ -2235,7 +2271,7 @@ const Filing = struct {
         if (has_focus) return b.focus.append(a, index);
         if (has_root) return b.root.append(a, index);
         const target: ?struct { map: *std.StringHashMapUnmanaged(std.ArrayList(u32)), key: []const u8, kind: BucketKey.Kind } =
-            if (id) |k| .{ .map = &b.id, .key = k, .kind = .id } else if (class) |k| .{ .map = &b.class, .key = k, .kind = .class } else if (attribute) |k| .{ .map = &b.attribute, .key = k, .kind = .attribute } else if (tag) |k| .{ .map = &b.tag, .key = k, .kind = .tag } else null;
+            if (id) |k| .{ .map = &b.id, .key = k, .kind = .id } else if (class.name) |k| .{ .map = &b.class, .key = k, .kind = .class } else if (attribute) |k| .{ .map = &b.attribute, .key = k, .kind = .attribute } else if (tag) |k| .{ .map = &b.tag, .key = k, .kind = .tag } else null;
         // Bucket coverage (`Cover`): never for a scoped rule, whose match
         // needs its scoping roots.
         const t = target orelse {
