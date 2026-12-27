@@ -220,9 +220,11 @@ const Server = struct {
             200 => "OK",
             else => "Not Found",
         };
+        // Every fetch of it reaches the server; but a page that says no-store is not kept for going back (GitHub #1550).
+        const stored = if (std.mem.startsWith(u8, matched.content_type, "text/html")) "no-cache" else "no-store";
         try writer.interface.print(
-            "HTTP/1.1 {d} {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nCache-Control: no-store\r\nConnection: close\r\n",
-            .{ matched.status, reason, matched.content_type, matched.body.len },
+            "HTTP/1.1 {d} {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nCache-Control: {s}\r\nConnection: close\r\n",
+            .{ matched.status, reason, matched.content_type, matched.body.len, stored },
         );
         for (matched.headers) |h| {
             try writer.interface.print("{s}: {s}\r\n", .{ h.name, h.value });
