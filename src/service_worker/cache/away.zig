@@ -218,8 +218,11 @@ pub const CacheRelay = struct {
         return key.len != 0 and std.mem.indexOfScalar(u8, key, ' ') == null;
     }
 
-    fn noted(context: *anyopaque, said: LetGo) ipc.wire.Error!void {
+    fn noted(context: *anyopaque, note: Answerer.Noted) ipc.wire.Error!void {
         const self: *CacheRelay = @ptrCast(@alignCast(context));
+        var its = note;
+        defer its.deinit();
+        const said = its.value;
         {
             self.lock();
             defer self.unlock();

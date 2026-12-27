@@ -319,6 +319,7 @@ pub fn Answerer(comptime service: Service, comptime Question: type, comptime Not
         const Heard = FromPage(Question, Note);
         const Said = FromBrowser(Answer, News);
         pub const Asked = Received(Question);
+        pub const Noted = Received(Note);
 
         pub const Hears = struct {
             context: *anyopaque,
@@ -326,8 +327,8 @@ pub fn Answerer(comptime service: Service, comptime Question: type, comptime Not
             /// says: it does not wait. `error.Malformed`: no such process asks that, and it is ended;
             /// `question` has then been let go.
             asked: *const fn (context: *anyopaque, id: Id, question: Asked) wire.Error!void,
-            /// BORROWED for the call.
-            noted: ?*const fn (context: *anyopaque, note: Note) wire.Error!void = null,
+            /// A note, as `asked`.
+            noted: ?*const fn (context: *anyopaque, note: Noted) wire.Error!void = null,
         };
 
         const Going = struct {
@@ -384,6 +385,11 @@ pub fn Answerer(comptime service: Service, comptime Question: type, comptime Not
             _ = self.channel.tell(service, Said, .{ .news = news });
         }
 
+        /// What was asked or noted is what no such process says, found out behind `asked`. Any thread.
+        pub fn refuse(self: *Self) void {
+            self.channel.refuseMessage();
+        }
+
         /// No memory for an answer: a page whose promise never settles has no way on, and one
         /// that hears a wrong answer is worse.
         fn cutOff(self: *Self) void {
@@ -423,7 +429,7 @@ pub fn Answerer(comptime service: Service, comptime Question: type, comptime Not
                 var none: std.heap.ArenaAllocator = .init(self.allocator);
                 defer none.deinit();
                 switch (try tagOf(Heard, message.bytes)) {
-                    .ask => {},
+                    .ask, .note => {},
                     .piece => return self.takePiece(try wire.decode(message.bytes, none.allocator(), Heard)),
                     .taken => {
                         _ = try wire.decode(message.bytes, none.allocator(), Heard);
@@ -433,14 +439,9 @@ pub fn Answerer(comptime service: Service, comptime Question: type, comptime Not
                         self.untaken -= 1;
                         return self.goOn();
                     },
-                    .note => {
-                        const said = try wire.decode(message.bytes, none.allocator(), Heard);
-                        const noted = self.hears.noted orelse return error.Malformed;
-                        return noted(self.hears.context, said.note);
-                    },
                 }
             }
-            try self.askedOne(try self.allocator.dupe(u8, message.bytes));
+            try self.heardWhole(try self.allocator.dupe(u8, message.bytes));
         }
 
         fn takePiece(self: *Self, said: Heard) wire.Error!void {
@@ -454,21 +455,22 @@ pub fn Answerer(comptime service: Service, comptime Question: type, comptime Not
             if (!part.is_last) return;
             const bytes = try gathered.bytes.toOwnedSlice(self.allocator);
             self.gathered = null;
-            try self.askedOne(bytes);
+            try self.heardWhole(bytes);
         }
 
-        /// `bytes`, taken: a question, whole.
-        fn askedOne(self: *Self, bytes: []u8) wire.Error!void {
+        /// `bytes`, taken: a question or a note, whole.
+        fn heardWhole(self: *Self, bytes: []u8) wire.Error!void {
             var said = Received(Heard).of(self.allocator, bytes) catch |err| {
                 self.allocator.free(bytes);
                 return err;
             };
-            if (said.value != .ask) {
-                said.deinit();
-                return error.Malformed;
+            switch (said.value) {
+                .ask => |its| return self.hears.asked(self.hears.context, its.id, .{ .value = its.question, .allocator = said.allocator, .bytes = said.bytes, .arena = said.arena }),
+                .note => |note| if (self.hears.noted) |noted| return noted(self.hears.context, .{ .value = note, .allocator = said.allocator, .bytes = said.bytes, .arena = said.arena }),
+                .piece, .taken => {},
             }
-            const its = said.value.ask;
-            return self.hears.asked(self.hears.context, its.id, .{ .value = its.question, .allocator = said.allocator, .bytes = said.bytes, .arena = said.arena });
+            said.deinit();
+            return error.Malformed;
         }
 
         fn over(context: *anyopaque, _: *Channel) void {
@@ -565,9 +567,11 @@ const Two = struct {
         }
     }
 
-    fn noted(context: *anyopaque, note: u32) wire.Error!void {
+    fn noted(context: *anyopaque, note: TestAnswerer.Noted) wire.Error!void {
         const self: *Two = @ptrCast(@alignCast(context));
-        _ = self.notes.fetchAdd(note, .release);
+        var its = note;
+        defer its.deinit();
+        _ = self.notes.fetchAdd(its.value, .release);
     }
 
     fn heardNews(context: *anyopaque, news: []const u8) void {

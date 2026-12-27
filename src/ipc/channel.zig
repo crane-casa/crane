@@ -237,6 +237,11 @@ pub const Channel = struct {
         self.finish(.closed);
     }
 
+    /// `error.Malformed` of a message that its listener has handed on, as `close`.
+    pub fn refuseMessage(self: *Channel) void {
+        self.finish(self.refusedMessage("none of its service's"));
+    }
+
     pub fn isOver(self: *const Channel) bool {
         return self.ended.load(.acquire) != .open;
     }
