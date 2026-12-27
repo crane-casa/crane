@@ -281,7 +281,7 @@ test "two pages of a site in two processes have one localStorage, and hear each 
     try one.expect(fixture.client, loaded ++ "Object.entries(localStorage).join())", "c,later");
     // What a page has written before it answers is there for whoever hears the answer, however long its task goes on after that.
     try one.expect(fixture.client, "new Promise((r) => setTimeout(() => { localStorage.mark = 'now'; r('written');" ++
-        " const later = (n) => queueMicrotask(() => { if (n) return later(n - 1); const end = performance.now() + 500; while (performance.now() < end); }); later(8); }))", "written");
+        " const later = (n) => queueMicrotask(() => { if (n) return later(n - 1); let sum = 0; for (let i = 0; i < 4e8; i++) sum ^= i; globalThis.sum = sum; }); later(8); }))", "written");
     try other.expect(fixture.client, "localStorage.mark", "now");
 }
 
