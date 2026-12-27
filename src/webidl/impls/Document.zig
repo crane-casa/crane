@@ -6613,7 +6613,19 @@ fn completeLoading(document: *runtime.Instance) void {
     // dispatched (the document open steps, step 14's stated deviation): the
     // load under way fires the events, once, and this one fires none.
     if (getInternal(document)) |internal| if (internal.load_aborted) {
+        const container_steps_to_come = internal.in_load_event or internal.iframe_load_in_progress;
+        const generation = runtime.SlabAllocator.generationOf(document);
         updateReadiness(document, ._complete_);
+        // Its load is over all the same, and the document around it, which
+        // waits for it, is told here: the container's load event steps, which
+        // would say so, do not run for this load. That document may stay - the
+        // navigation that ended the loads is answered with a 204, or stopped -
+        // and it waited for good (GitHub #460). A load event that is being
+        // dispatched has those steps still to come.
+        if (container_steps_to_come or runtime.SlabAllocator.generationOf(document) != generation) return;
+        @import("dom").content_navigables.loadStopped(document);
+        if (runtime.SlabAllocator.generationOf(document) != generation) return;
+        @import("dom").content_navigables.loadDelayMayHaveEnded(document);
         return;
     };
     traceLoadDelay(document, "load (step 9)");
