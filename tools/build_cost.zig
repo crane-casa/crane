@@ -215,6 +215,11 @@ const Watch = struct {
     const names_until = 20;
 
     fn look(self: *Watch) !void {
+        // What a look needs for itself: the arguments of a program of 1,400 modules are 3 MB, and a
+        // run of every suite has twenty thousand processes.
+        var scratch_state: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
+        defer scratch_state.deinit();
+        const scratch = scratch_state.allocator();
         var pids: [proc.max_processes]i32 = undefined;
         const n = proc.members(.{ .root = self.root }, &pids);
         var parts: std.ArrayList(Part) = .empty;
@@ -224,8 +229,8 @@ const Watch = struct {
             const seen = try self.find(pid, usage.start_abs);
             if (seen.named < names_until) {
                 seen.named += 1;
-                if (self.nameOf(pid)) |name| {
-                    if (!std.mem.eql(u8, name, seen.name)) seen.name = name;
+                if (self.nameOf(scratch, pid)) |name| {
+                    if (!std.mem.eql(u8, name, seen.name)) seen.name = try self.arena.dupe(u8, name);
                 } else |_| {}
             }
             const memory = memoryOf(usage);
@@ -234,7 +239,7 @@ const Watch = struct {
             seen.instructions = @max(seen.instructions, usage.instructions);
             seen.cycles = @max(seen.cycles, usage.cycles);
             together += memory;
-            try parts.append(self.arena, .{ .name = seen.name, .memory = memory });
+            try parts.append(scratch, .{ .name = seen.name, .memory = memory });
         }
         if (together <= self.memory) return;
         self.memory = together;
@@ -243,7 +248,8 @@ const Watch = struct {
                 return a.memory > b.memory;
             }
         }.larger);
-        self.at_peak = parts;
+        self.at_peak.clearRetainingCapacity();
+        try self.at_peak.appendSlice(self.arena, parts.items);
     }
 
     fn find(self: *Watch, pid: i32, start: u64) !*Seen {
@@ -259,12 +265,13 @@ const Watch = struct {
         return p;
     }
 
-    fn nameOf(self: *Watch, pid: i32) ![]const u8 {
-        const argv = try commandLine(self.arena, pid);
+    /// In `scratch`, until the look ends.
+    fn nameOf(self: *Watch, scratch: Allocator, pid: i32) ![]const u8 {
+        const argv = try commandLine(scratch, pid);
         const response = for (argv) |a| {
-            if (a.len > 1 and a[0] == '@') break Io.Dir.cwd().readFileAlloc(self.io, a[1..], self.arena, .limited(64 << 20)) catch null;
+            if (a.len > 1 and a[0] == '@') break Io.Dir.cwd().readFileAlloc(self.io, a[1..], scratch, .limited(64 << 20)) catch null;
         } else null;
-        return describe(self.arena, argv, response);
+        return describe(scratch, argv, response);
     }
 
     fn cpuNs(self: *const Watch) u64 {
@@ -603,6 +610,24 @@ test "a build's processes: the memory of two grandchildren at one moment is one 
     const most = watch.memory;
     try watch.look();
     try testing.expectEqual(most, watch.memory);
+}
+
+test "of a process its name is kept, and not its arguments" {
+    if (!proc.supported) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var child = try std.process.spawn(testing.io, .{ .argv = &.{ fixture.path, "parent", "2", "4096" }, .stdin = .pipe, .stdout = .pipe });
+    var watch: Watch = .{ .arena = arena_state.allocator(), .io = testing.io, .root = child.id.? };
+    var said: [1]u8 = undefined;
+    _ = child.stdout.?.readStreaming(testing.io, &.{&said}) catch 0;
+    // A run of every suite has twenty thousand processes, and each is asked for its name again and again.
+    const looked = for (0..2 * Watch.names_until) |_| watch.look() catch |err| break err else {};
+    child.stdin.?.close(testing.io);
+    child.stdin = null;
+    try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try child.wait(testing.io));
+    try looked;
+    try testing.expectEqual(@as(usize, 3), watch.processes.items.len);
+    try testing.expect(arena_state.queryCapacity() < 16 << 10);
 }
 
 test "a build that ends with a fault keeps its own exit status" {
