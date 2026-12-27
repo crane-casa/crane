@@ -364,16 +364,21 @@ fn withOwnCache(arena: Allocator, io: Io, argv: []const []const u8, own: []const
 /// The paths of the compiler's message: each begins with a byte that says which
 /// directory it is relative to, and the compiler was told where each of them is.
 fn pathsOf(arena: Allocator, body: []const u8, argv: []const []const u8) ![]const []const u8 {
+    // Looked for once: a program has a hundred thousand arguments and thousands of files.
+    const zig_lib = directoryOf(argv, "--zig-lib-dir");
+    const local_cache = directoryOf(argv, "--cache-dir");
+    const global_cache = directoryOf(argv, "--global-cache-dir");
+    const build_root = directoryOf(argv, "--build-root");
     var out: std.ArrayList([]const u8) = .empty;
     var it = std.mem.splitScalar(u8, body, 0);
     while (it.next()) |prefixed| {
         if (prefixed.len == 0) continue;
         const root: ?[]const u8 = switch (@as(Server.Message.PathPrefix, @fromBackingInt(@intCast(prefixed[0] - 1)))) {
             .cwd => "",
-            .zig_lib => directoryOf(argv, "--zig-lib-dir"),
-            .local_cache => directoryOf(argv, "--cache-dir"),
-            .global_cache => directoryOf(argv, "--global-cache-dir"),
-            .build_root => directoryOf(argv, "--build-root"),
+            .zig_lib => zig_lib,
+            .local_cache => local_cache,
+            .global_cache => global_cache,
+            .build_root => build_root,
         };
         const path = prefixed[1..];
         try out.append(arena, if (root) |dir| if (dir.len == 0) path else try std.fs.path.join(arena, &.{ dir, path }) else fail("the compiler read a file in a directory that it was not given: {s}", .{path}));

@@ -110,7 +110,9 @@ pub const Programs = struct {
             object.* = llvm.addOutputFileArg2(b.fmt("{s}-{d}.o", .{ program.name, number }), .{ .prefix = "--out=" });
             link.addObjectFile(object.*);
             llvm.addArg("--");
-            llvm.addFileArg2(.zig_exe, .{ .make_absolute = true });
+            // By its path alone: as an input the build would read the compiler's 180 MB once for each
+            // part. Another compiler is another analysis, and `--in` says which one.
+            llvm.addDirectoryArg2(.zig_exe, .{ .make_absolute = true });
             llvm.addArg("build-obj");
             var flags = std.mem.tokenizeScalar(u8, flagsOf(b.allocator, root), '\t');
             while (flags.next()) |flag| llvm.addArg(flag);
