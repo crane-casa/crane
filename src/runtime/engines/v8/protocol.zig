@@ -1935,6 +1935,10 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 ///   mark-compact, which brackets the atomic pause (v8_wrapper.cpp
 ///   GCPauses); 0 with no isolate current. The wrapper redesign's baseline
 ///   (tmp/redesign/wrapper-redesign-design.md section 7, P0);
+/// - `full_gcs_by_the_clock`: those of `full_gc_count` that V8 began because
+///   the agent had allocated little for some seconds, whatever its objects hold
+///   (V8's memory reducer; v8_wrapper.cpp isMemoryReducer); 0 but in the
+///   builds that test Crane;
 /// - `minor_gc_count`: the current isolate's young-generation collections
 ///   (scavenges and minor mark-sweeps) since it was made, cumulative - where
 ///   V8 may drop an unmodified node wrapper (design 4.11, P8); 0 with no
@@ -2056,6 +2060,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "full_gc_count", .value = @intCast(full_gcs) },
         .{ .name = "full_gc_pause_max_us", .value = @intCast(full_gc_max_us) },
         .{ .name = "full_gc_pause_p95_us", .value = @intCast(full_gc_p95_us) },
+        .{ .name = "full_gcs_by_the_clock", .value = @intCast(ffi.v8_Debug_FullGCsByTheClock(ffi.v8_Isolate_GetCurrent())) },
         .{ .name = "minor_gc_count", .value = @intCast(ffi.v8_Debug_MinorGCCount(ffi.v8_Isolate_GetCurrent())) },
         .{ .name = "node_wrapper_walks", .value = @intCast(walk_counts.walks) },
         .{ .name = "node_wrapper_walk_lookups", .value = @intCast(walk_counts.visit_lookups) },

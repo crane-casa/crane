@@ -1294,6 +1294,10 @@ pub extern fn v8_Isolate_GetHeapUsage(
 /// being the GC prologue to the GC epilogue (v8_wrapper.cpp GCPauses). All 0
 /// for a null isolate or one the adapter did not make. In every build.
 pub extern fn v8_Debug_FullGCPauses(isolate: ?*Isolate, count: *u64, max_us: *u64, p95_us: *u64) void;
+/// Those of `isolate`'s full collections that V8 began by the clock, for a page
+/// that allocates little (v8_wrapper.cpp isMemoryReducer). 0 but in the builds
+/// that test Crane.
+pub extern fn v8_Debug_FullGCsByTheClock(isolate: ?*Isolate) u64;
 /// `isolate`'s young-generation collections so far - scavenges and minor
 /// mark-sweeps, counted at their prologue (v8_wrapper.cpp GCPauses::
 /// minor_count). 0 for a null isolate or one the adapter did not make.

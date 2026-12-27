@@ -2993,6 +2993,19 @@ static bool isYoungCollection(const SourceLocation& location) {
     return name && std::string_view(name).ends_with(file);
 }
 
+#if CRANE_FOR_TESTS
+/// Whether the task posted at `location` is the timer of V8's memory reducer
+/// (16.0.141.32 src/heap/memory-reducer.cc, MemoryReducer::ScheduleTimer). It has a page
+/// that has allocated little for eight seconds, and has more than after the last time,
+/// collected fully twice, half a second apart. That goes by the clock alone: a test that
+/// asks which collections a page's objects bring has to tell these from the others.
+static bool isMemoryReducer(const SourceLocation& location) {
+    static constexpr std::string_view file = "heap/memory-reducer.cc";
+    const char* name = location.FileName();
+    return name && std::string_view(name).ends_with(file);
+}
+#endif
+
 class ForegroundTaskRunner;
 
 // Foreground tasks retain their wake target, never their isolate. The platform
@@ -3014,6 +3027,10 @@ struct ForegroundTasks {
     /// The runner that it was posted to, BORROWED: the isolate's record has it, and closes
     /// this first.
     ForegroundTaskRunner* young_runner = nullptr;
+#if CRANE_FOR_TESTS
+    /// The timer of V8's memory reducer runs (isMemoryReducer). The isolate's thread alone.
+    bool reduces_memory = false;
+#endif
 
     /// `task` is that one, from here in place of the last, which V8 has cancelled. Not
     /// destroyed under the lock: a task of V8's tells its isolate that it goes.
@@ -3069,8 +3086,12 @@ struct ForegroundTasks {
 class ForegroundTask final : public Task {
  public:
     ForegroundTask(std::shared_ptr<ForegroundTasks> state, std::unique_ptr<Task> task,
-                   std::multiset<ForegroundTasks::Clock::time_point>::iterator deadline)
-        : state_(std::move(state)), task_(std::move(task)), deadline_(deadline) {}
+                   std::multiset<ForegroundTasks::Clock::time_point>::iterator deadline, [[maybe_unused]] const SourceLocation& location)
+        : state_(std::move(state)), task_(std::move(task)), deadline_(deadline) {
+#if CRANE_FOR_TESTS
+        reduces_memory_ = isMemoryReducer(location);
+#endif
+    }
     ~ForegroundTask() override {
         std::lock_guard<std::mutex> guard(state_->mutex);
         removeDeadline();
@@ -3082,7 +3103,13 @@ class ForegroundTask final : public Task {
             if (state_->closed) return;
         }
         // Run and close are both foreground-only; no close can race this call.
+#if CRANE_FOR_TESTS
+        state_->reduces_memory = reduces_memory_;
         task_->Run();
+        state_->reduces_memory = false;
+#else
+        task_->Run();
+#endif
     }
  private:
     void removeDeadline() {
@@ -3094,6 +3121,9 @@ class ForegroundTask final : public Task {
     std::unique_ptr<Task> task_;
     std::multiset<ForegroundTasks::Clock::time_point>::iterator deadline_;
     bool registered_ = true;
+#if CRANE_FOR_TESTS
+    bool reduces_memory_ = false;
+#endif
 };
 
 class ForegroundTaskRunner final : public TaskRunner {
@@ -3141,7 +3171,7 @@ class ForegroundTaskRunner final : public TaskRunner {
         std::lock_guard<std::mutex> guard(state_->mutex);
         if (state_->closed) return;
         const auto entry = state_->deadlines.insert(deadline);
-        auto wrapped = std::make_unique<ForegroundTask>(state_, std::move(task), entry);
+        auto wrapped = std::make_unique<ForegroundTask>(state_, std::move(task), entry, location);
         // close holds the same lock before DefaultPlatform's isolate shutdown,
         // so an open runner accepts the task rather than destroying it here.
         if (delayed && nonnestable) runner_->PostNonNestableDelayedTask(std::move(wrapped), seconds, location);
@@ -3896,6 +3926,10 @@ struct GCPauses {
     /// 4.11, P8). For engine.diagnosticCounters' `minor_gc_count` and the
     /// tests that ask for scavenges (v8_test_Isolate_MinorGC).
     uint64_t minor_count = 0;
+    /// Those of `count` that V8 began by the clock (isMemoryReducer), and whether it marks
+    /// for one of them now. COUNT_FOR_TESTS.
+    uint64_t clock_count = 0;
+    bool marks_by_the_clock = false;
     /// The last kRecent pauses (us), a ring from `next`; reserved on the
     /// first pause, so an agent that never collects fully keeps none.
     std::vector<uint32_t> recent;
@@ -7331,13 +7365,22 @@ static void gcPausePrologue(Isolate* isolate, GCType, GCCallbackFlags, void* dat
     noteCollectionBegins(isolate, true);
     roundBegins(isolate, true);
     if (pauses->depth++ == 0) pauses->started = std::chrono::steady_clock::now();
+#if CRANE_FOR_TESTS
+    // (Whatever ends the marking: a young collection that is asked for meanwhile does.)
+    pauses->clock_count += std::exchange(pauses->marks_by_the_clock, false);
+#endif
 }
 
 /// V8 is about to mark for a full collection, which it does beside the page's script
 /// and ends in the pause of the callbacks above. Nothing marks yet.
 static void gcMarkingPrologue(Isolate* isolate, GCType, GCCallbackFlags, void*) {
     settleYoungObjects(isolate);
-    if (IsolateData* record = isolateData(isolate)) record->marks = true;
+    if (IsolateData* record = isolateData(isolate)) {
+        record->marks = true;
+#if CRANE_FOR_TESTS
+        record->gc_pauses.marks_by_the_clock = record->foreground_tasks->reduces_memory;
+#endif
+    }
 }
 
 /// A young-generation collection starts (GCPauses::minor_count).
@@ -7430,6 +7473,14 @@ extern "C" void v8_Debug_FullGCPauses(Isolate* isolate, uint64_t* count, uint64_
     *count = record->gc_pauses.count;
     *max_us = record->gc_pauses.max_us;
     *p95_us = record->gc_pauses.p95();
+}
+
+/// Those of `isolate`'s full collections that V8 began by the clock (GCPauses::clock_count):
+/// 0 but in the builds that test Crane, for a null isolate and for one this file did not make.
+/// On the isolate's thread.
+extern "C" uint64_t v8_Debug_FullGCsByTheClock(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->gc_pauses.clock_count : 0;
 }
 
 /// `isolate`'s young-generation collections so far (GCPauses::minor_count):
