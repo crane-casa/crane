@@ -221,6 +221,7 @@ pub fn inheritedPageChannel() Error!PageChannel {
     // a file of the profile. macOS did not hand it on. (Chrome closes them as well:
     // base/posix/unix_domain_socket.cc and process/launch_posix.cc, CloseSuperfluousFds.)
     if (is_linux) closeFrom(channel_descriptor + 1);
+    if (is_linux) standBeforeTheBrowser();
     // The terminal's Ctrl-C is sent to the browser and to every process it
     // started, and it is the browser's to answer: it ends its pages in their
     // order. Chrome's child processes ignore it for the same reason.
@@ -229,6 +230,22 @@ pub fn inheritedPageChannel() Error!PageChannel {
     for ([_]c.SIG{ .INT, .QUIT, .HUP, .PIPE }) |signal| _ = c.sigaction(signal, &ignore, null);
     return .{ .handle = channel_descriptor };
 }
+
+/// When the system's memory is out, Linux ends the process that it would get most back from,
+/// each one's own word (0 to 1000 are thousandths of the memory) added to what it holds. A page's
+/// says enough that a page goes and never its browser. Chrome's renderers say 300 (content/
+/// browser/child_process_launcher_helper_linux.cc, content/public/common/content_constants.cc
+/// kLowestRendererOomScore), Firefox's content processes 100 to 233 by how hidden they are
+/// (hal/linux/LinuxProcessPriority.cpp). macOS has no such word for a program that is no
+/// app of the user's: it ends whoever holds most.
+fn standBeforeTheBrowser() void {
+    const fd = c.open("/proc/self/oom_score_adj", c.O{ .ACCMODE = .WRONLY, .CLOEXEC = true });
+    if (fd < 0) return;
+    defer _ = c.close(fd);
+    _ = c.write(fd, oom_score, oom_score.len);
+}
+
+const oom_score = "300";
 
 /// Every descriptor from `first` on, closed. Before any thread.
 fn closeFrom(first: c.fd_t) void {

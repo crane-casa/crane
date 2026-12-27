@@ -106,6 +106,18 @@ fn openInOne(open: *[64]u8) !void {
     try testing.expectEqual(open.len, (try readAll(process.channel, open)).len);
 }
 
+test "where memory is out, Linux ends a page's process before the browser's" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const process = try start("score");
+    defer platform.pageChannelClose(process.channel);
+    defer _ = platform.waitPageProcess(process.id);
+    var buffer: [16]u8 = undefined;
+    const said = std.mem.trim(u8, try readAll(process.channel, &buffer), "\n");
+    // Never less than what the test's own process says, which the page's began with.
+    try testing.expect(try std.fmt.parseInt(i32, said, 10) >= 300);
+}
+
 test "a program that is not there is an error, and starts nothing" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     try testing.expectError(error.NotFound, platform.startPageProcess(&.{ .program = .from("/nowhere/at/all") }));
