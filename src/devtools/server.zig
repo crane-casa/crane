@@ -2056,8 +2056,8 @@ pub const Server = struct {
     }
 
     /// Somebody will drive this browser, and most likely to an https page: what the platform trusts is read from now on, not when the first of them is waited for.
-    fn clientHasCome(self: *const Server) void {
-        if (!self.options.context_config.accept_insecure_certs) trust_ahead.begin();
+    fn clientHasCome(_: *const Server) void {
+        trust_ahead.begin();
     }
 
     fn makeBrowserSession(self: *Server, connection: *Connection) !void {

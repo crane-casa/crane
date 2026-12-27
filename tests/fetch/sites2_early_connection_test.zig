@@ -265,6 +265,8 @@ test "a connection ahead to an address that its page may not reach is not kept, 
 
 test "a page has twenty connections made ahead at a time" {
     if (!kit.trust.enabled) return error.SkipZigTest;
+    const next = try KeepAliveServer.start(testing.allocator, 1);
+    defer next.stop();
     // Takes a connection, and never answers its handshake.
     const Silent = struct {
         listener: LoopbackListener,
@@ -314,8 +316,6 @@ test "a page has twenty connections made ahead at a time" {
     over = true;
     try testing.expectEqual(@as(u32, 21), server.accepted.load(.acquire));
     // Once those are over there is room again.
-    const next = try KeepAliveServer.start(testing.allocator, 1);
-    defer next.stop();
     const next_url = try next.url(&buffer, "/");
     const waiting: give_up.Deadline = .default();
     while (next.accepted.load(.acquire) == 0) {
@@ -327,6 +327,8 @@ test "a page has twenty connections made ahead at a time" {
 
 test "an address is looked up ahead, and no connection made" {
     if (!kit.trust.enabled or comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const server = try KeepAliveServer.start(testing.allocator, 1);
+    defer server.stop();
     var agent: Agent = undefined;
     try agent.start();
     defer agent.stop();
@@ -339,8 +341,6 @@ test "an address is looked up ahead, and no connection made" {
         clock.sleep(std.time.ns_per_ms);
     }
     // An address needs none, and a server there hears nothing of it.
-    const server = try KeepAliveServer.start(testing.allocator, 1);
-    defer server.stop();
     var buffer: [64]u8 = undefined;
     const url = try server.url(&buffer, "/");
     try agent.startEarly(url, .lookup);

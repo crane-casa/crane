@@ -683,8 +683,9 @@ pub const LibcurlBackend = struct {
             _ = curl.easy_setopt(handle, curl.CURLOPT_MAXREDIRS, @as(c_long, @intCast(request.max_redirects)));
         }
 
-        // What the platform trusts is read while the connection is made, not when its handshake asks for it.
-        if (request.cert_options.verify_peer and std.mem.startsWith(u8, request.url, "https:")) trust_ahead.begin();
+        // What the platform trusts is read while the connection is made, not when its handshake asks for it: which it does of a server that need not
+        // prove itself too (the trust anchors that Chrome's ClientHello names, kit/curl/chrome_tls.zig).
+        if (std.mem.startsWith(u8, request.url, "https:")) trust_ahead.begin();
 
         // The Browser's network options - TLS verification and trust, and
         // its proxy - applied by the platform's kit (kit/curl options.zig),
