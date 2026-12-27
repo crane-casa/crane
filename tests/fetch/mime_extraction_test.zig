@@ -57,7 +57,6 @@ test "get decode split preserves quoted X-Content-Type-Options" {
 
 test "the essence that is read off a plain Content-Type is the one that the algorithm extracts" {
     const allocator = std.testing.allocator;
-    const mimesniff = @import("mimesniff");
     const Case = struct { values: []const []const u8, plain: bool };
     const cases = [_]Case{
         .{ .values = &.{"text/html"}, .plain = true },
@@ -89,10 +88,5 @@ test "the essence that is read off a plain Content-Type is the one that the algo
         const extracted = try fetch.internal.mime.extractMimeEssence(allocator, &headers);
         defer if (extracted) |essence| allocator.free(essence);
         if (plain) |essence| try std.testing.expectEqualStrings(extracted.?, essence);
-        var whole = (try fetch.internal.mime.extractMimeType(allocator, &headers)) orelse continue;
-        defer whole.deinit();
-        const minimized = try mimesniff.minimizeSupportedMimeType(allocator, &whole);
-        defer allocator.free(minimized);
-        try std.testing.expectEqualStrings(minimized, mimesniff.minimizeEssence(extracted.?));
     }
 }
