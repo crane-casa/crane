@@ -209,7 +209,7 @@ pub const usage =
     \\  --no-startup-window              Do not navigate the initial tab on startup
     \\  --process-per-tab                Run every tab in a process of its own: what ends
     \\                                   one tab's process ends no other tab (being built:
-    \\                                   such tabs share their cookies, not their storage)
+    \\                                   such tabs do not share their service workers)
     \\  --disable-back-forward-cache     Keep no page in the back/forward cache (a
     \\                                   traversal back loads the page again)
     \\  --enable-automation              Tell pages that a program runs the browser:
