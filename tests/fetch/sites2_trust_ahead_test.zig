@@ -139,7 +139,7 @@ test "a transfer to an https server has them read by another thread while its co
 }
 
 fn ask(backend: *fetch.network.LibcurlBackend, url: []const u8) !void {
-    const request: fetch.network.NetworkRequest = .{ .url = url, .method = "GET", .timeout_ms = 10_000 };
+    const request: fetch.network.NetworkRequest = .{ .url = url, .method = "GET", .headers = &.{}, .body = null, .timeout_ms = 10_000 };
     var answer = backend.getBackend().send(testing.allocator, &request) catch return;
     answer.deinit();
     return error.SomebodyAnswered;
