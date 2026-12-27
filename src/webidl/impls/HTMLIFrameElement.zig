@@ -3746,6 +3746,9 @@ fn startFetch(record: *Navigation) void {
         return;
     }
 
+    // An address of another program's (GitHub #1926).
+    if (!navigate_steps.isFetchScheme(url)) return handOff(record, url);
+
     // Everything else this engine can load without the network. Its request's
     // destination is the container's local name, or "document" for a
     // top-level traversable (a popup) - which scheme fetch "blob" reads: a
@@ -4384,6 +4387,16 @@ fn followManualRedirect(record: *Navigation, f: *fetch_mod.algorithms.AsyncFetch
             record.response = navigation_fetch.networkErrorResult(record.allocator, record.url) catch return endNavigation(record.navigables, record.id);
             return queueCommit(record);
         }
+        // Behind the loop: "if locationURL is a URL whose scheme is not a
+        // fetch scheme, then return a new non-fetch scheme navigation
+        // params".
+        if (!navigate_steps.isFetchScheme(location)) {
+            const url = record.allocator.dupe(u8, location) catch null;
+            defer if (url) |owned| record.allocator.free(owned);
+            record.fetch = null;
+            terminateFetch(f);
+            return handOff(record, url orelse return endNavigation(record.navigables, record.id));
+        }
         const scheme = navigate_steps.schemeOf(location);
         const http = std.mem.eql(u8, scheme, "http") or std.mem.eql(u8, scheme, "https");
         // A top-level traversable's next hop is fetched for the reserved
@@ -4414,6 +4427,33 @@ fn followManualRedirect(record: *Navigation, f: *fetch_mod.algorithms.AsyncFetch
     }
     // 21.6. Process the next manual redirect.
     f.processNextManualRedirect(record.reserved_client, dom_module.service_worker_clients.routeOfReserved(record.reserved_client));
+}
+
+/// HTML "attempt to create a non-fetch scheme document" step 3: `url`, where
+/// `record` goes, is handled outside of the browser - `mailto:`, `tel:`, a
+/// scheme that nobody knows - so it is handed off to external software and no
+/// document is made: the navigable keeps the one that it has, as for a 204.
+/// Chrome 160, Firefox 162 and WebKit 27.2 treat every such scheme so, and
+/// step 4's inline content, an error message for a scheme that is not
+/// supported, in none of them.
+///
+/// Crane has no program to hand it to, so the hand-off's steps come to nothing
+/// for a sandboxed frame and for any other alike. The page that asked for it
+/// has a line in its console, in the words of Chrome for a scheme without a
+/// program (chrome/browser/external_protocol/external_protocol_handler.cc);
+/// a client whose navigation it is hears net::ERR_ABORTED.
+fn handOff(record: *Navigation, url: []const u8) void {
+    record.response = navigation_fetch.networkErrorResult(record.allocator, url) catch return endNavigation(record.navigables, record.id);
+    record.response.?.net_error = .aborted;
+    if (record.csp_reporter) |*source| if (source.liveGlobal()) |window| sayNoHandler(record.allocator, window, url);
+    queueCommit(record);
+}
+
+fn sayNoHandler(allocator: std.mem.Allocator, window: *runtime.Instance, url: []const u8) void {
+    const listener = dom_module.console_messages.listenerOf(window) orelse return;
+    const text = std.fmt.allocPrint(allocator, "Failed to launch '{s}' because the scheme does not have a registered handler.", .{url}) catch return;
+    defer allocator.free(text);
+    listener.hears(listener.context, window, &.{ .source = .other, .level = .@"error", .text = text });
 }
 
 /// The step that ends a navigation with a response: HTML "attempt to
