@@ -82,19 +82,19 @@ pub const Face = struct {
         return whole;
     }
 
-    /// `of_it` for a line that goes down on which its letters stand upright: each takes as much of the line as the face is high, but one that fills a square, which is an em. (APPROXIMATION:
-    /// what a font says of that itself, `vmtx`, is not read. One without it has what is here in the three browsers.) Nothing is between two of them beside that.
+    /// `of_it` for a line that goes down on which its letters stand upright: each takes an em of it, as the "0" does that `ch` is of there (CSS Values 4 6.1.2, "1em tall"; Firefox 162. Chrome 160
+    /// takes what the lines of the font are high, and so has a "0" that is no `ch`), and nothing is between two beside that. (APPROXIMATION: what a font says of it itself, `vmtx`, is not read.)
     pub fn standing(of_it: *const Face) Face {
         var out = of_it.*;
         out.lying = of_it;
         out.kerning = &.{};
-        for (&out.advances) |*own| own.* = standingUnits(of_it, own.*);
-        for (&out.letters) |*own| own.* = standingUnits(of_it, own.*);
+        for (&out.advances) |*own| own.* = standingUnits(own.*);
+        for (&out.letters) |*own| own.* = standingUnits(own.*);
         return out;
     }
 
-    fn standingUnits(self: *const Face, across: u16) u16 {
-        return if (across == 0 or across == 2048) across else @intFromFloat(@min(@round(self.ascent + self.descent), std.math.maxInt(u16)));
+    fn standingUnits(across: u16) u16 {
+        return if (across == 0) 0 else 2048;
     }
 };
 
@@ -726,7 +726,7 @@ pub fn hasCharacter(face: *const Face, cp: u21) bool {
 }
 
 noinline fn unitsPast(face: *const Face, cp: u21) u16 {
-    if (face.lying) |lying| return lying.standingUnits(unitsOf(lying, cp));
+    if (face.lying) |lying| return Face.standingUnits(unitsOf(lying, cp));
     if (face.page) |page| return page.unitsOf(cp);
     // Ideographs, kana and the syllables of Korean: no table has one, and each is an em wide.
     if (cp >= 0x2E80 and cp <= 0xA4CF or cp >= 0xAC00 and cp <= 0xD7A3) return 2048;
