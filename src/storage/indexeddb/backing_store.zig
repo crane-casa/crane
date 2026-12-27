@@ -1171,7 +1171,6 @@ pub const Transaction = struct {
         fn peekSnapshot(self: *Iterator, allocator: Allocator) platform.StoreError!?platform.KeyValue {
             if (self.held) |kv| return kv;
             if (self.snapshot_done) return null;
-            if (self.far) |walk| return self.peekFar(walk, allocator);
             const kv = (try platform.cursorNext(self.cursor, allocator)) orelse {
                 self.snapshot_done = true;
                 return null;
@@ -1181,7 +1180,10 @@ pub const Transaction = struct {
             return kv;
         }
 
+        /// `peekSnapshot` in a page's process.
         noinline fn peekFar(self: *Iterator, walk: *away_mod.DatabaseChannel.Walk, allocator: Allocator) platform.StoreError!?platform.KeyValue {
+            if (self.held) |kv| return kv;
+            if (self.snapshot_done) return null;
             const kv = (try walk.next(allocator)) orelse {
                 self.snapshot_done = true;
                 return null;
@@ -1202,7 +1204,7 @@ pub const Transaction = struct {
         pub fn next(self: *Iterator, allocator: Allocator) platform.StoreError!?Entry {
             while (true) {
                 const from_change = self.peekChange();
-                const from_snapshot = try self.peekSnapshot(allocator);
+                const from_snapshot = if (self.far) |walk| try self.peekFar(walk, allocator) else try self.peekSnapshot(allocator);
                 if (from_change == null and from_snapshot == null) return null;
                 const take_change = if (from_change) |c| if (from_snapshot) |s| !self.before(s.key.slice(), c.key) else true else false;
                 if (take_change) {
