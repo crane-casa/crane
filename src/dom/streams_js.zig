@@ -626,8 +626,8 @@ pub const slot = struct {
     /// A pipe's reader and writer, each the other's (Blink's PipeToEngine
     /// traces both): with their streams' edges, whatever can still move one end
     /// of the pipe keeps the other.
-    pub const pipe_reader: engine.TracedSlot = .{ .name = "streams:pipeReader" };
-    pub const pipe_writer: engine.TracedSlot = .{ .name = "streams:pipeWriter" };
+    pub const pipe_reader: engine.TracedSlot = .{ .name = "streams:pipeReader", .field = 1 };
+    pub const pipe_writer: engine.TracedSlot = .{ .name = "streams:pipeWriter", .field = 1 };
     /// The Request or Response whose body the reader of a read of all of it is
     /// for (webidl/impls/fetch_body.zig `FullRead`): what the read's last steps
     /// ask, kept by what can still give the stream a chunk.

@@ -138,7 +138,7 @@ fn clearStoredError(stream: *Stream) void {
 pub const Writer = struct {
     /// Kept in the object's own State (runtime.OwnState).
     pub const embedded_in_state = true;
-    pub const traced_fields = js.fieldsOf(&.{js.slot.stream});
+    pub const traced_fields = js.fieldsOf(&.{ js.slot.stream, js.slot.pipe_reader });
 
     allocator: std.mem.Allocator,
     /// The writer these are the slots of.

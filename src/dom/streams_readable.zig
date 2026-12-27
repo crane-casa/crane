@@ -298,7 +298,7 @@ pub const ReaderKind = enum { default, byob };
 pub const Reader = struct {
     /// Kept in the object's own State (runtime.OwnState).
     pub const embedded_in_state = true;
-    pub const traced_fields = js.fieldsOf(&.{js.slot.stream});
+    pub const traced_fields = js.fieldsOf(&.{ js.slot.stream, js.slot.pipe_writer });
 
     allocator: std.mem.Allocator,
     /// The reader these are the slots of.
