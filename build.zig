@@ -1441,6 +1441,48 @@ fn checkNoneIsWhole(b: *std.Build, graph: *ModuleGraph, engine: *const engine_bu
     if (whole.items.len > 0) check.dependOn(&b.addFail(b.fmt("LLVM makes the code of these Debug programs and libraries, with the browser in them, in one piece (build.zig, compileInParts):{s}", .{whole.items})).step);
 }
 
+/// What each program with the whole browser in it may hold in memory while it is made
+/// (GitHub #1815). The build runs such steps beside each other only where the machine's
+/// memory, or that of `--maxrss`, holds both, and prints an error with both figures when
+/// one took more than it says. The figures are the most that was seen of each kind on
+/// any system in December 2026 and a fifth more. The steps of a program in parts say
+/// theirs where they are made (`compileInParts`). The step that optimizes a release at
+/// its link says none: it takes 18 to 56 GB, as the machine's cores work beside each other
+/// and as the counted profile fits, and runs when the others are over.
+fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath) void {
+    const makers = startupDataMakers(b, startup_inputs);
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
+    while (stack.pop()) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
+        const program = step.cast(std.Build.Step.Compile) orelse continue;
+        const root = program.root_module;
+        appendLinked(b, graph, root, &stack);
+        if (step.max_rss > 0 or makers.contains(step)) continue;
+        // A release's compile is linked by another step, which has the engine.
+        if (!engine.isLinkedInto(root) and program.generated_llvm_bc == .none) continue;
+        if (graph.moduleAt(root, "src/dom/root.zig") == null) continue;
+        const names = root.strip != true;
+        const megabytes: u64 = if (std.mem.endsWith(u8, program.name, "-alone"))
+            // An empty test file: only the start of a program.
+            2_000
+        else if (root.sanitize_thread == true)
+            35_000
+        else if (program.generated_bin == .none and program.generated_llvm_bc == .none)
+            3_500 // its analysis alone
+        else if ((root.optimize orelse .debug) != .debug)
+            if (names) 24_000 else 13_000
+        else if (program_in_parts.byLlvm(program))
+            if (names) 18_000 else 13_000
+        else if (program.kind == .lib)
+            11_000 // the engine's archives are in it
+        else if (names) 7_000 else 6_000;
+        step.max_rss = megabytes * 1_000_000;
+    }
+}
+
 /// `module` as a program built for the host imports it (GitHub #458): the
 /// module itself when it is built for the host already or names no target
 /// (then it takes its importer's), else a copy built for the host whose
@@ -9726,6 +9768,7 @@ pub fn build(b: *std.Build) void {
         compileInParts(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_exe, llvm_parts);
         checkNoneIsWhole(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_check);
     }
+    claimMemory(b, &module_graph, &engine, engine_startup_inputs.items);
 
     // Every lint is under `lints`, and `test` runs none of them but there:
     // read here, once every step exists.
