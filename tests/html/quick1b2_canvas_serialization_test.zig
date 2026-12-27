@@ -83,7 +83,9 @@ fn toDataUrlSteps() !void {
     // Types: lowercased, then PNG for one the platform does not encode, or
     // one with parameters.
     try expectTrue(browser, "blank.toDataURL('IMAGE/PNG').startsWith('data:image/png;base64,')");
-    try expectTrue(browser, "blank.toDataURL('image/jpeg', 0.5).startsWith('data:image/png;base64,')");
+    try expectTrue(browser, "blank.toDataURL('image/jpeg', 0.5).startsWith('data:image/jpeg;base64,/9j/')");
+    try expectTrue(browser, "blank.toDataURL('image/webp').startsWith('data:image/webp;base64,UklGR')");
+    try expectTrue(browser, "blank.toDataURL('image/gif').startsWith('data:image/png;base64,')");
     try expectTrue(browser, "blank.toDataURL('image/png;foo=bar').startsWith('data:image/png;base64,')");
     try expectTrue(browser, "blank.toDataURL('image/example', 'not a number') === blank.toDataURL()");
     // Step 2: no pixels.

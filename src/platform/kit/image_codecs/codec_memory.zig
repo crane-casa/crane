@@ -113,6 +113,11 @@ export fn crane_codec_free(block: ?*anyopaque) callconv(.c) void {
     header.allocator.rawFree(start[0..header.len], .@"1", @returnAddress());
 }
 
+/// `crane_codec_free`, for a file that an encoder made (image_codecs.h).
+export fn crane_codec_give_back(block: ?*anyopaque) callconv(.c) void {
+    crane_codec_free(block);
+}
+
 export fn crane_codec_escape_to(jump: ?*anyopaque) callconv(.c) void {
     if (of_this_call) |memory| memory.escape = jump;
 }

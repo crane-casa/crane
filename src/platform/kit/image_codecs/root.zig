@@ -4,6 +4,8 @@
 //! allocator; native codec contexts are scoped to one call.
 const std = @import("std");
 const platform = @import("platform");
+/// The encoders of the first two, for kit/image_encoding.
+pub const encode = @import("encode.zig");
 // image_codecs.h, translated by build.zig (addCImport).
 const c = @import("image_codecs_c");
 

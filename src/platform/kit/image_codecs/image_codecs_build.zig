@@ -101,7 +101,7 @@ pub fn buildImageCodecs(b: *std.Build, target: std.Build.ResolvedTarget, optimiz
     lib.root_module.addIncludePath(expat.path("expat/lib"));
     lib.root_module.addIncludePath(nanosvg.path("src"));
     lib.root_module.addCMacro("XML_STATIC", "1");
-    lib.root_module.addCSourceFiles(.{ .root = b.path("src/platform/kit/image_codecs"), .files = &.{ "jpeg.c", "jpeg_vectors.c", "svg.c", "webp.c", "av1.c" }, .flags = &.{"-std=c11"} });
+    lib.root_module.addCSourceFiles(.{ .root = b.path("src/platform/kit/image_codecs"), .files = &.{ "jpeg.c", "jpeg_encode.c", "jpeg_vectors.c", "svg.c", "webp.c", "webp_encode.c", "av1.c" }, .flags = &.{"-std=c11"} });
     // The JPEG's vector code once more for the processors that have more of it
     // (jpeg_kernels_avx2.zig): compiled as Crane's own is, with every check. As
     // an object of its own it has to say two things that a program under the
@@ -258,8 +258,8 @@ fn buildWebp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     // library of its own: the build gives a source file its module's features.
     const parts = [_]Part{
         .{ .name = "webp", .files = &webp_sources },
-        .{ .name = "webp_sse41", .feature = .sse4_1, .files = &.{ "dsp/alpha_processing_sse41.c", "dsp/dec_sse41.c", "dsp/lossless_sse41.c", "dsp/upsampling_sse41.c", "dsp/yuv_sse41.c" } },
-        .{ .name = "webp_avx2", .feature = .avx2, .files = &.{"dsp/lossless_avx2.c"} },
+        .{ .name = "webp_sse41", .feature = .sse4_1, .files = &.{ "dsp/alpha_processing_sse41.c", "dsp/dec_sse41.c", "dsp/lossless_sse41.c", "dsp/upsampling_sse41.c", "dsp/yuv_sse41.c", "dsp/enc_sse41.c", "dsp/lossless_enc_sse41.c" } },
+        .{ .name = "webp_avx2", .feature = .avx2, .files = &.{ "dsp/lossless_avx2.c", "dsp/lossless_enc_avx2.c", "../sharpyuv/sharpyuv_avx2.c" } },
     };
     var flags: std.ArrayList([]const u8) = .empty;
     flags.appendSlice(b.allocator, &.{ "-std=c99", "-DWEBP_USE_THREAD=1", "-DWEBP_REDUCE_CSP=1" }) catch @panic("OOM");
@@ -287,9 +287,17 @@ fn buildWebp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     return lib;
 }
 
-/// Of libwebp's src/dec, src/demux, src/dsp (libwebpdspdecode) and src/utils
-/// Makefile.am, what a decoder is; a file for another processor is empty.
+/// libwebp's src/dec, src/demux, src/dsp, src/enc, src/utils and sharpyuv
+/// Makefile.am, for the processors that Crane is built for; a file for another
+/// one is empty.
 const webp_sources = [_][]const u8{
+    "../sharpyuv/sharpyuv.c",
+    "../sharpyuv/sharpyuv_cpu.c",
+    "../sharpyuv/sharpyuv_csp.c",
+    "../sharpyuv/sharpyuv_dsp.c",
+    "../sharpyuv/sharpyuv_gamma.c",
+    "../sharpyuv/sharpyuv_neon.c",
+    "../sharpyuv/sharpyuv_sse2.c",
     "dec/alpha_dec.c",
     "dec/buffer_dec.c",
     "dec/frame_dec.c",
@@ -304,32 +312,69 @@ const webp_sources = [_][]const u8{
     "dsp/alpha_processing.c",
     "dsp/alpha_processing_neon.c",
     "dsp/alpha_processing_sse2.c",
+    "dsp/cost.c",
+    "dsp/cost_neon.c",
+    "dsp/cost_sse2.c",
     "dsp/cpu.c",
     "dsp/dec.c",
     "dsp/dec_clip_tables.c",
     "dsp/dec_neon.c",
     "dsp/dec_sse2.c",
+    "dsp/enc.c",
+    "dsp/enc_neon.c",
+    "dsp/enc_sse2.c",
     "dsp/filters.c",
     "dsp/filters_neon.c",
     "dsp/filters_sse2.c",
     "dsp/lossless.c",
+    "dsp/lossless_enc.c",
+    "dsp/lossless_enc_neon.c",
+    "dsp/lossless_enc_sse2.c",
     "dsp/lossless_neon.c",
     "dsp/lossless_sse2.c",
     "dsp/rescaler.c",
     "dsp/rescaler_neon.c",
     "dsp/rescaler_sse2.c",
+    "dsp/ssim.c",
+    "dsp/ssim_sse2.c",
     "dsp/upsampling.c",
     "dsp/upsampling_neon.c",
     "dsp/upsampling_sse2.c",
     "dsp/yuv.c",
     "dsp/yuv_neon.c",
     "dsp/yuv_sse2.c",
+    "enc/alpha_enc.c",
+    "enc/analysis_enc.c",
+    "enc/backward_references_cost_enc.c",
+    "enc/backward_references_enc.c",
+    "enc/config_enc.c",
+    "enc/cost_enc.c",
+    "enc/filter_enc.c",
+    "enc/frame_enc.c",
+    "enc/histogram_enc.c",
+    "enc/iterator_enc.c",
+    "enc/near_lossless_enc.c",
+    "enc/picture_csp_enc.c",
+    "enc/picture_enc.c",
+    "enc/picture_psnr_enc.c",
+    "enc/picture_rescale_enc.c",
+    "enc/picture_tools_enc.c",
+    "enc/predictor_enc.c",
+    "enc/quant_enc.c",
+    "enc/syntax_enc.c",
+    "enc/token_enc.c",
+    "enc/tree_enc.c",
+    "enc/vp8l_enc.c",
+    "enc/webp_enc.c",
     "utils/bit_reader_utils.c",
+    "utils/bit_writer_utils.c",
     "utils/color_cache_utils.c",
     "utils/filters_utils.c",
+    "utils/huffman_encode_utils.c",
     "utils/huffman_utils.c",
     "utils/palette.c",
     "utils/quant_levels_dec_utils.c",
+    "utils/quant_levels_utils.c",
     "utils/random_utils.c",
     "utils/rescaler_utils.c",
     "utils/thread_utils.c",
