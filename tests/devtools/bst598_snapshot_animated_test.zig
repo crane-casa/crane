@@ -12,7 +12,7 @@ const testing = std.testing;
 const Harness = @import("cdpd1_harness.zig").Harness;
 
 const content =
-    \\document.head.innerHTML = '<style>@keyframes x { to { opacity: .3 } } p { animation: x 1s infinite } body { margin: 0; height: 3000px } #s { width: 60px; height: 40px; overflow: scroll } #i { width: 300px; height: 500px } #t { transition: width 100s; width: 100px }</style>';
+    \\document.head.innerHTML = '<style>@keyframes x { to { opacity: .3 } } p { animation: x 1s infinite } body { margin: 0; height: 3000px } #s { width: 60px; height: 40px; overflow: scroll } #i { width: 300px; height: 500px } #t { transition: width 100s step-end; width: 100px }</style>';
     \\document.body.innerHTML = '<p>text</p><div id=s><div id=i>x</div></div><div id=t>t</div><iframe srcdoc="<style>@keyframes y { to { color: red } } b { animation: y 1s infinite }</style><b>in it</b>"></iframe>';
     \\new Promise((done) => { document.querySelector('iframe').onload = () => { s.scrollTo(7, 30); scrollTo(0, 120); t.getBoundingClientRect(); t.style.width = '200px'; done(1); }; });
 ;
@@ -82,7 +82,8 @@ fn snapshotOf(comptime mode: []const u8, viewport: struct { is: []const u8, is_n
     // What script reads there now is the same.
     try testing.expectEqualStrings("7 30", try says(&h, "s.scrollLeft + ' ' + s.scrollTop"));
     try testing.expectEqualStrings("120 0", try says(&h, if (std.mem.eql(u8, viewport.is, "HTML")) "document.documentElement.scrollTop + ' ' + document.body.scrollTop" else "document.body.scrollTop + ' ' + document.documentElement.scrollTop"));
-    // The width that the page has changed just before is at the beginning of its transition.
+    // The width that the page has changed just before is in its transition, which goes to the new one in a single step at its end: however late the rows are read,
+    // they are of a time before that. (By a linear one it was 100.033px once, where a frame had come before the command.)
     try testing.expectEqualStrings("100px", (try find(rows, "DIV", "t")).style);
     try testing.expectEqualStrings("1", try says(&h, "String(t.getAnimations().length)"));
 
