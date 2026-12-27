@@ -3503,6 +3503,10 @@ pub extern fn v8_Debug_PreparedObjects(isolate: ?*Isolate) u64;
 /// test alone.
 pub extern fn v8_Debug_ArraysOnHeap(isolate: ?*Isolate) u64;
 
+/// The members and constructs that were put on the isolate's objects by a call
+/// each (v8_wrapper.cpp IsolateData.members_defined); 0 for null.
+pub extern fn v8_Debug_MembersDefined(isolate: ?*Isolate) u64;
+
 pub extern fn v8_FunctionTemplate_Inherit(tpl: *FunctionTemplate, parent: *FunctionTemplate) void;
 pub extern fn v8_FunctionTemplate_SetLength(tpl: *FunctionTemplate, length: c_int) void;
 

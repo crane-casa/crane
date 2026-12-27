@@ -6795,6 +6795,9 @@ struct IsolateData {
     /// and v8_FunctionTemplate_New (v8_Debug_FunctionTemplatesMade, for
     /// tests: a second realm asks for none).
     uint64_t function_templates_made = 0;
+    /// The members and constructs put on an object by a call each, not by the
+    /// template that the object was made from (v8_Debug_MembersDefined).
+    uint64_t members_defined = 0;
     void (*platform_wrappers_weak)(void* data) = nullptr;
     /// What the record's object held leaves the figure with the answer: that
     /// many bytes, a multiple of 8, and one more when the record's finalizer
@@ -21998,6 +22001,12 @@ Global<Function>* v8_Context_MemberFunction(Global<Context>* context, const Memb
     return trackHandle(new Global<Function>(isolate, function));
 }
 
+/// One member more that was put on an object by itself
+/// (v8_Debug_MembersDefined).
+static void countMember(Isolate* isolate) {
+    if (IsolateData* record = isolateData(isolate)) record->members_defined++;
+}
+
 /// Define operation `member` on `object`: a data property of its name holding
 /// `context`'s function for it - defined, never assigned (a [[Set]] would run
 /// whatever the prototype chain has under the name).
@@ -22010,6 +22019,7 @@ bool v8_Object_DefineOperation(Global<Object>* object, Global<Context>* context,
     Local<String> name;
     Local<Function> function;
     if (!memberFunction(isolate, ctx, member, &name).ToLocal(&function)) return false;
+    countMember(isolate);
     return object->Get(isolate)->DefineOwnProperty(ctx, name, function, static_cast<PropertyAttribute>(attributes)).FromMaybe(false);
 }
 
@@ -22042,6 +22052,7 @@ bool v8_Object_DefineAccessor(Global<Object>* object, Global<Context>* context, 
     PropertyDescriptor desc(Local<Value>(getter_function), setter_value);
     desc.set_enumerable((attributes & DontEnum) == 0);
     desc.set_configurable((attributes & DontDelete) == 0);
+    countMember(isolate);
     return object->Get(isolate)->DefineProperty(ctx, name, desc).FromMaybe(false);
 }
 
@@ -22062,6 +22073,13 @@ void v8_MemberFunction_Layout(size_t* out) {
 uint64_t v8_Debug_FunctionTemplatesMade(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     return record ? record->function_templates_made : 0;
+}
+
+/// The members that the binding has put on this isolate's objects one by one
+/// (IsolateData.members_defined).
+uint64_t v8_Debug_MembersDefined(Isolate* isolate) {
+    IsolateData* record = isolate ? isolateData(isolate) : nullptr;
+    return record ? record->members_defined : 0;
 }
 
 // Create a property descriptor object for Object.getOwnPropertyDescriptor callbacks
@@ -22338,6 +22356,7 @@ bool v8_Object_SetLazyDataPropertyIndexed(
     HandleScope handle_scope(isolate);
     Local<String> key;
     if (!String::NewFromUtf8(isolate, name, NewStringType::kInternalized, name_len).ToLocal(&key)) return false;
+    countMember(isolate);
     return object->Get(isolate)
         ->SetLazyDataProperty(context->Get(isolate), key, getter, Integer::New(isolate, index),
                               static_cast<PropertyAttribute>(v8::DontEnum), SideEffectType::kHasNoSideEffect)
