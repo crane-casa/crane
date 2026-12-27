@@ -157,7 +157,10 @@ pub const PageSession = struct {
     /// told what the command changed before the client hears that it did, so what
     /// is kept is never older than the last answer.
     pub fn beforeAnswer(self: *PageSession, comptime method: []const u8) void {
-        const kept_by = comptime keptBy(method);
+        const kept_by = comptime kept_by: {
+            @setEvalBranchQuota(20_000);
+            break :kept_by keptBy(method);
+        };
         if (comptime kept_by == null) return;
         const domain = comptime kept_by.?;
         if (self.keeper == null) return;
