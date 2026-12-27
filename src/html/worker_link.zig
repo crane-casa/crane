@@ -107,6 +107,14 @@ pub const WorkerLink = struct {
     /// (`takeRegion`). The worker's thread only.
     has_time_zone: bool = false,
     has_locale: bool = false,
+    /// Whether a client has taken that tab off line (html.emulated_network). Any
+    /// thread; the worker's script does not see it before its own thread has looked
+    /// (`network_listener`).
+    tab_off_line: std.atomic.Value(bool) = .init(false),
+    /// Who looks, in a task of the worker's loop, when `tab_off_line` or what the
+    /// worker's own DevTools sessions say has changed (`networkChanged`). Set and read on
+    /// the worker's thread only.
+    network_listener: ?struct { context: *anyopaque, changed: *const fn (context: *anyopaque) void } = null,
 
     /// Protects `terminate_listener`. Held while the listener runs, so a
     /// `setTerminateListener` returns only once no call of the old one is
@@ -273,6 +281,24 @@ pub const WorkerLink = struct {
     fn takeRegionTask(data: ?*anyopaque) void {
         const self: *WorkerLink = @ptrCast(@alignCast(data.?));
         self.takeRegion();
+    }
+
+    /// The tab went off line or came back: the worker hears of it between two of its
+    /// tasks. Any thread; under the registry's lock.
+    pub fn setTabOffLine(self: *WorkerLink, off_line: bool) void {
+        self.tab_off_line.store(off_line, .release);
+        self.networkChanged();
+    }
+
+    /// The worker looks again whether it is on line, in a task of its own. Any thread.
+    pub fn networkChanged(self: *WorkerLink) void {
+        // No reference of its own, as `setRegion`'s.
+        _ = self.worker_sink.post(.{ .run = networkTask, .drop = noop, .data = self, .source = .networking });
+    }
+
+    fn networkTask(data: ?*anyopaque) void {
+        const self: *WorkerLink = @ptrCast(@alignCast(data.?));
+        if (self.network_listener) |listener| listener.changed(listener.context);
     }
 
     /// HTML "terminate a worker", the steps that reach the worker's thread,
