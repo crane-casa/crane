@@ -1686,6 +1686,12 @@ fn endRealm(realm: Context, how: engine.WindowRealmEnd) void {
     // entered. Then release the handle - a detached realm's weak arm with it.
     if (detached == null and isLive(context)) notifyContextDisposed(isolate, context, state);
     ffi.v8_Context_Dispose(context);
+    // A page that its tab has left and nothing brings back any more - the
+    // back/forward cache let it go, or never had it - is what a navigation left
+    // behind: the agent's next engine-task step collects it if it left much
+    // (navigation_collection.zig). A detached realm's was owed at its detach,
+    // and who closes a page or ends its Browser asks for the memory itself.
+    if (state) |s| if (s.top_level and s.detached == null and how == .global_detached) protocol_agents.oweNavigationCollection(isolate);
     // 5. The Window's storage goes back to its Browser's slab: its teardown
     // ran (step 1, which marks it), every engine object that named it was
     // severed (above) and its realm's sweep is over - now, or, when this
