@@ -2364,6 +2364,17 @@ fn libraryConsumerCheck(c: *Context, t: targets.Target, repo: []const u8, out: [
         },
     };
     try c.exec(link.cwd, link.argv);
+    // The library brings all else along, so a program that links it loads what
+    // Crane's own loads. (A Linux program names the unwinder too, libgcc_s,
+    // which every distribution's C compiler has.)
+    if (t.builder == .macos) {
+        const linked = try linkage.read(a, try Io.Dir.cwd().readFileAlloc(io, exe, a, .limited(4 << 30)));
+        var problems: Io.Writer.Allocating = .init(a);
+        if (try linkage.check(linked, .{}, &problems.writer) != 0) {
+            c.log.line("{s}: library consumer: {s}", .{ t.name, std.mem.trim(u8, problems.written(), "\n") });
+            return error.LibraryConsumer;
+        }
+    }
     var run: std.ArrayList([]const u8) = .empty;
     switch (t.run) {
         .native, .rosetta => {},
