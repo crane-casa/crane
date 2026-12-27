@@ -2195,7 +2195,6 @@ pub const Manager = struct {
 
     /// How many registrations the registration map holds.
     pub fn registrationCount(self: *Manager) usize {
-        if (self.away) |away| return away.registrationCount();
         self.lock();
         defer self.unlock();
         return self.registry.registrations.items.len;

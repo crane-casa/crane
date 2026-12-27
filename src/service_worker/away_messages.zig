@@ -308,8 +308,6 @@ pub const Question = union(enum) {
     handles_fetch: u64,
     /// importScripts() (`Manager.importStep`).
     import: struct { worker: u64, url: []const u8 },
-    /// How many registrations there are (the web platform tests' runner asks).
-    registrations,
 };
 
 pub const Answer = union(enum) {
@@ -317,5 +315,4 @@ pub const Answer = union(enum) {
     registration: ?RegistrationInfo,
     yes: bool,
     import: registry_mod.Registry.ImportStep,
-    count: usize,
 };

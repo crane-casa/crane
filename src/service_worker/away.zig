@@ -596,11 +596,6 @@ pub const ServiceWorkerChannel = struct {
         return if (try self.ask(.{ .import = .{ .worker = worker, .url = url } })) |answer| answer.import else .network_error;
     }
 
-    pub fn registrationCount(self: *ServiceWorkerChannel) usize {
-        const answer = self.ask(.registrations) catch null;
-        return if (answer) |its| its.count else 0;
-    }
-
     // -- A thread that stands still in a fetch (`Manager.beforeBlockingWait`)
 
     pub fn beforeBlockingWait(context: *anyopaque, number: u64) void {
@@ -1237,7 +1232,6 @@ pub const ServiceWorkerRelay = struct {
                 if (step == .stored and step.stored.body.len > ipc.max_frame / 2) return channel.answerWith(.service_workers, call, Answer, .{ .import = .network_error });
                 channel.answerWith(.service_workers, call, Answer, .{ .import = step });
             },
-            .registrations => channel.answerWith(.service_workers, call, Answer, .{ .count = manager.registrationCount() }),
         }
     }
 };
