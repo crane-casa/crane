@@ -2820,23 +2820,23 @@ pub const Browser = struct {
     /// cached pages first").
     fn evictPagesOpenedFrom(self: *Browser, ending: *html_mod.BrowsingContext) void {
         const cache = self.scope.existing(@import("back_forward_cache.zig").BackForwardCache) orelse return;
-        const navigables = @import("dom").browser_state.existingNavigablesIn(self.scope) orelse return;
-        for (navigables.contexts()) |bc| {
-            if (bc == ending or bc.parent != null) continue;
-            // The opener chain, bounded: an opener is set as a context is
-            // made, so it never loops; the bound is a guard.
-            var opener = bc.opener;
-            var depth: usize = 0;
-            while (opener) |o| : ({
-                opener = o.opener;
-                depth += 1;
-            }) {
-                if (depth == 64) break;
-                if (o != ending) continue;
-                cache.evictTraversable(@ptrCast(bc));
-                break;
-            }
+        cache.evictPagesOf(ending, isOpenedFrom);
+    }
+
+    /// Whether `traversable`, a kept page's (so that it lives), was opened by
+    /// `context`'s page or by one that this one opened.
+    fn isOpenedFrom(context: *anyopaque, traversable: *anyopaque) bool {
+        const ending: *html_mod.BrowsingContext = @ptrCast(@alignCast(context));
+        const bc: *html_mod.BrowsingContext = @ptrCast(@alignCast(traversable));
+        // The opener chain, bounded: an opener is set as a context is made, so
+        // it never loops; the bound is a guard.
+        var opener = bc.opener;
+        for (0..64) |_| {
+            const o = opener orelse return false;
+            if (o == ending) return true;
+            opener = o.opener;
         }
+        return false;
     }
 
     /// "Destroy a top-level traversable" for a page the host made, once it
