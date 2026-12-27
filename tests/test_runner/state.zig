@@ -346,7 +346,7 @@ fn writeFields(dir: []const u8) !void {
     var buf: [4096]u8 = undefined;
     var fw = file.writerStreaming(io, &buf);
     const w = &fw.interface;
-    try w.print("# {s}: {d} fields; inventory variables readable here: {d} of {d}\n", .{ suite.name, initial_digest.len, globals.readable, globals.entries.len });
+    try w.print("# {s}: {d} fields; inventory variables readable here: {d} of the {d} under its module roots\n", .{ suite.name, initial_digest.len, globals.readable, globals.given });
     for (initial_digest.slice()) |f| try w.print("{s}\t{t}\t{f}\n", .{ f.name, f.kind, f.value });
     try w.flush();
 }

@@ -18,6 +18,7 @@ const pages = [_]events.Page{
     .{ "/page", "<!doctype html><title>page</title><a target=_blank href=/popup>link</a><form target=_blank action=/popup></form>", "" },
     // It says what it finds as it begins.
     .{ "/popup", "<!doctype html><title>popup</title><script>first = [navigator.userAgent, `${innerWidth}x${innerHeight}`, navigator.onLine, typeof injected, opener ? 'an opener' : 'no opener'].join()</script>", "" },
+    .{ "/named", "<!doctype html><title>named</title><script>first = ['ontouchstart' in window, 'ontouchstart' in document, 'ontouchstart' in document.documentElement, 'ontouchstart' in document.createElement('p'), 'ontouchstart' in document.createElementNS('http://www.w3.org/2000/svg', 'g'), 'orientation' in window, navigator.maxTouchPoints].join()</script>", "" },
     .{ "/worker.js", "onmessage = () => { for (let i = 1; i <= 3; i++) postMessage(i); fetch('/posted') }", "" },
     .{ "/posted", "", "" },
 };
@@ -89,6 +90,41 @@ const Setup = struct {
         return last;
     }
 };
+
+test "a popup whose client emulates touch or a phone has the names of it before open() returns, and in its first page" {
+    var fx: events.Fixture = .{};
+    const page = try start(&fx);
+    defer fx.stop();
+    // The window's own, a document's and an element's; and those of a phone.
+    const names = "(w => ['ontouchstart' in w, 'ontouchstart' in w.document, 'ontouchstart' in w.document.documentElement, 'ontouchstart' in w.document.createElement('p'), 'ontouchstart' in w.document.createElementNS('http://www.w3.org/2000/svg', 'g'), 'orientation' in w, w.navigator.maxTouchPoints].join())";
+    for ([_]struct { touch: bool, phone: bool, want: []const u8 }{
+        .{ .touch = true, .phone = false, .want = "true,true,true,true,true,false,5" },
+        .{ .touch = false, .phone = true, .want = "false,false,false,false,false,true,0" },
+        .{ .touch = true, .phone = true, .want = "true,true,true,true,true,true,5" },
+        .{ .touch = false, .phone = false, .want = "false,false,false,false,false,false,0" },
+    }) |case| for ([_][]const u8{ "''", "'/named'" }) |address| {
+        errdefer std.debug.print("{any} {s}\n", .{ case, address });
+        const from = fx.rec.log.items.len;
+        const opens = try begins(page, try page.format("w = open({s}); w.said = {s}(w)", .{ address, names }));
+        const popup = try given(&fx, from);
+        _ = try popup.tell("Page.enable", .{});
+        // A script of the client's, in a world of its own, which it may have made before.
+        const tree = try popup.ok("Page.getFrameTree", .{});
+        const world = try popup.ok("Page.createIsolatedWorld", .{ .frameId = cdp.stringAt(tree, "frameTree.frame.id").?, .worldName = "the client's" });
+        if (case.touch) _ = try popup.ok("Emulation.setTouchEmulationEnabled", .{ .enabled = true, .maxTouchPoints = 5 });
+        if (case.phone) _ = try popup.ok("Emulation.setDeviceMetricsOverride", .{ .width = 400, .height = 500, .deviceScaleFactor = 1, .mobile = true });
+        // No promise is waited for here: open() is on the stack, and no reaction runs under it.
+        const said = try popup.ok("Runtime.evaluate", .{ .expression = names ++ "(window)", .contextId = cdp.at(world, "executionContextId").?.integer, .returnByValue = true });
+        try testing.expectEqualStrings(case.want, cdp.stringAt(said, "result.value") orelse return error.NoValue);
+        try letGo(popup);
+        try testing.expectEqualStrings(case.want, try result(page, opens));
+        if (address.len > 2) {
+            _ = try popup.hears("Page.loadEventFired", from, &.{});
+            try popup.expect(try popup.format("{s} {s}", .{ case.want, case.want }), "first + ' ' + " ++ names ++ "(window)");
+        }
+        _ = try Tab.browser(&fx).ok("Target.closeTarget", .{ .targetId = popup.target });
+    };
+}
 
 /// What the client heard of the popup's pages, and nothing of its contexts.
 const of_its_pages = [_][]const u8{ "frame", "lifecycle", "domContentEventFired", "loadEventFired" };

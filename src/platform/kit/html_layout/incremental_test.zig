@@ -3567,10 +3567,13 @@ const Fuzz = struct {
     /// a change is one: the others change all of a style, and what one property does alone is
     /// hidden by the rest; 47: 45, with fieldsets, legends and pictures among them; 50: 46, and
     /// half of the elements are selects, most of which show their options in rows, options,
-    /// groups of these and legends, with labels and numbers of rows that change).
+    /// groups of these and legends, with labels and numbers of rows that change; 51: 45, and the
+    /// first and the last line of many boxes end with their letters).
     version: u8 = 2,
     /// `Model.subgrids`.
     subgrids: bool = false,
+    /// `Model.lines`.
+    lines: bool = false,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
     /// `chooseFew`; none in a round of few changes, whose random numbers stay
@@ -3611,7 +3614,7 @@ const Fuzz = struct {
 
     /// Whether most of the styles differ from the element's own in a few properties.
     fn isCalm(self: *const Fuzz) bool {
-        return self.version >= 46 and self.version != 47;
+        return self.version >= 46 and self.version != 47 and self.version != 51;
     }
 
     /// Whether the version has details elements and contents that are skipped.
@@ -3639,6 +3642,7 @@ const Fuzz = struct {
 
     fn wildStyleOf(self: *Fuzz, local: []const u8) LayoutStyle {
         var s = self.style();
+        if (self.lines) self.asOnLines(&s);
         if (!self.skipsContents()) return s;
         if (std.mem.eql(u8, local, "fieldset")) asFieldset(&s);
         if (std.mem.eql(u8, local, "details")) {
@@ -3652,6 +3656,44 @@ const Fuzz = struct {
             s.layout_containment = true;
         }
         return s;
+    }
+
+    /// Most of the elements are floats of several sizes, one below the other or not, or stand on a line: boxes that are lower and higher than its letters, and
+    /// letters of several sizes.
+    fn asOnLines(self: *Fuzz, s: *LayoutStyle) void {
+        const r = self.rand;
+        const width = LayoutLength.fixed(@floatFromInt(10 + 10 * r.uintLessThan(u32, 24)));
+        const height = LayoutLength.fixed(@floatFromInt(1 + r.uintLessThan(u32, 60)));
+        switch (r.uintLessThan(u8, 8)) {
+            0, 1 => {
+                s.* = test_tree.block();
+                s.float = if (r.uintLessThan(u8, 3) == 0) .right else .left;
+                if (r.boolean()) s.clear = if (r.boolean()) .left else .both;
+            },
+            2, 3 => {
+                s.* = test_tree.inlineBlock();
+                s.vertical_align = .{ .kind = ([_]platform.LayoutVerticalAlign.Kind{ .baseline, .baseline, .top, .bottom, .middle, .sub })[r.uintLessThan(usize, 6)] };
+            },
+            4, 5 => {
+                s.* = test_tree.inlineBox();
+                s.font_size = @floatFromInt(4 + r.uintLessThan(u32, 50));
+                return;
+            },
+            // Blocks around those whose lines begin and end with their letters, with something between now and then.
+            6 => {
+                s.* = test_tree.block();
+                s.text_box_trim_start = r.uintLessThan(u8, 3) != 0;
+                s.text_box_trim_end = r.uintLessThan(u8, 3) != 0;
+                s.text_box_over = r.enumValue(platform.TextEdge);
+                s.text_box_under = r.enumValue(platform.TextEdge);
+                if (r.uintLessThan(u8, 6) == 0) s.padding[r.uintLessThan(usize, 4)] = LayoutLength.fixed(3);
+                return;
+            },
+            else => return,
+        }
+        s.width = width;
+        if (r.uintLessThan(u8, 5) != 0) s.height = height;
+        if (r.uintLessThan(u8, 5) == 0) s.margin[r.uintLessThan(usize, 4)] = LayoutLength.fixed(@floatFromInt(@as(i32, @intCast(r.uintLessThan(u32, 40))) - 10));
     }
 
     /// The `display` that the layout is told for a fieldset (dom.layout_source `asFieldset`).
@@ -3897,7 +3939,16 @@ const Fuzz = struct {
         self.asGrid(&s) catch @panic("a grid of the fuzz is none");
         if (self.version < 44) return s;
         self.asColumns(&s);
+        if (self.version == 51) self.asTrimmed(&s);
         return s;
+    }
+
+    /// A third of the boxes have their first line end with its letters, and a third the last one, at any of their edges (CSS Inline 3 6).
+    fn asTrimmed(self: *Fuzz, s: *LayoutStyle) void {
+        s.text_box_trim_start = self.rand.uintLessThan(u8, 3) == 0;
+        s.text_box_trim_end = self.rand.uintLessThan(u8, 3) == 0;
+        s.text_box_over = self.rand.enumValue(platform.TextEdge);
+        s.text_box_under = self.rand.enumValue(platform.TextEdge);
     }
 
     /// A third of the block containers have what is in them in columns, and some boxes say
@@ -4711,6 +4762,8 @@ const Model = struct {
     changes: usize = 3,
     /// The rows of half the grids (version 32) are those of the grid around, and more items stand by a line.
     subgrids: bool = false,
+    /// Lines with something high on them stand beside floats of several sizes (`Fuzz.asOnLines`).
+    lines: bool = false,
     /// Where the round adds what its layout was told of.
     held_back: ?*usize = null,
 };
@@ -4729,7 +4782,7 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
     };
     if (version >= 2 and rand.uintLessThan(u8, 4) == 0) f.tree.quirks = .quirks;
     _, const body = try test_tree.page(&f.tree);
-    var fuzz: Fuzz = .{ .f = &f, .rand = rand, .body = body, .version = version, .subgrids = model.subgrids, .inserted_style = inserted_style };
+    var fuzz: Fuzz = .{ .f = &f, .rand = rand, .body = body, .version = version, .subgrids = model.subgrids, .lines = model.lines, .inserted_style = inserted_style };
     defer fuzz.deinit();
     if (version == 8) {
         for (&fuzz.few) |*style| style.* = fuzz.styleOfItsOwn();
@@ -4757,7 +4810,7 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
             };
         }
         f.expectWhole() catch |err| {
-            std.debug.print("fuzz round seed 0x{x}, version {d}{s}{s}{s}, at most {d} changes between two reads\n", .{ seed, version, if (inserted_style and version < 4) " (an inserted element restyled)" else "", if (model.marks) ", told as Crane tells" else "", if (model.subgrids) ", with subgrids" else "", model.changes });
+            std.debug.print("fuzz round seed 0x{x}, version {d}{s}{s}{s}{s}, at most {d} changes between two reads\n", .{ seed, version, if (inserted_style and version < 4) " (an inserted element restyled)" else "", if (model.marks) ", told as Crane tells" else "", if (model.subgrids) ", with subgrids" else "", if (model.lines) ", with lines beside floats" else "", model.changes });
             return err;
         };
     }
@@ -6246,6 +6299,16 @@ test "a fuzz round that once differed (version 34): the cells of a table in a gr
 
 test "a fuzz round that once differed (version 33): what a moved box with no width has left of it ended a hair beside its edge after one layout, and on it after another (GitHub #513)" {
     try fuzzRoundWith(0x36cd868f47a7bc3c, 33, .{ .marks = true, .changes = 40 });
+}
+
+test "fuzz (version 4, with lines beside floats): what stands on them reaches down to floats further down, or no more: every box is where the whole layout has it (GitHub #1866)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1866);
+    for (0..90) |n| try fuzzRoundWith(prng.random().int(u64), 4, .{ .lines = true, .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
+test "fuzz (version 51): boxes whose first or last line ends with its letters, in one another, in columns, beside floats and across: every box is where the whole layout has it (GitHub #1495)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1495);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 51, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
 test "fuzz (version 34): fieldsets and legends in one another and in anything else: every box is where the whole layout has it (GitHub #1432)" {

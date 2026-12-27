@@ -3322,17 +3322,25 @@ pub fn V8Interface(comptime Interface: type) type {
 
             // What a page has while its tab emulates a phone or touch, of an interface that is no global's.
             // hasdecl: codegen writes `emulated_properties` pub into the interfaces that have such a member, while its family is off the objects.
-            if (comptime @hasDecl(Interface, "emulated_properties") and !members_on_global_object) if (realmEmulates(context).any()) {
-                if (v8.v8_String_NewFromUtf8(isolate, "prototype", 9)) |key| {
-                    defer v8.v8_String_Dispose(key);
-                    if (v8.v8_Object_Get(@ptrCast(constructor), context, @ptrCast(key))) |prototype| {
-                        defer v8.v8_Value_Dispose(prototype);
-                        if (v8.v8_Value_IsObject(prototype)) installEmulatedProperties(context, @ptrCast(prototype));
-                    }
-                }
-            };
+            if (comptime @hasDecl(Interface, "emulated_properties") and !members_on_global_object) if (realmEmulates(context).any()) installEmulatedOnPrototype(isolate, context, constructor);
 
             return constructor;
+        }
+
+        fn installEmulatedOnPrototype(isolate: *v8.Isolate, context: *v8.Context, constructor: *v8.Function) void {
+            const key = v8.v8_String_NewFromUtf8(isolate, "prototype", 9) orelse return;
+            defer v8.v8_String_Dispose(key);
+            const prototype = v8.v8_Object_Get(@ptrCast(constructor), context, @ptrCast(key)) orelse return;
+            defer v8.v8_Value_Dispose(prototype);
+            if (v8.v8_Value_IsObject(prototype)) installEmulatedProperties(context, @ptrCast(prototype));
+        }
+
+        /// The same for a realm whose tab emulates something else now (engine.windowEmulationChanged): its interface object may be there
+        /// already. In the realm.
+        pub fn emulateOnPrototype(isolate: *v8.Isolate, context: *v8.Context) void {
+            const constructor = materializeInterfaceObject(isolate, context, Meta.name) orelse return;
+            defer v8.v8_Function_Dispose(constructor);
+            installEmulatedOnPrototype(isolate, context, constructor);
         }
 
         /// This interface's name and those of all that it inherits from: the
