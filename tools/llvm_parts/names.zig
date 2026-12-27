@@ -91,6 +91,7 @@ pub fn make(splitter: *Splitter, table: []const u8) Error!Names {
     try namer.sumTables();
     try namer.sumConstants();
     try namer.sumNamed();
+    try namer.findAlike();
     for (0..steps + 1) |step| try namer.sumStep(step);
     try namer.count();
     return namer.spell();
@@ -119,6 +120,10 @@ const Namer = struct {
     own: []u64 = &.{},
     names: []Span = &.{},
     others: std.ArrayList(u32) = .empty,
+    /// Of each value whether something has its address, and does not only call it; and whether
+    /// another one may be there for it.
+    given: []bool = &.{},
+    free: []bool = &.{},
     /// The sum of each variable and function at each step, with what it names as that was at the
     /// step before; 0 where it is not known yet. And those of the constants at this step.
     sums: [steps + 1][]u64 = @splat(&.{}),
@@ -284,13 +289,22 @@ const Namer = struct {
         self.own = try self.zeros(all);
         self.names = try self.memory.alloc(Span, all);
         @memset(self.names, .{});
+        self.given = try self.memory.alloc(bool, all);
+        @memset(self.given, false);
+        self.free = try self.memory.alloc(bool, all);
+        @memset(self.free[0..first], false);
+        // A constant is its value.
+        @memset(self.free[first..], true);
         self.constants = try self.zeros(s.constants.at.items.len);
         for (s.constants.at.items, s.typed.items, first..) |at, of_type, value| {
             const fields = try s.again(&s.constants, at);
             const from: u32 = @intCast(self.others.items.len);
             if (records.isText(fields[0])) {
                 if (try self.nameInText(fields[1..])) try self.texts.append(self.memory, @intCast(value - first));
-            } else try records.ofConstant(fields, InTable{ .namer = self });
+            } else {
+                try records.ofConstant(fields, InTable{ .namer = self });
+                for (self.others.items[from..]) |other| self.given[other] = true;
+            }
             self.own[value] = sum(try self.sumOfType(of_type, 0), fields);
             self.names[value] = .{ .from = from, .to = @intCast(self.others.items.len) };
         }
@@ -336,52 +350,167 @@ const Namer = struct {
             if (class == .constant) {
                 try s.readAt(n.at);
                 const fields = s.fields.items;
-                @memset(fields[1..3], 0);
+                fields[1] = 0;
+                // Whether it has a name: each part has its own of those without one.
+                fields[2] = @intFromBool(fields[2] != 0);
                 fields[1 + split.variable_field.value] = 0;
                 fields[1 + split.type_field] = try self.sumOfType(fields[1 + split.type_field], 0);
                 self.own[value] = sum(1, fields);
                 try self.others.append(self.memory, @intCast(n.of));
+                self.free[value] = n.constant and n.attachment == 0;
             } else {
                 const name = if (n.private) try self.withNumbers(try self.nameOf(value), true) else try self.nameOf(value);
                 self.own[value] = @max(1, std.hash.Wyhash.hash(2, name));
                 if (class == .copy) {
                     try s.readAt(n.at);
-                    self.sums[0][value] = sum(self.own[value], &.{try self.sumOfType(s.fields.items[1 + split.type_field], 0)});
-                    self.own[value] = try self.sumOfBody(value, self.sums[0][value]);
+                    const fields = s.fields.items;
+                    self.sums[0][value] = sum(self.own[value], &.{try self.sumOfType(fields[1 + split.type_field], 0)});
+                    // All that the record says, but for the name's place.
+                    @memset(fields[1..3], 0);
+                    fields[1 + split.type_field] = 0;
+                    try (InTable{ .namer = self }).one(.attributes, &fields[1 + split.function_field.attributes]);
+                    self.free[value] = n.unnamed and n.attachment == 0;
+                    self.own[value] = try self.sumOfBody(value, sum(self.sums[0][value], fields));
                 } else for (self.sums) |of_step| {
                     of_step[value] = self.own[value];
                 }
             }
             self.names[value] = .{ .from = from, .to = @intCast(self.others.items.len) };
+            switch (n.kind) {
+                .function => if (class != .copy and n.part != split.nowhere) try self.learnGiven(value),
+                .variable, .alias => if (n.of < self.given.len) {
+                    self.given[@intCast(n.of)] = true;
+                },
+            }
         }
     }
 
     /// Of a function's code, but for where it is in the source.
     fn sumOfBody(self: *Namer, value: usize, seed: u64) Error!u64 {
+        var is = seed;
+        try self.walk(value, &is);
+        return is;
+    }
+
+    /// Whose addresses a function has.
+    fn learnGiven(self: *Namer, value: usize) Error!void {
+        return self.walk(value, null);
+    }
+
+    fn walk(self: *Namer, value: usize, total: ?*u64) Error!void {
         const s = self.splitter;
         const body = s.bodies.items[@intCast(s.named.items[value].of)];
         const first = s.firstOfBody();
-        var visitor: InBody = .{ .namer = self, .first = first, .next = first + (try s.typeOfFunction(value)).arguments };
+        var visitor: InBody = .{ .namer = self, .sums = total != null, .first = first, .next = first + (try s.typeOfFunction(value)).arguments };
         s.reader.at = body.in.at;
-        var is = seed;
         while (true) {
             if (s.reader.at >= body.in.end) return error.Malformed;
             const id = s.reader.bits(body.in.width);
             switch (id) {
-                0 => return is,
-                1 => s.reader.at = (try split.enter(&s.reader)).end,
+                0 => return,
+                1 => {
+                    const inner = try split.enter(&s.reader);
+                    if (inner.block == split.block.names_in_body) {
+                        if (total) |is| try self.sumOfNames(inner.width, is);
+                    } else if (s.reader.bits(inner.width) != 0) self.free[value] = false; // Its metadata are in no sum.
+                    s.reader.at = inner.end;
+                },
                 2 => return error.UnknownTable,
                 else => {
                     try s.of_bodies.read(&s.reader, id, s.arena, &s.fields);
                     const fields = s.fields.items;
                     if (records.isLocation(fields[0])) continue;
                     const made = try s.madeBy(fields);
+                    visitor.called = if (fields[0] == records.body_code.call) @intFromPtr(fields.ptr + 1 + try records.calledType(fields)) else 0;
                     try records.ofBody(fields, made.metadata, &visitor);
-                    is = sum(is, fields);
+                    if (total) |is| is.* = sum(is.*, fields);
                     visitor.next += @intFromBool(made.a_value);
                 },
             }
         }
+    }
+
+    /// The names of a body's blocks, whose block was entered.
+    fn sumOfNames(self: *Namer, width: u7, total: *u64) Error!void {
+        const s = self.splitter;
+        while (true) {
+            const id = s.reader.bits(width);
+            if (id == 0) return;
+            if (id < 3) return error.UnknownTable;
+            try s.of_names.read(&s.reader, id, s.arena, &s.fields);
+            total.* = sum(total.*, s.fields.items);
+        }
+    }
+
+    // ---- What is the same ----
+
+    /// Finds for each entry of the tables the first that says the same: that one is in the parts
+    /// for all of them. The compiler makes one copy of a generic function for each type, and
+    /// many of them are the same code, as the types are the same to LLVM.
+    fn findAlike(self: *Namer) Error!void {
+        const values = try self.sumsOfValues();
+        self.splitter.alike = .{ .types = try self.firsts(self.types), .groups = try self.firsts(self.groups), .lists = try self.firsts(self.lists), .values = try self.firsts(values) };
+    }
+
+    fn firsts(self: *Namer, sums: []const u64) Error![]const u32 {
+        const all = try self.splitter.arena.alloc(u32, sums.len);
+        var met: std.AutoHashMapUnmanaged(u64, u32) = .empty;
+        try met.ensureTotalCapacity(self.memory, @intCast(sums.len));
+        for (sums, all, 0..) |is, *first, i| {
+            const known = met.getOrPutAssumeCapacity(is);
+            if (!known.found_existing) known.value_ptr.* = @intCast(i);
+            first.* = known.value_ptr.*;
+        }
+        return all;
+    }
+
+    /// A sum of each value of the module that only those have for which one can be there. Two are
+    /// the same until something tells them apart: at first what they are, then what those are
+    /// that they name, and so on until a round tells nothing more apart. So two that call
+    /// themselves, or each other, are the same when all else is.
+    fn sumsOfValues(self: *Namer) Error![]u64 {
+        const all = try self.memory.alloc(u64, self.own.len);
+        // Those of which there is another like it.
+        var open: std.ArrayList(u32) = .empty;
+        for (all, self.own, 0..) |*is, own, value| {
+            if (self.free[value] and !(self.given[value] and self.isFunction(value))) {
+                is.* = own;
+                try open.append(self.memory, @intCast(value));
+            } else is.* = sum(3, &.{value});
+        }
+        var met: std.AutoHashMapUnmanaged(u64, bool) = .empty;
+        try met.ensureTotalCapacity(self.memory, @intCast(open.items.len));
+        const of_round = try self.memory.alloc(u64, open.items.len);
+        // How many of those that are open were different, and how many are no more.
+        var different: usize = 0;
+        while (true) {
+            met.clearRetainingCapacity();
+            for (open.items) |value| {
+                const known = met.getOrPutAssumeCapacity(all[value]);
+                known.value_ptr.* = known.found_existing;
+            }
+            if (met.count() == different) return all;
+            different = 0;
+            var it = met.valueIterator();
+            while (it.next()) |several| different += @intFromBool(several.*);
+            var left: usize = 0;
+            for (open.items) |value| if (met.get(all[value]).?) {
+                open.items[left] = value;
+                left += 1;
+            };
+            open.shrinkRetainingCapacity(left);
+            for (open.items, of_round[0..left]) |value, *is| {
+                is.* = self.own[value];
+                const span = self.names[value];
+                for (span.from..span.to) |i| is.* = sum(is.*, &.{all[self.others.items[i]]});
+            }
+            for (open.items, of_round[0..left]) |value, is| all[value] = is;
+        }
+    }
+
+    fn isFunction(self: *const Namer, value: usize) bool {
+        const named = self.splitter.named.items;
+        return value < named.len and named[value].kind == .function;
     }
 
     /// The sums of the copies at the next step, and of the constants at this one.
@@ -418,9 +547,13 @@ const Namer = struct {
     /// Gives each copy and each constant its number.
     fn count(self: *Namer) Error!void {
         const named = self.splitter.named.items.len;
+        const alike = self.splitter.alike.values;
         self.numbers = try self.zeros(named);
+        defer for (self.numbers, alike[0..named]) |*number, first| {
+            number.* = self.numbers[first];
+        };
         var open: std.ArrayList(u32) = .empty;
-        for (0..named) |value| if (try self.classOf(value) != .named) try open.append(self.memory, @intCast(value));
+        for (0..named) |value| if (alike[value] == value and try self.classOf(value) != .named) try open.append(self.memory, @intCast(value));
         var met: std.AutoHashMapUnmanaged(u64, u32) = .empty;
         for (0..steps) |step| {
             met.clearRetainingCapacity();
@@ -479,7 +612,9 @@ const Namer = struct {
         }
         var taken: std.StringHashMapUnmanaged(void) = .empty;
         try taken.ensureTotalCapacity(self.memory, @intCast(s.named.items.len));
-        for (s.named.items) |n| if (n.name.len > 0) {
+        for (s.named.items, 0..) |*n, value| if (s.alike.values[value] != value) {
+            n.name = s.named.items[s.alike.values[value]].name;
+        } else if (n.name.len > 0) {
             if (taken.getOrPutAssumeCapacity(text.items[@intCast(n.name.at)..][0..@intCast(n.name.len)]).found_existing) return error.NameTaken;
         };
         var names: Names = .{ .text = text.items };
@@ -567,9 +702,13 @@ const InTable = struct {
 /// The same in a body. Its own values are how far back they are.
 const InBody = struct {
     namer: *Namer,
+    /// Whether it is for a sum. Without that it only notes whose addresses the body has.
+    sums: bool,
     /// The number of the body's first value, and of the one that is made next.
     first: u32,
     next: u32,
+    /// Where the number stands of what a call's record calls.
+    called: usize = 0,
 
     pub fn one(self: *InBody, kind: records.Kind, number: *u64) Error!void {
         const table: InTable = .{ .namer = self.namer };
@@ -587,7 +726,7 @@ const InBody = struct {
                 if (id < self.first) try self.named(id, number);
             },
             .metadata_back => number.* = 0,
-            else => try table.one(kind, number),
+            else => if (self.sums) try table.one(kind, number),
         }
     }
 
@@ -595,8 +734,10 @@ const InBody = struct {
     const of_module = 1 << 40;
 
     fn named(self: *InBody, value: u32, number: *u64) Error!void {
-        var is: u64 = value;
-        try (InTable{ .namer = self.namer }).one(.value, &is);
+        const namer = self.namer;
+        if (value >= namer.own.len) return error.Malformed;
+        if (@intFromPtr(number) != self.called) namer.given[value] = true;
+        if (self.sums) try namer.others.append(namer.memory, value);
         number.* = of_module;
     }
 };

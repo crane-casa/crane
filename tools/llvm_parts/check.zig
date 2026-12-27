@@ -12,6 +12,9 @@
 //!   was the body of.
 //! - Every variable that the file defines is defined in one part, with the same value,
 //!   or it is a constant without a name, which every part may have for itself.
+//! - One that the parts have not is like another one that they have, and that one is named
+//!   in its place: a constant with the same value, or a function with the same body, where
+//!   the file says of both that their addresses mean nothing.
 //! - Every name is the file's, but that one which was private has a `#` for each `@`
 //!   and may have others of the compiler's own numbers, the same in every part, and no
 //!   two are the same: a linker of ELF files ends a name at `@@`. A text of the program
@@ -40,6 +43,15 @@ pub const Part = struct {
     metadata: []const u32,
 };
 
+/// Which of the entries of the file's tables is in the parts for each: the first that says the
+/// same. The values are the variables, functions and aliases, and after them the constants.
+pub const Alike = struct {
+    types: []const u32 = &.{},
+    groups: []const u32 = &.{},
+    lists: []const u32 = &.{},
+    values: []const u32 = &.{},
+};
+
 pub const Fault = struct {
     part: usize,
     what: []const u8,
@@ -51,10 +63,10 @@ const Wrong = struct { []const u8, usize };
 
 /// The first fault of `parts` as the parts of `file`; null when they are that. `names`: the
 /// names in them of the file's variables, functions and aliases.
-pub fn check(gpa: Allocator, file: []const u8, names: []const []const u8, parts: []const Part) !?Fault {
+pub fn check(gpa: Allocator, file: []const u8, names: []const []const u8, alike: Alike, parts: []const Part) !?Fault {
     const padded = try bitstream.padded(gpa, file);
     defer gpa.free(padded);
-    var checker: Checker = .init(gpa, padded, names);
+    var checker: Checker = .init(gpa, padded, names, alike);
     defer checker.deinit();
     for (parts) |part| if (try checker.next(part)) |fault| return fault;
     return checker.end();
@@ -187,21 +199,21 @@ const metadata_in_body: Forms = forms("2tc");
 const metadata_of_instructions: Forms = forms("11[.m]");
 const of_one_instruction: Form = .of(".[.m]");
 
-/// What a part's numbers are in the file.
+/// What the numbers of a text are: the file's, and for one that is like another that one's.
 const Numbers = struct {
-    part: *const Part,
-    /// How many variables, functions and aliases the file has, how many constants, texts in
-    /// the metadata and others there.
-    named: u32,
-    constants: u32,
-    texts: u32,
-    metadata: u32,
+    /// Whose text it is; null for the file's own.
+    part: ?*const Part,
+    alike: *const Alike,
+    /// How many variables, functions and aliases the file has, how many texts in the metadata,
+    /// and others there.
+    named: u32 = 0,
+    texts: u32 = 0,
+    metadata: u32 = 0,
     /// In a body, how many values it has before this record.
     made: ?u32 = null,
 
-    /// Puts the file's numbers into a record of the part's. Null when one of them is of nothing
-    /// that the part has, or the record has another form. `told`: which of the arguments of a
-    /// call are metadata.
+    /// Puts these numbers into a record. Null when one of them is of nothing that the text has,
+    /// or the record has another form. `told`: which of the arguments of a call are metadata.
     fn translate(self: Numbers, form: Form, values: []u64, told: []const bool) ?void {
         if (values.len < form.first.len) return null;
         for (values, 0..) |*value, i| {
@@ -216,14 +228,14 @@ const Numbers = struct {
 
     fn inFile(self: Numbers, kind: u8, number: u64) ?u64 {
         const made = self.made orelse 0;
-        // The number of the value that is made next, in the part and in the file.
-        const here: i64 = @intCast(self.part.globals.len + self.part.constants.len + made);
-        const there: i64 = @as(i64, self.named) + self.constants + made;
+        // The number of the value that is made next, in the text and in the file.
+        const there: i64 = @as(i64, @intCast(self.alike.values.len)) + made;
+        const here: i64 = if (self.part) |part| @intCast(part.globals.len + part.constants.len + made) else there;
         switch (kind) {
             '.' => return number,
-            't' => return entry(self.part.types, number),
-            'g' => return entry(self.part.groups, number),
-            'a' => return if (number == 0) 0 else 1 + (entry(self.part.lists, number - 1) orelse return null),
+            't' => return entry(if (self.part) |part| part.types else null, self.alike.types, number),
+            'g' => return entry(if (self.part) |part| part.groups else null, self.alike.groups, number),
+            'a' => return if (number == 0) 0 else 1 + (entry(if (self.part) |part| part.lists else null, self.alike.lists, number - 1) orelse return null),
             'c' => return @intCast(self.ofValue(std.math.cast(i64, number) orelse return null) orelse return null),
             'm' => return @intCast(self.ofMetadata(std.math.cast(i64, number) orelse return null) orelse return null),
             'n' => return if (number == 0) 0 else 1 + (self.inFile('m', number - 1) orelse return null),
@@ -244,27 +256,31 @@ const Numbers = struct {
     }
 
     fn ofValue(self: Numbers, number: i64) ?i64 {
-        const globals = self.part.globals;
+        const values = self.alike.values;
         const id = std.math.cast(usize, number) orelse return null;
-        if (id < globals.len) return globals[id];
-        const after = id - globals.len;
-        if (after < self.part.constants.len) return @as(i64, self.named) + self.part.constants[after];
-        // One that the body made.
-        return if (self.made != null) @as(i64, @intCast(after - self.part.constants.len)) + self.named + self.constants else null;
+        // Those that a body made are after all of the module's.
+        const first, const of: usize = if (self.part) |part| of: {
+            const all = part.globals.len + part.constants.len;
+            if (id >= all) break :of .{ all, values.len };
+            break :of .{ all, if (id < part.globals.len) part.globals[id] else @as(usize, self.named) + part.constants[id - part.globals.len] };
+        } else .{ values.len, @min(id, values.len) };
+        if (id < first) return if (of < values.len) values[of] else null;
+        return if (self.made != null) @intCast(id - first + values.len) else null;
     }
 
     fn ofMetadata(self: Numbers, number: i64) ?i64 {
-        const texts = self.part.texts;
         const id = std.math.cast(usize, number) orelse return null;
-        if (id < texts.len) return texts[id];
-        const after = id - texts.len;
-        if (after < self.part.metadata.len) return @as(i64, self.texts) + self.part.metadata[after];
+        const part = self.part orelse return number;
+        if (id < part.texts.len) return part.texts[id];
+        const after = id - part.texts.len;
+        if (after < part.metadata.len) return @as(i64, self.texts) + part.metadata[after];
         // One of the body's own.
-        return if (self.made != null) @as(i64, @intCast(after - self.part.metadata.len)) + self.texts + self.metadata else null;
+        return if (self.made != null) @as(i64, @intCast(after - part.metadata.len)) + self.texts + self.metadata else null;
     }
 
-    fn entry(taken: []const u32, number: u64) ?u64 {
-        return if (number < taken.len) taken[@intCast(number)] else null;
+    fn entry(taken: ?[]const u32, alike: []const u32, number: u64) ?u64 {
+        const id = if (taken) |of_part| (if (number < of_part.len) of_part[@intCast(number)] else return null) else number;
+        return if (id < alike.len) alike[@intCast(id)] else null;
     }
 };
 
@@ -398,6 +414,11 @@ pub const Checker = struct {
     gpa: Allocator,
     file: []const u8,
     names: []const []const u8,
+    alike: Alike,
+    /// Which functions are one with others in the parts, those that are there and those that are
+    /// not, and what their bodies say.
+    several: []bool = &.{},
+    said: std.AutoHashMapUnmanaged(u32, u64) = .empty,
     /// How many parts were compared, with the one that is.
     parts: usize = 0,
     memory: std.heap.ArenaAllocator,
@@ -416,10 +437,11 @@ pub const Checker = struct {
     /// The same for all of the module that names nothing in a table, and for its assembly.
     others: std.ArrayList(u64) = .empty,
     assembly: ?u64 = null,
-    /// The letters and digits that end with one of the compiler's numbers in a name of the file's
-    /// and the texts of the program that have such a run in them, with the places of its digits.
-    runs: std.StringHashMapUnmanaged(void) = .empty,
-    texts_with_numbers: std.AutoHashMapUnmanaged(usize, []const [2]usize) = .empty,
+    /// The letters and digits that end with one of the compiler's numbers in a name of the file's,
+    /// with the function whose number it is, and the texts of the program that have such a run in
+    /// them, with the places of its digits.
+    runs: std.StringHashMapUnmanaged(?u32) = .empty,
+    texts_with_numbers: std.AutoHashMapUnmanaged(usize, TextWithNumbers) = .empty,
     /// The code of each type, and what the functions' are made of: the result and the parameters.
     codes: std.ArrayList(u8) = .empty,
     signatures: std.AutoHashMapUnmanaged(u64, []const u64) = .empty,
@@ -443,9 +465,12 @@ pub const Checker = struct {
     /// Which arguments of a call are metadata.
     told: std.ArrayList(bool) = .empty,
 
+    /// Where the digits are, and a sum of what the numbers are of.
+    const TextWithNumbers = struct { places: []const [2]usize, of: u64 };
+
     /// `file`: with `bitstream.padding` zeros after it.
-    pub fn init(gpa: Allocator, file: []const u8, names: []const []const u8) Checker {
-        return .{ .gpa = gpa, .file = file, .names = names, .memory = .init(gpa) };
+    pub fn init(gpa: Allocator, file: []const u8, names: []const []const u8, alike: Alike) Checker {
+        return .{ .gpa = gpa, .file = file, .names = names, .alike = alike, .memory = .init(gpa) };
     }
 
     pub fn deinit(self: *Checker) void {
@@ -466,7 +491,7 @@ pub const Checker = struct {
     pub fn end(self: *const Checker) ?Fault {
         // The bodies first.
         for ([_]bool{ true, false }) |body| for (self.named.items, self.defined, 0..) |n, times, i| {
-            if (!n.defined or (n.kind == .function) != body or times == 1 or (times > 1 and n.name.length == 0)) continue;
+            if (!n.defined or (n.kind == .function) != body or times == 1 or (times > 1 and n.name.length == 0) or self.alike.values[i] != i) continue;
             const what = if (body)
                 (if (times == 0) "a body is in no part" else "a body is in two parts")
             else
@@ -481,16 +506,31 @@ pub const Checker = struct {
         const arena = self.memory.allocator();
         // The names stand behind the module, whose texts say some of them.
         const names = try self.namesOfFile() orelse return .{ "the file has no table of its names", 0 };
+        self.several = try arena.alloc(bool, self.alike.values.len);
+        @memset(self.several, false);
+        for (self.alike.values, 0..) |first, i| if (first != i) {
+            if (first > i) return .{ "one that is like another is before it", i };
+            self.several[i] = true;
+            self.several[first] = true;
+        };
         var items: Items = .init(arena, self.file);
         while (try items.next()) |item| if (item.block.id == block.module) {
             try items.enter(item.block);
             if (try self.checkModule(&items, null, names)) |wrong| return wrong;
         } else items.pass(item.block);
         if (self.names.len != self.named.items.len) return .{ "the parts have other names than the file", 0 };
+        const read = [_]usize{ self.types.items.len, self.groups.items.len, self.lists.items.len, self.named.items.len + self.constants.items.len };
+        for (read, [_][]const u32{ self.alike.types, self.alike.groups, self.alike.lists, self.alike.values }) |is, said| if (is != said.len) return .{ "the file has other tables than was said", said.len };
         var each: std.StringHashMapUnmanaged(void) = .empty;
         try each.ensureTotalCapacity(arena, @intCast(self.names.len));
         for (self.named.items, self.names, 0..) |n, name, i| {
             if (!mayBe(try n.name.in(names), name, n.private)) return .{ if (n.private) "a name is another" else "a name that others know is another", i };
+            const first = self.alike.values[i];
+            if (first != i) {
+                if (!std.mem.eql(u8, name, self.names[first])) return .{ "one that is like another has another name", i };
+                if (n.metadata != 0 or self.named.items[first].metadata != 0) return .{ "one with metadata of its own is said to be another", i };
+                continue;
+            }
             if (name.len > 0 and each.getOrPutAssumeCapacity(name).found_existing) return .{ "two things have one name", i };
         }
         self.defined = try arena.alloc(u32, self.named.items.len);
@@ -511,10 +551,14 @@ pub const Checker = struct {
         return null;
     }
 
-    /// Notes the runs of a name of the file's.
-    fn learnRuns(self: *Checker, name: []const u8) !void {
+    /// Notes the runs of a name of the file's. `of`: which function has it.
+    fn learnRuns(self: *Checker, name: []const u8, of: ?u32) !void {
         var from: usize = 0;
-        while (numberAt(name, from)) |place| : (from = place[1]) try self.runs.put(self.memory.allocator(), runOf(name, place), {});
+        while (numberAt(name, from)) |place| : (from = place[1]) {
+            const run = try self.runs.getOrPut(self.memory.allocator(), runOf(name, place));
+            if (!run.found_existing) run.value_ptr.* = null;
+            if (of != null and place[1] == name.len and std.mem.endsWith(u8, name[0..place[0]], "__func_")) run.value_ptr.* = of;
+        }
     }
 
     /// Zeros for the digits of `values`, a text of the file's, that a part may have others for; or
@@ -528,11 +572,17 @@ pub const Checker = struct {
             const text = try arena.alloc(u8, values.len);
             for (text, values) |*c, letter| c.* = std.math.cast(u8, letter) orelse return;
             var places: std.ArrayList([2]usize) = .empty;
+            var of: u64 = 0;
             var from: usize = 0;
-            while (numberAt(text, from)) |place| : (from = place[1]) if (self.runs.contains(runOf(text, place))) try places.append(arena, place);
-            if (places.items.len > 0) try self.texts_with_numbers.put(arena, constant, places.items);
+            while (numberAt(text, from)) |place| : (from = place[1]) {
+                const run = runOf(text, place);
+                const function = self.runs.get(run) orelse continue;
+                try places.append(arena, place);
+                of = if (function) |f| hashOf(of, std.mem.asBytes(&self.alike.values[f])) else hashOf(of +% 1, run);
+            }
+            if (places.items.len > 0) try self.texts_with_numbers.put(arena, constant, .{ .places = places.items, .of = of });
         }
-        for (self.texts_with_numbers.get(constant) orelse return) |place| {
+        for ((self.texts_with_numbers.get(constant) orelse return).places) |place| {
             if (place[1] > values.len) return;
             for (values[place[0]..place[1]]) |*letter| if (letter.* >= '0' and letter.* <= '9') {
                 letter.* = '0';
@@ -592,13 +642,13 @@ pub const Checker = struct {
     /// Walks over a module that was entered: the file's, to know its tables, or a part's, to
     /// compare it with them. `names`: the file's.
     fn checkModule(self: *Checker, items: *Items, beside: ?Beside, names: []const u8) !?Wrong {
-        const numbers: ?Numbers = if (beside) |b| .{
+        const numbers: Numbers = if (beside) |b| .{
             .part = b.part,
+            .alike = &self.alike,
             .named = @intCast(self.named.items.len),
-            .constants = @intCast(self.constants.items.len),
             .texts = @intCast(self.texts.items.len),
             .metadata = @intCast(self.metadata.items.len),
-        } else null;
+        } else .{ .part = null, .alike = &self.alike };
         self.places.clearRetainingCapacity();
         self.own_bodies.clearRetainingCapacity();
         var other: usize = 0;
@@ -630,8 +680,18 @@ pub const Checker = struct {
                         b.file.leave();
                     }
                     try items.enter(entered);
-                    if (try self.checkBody(b.file, items, numbers.?, of)) |wrong| return wrong;
-                } else items.pass(entered),
+                    if (try self.checkBody(b.file, items, numbers, of)) |wrong| return wrong;
+                } else {
+                    if (past >= self.bodies.items.len) return .{ "a body without a function", past };
+                    const of = self.bodies.items[past];
+                    past += 1;
+                    if (self.several[of]) {
+                        try items.enter(entered);
+                        const says = try self.whatBodySays(items, numbers, of) orelse return .{ "an instruction that is not known", of };
+                        try self.said.put(self.memory.allocator(), of, says);
+                        if (self.said.get(self.alike.values[of]) != says) return .{ "a function is said to be one with another body", of };
+                    } else items.pass(entered);
+                },
                 // Only how the records are written. What they say is compared as they are read.
                 block.abbreviations => try items.learnGiven(entered),
                 else => {
@@ -644,7 +704,7 @@ pub const Checker = struct {
                     if (try self.checkNamed(record, numbers)) |wrong| return wrong;
                     if (beside == null) {
                         const n = self.named.items[self.named.items.len - 1];
-                        if (n.private) try self.learnRuns(try n.name.in(names));
+                        if (n.private) try self.learnRuns(try n.name.in(names), @intCast(self.named.items.len - 1));
                     }
                 },
                 code.assembly => assembly = hashOf(record.code, std.mem.sliceAsBytes(record.values)),
@@ -674,36 +734,44 @@ pub const Checker = struct {
         return true;
     }
 
-    fn checkTypes(self: *Checker, items: *Items, numbers: ?Numbers) !?Wrong {
+    /// Whether the last of the file's `list` is what it is said to be like. The numbers in both are
+    /// those of what is there for them.
+    fn isLikeFirst(list: []const u64, alike: []const u32) bool {
+        const i = list.len - 1;
+        return i < alike.len and alike[i] <= i and alike[alike[i]] == alike[i] and list[alike[i]] == list[i];
+    }
+
+    fn checkTypes(self: *Checker, items: *Items, numbers: Numbers) !?Wrong {
         const arena = self.memory.allocator();
         var i: usize = 0;
         while (try items.record()) |record| {
             const values = record.values;
             if (record.code == code_of_type.count) {
-                if (numbers) |n| if (values.len != 1 or values[0] != n.part.types.len) return .{ "it says that it has other types", i };
+                if (numbers.part) |part| if (values.len != 1 or values[0] != part.types.len) return .{ "it says that it has other types", i };
                 continue;
             }
             if (record.code == code_of_type.structure_name) {
-                if (numbers != null) return .{ "a type with a name", i };
+                if (numbers.part != null) return .{ "a type with a name", i };
                 const name = try arena.alloc(u8, values.len);
                 for (name, values) |*c, letter| c.* = std.math.cast(u8, letter) orelse return .{ "a type that is not known", i };
-                try self.learnRuns(name);
+                try self.learnRuns(name, null);
                 continue;
             }
             if (!inFile(&types, record, numbers)) return .{ "a type that is not known", i };
-            if (!try self.same(&self.types, if (numbers) |n| placeOf(n.part.types, i) else null, hashOf(record.code, std.mem.sliceAsBytes(values)))) return .{ "a type is another", i };
-            if (numbers == null) {
+            if (!try self.same(&self.types, if (numbers.part) |part| placeOf(part.types, i) else null, hashOf(record.code, std.mem.sliceAsBytes(values)))) return .{ "a type is another", i };
+            if (numbers.part == null) {
+                if (!isLikeFirst(self.types.items, self.alike.types)) return .{ "a type is said to be another", i };
                 try self.codes.append(arena, @intCast(record.code));
                 if (record.code == code_of_type.function) try self.signatures.put(arena, i, try arena.dupe(u64, values[1..]));
             }
             i += 1;
         }
-        return if (numbers != null and i != numbers.?.part.types.len) .{ "it has fewer types than it says", i } else null;
+        return if (numbers.part != null and i != numbers.part.?.types.len) .{ "it has fewer types than it says", i } else null;
     }
 
-    fn checkAttributes(self: *Checker, items: *Items, id: u64, numbers: ?Numbers) !?Wrong {
+    fn checkAttributes(self: *Checker, items: *Items, id: u64, numbers: Numbers) !?Wrong {
         const list = if (id == block.groups) &self.groups else &self.lists;
-        const taken: ?[]const u32 = if (numbers) |n| (if (id == block.groups) n.part.groups else n.part.lists) else null;
+        const taken: ?[]const u32 = if (numbers.part) |part| (if (id == block.groups) part.groups else part.lists) else null;
         var i: usize = 0;
         while (try items.record()) |record| : (i += 1) {
             const values = record.values;
@@ -713,7 +781,7 @@ pub const Checker = struct {
             } else {
                 // Their own number first, by which the lists have them.
                 if (record.code != 3 or values.len < 2 or values[0] != i) return not_known;
-                if (numbers) |n| values[0] = n.inFile('g', values[0]) orelse return not_known;
+                values[0] = numbers.inFile('g', values[0]) orelse return not_known;
                 var at: usize = 2;
                 while (at < values.len) switch (values[at]) {
                     0 => at += 2,
@@ -725,18 +793,19 @@ pub const Checker = struct {
                     },
                     6 => {
                         if (at + 2 >= values.len) return not_known;
-                        if (numbers) |n| values[at + 2] = n.inFile('t', values[at + 2]) orelse return not_known;
+                        values[at + 2] = numbers.inFile('t', values[at + 2]) orelse return not_known;
                         at += 3;
                     },
                     else => return not_known,
                 };
             }
             if (!try self.same(list, if (taken) |t| placeOf(t, i) else null, hashOf(id, std.mem.sliceAsBytes(values)))) return .{ "attributes are others", i };
+            if (taken == null and !isLikeFirst(list.items, if (id == block.groups) self.alike.groups else self.alike.lists)) return .{ "attributes are said to be others", i };
         }
         return if (taken != null and i != taken.?.len) .{ "it has fewer attributes than it says", i } else null;
     }
 
-    fn checkConstants(self: *Checker, items: *Items, numbers: ?Numbers) !?Wrong {
+    fn checkConstants(self: *Checker, items: *Items, numbers: Numbers) !?Wrong {
         var of: u64 = 0;
         var i: usize = 0;
         while (try items.record()) |record| {
@@ -745,38 +814,53 @@ pub const Checker = struct {
                 of = record.values[0];
                 continue;
             }
-            const place: ?usize = if (numbers) |n| placeOf(n.part.constants, i) else null;
-            if (record.code == code_of_text or record.code == code_of_text_with_end) try self.leaveNumbersOut(record.values, place orelse i, numbers == null);
+            const place: ?usize = if (numbers.part) |part| placeOf(part.constants, i) else null;
+            if (record.code == code_of_text or record.code == code_of_text_with_end) try self.leaveNumbersOut(record.values, place orelse i, place == null);
             if (!try self.same(&self.constants, place, hashOf((of << 8) | record.code, std.mem.sliceAsBytes(record.values)))) return .{ "a constant is another", i };
+            if (place == null and !self.isLikeAnother(i)) return .{ "a constant is said to be another", i };
             i += 1;
         }
-        return if (numbers != null and i != numbers.?.part.constants.len) .{ "it has fewer constants than it says", i } else null;
+        return if (numbers.part != null and i != numbers.part.?.constants.len) .{ "it has fewer constants than it says", i } else null;
+    }
+
+    /// The same for the last constant. What the numbers in its text are of is not in its sum.
+    fn isLikeAnother(self: *const Checker, i: usize) bool {
+        const named = self.named.items.len;
+        if (named + i >= self.alike.values.len) return false;
+        const value = self.alike.values[named + i];
+        if (value == named + i) return true;
+        if (value < named or value > named + i or self.alike.values[value] != value) return false;
+        const first = value - named;
+        const own = if (self.texts_with_numbers.get(i)) |text| text.of else 0;
+        const of_first = if (self.texts_with_numbers.get(first)) |text| text.of else 0;
+        return self.constants.items[first] == self.constants.items[i] and own == of_first;
     }
 
     /// The record of a variable, a function or an alias.
-    fn checkNamed(self: *Checker, record: Items.Record, numbers: ?Numbers) !?Wrong {
+    fn checkNamed(self: *Checker, record: Items.Record, numbers: Numbers) !?Wrong {
         const arena = self.memory.allocator();
-        const i = if (numbers != null) self.places.items.len else self.named.items.len;
+        const i = if (numbers.part != null) self.places.items.len else self.named.items.len;
         const form = Named.form(record.code);
         const values = record.values;
         if (values.len != form.len) return .{ "a record of another length", i };
-        if (numbers) |n| {
-            values[Named.type_at] = n.inFile('t', values[Named.type_at]) orelse return .{ "a type of nothing", i };
-            if (form.attributes_at) |at| values[at] = n.inFile('a', values[at]) orelse return .{ "attributes of nothing", i };
-            // The value of a variable is one more than its number, and 0 for none.
-            if (form.value_at) |at| {
-                const more = @intFromBool(form.kind == .variable);
-                if (form.kind == .alias or values[at] != 0) values[at] = more + (n.inFile('c', values[at] - more) orelse return .{ "a value of nothing", i });
-            }
+        values[Named.type_at] = numbers.inFile('t', values[Named.type_at]) orelse return .{ "a type of nothing", i };
+        if (form.attributes_at) |at| values[at] = numbers.inFile('a', values[at]) orelse return .{ "attributes of nothing", i };
+        // The value of a variable is one more than its number, and 0 for none.
+        if (form.value_at) |at| {
+            const more = @intFromBool(form.kind == .variable);
+            if (form.kind == .alias or values[at] != 0) values[at] = more + (numbers.inFile('c', values[at] - more) orelse return .{ "a value of nothing", i });
         }
-        const is: Named = .of(form, values, if (numbers == null and form.kind == .alias) try arena.dupe(u64, values) else &.{});
-        const n = numbers orelse {
+        const is: Named = .of(form, values, if (numbers.part == null and form.kind == .alias) try arena.dupe(u64, values) else &.{});
+        const part = numbers.part orelse {
             try self.named.append(arena, is);
             if (is.defined and is.kind == .function) try self.bodies.append(arena, @intCast(i));
-            return null;
+            if (i >= self.alike.values.len) return .{ "the file has other tables than was said", i };
+            const first = self.alike.values[i];
+            return if (first == i or (first < i and self.alike.values[first] == first and is.mayBeOneWith(self.named.items[first]))) null else .{ "one is said to be like another that it is not like", i };
         };
-        const of: usize = placeOf(n.part.globals, i);
+        const of: usize = placeOf(part.globals, i);
         if (of >= self.named.items.len) return .{ "it has more functions and variables than it says", i };
+        if (self.alike.values[of] != of) return .{ "one is there that another stands for", i };
         if (self.had[of] == self.parts) return .{ "one thing is there twice", i };
         self.had[of] = self.parts;
         if (self.whyNot(self.named.items[of], is)) |what| return .{ what, i };
@@ -819,7 +903,7 @@ pub const Checker = struct {
         return if (is.linkage == linkage) null else "another linkage";
     }
 
-    fn checkMetadata(self: *Checker, items: *Items, numbers: ?Numbers) !?Wrong {
+    fn checkMetadata(self: *Checker, items: *Items, numbers: Numbers) !?Wrong {
         const of_metadata = code_of_metadata;
         const arena = self.memory.allocator();
         var i: usize = 0;
@@ -831,8 +915,8 @@ pub const Checker = struct {
             const values = record.values;
             if (record.code == of_metadata.texts) {
                 for (try textsOf(arena, record) orelse return .{ "texts of another length", texts }) |text| {
-                    if (numbers) |n| {
-                        const place = placeOf(n.part.texts, texts);
+                    if (numbers.part) |part| {
+                        const place = placeOf(part.texts, texts);
                         if (place >= self.texts.items.len or !self.mayBeText(self.texts.items[place], text)) return .{ "a text is another", texts };
                     } else try self.texts.append(arena, text);
                     texts += 1;
@@ -842,7 +926,7 @@ pub const Checker = struct {
             if (!inFile(&metadata, record, numbers)) return .{ "metadata that are not known, or of nothing", i };
             switch (record.code) {
                 of_metadata.name, of_metadata.named => {
-                    if (!try self.same(&self.named_metadata, if (numbers != null) named else null, hashOf(record.code, std.mem.sliceAsBytes(values)))) return .{ "metadata with a name are others", named };
+                    if (!try self.same(&self.named_metadata, if (numbers.part != null) named else null, hashOf(record.code, std.mem.sliceAsBytes(values)))) return .{ "metadata with a name are others", named };
                     named += 1;
                     continue;
                 },
@@ -850,7 +934,7 @@ pub const Checker = struct {
                     if (values[0] >= self.named.items.len) return .{ "metadata of nothing", i };
                     const of: u32 = @intCast(values[0]);
                     const hash = hashOf(record.code, std.mem.sliceAsBytes(values));
-                    if (numbers == null) {
+                    if (numbers.part == null) {
                         self.named.items[of].metadata = hash;
                         try self.variable_of.put(arena, values[2], of);
                     } else if (self.named.items[of].metadata != hash or !self.saysWhatItHas(of)) return .{ "a variable has other metadata", of };
@@ -859,7 +943,7 @@ pub const Checker = struct {
                 },
                 // The unit's enumerations are in the first part, and each of its variables where it
                 // is defined.
-                of_metadata.unit => if (numbers == null) {
+                of_metadata.unit => if (numbers.part == null) {
                     const list = values[variables_of_unit];
                     self.enumerations = values[enumerations_of_unit];
                     if (list > self.texts.items.len) self.variables = @intCast(list - 1 - self.texts.items.len);
@@ -868,8 +952,8 @@ pub const Checker = struct {
                     if (values[enumerations_of_unit] != 0) return .{ "the enumerations are there again", i };
                     values[enumerations_of_unit] = self.enumerations;
                 },
-                else => if (numbers) |n| {
-                    if (self.variables != null and placeOf(n.part.metadata, i) == self.variables.?) {
+                else => if (numbers.part) |part| {
+                    if (self.variables != null and placeOf(part.metadata, i) == self.variables.?) {
                         if (record.code != of_metadata.tuple or !self.isListOfItsVariables(values)) return .{ "the list of the variables is another", i };
                         i += 1;
                         continue;
@@ -878,10 +962,10 @@ pub const Checker = struct {
                     self.all_variables = try arena.dupe(u64, values);
                 },
             }
-            if (!try self.same(&self.metadata, if (numbers) |n| placeOf(n.part.metadata, i) else null, hashOf(record.code, std.mem.sliceAsBytes(values)))) return .{ "metadata are others", i };
+            if (!try self.same(&self.metadata, if (numbers.part) |part| placeOf(part.metadata, i) else null, hashOf(record.code, std.mem.sliceAsBytes(values)))) return .{ "metadata are others", i };
             i += 1;
         }
-        const part = (numbers orelse return null).part;
+        const part = numbers.part orelse return null;
         if (i != part.metadata.len or texts != part.texts.len) return .{ "it has fewer metadata than it says", i };
         if (named != self.named_metadata.items.len) return .{ "metadata with a name are missing", named };
         for (part.globals) |of| said -%= @intFromBool(self.named.items[of].metadata != 0 and self.saysWhatItHas(of));
@@ -909,56 +993,94 @@ pub const Checker = struct {
     }
 
     /// The body of the file's function `of`, which both have entered, record for record.
-    fn checkBody(self: *Checker, file: *Items, own: *Items, given: Numbers, of: u32) !?Wrong {
+    fn checkBody(self: *Checker, file: *Items, own: *Items, numbers: Numbers, of: u32) !?Wrong {
         const another: Wrong = .{ "a function has another body", of };
-        const not_known: Wrong = .{ "an instruction that is not known", of };
-        const signature = self.signatures.get(self.named.items[of].type) orelse return .{ "a function of no function's type", of };
-        var numbers = given;
-        numbers.made = @intCast(signature.len - 1);
-        var known: *const Forms = &instructions;
+        var was = try Body.init(self, file, .{ .part = null, .alike = &self.alike }, of) orelse return .{ "a function of no function's type", of };
+        var is = try Body.init(self, own, numbers, of) orelse unreachable;
         while (true) {
-            const a = try file.next() orelse return error.Malformed;
-            const b = try own.next() orelse return error.Malformed;
-            if (a == .end and b == .end) {
-                if (known == &instructions) return null;
-                known = &instructions;
-            } else if (a == .block and b == .block) {
-                if (a.block.id != b.block.id or known != &instructions) return another;
-                known = switch (a.block.id) {
+            const a = try was.next() orelse return .{ "an instruction that is not known", of };
+            const b = try is.next() orelse return another;
+            if (std.meta.activeTag(a) != std.meta.activeTag(b)) return another;
+            switch (a) {
+                .end => if (was.known == null) return null,
+                .block => if (a.block.id != b.block.id) return another,
+                .record => if (a.record.code != b.record.code or !std.mem.eql(u64, a.record.values, b.record.values)) return another,
+            }
+        }
+    }
+
+    /// A sum of all in the body of function `of` of the file's, which was entered. Null when
+    /// something in it is not known.
+    fn whatBodySays(self: *Checker, items: *Items, numbers: Numbers, of: u32) !?u64 {
+        var body = try Body.init(self, items, numbers, of) orelse return null;
+        var sum: u64 = self.named.items[of].type;
+        while (true) switch (try body.next() orelse return null) {
+            .end => if (body.known == null) return sum,
+            .block => |inner| sum = hashOf(sum, std.mem.asBytes(&inner.id)),
+            .record => |record| sum = hashOf(hashOf(sum, std.mem.asBytes(&record.code)), std.mem.sliceAsBytes(record.values)),
+        };
+    }
+};
+
+/// One body, an item after the other, with the file's numbers in all of its records.
+const Body = struct {
+    checker: *Checker,
+    items: *Items,
+    numbers: Numbers,
+    /// The forms of the records of the block that it is in; null after the end.
+    known: ?*const Forms = &instructions,
+
+    /// Null when the function has no function's type.
+    fn init(checker: *Checker, items: *Items, numbers: Numbers, of: u32) !?Body {
+        const signature = checker.signatures.get(checker.named.items[of].type) orelse return null;
+        var its = numbers;
+        its.made = @intCast(signature.len - 1);
+        return .{ .checker = checker, .items = items, .numbers = its };
+    }
+
+    /// Null when something is not known, or is of nothing. A block was entered.
+    fn next(self: *Body) !?Items.Item {
+        const checker = self.checker;
+        const item = try self.items.next() orelse return error.Malformed;
+        const known = self.known orelse return null;
+        switch (item) {
+            .end => self.known = if (known == &instructions) null else &instructions,
+            .block => |inner| {
+                if (known != &instructions) return null;
+                self.known = switch (inner.id) {
                     block.names_in_body => &names_in_body,
                     block.metadata => &metadata_in_body,
                     block.metadata_of_instructions => &metadata_of_instructions,
-                    else => return not_known,
+                    else => return null,
                 };
-                try file.enter(a.block);
-                try own.enter(b.block);
-            } else if (a == .record and b == .record) {
-                const was = a.record.values;
-                const is = b.record.values;
-                if (a.record.code != b.record.code or was.len != is.len) return another;
-                var form = formOf(known, a.record.code) orelse return not_known;
+                try self.items.enter(inner);
+            },
+            .record => |record| {
+                const values = record.values;
+                var form = formOf(known, record.code) orelse return null;
                 var makes_value = form.makes_value;
-                var length = is.len;
-                self.told.clearRetainingCapacity();
-                if (known == &instructions) switch (a.record.code) {
+                var length = values.len;
+                checker.told.clearRetainingCapacity();
+                if (known == &instructions) switch (record.code) {
                     // The type of what is called says whether something comes back, and which of the
                     // arguments are metadata.
                     code_of_call => {
-                        if (was.len < 4) return another;
-                        if (was[1] >> 17 & 1 != 0) form = call_with_word_more;
-                        const called = self.signatures.get(was[form.first.len - 2]) orelse return .{ "a call of no function's type", of };
-                        makes_value = self.codes.items[@intCast(called[0])] != code_of_type.nothing;
-                        for (called[1..]) |t| try self.told.append(self.memory.allocator(), self.codes.items[@intCast(t)] == code_of_type.metadata);
+                        if (values.len < 4) return null;
+                        if (values[1] >> 17 & 1 != 0) form = call_with_word_more;
+                        const called_type = self.numbers.inFile('t', values[form.first.len - 2]) orelse return null;
+                        const called = checker.signatures.get(called_type) orelse return null;
+                        makes_value = checker.codes.items[@intCast(called[0])] != code_of_type.nothing;
+                        for (called[1..]) |t| try checker.told.append(checker.memory.allocator(), checker.codes.items[@intCast(t)] == code_of_type.metadata);
                     },
                     // After the pairs there may be a word about its numbers.
                     code_of_phi => length -= @intFromBool(length % 2 == 0),
                     else => {},
                 } else if (known == &metadata_of_instructions and length % 2 == 1) form = of_one_instruction;
-                numbers.translate(form, is[0..length], self.told.items) orelse return another;
-                if (!std.mem.eql(u64, was, is)) return another;
-                numbers.made.? += @intFromBool(makes_value);
-            } else return another;
+                self.numbers.translate(form, values[0..length], checker.told.items) orelse return null;
+                self.numbers.made.? += @intFromBool(makes_value);
+            },
         }
+        return item;
     }
 };
 
@@ -967,11 +1089,11 @@ fn formOf(of: *const Forms, record_code: u64) ?Form {
     return if (record_code < of.len) of[@intCast(record_code)] else null;
 }
 
-/// Puts the file's numbers into a part's record. False when it is not known, or has the number
-/// of nothing.
-fn inFile(of: *const Forms, record: Items.Record, numbers: ?Numbers) bool {
+/// Puts the file's numbers into a record. False when it is not known, or has the number of
+/// nothing.
+fn inFile(of: *const Forms, record: Items.Record, numbers: Numbers) bool {
     const form = formOf(of, record.code) orelse return false;
-    if (numbers) |n| n.translate(form, record.values, &.{}) orelse return false;
+    numbers.translate(form, record.values, &.{}) orelse return false;
     return true;
 }
 
@@ -1086,7 +1208,8 @@ const Named = struct {
     value: u64,
     /// Private to the file, which defines it.
     private: bool,
-    /// A constant whose address means nothing.
+    /// Its address means nothing. And it is a constant of which that is so.
+    unnamed: bool,
     constant: bool,
     calling_convention: u64,
     /// A hash of all that no part may change, and one of the metadata that it has.
@@ -1124,6 +1247,7 @@ const Named = struct {
             .preemption = v[f.preemption_at],
             .value = if (f.value_at) |at| v[at] + @intFromBool(f.kind == .alias) else 0,
             .private = defined and f.kind != .alias and (linkage == .internal or linkage == .private),
+            .unnamed = f.kind != .alias and v[if (f.kind == .function) 11 else 10] != 0,
             .constant = f.kind == .variable and v[3] & 1 == 1 and v[10] != 0,
             .calling_convention = if (f.kind == .function) v[3] else 0,
             .rest = undefined,
@@ -1134,6 +1258,12 @@ const Named = struct {
         };
         out.rest = hashOf(v.len, std.mem.sliceAsBytes(v));
         return out;
+    }
+
+    /// Whether LLVM may have one for the two, when their bodies say the same.
+    fn mayBeOneWith(self: Named, other: Named) bool {
+        return self.kind == other.kind and self.private and other.private and self.unnamed and other.unnamed and (self.kind == .function or (self.constant and other.constant)) and
+            self.type == other.type and self.value == other.value and self.linkage == other.linkage and self.visibility == other.visibility and self.preemption == other.preemption and self.rest == other.rest;
     }
 
     /// `rest` of the declaration that stands for this alias of `target` where another part has

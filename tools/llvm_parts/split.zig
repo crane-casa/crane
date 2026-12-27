@@ -100,6 +100,8 @@ pub const function_field = struct {
     pub const linkage = 5;
     pub const attributes = 6;
     pub const visibility = 9;
+    pub const unnamed_address = 11;
+    pub const values = [_]usize{ 12, 15, 16 };
     pub const preemption = 17;
     pub const count = 19;
 };
@@ -156,13 +158,16 @@ const Named = struct {
     name: Place = .{},
     /// The file defines it, and nothing else knows it.
     private: bool = false,
-    /// A constant whose address means nothing.
+    /// Its address means nothing. And it is a constant of which that is so.
+    unnamed: bool = false,
     constant: bool = false,
 };
 /// Where some bytes are.
 const Place = struct { at: u64 = 0, len: u64 = 0 };
 const everywhere = std.math.maxInt(u32);
 pub const nowhere = everywhere - 1;
+/// It is like another, which is there for it.
+const as_another = everywhere - 2;
 
 /// What the parts that were made have in them.
 pub const Counts = struct {
@@ -171,6 +176,8 @@ pub const Counts = struct {
     aliases: usize = 0,
     /// Constants without a name: every part that needs one has its own.
     copied: usize = 0,
+    /// Functions and variables that are like another, which is there for them.
+    alike: usize = 0,
     /// Those that were private and are defined where the link sees them.
     made_visible: usize = 0,
 };
@@ -178,8 +185,9 @@ pub const Counts = struct {
 /// What a private name that the link sees has for an `@`.
 pub const in_place_of_at = '#';
 
-/// Each part, and the name in them of each of the file's variables, functions and aliases.
-pub const Parts = struct { parts: []check.Part, names: []const []const u8, counts: Counts };
+/// Each part, the name in them of each of the file's variables, functions and aliases, and
+/// what is there for what.
+pub const Parts = struct { parts: []check.Part, names: []const []const u8, alike: check.Alike, counts: Counts };
 
 /// Splits `text` into `parts` parts, all at once.
 pub fn split(arena: Allocator, text: []const u8, parts: u32) Error!Parts {
@@ -189,7 +197,7 @@ pub fn split(arena: Allocator, text: []const u8, parts: u32) Error!Parts {
         const made = try self.part(@intCast(number));
         inline for (@typeInfo(check.Part).@"struct".field_names) |field| @field(p, field) = try arena.dupe(@typeInfo(@FieldType(check.Part, field)).pointer.child, @field(made, field));
     }
-    return .{ .parts = all, .names = try self.namesOfAll(), .counts = self.counts };
+    return .{ .parts = all, .names = try self.namesOfAll(), .alike = self.alike, .counts = self.counts };
 }
 
 /// A file for the same machine as `text` with nothing in it: what a program gets in the
@@ -416,6 +424,8 @@ pub const Splitter = struct {
     named: std.ArrayList(Named) = .empty,
     /// Their names, as the parts have them, and the texts of the program that say other numbers.
     names: ?naming.Names = null,
+    /// Which entry of each table is in the parts for each: the first that says the same.
+    alike: check.Alike = .{},
     bodies: std.ArrayList(Body) = .empty,
     /// A constant that is, or is made of, the address of a block of a function: that
     /// function's number. Such a constant is right only where the function's body is.
@@ -602,6 +612,8 @@ pub const Splitter = struct {
             else => .{ alias_field.count, alias_field.linkage, .alias },
         };
         if (values.len != count) return error.Malformed;
+        // Data before a function, and who takes what it throws: they would need the part's numbers.
+        if (kind == .function) for (function_field.values) |i| if (values[i] != 0) return error.UnknownRecord;
         const defined = switch (kind) {
             .function => values[function_field.is_declaration] == 0,
             .variable => values[variable_field.value] != 0,
@@ -620,6 +632,11 @@ pub const Splitter = struct {
             .calling_convention = if (kind == .function) values[function_field.calling_convention] else 0,
             .name = .{ .at = values[0], .len = values[1] },
             .private = defined and kind != .alias and (values[link] == linkage.internal or values[link] == linkage.private),
+            .unnamed = switch (kind) {
+                .function => values[function_field.unnamed_address] != 0,
+                .variable => values[variable_field.unnamed_address] != 0,
+                .alias => false,
+            },
             .constant = kind == .variable and values[variable_field.constant] & 1 == 1 and values[variable_field.unnamed_address] != 0,
         });
     }
@@ -847,11 +864,16 @@ pub const Splitter = struct {
     /// own. Nothing else of the program has a say in it.
     fn deal(self: *Splitter) Error!void {
         const named = self.named.items;
+        const firsts = self.alike.values;
         for (self.bodies.items) |*b| {
-            b.part = self.partOf(outerOf(self.nameOf(b.of)));
+            b.part = if (firsts[b.of] == b.of) self.partOf(outerOf(self.nameOf(b.of))) else as_another;
             named[b.of].part = b.part;
         }
-        for (named, 0..) |*n, value| if (n.kind == .variable and n.part != nowhere) {
+        for (named, firsts[0..named.len], 0..) |*n, first, value| self.counts.alike += if (first != value) alike: {
+            n.part = as_another;
+            break :alike 1;
+        } else 0;
+        for (named, 0..) |*n, value| if (n.kind == .variable and n.part != nowhere and n.part != as_another) {
             if (self.block_of.get(n.of)) |owner| {
                 if (owner >= named.len or named[@intCast(owner)].kind != .function) return error.Malformed;
                 n.part = named[@intCast(owner)].part;
@@ -864,6 +886,7 @@ pub const Splitter = struct {
         // An alias is where what it names is; it may name one that follows it.
         for (named) |*n| if (n.kind == .alias) {
             if (n.of >= named.len or named[@intCast(n.of)].kind == .alias) return error.UnknownAlias;
+            n.of = firsts[@intCast(n.of)];
             n.part = named[@intCast(n.of)].part;
             if (n.part == everywhere or n.part == nowhere) return error.UnknownAlias;
         };
@@ -927,8 +950,9 @@ pub const Splitter = struct {
 
     /// Takes an entry of a table, after all that its record names. What is in a function or
     /// a variable is not looked at here: they may name each other in a circle.
-    fn use(self: *Splitter, r: Reference, depth: u32) Error!void {
-        if (r.kind == .metadata) return self.useMetadata(r.id);
+    fn use(self: *Splitter, asked: Reference, depth: u32) Error!void {
+        if (asked.kind == .metadata) return self.useMetadata(asked.id);
+        const r = try self.firstOf(asked);
         const numbers, const id = switch (r.kind) {
             .type => .{ &self.mine.types, r.id },
             .group => .{ &self.mine.groups, r.id },
@@ -977,6 +1001,18 @@ pub const Splitter = struct {
         }
         try self.useAll(first, depth + 1);
         try numbers.take(self.arena, id);
+    }
+
+    /// What is in the parts for an entry of a table.
+    fn firstOf(self: *const Splitter, r: Reference) Error!Reference {
+        const firsts = switch (r.kind) {
+            .type => self.alike.types,
+            .group => self.alike.groups,
+            .list => self.alike.lists,
+            .value => self.alike.values,
+            .metadata => return r,
+        };
+        return if (r.id < firsts.len) .{ .kind = r.kind, .id = firsts[@intCast(r.id)] } else error.Malformed;
     }
 
     /// Takes one of the metadata. What it names is taken later: they name each other in circles.
@@ -1229,7 +1265,7 @@ pub const Splitter = struct {
         try self.constants.abbreviations.writeDefinitions(w, in.width);
         var type_of: ?u32 = null;
         for (self.mine.constants.taken.items) |id| {
-            const of = self.typed.items[id];
+            const of = self.alike.types[self.typed.items[id]];
             if (type_of != of) {
                 var fields = [_]u64{ records.constant_code.set_type, of };
                 try records.ofConstant(&fields, InTable{ .splitter = self });
@@ -1366,7 +1402,8 @@ pub const Splitter = struct {
     }
 
     /// The part's number of a value of the module's.
-    fn valueOf(self: *const Splitter, id: u64) Error!u64 {
+    fn valueOf(self: *const Splitter, asked: u64) Error!u64 {
+        const id = (try self.firstOf(.{ .kind = .value, .id = asked })).id;
         const globals = self.named.items.len;
         if (id < globals) return try self.mine.globals.get(id) orelse return error.Malformed;
         return self.mine.globals.count() + (try self.mine.constants.get(id - globals) orelse return error.Malformed);
@@ -1445,7 +1482,7 @@ const InTable = struct {
     splitter: *const Splitter,
 
     pub fn one(self: InTable, kind: records.Kind, number: *u64) Error!void {
-        const r = try reference(kind, number.*) orelse return;
+        const r = try self.splitter.firstOf(try reference(kind, number.*) orelse return);
         const mine = &self.splitter.mine;
         number.* = switch (r.kind) {
             .type => try mine.types.get(r.id) orelse return error.Malformed,

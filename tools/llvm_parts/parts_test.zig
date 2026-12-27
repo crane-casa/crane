@@ -223,7 +223,7 @@ fn everything(arena: Allocator) ![]const u8 {
 }
 
 fn expectParts(text: []const u8, made: split.Parts) !void {
-    try testing.expectEqual(@as(?check.Fault, null), try check.check(testing.allocator, text, made.names, made.parts));
+    try testing.expectEqual(@as(?check.Fault, null), try check.check(testing.allocator, text, made.names, made.alike, made.parts));
 }
 
 test "the reader of records reads what the one of Zig's own library does" {
@@ -350,7 +350,7 @@ test "the parts one after the other in the same memory are the same parts" {
     var splitter: split.Splitter = try .init(arena, padded, 3);
     splitter.out.gpa = testing.allocator;
     defer splitter.out.bytes.deinit(testing.allocator);
-    var checker: check.Checker = .init(testing.allocator, padded, try splitter.namesOfAll());
+    var checker: check.Checker = .init(testing.allocator, padded, try splitter.namesOfAll(), splitter.alike);
     defer checker.deinit();
     for (all.parts, 0..) |part, number| {
         const again = try splitter.part(@intCast(number));
@@ -425,18 +425,18 @@ test "a body that is lost, or there twice, or another function's, or that calls 
     const text = try (Sample{}).text(arena);
     const made = try split.split(arena, text, 3);
     const parts = made.parts;
-    try expectFault("a body is in no part", text, made.names, &.{ parts[0], parts[1] });
-    try expectFault("a body is in two parts", text, made.names, &.{ parts[0], parts[1], parts[2], parts[1] });
+    try expectFault("a body is in no part", text, made, &.{ parts[0], parts[1] });
+    try expectFault("a body is in two parts", text, made, &.{ parts[0], parts[1], parts[2], parts[1] });
     var short = parts[2];
     short.text = short.text[0..4];
-    try expectFault("it ends before the file", text, made.names, &.{ parts[0], parts[1], short });
+    try expectFault("it ends before the file", text, made, &.{ parts[0], parts[1], short });
     short.text = "nothing";
-    try expectFault("it is no bitcode", text, made.names, &.{ parts[0], parts[1], short });
+    try expectFault("it is no bitcode", text, made, &.{ parts[0], parts[1], short });
     // The parts of a file in which one function calls another of the same type, and of
     // one in which two functions have each other's bodies.
     for ([_]Sample{ .{ .calls = .{ 1, 2, 3, 4, 5, 6, 7, 1 } }, .{ .calls = .{ 1, 2, 4, 3, 5, 6, 7, 0 } } }) |other| {
         const wrong = try split.split(arena, try other.text(arena), 3);
-        try expectFault("a function has another body", text, made.names, wrong.parts);
+        try expectFault("a function has another body", text, made, wrong.parts);
     }
 }
 
@@ -445,29 +445,66 @@ test "another value, another name's owner and other visibility are found" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const text = try (Sample{}).text(arena);
-    const names = (try split.split(arena, text, 1)).names;
+    var names = try split.split(arena, text, 1);
     try expectFault("a constant is another", text, names, (try split.split(arena, try (Sample{ .state = 8 }).text(arena), 3)).parts);
     try expectFault("an alias is another", text, names, (try split.split(arena, try (Sample{ .second_name_of = 3 }).text(arena), 1)).parts);
     try expectFault("another visibility", try (Sample{ .state_linkage = .external }).text(arena), names, (try split.split(arena, text, 2)).parts);
     try expectFault("a private name that other programs can see", text, names, (try split.split(arena, try (Sample{ .state_linkage = .external }).text(arena), 2)).parts);
     const other = try split.split(arena, try (Sample{ .ends = .{ "with @@iterator", "with @@iterator.other" } }).text(arena), 3);
     try expectFault("a name is another", text, names, other.parts);
-    try expectFault("a name is another", text, other.names, other.parts);
+    try expectFault("a name is another", text, other, other.parts);
     // A number may be another one, but not one that is taken.
-    const taken = try arena.dupe([]const u8, names);
+    const taken = try arena.dupe([]const u8, names.names);
     var first: ?[]const u8 = null;
     for (taken) |*name| if (std.mem.startsWith(u8, name.*, "sample__struct_")) {
         if (first) |theirs| name.* = theirs else first = name.*;
     };
-    try expectFault("two things have one name", text, taken, &.{});
+    names.names = taken;
+    try expectFault("two things have one name", text, names, &.{});
 }
 
-fn expectFault(what: []const u8, file: []const u8, names: []const []const u8, parts: []const check.Part) !void {
-    const fault = if (parts.len > 0) try check.check(testing.allocator, file, names, parts) else fault: {
+test "two that are not the same are not one, whichever they are" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_][]const u8{ try everything(arena), try (Sample{}).text(arena), try (Sample{ .calls = .{ 1, 2, 3, 4, 5, 6, 7, 1 } }).text(arena) }) |text| {
+        const made = try split.split(arena, text, 1);
+        try testing.expect(made.alike.types.len > 5 and made.alike.values.len > 15);
+        inline for (@typeInfo(check.Alike).@"struct".field_names) |table| {
+            const right = @field(made.alike, table);
+            for (right, 0..) |first, i| if (first == i) for (0..i) |other| {
+                const wrong = try arena.dupe(u32, right);
+                for (wrong) |*is| {
+                    if (is.* == i) is.* = right[other];
+                }
+                var said = made;
+                @field(said.alike, table) = wrong;
+                if (std.mem.eql(u8, table, "values")) {
+                    const names = try arena.dupe([]const u8, made.names);
+                    if (i < names.len and other < names.len) names[i] = names[other];
+                    said.names = names;
+                }
+                // The file alone shows it: the part is empty.
+                const padded = try bitstream.padded(arena, text);
+                var checker: check.Checker = .init(testing.allocator, padded, said.names, said.alike);
+                defer checker.deinit();
+                const fault = (try checker.next(.{ .text = "", .types = &.{}, .groups = &.{}, .lists = &.{}, .globals = &.{}, .constants = &.{}, .texts = &.{}, .metadata = &.{} })).?;
+                if (std.mem.eql(u8, fault.what, "it is no bitcode")) {
+                    std.debug.print("not found: {s} {d} is said to be {d}\n", .{ table, i, other });
+                    return error.NothingFound;
+                }
+            };
+        }
+    }
+}
+
+/// `names`: whose names the parts are to have, and what is to be there for what.
+fn expectFault(what: []const u8, file: []const u8, names: split.Parts, parts: []const check.Part) !void {
+    const fault = if (parts.len > 0) try check.check(testing.allocator, file, names.names, names.alike, parts) else fault: {
         // What is wrong with the names is found with the first part, whatever it is.
         const padded = try bitstream.padded(testing.allocator, file);
         defer testing.allocator.free(padded);
-        var checker: check.Checker = .init(testing.allocator, padded, names);
+        var checker: check.Checker = .init(testing.allocator, padded, names.names, names.alike);
         defer checker.deinit();
         break :fault try checker.next(.{ .text = "", .types = &.{}, .groups = &.{}, .lists = &.{}, .globals = &.{}, .constants = &.{}, .texts = &.{}, .metadata = &.{} });
     };
@@ -585,7 +622,7 @@ test "a part in which any one number is another is found" {
                 var changed: Changed = .{ .arena = one_state.allocator(), .reader = .{ .bytes = padded }, .writer = .{ .gpa = one_state.allocator() }, .target = target };
                 const parts = try one_state.allocator().dupe(check.Part, made.parts);
                 parts[of].text = try changed.text() orelse break;
-                const fault = check.check(testing.allocator, text, made.names, parts) catch continue;
+                const fault = check.check(testing.allocator, text, made.names, made.alike, parts) catch continue;
                 if (fault != null) continue;
                 // Where the name of one without a name is means nothing.
                 const at = changed.at.?;

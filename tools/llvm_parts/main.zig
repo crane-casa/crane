@@ -133,7 +133,7 @@ pub fn main(init: std.process.Init) !void {
         var splitter = split.Splitter.init(arena, padded, worth) catch |err| fail(refused, .{err});
         // Each part takes the memory of the one before.
         splitter.out.gpa = std.heap.smp_allocator;
-        var checker: check.Checker = .init(std.heap.smp_allocator, padded, try splitter.namesOfAll());
+        var checker: check.Checker = .init(std.heap.smp_allocator, padded, try splitter.namesOfAll(), splitter.alike);
         for (parts.items[0..worth], 0..) |path, number| {
             const part = splitter.part(@intCast(number)) catch |err| fail(refused, .{err});
             if (try checker.next(part)) |fault| fail(no_part, .{ fault.part, fault.what, fault.at });
