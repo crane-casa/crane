@@ -1228,6 +1228,7 @@ pub fn newDOMException(realm: Context, exception_name: []const u8, message: []co
 pub fn createPromise(realm: Context) Error!engine.PromiseCapability {
     const entered = try enter(realm);
     defer entered.leave();
+    protocol_agents.countReadPath(entered.isolate, "promises_made");
     const state = v8_engine.v8CreatePromise(@ptrCast(entered.context()), protocol_agents.allocatorOf(entered.isolate)) catch |err| return protocolError(err);
     // The capability owns the promise's Global; capabilityPromise reads it
     // from the state, which every copy of the capability shares.
