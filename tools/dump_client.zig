@@ -44,8 +44,10 @@ const Page = struct {
     markdown_source: []const u8 = "converted",
     /// The Markdown version that it links to, a tab of its own. In the run's `pages`.
     alternate: ?*Page = null,
-    /// The status of the answer to its last navigation, where that is asked for.
+    /// The status of its document's answer, where that is asked for, and that of the last answer: a
+    /// document comes of it, or not.
     status: u16 = 0,
+    answered: u16 = 0,
     /// The loader of the document that is there, and of one that is on its way. OWNED.
     loader: []const u8 = "",
     coming: []const u8 = "",
@@ -101,6 +103,7 @@ const Run = struct {
                 page.loader = try self.arena.dupe(u8, loader);
                 page.reached = .empty;
                 page.matches = false;
+                page.status = page.answered;
                 if (is(page.coming, loader)) page.coming = "";
                 return;
             }
@@ -133,7 +136,7 @@ const Run = struct {
         const id = try self.quoted(textOf(params, "requestId"));
         const is_pages = std.mem.eql(u8, textOf(params, "frameId"), page.target);
         const is_answer = member(params, "responseStatusCode") != null or member(params, "responseErrorReason") != null;
-        if (is_pages and is_answer) page.status = std.math.cast(u16, numberOf(params, "responseStatusCode")) orelse 0;
+        if (is_pages and is_answer) page.answered = std.math.cast(u16, numberOf(params, "responseStatusCode")) orelse 0;
         if (is_pages and is_answer) if (try self.shown(params)) |headers| {
             page.handed_off = true;
             return self.post(page, "Fetch.continueResponse", try self.print("{{\"requestId\":{s},\"responseCode\":{d},\"responseHeaders\":{s}}}", .{ id, numberOf(params, "responseStatusCode"), headers }));

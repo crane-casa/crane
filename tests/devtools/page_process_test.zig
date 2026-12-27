@@ -34,7 +34,8 @@ const Fixture = struct {
     fn startWith(allocator: std.mem.Allocator, program: devtools.remote_renderer.Program) !*Fixture {
         const self = try allocator.create(Fixture);
         errdefer allocator.destroy(self);
-        const profile = try browser.Profile.create(allocator, .{});
+        // (A host that is short of memory for a moment takes no process away from a test.)
+        const profile = try browser.Profile.create(allocator, .{ .watches_memory = false });
         errdefer profile.release();
         const server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = program, .default_profile = profile, .renderer_limit = 8 });
         errdefer server.stop();
@@ -215,7 +216,7 @@ test "pages in two processes have the browser's cookies and its network" {
     try other.expect(fixture.client, loaded ++ "/^Cookie: (.*)$/m.exec(document.body.textContent)[1])", "sid=secret; seen=1; late=2; made=1; open=1");
 }
 
-test "a client that holds a page's request is not told of a cookie that only its place is known of, and what it gives back goes out with the browser's cookies" {
+test "a client that holds a page's request is told of the browser's cookies, and what it gives back goes out with them" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const allocator = testing.allocator;
     const site = try events.Site.start(allocator, &.{
@@ -238,7 +239,7 @@ test "a client that holds a page's request is not told of a cookie that only its
         const paused = try fixture.client.waitEvent("Fetch.requestPaused");
         defer paused.deinit();
         const headers = cdp.at(paused.value, "params.request.headers").?.object;
-        try testing.expectEqual(null, headers.get("Cookie"));
+        try testing.expectEqualStrings(expected, if (headers.get("Cookie")) |value| value.string else "none");
         // Playwright's and Puppeteer's users give back what they were told, and one more.
         var text: std.Io.Writer.Allocating = .init(allocator);
         defer text.deinit();
@@ -301,8 +302,8 @@ test "a BroadcastChannel reaches a page in another process, after what was store
         try tab.navigateIn(fixture.client, site, "/");
         try tab.expect(fixture.client, loaded ++ "(globalThis.news = new BroadcastChannel('news'), globalThis.heard = new Promise((r) => { news.onmessage = r; }), 'open'))", "open");
     }
-    try one.expect(fixture.client, "(localStorage.edition = '7', news.postMessage({ at: new Date(0), cover: new Blob(['ink'], { type: 'image/x' }) }), 'said')", "said");
-    try two.expect(fixture.client, "heard.then(async (e) => [e.origin === origin, e.data.at.getTime(), e.data.cover.type, await e.data.cover.text(), localStorage.edition].join())", "true,0,image/x,ink,7");
+    try one.expect(fixture.client, "(localStorage.edition = '7', news.postMessage({ at: new Map([['page', 3]]), cover: new Blob(['ink'], { type: 'image/x' }) }), 'said')", "said");
+    try two.expect(fixture.client, "heard.then(async (e) => [e.origin === origin, e.data.at.get('page'), e.data.cover.type, await e.data.cover.text(), localStorage.edition].join())", "true,3,image/x,ink,7");
     // The other way, from a worker of the page.
     try two.expect(fixture.client, "(new Worker(URL.createObjectURL(new Blob([\"new BroadcastChannel('news').postMessage('from a worker')\"]))), 'started')", "started");
     try one.expect(fixture.client, "heard.then((e) => e.data)", "from a worker");
@@ -457,6 +458,22 @@ test "a client's word for a permission is every page's, in whichever process, an
     // Nobody is there to be asked: the answer is the site's from then on.
     try tabs[0].expect(fixture.client, "Notification.requestPermission()", "denied");
     try tabs[1].expect(fixture.client, "new Promise((r) => { const look = () => Notification.permission === 'denied' ? r('denied') : setTimeout(look, 1); look(); })", "denied");
+}
+
+test "a page in a process of its own is told where it is, by a client's grant that it never asked about" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{.{ "/", "page", "" }});
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const tab = try Tab.open(fixture.client, allocator);
+    defer tab.deinit();
+    var buffer: [128]u8 = undefined;
+    (try send(fixture.client, "Browser.grantPermissions", try std.fmt.bufPrint(&buffer, "{{\"origin\":\"http://127.0.0.1:{d}\",\"permissions\":[\"geolocation\"]}}", .{site.listener.port()}), "")).deinit();
+    try tab.navigateIn(fixture.client, site, "/");
+    (try send(fixture.client, "Emulation.setGeolocationOverride", "{\"latitude\":10,\"longitude\":20,\"accuracy\":0}", tab.session)).deinit();
+    try tab.expect(fixture.client, loaded ++ "new Promise((r) => navigator.geolocation.getCurrentPosition((p) => r(`${p.coords.latitude} ${p.coords.longitude}`), (e) => r(e.message))))", "10 20");
 }
 
 test "pages in two processes have one Cache Storage, and what one holds goes with it" {

@@ -1296,9 +1296,9 @@ fn hold(relay: *WorkerRelay, holder: Holder, request: *const InternalRequest, ne
         .network_id = networkIdOf(relay, request, isMainScript(relay, request), &network_buffer),
     }) catch return true;
     switch (holder) {
-        .own => |e| e.session.emit(F.requestPaused, params),
-        .page => |e| e.session.emit(F.requestPaused, params),
-        .browser => |e| e.emit(F.requestPaused, params),
+        .own => |e| fetch_interception.sayPaused(e.session.link, params, network_request),
+        .page => |e| fetch_interception.sayPaused(e.session.link, params, network_request),
+        .browser => |e| fetch_interception.sayPaused(e.link, params, network_request),
     }
     return true;
 }

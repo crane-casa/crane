@@ -2018,7 +2018,8 @@ fn useCraneTestRunner(b: *std.Build, test_exe: *std.Build.Step.Compile, engine: 
     w.print("pub const dom: ?type = {s};\n", .{if (has_dom) "@import(\"dom\")" else "null"}) catch @panic("OOM");
     w.print("pub const runtime: ?type = {s};\n", .{if (has_runtime) "@import(\"runtime\")" else "null"}) catch @panic("OOM");
     const has_engine = root.import_table.get("engine") != null and engine.isLinkedInto(root);
-    w.print("/// The engine, where the executable links it.\n{s}\n", .{if (has_engine) suite_engine_line else "pub const engine: ?type = null;"}) catch @panic("OOM");
+    w.print("/// The engine, where the executable links it and its root imports it.\n{s}\n", .{if (has_engine) suite_engine_line else "pub const engine: ?type = null;"}) catch @panic("OOM");
+    w.print("/// Whether the executable links the engine, whoever imports it.\npub const links_engine = {};\n", .{engine.isLinkedInto(root)}) catch @panic("OOM");
     // Where a check of the engine's own that fails says nothing, the runner does.
     const failed_checks = if (engine.isLinkedInto(root)) engine.failedChecks(b) else null;
     w.writeAll("/// The list of the engine's checks (tools/engine_checks.zig), where it has one.\n") catch @panic("OOM");
