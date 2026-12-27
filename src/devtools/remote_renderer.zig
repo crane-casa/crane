@@ -147,8 +147,10 @@ pub const RemoteRenderer = struct {
     /// The browser context's: what its pages share is asked of it here. A reference,
     /// which outlives the channel's thread.
     profile: *browser.Profile,
-    /// The answering ends of what the page's process asks, there while the channel runs.
+    /// The answering ends of what the page's process asks, there while the channel runs: on the
+    /// channel's thread, and for another under `lines_lock` as long as `answers`.
     relays: browser.shared_state.Relays,
+    answers: bool = true,
     reader: ?platform.Thread = null,
     /// The browser ends it: whatever its process does from here on is no crash.
     ends: std.atomic.Value(bool) = .init(false),
@@ -222,6 +224,11 @@ pub const RemoteRenderer = struct {
     fn readerMain(context: ?*anyopaque) callconv(.c) void {
         const self: *RemoteRenderer = @ptrCast(@alignCast(context.?));
         self.channel.run();
+        {
+            lock(&self.lines_lock);
+            defer unlock(&self.lines_lock);
+            self.answers = false;
+        }
         self.relays.destroy();
         // Its end of the channel is closed. As a rule it is dead; one that is not - it
         // said what is no message, it does not read - is ended now.
@@ -253,6 +260,15 @@ pub const RemoteRenderer = struct {
     /// Wait until the process has gone. Never from the channel's thread.
     pub fn waitGone(self: *RemoteRenderer) void {
         self.gone.wait();
+    }
+
+    /// A client's answer to a request of the page's sets `count` cookies: it may store those
+    /// (cookiestore.CookieRelay.grant). Before the answer goes to it.
+    pub fn grantCookies(self: *RemoteRenderer, count: u32) void {
+        if (count == 0) return;
+        lock(&self.lines_lock);
+        defer unlock(&self.lines_lock);
+        if (self.answers) self.relays.cookies.grant(count);
     }
 
     /// Whether the process went without being told to.
@@ -542,7 +558,11 @@ pub const RemoteRenderer = struct {
             defer arena_state.deinit();
             const arena = arena_state.allocator();
             var object: std.json.ObjectMap = .empty;
-            for (headers) |h| events.putHeader(arena, &object, h.name, h.value) catch return;
+            for (headers) |h| {
+                // Its place in the request, where there is no cookie: it does not go out.
+                if (h.value.len == 0 and std.ascii.eqlIgnoreCase(h.name, "cookie")) continue;
+                events.putHeader(arena, &object, h.name, h.value) catch return;
+            }
             if (events.headerOf(&object, "host") == null) if (events.hostOf(url)) |host| events.putHeader(arena, &object, "Host", host) catch return;
             events.sortHeaders(&object);
             self.tellSessions(arena, watched, N.requestWillBeSentExtraInfo, .{

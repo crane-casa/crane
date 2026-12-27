@@ -2408,7 +2408,10 @@ pub const Server = struct {
         // a request that the session held, a stream - is answered there at once, where
         // the page is a process of its own (renderer_process.zig AtOnce; GitHub #691).
         if (session.kind == .page and (std.mem.eql(u8, domain, "IO") or fetch_interception.isDevtoolsThreadCommand(command.method))) {
-            if (session.target) |t| if (t.context.side.remote != null and t.pending == null and !t.crashed) return sayToPage(session, &command, .at_once, raw);
+            if (session.target) |t| if (t.context.side.remote) |remote| if (t.pending == null and !t.crashed) {
+                remote.grantCookies(fetch_domain.cookiesSetBy(arena, command.params));
+                return sayToPage(session, &command, .at_once, raw);
+            };
         }
         const devtools_side = std.mem.eql(u8, domain, "Target") or std.mem.eql(u8, domain, "Browser") or
             session.kind == .browser or session.kind == .tab or
@@ -2434,6 +2437,7 @@ pub const Server = struct {
             // wasn't found" (ruling cdpworker1-9, amended).
             if (std.mem.eql(u8, domain, "Fetch") and half.relay.kind != .dedicated) {
                 if (half.relay.remote) |remote| {
+                    remote.grantCookies(fetch_domain.cookiesSetBy(arena, command.params));
                     _ = remote.workerMessage(half, true, raw);
                     return;
                 }
