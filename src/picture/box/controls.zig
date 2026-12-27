@@ -136,30 +136,59 @@ pub fn radio(asked: *const Asked, state: State) Error!void {
     try shapes.fill(asked.to, .{ .rect = .of(box.x + by, box.y + by, side - 2 * by, side - 2 * by), .radii = @splat(.{ .x = side / 2 - by, .y = side / 2 - by }) }, .of(palette.accent));
 }
 
-/// A slider that is so far along, 0 to 1.
+/// Which way something grows in a control: along the lines that the control's box has, from where these begin (CSS Writing Modes 4 6.4, HTML 15.5.14: "Its lowest value is on the right if the
+/// direction property on this element has a computed value of 'rtl', and on the left otherwise", and at the top or the bottom where the lines go down).
+const Way = struct {
+    /// It goes down the page, or up it.
+    is_high: bool,
+    /// From the right, or from below.
+    from_end: bool,
+
+    fn of(asked: *const Asked) Way {
+        const is_rtl = asked.style.keyword(.direction) == .rtl;
+        return switch (asked.style.keyword(.writing_mode)) {
+            .horizontal_tb => .{ .is_high = false, .from_end = is_rtl },
+            .sideways_lr => .{ .is_high = true, .from_end = !is_rtl },
+            else => .{ .is_high = true, .from_end = is_rtl },
+        };
+    }
+
+    /// Of `area` what is from `from` on along it, `long`, and `off` from its near side across, `wide`.
+    fn part(self: Way, area: dl.Rect, from: f32, off: f32, long: f32, wide: f32) dl.Rect {
+        const all = if (self.is_high) area.height else area.width;
+        const at = if (self.from_end) all - from - long else from;
+        return if (self.is_high) .of(area.x + off, area.y + at, wide, long) else .of(area.x + at, area.y + off, long, wide);
+    }
+
+    fn long(self: Way, area: dl.Rect) f32 {
+        return if (self.is_high) area.height else area.width;
+    }
+
+    fn wide(self: Way, area: dl.Rect) f32 {
+        return if (self.is_high) area.width else area.height;
+    }
+};
+
+/// A slider that is so far along, 0 to 1. Of one whose look the page has taken over the thumb alone is there, which has one of its own (Chrome, Safari; Firefox draws a bar too).
 pub fn slider(asked: *const Asked, given: f64, state: State) Error!void {
     const area = (try shapes.Shapes.of(asked)).content.rect;
     if (area.width <= 0 or area.height <= 0) return;
     const palette: Palette = .of(asked, state.is_disabled);
-    const is_high = area.height > area.width;
-    const long: f32 = if (is_high) area.height else area.width;
-    const wide: f32 = if (is_high) area.width else area.height;
+    const way: Way = .of(asked);
+    const long = way.long(area);
+    const wide = way.wide(area);
     const thumb = @min(16, wide);
     const along: f32 = @floatCast(std.math.clamp(given, 0, 1) * (long - thumb));
     const track = @min(6, wide);
     const across = (wide - track) / 2;
-    const place = struct {
-        fn of(a: dl.Rect, high: bool, from: f32, off: f32, length: f32, width: f32) dl.Rect {
-            // (From below, where it stands.)
-            return if (high) .of(a.x + off, a.y + a.height - from - length, width, length) else .of(a.x + from, a.y + off, length, width);
-        }
-    }.of;
     const half = track / 2;
-    const all: shapes.Edge = .{ .rect = place(area, is_high, 0, across, long, track), .radii = @splat(.{ .x = half, .y = half }) };
-    try shapes.fill(asked.to, all, .of(palette.track));
-    try ring(asked, all, 1, palette.line.withAlpha(0.6));
-    try shapes.fill(asked.to, .{ .rect = place(area, is_high, 0, across, along + thumb / 2, track), .radii = @splat(.{ .x = half, .y = half }) }, .of(palette.accent));
-    try shapes.fill(asked.to, .{ .rect = place(area, is_high, along, (wide - thumb) / 2, thumb, thumb), .radii = @splat(.{ .x = thumb / 2, .y = thumb / 2 }) }, .of(palette.accent));
+    if (asked.is_native) {
+        const all: shapes.Edge = .{ .rect = way.part(area, 0, across, long, track), .radii = @splat(.{ .x = half, .y = half }) };
+        try shapes.fill(asked.to, all, .of(palette.track));
+        try ring(asked, all, 1, palette.line.withAlpha(0.6));
+        try shapes.fill(asked.to, .{ .rect = way.part(area, 0, across, along + thumb / 2, track), .radii = @splat(.{ .x = half, .y = half }) }, .of(palette.accent));
+    }
+    try shapes.fill(asked.to, .{ .rect = way.part(area, along, (wide - thumb) / 2, thumb, thumb), .radii = @splat(.{ .x = thumb / 2, .y = thumb / 2 }) }, .of(palette.accent));
 }
 
 /// How far something has come: 0 to 1, or null where nobody knows.
@@ -186,30 +215,28 @@ pub fn meter(asked: *const Asked, given: f64, how: enum { good, so_so, bad }) Er
 fn plainBar(asked: *const Asked, given: ?f64, share: f32, under: dl.Color, color: dl.Color) Error!void {
     const area = (try shapes.Shapes.of(asked)).content.rect;
     if (area.width <= 0 or area.height <= 0) return;
-    var part: dl.Rect = .of(area.x, area.y + area.height * (1 - share) / 2, area.width, area.height * share);
-    try asked.to.add(.fill_rect, .{ .rect = part, .paint = .of(under) });
+    const way: Way = .of(asked);
+    const wide = way.wide(area);
+    const long = way.long(area);
+    try asked.to.add(.fill_rect, .{ .rect = way.part(area, 0, wide * (1 - share) / 2, long, wide * share), .paint = .of(under) });
     const done = given orelse return;
-    const wide = part.width;
-    part.width *= @floatCast(std.math.clamp(done, 0, 1));
-    if (asked.style.keyword(.direction) == .rtl) part.x += wide - part.width;
-    try asked.to.add(.fill_rect, .{ .rect = part, .paint = .of(color) });
+    try asked.to.add(.fill_rect, .{ .rect = way.part(area, 0, wide * (1 - share) / 2, long * @as(f32, @floatCast(std.math.clamp(done, 0, 1))), wide * share), .paint = .of(color) });
 }
 
 fn bar(asked: *const Asked, given: ?f64, color: dl.Color) Error!void {
     const area = (try shapes.Shapes.of(asked)).content.rect;
     if (area.width <= 0 or area.height <= 0) return;
     const palette: Palette = .of(asked, false);
-    const high = @min(area.height, @max(4, @round(area.height / 2)));
-    const all: shapes.Edge = .{ .rect = .of(area.x, area.y + (area.height - high) / 2, area.width, high), .radii = @splat(.{ .x = high / 2, .y = high / 2 }) };
+    const way: Way = .of(asked);
+    const wide = way.wide(area);
+    const long = way.long(area);
+    const high = @min(wide, @max(4, @round(wide / 2)));
+    const all: shapes.Edge = .{ .rect = way.part(area, 0, (wide - high) / 2, long, high), .radii = @splat(.{ .x = high / 2, .y = high / 2 }) };
     try shapes.fill(asked.to, all, .of(palette.track));
     try all.clip(asked.to);
-    var part = all.rect;
     // (One that says nothing has a piece in the middle, which stands still in a picture.)
-    if (given) |share| part.width *= @floatCast(std.math.clamp(share, 0, 1)) else {
-        part.x += part.width / 3;
-        part.width /= 3;
-    }
-    try asked.to.add(.fill_rect, .{ .rect = part, .paint = .of(color) });
+    const from, const length = if (given) |share| .{ 0, long * @as(f32, @floatCast(std.math.clamp(share, 0, 1))) } else .{ long / 3, long / 3 };
+    try asked.to.add(.fill_rect, .{ .rect = way.part(area, from, (wide - high) / 2, length, high), .paint = .of(color) });
     try asked.to.pop();
     try ring(asked, all, 1, palette.line.withAlpha(0.6));
 }

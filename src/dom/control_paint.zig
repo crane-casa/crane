@@ -74,7 +74,7 @@ pub fn contents(it: *const box_picture.Asked, element: *Instance, kind: Kind) Er
     switch (kind) {
         .checkbox => if (it.is_native) try controls.checkbox(it, state),
         .radio => if (it.is_native) try controls.radio(it, .{ .is_disabled = state.is_disabled, .is_checked = state.is_checked }),
-        .range => if (it.is_native) {
+        .range => {
             const now = interfaces.HTMLInputElement.get_valueAsNumber(element) catch 50;
             const least = numberOf(element, "min") orelse 0;
             const most = numberOf(element, "max") orelse 100;
