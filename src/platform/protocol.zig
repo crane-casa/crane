@@ -3074,6 +3074,8 @@ pub const BoxToPaint = extern struct {
         edge = 7,
         /// The line between two columns of the box (`column-rule`): `box` is 0 wide in the middle of the gap, and as high as they are.
         column_rule = 8,
+        /// Whether it has an outline, which is seen when all else of its stacking context is: nothing is written, and the answer is 1 for yes.
+        has_outline = 9,
     };
 };
 

@@ -238,6 +238,7 @@ pub fn paint(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
             if (try it.throughLetters()) return 2;
         },
         .outline => try it.outline(),
+        .has_outline => return @intFromBool(style.keyword(.outline_style) != .none),
         .contents => if (control) |kind| try control_paint.contents(&it, asked.node, kind) else try contents(asked, style),
         .marker => try besideItem(asked, &it),
         .edge => try it.side(asked.what.side),

@@ -6,7 +6,7 @@
 //!
 //! WHAT HOLDS WHAT. A list has a stack of transforms, clips and layers, and a box is painted under those of the boxes around it. The order of painting is not the tree's, so for each box in it is
 //! worked out what it is to be under (`under`), and what is open is closed as far as the two are different (`open`). What is seen through one opacity or one filter comes without a break in the
-//! order, for it is a stacking context's, and so nothing of the kind is closed and opened again.
+//! order, for it is a stacking context's and the outlines in it are painted with it (`outlinesBefore`), and so nothing of the kind is closed and opened again.
 //!
 //! Nothing of this is kept: a picture is made when somebody asks for one.
 
@@ -18,6 +18,7 @@ const sorting = @import("sorting");
 const box_tree = @import("box_tree.zig");
 const control_text = @import("control_text.zig");
 const fragments = @import("fragments.zig");
+const hit_test = @import("hit_test.zig");
 const moved = @import("moved.zig");
 const page_text = @import("page_text.zig");
 const replaced = @import("replaced.zig");
@@ -48,8 +49,8 @@ pub const Painter = struct {
     corners: Corners,
     /// What the commands that come are under now, the outermost first.
     held: std.ArrayList(Held) = .empty,
-    /// Outlines come after everything (CSS UI 4 3: "above all other boxes" is allowed, and what every browser does within a stacking context).
-    outlines: std.ArrayList(Index) = .empty,
+    /// Those that are to be painted yet (`outlinesBefore`), the ones of the innermost layer last.
+    outlines: std.ArrayList(Outlined) = .empty,
     /// The fonts of the list, by the page's font that they are.
     fonts: std.AutoArrayHashMapUnmanaged(*const platform.LayoutFace, ?*const Font) = .empty,
     /// Those that have the same letters are one, by their masks' key.
@@ -66,6 +67,9 @@ pub const Painter = struct {
 
     /// A font of the list: `index`. A page's own is bolder or leans where the style says so and it has no such letters.
     const Font = struct { index: u32, file: glyphs.Font, drawing: Drawing };
+
+    /// A box with an outline, and the one whose layer it is painted in.
+    const Outlined = struct { box: Index, layer: Index };
 
     const Held = struct {
         kind: Kind,
@@ -99,15 +103,47 @@ pub const Painter = struct {
         _ = try self.ask(root, .canvas, self.canvas, .{ .whole = try self.placeOf(root) });
         const last = try self.lastCells(order);
         for (order, 0..) |index, at| {
+            try self.outlinesBefore(index);
             try self.one(index);
             // The borders that two cells share are over the backgrounds of both, and under what is in them.
             if (last.get(at)) |table| try self.tableEdges(table);
         }
-        for (self.outlines.items) |index| {
-            try self.open(try self.under(index));
-            try self.decorate(index, .outline);
-        }
+        try self.outlinesBefore(null);
         try self.close(0);
+    }
+
+    /// The outlines of what is painted in one layer (hit_test.zig `layerOf`) are over all of that, and under the layers in it whose `z-index` is not less than 0, as in Chrome, Firefox and WebKit:
+    /// what a page puts over the rest is over its outlines too. (CSS 2.2 E.2 step 10 has them over those layers.) So they are painted before `next`, a box of such a layer or behind all of this one;
+    /// null is the end of the page. The group that they are in is open still: opened once more, it would be seen through its filters twice.
+    fn outlinesBefore(self: *Painter, next: ?Index) Error!void {
+        while (self.outlines.getLastOrNull()) |last| {
+            if (next) |index| if (self.isBefore(index, last.layer)) return;
+            // (Layers are in one another, so those of one are together at the end.)
+            var from = self.outlines.items.len;
+            while (from > 0 and self.outlines.items[from - 1].layer == last.layer) from -= 1;
+            for (self.outlines.items[from..]) |outlined| {
+                try self.open(try self.under(outlined.box));
+                try self.decorate(outlined.box, .outline);
+            }
+            self.outlines.items.len = from;
+        }
+    }
+
+    /// Whether box `index` is of `layer` itself, or of one in it that is painted before what is in its flow.
+    fn isBefore(self: *const Painter, index: Index, layer: Index) bool {
+        var z: ?i32 = null;
+        var at = index;
+        while (at != layer) : (at = self.tree.get(at).parent) {
+            if (at == box_tree.none) return false;
+            if (hit_test.layerOf(self.tree, at)) |own| z = own;
+        }
+        return if (z) |own| own < 0 else true;
+    }
+
+    fn layerAround(self: *const Painter, index: Index) Index {
+        var at = index;
+        while (self.tree.get(at).parent != box_tree.none and !self.tree.get(at).style.top_layer and hit_test.layerOf(self.tree, at) == null) at = self.tree.get(at).parent;
+        return at;
     }
 
     /// The tables whose borders collapse (table_borders.zig), each by the place in `order` of the last of its cells.
@@ -175,7 +211,8 @@ pub const Painter = struct {
             try self.decorate(index, .contents);
             if (box.replaced.isControl()) try self.controlText(index);
         }
-        try self.outlines.append(self.scratch(), index);
+        const nowhere: Rect = .{};
+        if (try self.ask(index, .has_outline, nowhere, .{ .whole = nowhere }) != 0) try self.outlines.append(self.scratch(), .{ .box = index, .layer = self.layerAround(index) });
     }
 
     /// Whether the box, or one that it is in, shows its back and says that nothing is seen there.
