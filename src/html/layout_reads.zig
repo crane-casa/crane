@@ -547,7 +547,7 @@ pub fn rememberSizes(document: *runtime.Instance) void {
         const element = dom.layout_source.nodeOf(document, .{ .id = sizes.elements.keys()[at] });
         const node = if (element) |its| dom.instance_bridge.getNodeBase(its) else null;
         if (node == null or !node.?.is_connected or node.?.documentInstance() != document) {
-            sizes.elements.swapRemoveAt(at);
+            sizes.forget(at);
             continue;
         }
         if (sizes.elements.values()[at].records and isShown(element.?)) if (contentBox(element.?)) |box| if (!box.inline_box) {

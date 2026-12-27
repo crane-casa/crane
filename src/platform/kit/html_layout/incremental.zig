@@ -70,7 +70,7 @@ pub const Error = Allocator.Error || error{Whole};
 /// the styles in one in the middle of its layout: StyleEngine::
 /// UpdateStyleAndLayoutTreeForSizeContainer. Gecko lays all of it out first and then
 /// again: nsPresContext::UpdateContainerQueryStyles.)
-pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platform.LayoutSource, document: LayoutNode, rechecks: *root_mod.Rechecks, verify_numbers: bool) Error!void {
+pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platform.LayoutSource, document: LayoutNode, rechecks: *root_mod.Rechecks, verify_numbers: bool) Error!bool {
     const scratch = doc.scratch.allocator();
     const reader: source_mod.Reader = .{ .source = src, .scratch = scratch };
     // The viewport and the mode are the document part of the revision,
@@ -132,6 +132,7 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platfo
     rechecks.placed += pass.ctx.placed;
     try pass.tree.compactFragments(allocator);
     if (pass.paint_order_stale) pass.tree.invalidatePaintOrder(allocator);
+    return pass.is_another or pass.paint_order_stale or pass.ctx.placed != 0;
 }
 
 const Pass = struct {
@@ -157,6 +158,9 @@ const Pass = struct {
     /// The styles it read, until it ends.
     read: box_tree.ReadStyles = .{},
     paint_order_stale: bool = false,
+    /// Some box may be another one than before, or elsewhere: something was laid out or
+    /// made, or the pass was told of more than a style, or of one that is another to it.
+    is_another: bool = false,
     /// How many size containers what this call reads is in (`relayout`).
     level: u32 = 0,
     /// The nodes whose level of boxes this pass has generated from the
@@ -218,6 +222,13 @@ const Pass = struct {
     };
 
     fn process(self: *Pass, report: root_mod.Report) Error!void {
+        switch (report.reason) {
+            .style, .inherited, .transform => {},
+            .inserted, .removed => if (report.child.id != 0) {
+                self.is_another = true;
+            },
+            .text, .tree, .attribute, .adopted => self.is_another = true,
+        }
         if (self.leavesNone()) if (self.tree.of(report.node)) |boxed| if (!try self.stands(boxed)) return;
         switch (report.reason) {
             .text => try self.textChanged(report.node),
@@ -331,6 +342,7 @@ const Pass = struct {
         const tree = self.tree;
         const at = if (tree.get(index).isFrame()) index else tree.frameOf(index);
         if (at == none) return error.Whole;
+        self.is_another = true;
         if (builtin.mode == .debug) {
             self.rechecks.marks += 1;
             self.rechecks.marked_read += 1;
@@ -834,6 +846,8 @@ const Pass = struct {
         // select's, a details element's: the level as before.
         if (parent_box.node_kind != .element or parent_box.holdsNoBox() or parent_box.style.content_visibility_hidden or parent_box.style.base_select or parent_box.style.details)
             return self.regenerateLevel(p, true);
+        // Which legend of a fieldset is the rendered one may be another now.
+        if (parent_box.html_role == .fieldset and self.isHtml(child, "legend")) return self.regenerateLevel(p, true);
         const part = parent_box.part();
         // The parts of a table stand in it with others: beside one of nobody's, or in the line that one is on.
         if (part == .column_group or (parent_box.kind == .inline_box and self.holdsWrapper(p))) return self.regenerateLevel(p, true);
@@ -905,6 +919,9 @@ const Pass = struct {
             // level: after the last of them.
             if (reader.kind(sibling) == .element and try self.displayOf(sibling) == .contents) return self.regenerateLevel(p, true);
         }
+        // (That one is before them all, wherever it is among them.)
+        const legend = tree.legendOf(p);
+        if (legend != none and (anchor == none or anchor == legend)) return self.regenerateLevel(p, true);
         self.paint_order_stale = true;
         const last = tree.get(p).last_child;
         var builder = self.builder;
@@ -990,6 +1007,8 @@ const Pass = struct {
             return self.regenerateLevel(up, true);
         if (parent_box.kind == .inline_box and self.holdsWrapper(up)) return self.regenerateLevel(up, true);
         const box = tree.get(index);
+        // Another legend may be the rendered one of the fieldset then.
+        if (box.out_of_flow == .legend) return self.regenerateLevel(up, true);
         // Between two texts of a flex container, which are one item then; or between two
         // parts of tables, which are in one then.
         if (!box.inFlow() and parent_box.isItemContainer() and parent_box.flags.level_inline) return self.regenerateLevel(up, true);
@@ -1140,6 +1159,7 @@ const Pass = struct {
             if (builtin.mode == .debug) try self.verifyUnchanged(index);
             return false;
         }
+        self.is_another = true;
         self.rechecks.full += 1;
         // No style now: out of the flat tree, or under display: none.
         const read = (try self.builder.styleOf(node)) orelse return true;
@@ -2192,7 +2212,7 @@ const Pass = struct {
             // An item: its container is laid out again where it answers one of the
             // container's questions in another way, and else it is as it was. (Its
             // container has heard the new answers when it asks.)
-            if (tree.get(box.parent).isItemContainer()) {
+            if (tree.get(box.parent).isItemContainer() and box.out_of_flow != .legend) {
                 const container = box.parent;
                 if (try flex.answersAsBefore(&self.ctx, x)) {
                     tree.invalidateOverflow(container);

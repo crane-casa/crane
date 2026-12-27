@@ -244,10 +244,11 @@ pub const Source = struct {
         self.pictures.deinit(self.allocator);
     }
 
-    /// Whether the element of number `id`, whose style is `values`, remembers how large it is (a `contain-intrinsic-*` of it says `auto`), or did until now
-    /// (`rememberedSize`): it is laid out by more than its style.
+    /// Whether the element of number `id`, whose style is `values`, remembers how large it is (a `contain-intrinsic-*` or the `content-visibility` of it says
+    /// `auto`), or did until now (`rememberedSize`): it is laid out by more than its style.
     fn isAskedForSize(self: *Source, id: LayoutNode, values: *const ComputedStyle) bool {
-        if (saysAuto(values.get(.contain_intrinsic_width)) or saysAuto(values.get(.contain_intrinsic_height))) return true;
+        if (values.keyword(.content_visibility) == .auto) return true;
+        if (css.sizing_values.saysAuto(values.get(.contain_intrinsic_width)) or css.sizing_values.saysAuto(values.get(.contain_intrinsic_height))) return true;
         const pass = self.openPass() orelse return true;
         const sizes = pass.remembered orelse return false;
         return sizes.elements.contains(id.id);
@@ -972,11 +973,11 @@ fn kind(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutNodeKi
 }
 
 /// Whether what is in `element`, whose computed style is `computed`, has no box, as far as a layout asks for none: it is skipped
-/// (`content-visibility: hidden`), or it is what a replaced element has beside what it shows. (What a closed details skips is told by its
+/// (`content-visibility`), or it is what a replaced element has beside what it shows. (What a closed details skips is told by its
 /// children: dom.details_contents.)
 pub fn skipsContents(element: *Instance, node: *const NodeBase, computed: *const ComputedStyle) bool {
     const read: Read = .{ .style = computed };
-    if (content_visibility.contentsSkipped(element, computed)) return true;
+    if (content_visibility.skipsNow(element, computed)) return true;
     const data = element_data.ofNode(node) orelse return false;
     if (data.name.namespace == .svg) return data.name.is(.svg, "svg");
     if (data.name.is(.html, "select")) return read.keyword(.appearance) != .base_select;
@@ -1351,19 +1352,18 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     return true;
 }
 
-/// Whether a computed `contain-intrinsic-*` is `auto` and a length, or none (`containIntrinsic`).
-fn saysAuto(value: Value) bool {
-    return value == .text_values;
-}
-
 /// CSS Sizing 4 5.1 and 5.2.1, of the element that `resolved` names, whose box `out` describes: from now on it remembers how large it is on the axes whose
 /// `contain-intrinsic-size` says `auto`, and is that large on them while it skips its contents, instead of what the property has beside that word. One without
 /// a box says nothing: what it remembers stays (dom.style.remembered_sizes).
+///
+/// One whose `content-visibility` says `auto` is among them, whatever its `contain-intrinsic-size` says, and skips its contents until it is found to be relevant to
+/// the user (CSS Contain 2 4.3; html.relevant_contents). It has the containments all the same, but that of its size.
 fn rememberedSize(id: LayoutNode, resolved: Resolved, values: *const ComputedStyle, out: *LayoutStyle) std.mem.Allocator.Error!void {
     if (out.display.box == .none or out.display.box == .contents) return;
     const computed: Read = .{ .style = values };
-    const width = saysAuto(computed.get(.contain_intrinsic_width));
-    const height = saysAuto(computed.get(.contain_intrinsic_height));
+    const is_auto = resolved.pseudo == .none and computed.keyword(.content_visibility) == .auto and content_visibility.applies(resolved.node, values.display());
+    const width = is_auto or css.sizing_values.saysAuto(computed.get(.contain_intrinsic_width));
+    const height = is_auto or css.sizing_values.saysAuto(computed.get(.contain_intrinsic_height));
     const base = resolved.nodeBase() orelse return;
     const document = (if (base.documentIsLive()) base.documentInstance() else null) orelse return;
     const sizes = (if (width or height) style_engine.rememberSizes(document) else style_engine.rememberedSizes(document)) orelse return;
@@ -1376,7 +1376,13 @@ fn rememberedSize(id: LayoutNode, resolved: Resolved, values: *const ComputedSty
         .auto = if (vertical) .{ height, width } else .{ width, height },
         .records = boxed and !out.content_visibility_hidden,
         .vertical = vertical,
+        .relevance = is_auto,
     })) orelse return;
+    if (its.relevance.isSkipped()) {
+        out.content_visibility_hidden = true;
+        out.size_containment = .size;
+        its.records = false;
+    }
     if (!out.content_visibility_hidden) return;
     const said: [2]?f64 = .{ its.axes[@intFromBool(vertical)].size, its.axes[@intFromBool(!vertical)].size };
     if (width) if (said[0]) |size| {
@@ -1546,14 +1552,14 @@ fn ownDisplay(element: *Instance) enum { its_styles, foreign, fieldset } {
     return if (data.name.is(.html, "fieldset")) .fieldset else .its_styles;
 }
 
-/// HTML 15.3.12: the `display` of a fieldset acts as `inline-block` where it is an inline one, and as `flow-root` else, a part of a table too; what
-/// is in it is in a flex or a grid container where it says so (the "anonymous fieldset content box").
+/// HTML 15.3.12: the `display` of a fieldset acts as `inline-block` where it is an inline one, and as `flow-root` else, a part of a table and a list item too, which has no
+/// marker so; what is in it is in a flex or a grid container where it says so (the "anonymous fieldset content box").
 fn asFieldset(out: *LayoutStyle) void {
     const display = &out.display;
     if (display.box == .none or display.box == .contents) return;
     if (display.box == .normal and (display.inner == .flex or display.inner == .grid)) return;
     const on_a_line = display.box == .normal and display.outer == .inline_;
-    display.* = .{ .outer = if (on_a_line) .inline_ else .block, .inner = .flow_root, .list_item = display.list_item, .was_inline = display.was_inline };
+    display.* = .{ .outer = if (on_a_line) .inline_ else .block, .inner = .flow_root, .was_inline = display.was_inline };
 }
 
 /// `out`, the style of a foreignObject, as its box has it: a block, "implicitly absolutely-positioned for the purposes of CSS layout" (12.1), which holds and
@@ -1570,6 +1576,12 @@ fn asForeign(out: *LayoutStyle) void {
     out.clip_path = false;
     // (It is no size container.)
     out.size_container = false;
+}
+
+/// The contents of `element`, whose `content-visibility` says `auto`, are skipped from now on, or are there (dom.style.remembered_sizes `Relevance`).
+pub fn relevanceMoved(element: *Instance) void {
+    if (element_style.existingOf(element)) |state| state.layout.own = true;
+    changed(element, .style);
 }
 
 /// `out`, of an element on which `content-visibility: hidden` has no effect

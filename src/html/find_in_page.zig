@@ -195,9 +195,10 @@ pub const Shown = struct {
         var root = dom.instance_bridge.getNodeBase(node) orelse return null;
         while (true) {
             if (root.node_type == NodeBase.ELEMENT_NODE) {
-                const hold = (try dom.style.computedStyle(instanceOf(root) orelse return null, null)) orelse return null;
+                const element = instanceOf(root) orelse return null;
+                const hold = (try dom.style.computedStyle(element, null)) orelse return null;
                 defer hold.release();
-                if (startsBlock(hold.style.display())) break;
+                if (startsBlock(dom.style.rendered_legend.usedDisplay(element, hold.style))) break;
             }
             // (The top of a shadow tree without a block holds its text itself.)
             root = root.parent_node orelse break;
@@ -369,7 +370,7 @@ const Collector = struct {
         const hold = (try dom.style.computedStyle(instance, null)) orelse return false;
         defer hold.release();
         const style = hold.style;
-        const display = style.display();
+        const display = dom.style.rendered_legend.usedDisplay(instance, style);
         if (display.box == .none) return false;
         const is_html = std.mem.eql(u8, namespace, html_namespace);
         if (is_html) {

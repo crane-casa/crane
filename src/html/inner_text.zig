@@ -74,6 +74,8 @@ const Buffers = struct {
 
 fn renderedText(buffers: *Buffers, element: *runtime.Instance, stats: ?*Stats) !runtime.DOMString {
     const node = dom.instance_bridge.getNodeBase(element) orelse return .empty;
+    // What `content-visibility: auto` skips while nobody sees it has no text either (as below), and is rendered for all else.
+    if (dom.style.content_visibility.isInIrrelevant(element) and try dom.style.engine.isSkipped(element)) return .empty;
     // GitHub #598: a walk whose every style, and everything a style read
     // reads, is where the last one left it: nothing is prepared and no
     // reader opened. Debug builds walk again prepared, and compare.
@@ -85,8 +87,8 @@ fn renderedText(buffers: *Buffers, element: *runtime.Instance, stats: ?*Stats) !
     return .initOwned((try preparedText(buffers, element, node, stats, null)) orelse {
         // What `content-visibility: hidden` or a closed details skips is not being
         // rendered, and its text content is no text that anybody sees: it is empty in
-        // Chrome and Firefox (WPT css/css-contain/content-visibility/
-        // content-visibility-029.html; GitHub #1405).
+        // Chrome 160, Firefox 162 and Safari 27.3 (WPT css/css-contain/
+        // content-visibility/content-visibility-029.html; GitHub #1405).
         if (try dom.style.engine.isSkipped(element)) return .empty;
         return (try interfaces.Node.get_textContent(element)) orelse .empty;
     });
@@ -498,6 +500,7 @@ const Kind = enum {
     option,
     optgroup,
     select,
+    legend,
     svg,
     svg_text,
 
@@ -526,6 +529,7 @@ const html_kinds = std.StaticStringMap(Kind).initComptime(.{
     .{ "progress", .progress }, .{ "meter", .meter },       .{ "p", .p },
     .{ "br", .br },             .{ "details", .details },   .{ "option", .option },
     .{ "optgroup", .optgroup }, .{ "select", .select },     .{ "wbr", .wbr },
+    .{ "legend", .legend },
 });
 
 /// The kind of the element `node`, whose name is `name`. An object that has
@@ -575,6 +579,7 @@ inline fn htmlKind(local_name: []const u8) Kind {
             'i' => .{ .name = "iframe", .kind = .iframe },
             'o' => if (local_name[1] == 'b') .{ .name = "object", .kind = .object } else .{ .name = "option", .kind = .option },
             's' => .{ .name = "select", .kind = .select },
+            'l' => .{ .name = "legend", .kind = .legend },
             else => return .other,
         },
         7 => if (local_name[0] == 'd') .{ .name = "details", .kind = .details } else return .other,
@@ -699,9 +704,9 @@ const Style = struct {
     inline fn ofFacts(element: *runtime.Instance, facts: TextFacts) Style {
         return .{
             .facts = facts,
-            // Only content-visibility: hidden skips, and not every box's
-            // contents (CSS Contain 2 section 4).
-            .skips_contents = facts.contents_hidden and dom.style.content_visibility.applies(element, facts.display()),
+            // Only content-visibility skips, `auto` while nobody sees the element, and
+            // not every box's contents (CSS Contain 2 section 4).
+            .skips_contents = (facts.contents_hidden or (facts.contents_auto and dom.style.content_visibility.isIrrelevant(element))) and dom.style.content_visibility.applies(element, facts.display()),
         };
     }
 };
@@ -1267,11 +1272,11 @@ const Collector = struct {
     /// takes the whole chain (`enterChain`, out of line).
     inline fn enter(self: *Collector, node: *NodeBase, parent_index: ?usize, comptime reads: Reads) !void {
         const bounded = reads == .bounded;
-        const style: Style = switch (reads) {
+        var style: Style = switch (reads) {
             // GitHub #598: from its node, its instance not asked.
             .unprepared => style: {
                 const facts = self.styles.?.textFacts(node) orelse return error.NotProven;
-                break :style if (facts.contents_hidden) .ofFacts(instanceOf(node) orelse return, facts) else .{ .facts = facts };
+                break :style if (facts.contents_hidden or facts.contents_auto) .ofFacts(instanceOf(node) orelse return, facts) else .{ .facts = facts };
             },
             .bounded, .reader => style: {
                 const element = instanceOf(node) orelse return;
@@ -1283,11 +1288,17 @@ const Collector = struct {
                     Style.readWith(self.reader, element, bounded)) orelse return;
             },
         };
-        const facts = style.facts;
         // Steps 1-3: a display:none subtree has no rendered descendants.
-        if (facts.box == .none) return;
+        if (style.facts.box == .none) return;
         const data = self.elements.?.viewOf(node);
-        const kind = kindAt(node, data.name);
+        const kind = kind: {
+            const named = kindAt(node, data.name);
+            if (named != .legend) break :kind named;
+            // The rendered legend of a fieldset is a block, whatever its style says.
+            if (!style.facts.block and style.facts.box != .contents and dom.style.rendered_legend.isRendered(node)) style.facts = style.facts.blockified();
+            break :kind .other;
+        };
+        const facts = style.facts;
         if (kind == .audio and !dom.element_data.hasAttribute(data, "controls")) return;
         if (bounded) self.current_span = self.range.?.boundarySpan(node, false);
         const childless = kind.ignoresChildren();

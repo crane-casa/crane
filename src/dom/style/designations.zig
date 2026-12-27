@@ -220,6 +220,7 @@ pub fn focused(document: *Instance, was: ?*Instance, is: ?*Instance) void {
         move(document, base, .focus_visible, was, is, &hostOf);
         move(document, base, .focus_within, was, is, &aboveFocused);
     }
+    @import("html").relevant_contents.heed(document);
     if (was) |container| if (inner(container)) |its| crossed(its, its.area, null);
     if (is) |container| if (inner(container)) |its| crossed(its, null, its.area);
 }

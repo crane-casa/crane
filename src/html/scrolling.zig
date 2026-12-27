@@ -128,6 +128,8 @@ pub const Area = struct {
 /// of its page - which a box in a `position: fixed` one does not move in - and
 /// the same around the frame that the page is in, while that is of its origin.
 pub fn reveal(node: *Instance, how: Reveal) Revealed {
+    // What is around it has its contents first, where it skips them: that is where it will be.
+    @import("relevant_contents.zig").reveal(node);
     // "Let target bounding border box be the box represented by the return value
     // of invoking Element's getBoundingClientRect()", and its scroll margin
     // (CSS Scroll Snap 1 4.3 and 5.1).
@@ -156,6 +158,7 @@ fn boxOf(node: *Instance) ?Area {
 
 /// `reveal` of `area`, a part of the page where `node`, an element or a text, is in its boxes.
 pub fn revealArea(node: *Instance, area: Area, how: Reveal) void {
+    @import("relevant_contents.zig").reveal(node);
     _ = goThrough(node, area, how, .move);
 }
 

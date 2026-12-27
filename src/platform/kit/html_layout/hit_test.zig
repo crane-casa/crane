@@ -308,8 +308,8 @@ fn shifts(tree: *const Tree, frame: fragments.Frame, allocator: Allocator) Alloc
 }
 
 fn shift(tree: *const Tree, positions: *const scroll_mod.Positions, out: []platform.Point, index: Index) void {
-    // Its containing block is one of the boxes around it, which are visited.
-    const around = tree.containingBlock(index);
+    // It is one of the boxes around it, which are visited.
+    const around = tree.scrolledIn(index);
     out[index] = if (around == box_tree.none) .{} else sum(out[around], scroll_mod.positionOf(tree, positions, around));
     var it = tree.children(index);
     while (it.next()) |child| shift(tree, positions, out, child);
@@ -327,8 +327,8 @@ fn seenFrom(moved: ?[]const platform.Point, index: Index, point: platform.Point)
 /// Whether an ancestor of `index` clips what is at the point away (`scroll.
 /// shows`): each in the plane that it is in itself, and with its round corners.
 fn clipped(tree: *const Tree, corners: *Corners, at_origins: Origins, moved: ?[]const platform.Point, index: Index, points: Points) bool {
-    var at = tree.containingBlock(index);
-    while (at != box_tree.none) : (at = tree.containingBlock(at)) {
+    var at = tree.scrolledIn(index);
+    while (at != box_tree.none) : (at = tree.scrolledIn(at)) {
         const a = tree.get(at);
         if (a.parent == box_tree.none and !a.style.paint_containment) break;
         const shown = scroll_mod.shows(tree, at) orelse continue;

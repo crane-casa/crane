@@ -3086,8 +3086,9 @@ pub inline fn boxSize(browser: *BrowserPlatform, document: LayoutNode, node: Lay
 
 /// Which layout of the document a geometry read made now (`layoutBox`,
 /// `boxSize`, `clientRects`) would answer from: a number that no earlier one
-/// of its layouts had (a count, which skips 0 where it wraps), or 0 when the
-/// read would lay the document out first
+/// of its layouts had (a count, which skips 0 where it wraps), but that one
+/// with the same boxes in the same places may keep, as when the layout was
+/// told of a colour alone; or 0 when the read would lay the document out first
 /// (GitHub #59). Lays nothing out itself and reads no style. Crane keeps the
 /// number of the layout that its observers of boxes were asked by, and asks
 /// again at the end of a task that changed the document: another number, or

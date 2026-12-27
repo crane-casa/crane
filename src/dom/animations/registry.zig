@@ -114,6 +114,9 @@ const DocumentEntry = struct {
     time: ?f64 = null,
     /// 4.5.18 the pending animation event queue.
     events: std.ArrayListUnmanaged(QueuedEvent) = .empty,
+    /// Some animation has something to tell, and nobody sees its element (css_events.
+    /// `waitsToBeSeen`): the frame after its element is seen again tells it.
+    some_wait: bool = false,
 };
 
 pub const Registry = struct {
@@ -380,6 +383,13 @@ pub fn needsFrames(document: *runtime.Instance) bool {
     return false;
 }
 
+/// Something in `document` that was skipped may be seen from now on: a frame tells what
+/// its animations have to say, where some wait for that.
+pub fn mayBeSeen(document: *runtime.Instance) void {
+    const entry = (of(document.ctx) orelse return).entryFor(document) orelse return;
+    if (entry.some_wait) requestFrameFor(document);
+}
+
 // ============================================================================
 // Animation events (4.5.18)
 // ============================================================================
@@ -559,11 +569,18 @@ pub fn updateAnimationsAndSendEvents(document: *runtime.Instance, frame: update_
     @import("css_animations.zig").sweep(document);
     var snapshot = animationsTimedBy(registry, document) catch return;
     defer snapshot.deinit(registry.allocator);
+    var some_wait = false;
     for (snapshot.items) |link| {
         const instance = link.get() orelse continue;
         const animation = hooks.animationOf(instance) orelse continue;
         if (animation.documentForTiming() != document) continue;
         animation.runPendingTasks();
+        if (@import("css_events.zig").waitsToBeSeen(animation)) {
+            some_wait = true;
+            _ = animation.holdAtItsEnd(false);
+            animation.settle();
+            continue;
+        }
         animation.updateFinishedState(false, false);
         if (animation.css != null) {
             // CSS Transitions 1 section 5: a finished transition moves to
@@ -573,6 +590,7 @@ pub fn updateAnimationsAndSendEvents(document: *runtime.Instance, frame: update_
         }
         animation.timeMoved();
     }
+    if (registry.entryFor(document)) |entry| entry.some_wait = some_wait;
     // 2. Remove replaced animations for doc.
     removeReplacedAnimations(registry, document);
     // 3. Perform a microtask checkpoint.
@@ -605,16 +623,24 @@ pub fn commitPendingAnimations(document: *runtime.Instance) void {
     // `then` getter on the animation).
     var snapshot = animationsTimedBy(registry, document) catch return;
     defer snapshot.deinit(registry.allocator);
+    // (The styles are those of now: one that waited may be seen, and tells in the next frame.)
+    const waited = if (registry.entryFor(document)) |entry| entry.some_wait else false;
     for (snapshot.items) |link| {
         const instance = link.get() orelse continue;
         const animation = hooks.animationOf(instance) orelse continue;
-        if (animation.documentForTiming() != document or !animation.hasPendingTask()) continue;
+        if (animation.documentForTiming() != document) continue;
+        if (!animation.hasPendingTask()) {
+            if (waited and @import("css_events.zig").isToTell(animation)) requestFrameFor(document);
+            continue;
+        }
         animation.runPendingTasks();
         // A CSS animation or transition's phase moved with its start time:
         // its events are queued now and dispatched at the next "update
         // animations and send events" (Blink's event delegate sees the phase
         // change when the start time is set, PendingAnimations::Update).
-        if (animation.css != null) @import("css_events.zig").update(animation);
+        if (animation.css != null) if (@import("css_events.zig").waitsToBeSeen(animation)) {
+            if (registry.entryFor(document)) |entry| entry.some_wait = true;
+        } else @import("css_events.zig").update(animation);
         animation.settle();
     }
 }

@@ -228,6 +228,7 @@ pub const Collector = struct {
         const c = tree.get(child);
         tree.showAll(child);
         if (c.out_of_flow != .no) {
+            if (c.out_of_flow == .legend) return .passed;
             try self.emit(.{ .kind = .out_of_flow, .box = child });
             if (!c.out_of_flow.isFloat()) return .passed;
             inside.* = self.available;
@@ -1171,6 +1172,12 @@ const Breaker = struct {
         return box.out_of_flow.isFloat();
     }
 
+    /// How much of the line that float `index` stands beside is not the line's: nothing where its margin box has no height, as three browsers have it.
+    fn takesOfLine(self: *const Breaker, index: Index, width: f64) f64 {
+        const box = self.ctx.tree.get(index);
+        return if (box.margin[top] + box.height + box.margin[bottom] > 0) width else 0;
+    }
+
     /// How wide the float's margin box is. (`Collector` laid it out.)
     fn floatWidth(self: *const Breaker, index: Index) Allocator.Error!f64 {
         const box = self.ctx.tree.get(index);
@@ -1305,7 +1312,7 @@ const Breaker = struct {
                             if (in_word and isLastOfWord(pieces, i)) {
                                 fits = fits and x + width + edgesAfter(pieces, i) <= band_right + grain;
                             } else if (in_word) if (last_break) |at| {
-                                const beside = if (fits) width else 0;
+                                const beside = if (fits) self.takesOfLine(p.box, width) else 0;
                                 if (x + beside + restOfWord(pieces, i) > band_right + grain) {
                                     end = at + 1;
                                     break;
@@ -2135,6 +2142,12 @@ fn isPicture(tree: *const Tree, piece: *const Piece) bool {
     return piece.kind == .atomic and tree.get(piece.box).replaced == .image;
 }
 
+/// Whether `index` is a list item whose marker stands beside its first line.
+fn hasMarkerOutside(tree: *const Tree, index: Index) bool {
+    const style = tree.get(index).style;
+    return block.hasMarker(style) and style.list_style_position == .outside;
+}
+
 /// `intrinsic` of the pieces that `collector` has of `index`'s content.
 noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!block.Intrinsic {
     var out: block.Intrinsic = .{};
@@ -2264,6 +2277,12 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
             },
         }
     }
+    // (The marker of a list item stands on a line, beside a float or where something positioned was met too: nothing else is on that, and it has the indent. In an item with
+    // nothing in it at all Chrome 160 alone has it so.)
+    if (indent > 0 and collector.pieces.items.len != 0 and hasMarkerOutside(collector.ctx.tree, index)) {
+        line += indent;
+        run += indent;
+    }
     out.max = @max(out.max, line - trailing_space + floats.most);
     out.min = @max(out.min, run - run_space);
     // "the effective max-content size is floored by the min-content size" (CSS Sizing 3 2.1): an indent of less than nothing makes a line
@@ -2308,7 +2327,7 @@ noinline fn flattenOne(collector: *Collector, child: Index) Allocator.Error!enum
     const c = collector.ctx.tree.get(child);
     if (c.out_of_flow != .no) {
         if (c.out_of_flow.isFloat()) return .measured;
-        try collector.emit(.{ .kind = .out_of_flow, .box = child });
+        if (c.out_of_flow != .legend) try collector.emit(.{ .kind = .out_of_flow, .box = child });
         return .passed;
     }
     switch (c.kind) {

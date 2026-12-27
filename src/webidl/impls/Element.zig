@@ -4018,7 +4018,8 @@ pub fn call_checkVisibility(instance: *runtime.Instance, options: webidl.Opt(dic
     const has_box = if (@import("platform").capabilities.layout == .unsupported)
         dom.style.engine.isBeingRendered(instance) catch false
     else
-        @import("html").layout_reads.isShown(instance);
+        // (Of what `content-visibility: auto` skips step 5 says it.)
+        @import("html").layout_reads.isShown(instance) or @import("html").relevant_contents.areThere(instance) and (dom.style.engine.isBeingRendered(instance) catch false);
     if (!has_box) return false;
     const check_opacity = (opts.opacityProperty orelse false) or (opts.checkOpacity orelse false);
     const check_visibility = (opts.visibilityProperty orelse false) or (opts.checkVisibilityCSS orelse false);
@@ -4031,15 +4032,14 @@ pub fn call_checkVisibility(instance: *runtime.Instance, options: webidl.Opt(dic
         if (check_opacity and opacityOf(held.style) == 0) return false;
     }
     // Steps 2, 3 and 5 on its flat-tree ancestors: content-visibility:
-    // hidden; opacity 0. Step 5's "skips its contents due to
-    // content-visibility: auto" depends on relevance to the user, which
-    // needs the viewport's intersection: no ancestor is taken to skip
-    // (APPROXIMATION, GitHub #1396).
+    // hidden; opacity 0; "skips its contents due to content-visibility: auto",
+    // as the last update of the rendering found it (html.relevant_contents).
     var at = dom.style.engine.flatTreeParentElement(instance);
     while (at) |ancestor| : (at = dom.style.engine.flatTreeParentElement(ancestor)) {
         const held = (try dom.style.engine.computedStyle(ancestor, null)) orelse break;
         defer held.release();
         if (dom.style.content_visibility.contentsSkipped(ancestor, held.style)) return false;
+        if ((opts.contentVisibilityAuto orelse false) and dom.style.content_visibility.skipsNow(ancestor, held.style)) return false;
         if (check_opacity and opacityOf(held.style) == 0) return false;
     }
     // Step 6.
