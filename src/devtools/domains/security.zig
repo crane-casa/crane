@@ -79,18 +79,18 @@ pub const InsecureCertsTask = struct {
 };
 
 // ============================================================================
-// Across a renderer's crash (GH #420; page_domains.Carried)
+// What the browser keeps for the tab's next page (GH #420, #691; page_domains.Kept)
 // ============================================================================
 
 /// SecurityHandler's certificate errors setting, the browser's.
-pub const Carry = struct { ignore: ?bool = null };
+pub const Kept = struct { ignore: ?bool = null };
 
-pub fn carryOut(session: *PageSession, carry: *Carry) void {
-    carry.ignore = session.states.Security.ignore;
+pub fn keep(session: *PageSession, _: @import("std").mem.Allocator) @import("std").mem.Allocator.Error!Kept {
+    return .{ .ignore = session.states.Security.ignore };
 }
 
-pub fn carryIn(session: *PageSession, carry: *Carry) void {
-    const ignore = carry.ignore orelse return;
+pub fn restore(session: *PageSession, kept: *const Kept) void {
+    const ignore = kept.ignore orelse return;
     const b = session.browser orelse return;
     setIgnore(b, ignore) catch return;
     session.states.Security.ignore = ignore;

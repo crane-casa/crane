@@ -1565,14 +1565,8 @@ pub const Server = struct {
         // attach.txt).
         if (target.crashed) {
             // Its own state from now on is kept for the reload (GH #420): a
-            // half, not attached, with nothing carried yet.
-            const page = self.pageHalf(session, target) catch return;
-            page.carried = self.allocator.create(page_domains.Carried) catch {
-                page.discard();
-                return;
-            };
-            page.carried.?.* = .{};
-            session.page = page;
+            // half, not attached, of which nothing is kept yet.
+            session.page = self.pageHalf(session, target) catch return;
             return;
         }
         const page = self.pageHalf(session, target) catch return;
@@ -2562,8 +2556,8 @@ pub const Server = struct {
     }
 
     /// A crashed tab's command that Chrome's browser answers from what it
-    /// keeps of the tab (GH #420): the session's state the crash carried
-    /// (PageSession.carried - applied by the reload), the tab's history and
+    /// keeps of the tab (GH #420): the session's state
+    /// (PageSession.kept - taken up by the reload), the tab's history and
     /// the renderer's cookies (browser_side.CrashKeep). True when answered.
     fn answerFromKept(self: *Server, session: *targets.Session, target: *targets.Target, command: *const json_rpc.Command, raw: []const u8) bool {
         const method = command.method;
@@ -2630,21 +2624,25 @@ pub const Server = struct {
         }
         // The rest is the session's own state, kept on its page half.
         const page = session.page orelse return false;
-        const carried = page.carried orelse return false;
+        const kept = &page.kept;
         if (std.mem.eql(u8, method, E.setDeviceMetricsOverride.method)) {
             const params = params_reader.read(E.setDeviceMetricsOverride.Params, arena, command.params) catch |err| {
                 dispatch.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
                 return true;
             };
-            if (emulation_domain.keepDeviceMetrics(&carried.Emulation, params)) |refusal| {
+            var state = kept.get(.Emulation, arena) orelse emulation_domain.Kept{};
+            if (emulation_domain.keepDeviceMetrics(&state, params)) |refusal| {
                 dispatch.sendError(link, command.id, @backingInt(refusal.code), refusal.message, null);
                 return true;
             }
+            kept.set(self.allocator, .Emulation, state) catch return false;
             empty.ok(link, command.id);
             return true;
         }
         if (std.mem.eql(u8, method, E.clearDeviceMetricsOverride.method)) {
-            emulation_domain.keepNoDeviceMetrics(&carried.Emulation);
+            var state = kept.get(.Emulation, arena) orelse emulation_domain.Kept{};
+            emulation_domain.keepNoDeviceMetrics(&state);
+            kept.set(self.allocator, .Emulation, state) catch return false;
             empty.ok(link, command.id);
             return true;
         }
@@ -2653,7 +2651,9 @@ pub const Server = struct {
                 dispatch.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
                 return true;
             } else null;
-            emulation_domain.keepGeolocation(&carried.Emulation, params);
+            var state = kept.get(.Emulation, arena) orelse emulation_domain.Kept{};
+            emulation_domain.keepGeolocation(&state, params);
+            kept.set(self.allocator, .Emulation, state) catch return false;
             empty.ok(link, command.id);
             return true;
         }
@@ -2662,7 +2662,7 @@ pub const Server = struct {
                 dispatch.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
                 return true;
             };
-            carried.Security.ignore = params.ignore;
+            kept.set(self.allocator, .Security, .{ .ignore = params.ignore }) catch return false;
             empty.ok(link, command.id);
             return true;
         }
@@ -2677,10 +2677,9 @@ pub const Server = struct {
                     dispatch.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), message, null);
                     return true;
                 }
-                break :blk fetch_domain.parsePatterns(self.allocator, params.patterns) catch return false;
+                break :blk fetch_domain.parsePatterns(arena, params.patterns) catch return false;
             } else null;
-            fetch_domain.freeCarry(self.allocator, &carried.Fetch);
-            if (patterns) |p| carried.Fetch = .{ .patterns = p, .handle_auth = handleAuthOf(arena, command) };
+            kept.set(self.allocator, .Fetch, .{ .patterns = patterns, .handle_auth = enabling and handleAuthOf(arena, command) }) catch return false;
             empty.ok(link, command.id);
             return true;
         }
@@ -2744,8 +2743,8 @@ pub const Server = struct {
         // sessions attached. A session attached when the tab crashed goes on
         // in its old half, ended with the crashed Browser - whose thread is
         // done with it (reviveRenderer waited for its end, now or when
-        // another tab of it was reloaded) - with what it carried of its
-        // state (PageSession.carried: applied as it attaches); one attached
+        // another tab of it was reloaded) - with what is kept of its
+        // state (PageSession.kept: taken up as it attaches); one attached
         // since gets a new half.
         for (self.sessions.items) |s| {
             if (s.target != target) continue;

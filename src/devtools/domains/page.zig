@@ -661,6 +661,7 @@ pub fn addScriptToEvaluateOnNewDocument(session: *PageSession, params: P.addScri
     s.next_script += 1;
     var buffer: [24]u8 = undefined;
     const text = std.fmt.bufPrint(&buffer, "{d}", .{identifier}) catch unreachable;
+    session.beforeAnswer(P.addScriptToEvaluateOnNewDocument.method);
     reply.ok(.{ .identifier = text });
     if (params.runImmediately orelse false) {
         runScriptInTree(session, session.tab, identifier);
@@ -1569,57 +1570,54 @@ fn reportToPage(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
 }
 
 // ============================================================================
-// Across a renderer's crash (GH #420; page_domains.Carried)
+// What the browser keeps for the tab's next page (GH #420, #691; page_domains.Kept)
 // ============================================================================
 
-/// InspectorPageAgent's state a crashed tab's reload restores (its
-/// Restore(): enabled, the lifecycle events, the bypass of policies, the
-/// new-document scripts) and the file chooser interception PageHandler keeps in
-/// the browser.
-pub const Carry = struct {
+/// InspectorPageAgent's state: the domain and its events, what it does in the page's
+/// place, and the scripts for its new documents under the identifiers that the client
+/// was given.
+pub const Kept = struct {
     enabled: bool = false,
     lifecycle_events: bool = false,
     intercept_file_chooser: bool = false,
     intercept_file_chooser_cancel: bool = false,
     bypass_csp: bool = false,
-    /// OWNED (the session's allocator): moved from the state.
-    scripts: std.ArrayListUnmanaged(Script) = .empty,
+    scripts: []const Script = &.{},
     next_script: u64 = 1,
 };
 
-pub fn carryOut(session: *PageSession, carry: *Carry) void {
+pub fn keep(session: *PageSession, _: Allocator) Allocator.Error!Kept {
     const s = state(session);
-    carry.* = .{
+    return .{
         .enabled = s.enabled,
         .lifecycle_events = s.lifecycle_events,
         .intercept_file_chooser = s.intercept_file_chooser,
         .intercept_file_chooser_cancel = s.intercept_file_chooser_cancel,
         .bypass_csp = s.bypass_csp,
-        .scripts = s.scripts,
+        .scripts = s.scripts.items,
         .next_script = s.next_script,
     };
-    s.scripts = .empty;
 }
 
 /// The flags back, and the scripts: the session's document-start listener
 /// (`sessionStarted`) runs them in each new document from now on.
-pub fn carryIn(session: *PageSession, carry: *Carry) void {
+pub fn restore(session: *PageSession, kept: *const Kept) void {
     const s = state(session);
-    s.enabled = carry.enabled;
-    s.lifecycle_events = carry.lifecycle_events;
-    s.intercept_file_chooser = carry.intercept_file_chooser;
-    s.intercept_file_chooser_cancel = carry.intercept_file_chooser_cancel;
-    s.bypass_csp = carry.bypass_csp;
+    s.enabled = kept.enabled;
+    s.lifecycle_events = kept.lifecycle_events;
+    s.intercept_file_chooser = kept.intercept_file_chooser;
+    s.intercept_file_chooser_cancel = kept.intercept_file_chooser_cancel;
+    s.bypass_csp = kept.bypass_csp;
     countBypass(session);
-    s.next_script = carry.next_script;
+    s.next_script = kept.next_script;
     for (s.scripts.items) |script| freeScript(session.allocator, script);
-    s.scripts.deinit(session.allocator);
-    s.scripts = carry.scripts;
-    carry.scripts = .empty;
+    s.scripts.clearRetainingCapacity();
+    s.scripts.ensureTotalCapacity(session.allocator, kept.scripts.len) catch return;
+    for (kept.scripts) |script| s.scripts.appendAssumeCapacity(copyScript(session.allocator, script) catch return);
 }
 
-pub fn freeCarry(allocator: Allocator, carry: *Carry) void {
-    for (carry.scripts.items) |script| freeScript(allocator, script);
-    carry.scripts.deinit(allocator);
-    carry.* = .{};
+fn copyScript(allocator: Allocator, script: Script) Allocator.Error!Script {
+    const source = try allocator.dupe(u8, script.source);
+    errdefer allocator.free(source);
+    return .{ .identifier = script.identifier, .source = source, .world_name = if (script.world_name) |name| try allocator.dupe(u8, name) else null };
 }

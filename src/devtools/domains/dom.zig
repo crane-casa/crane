@@ -2625,24 +2625,24 @@ fn revealFirstBox(node: *runtime.Instance, arena: Allocator, how: scrolling.Reve
 }
 
 // ============================================================================
-// Across a renderer's crash (GH #420; page_domains.Carried)
+// What the browser keeps for the tab's next page (GH #420, #691; page_domains.Kept)
 // ============================================================================
 
 /// InspectorDOMAgent's state: enabled (with its whitespace mode) and the
-/// node stack traces setting. Its node ids name the crashed Browser's nodes:
+/// node stack traces setting. Its node ids name the nodes of a page that is gone:
 /// gone with them.
-pub const Carry = struct {
+pub const Kept = struct {
     enabled: bool = false,
     include_whitespace: bool = false,
     capture_node_stack_traces: bool = false,
 };
 
-pub fn carryOut(session: *PageSession, carry: *Carry) void {
+pub fn keep(session: *PageSession, _: Allocator) Allocator.Error!Kept {
     const s = &session.states.DOM;
-    carry.* = .{ .enabled = s.enabled, .include_whitespace = s.include_whitespace, .capture_node_stack_traces = s.capture_node_stack_traces };
+    return .{ .enabled = s.enabled, .include_whitespace = s.include_whitespace, .capture_node_stack_traces = s.capture_node_stack_traces };
 }
 
-pub fn carryIn(session: *PageSession, carry: *Carry) void {
-    session.states.DOM.capture_node_stack_traces = carry.capture_node_stack_traces;
-    if (carry.enabled) _ = enable(session, .{ .includeWhitespace = if (carry.include_whitespace) .all else null }) catch {};
+pub fn restore(session: *PageSession, kept: *const Kept) void {
+    session.states.DOM.capture_node_stack_traces = kept.capture_node_stack_traces;
+    if (kept.enabled) _ = enable(session, .{ .includeWhitespace = if (kept.include_whitespace) .all else null }) catch {};
 }

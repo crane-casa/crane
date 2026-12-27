@@ -287,7 +287,7 @@ pub const Storage = struct {
         document: ?DocumentRef = null,
         /// The entries: in order while fewer than `max_entries`; once full,
         /// a ring whose oldest is at `head`.
-        ring: std.ArrayList(Kept) = .empty,
+        ring: std.ArrayList(KeptEntry) = .empty,
         head: usize = 0,
         /// How many the bound dropped since the last clear.
         expired: u64 = 0,
@@ -331,7 +331,7 @@ pub const Storage = struct {
     /// Keep a copy of `entry` for `tab`'s page; when it has `max_entries`
     /// already, its oldest goes and is counted.
     pub fn add(self: *Storage, allocator: Allocator, tab: u64, entry: L.LogEntry) Allocator.Error!void {
-        var copy: Kept = try .of(allocator, entry);
+        var copy: KeptEntry = try .of(allocator, entry);
         errdefer copy.free(allocator);
         const page = self.current(tab) orelse blk: {
             try self.pages.append(allocator, .{ .tab = tab });
@@ -440,11 +440,11 @@ pub const Storage = struct {
 
 /// An entry that is kept, with all that it says in memory of its own. No entry
 /// is a worker's or has arguments; none is kept.
-const Kept = struct {
+const KeptEntry = struct {
     entry: L.LogEntry,
     memory: std.heap.ArenaAllocator.State,
 
-    fn of(allocator: Allocator, entry: L.LogEntry) Allocator.Error!Kept {
+    fn of(allocator: Allocator, entry: L.LogEntry) Allocator.Error!KeptEntry {
         var arena_state: std.heap.ArenaAllocator = .init(allocator);
         errdefer arena_state.deinit();
         const arena = arena_state.allocator();
@@ -481,7 +481,7 @@ const Kept = struct {
         return copy;
     }
 
-    fn free(self: *Kept, allocator: Allocator) void {
+    fn free(self: *KeptEntry, allocator: Allocator) void {
         self.memory.promote(allocator).deinit();
         self.* = undefined;
     }
@@ -664,40 +664,34 @@ test "parked pages are as many as the back/forward cache keeps, the oldest leavi
 }
 
 // ============================================================================
-// Across a renderer's crash (GH #420; page_domains.Carried)
+// What the browser keeps for the tab's next page (GH #420, #691; page_domains.Kept)
 // ============================================================================
 
-/// InspectorLogAgent's state: enabled, and the violation thresholds
-/// subscribed.
-pub const Carry = struct {
+/// InspectorLogAgent's state: enabled, and the violations it reports, each with its
+/// threshold.
+pub const Kept = struct {
     enabled: bool = false,
     violations: bool = false,
-    /// OWNED.
-    settings: std.ArrayListUnmanaged(Setting) = .empty,
+    settings: []const Setting = &.{},
 };
 
-pub fn carryOut(session: *PageSession, carry: *Carry) void {
+pub fn keep(session: *PageSession, _: Allocator) Allocator.Error!Kept {
     const s = &session.states.Log;
-    carry.* = .{ .enabled = s.enabled, .violations = s.violations, .settings = s.settings };
-    s.settings = .empty;
+    return .{ .enabled = s.enabled, .violations = s.violations, .settings = s.settings.items };
 }
 
-/// Enabled again - the new Browser's tab has no kept entries to replay - and
+/// Enabled again - the next page's tab has no kept entries to replay - and
 /// subscribed to the same thresholds.
-pub fn carryIn(session: *PageSession, carry: *Carry) void {
-    session.states.Log.enabled = carry.enabled;
-    if (!carry.violations) return;
+pub fn restore(session: *PageSession, kept: *const Kept) void {
+    const s = &session.states.Log;
+    s.enabled = kept.enabled;
+    if (!kept.violations) return;
     const browser = session.browser orelse return;
     const monitor = perf.Monitor.of(browser.scope) catch return;
-    session.states.Log.violations = true;
-    for (carry.settings.items) |setting| {
+    s.violations = true;
+    for (kept.settings) |setting| {
         monitor.subscribe(.{ .context = session, .tab = session.tab, .report = onViolation }, setting.violation, setting.threshold_ns) catch continue;
     }
-    session.states.Log.settings = carry.settings;
-    carry.settings = .empty;
-}
-
-pub fn freeCarry(allocator: Allocator, carry: *Carry) void {
-    carry.settings.deinit(allocator);
-    carry.* = .{};
+    s.settings.clearRetainingCapacity();
+    s.settings.appendSlice(session.allocator, kept.settings) catch {};
 }

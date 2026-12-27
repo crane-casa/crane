@@ -1160,17 +1160,17 @@ pub fn getSnapshot(session: *PageSession, params: S.getSnapshot.Params) !S.getSn
 }
 
 // ============================================================================
-// Across a renderer's crash (GH #420; page_domains.Carried)
+// What the browser keeps for the tab's next page (GH #420, #691; page_domains.Kept)
 // ============================================================================
 
 /// InspectorDOMSnapshotAgent::Restore: an enabled agent is enabled again
 /// (EnableAndReset: a new, empty origin map).
-pub const Carry = struct { enabled: bool = false };
+pub const Kept = struct { enabled: bool = false };
 
-pub fn carryOut(session: *PageSession, carry: *Carry) void {
-    carry.enabled = session.states.DOMSnapshot.enabled;
+pub fn keep(session: *PageSession, _: Allocator) Allocator.Error!Kept {
+    return .{ .enabled = session.states.DOMSnapshot.enabled };
 }
 
-pub fn carryIn(session: *PageSession, carry: *Carry) void {
-    if (carry.enabled) _ = enable(session, .{}) catch {};
+pub fn restore(session: *PageSession, kept: *const Kept) void {
+    if (kept.enabled) _ = enable(session, .{}) catch {};
 }

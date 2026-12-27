@@ -132,16 +132,16 @@ const Counts = struct {
 };
 
 // ============================================================================
-// Across a renderer's crash (GH #420; page_domains.Carried)
+// What the browser keeps for the tab's next page (GH #420, #691; page_domains.Kept)
 // ============================================================================
 
-/// Whether the domain was enabled (the agent's state, restored).
-pub const Carry = struct { enabled: bool = false };
+/// Whether the domain is enabled.
+pub const Kept = struct { enabled: bool = false };
 
-pub fn carryOut(session: *PageSession, carry: *Carry) void {
-    carry.enabled = session.states.Performance.enabled;
+pub fn keep(session: *PageSession, _: std.mem.Allocator) std.mem.Allocator.Error!Kept {
+    return .{ .enabled = session.states.Performance.enabled };
 }
 
-pub fn carryIn(session: *PageSession, carry: *Carry) void {
-    if (carry.enabled) start(session);
+pub fn restore(session: *PageSession, kept: *const Kept) void {
+    if (kept.enabled) start(session);
 }

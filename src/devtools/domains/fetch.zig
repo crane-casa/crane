@@ -481,35 +481,41 @@ test "a header's name is a token and its value has no CR, LF or NUL" {
 }
 
 // ============================================================================
-// Across a renderer's crash (GH #420; page_domains.Carried)
+// What the browser keeps for the tab's next page (GH #420, #691; page_domains.Kept)
 // ============================================================================
 
 /// FetchHandler's state, the browser's: Fetch enabled with its patterns and
 /// handleAuthRequests (a copy of the door's: fetch_interception.
-/// pageFetchCopy), enabled again on the tab's new Browser.
-pub const Carry = struct {
-    /// OWNED (the session's allocator); null: Fetch was not enabled.
-    patterns: ?[]Pattern = null,
+/// pageFetchCopy), enabled again on the tab's next page.
+pub const Kept = struct {
+    /// Null: Fetch is not enabled.
+    patterns: ?[]const Pattern = null,
     handle_auth: bool = false,
 };
 
-pub fn carryOut(session: *PageSession, carry: *Carry) void {
-    if (!session.fetch_enabled.load(.acquire)) return;
-    const side = session.side orelse return;
-    const copy = fetch_interception.pageFetchCopy(side, session, session.allocator) orelse return;
-    carry.* = .{ .patterns = copy.patterns, .handle_auth = copy.handle_auth };
+pub fn keep(session: *PageSession, arena: std.mem.Allocator) std.mem.Allocator.Error!Kept {
+    if (!session.fetch_enabled.load(.acquire)) return .{};
+    const side = session.side orelse return .{};
+    const copy = fetch_interception.pageFetchCopy(side, session, arena) orelse return .{};
+    return .{ .patterns = copy.patterns, .handle_auth = copy.handle_auth };
 }
 
-pub fn carryIn(session: *PageSession, carry: *Carry) void {
-    const patterns = carry.patterns orelse return;
-    carry.patterns = null;
-    const side = session.side orelse return freePatterns(session.allocator, patterns);
-    fetch_interception.enablePage(side, session, patterns, carry.handle_auth);
+pub fn restore(session: *PageSession, kept: *const Kept) void {
+    const given = kept.patterns orelse return;
+    const side = session.side orelse return;
+    const patterns = copyPatterns(session.allocator, given) catch return;
+    fetch_interception.enablePage(side, session, patterns, kept.handle_auth);
     session.fetch_enabled.store(true, .release);
     fetch_interception.remakeFactories(side, session.tab);
 }
 
-pub fn freeCarry(allocator: std.mem.Allocator, carry: *Carry) void {
-    if (carry.patterns) |patterns| freePatterns(allocator, patterns);
-    carry.* = .{};
+fn copyPatterns(allocator: std.mem.Allocator, given: []const Pattern) std.mem.Allocator.Error![]Pattern {
+    const copy = try allocator.alloc(Pattern, given.len);
+    var made: usize = 0;
+    errdefer freePatterns(allocator, copy[0..made]);
+    for (given, copy) |pattern, *out| {
+        out.* = .{ .url_pattern = try allocator.dupe(u8, pattern.url_pattern), .resource_type = pattern.resource_type, .stage = pattern.stage };
+        made += 1;
+    }
+    return copy;
 }

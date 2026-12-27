@@ -480,9 +480,9 @@ pub const BrowserSide = struct {
                 // (Server.rendererCrashed; GH #420): every half's link ends
                 // before the crash is posted.
                 // Each session's state as it is now, kept to restore on the
-                // tab's new Browser (PageSession.carryOut) - before anything
+                // tab's new Browser (PageSession.keepAll) - before anything
                 // of it ends.
-                for (self.sessions.items) |s| s.carryOut();
+                for (self.sessions.items) |s| s.keepAll();
                 for (self.sessions.items) |s| s.link.end();
                 const keep: ?*CrashKeep = if (self.browser) |b| CrashKeep.make(self.allocator, b) else null;
                 self.sink.post(self.sink.context, self, .{ .crashed = keep });
