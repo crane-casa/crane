@@ -8,6 +8,8 @@
 const std = @import("std");
 const platform = @import("platform");
 const root = @import("root.zig");
+const turn_mod = @import("turn.zig");
+const Turn = turn_mod.Turn;
 const test_tree = @import("test_tree.zig");
 const test_grid = @import("test_grid.zig");
 const verify = @import("verify.zig");
@@ -6251,4 +6253,113 @@ test "a fuzz round that once differed (version 33): what a moved box with no wid
 test "fuzz (version 34): fieldsets and legends in one another and in anything else: every box is where the whole layout has it (GitHub #1432)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1432);
     for (0..90) |n| try fuzzRoundWith(prng.random().int(u64), 34, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
+// ----------------------------------------------------------------------------
+// Lines that do not run as those around them (turn.zig)
+// ----------------------------------------------------------------------------
+
+/// The page of a tree as it is with all of it turned: each box's sides and sizes are the others, and its lines run so that they lie in the page as they did.
+fn turnPage(tree: *TestTree, by: Turn) void {
+    tree.viewport = by.size(tree.viewport);
+    for (tree.nodes.items) |*node| {
+        if (node.freed) continue;
+        turn_mod.turnStyle(&node.style, by.back());
+        node.style.space = 0;
+        const natural = &node.natural;
+        if (by.crosses) {
+            std.mem.swap(f64, &natural.width, &natural.height);
+            std.mem.swap(bool, &natural.has_width, &natural.has_height);
+            if (natural.ratio > 0) natural.ratio = 1 / natural.ratio;
+        }
+    }
+}
+
+/// A random page of `version`, some of whose elements have lines of the second of `modes` and all others of the first.
+fn turnedFixture(seed: u64, version: u8, modes: [2]LayoutStyle.WritingMode) !Fixture {
+    var prng = std.Random.DefaultPrng.init(seed);
+    const rand = prng.random();
+    var f = try Fixture.init();
+    errdefer f.deinit();
+    f.tree.draws = false;
+    _, const body = try test_tree.page(&f.tree);
+    var fuzz: Fuzz = .{ .f = &f, .rand = rand, .body = body, .version = version };
+    defer fuzz.deinit();
+    try fuzz.build(8 + rand.uintLessThan(usize, 25));
+    // Matrices and the sizes of containers are the page's own, whichever way it lies.
+    for (f.tree.nodes.items) |*node| {
+        node.of_container = null;
+        node.style.size_container = false;
+        node.style.transformed = false;
+        node.style.clip_path = false;
+        node.corners = null;
+        node.style.writing_mode = modes[0];
+        // (A drawing knows nothing of lines.)
+        if (node.namespace == .svg) node.style.display = .{ .box = .none };
+    }
+    try chooseModes(&f.tree, rand, TestTree.document.id, modes[0], modes);
+    return f;
+}
+
+/// What is in `id` has the lines of that, or some others.
+fn chooseModes(tree: *TestTree, rand: std.Random, id: u64, around: LayoutStyle.WritingMode, modes: [2]LayoutStyle.WritingMode) !void {
+    for (tree.at(id).children.items) |child| {
+        const node = tree.at(child);
+        const is_page = node.kind == .element and (std.mem.eql(u8, node.name, "html") or std.mem.eql(u8, node.name, "body"));
+        const own = if (!is_page and rand.uintLessThan(u8, 5) == 0) modes[rand.uintLessThan(usize, 2)] else around;
+        node.style.writing_mode = own;
+        try chooseModes(tree, rand, child, own, modes);
+    }
+}
+
+/// Each box of a page is where the page has it that is the same one turned.
+fn expectTurned(seed: u64, version: u8, modes: [2]LayoutStyle.WritingMode, by: Turn) !void {
+    var straight = try turnedFixture(seed, version, modes);
+    defer straight.deinit();
+    var other = try turnedFixture(seed, version, modes);
+    defer other.deinit();
+    turnPage(&other.tree, by);
+    try straight.start();
+    try other.start();
+    const window = straight.tree.viewport;
+    for (straight.tree.nodes.items, 1..) |*node, id| {
+        if (node.freed or node.kind == .document) continue;
+        const rects = try straight.layout.clientRects(TestTree.document, .{ .id = id }, testing.allocator);
+        defer testing.allocator.free(rects);
+        const turned = try other.layout.clientRects(TestTree.document, .{ .id = id }, testing.allocator);
+        defer testing.allocator.free(turned);
+        const differs = rects.len != turned.len or for (rects, turned) |*one, *is| {
+            const want = by.rectIn(one.*, window);
+            if (@abs(want.x - is.x) > 1e-6 or @abs(want.y - is.y) > 1e-6 or @abs(want.width - is.width) > 1e-6 or @abs(want.height - is.height) > 1e-6) break true;
+        } else false;
+        const own = straight.layout.layoutBox(TestTree.document, .{ .id = id });
+        const its = other.layout.layoutBox(TestTree.document, .{ .id = id });
+        const scrolls_else = if (own) |a| (if (its) |b| other_scroll: {
+            const size = by.size(.{ .width = a.scroll_width, .height = a.scroll_height });
+            const client = by.rectIn(a.client, .{ .width = a.offset.width, .height = a.offset.height });
+            break :other_scroll @abs(size.width - b.scroll_width) > 1e-6 or @abs(size.height - b.scroll_height) > 1e-6 or
+                @abs(client.x - b.client.x) > 1e-6 or @abs(client.y - b.client.y) > 1e-6 or @abs(client.width - b.client.width) > 1e-6 or @abs(client.height - b.client.height) > 1e-6;
+        } else true) else its != null;
+        if (!differs and !scrolls_else) continue;
+        straight.dump(TestTree.document.id, 0);
+        std.debug.print("INCREMENTAL BOXES\n", .{});
+        dumpBoxes(&straight.doc().tree, straight.doc().tree.root, 0);
+        std.debug.print("WHOLE BOXES\n", .{});
+        dumpBoxes(&other.doc().tree, other.doc().tree.root, 0);
+        std.debug.print("node {d} is at {any} on the page, and at {any} on the turned one; its box {any} and {any}\n", .{ id, rects, turned, own, its });
+        std.debug.print("fuzz round seed 0x{x}, version {d}, turned {t} {t} {d}\n", .{ seed, version, modes[0], modes[1], @as(u8, @bitCast(by)) });
+        return error.TestUnexpectedResult;
+    }
+}
+
+const turned_versions = [_]u8{ 14, 21, 26, 27, 28, 30, 31, 32, 34, 37 };
+
+test "a page that is turned is laid out as the page is: horizontal lines and those of `sideways-rl` as those of `sideways-lr` and horizontal ones (GitHub #1431)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1431);
+    for (turned_versions) |version| for (0..6) |_| try expectTurned(prng.random().int(u64), version, .{ .horizontal_tb, .sideways_rl }, .of(.sideways_lr));
+}
+
+test "a page that is seen in a mirror is laid out as the page is: vertical lines from the left as those from the right, and those as these (GitHub #1431)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x51431);
+    for (turned_versions) |version| for (0..6) |_| try expectTurned(prng.random().int(u64), version, .{ .vertical_lr, .vertical_rl }, .{ .from_right = true });
 }

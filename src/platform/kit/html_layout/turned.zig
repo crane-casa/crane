@@ -29,7 +29,8 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
     const known = level.child_available.height;
     // (One that is as wide as its contents has no width that a part of it could be of.)
     const by_contents = tree.get(index).flags.shrink and std.math.isNan(block.givenTo(tree, index).width);
-    _ = try tree.keepItem(ctx.allocator, own);
+    // (What is asked of its contents before it is laid out is asked of them as they will be: `block.heightOf`.)
+    (try tree.keepItem(ctx.allocator, own)).offered = if (turn.crosses and !by_contents) .{ .height = width, .definite = true } else .{ .by_contents = true };
     if (turn.crosses) {
         const line = known orelse level.usedHeight(ctx, index, available, try lineWithin(ctx, index, own, available.height, available.width));
         tree.itemOf(own).?.offered = .{ .width = line, .height = width, .definite = !by_contents };
@@ -51,8 +52,11 @@ pub noinline fn widths(ctx: *block.Context, index: Index) Allocator.Error!block.
     const tree = ctx.tree;
     const own = tree.turnedIn(index);
     const turn = tree.turnOf(own);
-    _ = try tree.keepItem(ctx.allocator, own);
+    const record = try tree.keepItem(ctx.allocator, own);
     if (!turn.crosses) return block.intrinsicContent(ctx, own);
+    const offered = record.offered;
+    record.offered = .{ .by_contents = true };
+    defer tree.itemOf(own).?.offered = offered;
     const before = .{ ctx.known, ctx.placing, ctx.beside, ctx.across };
     defer ctx.known, ctx.placing, ctx.beside, ctx.across = before;
     const style = tree.get(index).style;
