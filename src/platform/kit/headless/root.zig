@@ -154,6 +154,13 @@ pub fn textRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNo
     return allocator.alloc(platform.Rect, 0);
 }
 
+pub fn displayList(browser: *BrowserPlatform, document: LayoutNode, canvas: platform.Rect, to: *platform.display_list.Builder) Error!bool {
+    _ = browser;
+    _ = document;
+    _ = canvas;
+    _ = to;
+    return false;
+}
 pub fn textBoxes(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: std.mem.Allocator) Error![]platform.TextBox {
     _ = .{ browser, document, node };
     return allocator.alloc(platform.TextBox, 0);
@@ -441,6 +448,11 @@ pub fn encodeImage(allocator: std.mem.Allocator, mime: Str, source: platform.Enc
 /// No font decodes: every web font fails to load (CSS Font Loading 2.2 step
 /// 5.2), and no face has metrics.
 pub fn decodeFont(allocator: std.mem.Allocator, bytes: Bytes, postscript_name: Str, limits: platform.FontLimits) platform.FontError!platform.DecodedFont {
+    _ = .{ allocator, bytes, postscript_name, limits };
+    return error.NotSupported;
+}
+
+pub fn openTypeFont(allocator: std.mem.Allocator, bytes: Bytes, postscript_name: Str, limits: platform.FontLimits) platform.FontError!Bytes {
     _ = .{ allocator, bytes, postscript_name, limits };
     return error.NotSupported;
 }

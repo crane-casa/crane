@@ -76,10 +76,19 @@ pub const LoadedFont = struct {
     refs: usize = 1,
     metrics: platform.FontMetrics,
     letters: ?*platform.FontLetters,
+    /// The bytes that it was read from, and which face of them, OWNED: what a picture of the page draws its letters from.
+    file: []const u8,
+    name: []const u8,
+    /// Those as one face of OpenType, once a picture asked for it (`fileOf`).
+    open_type: ?[]const u8 = null,
 
-    fn make(allocator: Allocator, decoded: *platform.DecodedFont) Allocator.Error!*LoadedFont {
+    fn make(allocator: Allocator, decoded: *platform.DecodedFont, bytes: []const u8, name: []const u8) Allocator.Error!*LoadedFont {
+        const file = try allocator.dupe(u8, bytes);
+        errdefer allocator.free(file);
+        const own_name = try allocator.dupe(u8, name);
+        errdefer allocator.free(own_name);
         const self = try allocator.create(LoadedFont);
-        self.* = .{ .allocator = allocator, .metrics = decoded.metrics, .letters = decoded.takeLetters() };
+        self.* = .{ .allocator = allocator, .metrics = decoded.metrics, .letters = decoded.takeLetters(), .file = file, .name = own_name };
         return self;
     }
 
@@ -92,6 +101,9 @@ pub const LoadedFont = struct {
         self.refs -= 1;
         if (self.refs != 0) return;
         if (self.letters) |letters| letters.deinit();
+        if (self.open_type) |data| self.allocator.free(data);
+        self.allocator.free(self.file);
+        self.allocator.free(self.name);
         self.allocator.destroy(self);
     }
 
@@ -99,6 +111,16 @@ pub const LoadedFont = struct {
         return if (font) |its| its.retain() else null;
     }
 };
+
+/// `font`'s file, for who draws its letters (LayoutSource.fontFile); it stands as long as the font does.
+pub fn fileOf(font: *LoadedFont, out: *platform.FontFile) bool {
+    if (platform.capabilities.font_decoding == .unsupported) return false;
+    if (font.open_type == null) {
+        font.open_type = (platform.openTypeFont(font.allocator, .from(font.file), .from(font.name), font_limits) catch return false).slice();
+    }
+    out.* = .{ .data = font.open_type.?, .key = std.hash.Wyhash.hash(font.name.len, font.file) | 1 << 63 };
+    return true;
+}
 
 /// Shared state reached only through the FontFace owner's hook. Its owner
 /// pointer is a back link; loading owns an explicit pending-activity hold.
@@ -409,7 +431,7 @@ fn readFontData(allocator: Allocator, bytes: []const u8, fragment: []const u8, f
             else => return .invalid,
         };
         defer decoded.deinit(allocator);
-        font.* = try LoadedFont.make(allocator, &decoded);
+        font.* = try LoadedFont.make(allocator, &decoded, bytes, fragment);
         // Row131 Q21 / protocol.zig decodeFont: a successful face-0
         // fallback validates even when the requested name did not match.
         return .valid;

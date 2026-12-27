@@ -386,7 +386,7 @@ fn countsAround(element: *runtime.Instance) ?*dom.refcount.DocumentCounts {
 /// caret that its user moved is in view before the second is answered
 /// (caret_view.zig); the first is asked by the styles of a frame too, while they
 /// are made.
-const Asks = enum { size, place };
+pub const Asks = enum { size, place };
 
 /// The Browser and the document `node` is laid out in: a connected node of
 /// the document its Window shows.
@@ -414,7 +414,7 @@ fn laidOutNode(base: *const dom.NodeBase, comptime asks: Asks) ?LaidOut {
 /// removed, or shows another) has no browsing context any more, though its
 /// Window still has it: Blink's Document::Shutdown detaches its layout tree,
 /// and Gecko's presentation shell goes with the frame.
-fn shownDocument(document: *runtime.Instance, comptime asks: Asks) ?*platform.BrowserPlatform {
+pub fn shownDocument(document: *runtime.Instance, comptime asks: Asks) ?*platform.BrowserPlatform {
     if ((dom.document_state.ofBase(dom.node_base.ofState(document.state)) orelse return null).destroyed) return null;
     const browser = platform_state.of(document.ctx) orelse return null;
     const window = dom.global_settings.liveGlobalOf(document.ctx) orelse return null;

@@ -37,6 +37,7 @@ const interfaces = @import("interfaces");
 const css = @import("css");
 const NodeBase = @import("node_base.zig").NodeBase;
 const details_contents = @import("details_contents.zig");
+const box_paint = @import("box_paint.zig");
 const bridge = @import("instance_bridge.zig");
 const a11y = @import("accessibility.zig");
 const shown_text = @import("shown_text.zig");
@@ -47,6 +48,7 @@ const slots = @import("slot_helpers.zig");
 const retarget = @import("retarget.zig");
 const style_engine = @import("style/engine.zig");
 const layout_fonts = @import("style/layout_fonts.zig");
+const font_loading = @import("style/font_loading.zig");
 const style_hooks = @import("style/hooks.zig");
 const content_visibility = @import("style/content_visibility.zig");
 const element_style = @import("style/element_style.zig");
@@ -192,6 +194,8 @@ pub const Source = struct {
     /// Browser's reads: what a test reads to see that an element that
     /// cannot be an editing host's root asks none (GitHub #637).
     read_write_tests: u64 = 0,
+    /// A picture is made (box_paint.zig), and this is its.
+    picturing: ?*box_paint.Picturing = null,
 
     /// The source of `scope`'s Browser. Its heap may not exist yet - the
     /// platform state is made as the Browser starts, the heap with its first
@@ -233,6 +237,13 @@ pub const Source = struct {
         // [ruling lazy635-36].
         if (base.documentKey() != pass.document_key) return null;
         return resolved;
+    }
+
+    /// The element that `element` is in, in the flat tree; null for the root.
+    pub fn elementAround(self: *Source, element: *Instance) ?*Instance {
+        const around = self.resolveRead(parentOf(self, idOf(element, .none))) orelse return null;
+        const base = around.nodeBase() orelse return null;
+        return if (base.node_type == NodeBase.ELEMENT_NODE) around.node else null;
     }
 
     pub fn deinit(self: *Source) void {
@@ -392,6 +403,9 @@ pub const Source = struct {
             .corners = boxCorners,
             .clipPathAt = clipPathAt,
             .foreignObjects = foreignObjects,
+            .paint = paintBox,
+            .textLook = textLook,
+            .fontFile = fontFile,
         };
     }
 };
@@ -1569,6 +1583,37 @@ fn boxCorners(context: ?*anyopaque, id: LayoutNode, width: f64, height: f64, out
     }) orelse return false;
     out.* = .{ .radii = used.radii, .shapes = used.shapes };
     return true;
+}
+
+/// What is seen of `id`'s box (LayoutSource.paint).
+fn paintBox(context: ?*anyopaque, id: LayoutNode, what: *const platform.BoxToPaint, to: *platform.display_list.Builder) callconv(.c) i32 {
+    const source = sourceOf(context);
+    const picturing = source.picturing orelse return 0;
+    const resolved = source.resolveRead(id) orelse return 0;
+    const pseudo = if (resolved.pseudo == .none) null else pseudoName(resolved.pseudo);
+    const held = ((if (pseudo == null) source.heldStyleOf(id, resolved.node) else source.readStyleOf(resolved.node, pseudo)) catch return -1) orelse return 0;
+    defer held.release();
+    var arena: std.heap.ArenaAllocator = .init(source.allocator);
+    defer arena.deinit();
+    const opened = box_paint.paint(&.{ .source = source, .picturing = picturing, .node = resolved.node, .pseudo = pseudo, .what = what, .to = to, .scratch = arena.allocator() }, held.style) catch return -1;
+    return @intCast(opened);
+}
+
+/// How the letters look of the text `id` (LayoutSource.textLook).
+fn textLook(context: ?*anyopaque, id: LayoutNode, out: *platform.TextLook) callconv(.c) bool {
+    const source = sourceOf(context);
+    const picturing = source.picturing orelse return false;
+    const resolved = source.resolveRead(id) orelse return false;
+    const base = resolved.nodeBase() orelse return false;
+    const element = if (base.node_type == NodeBase.ELEMENT_NODE) resolved.node else source.elementAround(resolved.node) orelse return false;
+    var arena: std.heap.ArenaAllocator = .init(source.allocator);
+    defer arena.deinit();
+    return box_paint.textLook(source, picturing, arena.allocator(), element, if (resolved.pseudo == .none) null else pseudoName(resolved.pseudo), out) catch false;
+}
+
+/// The file of a page's font (LayoutSource.fontFile): layout_fonts.zig has the font's address in its faces.
+fn fontFile(_: ?*anyopaque, font: *const anyopaque, out: *platform.FontFile) callconv(.c) bool {
+    return font_loading.fileOf(@ptrCast(@alignCast(@constCast(font))), out);
 }
 
 /// The foreignObject elements that the drawing of an svg element shows (LayoutSource.foreignObjects; SVG 2 12.1, GitHub #1117), and of a document whether it

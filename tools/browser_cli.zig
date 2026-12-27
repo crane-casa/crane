@@ -265,6 +265,8 @@ pub const Options = struct {
     /// headless `--dump-dom` (html), in the order given.
     html_dump: [max_dump_formats]DumpFormat = undefined,
     html_dump_count: usize = 0,
+    /// `--screenshot=<file>`: a picture of what the window shows, as a PNG file (GitHub #717).
+    screenshot: ?[]const u8 = null,
     /// `--html-dump-selector=<css>`: dump only the first element it matches.
     html_dump_selector: ?[]const u8 = null,
     /// `--html-dump-max-bytes=<n>`: a soft cap on each dump.
@@ -310,7 +312,7 @@ pub const Options = struct {
 
     /// Whether a dump is asked for: the run is `runDump`'s.
     pub fn dumping(self: *const Options) bool {
-        return self.html_dump_count > 0;
+        return self.html_dump_count > 0 or self.screenshot != null;
     }
 
     /// The formats asked for, in order.
@@ -1198,6 +1200,10 @@ fn takeDumpFlag(args: []const []const u8, index: *usize, options: *Options, bad:
             const format = std.meta.stringToEnum(DumpFormat, std.mem.trim(u8, name, " ")) orelse return error.InvalidHtmlDump;
             try addDumpFormat(options, format);
         }
+        return true;
+    }
+    if (try takeFlagValue(args, index, "--screenshot")) |value| {
+        options.screenshot = value;
         return true;
     }
     if (try takeFlagValue(args, index, "--html-dump-selector")) |value| {
@@ -2151,6 +2157,12 @@ pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Optio
             code = 1;
             try err_out.print("{s}: {s}: HTTP status {d}\n", .{ program, page.requested, status });
         }
+        if (options.screenshot) |path| if (page == &pages[0]) {
+            writePicture(allocator, browser, tab, path) catch |err| {
+                try err_out.print("{s}: --screenshot={s}: {t}\n", .{ program, path, err });
+                code = 1;
+            };
+        };
         if (options.json) {
             if (!try writeJsonPage(allocator, browser, out, err_out, program, &options, page, status)) code = 1;
             continue;
@@ -2175,6 +2187,13 @@ pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Optio
     try out.flush();
     try err_out.flush();
     return code;
+}
+
+/// What `tab` shows, as the PNG file `path`.
+fn writePicture(allocator: std.mem.Allocator, browser: *Browser, tab: u64, path: []const u8) !void {
+    const file = try browser_mod.page_picture.ofTraversable(browser, tab, allocator, .{});
+    defer allocator.free(file);
+    try platform.writeFileAtomic(.from(path), .from(file));
 }
 
 /// Whether `mime_type` (a Content-Type value) is text/markdown: its

@@ -42,6 +42,13 @@ pub fn decodeFont(allocator: std.mem.Allocator, data: platform.Bytes, postscript
     return decoded.font;
 }
 
+/// The protocol's openTypeFont.
+pub fn openTypeFont(allocator: std.mem.Allocator, data: platform.Bytes, postscript_name: platform.Str, limits: platform.FontLimits) FontError!platform.Bytes {
+    var decoded = try decode(allocator, data.slice(), postscript_name.slice(), limits, .{ .standalone = true });
+    decoded.font.deinit(allocator);
+    return .from(decoded.standalone.?);
+}
+
 pub const Options = struct {
     /// Also return the chosen face as a standalone sfnt (darwin hands it to
     /// CoreText).

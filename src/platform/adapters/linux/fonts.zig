@@ -42,6 +42,7 @@ const sfnt = @import("kit_sfnt");
 const posix = @import("kit_posix");
 
 pub const decodeFont = sfnt.decodeFont;
+pub const openTypeFont = sfnt.openTypeFont;
 
 // ---------------------------------------------------------------------------
 // fontconfig, loaded at run time (fontconfig.h; every call is a function
