@@ -1206,13 +1206,20 @@ const Collector = struct {
         if (frame.flags.context_break) try self.emitForRange(bounded, .{ .context_break = frame.flags.word_boundary });
     }
 
+    /// The style of the legend `node`: the rendered one of a fieldset is a block, whatever `style` says.
+    noinline fn legendStyle(node: *NodeBase, style: Style) Style {
+        var shown = style;
+        if (!style.facts.block and style.facts.box != .contents and dom.style.rendered_legend.isRendered(node)) shown.facts = style.facts.blockified();
+        return shown;
+    }
+
     /// An element of the walk: its style read, its frame made and, for the
     /// ordinary element, its edges emitted here (GitHub #669 B2: inline in
     /// the walk's loop, where nearly every element ends); every other one
     /// takes the whole chain (`enterChain`, out of line).
     inline fn enter(self: *Collector, node: *NodeBase, parent_index: ?usize, comptime reads: Reads) !void {
         const bounded = reads == .bounded;
-        var style: Style = switch (reads) {
+        const read: Style = switch (reads) {
             // GitHub #598: from its node, its instance not asked.
             .unprepared => style: {
                 const facts = self.styles.?.textFacts(node) orelse return error.NotProven;
@@ -1229,15 +1236,11 @@ const Collector = struct {
             },
         };
         // Steps 1-3: a display:none subtree has no rendered descendants.
-        if (style.facts.box == .none) return;
+        if (read.facts.box == .none) return;
         const data = self.elements.?.viewOf(node);
-        const kind = kind: {
-            const named = kindAt(node, data.name);
-            if (named != .legend) break :kind named;
-            // The rendered legend of a fieldset is a block, whatever its style says.
-            if (!style.facts.block and style.facts.box != .contents and dom.style.rendered_legend.isRendered(node)) style.facts = style.facts.blockified();
-            break :kind .other;
-        };
+        const named = kindAt(node, data.name);
+        const kind: Kind = if (named == .legend) .other else named;
+        const style = if (named == .legend) legendStyle(node, read) else read;
         const facts = style.facts;
         if (kind == .audio and !dom.element_data.hasAttribute(data, "controls")) return;
         if (bounded) self.current_span = self.range.?.boundarySpan(node, false);
