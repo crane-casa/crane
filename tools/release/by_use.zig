@@ -918,7 +918,10 @@ test "the linker's script names the bits that a mark sets" {
         for (std.enums.values(Use)) |use| {
             try lines.print(arena, "  .{s}.{t} : {{ INPUT_SECTION_FLAGS(", .{ kind, use });
             for (Use.bits, 0..) |bit, i| try lines.print(arena, "{s}{s}0x{x}", .{ if (i == 0) "" else " & ", if (use.flags() >> bit & 1 == 1) "" else "!", @as(u64, 1) << bit });
-            try lines.print(arena, ") *(.{0s} .{0s}.*) }}\n", .{kind});
+            // What the compiler and the C library add to a program at its link
+            // runs in every one, and no file of it is marked.
+            const added = if (use == .start and std.mem.eql(u8, kind, "text")) " *compiler_rt*(.text .text.*) *crt1.o(.text)" else "";
+            try lines.print(arena, ") *(.{0s} .{0s}.*){1s} }}\n", .{ kind, added });
             try testing.expectEqual(use, Use.of(use.flags() | elf.SHF_ALLOC | elf.SHF_EXECINSTR).?);
         }
         try lines.print(arena, "}}\nINSERT BEFORE .{s};\n", .{kind});

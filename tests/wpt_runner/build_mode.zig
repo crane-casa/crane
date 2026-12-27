@@ -180,6 +180,10 @@ pub const LinkedCLibrary = struct {
     /// What the build's modes say it must be compiled with.
     want_optimize: Mode,
     want_sanitize_c: ?std.zig.SanitizeC,
+    /// Whether each of its functions and constants has a section of its own, and
+    /// whether each must have one (kit_build.zig `inPieces`).
+    in_pieces: bool = false,
+    want_in_pieces: bool = false,
 };
 
 /// Whether one build links Zig's UBSan runtime, as build.zig finds it
@@ -1309,6 +1313,21 @@ test "the C-library check names generation 214's build: one mbedTLS and zlib for
             "mbedtls is one artifact that wpt_runner (ReleaseSafe, sanitize_c trap) and wpt_runner_bug_finding (ReleaseSafe, sanitize_c full) both link: a dependency instance shared by two graphs\n",
         w.buffered(),
     );
+}
+
+test "the C-library check names a library that a link can only take whole where it has to be in pieces" {
+    const release = releaseCrane(.safe).modes;
+    var whole = linkedForTest("crane", "sqlite3", 1, .ReleaseSafe, .trap, release);
+    whole.want_in_pieces = true;
+    var in_pieces = linkedForTest("crane", "mbedtls", 2, .ReleaseSafe, .trap, release);
+    in_pieces.want_in_pieces = true;
+    in_pieces.in_pieces = true;
+    // Nobody asks it of this one.
+    const unasked = linkedForTest("crane", "brotlidec", 3, .ReleaseSafe, .trap, release);
+    var buf: [1024]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try testing.expectEqual(@as(usize, 1), try checkCLibraries(&w, &.{ whole, in_pieces, unasked }, &.{}));
+    try testing.expectEqualStrings("crane: the functions and constants of sqlite3 have no sections of their own, so its link keeps those that nothing uses and puts none of them in front\n", w.buffered());
 }
 
 test "the C-library check names a mode mismatch, and a runner that claims .full over the shared graph's .trap" {
