@@ -17,6 +17,8 @@
 //!                                         (whole: all three, of a small answer)
 //!   decided, where the head said that
 //!     its store waits for it
+//!   told, where the head said that
+//!     DevTools waits for it
 //!
 //! A WebSocket's messages are in `Socket`: the same, with frames both ways.
 //!
@@ -57,6 +59,9 @@ pub const FromPage = union(enum) {
     /// HTTP fetch has let the response through, or not, whose store waits for that
     /// (`Head.held_store`).
     decided: struct { id: Id, keep: bool },
+    /// The answer that asks for a password (`Head.untold`) is the page's, and DevTools hears of
+    /// it; or a client has given one, and it is nobody's.
+    told: struct { id: Id, is_told: bool },
     /// What a CORS preflight of `origin` to `url` allowed is forgotten: the request that it
     /// was for has failed (main fetch 12).
     forget_preflight: struct { partition: []const u8, origin: []const u8, url: []const u8 },
@@ -274,6 +279,7 @@ pub const Head = struct {
     address_space: ?@import("address_space.zig").AddressSpace,
     cache_state: @FieldType(NetworkResponse, "cache_state"),
     held_store: Id,
+    untold: Id,
     asked_by_proxy: u32,
     dns_lookup_time_ms: f64,
     connect_time_ms: f64,
@@ -352,6 +358,7 @@ test "a response's head crosses whole, and nothing of it is lost when memory end
         .address_space = .loopback,
         .cache_state = .validated,
         .held_store = 7,
+        .untold = 9,
         .asked_by_proxy = 2,
         .connection_reused = true,
         .queue_wait_ms = 0.25,

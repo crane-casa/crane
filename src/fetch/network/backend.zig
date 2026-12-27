@@ -243,7 +243,14 @@ pub const NetworkRequest = struct {
     watched: ?Watched = null,
 
     /// Whose it is, for whoever watches: numbers that nothing between here and there reads.
-    pub const Watched = struct { request: u64, tab: u64, worker: u64 };
+    pub const Watched = struct {
+        request: u64,
+        tab: u64,
+        worker: u64,
+        /// It goes again with the password that a client gave: whoever watches has heard of it
+        /// as it went the first time (FetchJob.requestSentAgain), and hears its answer alone.
+        is_again: bool = false,
+    };
 
     pub const PasswordAsk = struct {
         /// The network partition key.
@@ -364,6 +371,10 @@ pub const NetworkResponse = struct {
     /// The transfer whose response that process stores once it hears that HTTP fetch has
     /// let it through (NetworkChannel.decideStore). 0: none.
     held_store: u64 = 0,
+    /// Whoever watches (`NetworkRequest.watched`) has not heard of this answer yet, which asks for a
+    /// password: he does once the page's process says that nobody gives one
+    /// (NetworkChannel.tellAnswer). 0: he has, or nobody watches.
+    untold: u64 = 0,
     /// The proxy that asks for a password by it (a 407), as the browser's process calls it to
     /// a page's, which hears nothing else of one.
     asked_by_proxy: u32 = 0,

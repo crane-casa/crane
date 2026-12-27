@@ -837,7 +837,7 @@ pub const AsyncFetch = struct {
         if (answer != .provide) {
             self.job.observeResponseHead(&self.held_head.?);
             if (self.holdResponse(.{ .response = &self.held_head.? })) return;
-        }
+        } else self.job.tellAnswer(&self.held_head.?, false);
         const head = self.held_head.?;
         const pipe = self.held_pipe.?;
         self.held_head = null;

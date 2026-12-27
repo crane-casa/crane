@@ -89,6 +89,9 @@ pub const NetworkRelay = struct {
     /// The stores that wait for the page's word (`FromPage.decided`), each with a
     /// reference.
     stores: std.AutoArrayHashMapUnmanaged(messages.Id, *Cached) = .empty,
+    /// What `watcher` has not heard of yet (`FromPage.told`). One whose fetch was cancelled while a
+    /// client was asked for the password stays until the page's process has gone: a few headers.
+    untold: std.AutoArrayHashMapUnmanaged(messages.Id, Untold) = .empty,
     /// The network thread looks after what waits for another response (`lookAtWaiting`).
     is_attended: bool = false,
     /// The proxies that have asked the page for a password, by the number, from 1, that it
@@ -105,6 +108,12 @@ pub const NetworkRelay = struct {
     last: messages.Id = 0,
     /// For one message at a time.
     arena: std.heap.ArenaAllocator,
+
+    const Untold = struct {
+        watched: NetworkRequest.Watched,
+        /// Its head. OWNED.
+        response: NetworkResponse,
+    };
 
     /// DevTools, for the requests that a session of it watches (`NetworkRequest.watched`): it
     /// hears the headers that the page's process does not have. Each hop of a request is one,
@@ -178,6 +187,7 @@ pub const NetworkRelay = struct {
         self.transfers.deinit(self.allocator);
         self.proxies.deinit(self.allocator);
         self.stores.deinit(self.allocator);
+        self.untold.deinit(self.allocator);
         self.sockets_open.deinit(self.allocator);
         self.dropUploads();
         self.uploads.deinit(self.allocator);
@@ -262,6 +272,15 @@ pub const NetworkRelay = struct {
                 const cached = if (store) |its| its.value else return;
                 defer cached.unref();
                 if (cached.decide(said.keep)) if (self.context.networkThread()) |thread| thread.poke();
+            },
+            .told => |said| {
+                if (said.id > self.last) return error.Malformed;
+                lock(&self.mutex);
+                const kept = self.untold.fetchSwapRemove(said.id);
+                unlock(&self.mutex);
+                var its = if (kept) |one| one.value else return;
+                defer its.response.deinit();
+                if (said.is_told) if (self.watcher) |watcher| watcher.answered(watcher.context, its.watched, &its.response);
             },
             .forget_preflight => |its| self.context.preflight_cache.clear(.{ .network_partition_key = its.partition, .origin = its.origin, .url = its.url }),
             .socket => |*said| try self.askedOfSocket(said),
@@ -406,6 +425,8 @@ pub const NetworkRelay = struct {
         };
         var stores = self.stores;
         self.stores = .empty;
+        var untold = self.untold;
+        self.untold = .empty;
         const port = self.port.?;
         self.port = null;
         var open = self.sockets_open;
@@ -423,6 +444,8 @@ pub const NetworkRelay = struct {
             cached.unref();
         }
         stores.deinit(self.allocator);
+        for (untold.values()) |*one| one.response.deinit();
+        untold.deinit(self.allocator);
         for (transfers.values()) |going| {
             const ex = switch (going) {
                 .exchange => |ex| ex,
@@ -796,7 +819,7 @@ pub const NetworkRelay = struct {
         ex.relayed = its;
         theirs = null;
         if (its.cached) |cached| cached.goes();
-        if (its.watched) |watched| if (self.watcher) |watcher| watcher.sent(watcher.context, watched, request.url, request.headers);
+        if (its.watched) |watched| if (!watched.is_again) if (self.watcher) |watcher| watcher.sent(watcher.context, watched, request.url, request.headers);
         const kept = ex.retain();
         self.become(id, .{ .exchange = kept }, from) catch |err| {
             kept.release();
@@ -892,7 +915,7 @@ pub const NetworkRelay = struct {
             var its = response;
             defer its.deinit();
             relayed.has_head = true;
-            if (relayed.watched) |watched| if (self.watcher) |watcher| watcher.answered(watcher.context, watched, &its);
+            const is_untold = self.tellAnswer(ex.id, relayed.watched, &its, is_wanted);
             // Before the page hears of it: its script may ask for them at once.
             const headers = self.keepCookies(ex, &its);
             self.clearSiteData(ex, headers);
@@ -921,6 +944,7 @@ pub const NetworkRelay = struct {
                 said.headers = headers;
                 if (its.status == 407) said.asked_by_proxy = self.numberOf(relayed);
                 said.held_store = self.holdStore(ex);
+                if (is_untold) said.untold = ex.id;
                 if (smallBody(ex, ended)) |body| {
                     const last = ended.?;
                     // Before the page hears of it: what it asks for next may be this.
@@ -971,6 +995,25 @@ pub const NetworkRelay = struct {
     }
 
     const out_of_memory: Exchange.End = .{ .result = .{ .stream = NetworkError.OutOfMemory }, .at_ns = 0 };
+
+    /// Whoever watches hears of the answer `response` to `id`. Or not yet, for a client may be
+    /// asked for the password that it wants, and Chrome's hears of one answer to a request then
+    /// (GitHub #1371): whether that is so.
+    fn tellAnswer(self: *NetworkRelay, id: messages.Id, watched: ?NetworkRequest.Watched, response: *const NetworkResponse, is_wanted: bool) bool {
+        const whose = watched orelse return false;
+        const watcher = self.watcher orelse return false;
+        if (is_wanted and (response.status == 401 or response.status == 407)) if (messages.Head.of(response).toResponse(self.allocator)) |copy| {
+            {
+                lock(&self.mutex);
+                defer unlock(&self.mutex);
+                if (self.port != null) if (self.untold.put(self.allocator, id, .{ .watched = whose, .response = copy })) |_| return true else |_| {};
+            }
+            var unkept = copy;
+            unkept.deinit();
+        } else |_| {};
+        watcher.answered(watcher.context, whose, response);
+        return false;
+    }
 
     /// The transfer whose store waits for the page's word, if that of `ex` does. 0: none.
     fn holdStore(self: *NetworkRelay, ex: *Exchange) messages.Id {

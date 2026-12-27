@@ -970,6 +970,20 @@ pub const FetchJob = struct {
     pub fn requestSentAgain(self: *FetchJob) void {
         if (self.network_request_is_preflight) return;
         if (self.cache_transaction) |*transaction| transaction.requestSent();
+        self.letWatch(true);
+    }
+
+    /// DevTools' part of the browser's process hears of the waiting request, if a session
+    /// watches it there (`NetworkRequest.watched`).
+    fn letWatch(self: *FetchJob, is_again: bool) void {
+        const request = if (self.network_request) |*r| r else return;
+        const its_request = self.watchedRequest() orelse return;
+        const context = its_request.network orelse return;
+        if (context.channel == null) return;
+        const o = self.observer() orelse return;
+        const watches = o.watches orelse return;
+        request.watched = watches(o.context, its_request);
+        if (request.watched) |*watched| watched.is_again = is_again;
     }
 
     /// The driver hands the waiting network request to the network now:
@@ -979,23 +993,30 @@ pub const FetchJob = struct {
         // response (cache Transaction.requestSent) - after a DevTools hold
         // at the request stage, which the driver has asked by now.
         if (!self.network_request_is_preflight) if (self.cache_transaction) |*transaction| transaction.requestSent();
+        self.letWatch(false);
         const request = if (self.network_request) |*r| r else return;
         const watched = self.watchedRequest() orelse return;
         const o = self.observer() orelse return;
-        if (o.watches) |watches| if (watched.network) |its_network| if (its_network.channel != null) {
-            request.watched = watches(o.context, watched);
-        };
         if (o.request_sent) |sent| sent(o.context, watched, request);
     }
 
     /// The network answered the waiting request with `head`, as it came:
     /// its observer hears it (response_head_received).
     pub fn observeResponseHead(self: *FetchJob, head: *const NetworkResponse) void {
+        self.tellAnswer(head, true);
         const watched = self.watchedRequest() orelse return;
         const o = self.observer() orelse return;
         // (A stored response is no answer of the network's.)
         if (head.cache_state == .local) return;
         if (o.response_head_received) |received| received(o.context, watched, head);
+    }
+
+    /// The browser's process waits to hear whether `head`, which asks for a password, is told to
+    /// whoever watches there, or was answered with one (`NetworkResponse.untold`).
+    pub fn tellAnswer(self: *FetchJob, head: *const NetworkResponse, is_told: bool) void {
+        if (head.untold == 0) return;
+        const context = self.request.network orelse return;
+        if (context.channel) |channel| channel.tellAnswer(head.untold, is_told);
     }
 
     /// More of the response's body, as the driver delivers it (the
