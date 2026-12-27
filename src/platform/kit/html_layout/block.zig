@@ -1618,13 +1618,16 @@ pub const Midway = struct {
         };
         // (Its own height, where what is in it says how high it is at the least: that is asked here.)
         const largest = level.usedHeight(ctx, index, offered, std.math.inf(f64));
-        const most = if (largest < std.math.inf(f64)) largest else level.specified_height;
+        // (One whose ratio makes its height is as high as that says, as if nothing were in it: what has no room goes on to the side, so its contents take no
+        // more. The three browsers.)
+        const by_ratio = if (level.specified_height == null and level.ratio_height != null) level.usedHeight(ctx, index, offered, 0) else null;
+        const most = by_ratio orelse if (largest < std.math.inf(f64)) largest else level.specified_height;
         const scratch = try ctx.scratch.enter();
         defer scratch.leave();
         const out = try columns.layOut(ctx, scratch.allocator(), index, .{
             .height = contents,
             .limit = most,
-            .definite = level.specified_height != null,
+            .definite = level.specified_height != null or by_ratio != null,
             .asked = level.child_available.baseline,
         });
         const box = tree.get(index);
