@@ -72,10 +72,29 @@ pub const Line = struct {
 };
 
 /// Every line of a file; blank ones are skipped, and so is what a line says
-/// beyond `Line` (the runs' counters). On a bad line, `failure` says which.
+/// beyond `Line` (the runs' counters). On a bad line, `failure` says which and
+/// why.
 pub fn parse(arena: Allocator, bytes: []const u8, failure: *journal.Failure) ![]const Line {
-    _ = .{ arena, bytes, failure };
-    return &.{};
+    var out: std.ArrayList(Line) = .empty;
+    var it = std.mem.splitScalar(u8, bytes, '\n');
+    var n: usize = 0;
+    while (it.next()) |raw| {
+        n += 1;
+        const text = std.mem.trim(u8, raw, " \t\r");
+        if (text.len == 0) continue;
+        try out.append(arena, parseLine(arena, text) catch |err| {
+            failure.* = .{ .line = n, .err = err };
+            return err;
+        });
+    }
+    return out.items;
+}
+
+fn parseLine(arena: Allocator, text: []const u8) !Line {
+    const l = try std.json.parseFromSliceLeaky(Line, arena, text, .{ .ignore_unknown_fields = true });
+    if (!std.mem.eql(u8, l.format, format_name)) return error.UnknownFormat;
+    if (l.status == .ok and l.tests.len == 0) return error.NoTests;
+    return l;
 }
 
 /// What one machine's files show: its newest Crane, the Crane of the round
@@ -88,8 +107,21 @@ pub const Shown = struct {
 
     /// Null where no round of Crane counts.
     pub fn of(arena: Allocator, lines: []const Line, others: []const journal.EngineName) !?Shown {
-        _ = .{ arena, lines, others, standing };
-        return null;
+        const now = newest(lines, .crane, null, std.math.maxInt(u32)) orelse return null;
+        var theirs: std.ArrayList(*const Line) = .empty;
+        for (others) |e| if (newest(lines, e, now, now.round)) |l| try theirs.append(arena, l);
+        return .{ .now = now, .before = if (now.round > 0) newest(lines, .crane, now, now.round - 1) else null, .others = theirs.items };
+    }
+
+    /// `engine`'s newest line that counts, of a round up to `last`, on the machine and with the benchmark of `beside`.
+    fn newest(lines: []const Line, engine: journal.EngineName, beside: ?*const Line, last: u32) ?*const Line {
+        var best: ?*const Line = null;
+        for (lines) |*l| {
+            if (l.engine.name != engine or !l.counts() or l.round > last) continue;
+            if (beside) |b| if (!standing.sameMachine(&l.host, &b.host) or !std.mem.eql(u8, l.benchmark.commit, b.benchmark.commit)) continue;
+            if (best == null or l.round > best.?.round) best = l;
+        }
+        return best;
     }
 };
 

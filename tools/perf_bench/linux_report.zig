@@ -7,6 +7,9 @@
 //!      browsers in one fixed order (`shown`). Time, instructions and cycles
 //!      are one repeat of each test that all of them finished, added up;
 //!      memory is the page in the middle.
+//!      Under them Speedometer 3.1 (`writeSpeedometer`, GitHub #1173): its
+//!      score, and the script's part of its time apart from the part that ends
+//!      once the page is drawn.
 //!   2. One switch between the four measures - radio inputs and `:has()`, no
 //!      script - over what follows it: the kinds of work, Crane day by day,
 //!      where Crane is behind Chrome or Firefox, and every test. All four are
@@ -797,6 +800,131 @@ fn writeLeads(w: W, p: *const Page) !void {
         try w.writeAll("</figure>\n");
     }
     try w.writeAll("</section>\n");
+}
+
+/// 1b. Speedometer 3.1 (GitHub #1173): the score that the benchmark works out,
+/// and the milliseconds behind it, the script's part and the part that ends
+/// once the page is drawn apart: Crane draws no page. On the Linux machine of
+/// the rounds, and on the Mac where Safari runs.
+fn writeSpeedometer(w: W, p: *const Page, in: *const Speedometer) !void {
+    const arena = p.arena;
+    const linux = try speedometer.Shown.of(arena, in.linux, &majors);
+    const mac = try speedometer.Shown.of(arena, in.macos, &(majors ++ [_]EngineName{.safari}));
+    if (linux == null and mac == null) return;
+    try w.writeAll("<section id=\"speedometer\"><h2>Speedometer 3.1</h2>\n<p class=\"cap\">The benchmark that the makers of Chrome, Firefox and Safari agree on. Crane lays a page out and does not paint it, so the script&rsquo;s part is the fair comparison.</p>\n");
+    if (linux) |*s| try writeSpeed(w, arena, s, false);
+    if (mac) |*s| try writeSpeed(w, arena, s, true);
+    try w.writeAll("</section>\n");
+}
+
+/// Of one machine: the score, the two parts added up over the tests that all of
+/// them finished, and every test.
+fn writeSpeed(w: W, arena: Allocator, s: *const speedometer.Shown, on_mac: bool) !void {
+    const who = try std.mem.concat(arena, *const speedometer.Line, &.{ &.{s.now}, s.others });
+    if (on_mac) try w.writeAll("<h3>On a Mac, with Safari</h3>\n");
+    try w.writeAll("<div class=\"areas\">\n");
+
+    var bars: std.ArrayList(Bar) = .empty;
+    try bars.append(arena, try scoreBar(arena, s.now, s.now.engine.name.label(), true));
+    if (s.before) |b| try bars.append(arena, try scoreBar(arena, b, if (on_mac) try std.fmt.allocPrint(arena, "Crane {s}", .{try dayText(arena, easternDay(b.time) orelse 0, false)}) else try std.fmt.allocPrint(arena, "Crane {s}", .{try label(arena, b.round)}), false));
+    for (s.others) |l| try bars.append(arena, try scoreBar(arena, l, l.engine.name.label(), false));
+    try openFigure(w, "area", if (on_mac) 4 else 3, "Score", "a longer bar is better", .none);
+    try writeBars(w, bars.items);
+    try w.writeAll("</figure>\n");
+
+    const parts = [_]speedometer.Part{ .script, .drawing };
+    for (parts) |part| {
+        const sums = try arena.alloc(f64, who.len);
+        @memset(sums, 0);
+        const one = try arena.alloc(f64, who.len);
+        var n: usize = 0;
+        for (s.now.tests) |t| {
+            const by_all = for (who, one) |l, *v| {
+                const theirs = l.find(t.name) orelse break false;
+                v.* = try theirs.middle(arena, part) orelse break false;
+            } else true;
+            if (!by_all) continue;
+            n += 1;
+            for (sums, one) |*sum, v| sum.* += v;
+        }
+        if (n == 0) continue;
+        try openFigure(w, "area", if (on_mac) 4 else 3, partTitle(part), try std.fmt.allocPrint(arena, "{s} once", .{try testsText(arena, n)}), .none);
+        const part_bars = try arena.alloc(Bar, who.len);
+        for (who, sums, part_bars) |l, v, *b| {
+            const text = try milliseconds(arena, v);
+            b.* = .{ .who = l.engine.name.label(), .value = v, .text = try std.fmt.allocPrint(arena, "{s} ms", .{text}), .tip = try std.fmt.allocPrint(arena, "{s} {s}|{s} ms", .{ l.engine.name.label(), l.engine.version, text }), .ours = l == s.now };
+        }
+        try writeBars(w, part_bars);
+        try w.writeAll("</figure>\n");
+    }
+    try w.writeAll("</div>\n<p class=\"cap\">");
+    if (on_mac) {
+        try html.text(w, s.now.host.cpu);
+        try w.print(", {s}: ", .{try dayText(arena, easternDay(s.now.time) orelse 0, true)});
+    }
+    for (who, 0..) |l, i| {
+        if (i > 0) try w.writeAll(if (i + 1 == who.len) " and " else ", ");
+        try w.print("{s} {s}", .{ l.engine.name.label(), if (l == s.now) "<code>" else "" });
+        try html.text(w, l.engine.version);
+        if (l == s.now) try w.writeAll("</code>");
+    }
+    try w.print(" ran each test {d} times; a number is the middle one.", .{s.now.iterations});
+    var older: std.ArrayList([]const u8) = .empty;
+    var round: u32 = 0;
+    if (!on_mac) for (s.others) |l| if (l.round != s.now.round) {
+        try older.append(arena, l.engine.name.label());
+        round = @max(round, l.round);
+    };
+    if (older.items.len > 0) try w.print(" The figures of {s} are of round {d}L.", .{ try std.mem.join(arena, " and ", older.items), round });
+    try w.writeAll(" The benchmark is <code>");
+    try html.text(w, s.now.benchmark.commit[0..@min(12, s.now.benchmark.commit.len)]);
+    try w.writeAll("</code>.</p>\n<div class=\"table-wrap\"><table class=\"listing tests\"><thead><tr><th scope=\"col\">Test, milliseconds</th>");
+    for (parts) |part| for (who) |l| try w.print("<th scope=\"col\">{s}<br><small>{s}</small></th>", .{ l.engine.name.label(), partWord(part) });
+    try w.writeAll("</tr></thead><tbody>\n");
+    const row = try arena.alloc(?f64, who.len);
+    for (s.now.tests) |t| {
+        try w.writeAll("<tr><th scope=\"row\"><code>");
+        try html.text(w, t.name);
+        try w.writeAll("</code></th>");
+        for (parts) |part| {
+            var most: f64 = 0;
+            for (who, row) |l, *v| {
+                v.* = if (l.find(t.name)) |one| try one.middle(arena, part) else null;
+                most = @max(most, v.* orelse 0);
+            }
+            for (who, row) |l, value| if (value) |v| {
+                try w.print("<td class=\"v{s}\" style=\"--v:{d:.3}\">{s}</td>", .{ if (l == s.now) " us" else "", if (most > 0) v / most else 0, try milliseconds(arena, v) });
+            } else try w.print("<td class=\"na\">{s}</td>", .{if (l.find(t.name)) |one| if (one.message != null) "another page" else "not finished" else "not finished"});
+        }
+        try w.writeAll("</tr>\n");
+    }
+    try w.writeAll("</tbody></table></div>\n");
+}
+
+fn scoreBar(arena: Allocator, l: *const speedometer.Line, who: []const u8, ours: bool) !Bar {
+    const v = l.score.?;
+    return .{ .who = who, .value = v.value, .text = try std.fmt.allocPrint(arena, "{d:.1}", .{v.value}), .tip = try std.fmt.allocPrint(arena, "{s} {s}|{d:.2}, give or take {d:.2}", .{ l.engine.name.label(), l.engine.version, v.value, v.delta }), .ours = ours };
+}
+
+fn partTitle(part: speedometer.Part) []const u8 {
+    return switch (part) {
+        .script => "Script",
+        .drawing => "Until the page is drawn",
+    };
+}
+
+fn partWord(part: speedometer.Part) []const u8 {
+    return switch (part) {
+        .script => "script",
+        .drawing => "until drawn",
+    };
+}
+
+/// "256", "46.0", "4.60".
+fn milliseconds(arena: Allocator, v: f64) ![]const u8 {
+    var out: Io.Writer.Allocating = .init(arena);
+    try sized(&out.writer, v);
+    return out.written();
 }
 
 fn writeSwitch(w: W) !void {
@@ -1846,6 +1974,7 @@ pub fn render(arena: Allocator, in: Inputs, o: report.Options) !report.Output {
     const week: ?Week = try .of(arena, in.safari);
     try writeNoSafari(w, &p, if (week) |*x| x else null);
     try writeLeads(w, &p);
+    try writeSpeedometer(w, &p, &in.speedometer);
     try w.writeAll("<div class=\"by-measure\">\n");
     try writeSwitch(w);
     try w.writeAll("<section id=\"kinds\"><h2>By kind of work</h2>\n");
