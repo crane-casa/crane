@@ -1022,11 +1022,12 @@ pub fn formatList(arena: Allocator, records: []const *Logpoint) ![]const u8 {
 /// enableDebugger does: skip all pauses (the universe's setting), enable
 /// with DevTools' script cache (1e8 bytes), no pause on exceptions, async
 /// stacks 32 deep. A failure is logged, as Google's server logs it, and
-/// tried again at the next page tool.
+/// tried again at the next page tool; a page that stands in a dialog has its
+/// universe at the first page tool after that.
 pub fn initUniverse(session: *Session, page: *Page) !void {
     page.logpoints.source_maps = session.source_maps;
     page.logpoints.url_policy = &session.url_policy;
-    if (page.debugger_session_id != null or page.closed) return;
+    if (page.debugger_session_id != null or page.closed or page.dialog != null) return;
     var params_buffer: [256]u8 = undefined;
     const params = std.fmt.bufPrint(&params_buffer, "{{\"targetId\":{f},\"flatten\":true}}", .{std.json.fmt(page.target_id, .{})}) catch return;
     var r = session.client.call("Target.attachToTarget", params, "", session_mod.command_timeout_ms) catch |err| switch (err) {
