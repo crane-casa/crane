@@ -71,6 +71,8 @@ pub const Face = struct {
     letters: [256]u16 = @splat(0),
     /// It is of several fonts, some of them the page's own: whose the characters past U+00FF are, that says.
     page: ?*PageFonts = null,
+    /// Of one whose letters stand upright on a line that goes down (`text-orientation: upright`): the face that they are of (`standing`).
+    lying: ?*const Face = null,
 
     fn of(comptime face: Face) Face {
         var whole = face;
@@ -79,7 +81,42 @@ pub const Face = struct {
         };
         return whole;
     }
+
+    /// `of_it` for a line that goes down on which its letters stand upright: each takes an em of it, as the "0" does that `ch` is of there (CSS Values 4 6.1.2, "1em tall"; Firefox 162. Chrome 160
+    /// takes what the lines of the font are high, and so has a "0" that is no `ch`), and nothing is between two beside that. (APPROXIMATION: what a font says of it itself, `vmtx`, is not read.)
+    pub fn standing(of_it: *const Face) Face {
+        var out = of_it.*;
+        out.lying = of_it;
+        out.kerning = &.{};
+        for (&out.advances) |*own| own.* = standingUnits(own.*);
+        for (&out.letters) |*own| own.* = standingUnits(own.*);
+        return out;
+    }
+
+    fn standingUnits(across: u16) u16 {
+        return if (across == 0) 0 else 2048;
+    }
 };
+
+/// Every installed face, and what it is on a line that goes down with its letters upright.
+const upright_faces = faces: {
+    const all = [_]*const Face{
+        &ahem,            &liberation_serif,     &liberation_serif_bold,  &liberation_serif_italic,     &liberation_serif_bold_italic,
+        &liberation_sans, &liberation_sans_bold, &liberation_sans_italic, &liberation_sans_bold_italic, &liberation_mono,
+        &dejavu_serif,    &dejavu_serif_bold,    &dejavu_sans,            &dejavu_sans_bold,            &dejavu_sans_mono,
+    };
+    @setEvalBranchQuota(20_000);
+    var out: [all.len]Face = undefined;
+    for (all, &out) |face, *upright| upright.* = .standing(face);
+    break :faces out;
+};
+
+/// `face` with its letters upright. (Few pages have a line with such letters.)
+noinline fn uprightOf(face: *const Face) *const Face {
+    if (face.page) |page| return page.upright() catch face;
+    for (&upright_faces) |*upright| if (upright.lying == face) return upright;
+    return face;
+}
 
 /// The families that `Font.characterWidths` counts zeros for: each asked of Chrome 160.
 /// (It goes by the capitals of the name too, and pages write these as they are.)
@@ -148,6 +185,9 @@ pub const Font = struct {
     letter_spacing: f64 = 0,
     word_spacing: f64 = 0,
     autospace: Autospace = .{},
+    /// Its lines go by their middle (`LayoutStyle.letters`): that is as far from the one side of the letters as from the other, and `ascent` and `descent`
+    /// are from there.
+    central: bool = false,
 
     /// The face for `style`'s family list, weight and size (the family list
     /// is LayoutStyle.font_family: its names, lowercased, comma-separated):
@@ -159,13 +199,15 @@ pub const Font = struct {
         // (A list that holds a font of the page's own stands as it is: page_fonts.zig.)
         const settled: ?u8 = if (style.fonts == null and families.len > 0 and families.len <= 2 and families[0] -% 1 < names.len) families[0] - 1 else null;
         const of_page = if (style.fonts) |fonts| PageFonts.faceOf(fonts, style) else null;
-        const face = of_page orelse if (settled) |number| names[number].face(cut) else faceFor(families, style.font_generic, cut);
+        const found = of_page orelse if (settled) |number| names[number].face(cut) else faceFor(families, style.font_generic, cut);
+        const face = if (style.letters == .upright) uprightOf(found) else found;
         return .{
             .face = face,
             .size = if (style.font_size_adjust < 0) style.font_size else adjusted(style, face),
             .letter_spacing = style.letter_spacing,
             .word_spacing = style.word_spacing,
             .autospace = .{ .alpha = style.autospace.alpha, .numeric = style.autospace.numeric },
+            .central = style.letters != .along_lines,
         };
     }
 
@@ -185,11 +227,18 @@ pub const Font = struct {
     /// How far the font goes above the baseline and below it, the A and the D of CSS 2 10.8.1: as the font says, and no whole px (GitHub #1664). So has WebKit
     /// them; Chrome 160 rounds each, and Firefox 162 rounds each up, and the lines of a long page are pixels away from where they are by the specification.
     pub fn ascent(self: Font) f64 {
+        if (self.central) return self.half();
         return exact(self.face.ascent * self.size / units_per_em);
     }
 
     pub fn descent(self: Font) f64 {
+        if (self.central) return self.half();
         return exact(self.face.descent * self.size / units_per_em);
+    }
+
+    /// Half of the two together.
+    noinline fn half(self: Font) f64 {
+        return (exact(self.face.ascent * self.size / units_per_em) + exact(self.face.descent * self.size / units_per_em)) / 2;
     }
 
     /// To a 4096th of a px. What a font of 2048 units an em says at a whole size stands as it is then, and so does its half, and every sum of such numbers is
@@ -302,7 +351,7 @@ pub const Font = struct {
     /// The width of `word` where its font shows it as one glyph (page_fonts.zig `unitsOfWord`); null for any other.
     pub fn widthAsOne(self: Font, word: []const u8) callconv(hot) ?f64 {
         const page = self.face.page orelse return null;
-        if (!page.has_words) return null;
+        if (!page.has_words or self.face.lying != null) return null;
         return @as(f64, @floatFromInt(page.unitsOfWord(word) orelse return null)) * self.size / units_per_em + self.letter_spacing;
     }
 
@@ -677,6 +726,7 @@ pub fn hasCharacter(face: *const Face, cp: u21) bool {
 }
 
 noinline fn unitsPast(face: *const Face, cp: u21) u16 {
+    if (face.lying) |lying| return Face.standingUnits(unitsOf(lying, cp));
     if (face.page) |page| return page.unitsOf(cp);
     // Ideographs, kana and the syllables of Korean: no table has one, and each is an em wide.
     if (cp >= 0x2E80 and cp <= 0xA4CF or cp >= 0xAC00 and cp <= 0xD7A3) return 2048;

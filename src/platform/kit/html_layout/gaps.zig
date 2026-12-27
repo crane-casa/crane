@@ -10,6 +10,7 @@ const box_tree = @import("box_tree.zig");
 const columns = @import("columns.zig");
 const flex = @import("flex.zig");
 const grid = @import("grid.zig");
+const Turn = @import("turn.zig").Turn;
 
 const Allocator = std.mem.Allocator;
 const Index = box_tree.Index;
@@ -63,6 +64,28 @@ pub const Finder = struct {
         return .{ .kind = kind, .lines = self.lines.items.ptr, .count = @intCast(self.lines.items.len), .parts = self.parts.items.ptr };
     }
 
+    /// What `of` found, in a space that lies so on the page (turn.zig), as it is there.
+    pub fn turn(self: *Finder, found: *platform.GapLines, space: Turn) void {
+        // Which way what goes across there goes on the page, and what goes down.
+        const ways = [2]f64{ if (if (space.crosses) space.from_below else space.from_right) -1 else 1, if (if (space.crosses) space.from_right else space.from_below) -1 else 1 };
+        for (self.lines.items) |*line| {
+            const side: usize = if (line.is_upright) 0 else 1;
+            for (self.parts.items[line.first_part..][0..line.part_count]) |*one| {
+                one.from *= ways[side ^ 1];
+                one.to *= ways[side ^ 1];
+            }
+            line.across = toward(line.across, ways[side]);
+            line.before = toward(line.before, ways[side ^ 1]);
+            line.behind = toward(line.behind, ways[side ^ 1]);
+            line.is_upright = line.is_upright != space.crosses;
+        }
+        found.* = .{ .kind = found.kind, .lines = self.lines.items.ptr, .count = found.count, .parts = self.parts.items.ptr };
+    }
+
+    fn toward(interval: Interval, way: f64) Interval {
+        return if (way < 0) .{ -interval[1], -interval[0] } else interval;
+    }
+
     fn moved(self: *const Finder, side: usize, interval: Interval) Interval {
         return .{ interval[0] + self.origin[side], interval[1] + self.origin[side] };
     }
@@ -100,7 +123,7 @@ pub const Finder = struct {
                 interval.* = betweenTwo(self.marginBox(kept.items[i], main_side), self.marginBox(kept.items[i + 1], main_side));
                 const first = self.parts.items.len;
                 try self.parts.append(self.allocator, self.part(cross_side, .{ line.from, line.to }, axes.cross_start_far));
-                const gap = try self.add(main_side, axes.row, at, total, interval.*, first);
+                const gap = try self.add(main_side, axes.across, at, total, interval.*, first);
                 at += 1;
                 for ([_]?*const Lines.One{ if (k > 0) &kept.lines[k - 1] else null, if (k + 1 < kept.lines.len) &kept.lines[k + 1] else null }) |beside| if (beside) |other| {
                     const junction = self.moved(cross_side, betweenTwo(.{ line.from, line.to }, .{ other.from, other.to }));
@@ -118,7 +141,7 @@ pub const Finder = struct {
             try meets.appendSlice(self.allocator, between[k + 1]);
             const first = self.parts.items.len;
             try self.partsBetween(main_side, .{ 0, kept.main }, try joined(meets.items), axes.main_start_far);
-            _ = try self.add(cross_side, !axes.row, k, kept.lines.len - 1, betweenTwo(.{ one.from, one.to }, .{ other.from, other.to }), first);
+            _ = try self.add(cross_side, !axes.across, k, kept.lines.len - 1, betweenTwo(.{ one.from, one.to }, .{ other.from, other.to }), first);
         }
     }
 

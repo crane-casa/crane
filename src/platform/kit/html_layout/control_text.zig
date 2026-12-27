@@ -26,6 +26,7 @@ const scroll = @import("scroll.zig");
 const source_mod = @import("source.zig");
 const style_mod = @import("style.zig");
 const text_metrics = @import("text_metrics.zig");
+const Turn = @import("turn.zig").Turn;
 const Letters = @import("letters.zig").Letters;
 const DocumentLayout = @import("root.zig").DocumentLayout;
 
@@ -84,8 +85,10 @@ pub const Asked = struct {
         return self.doc.tree.get(self.index);
     }
 
-    fn width(self: Asked) f64 {
-        return fragments.contentOf(&self.doc.tree, self.index).content.width;
+    /// The content box, as large as the control's own lines see it: they may go down where it stands.
+    fn content(self: Asked) platform.Size {
+        const own = fragments.contentBox(&self.doc.tree, self.index);
+        return Turn.of(self.boxOf().style.writing_mode).size(.{ .width = own.width, .height = own.height });
     }
 
     /// The control's text is laid out as it is now, and says how far it goes
@@ -101,7 +104,7 @@ pub const Asked = struct {
         const box = self.boxOf();
         const reader: source_mod.Reader = .{ .source = self.src, .scratch = self.allocator };
         const text: Text = if (box.style.text_transform == .none) .same(reader.text(box.node)) else reader.shownText(box.node);
-        const key = keyOf(box, self.width(), &text);
+        const key = keyOf(box, self.content().width, &text);
         if (doc.control.node != box.node.id or doc.control.key != key or (what == .lines and doc.control.lines.items.len == 0)) try self.lay(&text, key);
         if (what == .size) doc.control.trim(self.allocator);
         doc.tree.control = .{ .index = self.index, .left = doc.control.left, .right = doc.control.right, .height = doc.control.height };
@@ -117,7 +120,7 @@ pub const Asked = struct {
         defer _ = doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
         const scratch = doc.scratch.allocator();
         const box = self.boxOf();
-        const content_width = self.width();
+        const content_width = self.content().width;
         const style = styleOf(box);
         // The line that a caret is on after the last line break, and in no text at all.
         // Something without a width stands on it, so that it is one.
@@ -198,12 +201,13 @@ pub const Asked = struct {
             // Above the first line the text begins, and below the last one it ends, as
             // in Chrome and Firefox.
             .point => found: {
-                const y = at.point.y - origin.y;
+                const point = origin.under(at.point);
+                const y = point.y - origin.y;
                 const last = lines.len - 1;
                 if (y < lines[0].top) break :found .{ .line = 0, .offset = lines[0].first };
                 if (y >= lines[last].top + lines[last].height) break :found .{ .line = last, .offset = lines[last].last };
                 const own = std.sort.partitionPoint(Line, lines, y, isAbove);
-                break :found .{ .line = own, .offset = @intCast(lettersOf(&lines[own], &style, text).nearestTo(at.point.x - origin.x)) };
+                break :found .{ .line = own, .offset = @intCast(lettersOf(&lines[own], &style, text).nearestTo(point.x - origin.x)) };
             },
             // Who asks of a control goes from line to line by the rectangle and the bytes of each.
             else => return null,
@@ -216,31 +220,24 @@ pub const Asked = struct {
             .offset = found.offset,
             .upstream = wraps and found.offset == on.last,
             .wraps = wraps,
-            .caret = .{
-                .x = origin.x + lettersOf(on, &style, text).edgeAt(found.offset),
-                .y = origin.y + on.top + on.baseline - font.ascent(),
-                .height = font.ascent() + font.descent(),
-            },
-            .line = .{ .x = origin.x + on.left, .y = origin.y + on.top, .width = @max(0, on.right - on.left), .height = on.height },
+            .caret = origin.rect(.{ .x = lettersOf(on, &style, text).edgeAt(found.offset), .y = on.top + on.baseline - font.ascent(), .height = font.ascent() + font.descent() }),
+            .line = origin.rect(.{ .x = on.left, .y = on.top, .width = @max(0, on.right - on.left), .height = on.height }),
             .first = on.first,
             .last = on.last,
         };
     }
 
-    /// Where the text's origin is in viewport coordinates, scrolled as the control is.
-    fn originIn(self: Asked, frame: fragments.Frame) platform.Point {
+    /// Where the text's places are from in viewport coordinates, scrolled as the control is.
+    fn originIn(self: Asked, frame: fragments.Frame) box_tree.Origin {
         const tree = &self.doc.tree;
         const box = self.boxOf();
-        const x, const y = tree.absolute(self.index);
-        const by = frame.scrolledBy(tree, self.index);
+        const corner = tree.cornerOf(self.index).scrolled(frame.scrolledBy(tree, self.index));
         const own: platform.Point = if (frame.positions) |positions| scroll.positionOf(tree, positions, self.index) else .{};
-        const content = fragments.contentOf(tree, self.index).content;
+        const inside = fragments.contentBox(tree, self.index);
         const border = box.border();
-        return .{
-            .x = x - by.x + border[left] + content.x - own.x,
-            // The line of a field is in its middle (replaced.baseline).
-            .y = y - by.y + border[top] + content.y - own.y + if (box.replaced == .text_input) (content.height - self.doc.control.height) / 2 else 0,
-        };
+        const lines = corner.scrolled(own).at(border[left] + inside.x, border[top] + inside.y).into(.of(box.style.writing_mode), .{ .width = inside.width, .height = inside.height });
+        // The line of a field is in its middle (replaced.baseline).
+        return if (box.replaced == .text_input) lines.at(0, (self.content().height - self.doc.control.height) / 2) else lines;
     }
 };
 
@@ -275,8 +272,9 @@ fn styleOf(box: *const Box) platform.LayoutStyle {
 /// How high the one line of field `box` is, as large as the box is now.
 fn fieldLineOf(box: *const Box) f64 {
     const border = box.border();
-    const around = border[top] + box.padding[top] + box.padding[style_mod.bottom] + border[style_mod.bottom];
-    return replaced.textLine(box.style, box.height - around, Font.of(box.style));
+    const font = Font.of(box.style);
+    if (Turn.of(box.style.writing_mode).crosses) return replaced.textLine(box.style, &box.style.width, box.width - border[left] - box.padding[left] - box.padding[style_mod.right] - border[style_mod.right], font);
+    return replaced.textLine(box.style, &box.style.height, box.height - border[top] - box.padding[top] - box.padding[style_mod.bottom] - border[style_mod.bottom], font);
 }
 
 fn beginsBy(offset: u32, line: Line) bool {

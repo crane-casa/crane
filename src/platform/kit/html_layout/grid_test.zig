@@ -3301,3 +3301,57 @@ test "an item that is as high as its area, as far as its contents let it be, and
         },
     });
 }
+
+test "a grid whose lines are vertical is as wide as its rows, where it does not say how wide it is (GitHub #1914)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "a vertical grid, vertical-lr",
+            .page =
+            \\<div t=0 style="width:200px">
+            \\<div t=g style="display:grid;writing-mode:vertical-lr;grid-template-rows:30px 20px;grid-template-columns:10px 40px">
+            \\<div t=a style="width:10px;height:10px"></div>
+            \\<div t=b style="width:10px;height:10px"></div>
+            \\<div t=c style="width:10px;height:10px"></div></div></div>
+            ,
+            .browser = "0=0,0,200,50 | g=0,0,50,50 | a=0,0,10,10 | b=0,10,10,10 | c=30,0,10,10",
+        },
+        .{
+            .what = "a vertical grid, vertical-rl",
+            .page =
+            \\<div t=0 style="width:200px">
+            \\<div t=g style="display:grid;writing-mode:vertical-rl;grid-template-rows:30px 20px;grid-template-columns:10px 40px">
+            \\<div t=a style="width:10px;height:10px"></div>
+            \\<div t=b style="width:10px;height:10px"></div>
+            \\<div t=c style="width:10px;height:10px"></div></div></div>
+            ,
+            .browser = "0=0,0,200,50 | g=0,0,50,50 | a=40,0,10,10 | b=40,10,10,10 | c=10,0,10,10",
+        },
+        .{
+            .what = "tracks by their contents",
+            .page =
+            \\<div t=0 style="width:200px">
+            \\<div t=g style="display:grid;writing-mode:vertical-lr;height:100px;grid-template-columns:1fr 1fr">
+            \\<div t=a style="width:30px"></div>
+            \\<div t=b style="width:10px"></div>
+            \\<div t=c style="width:20px"></div></div></div>
+            ,
+            .browser = "0=0,0,200,100 | g=0,0,50,100 | a=0,0,30,50 | b=0,50,10,50 | c=30,0,20,50",
+        },
+        // (In Firefox 162 the automatic margins of the last one count for nothing.)
+        .{
+            .what = "with a frame, a width, margins",
+            .page =
+            \\<div t=0 style="width:200px">
+            \\<div t=g style="display:grid;writing-mode:vertical-rl;height:100px;min-width:80px;padding:3px 5px;border:1px solid;grid-template-columns:1fr 1fr">
+            \\<div t=a style="width:30px"></div>
+            \\<div t=b style="width:10px"></div>
+            \\<div t=c style="width:20px"></div></div>
+            \\<div t=h style="display:grid;writing-mode:vertical-rl;width:100px;margin:0 auto">
+            \\<div t=d style="width:30px;height:10px"></div></div>
+            \\<div t=i style="display:grid;writing-mode:vertical-rl;margin:0 auto">
+            \\<div t=e style="width:30px;height:10px"></div></div></div>
+            ,
+            .browser = "0=0,0,200,128 | g=0,0,92,108 | a=56,4,30,50 | b=76,54,10,50 | c=21,4,20,50 | h=50,108,100,10 | d=120,108,30,10 | i=85,118,30,10 | e=85,118,30,10",
+        },
+    });
+}

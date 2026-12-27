@@ -75,6 +75,8 @@ const date_fields = replaced_mod.date_fields;
 const style_mod = @import("style.zig");
 const moved_mod = @import("moved.zig");
 const foreign = @import("foreign.zig");
+const turn_mod = @import("turn.zig");
+pub const Turn = turn_mod.Turn;
 const builtin = @import("builtin");
 
 const LayoutNode = platform.LayoutNode;
@@ -459,7 +461,7 @@ pub const Box = struct {
             .button, .input_button, .alternative, .drawing, .frameset, .foreign_object, .list_box => return .none,
             // ("The 'display' value is expected to behave as if its computed value was blockified", HTML 15.3.12.)
             .legend => if (self.out_of_flow == .legend and self.style.display.box == .internal) return .none,
-            .other, .root, .body, .table, .cell, .column, .word_break, .fieldset, .option, .drawn_option, .option_group, .group_label => {},
+            .other, .root, .body, .table, .cell, .column, .word_break, .fieldset, .option, .drawn_option, .option_group, .group_label, .turned => {},
         }
         return .ofDisplay(&self.style.display);
     }
@@ -686,6 +688,8 @@ pub const HtmlRole = enum(u8) {
     /// A `<fieldset>`, whose first `<legend>` stands on its border (HTML 15.3.12).
     fieldset,
     legend,
+    /// A box of nobody with all that an element holds whose lines do not run as those around it (turn.zig).
+    turned,
 
     /// Whether the element uses HTML 15.5.3's button layout (block.zig).
     pub fn isButton(self: HtmlRole) bool {
@@ -794,7 +798,8 @@ pub const Item = struct {
     };
 
     /// How high an item is that its container gives no height, `width` wide or as
-    /// wide as it makes itself (NaN).
+    /// wide as it makes itself (NaN). (Of a turned box `available_height` alone is said: the room that its lines had, where nothing around it is so high
+    /// for sure: turned.zig.)
     pub const Measure = struct {
         available_width: f64 = nan,
         available_height: f64 = nan,
@@ -830,6 +835,8 @@ pub const Item = struct {
         height: f64 = nan,
         definite: bool = false,
         width: f64 = nan,
+        /// Where its first or its last line is then, where its lines go down (`Tree.baselineOf`).
+        baseline: f64 = nan,
 
         /// Whether it answers what `question` asks, which has no width in it.
         pub fn isOf(self: *const Across, question: *const Across) bool {
@@ -910,16 +917,21 @@ pub const Marker = struct {
     above: f64,
     below: f64,
 
-    /// Of a ::marker of `style`, which stands outside of its item; null for one that shows nothing. (A marker that no rule is for has the item's own
+    /// Of a ::marker of `style`, which stands outside of its item and in `space`; null for one that shows nothing. (A marker that no rule is for has the item's own
     /// letters, and is not among what the source lists.)
-    pub fn of(style: *const LayoutStyle) ?Marker {
+    pub fn of(style: *const LayoutStyle, space: Turn) ?Marker {
         const pictures = style_mod.picturesOf(style);
         if (style.list_style_none and pictures.len == 0) return null;
         const font: text_metrics.Font = .of(style);
         const line = style_mod.lineHeight(style, font);
         const above = font.ascent() + style_mod.leadingAbove(line - (font.ascent() + font.descent()));
         var out: Marker = .{ .above = above, .below = line - above };
-        for (pictures) |*picture| out.above = @max(out.above, replaced_mod.ownHeight(&picture.size));
+        for (pictures) |*picture| {
+            const height = replaced_mod.ownHeight(&turn_mod.pictureIn(picture.size, space));
+            // (On a line that goes by its middle a picture stands on its own.)
+            const under = if (font.central) height / 2 else 0;
+            out = .{ .above = @max(out.above, height - under), .below = @max(out.below, under) };
+        }
         return out;
     }
 };
@@ -1053,6 +1065,14 @@ pub const Tree = struct {
     tops: std.ArrayList(f64) = .empty,
     keeps_lefts: bool = false,
     keeps_tops: bool = false,
+    /// How the space of the root element's box lies on the page: as the lines of the page run, its "principal writing mode" (CSS Writing Modes 4 8), and
+    /// how large the window is that it begins in, which is said where they are not horizontal.
+    page: Turn = .{},
+    window: platform.Size = .{},
+    /// What that is by: how the lines run of the root element, and of its first body, whose node this is.
+    lines_of: struct { root: LayoutStyle.WritingMode = .horizontal_tb, body: LayoutStyle.WritingMode = .horizontal_tb, node: u64 = 0 } = .{},
+    /// Some box was made whose space is not the page's, `page`'s or a turned box's: until then nobody asks how a space lies.
+    has_turned: bool = false,
     /// A fixed box was made in this tree: only then is a level that is
     /// generated again asked what holds the fixed ones in it (`Offered`).
     has_fixed: bool = false,
@@ -1648,7 +1668,7 @@ pub const Tree = struct {
         if (box.flags.offset) _ = self.offsets.swapRemove(index);
         if (box.flags.block_line) _ = self.line_areas.swapRemove(index);
         if (box.more.contents_shifted) _ = self.content_shifts.swapRemove(index);
-        if (box.html_role == .fieldset) _ = self.legend_rooms.swapRemove(index);
+        if (box.html_role == .fieldset or box.html_role == .turned) _ = self.legend_rooms.swapRemove(index);
         if (box.flags.beside_floats) _ = self.rooms.swapRemove(index);
         // `keepItem` made room.
         if (self.itemOf(index) != null) {
@@ -2116,21 +2136,23 @@ pub const Tree = struct {
         return false;
     }
 
-    /// The absolute position (the initial containing block's origin) of
-    /// `index`'s border box.
-    pub fn absolute(self: *const Tree, index: Index) struct { f64, f64 } {
+    /// The corner of `index`'s border box on the page.
+    pub fn cornerOf(self: *const Tree, index: Index) Origin {
         const box = self.get(index);
-        const origin_x, const origin_y = self.flowOrigin(index);
-        return .{ origin_x + box.x, origin_y + box.y };
+        return self.flowOrigin(index).at(box.x, box.y);
     }
 
-    /// The absolute position `index`'s own position and fragments are from:
-    /// its frame's content box, moved as relative positioning moves the box
-    /// (`moveInFrame`).
-    pub fn flowOrigin(self: *const Tree, index: Index) struct { f64, f64 } {
+    /// `index`'s border box on the page.
+    pub fn onPage(self: *const Tree, index: Index) platform.Rect {
+        const box = self.get(index);
+        return self.cornerOf(index).rect(.{ .width = box.width, .height = box.height });
+    }
+
+    /// What `index`'s own position and fragments are from: its frame's content
+    /// box, moved as relative positioning moves the box (`moveInFrame`).
+    pub fn flowOrigin(self: *const Tree, index: Index) Origin {
         var moved: platform.Point = .{};
-        const x, const y = self.contentOrigin(self.moveInFrame(index, &moved));
-        return .{ x + moved.x, y + moved.y };
+        return self.contentOrigin(self.moveInFrame(index, &moved)).at(moved.x, moved.y);
     }
 
     /// Adds to `point` how far relative positioning moves `index` in its
@@ -2214,10 +2236,22 @@ pub const Tree = struct {
         self.linkAfter(index, none, legend);
     }
 
+    /// Whether the rendered legend of a fieldset is in box `index`: it is one, or the turned box in one that has the border.
+    pub inline fn isFieldset(self: *const Tree, index: Index) bool {
+        const role = self.get(index).html_role;
+        return (role == .fieldset or role == .turned) and self.isFieldsetHere(index);
+    }
+
+    noinline fn isFieldsetHere(self: *const Tree, index: Index) bool {
+        if (self.get(index).html_role == .fieldset) return self.framedIn(index) == none;
+        const around = self.get(index).parent;
+        return self.get(around).html_role == .fieldset and self.framedIn(around) == index;
+    }
+
     /// The rendered legend of `index`, a fieldset that has one; `none` for every other box.
     pub fn legendOf(self: *const Tree, index: Index) Index {
         const box = self.get(index);
-        if (box.html_role != .fieldset or box.first_child == none) return none;
+        if (box.first_child == none or !self.isFieldset(index)) return none;
         return if (self.get(box.first_child).out_of_flow == .legend) box.first_child else none;
     }
 
@@ -2229,7 +2263,8 @@ pub const Tree = struct {
     /// How much room `index`'s legend takes below its border; 0 for a box that is no fieldset,
     /// for which that is one test wherever it is asked.
     pub fn legendRoom(self: *const Tree, index: Index) callconv(hot) f64 {
-        return if (self.get(index).html_role == .fieldset) self.fieldsetRoom(index) else 0;
+        const role = self.get(index).html_role;
+        return if (role == .fieldset or role == .turned) self.fieldsetRoom(index) else 0;
     }
 
     noinline fn fieldsetRoom(self: *const Tree, index: Index) f64 {
@@ -2238,6 +2273,8 @@ pub const Tree = struct {
 
     /// The paddings of `index`'s box without that.
     pub fn ownPaddings(self: *const Tree, index: Index) [4]f64 {
+        const framed = self.framedIn(index);
+        if (framed != none) return self.turnOf(framed).sidesOut(f64, self.ownPaddings(framed));
         var own = self.get(index).padding;
         own[0] -= self.legendRoom(index);
         return own;
@@ -2307,7 +2344,8 @@ pub const Tree = struct {
     /// The absolute position that what is in frame `frame` is placed from: its
     /// content box's (`content_shifts`), and (0, 0) for none, the initial
     /// containing block's.
-    pub fn contentOrigin(self: *const Tree, frame: Index) struct { f64, f64 } {
+    pub fn contentOrigin(self: *const Tree, frame: Index) Origin {
+        if (self.has_turned) return self.turnedOrigin(frame);
         var point: platform.Point = .{};
         var at = frame;
         while (at != none) {
@@ -2317,7 +2355,107 @@ pub const Tree = struct {
             point.y += f.y + b[top] + f.padding[top] + self.contentShift(at);
             at = self.moveInFrame(at, &point);
         }
-        return .{ point.x, point.y };
+        return .{ .x = point.x, .y = point.y };
+    }
+
+    /// `contentOrigin` where some space on the way is turned.
+    noinline fn turnedOrigin(self: *const Tree, frame: Index) Origin {
+        if (frame == none) return Origin.into(.{}, self.page, self.window);
+        const box = self.get(frame);
+        var moved: platform.Point = .{};
+        var around = self.turnedOrigin(self.moveInFrame(frame, &moved)).at(moved.x + box.x, moved.y + box.y);
+        if (box.html_role == .turned) {
+            const turn = self.turnOf(frame);
+            around = around.into(turn, turn.size(.{ .width = box.width, .height = box.height }));
+        }
+        const border = box.border();
+        return around.at(border[left] + box.padding[left], border[top] + box.padding[top] + self.contentShift(frame));
+    }
+
+    /// How the contents of turned box `index` lie in the box that it is in.
+    pub fn turnOf(self: *const Tree, index: Index) Turn {
+        return .of(self.get(self.get(index).parent).style.writing_mode);
+    }
+
+    /// How the lines of the page run: as those of the root element, but where that is an HTML html element with a body, and neither has any containment, as
+    /// the body's (CSS Writing Modes 4 8).
+    pub fn principalMode(self: *const Tree) LayoutStyle.WritingMode {
+        if (self.lines_of.node == 0) return self.lines_of.root;
+        const body = self.of(.{ .id = self.lines_of.node }) orelse return self.lines_of.root;
+        return if (self.get(self.root).style.contained or self.get(body).style.contained) self.lines_of.root else self.lines_of.body;
+    }
+
+    /// The turned box in box `index`, that holds all that is in it; none where its lines run as those around it.
+    pub inline fn turnedIn(self: *const Tree, index: Index) Index {
+        if (!self.has_turned) return none;
+        const first = self.get(index).first_child;
+        return if (first != none and self.get(first).html_role == .turned) first else none;
+    }
+
+    /// The turned box in `index` where that has the border and the paddings of the element, and `index` has none: a table's captions stand outside of its
+    /// border and a fieldset's legend on it, on the sides that their lines say (turn.zig `framesInside`). None for any other box.
+    pub inline fn framedIn(self: *const Tree, index: Index) Index {
+        const own = self.turnedIn(index);
+        return if (own != none and turn_mod.framesInside(self.get(index).html_role, self.get(own).style.display.inner, self.get(index).style)) own else none;
+    }
+
+    /// The baseline of box `index` (`Box.baseline`), and of one with other lines than those around it that of what it holds: how far it is from the left
+    /// border edge where they go down there, and from the top one otherwise. NaN for none.
+    pub fn baselineOf(self: *const Tree, index: Index) f64 {
+        const own = self.turnedIn(index);
+        return if (own == none) self.get(index).baseline else self.turnedBaseline(index, own);
+    }
+
+    /// `baselineOf` box `index`, whose lines cross those around it, as it was when it was asked last how wide it is by its contents (turned.zig `widths`).
+    /// NaN for any other box.
+    pub fn askedBaselineOf(self: *const Tree, index: Index) f64 {
+        const own = self.turnedIn(index);
+        if (own == none) return std.math.nan(f64);
+        const turn = self.turnOf(own);
+        const across = &(self.itemOf(own) orelse return std.math.nan(f64)).across;
+        if (!turn.crosses) return std.math.nan(f64);
+        const box = self.get(index);
+        return box.border()[3] + style_mod.paddings(box.style, 0)[3] + (if (turn.from_right) across.width - across.baseline else across.baseline);
+    }
+
+    noinline fn turnedBaseline(self: *const Tree, index: Index, own: Index) f64 {
+        const inside = self.get(own);
+        const turn = self.turnOf(own);
+        const at = turn.rectIn(.{ .y = inside.baseline }, .{ .width = inside.width, .height = inside.height });
+        const box = self.get(index);
+        const border = box.border();
+        // (NaN through all of it, where there is none.)
+        return if (turn.crosses) border[3] + box.padding[3] + inside.x + at.x else border[0] + box.padding[0] + inside.y + at.y;
+    }
+
+    /// The edges of turned box `index` that has the border (`Box.edges`), and the room of its legend.
+    pub noinline fn framedEdges(self: *const Tree, index: Index) [4]f64 {
+        var edges = self.get(index).edges();
+        edges[0] += self.legendRoom(index);
+        return edges;
+    }
+
+    /// How far in the padding edge is of what box `index` is of (`Box.edges`), wherever its border is.
+    pub fn edgesOf(self: *const Tree, index: Index) [4]f64 {
+        const own = self.framedIn(index);
+        return if (own == none) self.get(index).edges() else self.turnOf(own).sidesOut(f64, self.get(own).edges());
+    }
+
+    /// Its border.
+    pub fn borderOf(self: *const Tree, index: Index) [4]f64 {
+        const own = self.framedIn(index);
+        return if (own == none) self.get(index).border() else self.turnOf(own).sidesOut(f64, self.get(own).border());
+    }
+
+    /// The box that is around what box `index` holds: itself, or the turned one in it.
+    pub inline fn insideOf(self: *const Tree, index: Index) Index {
+        const own = self.turnedIn(index);
+        return if (own == none) index else own;
+    }
+
+    /// How the space that box `index` is in lies on the page; of a turned box that of what is in it.
+    pub inline fn spaceOf(self: *const Tree, index: Index) Turn {
+        return @bitCast(self.get(index).style.space);
     }
 
     /// Mark `index` and its ancestors' extents stale, up to the first one
@@ -2333,6 +2471,70 @@ pub const Tree = struct {
             box.flags.overflow_valid = false;
             at = box.parent;
         }
+    }
+};
+
+/// Lines from a border box's origin.
+pub const Edges = struct { left: f64, top: f64, right: f64, bottom: f64 };
+
+/// Where on the page the positions are from that a frame's contents have, or what is in a box from its corner
+/// (`Tree.contentOrigin`, `flowOrigin`, `cornerOf`), from the initial containing block's origin. Who reads where a
+/// box is asks this for the rectangle, and adds nothing itself: the layout's positions and the page's are two things.
+///
+/// Where the space of those positions is turned (turn.zig) `x` and `y` are where they are from on the page as it is seen from there: its corner is the
+/// page's, and across is across in the space. So what is in one space is where it is by one addition, and one turn of that is where it is on the page.
+pub const Origin = struct {
+    x: f64 = 0,
+    y: f64 = 0,
+    turn: Turn = .{},
+
+    /// Where `own` is on the page, whose position is from here.
+    pub inline fn rect(self: Origin, own: platform.Rect) platform.Rect {
+        const seen = self.seenRect(own);
+        return if (self.turn.isNone()) seen else self.turn.rect(seen);
+    }
+
+    /// Where it is on the page as it is seen from the space.
+    pub inline fn seenRect(self: Origin, own: platform.Rect) platform.Rect {
+        return .{ .x = self.x + own.x, .y = self.y + own.y, .width = own.width, .height = own.height };
+    }
+
+    /// The same for who asks where all is as the space sees it.
+    pub inline fn asSeen(self: Origin) Origin {
+        return .{ .x = self.x, .y = self.y };
+    }
+
+    /// `point` of the page as the space sees it.
+    pub inline fn under(self: Origin, point: platform.Point) platform.Point {
+        return if (self.turn.isNone()) point else self.turn.back().point(point);
+    }
+
+    /// `rect` of what may have no end on some side.
+    pub fn edges(self: Origin, own: Edges) Edges {
+        const seen: Edges = .{ .left = self.x + own.left, .top = self.y + own.top, .right = self.x + own.right, .bottom = self.y + own.bottom };
+        if (self.turn.isNone()) return seen;
+        var out: Edges = if (self.turn.crosses) .{ .left = seen.top, .top = seen.left, .right = seen.bottom, .bottom = seen.right } else seen;
+        if (self.turn.from_right) out = .{ .left = -out.right, .top = out.top, .right = -out.left, .bottom = out.bottom };
+        if (self.turn.from_below) out = .{ .left = out.left, .top = -out.bottom, .right = out.right, .bottom = -out.top };
+        return out;
+    }
+
+    /// Where the positions are from that are from the point `x` and `y` of these.
+    pub inline fn at(self: Origin, x: f64, y: f64) Origin {
+        return .{ .x = self.x + x, .y = self.y + y, .turn = self.turn };
+    }
+
+    /// The same where it is seen, what is around it scrolled `by` so far.
+    pub inline fn scrolled(self: Origin, by: platform.Point) Origin {
+        const own = if (self.turn.isNone()) by else self.turn.back().point(by);
+        return .{ .x = self.x - own.x, .y = self.y - own.y, .turn = self.turn };
+    }
+
+    /// Where the positions are from in a space that lies so in this one, in a box as large as `size` whose corner is here.
+    pub fn into(self: Origin, turn: Turn, size: platform.Size) Origin {
+        const corner = turn.corner(size);
+        const own = turn.back().point(.{ .x = self.x + corner.x, .y = self.y + corner.y });
+        return .{ .x = own.x, .y = own.y, .turn = turn.within(self.turn) };
     }
 };
 
@@ -2668,11 +2870,106 @@ pub const Builder = struct {
     /// how many those of the level that is generated again are.
     depth: u32 = 0,
     level_depth: u32 = 0,
+    /// How the space lies on the page that the boxes made now are in (turn.zig), and that of the level that is generated again.
+    space: Turn = .{},
+    level_space: Turn = .{},
 
     /// Generate boxes under `parent`, a box of the tree, from here on.
     pub fn begin(self: *Builder, parent: Index) void {
         self.depth = self.tree.nesting(parent) + 1;
         self.level_depth = self.depth;
+        self.space = self.tree.spaceOf(self.tree.insideOf(parent));
+        self.level_space = self.space;
+    }
+
+    /// `style`, which `node`'s element says by the page's sides, as the space sees it that is entered now, for texts that stand in the place of an element
+    /// with no box: the caller's reference of the one goes, and is one of the other then.
+    fn placed(self: *Builder, style: *const LayoutStyle) Allocator.Error!*const LayoutStyle {
+        if (self.space.isNone()) return style;
+        var value = style.*;
+        turn_mod.turnStyle(&value, self.space);
+        const kept = try self.tree.styles.intern(self.allocator, &value);
+        self.tree.styles.release(self.allocator, style);
+        return kept;
+    }
+
+    /// The style of the box of an element whose own is `style`, a new reference, in a space that lies `space` on the page. It is as that sees it; and where
+    /// the element's lines do not run as those there it says nothing of what is in the box, which the box of nobody in it does (`turnedIn`). (For nearly
+    /// every box it is the element's own, and nobody asks.)
+    pub fn seat(self: *Builder, style: *const LayoutStyle, space: Turn, role: HtmlRole, replaced: Replaced) Allocator.Error!*const LayoutStyle {
+        var value = style.*;
+        turn_mod.turnStyle(&value, space);
+        if (turnsInside(&value, role, replaced)) turn_mod.outside(&value, role) else if (replaced == .no) value.writing_mode = .horizontal_tb;
+        return self.tree.styles.intern(self.allocator, &value);
+    }
+
+    /// Whether what is in a box has a space of its own there, whose style in the space that it is in is `style`. (A writing mode is no matter of the rows
+    /// and the columns of a table, CSS Writing Modes 4 3.2. TODO: a list box, a customizable select and what a drawing shows have their contents by the
+    /// lines around them still.)
+    pub fn turnsInside(style: *const LayoutStyle, role: HtmlRole, replaced: Replaced) bool {
+        if (style.writing_mode == .horizontal_tb or replaced != .no) return false;
+        switch (role) {
+            .other, .root, .body, .table, .cell, .button, .input_button, .alternative, .fieldset, .legend => {},
+            .column, .drawing, .word_break, .frameset, .foreign_object, .list_box, .option, .drawn_option, .option_group, .group_label, .turned => return false,
+        }
+        if (style.base_select) return false;
+        return style.display.box != .internal or style.display.internal == .table_cell or style.display.internal == .table_caption;
+    }
+
+    /// The style of the box of nobody in `box`, whose element's own is `style`.
+    pub fn insideStyle(box: *const Box, style: *const LayoutStyle) LayoutStyle {
+        var value = turn_mod.inside(style, Turn.of(box.style.writing_mode).within(@bitCast(box.style.space)), box.html_role);
+        // (A button has its contents in its middle, HTML 15.5.3: here that is across.)
+        if (box.html_role == .input_button or (box.html_role == .button and value.display.inner == .flow_root)) value.align_content = .{ .position = .center };
+        // (One that says nothing is as high as a line all the same.)
+        if (box.html_role == .input_button) value.line_if_empty = true;
+        return value;
+    }
+
+    /// The box of nobody that holds what is in box `index`, whose element's own style is `style` and whose lines do not run as those around it.
+    pub noinline fn turnedInside(self: *Builder, index: Index, style: *const LayoutStyle) Allocator.Error!Index {
+        const value = insideStyle(self.tree.get(index), style);
+        const kept = try self.tree.styles.intern(self.allocator, &value);
+        const made = try self.append(index, .{ .node = .none, .node_kind = .none, .kind = .block, .style = kept, .html_role = .turned });
+        try self.tree.hearColumns(self.allocator, made, kept);
+        self.tree.has_turned = true;
+        if (kept.display.inner == .table and kept.border_collapse) try self.tree.collapsing.put(self.allocator, made, true);
+        try self.tree.keepNear(self.allocator, true, true);
+        if (self.offered) |offered| if (offered.holds(index)) try offered.inner.append(self.reader.scratch, made);
+        return made;
+    }
+
+    /// Where a text of an element of `style` stands that is one upright letter in `parent`: "similar to the contents of an inline-block box with a horizontal writing mode and a line-height of 1em
+    /// [...] the effective size of the composition is assumed to be 1em square" (CSS Writing Modes 4 9.1.2). Nobody's box of that size, and the turned one in it. (What is wider than the square is
+    /// drawn as wide as it is: paint.zig `letters`.)
+    noinline fn combined(self: *Builder, parent: Index, style: *const LayoutStyle) Allocator.Error!Index {
+        var value = anonymousStyle(style);
+        value.space = 0;
+        value.writing_mode = .horizontal_tb;
+        value.letters = .along_lines;
+        value.combines = false;
+        value.display = .{ .outer = .inline_, .inner = .flow_root };
+        value.width = .fixed(style.font_size);
+        value.height = value.width;
+        value.line_height = .{ .kind = .length, .value = style.font_size };
+        value.letter_spacing = 0;
+        value.text_indent = .fixed(0);
+        value.text_align = .center;
+        value.text_wrap_mode = .nowrap;
+        const own = value;
+        turn_mod.turnStyle(&value, self.space);
+        const kept = try self.tree.styles.intern(self.allocator, &value);
+        const box = try self.append(parent, .{ .node = .none, .node_kind = .none, .kind = .atomic_inline, .style = kept });
+        if (self.offered) |offered| if (offered.holds(parent)) try offered.inner.append(self.reader.scratch, box);
+        return self.turnedInside(box, &own);
+    }
+
+    /// Whether text box `index` is one upright letter (`combined`).
+    pub fn isCombined(tree: *const Tree, index: Index) bool {
+        const around = tree.get(index).parent;
+        if (around == none or tree.get(around).html_role != .turned) return false;
+        const box = tree.get(tree.get(around).parent);
+        return box.kind == .atomic_inline and box.node.id == 0;
     }
 
     /// `node`'s computed style, shared with every box whose values are the
@@ -2734,13 +3031,43 @@ pub const Builder = struct {
             }
             // On a copy of its own: the computed style may be another
             // element's too.
-            const blockified = rootStyle(computed);
+            var blockified = rootStyle(computed);
+            blockified.writing_mode = try self.principalMode(child, computed);
+            const is_turned = self.tree.lines_of.root != .horizontal_tb or self.tree.lines_of.body != .horizontal_tb;
             const style = try self.tree.styles.intern(self.allocator, &blockified);
             self.tree.styles.release(self.allocator, computed);
+            self.tree.page = .of(style.writing_mode);
+            self.tree.has_turned = is_turned;
+            if (is_turned) try self.tree.keepNear(self.allocator, true, true);
+            self.space = self.tree.page;
             self.tree.root = try self.element(none, child, .element, style);
             break;
         }
         if (self.tree.root != none) try self.fixup(self.tree.root);
+    }
+
+    /// `Tree.principalMode` before there is a box, and what that is by.
+    fn principalMode(self: *Builder, root: LayoutNode, style: *const LayoutStyle) Allocator.Error!LayoutStyle.WritingMode {
+        const kept = &self.tree.lines_of;
+        kept.* = .{ .root = style.writing_mode };
+        const body = (try self.bodyOf(root)) orelse return style.writing_mode;
+        const own = (try self.styleOf(body)) orelse return style.writing_mode;
+        defer self.tree.styles.release(self.allocator, own);
+        if (own.display.box == .none or own.display.box == .contents) return style.writing_mode;
+        kept.body = own.writing_mode;
+        kept.node = body.id;
+        return if (style.contained or own.contained) style.writing_mode else own.writing_mode;
+    }
+
+    fn bodyOf(self: *Builder, root: LayoutNode) Allocator.Error!?LayoutNode {
+        const local, const space = self.reader.name(root);
+        if (space != .html or !std.mem.eql(u8, local, "html")) return null;
+        for (try self.reader.children(root)) |child| {
+            if (self.reader.kind(child) != .element) continue;
+            const named, const its_space = self.reader.name(child);
+            if (its_space == .html and std.mem.eql(u8, named, "body")) return child;
+        }
+        return null;
     }
 
     pub fn append(self: *Builder, parent: Index, box: Box) Allocator.Error!Index {
@@ -2803,7 +3130,7 @@ pub const Builder = struct {
     /// (HTML 15.3.12). It is made as such, or as one block among others, and made again where it is the other one then (`takeOffered`).
     fn isRendered(self: *const Builder, parent: Index, style: *const LayoutStyle) bool {
         const tree = self.tree;
-        if (parent == none or tree.get(parent).html_role != .fieldset) return false;
+        if (parent == none or !tree.isFieldset(parent)) return false;
         if (style.float != .none or style.position == .absolute or style.position == .fixed) return false;
         var it = tree.children(parent);
         while (it.next()) |child| if (tree.get(child).out_of_flow == .legend) return false;
@@ -2861,11 +3188,13 @@ pub const Builder = struct {
         const boxes = 1 + if (parent == none) 0 else self.tree.get(parent).part().wrappersAround(self.tree.get(index).part());
         self.depth += boxes;
         defer self.depth -= boxes;
+        const own = self.tree.get(index).style;
         switch (inside) {
-            .select => try self.selectChildren(index, node, style),
-            .foreign => try self.foreignIn(index, node, style),
-            .group => try self.groupIn(index, node, style),
-            .children, .nothing => try self.childrenOf(index, node, style),
+            .select => try self.selectChildren(index, node, own),
+            .foreign => try self.foreignIn(index, node, own),
+            .group => try self.groupIn(index, node, own),
+            .turned => try self.turnedChildren(self.tree.get(index).first_child, node),
+            .children, .nothing => try self.childrenOf(index, node, own),
         }
         return index;
     }
@@ -2873,10 +3202,25 @@ pub const Builder = struct {
     /// Whose boxes are still to be made in an element's box: its children's, a
     /// customizable select's (`selectChildren`), a drawing's (`foreignIn`), or those of a
     /// group of options (`groupIn`).
-    const Inside = enum { nothing, children, select, foreign, group };
+    /// Or its children's in the box of nobody that is in it (`turnedInside`).
+    const Inside = enum { nothing, children, select, foreign, group, turned };
+
+    /// `node`'s children in turned box `index`, all that its element's box has.
+    pub noinline fn turnedChildren(self: *Builder, index: Index, node: LayoutNode) Allocator.Error!void {
+        const around = self.space;
+        const style = self.tree.get(index).style;
+        self.space = @bitCast(style.space);
+        self.depth += 1;
+        defer {
+            self.space = around;
+            self.depth -= 1;
+        }
+        try self.childrenOf(index, node, style);
+    }
 
     /// `element` without its children.
-    noinline fn elementAlone(self: *Builder, parent: Index, node: LayoutNode, node_kind: platform.LayoutNodeKind, style: *const LayoutStyle, inside: *Inside) Allocator.Error!Index {
+    noinline fn elementAlone(self: *Builder, parent: Index, node: LayoutNode, node_kind: platform.LayoutNodeKind, own_style: *const LayoutStyle, inside: *Inside) Allocator.Error!Index {
+        var style = own_style;
         var local: []const u8 = "";
         var html = false;
         // (Nothing else has a box there: `foreignIn`.)
@@ -2917,6 +3261,10 @@ pub const Builder = struct {
             self.tree.has_foreign = true;
         }
         const floats = parent == none or !self.tree.get(parent).isItemContainer();
+        // (`seat` gave a reference of its own.)
+        const is_seated = own_style.writing_mode != .horizontal_tb or !self.space.isNone();
+        if (is_seated) style = try self.seat(own_style, self.space, role, replaced);
+        defer if (is_seated) self.tree.styles.release(self.allocator, own_style);
         const kind, var out_of_flow = kindOf(style, replaced, if (named == .br) .line_break else if (role == .word_break) .word_break else if (role.isButton() or role == .alternative) .button else if (role == .legend and self.isRendered(parent, style)) .legend else .other, floats);
         if (style.top_layer) self.tree.has_top_layer = true;
         if (style.clip_path) self.tree.has_clip_paths = true;
@@ -2964,9 +3312,15 @@ pub const Builder = struct {
         }
         if (self.tree.get(index).more.waits) return index;
         if (self.tree.skips(style) or self.tree.get(index).isBarren()) return index;
-        if (role == .alternative) try self.signIn(index, style);
+        const turns = turnsInside(style, role, replaced);
+        const holder = if (turns) try self.turnedInside(index, own_style) else index;
+        if (role == .alternative) try self.signIn(holder, self.tree.get(holder).style);
         if (node_kind != .element or role == .input_button or role == .alternative) {
             try self.write(index);
+            return index;
+        }
+        if (turns) {
+            inside.* = .turned;
             return index;
         }
         if (role == .option) {
@@ -3040,12 +3394,17 @@ pub const Builder = struct {
     /// Content 3 1.1).
     pub noinline fn write(self: *Builder, index: Index) Allocator.Error!void {
         const tree = self.tree;
-        const style = tree.nodeStyle(index);
         const content = self.reader.text(tree.get(index).node);
+        return self.writeIn(tree.insideOf(index), content, style_mod.picturesOf(tree.nodeStyle(index)));
+    }
+
+    fn writeIn(self: *Builder, index: Index, content: []const u8, pictures: []const platform.LayoutPicture) Allocator.Error!void {
+        const tree = self.tree;
+        const style = tree.nodeStyle(index);
         const hash = Box.textHash(content);
         const length = content.len;
         var at: usize = 0;
-        for (style_mod.picturesOf(style)) |*picture| {
+        for (pictures) |*picture| {
             if (picture.at > at and at < length) try self.writeText(index, style, hash);
             at = @max(at, picture.at);
             // An item where it is in a flex container or a grid, as in Firefox 162. (In Chrome 160 and Safari 27.3 it is on a line of nobody's, with
@@ -3367,8 +3726,12 @@ pub const Builder = struct {
                     self.noBox(child);
                     return .passed;
                 }
-                self.tree.styles.retain(parent_style);
-                const index = try self.append(parent, .{ .node = child, .node_kind = .text, .kind = .text, .style = parent_style });
+                // (One in an element without a box is on the lines of what is around that.)
+                const is_one = parent_style.combines and self.space.crosses;
+                const holder = if (is_one) try self.combined(parent, parent_style) else parent;
+                const own_style = if (is_one) self.tree.get(holder).style else parent_style;
+                self.tree.styles.retain(own_style);
+                const index = try self.append(holder, .{ .node = child, .node_kind = .text, .kind = .text, .style = own_style });
                 try self.tree.by_node.put(self.allocator, child.id, index);
             },
             .element, .backdrop, .before, .after, .marker => |kind| {
@@ -3410,7 +3773,7 @@ pub const Builder = struct {
                         }
                         if (kind == .element) {
                             try self.tree.contents.put(self.allocator, child.id, .{ .level = self.tree.levelNode(parent), .skips = style.details and !style.details_open });
-                            met.* = .{ .style = style, .kind = kind };
+                            met.* = .{ .style = try self.placed(style), .kind = kind };
                             return .contents;
                         }
                         self.tree.styles.release(self.allocator, style);
@@ -3421,7 +3784,7 @@ pub const Builder = struct {
                 // An outside ::marker sits outside its list item's content
                 // box, and moves nothing in it but the first line (`Marker`).
                 if (kind == .marker and style.list_style_position == .outside) {
-                    const marker: ?Marker = .of(style);
+                    const marker: ?Marker = .of(style, self.space);
                     self.tree.styles.release(self.allocator, style);
                     self.noBox(child);
                     if (marker != null) _ = try self.tree.setMarker(self.allocator, parent, marker);
@@ -3462,6 +3825,8 @@ pub const Builder = struct {
         // Deeper in the tree than it was: an element around it that had
         // display: contents makes a box now.
         const wrappers = around.part().wrappersAround(kept.part());
+        // Nor does what is in it run as it did, where the element around it has other lines.
+        if (self.space != self.level_space) return null;
         if (self.depth + wrappers != self.level_depth + offered.entries.items[at].deeper and !self.standsHere(offered.entries.items[at].box)) return null;
         // A box around it came to hold the fixed ones in it, or holds them no
         // more: they have another containing block.
@@ -3624,7 +3989,7 @@ pub const Builder = struct {
         const tree = self.tree;
         const box = tree.get(index);
         if (box.kind == .text or box.kind == .line_break or box.replaced != .no) return;
-        if (box.html_role == .fieldset) tree.raiseLegend(index);
+        if (tree.isFieldset(index)) tree.raiseLegend(index);
         if (box.part().isTabular()) return self.fixupTable(index);
         if (tree.has_rubies and box.kind != .anonymous_block and box.style.display.box == .normal and box.style.display.inner == .ruby and box.node.id != 0) try ruby.arrange(self, index);
         if (tree.has_run_ins and box.isFrame() and !box.isItemContainer()) try self.runIn(index);
@@ -4001,6 +4366,7 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.tab_in_px = parent.tab_in_px;
     style.overflow_wrap = parent.overflow_wrap;
     style.direction = parent.direction;
+    style.letters = parent.letters;
     // What of it is said of the lines of a block, and not of an inline box: these hold some of them.
     switch (parent.unicode_bidi) {
         .bidi_override, .isolate_override, .plaintext => style.unicode_bidi = parent.unicode_bidi,
@@ -4014,5 +4380,6 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.text_box = .{ .over = parent.text_box.over, .under = parent.text_box.under };
     style.orphans = parent.orphans;
     style.widows = parent.widows;
+    style.space = parent.space;
     return style;
 }

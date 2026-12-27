@@ -32,6 +32,8 @@ const Reader = @import("source.zig").Reader;
 const Box = box_tree.Box;
 const Index = box_tree.Index;
 const Tree = box_tree.Tree;
+const Origin = box_tree.Origin;
+const Turn = box_tree.Turn;
 const Allocator = std.mem.Allocator;
 
 const top = style_mod.top;
@@ -252,17 +254,53 @@ fn inOrder(tree: *const Tree, arena: Allocator, container: Index) Allocator.Erro
     return out;
 }
 
-/// What each box's position and fragments are from (box_tree.Tree.
-/// flowOrigin), absolute, by box. One walk for a whole hit test.
-const Origins = []platform.Point;
+/// What each box's position and fragments are from (`Tree.flowOrigin`), by box. One walk for a whole hit test.
+const Origins = struct {
+    points: []platform.Point,
+    /// How the space lies on the page that each of them is in, as which it is said (`box_tree.Origin`); none where all are the page's.
+    turns: []Turn = &.{},
 
-fn origins(tree: *const Tree, allocator: Allocator) Allocator.Error!Origins {
-    const out = try allocator.alloc(platform.Point, tree.boxes.items.len);
-    if (tree.root != box_tree.none) visit(tree, out, tree.root, .{});
-    return out;
-}
+    fn of(tree: *const Tree, allocator: Allocator) Allocator.Error!Origins {
+        var out: Origins = .{ .points = try allocator.alloc(platform.Point, tree.boxes.items.len) };
+        errdefer allocator.free(out.points);
+        if (tree.has_turned) out.turns = try allocator.alloc(Turn, tree.boxes.items.len);
+        if (tree.root == box_tree.none) return out;
+        if (tree.has_turned) out.visitTurned(tree, tree.root, tree.contentOrigin(box_tree.none)) else visit(tree, out.points, tree.root, .{});
+        return out;
+    }
 
-fn visit(tree: *const Tree, out: Origins, index: Index, flow: platform.Point) void {
+    fn deinit(self: Origins, allocator: Allocator) void {
+        allocator.free(self.points);
+        allocator.free(self.turns);
+    }
+
+    /// `point` of the page as the space of box `index` sees it.
+    inline fn under(self: *const Origins, index: Index, point: platform.Point) platform.Point {
+        return if (self.turns.len == 0) point else self.turns[index].back().point(point);
+    }
+
+    noinline fn visitTurned(self: *const Origins, tree: *const Tree, index: Index, flow: Origin) void {
+        const moved = tree.offsetOf(index);
+        const origin = flow.at(moved.x, moved.y);
+        self.points[index] = .{ .x = origin.x, .y = origin.y };
+        self.turns[index] = origin.turn;
+        const box = tree.get(index);
+        var inside = origin;
+        if (box.isFrame()) {
+            const border = box.border();
+            inside = origin.at(box.x, box.y);
+            if (box.html_role == .turned) {
+                const turn = tree.turnOf(index);
+                inside = inside.into(turn, turn.size(.{ .width = box.width, .height = box.height }));
+            }
+            inside = inside.at(border[left] + box.padding[left], border[top] + box.padding[top] + tree.contentShift(index));
+        }
+        var it = tree.children(index);
+        while (it.next()) |child| self.visitTurned(tree, child, inside);
+    }
+};
+
+fn visit(tree: *const Tree, out: []platform.Point, index: Index, flow: platform.Point) void {
     const moved = tree.offsetOf(index);
     const origin: platform.Point = .{ .x = flow.x + moved.x, .y = flow.y + moved.y };
     out[index] = origin;
@@ -369,9 +407,9 @@ fn clipped(tree: *const Tree, corners: *Corners, at_origins: Origins, moved: ?[]
         const a = tree.get(at);
         if (a.parent == box_tree.none and !a.style.paint_containment) break;
         const shown = scroll_mod.shows(tree, at, tree.sizeOf(at)) orelse continue;
-        const seen = seenFrom(moved, at, points.in(at));
-        var x = seen.x - at_origins[at].x - a.x;
-        var y = seen.y - at_origins[at].y - a.y;
+        const seen = at_origins.under(at, seenFrom(moved, at, points.in(at)));
+        var x = seen.x - at_origins.points[at].x - a.x;
+        var y = seen.y - at_origins.points[at].y - a.y;
         if (tree.piecesOf(at)) |pieces| {
             // One in several columns clips in each what of it is there, and has no edge where one of these ends (CSS Fragmentation 3 5.4).
             const n = pieceAround(pieces, .{ .x = x + part.x, .y = y + part.y, .width = part.width, .height = part.height }, a.style.direction == .rtl);
@@ -417,8 +455,8 @@ fn isClippedOut(tree: *const Tree, paths: *ClipPaths, at_origins: Origins, moved
         // (A text has its element's style, whose box is around it.)
         if (a.style.clip_path and a.kind != .text) {
             const points: Points = .{ .point = point.point, .by_box = point.by_box, .scroll = if (fragments.inFixedSubtree(tree, at)) .{} else scroll };
-            const seen = seenFrom(moved, at, points.in(at));
-            if (paths.leaveOut(at, seen.x - at_origins[at].x, seen.y - at_origins[at].y)) return true;
+            const seen = at_origins.under(at, seenFrom(moved, at, points.in(at)));
+            if (paths.leaveOut(at, seen.x - at_origins.points[at].x, seen.y - at_origins.points[at].y)) return true;
         }
         // Nothing around what is in the top layer clips it.
         if (a.style.top_layer) return false;
@@ -445,8 +483,8 @@ const Points = struct {
 /// its boxes, its pseudo-elements' among them (Chrome, Firefox). A text comes before
 /// its box's element where that is not the one around it, which has no box then.
 pub fn hit(tree: *const Tree, reader: Reader, order: []const Index, point: platform.Point, targets: platform.HitTargets, frame: fragments.Frame, allocator: Allocator, out: *std.ArrayList(platform.LayoutNode)) Allocator.Error!void {
-    const at_origins = try origins(tree, allocator);
-    defer allocator.free(at_origins);
+    const at_origins: Origins = try .of(tree, allocator);
+    defer at_origins.deinit(allocator);
     const moved = try shifts(tree, frame, allocator);
     defer if (moved) |by| allocator.free(by);
     // `point` is in viewport coordinates. A box is laid out in the
@@ -473,8 +511,8 @@ pub fn hit(tree: *const Tree, reader: Reader, order: []const Index, point: platf
         // Firefox). What is no part of a table has a cell of nobody around it, which stands for the row's element.
         if (box.part().isBare()) continue;
         const points: Points = .{ .point = point, .by_box = by_box, .scroll = if (fragments.inFixedSubtree(tree, order[i])) .{} else frame.scroll };
-        const seen = seenFrom(moved, order[i], points.in(order[i]));
-        var parts = Parts.of(tree, order[i], at_origins[order[i]], seen) orelse continue;
+        const seen = at_origins.under(order[i], seenFrom(moved, order[i], points.in(order[i])));
+        var parts = Parts.of(tree, order[i], at_origins.points[order[i]], seen) orelse continue;
         var part = parts.next() orelse continue;
         if (tree.isSuppressed(order[i])) continue;
         const element = tree.elementOf(order[i]);
@@ -482,7 +520,7 @@ pub fn hit(tree: *const Tree, reader: Reader, order: []const Index, point: platf
         const names_itself = box.node_kind == .text and box.node.id != 0 and tree.contents.count() != 0 and reader.parent(box.node).id != element.id;
         // (Of the element whose box is right above nothing more is to be said.)
         if (by_box == null and !names_itself and isAt(out.items, out.items.len, element)) continue;
-        if (isCutOff(tree, &corners, order[i], at_origins[order[i]], seen)) continue;
+        if (isCutOff(tree, &corners, order[i], at_origins.points[order[i]], seen)) continue;
         while (clipped(tree, &corners, at_origins, moved, order[i], part, points)) part = parts.next() orelse continue :boxes;
         if (isClippedOut(tree, &paths, at_origins, moved, order[i], points, frame.scroll)) continue;
         // In one space the nearest is the topmost.

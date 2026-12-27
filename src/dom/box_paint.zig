@@ -179,7 +179,7 @@ pub const Picturing = struct {
         if (its.styleOf(root) catch null) |held| {
             defer held.release();
             const it: box_picture.Asked = .{ .style = held.style, .box = .of(at), .to = to, .scratch = scratch };
-            try it.background();
+            try it.ownBackground();
         }
         try to.add(.transform, .translation(at.x, at.y));
         // (Such a file loads nothing, SVG 2 2.6.4: its pictures are those that it brings, `broughtBy`.)
@@ -491,7 +491,11 @@ fn bodyForCanvas(source: *Source, root: *Instance, style: *const ComputedStyle) 
             // (Seen where its borders are alone, it is the body's own: Chrome, Firefox and Safari.)
             const held = (source.readStyleOf(its, null) catch return its) orelse return its;
             defer held.release();
-            return if (box_picture.isBorderArea(held.style.get(.background_clip))) null else its;
+            // (Nor from one that has no box.)
+            return switch (held.style.get(.display)) {
+                .keyword => |display| if (display == .none or display == .contents or box_picture.isBorderArea(held.style.get(.background_clip))) null else its,
+                else => its,
+            };
         }
     }
     return null;

@@ -9290,3 +9290,130 @@ test "what a box in several columns clips is cut off in each of them (CSS Overfl
     }
     try testing.expectEqual(0, failed);
 }
+
+test "a container of columns that is as wide as its contents has room for its columns when it has none, and under size containment (GitHub #1372)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "no contents",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:60px 1"></div></div>
+            ,
+            .browser = "o=0,0,60,0 | a=0,0,60,0",
+        },
+        .{
+            .what = "two of no contents",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:2 50px;column-gap:0"></div></div>
+            ,
+            .browser = "o=0,0,100,0 | a=0,0,100,0",
+        },
+        .{
+            .what = "no box in it",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:3 50px;column-gap:10px"><b style="display:none">x</b></div></div>
+            ,
+            .browser = "o=0,0,170,0 | a=0,0,170,0",
+        },
+        .{
+            .what = "a number alone",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:3;column-gap:10px"></div></div>
+            ,
+            .browser = "o=0,0,20,0 | a=0,0,20,0",
+        },
+        .{
+            .what = "a width alone",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:50px;column-gap:10px"></div></div>
+            ,
+            .browser = "o=0,0,50,0 | a=0,0,50,0",
+        },
+        .{
+            .what = "size containment",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:3 50px;column-gap:10px;contain:size">XXXXXXXXXXXX</div></div>
+            ,
+            .browser = "o=0,0,170,0 | a=0,0,170,0",
+        },
+        .{
+            .what = "inline-size containment",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:3 50px;column-gap:10px;contain:inline-size">XXXXXXXXXXXX</div></div>
+            ,
+            .browser = "o=0,0,170,10 | a=0,0,170,10",
+        },
+        .{
+            .what = "a number alone, size containment",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:3;column-gap:10px;contain:size">XXXXXXXXXXXX</div></div>
+            ,
+            .browser = "o=0,0,20,0 | a=0,0,20,0",
+        },
+        .{
+            .what = "a size said",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:60px 1;contain:size;contain-intrinsic-width:100px;contain-intrinsic-height:50px">X</div></div>
+            ,
+            .browser = "o=0,0,100,50 | a=0,0,100,50",
+        },
+        .{
+            .what = "a small size said",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:3 50px;column-gap:10px;contain:size;contain-intrinsic-width:20px;contain-intrinsic-height:50px">X</div></div>
+            ,
+            .browser = "o=0,0,20,50 | a=0,0,20,50",
+        },
+        .{
+            .what = "an item",
+            .page =
+            \\<div t=o style="display:flex">
+            \\<div t=a style="columns:3;min-width:0;column-gap:50px;contain:size;height:100px">
+            \\<div style="width:1000px;height:1px"></div></div></div>
+            ,
+            .browser = "o=0,0,400,100 | a=0,0,100,100",
+        },
+        .{
+            .what = "in a track of the least",
+            .page =
+            \\<div t=o style="display:grid;grid-template-columns:min-content auto">
+            \\<div t=a style="columns:3 50px;column-gap:10px"></div>
+            \\<div t=b>X</div></div>
+            ,
+            .browser = "o=0,0,400,10 | a=0,0,0,10 | b=0,0,400,10",
+        },
+        .{
+            .what = "min-content, empty",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:3 50px;column-gap:10px;width:min-content"></div></div>
+            ,
+            .browser = "o=0,0,0,0 | a=0,0,0,0",
+        },
+        .{
+            .what = "min-content, size containment",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:3 50px;column-gap:10px;width:min-content;contain:size">XXX</div></div>
+            ,
+            .browser = "o=0,0,0,0 | a=0,0,0,0",
+        },
+        .{
+            .what = "a height",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:3 50px;column-gap:10px;height:20px"></div></div>
+            ,
+            .browser = "o=0,0,170,20 | a=0,0,170,20",
+        },
+    });
+}

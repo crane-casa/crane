@@ -9,6 +9,7 @@ const invariant = @import("invariant");
 const sorting = @import("sorting");
 const page_text = @import("page_text.zig");
 const text_metrics = @import("text_metrics.zig");
+const isUpright = @import("upright.zig").isUpright;
 const TextLine = @import("inline.zig").TextLine;
 
 const dl = platform.display_list;
@@ -32,6 +33,8 @@ pub const Writer = struct {
     /// Of one line that goes on under some letters, and of one letter.
     gaps: std.ArrayList([2]f64) = .empty,
     outline: glyphs.Outline = .{},
+    /// How the lines lie on the page whose letters are written now, for who turns the list with them (paint.zig `alongLines`): from left to right, or down or up it.
+    lies: enum { level, down, up } = .level,
     /// A font of the list: `index`. A page's own is bolder or leans where the style says so and it has no such letters.
     const Font = struct { index: u32, file: glyphs.Font, drawing: Drawing };
 
@@ -127,7 +130,7 @@ pub const Writer = struct {
                 here.line = letter.line;
                 // (It is no character of the text.)
                 here.shown = "";
-                try run.addPlaced(&here, .{ .x = letter.x + (own - wide) / 2, .y = letter.y + down });
+                try run.addPlaced(&here, .{ .x = letter.along + (own - wide) / 2, .y = letter.level + down });
             }
         }
         try run.end();
@@ -162,6 +165,42 @@ pub const Writer = struct {
         shown: []const u8,
         /// Of the text's lines.
         line: usize,
+        /// Where it begins on that, and how far down that is there.
+        along: f64,
+        level: f64,
+        /// It stands upright on a line that goes down: `x` and `y` are as the page has them, and not as the line has.
+        is_upright: bool = false,
+    };
+
+    /// What a letter is moved by on a line that goes by its middle (`Font.central`), where its place says where that is: a line that goes down with letters of Han in it (CSS Writing Modes 4 4.3).
+    const Middle = struct {
+        ascent: f64,
+        descent: f64,
+        style: *const platform.LayoutStyle,
+
+        fn of(font: *const text_metrics.Font, style: *const platform.LayoutStyle) ?Middle {
+            if (!font.central) return null;
+            var own = font.*;
+            own.central = false;
+            return .{ .ascent = own.ascent(), .descent = own.descent(), .style = style };
+        }
+
+        fn isUprightThere(self: *const Middle, character: u21) bool {
+            return self.style.letters == .upright or isUpright(character);
+        }
+
+        /// One that is turned has its own middle there.
+        fn turn(self: *const Middle, placed: *Placed) void {
+            placed.y += (self.ascent - self.descent) / 2;
+        }
+
+        /// One that is not has the middle of what it is wide there, and of what the font is high in the middle of its room on the line. (APPROXIMATION: what a font says itself of where its
+        /// letters stand on such a line, `vhea`, `vmtx` and `VORG`, is not read.)
+        fn stand(self: *const Middle, placed: *Placed, wide: f64, room: f64) void {
+            placed.is_upright = true;
+            placed.x = -placed.level - wide / 2;
+            placed.y = placed.along + (room + self.ascent - self.descent) / 2;
+        }
     };
 
     /// Every letter of the text that somebody has one for.
@@ -184,19 +223,24 @@ pub const Writer = struct {
     fn placeRow(self: *Writer, row: []const page_text.Drawn.Letter, line: usize, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook, all: *std.ArrayList(Placed)) Error!void {
         // Of the letter that marks stand on, with those that do already.
         var base: ?[4]f64 = null;
+        const middle: ?Middle = .of(font, style);
         var i: usize = 0;
         while (i < row.len) {
             const first = &row[i];
             i += 1;
             const owner: Owner = .of(font.face, first.character);
             if (owner == .installed and owner.installed.square) {
-                try all.append(self.scratch, .{ .font = null, .size = font.size, .x = first.x, .y = first.y, .character = first.character, .shown = first.shown, .line = line });
+                try all.append(self.scratch, .{ .font = null, .size = font.size, .x = first.x, .y = first.y, .character = first.character, .shown = first.shown, .line = line, .along = first.x, .level = first.y });
+                if (middle) |own| own.turn(&all.items[all.items.len - 1]);
                 continue;
             }
             const its, var glyph = try self.glyphOf(owner, style, look, first.character) orelse continue;
             var x = first.x;
             var shown = first.shown;
-            if (owner == .page) if (joinedOf(owner.page, its, row[i - 1 ..], font.face, glyph)) |joined| {
+            const stands: Stands = .of(first.character);
+            // (A mark stands as the letter does that it is on.)
+            const is_upright = if (middle) |own| if (stands != .no and i > 1 and all.items.len != 0) all.items[all.items.len - 1].is_upright else own.isUprightThere(first.character) else false;
+            if (owner == .page and !is_upright) if (joinedOf(owner.page, its, row[i - 1 ..], font.face, glyph)) |joined| {
                 glyph = joined.glyph;
                 // (Where the line runs to the left, the last one is where they begin.)
                 for (row[i..][0 .. joined.count - 1]) |*other| {
@@ -206,8 +250,8 @@ pub const Writer = struct {
                 i += joined.count - 1;
             };
             const scale: f64 = if (owner == .page) owner.page.scale else 1;
-            var placed: Placed = .{ .font = its.font, .drawing = its.drawing, .id = glyph, .size = font.size * scale, .x = x, .y = first.y, .character = first.character, .shown = shown, .line = line };
-            const stands: Stands = .of(first.character);
+            var placed: Placed = .{ .font = its.font, .drawing = its.drawing, .id = glyph, .size = font.size * scale, .x = x, .y = first.y, .character = first.character, .shown = shown, .line = line, .along = x, .level = first.y };
+            if (middle) |own| if (is_upright) own.stand(&placed, its.font.file.advanceOf(glyph) * placed.size, font.advance(first.character)) else own.turn(&placed);
             if (stands == .no) {
                 base = null;
             } else if (all.items.len != 0 and i > 1 and row[i - 2].shown.ptr + row[i - 2].shown.len == first.shown.ptr) {
@@ -297,9 +341,15 @@ pub const Writer = struct {
         return file.ligatureOf(ids[0..count]);
     }
 
+    /// `by` is as the page has it.
     pub fn drawLetters(self: *Writer, placed: []const Placed, ink: *const Ink, by: platform.Point) Error!void {
         var run: Run = .{ .writer = self, .ink = ink };
-        for (placed) |*letter| try run.addPlaced(letter, by);
+        const along: platform.Point = switch (self.lies) {
+            .level => by,
+            .down => .{ .x = by.y, .y = -by.x },
+            .up => .{ .x = -by.y, .y = by.x },
+        };
+        for (placed) |*letter| try run.addPlaced(letter, if (letter.is_upright) by else along);
         try run.end();
     }
 
@@ -325,11 +375,11 @@ pub const Writer = struct {
                 if (until <= from) continue;
                 const baseline = row.top + row.baseline + line.below;
                 const top = @round(switch (line.where) {
-                    // As far below the baseline as half of it is thick, and a pixel at least.
-                    .under => baseline + if (line.is_below) descent + if (std.math.isNan(line.offset)) 0 else line.offset else if (std.math.isNan(line.offset)) @max(1, @ceil(thick / 2)) else line.offset,
+                    // As far below the baseline as half of it is thick, and a pixel at least. (A line that goes by its middle has none that it could be near to.)
+                    .under => baseline + if (line.is_below or font.central) descent + if (std.math.isNan(line.offset)) 0 else line.offset else if (std.math.isNan(line.offset)) @max(1, @ceil(thick / 2)) else line.offset,
                     // (One that is thicker than usual grows upwards.)
                     .over => baseline - ascent - @max(0, thick - usual) - if (line.style == .double) thick else 0,
-                    .through => baseline - ascent / 3 - thick / 2,
+                    .through => baseline - (if (font.central) 0 else ascent / 3) - thick / 2,
                     _ => continue,
                 });
                 // CSS Text Decoration 4 2.8 `text-decoration-skip-ink`: a gap on each side of a letter as wide as the line is thick (Blink's and WebKit's; Gecko has a pixel at least).
@@ -342,7 +392,7 @@ pub const Writer = struct {
                     };
                     for (placed[behind..]) |*letter| {
                         if (letter.line != i) break;
-                        if (look.gaps == .letters and isIdeograph(letter.character)) continue;
+                        if (letter.is_upright or look.gaps == .letters and isIdeograph(letter.character)) continue;
                         const gap = try self.crossing(letter, top, top + high) orelse continue;
                         try self.gaps.append(self.scratch, .{ gap[0] - thick, gap[1] + thick });
                     }
@@ -459,7 +509,7 @@ pub const Writer = struct {
         installed: *const text_metrics.Face,
 
         fn of(face: *const text_metrics.Face, character: u21) Owner {
-            const fonts = face.page orelse return .{ .installed = face };
+            const fonts = face.page orelse return .{ .installed = face.lying orelse face };
             return switch (fonts.fontOf(character)) {
                 .page => |own| .{ .page = own },
                 .installed => |installed| .{ .installed = installed },
@@ -678,6 +728,7 @@ pub const Writer = struct {
         ink: *const Ink,
         size: f64 = 0,
         line: usize = 0,
+        is_upright: bool = false,
         font: Drawing = .{ .index = 0 },
         letters: std.ArrayList(dl.Builder.Glyph) = .empty,
         text: std.ArrayList(u8) = .empty,
@@ -692,10 +743,11 @@ pub const Writer = struct {
         }
 
         fn add(self: *Run, letter: *const Placed, glyph: dl.Builder.Glyph) Error!void {
-            if (self.letters.items.len != 0 and (!std.meta.eql(letter.drawing, self.font) or letter.size != self.size or letter.line != self.line)) try self.end();
+            if (self.letters.items.len != 0 and (!std.meta.eql(letter.drawing, self.font) or letter.size != self.size or letter.line != self.line or letter.is_upright != self.is_upright)) try self.end();
             self.font = letter.drawing;
             self.size = letter.size;
             self.line = letter.line;
+            self.is_upright = letter.is_upright;
             var own = glyph;
             own.text = @intCast(self.text.items.len);
             try self.letters.append(self.writer.scratch, own);
@@ -722,9 +774,11 @@ pub const Writer = struct {
             edge.outline = number(self.ink.stroke_width);
             edge.paint = self.ink.stroke;
             const has_edge = edge.outline > 0 and edge.paint.color.alpha != 0;
+            if (self.is_upright) try to.add(.transform, .{ .a = 0, .b = -1, .c = 1, .d = 0, .e = 0, .f = 0 });
             if (has_edge and self.ink.stroke_first) try to.add(.glyphs, edge);
             if (run.paint.color.alpha != 0) try to.add(.glyphs, run);
             if (has_edge and !self.ink.stroke_first) try to.add(.glyphs, edge);
+            if (self.is_upright) try to.pop();
         }
     };
 };

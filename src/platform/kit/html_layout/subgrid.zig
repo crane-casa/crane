@@ -69,14 +69,14 @@ pub fn isOn(tree: *const box_tree.Tree, box: *const Box, s: usize) bool {
     if (!around.isGridContainer() or box.style.layout_containment) return false;
     // (Along the lanes of grid lanes there are no tracks: CSS Grid 3 3.)
     const lanes = (around.style.grid orelse return true).lanes;
-    return lanes == .none or ((s == 0) == (around.style.writing_mode == .horizontal_tb)) == (lanes == .columns);
+    return lanes == .none or (s == 0) == (lanes == .columns);
 }
 
 /// Whether its style says `subgrid` there.
 pub fn says(box: *const Box, s: usize) bool {
     const own = box.style.grid orelse return false;
     if (!box.isGridContainer()) return false;
-    const is_columns = (s == 0) == (box.style.writing_mode == .horizontal_tb);
+    const is_columns = s == 0;
     if (own.lanes != .none and is_columns != (own.lanes == .columns)) return false;
     return if (is_columns) own.columns.subgrid else own.rows.subgrid;
 }

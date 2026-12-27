@@ -455,24 +455,6 @@ const some_lines = [_][]const u8{
     "0061 0028 0062 2067 05D0 005B 05D1 2066 0063 05D3 2069 0065 005D 0066 2069 05D4 0029 05D5;0;0;0 0 0 0 1 1 1 1 2 3 1 2 1 2 0 1 0 1;0 1 2 3 13 12 11 10 8 9 7 6 5 4 14 15 16 17",
 };
 
-/// What is drawn for `cp` where the text goes to the left (UAX #9 L4): the character that looks as it does in a mirror.
-///
-/// APPROXIMATION: of BidiMirroring.txt the brackets are here, and of the other signs those that a text has: of the operators of mathematics the most are missing.
-pub fn mirrored(cp: u21) u21 {
-    if (cp < 0x28) return cp;
-    if (classes.bracketOf(cp)) |bracket| return bracket.pair;
-    const pairs = [_][2]u21{
-        .{ '<', '>' },       .{ 0xAB, 0xBB },     .{ 0x2039, 0x203A }, .{ 0x2208, 0x220B }, .{ 0x2209, 0x220C }, .{ 0x223C, 0x223D }, .{ 0x2243, 0x22CD },
-        .{ 0x2264, 0x2265 }, .{ 0x2266, 0x2267 }, .{ 0x226A, 0x226B }, .{ 0x226E, 0x226F }, .{ 0x2270, 0x2271 }, .{ 0x2282, 0x2283 }, .{ 0x2284, 0x2285 },
-        .{ 0x2286, 0x2287 }, .{ 0x22A2, 0x22A3 }, .{ 0x22D6, 0x22D7 }, .{ 0x2A7D, 0x2A7E },
-    };
-    for (pairs) |pair| {
-        if (pair[0] == cp) return pair[1];
-        if (pair[1] == cp) return pair[0];
-    }
-    return cp;
-}
-
 test "the levels and the order of a paragraph are those of Unicode's test file" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

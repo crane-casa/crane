@@ -121,7 +121,7 @@ pub const Asked = struct {
     }
 
     /// Its background alone.
-    pub fn background(self: *const Asked) Error!void {
+    pub fn ownBackground(self: *const Asked) Error!void {
         const own = try shapes.Shapes.of(self);
         return backgrounds.box(self, &own);
     }
