@@ -9,7 +9,7 @@ const Allocator = std.mem.Allocator;
 // which main adopts from std.start.
 const net = std.Io.net;
 const host = @import("host");
-const protocol = @import("protocol.zig");
+const protocol = @import("webdriver_remote").protocol;
 const commands = @import("commands.zig");
 const SessionManager = @import("session.zig").SessionManager;
 

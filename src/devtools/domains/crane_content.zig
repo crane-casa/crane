@@ -38,17 +38,26 @@ const dom_domain = @import("dom.zig");
 const document_dump = html.document_dump;
 /// The domain's other method, and its event (GitHub #1494).
 const document_watch = @import("document_watch.zig");
+/// And the one of WebDriver's sessions (GitHub #691).
+const crane_webdriver = @import("crane_webdriver.zig");
 
-pub const State = document_watch.State;
-pub const sessionEnded = document_watch.sessionEnded;
+pub const State = struct {
+    watch: document_watch.State = .{},
+    webdriver: crane_webdriver.State = .{},
+};
+
+pub fn sessionEnded(session: *PageSession) void {
+    crane_webdriver.sessionEnded(session);
+    document_watch.sessionEnded(session);
+}
 
 pub const method = "Crane._craneDumpDocument";
 pub const served_method = "Crane._craneServedMarkdown";
 
 pub fn dispatchRaw(session: *PageSession, raw_method: []const u8, raw: []const u8) bool {
     if (!session.link.is_local) return false;
-    const Which = enum { dump, served, watch };
-    const which: Which = if (std.mem.eql(u8, raw_method, document_watch.method)) .watch else if (std.mem.eql(u8, raw_method, method)) .dump else if (std.mem.eql(u8, raw_method, served_method)) .served else return false;
+    const Which = enum { dump, served, watch, webdriver };
+    const which: Which = if (std.mem.eql(u8, raw_method, crane_webdriver.method)) .webdriver else if (std.mem.eql(u8, raw_method, document_watch.method)) .watch else if (std.mem.eql(u8, raw_method, method)) .dump else if (std.mem.eql(u8, raw_method, served_method)) .served else return false;
     var arena_state = std.heap.ArenaAllocator.init(session.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -64,6 +73,7 @@ pub fn dispatchRaw(session: *PageSession, raw_method: []const u8, raw: []const u
         .command => |c| c,
     };
     const result = (switch (which) {
+        .webdriver => if (crane_webdriver.command(session, arena, cmd.id, cmd.params)) return true else |err| @as(anyerror![]const u8, err),
         .watch => watchDocument(session, cmd.params),
         .dump => dumpDocument(session, arena, cmd.params),
         .served => servedMarkdown(session, arena),

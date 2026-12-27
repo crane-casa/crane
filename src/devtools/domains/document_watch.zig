@@ -45,7 +45,7 @@ pub const State = struct {
 
 /// Watch from now on what `on` has, and nothing else.
 pub fn watch(session: *PageSession, on: std.EnumSet(What)) std.mem.Allocator.Error!void {
-    const state = &session.states.Crane;
+    const state = &session.states.Crane.watch;
     if (state.on.count() == 0 and on.count() != 0) try dom_events.registerWatch(session.side orelse return, session);
     if (state.on.count() != 0 and on.count() == 0) if (session.side) |side| dom_events.unregisterWatch(side, session);
     // What the client reads first is what there is now.
@@ -62,19 +62,19 @@ pub fn sessionEnded(session: *PageSession) void {
 
 /// dom_events.zig: something changed in a document of the session's Browser.
 pub fn changed(session: *PageSession) void {
-    const state = &session.states.Crane;
+    const state = &session.states.Crane.watch;
     var on = state.on.iterator();
     while (on.next()) |what| arm(session, what);
 }
 
 /// A document's rendering was updated: a style sheet that came hides or shows what was there.
 pub fn renderingUpdated(session: *PageSession) void {
-    if (session.states.Crane.on.contains(.content)) arm(session, .content);
+    if (session.states.Crane.watch.on.contains(.content)) arm(session, .content);
 }
 
 /// Look again in a moment, unless that is on its way.
 fn arm(session: *PageSession, what: What) void {
-    const state = &session.states.Crane;
+    const state = &session.states.Crane.watch;
     if (state.notices.get(what) != null) return;
     const document = dom_domain.topDocument(session) orelse return;
     const timer = document.ctx.getOptionalTimer() orelse return;
@@ -112,7 +112,7 @@ const Notice = struct {
         const self: *Notice = @ptrCast(@alignCast(context.?));
         defer self.allocator.destroy(self);
         const session = self.session orelse return;
-        const state = &session.states.Crane;
+        const state = &session.states.Crane.watch;
         state.notices.set(self.what, null);
         if (self.what == .content) {
             const hash = contentHash(session) orelse return;
@@ -124,7 +124,7 @@ const Notice = struct {
 
     fn drop(context: ?*anyopaque) void {
         const self: *Notice = @ptrCast(@alignCast(context.?));
-        if (self.session) |session| session.states.Crane.notices.set(self.what, null);
+        if (self.session) |session| session.states.Crane.watch.notices.set(self.what, null);
         self.allocator.destroy(self);
     }
 };
@@ -133,7 +133,7 @@ const Notice = struct {
 fn contentHash(session: *PageSession) ?u64 {
     const document = dom_domain.topDocument(session) orelse return null;
     const began_ms = platform.monotonicMillis();
-    defer session.states.Crane.content_ms = std.math.lossyCast(u32, platform.monotonicMillis() - began_ms);
+    defer session.states.Crane.watch.content_ms = std.math.lossyCast(u32, platform.monotonicMillis() - began_ms);
     var dump = document_dump.dump(session.allocator, document, .{ .format = .markdown, .markdown = .{ .mode = .fit } }) catch return null;
     defer dump.deinit(session.allocator);
     return std.hash.Wyhash.hash(0, dump.text);

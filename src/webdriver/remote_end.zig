@@ -43,6 +43,8 @@ pub const Command = enum {
     // 11.2-11.4
     get_window_handles,
     switch_to_window,
+    // 10.6
+    get_title,
     // 11.6-11.7
     switch_to_frame,
     switch_to_parent_frame,
@@ -306,6 +308,7 @@ pub const RemoteEnd = struct {
         switch (request.command) {
             .get_window_handles => self.getWindowHandles(completion),
             .switch_to_window => self.switchToWindow(request, completion),
+            .get_title => self.getTitle(completion),
             .switch_to_frame => self.switchToFrame(request, completion),
             .switch_to_parent_frame => self.switchToParentFrame(completion),
             .find_element => self.find(request, completion, .document, true),
@@ -355,6 +358,18 @@ pub const RemoteEnd = struct {
 
     const no_such_window: Failure = .{ .code = .no_such_window, .message = "the current browsing context is no longer open" };
     const out_of_memory: Failure = .{ .code = .unknown_error, .message = "out of memory" };
+
+    /// Get Title (10.6): the title of the current top-level browsing context's active document
+    /// (HTML "document.title"), which no script of the page's changes the meaning of.
+    fn getTitle(self: *RemoteEnd, completion: Completion) void {
+        const context = self.openContextById(self.top orelse return failWith(completion, no_such_window)) orelse return failWith(completion, no_such_window);
+        const document: *Instance = @ptrCast(@alignCast(context.getActiveDocument() orelse return failWith(completion, no_such_window)));
+        var title = interfaces.Document.get_title(document) catch return failWith(completion, out_of_memory);
+        defer title.deinit(document.ctx.allocator);
+        const json = std.json.Stringify.valueAlloc(self.allocator, title.asSlice(), .{}) catch return failWith(completion, out_of_memory);
+        defer self.allocator.free(json);
+        succeed(completion, json);
+    }
 
     // ------------------------------------------------------------------
     // 12: node references

@@ -1,304 +1,636 @@
-//! WebDriver Session Management
+//! A WebDriver session (W3C WebDriver 8): a DevTools server of its own, and a client of that.
 //!
-//! Each WebDriver session is a Browser on a thread of its own
-//! (browser.BrowserHost; the instances design's batch B6, lane cdph): its
-//! event loop runs for the session's life, and every command reaches it as
-//! a command posted to that loop - so a CDP connection to the same Browser
-//! (the session's `se:cdp`) drives it beside WebDriver. The session's window
-//! handles are its Browser's tab ids (WebDriver BiDi: a window handle is the
-//! top-level browsing context's navigable id). Sessions share nothing.
+//! chromedriver, geckodriver and safaridriver are clients of a browser, and so is this one: windows
+//! are targets, a navigation is `Page.navigate` and the events that say what became of it, a prompt is
+//! `Page.javascriptDialogOpening`. What a command does in a document is the remote end's, on the
+//! page's thread (remote.zig), and `Crane._webDriverCommand` carries it there
+//! (src/devtools/domains/crane_webdriver.zig). So the session does not know whether its pages are
+//! threads of this process or processes of their own (GitHub #691), where one that ends takes
+//! nothing of another window's with it.
+//!
+//! Each session has a server for itself, with a Profile of its own: sessions share nothing, and the
+//! server's address is the session's `se:cdp`, by which a DevTools client drives the same pages. A
+//! window handle is its tab's id (WebDriver BiDi: the top-level browsing context's navigable id).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const protocol = @import("protocol.zig");
 const browser_mod = @import("browser");
-const Browser = browser_mod.Browser;
-const BrowserHost = browser_mod.BrowserHost;
-const remote_end = @import("remote_end.zig");
-const RemoteEnd = remote_end.RemoteEnd;
-const Signal = @import("runtime").task_sink.Signal;
+const devtools = @import("devtools");
 const platform = @import("platform");
+const protocol = @import("webdriver_remote").protocol;
+const remote_end = @import("webdriver_remote").remote_end;
+const Client = devtools.mcp.client.Client;
+const Deadline = devtools.mcp.client.Deadline;
+const Response = devtools.mcp.client.Response;
+const commands_in_pages = devtools.crane_webdriver;
+const Value = std.json.Value;
 
-/// WebDriver Session
-///
-/// Drives one Browser, on its own thread, for WebDriver commands.
+const log = std.log.scoped(.webdriver);
+
+/// How long a command may take that waits for no page.
+const command_ms: u32 = 30_000;
+
+/// Why a command is not done.
+pub const Error = error{
+    /// The current window is closed, or there is none.
+    NoSuchWindow,
+    /// The page of the current window has crashed.
+    TabCrashed,
+    /// It took longer than its timeout.
+    Timeout,
+    InvalidUrl,
+    NoSuchAlert,
+    ElementNotInteractable,
+    UnexpectedAlertOpen,
+    /// The body of the request is no JSON.
+    InvalidJson,
+    /// The session's browser ends, or did not do what it was asked.
+    BrowserGone,
+    OutOfMemory,
+};
+
 pub const Session = struct {
     allocator: Allocator,
     id: []const u8,
-    host: *BrowserHost,
-    /// The session's current top-level browsing context (W3C WebDriver
-    /// 11.1): the tab its commands address. Null once it was closed and no
-    /// other was switched to.
-    current_tab: ?Browser.TabId,
     timeouts: protocol.Timeouts,
-    /// New Session's `se:cdp`: CDP for this session's Browser
-    /// (devtools_endpoint.zig).
-    cdp: @import("devtools_endpoint.zig").Endpoint = .{},
-    /// Send Alert Text's text for the open prompt (OWNED), which Accept Alert
-    /// answers it with.
-    alert_text: ?[]u8 = null,
-    /// The remote end's state and steps for this session, on the Browser's
-    /// thread (remote_end.zig): made there at New Session, ended there.
-    remote: ?*RemoteEnd = null,
+    /// The Browser of its pages.
+    host: *browser_mod.BrowserHost,
+    server: *devtools.Server,
+    link: *devtools.LocalLink,
 
-    /// What a session's Browser is launched with.
+    /// Whoever uses what is below holds it: a command, and between two commands the listener.
+    lock: std.Io.Mutex = .init,
+    client: Client,
+    /// Its windows, in the order in which they opened. OWNED.
+    windows: std.ArrayListUnmanaged(*Window) = .empty,
+    /// Those that closed while somebody had the lock: a call in one still has its names.
+    closed: std.ArrayListUnmanaged(*Window) = .empty,
+    /// The current top-level browsing context (11), by its handle. Null: it was closed, and no
+    /// other was switched to.
+    current: ?u64 = null,
+    /// The prompt that is open (16), and in which window.
+    prompt: ?Prompt = null,
+    /// A prompt opened since the command began that set this back.
+    was_prompted: bool = false,
+    /// Send Alert Text's text for the open prompt (OWNED), which Accept Alert answers it with.
+    alert_text: ?[]u8 = null,
+    /// There was no memory for something that a page said.
+    is_deaf: bool = false,
+
+    listener: Listener,
+
     pub const Options = struct {
         /// The testing APIs (BrowserConfig.enable_test_utils, GitHub #601).
         enable_test_utils: bool = false,
     };
 
-    /// Create a new session with a fresh Browser on a thread of its own.
-    /// `allocator` must be thread-safe (the Browser's thread allocates from
-    /// it).
-    pub fn init(allocator: Allocator, options: Options) !*Session {
-        const session = try allocator.create(Session);
-        errdefer allocator.destroy(session);
+    const Prompt = struct {
+        /// The window's session. OWNED, as the texts are.
+        session: []u8,
+        kind: []u8,
+        message: []u8,
+        default_text: []u8,
 
-        // Generate session ID
+        fn deinit(self: Prompt, allocator: Allocator) void {
+            for ([_][]u8{ self.session, self.kind, self.message, self.default_text }) |text| allocator.free(text);
+        }
+    };
+
+    /// A tab, as far as the events say.
+    const Window = struct {
+        id: u64,
+        target: []u8,
+        session: []u8,
+        has_crashed: bool = false,
+        /// The remote end's current browsing context is the top-level one again from the next
+        /// command on: after a navigation (10) and Switch To Window (11.3).
+        starts_at_top: bool = false,
+        /// The loader of its document, and of one that is on its way.
+        loader: [32]u8 = @splat(0),
+        coming: ?[32]u8 = null,
+        /// Its document has loaded.
+        is_loaded: bool = false,
+        /// Something came of the navigation that a command waits for (`await`).
+        has_moved: bool = false,
+
+        fn destroy(self: *Window, allocator: Allocator) void {
+            allocator.free(self.target);
+            allocator.free(self.session);
+            allocator.destroy(self);
+        }
+
+        /// "Wait for navigation to complete" (10.1), the page load strategy "normal": what was
+        /// asked for came to something, nothing else is on its way, and the document has loaded.
+        fn isThere(self: *const Window, before: *const [32]u8) bool {
+            if (!self.has_moved or self.coming != null) return false;
+            return self.is_loaded or std.mem.eql(u8, &self.loader, before);
+        }
+    };
+
+    /// A new session, with a browser of its own. `allocator` must be thread-safe.
+    pub fn init(allocator: Allocator, options: Options) !*Session {
+        const self = try allocator.create(Session);
+        errdefer allocator.destroy(self);
         const id = try protocol.generateSessionId(allocator);
         errdefer allocator.free(id);
-
-        const host = BrowserHost.start(allocator, .{
+        const host = browser_mod.BrowserHost.start(allocator, .{
             .snapshot_path = "", // Disable snapshot for faster startup in tests
             .enable_test_utils = options.enable_test_utils,
+            // The webdriver-active flag (8.1 step 14), from the first page on.
+            .enable_automation = true,
         }) catch |err| {
-            std.log.err("Failed to create browser: {}", .{err});
+            log.err("no browser for a session: {t}", .{err});
             return error.SessionNotCreated;
         };
         errdefer host.stop();
-
-        // The Browser's first page is the session's first top-level
-        // browsing context.
-        const tabs = try host.listTabs(allocator);
-        defer Browser.freeTabs(allocator, tabs);
-
-        session.* = .{
+        const server = devtools.Server.start(allocator, .{ .port = 0, .default_host = host }) catch |err| {
+            log.err("no DevTools server for a session: {t}", .{err});
+            return error.SessionNotCreated;
+        };
+        errdefer server.stop();
+        const link = try server.openLocal();
+        errdefer link.close();
+        self.* = .{
             .allocator = allocator,
             .id = id,
-            .host = host,
-            .current_tab = if (tabs.len > 0) tabs[0].id else null,
             .timeouts = .{
                 .script = protocol.Timeouts.default_script,
                 .pageLoad = protocol.Timeouts.default_page_load,
                 .implicit = protocol.Timeouts.default_implicit,
             },
+            .host = host,
+            .server = server,
+            .link = link,
+            .client = .{ .allocator = allocator, .link = link },
+            .listener = .{ .session = self },
         };
-        // The session answers its Browser's user prompts (W3C WebDriver 16:
-        // a prompt stays open until a command handles it), so it claims each
-        // as it opens: the platform's dialog does not answer it.
-        host.call(session, addPromptListener) catch {};
-        // The remote end, made on the Browser's thread, its current
-        // top-level browsing context the first page's.
-        host.call(session, createRemote) catch {};
-        if (session.remote == null) {
-            host.call(session, removePromptListener) catch {};
-            return error.SessionNotCreated;
-        }
-
-        return session;
+        self.client.sink = .{ .context = self, .on_event = onEvent, .fate = fateOf };
+        errdefer self.forget();
+        // Every tab is this session's from its first moment: a page waits in window.open() until it
+        // is one, so that no prompt of its opens unheard.
+        try self.command("", "Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true,\"filter\":[{\"type\":\"page\"}]}");
+        if (self.windows.items.len == 0) return error.SessionNotCreated;
+        // The first window is the session's first top-level browsing context.
+        self.current = self.windows.items[0].id;
+        try self.listener.start();
+        return self;
     }
 
-    fn promptListener(self: *Session) browser_mod.host_events.Listener {
-        return .{ .context = self, .on_event = onBrowserEvent };
-    }
-
-    fn addPromptListener(ctx: ?*anyopaque, b: *Browser) void {
-        const self: *Session = @ptrCast(@alignCast(ctx.?));
-        b.addListener(self.promptListener()) catch {};
-    }
-
-    fn removePromptListener(ctx: ?*anyopaque, b: *Browser) void {
-        const self: *Session = @ptrCast(@alignCast(ctx.?));
-        b.removeListener(self.promptListener());
-    }
-
-    fn createRemote(ctx: ?*anyopaque, b: *Browser) void {
-        const self: *Session = @ptrCast(@alignCast(ctx.?));
-        const remote = RemoteEnd.create(self.allocator, b) catch return;
-        if (self.current_tab) |tab| remote.setCurrentTopLevel(tab);
-        self.remote = remote;
-    }
-
-    fn destroyRemote(ctx: ?*anyopaque, _: *Browser) void {
-        const self: *Session = @ptrCast(@alignCast(ctx.?));
-        const remote = self.remote orelse return;
-        self.remote = null;
-        remote.destroy();
-    }
-
-    /// "Set the current top-level browsing context" on the remote end: a
-    /// window switched to, or a navigation of it (Navigate To, Back,
-    /// Forward and Refresh end on the top-level browsing context).
-    fn resetRemoteContext(self: *Session) void {
-        const Reset = struct {
-            fn run(ctx: ?*anyopaque, _: *Browser) void {
-                const session: *Session = @ptrCast(@alignCast(ctx.?));
-                const remote = session.remote orelse return;
-                if (session.current_tab) |tab| remote.setCurrentTopLevel(tab);
-            }
-        };
-        self.host.call(self, Reset.run) catch {};
-    }
-
-    /// On the Browser's thread: a prompt opening is claimed.
-    fn onBrowserEvent(context: *anyopaque, event: *const browser_mod.host_events.Event) void {
-        _ = context;
-        switch (event.*) {
-            .dialog_opening => |opening| opening.claim.* = true,
-            else => {},
-        }
-    }
-
-    /// Clean up session resources: the Browser ends, every tab closed
-    /// without prompting.
+    /// The session ends, and its browser with every window, none of which is asked.
     pub fn deinit(self: *Session) void {
-        // An open prompt is dismissed first: the Browser's thread is paused
-        // on it, and everything below runs there.
-        if (self.host.userPromptOf(self.allocator) catch null) |info| {
-            defer info.deinit(self.allocator);
-            _ = self.host.answerUserPrompt(info.tab, false, "");
-        }
-        // The CDP endpoint first: its sessions detach while the Browser runs.
-        self.cdp.stop();
-        self.host.call(self, destroyRemote) catch {};
-        self.host.call(self, removePromptListener) catch {};
-        if (self.alert_text) |text| self.allocator.free(text);
+        self.listener.stop();
+        // Nothing of its page goes on while a prompt is open.
+        if (self.prompt != null) self.answerPrompt(false, "");
+        self.link.close();
+        self.server.stop();
         self.host.stop();
+        self.forget();
         self.allocator.free(self.id);
         self.allocator.destroy(self);
     }
 
-    fn currentTab(self: *Session) !Browser.TabId {
-        return self.current_tab orelse error.NoSuchWindow;
+    fn forget(self: *Session) void {
+        self.forgetClosed();
+        self.closed.deinit(self.allocator);
+        for (self.windows.items) |window| window.destroy(self.allocator);
+        self.windows.deinit(self.allocator);
+        self.dropPrompt();
     }
 
-    fn pageLoadTimeout(self: *Session) u64 {
-        return self.timeouts.pageLoad orelse protocol.Timeouts.default_page_load;
+    fn acquire(self: *Session) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        self.forgetClosed();
     }
 
-    /// W3C WebDriver "Navigate To": navigate the current top-level browsing
-    /// context to `url` as the browser's UI does (HTML navigate with user
-    /// involvement "browser UI" - the same traversable, its history kept),
-    /// then wait for the navigation to complete - the page load strategy
-    /// "normal": the new document's readiness "complete" - within the
-    /// session page load timeout (error.Timeout: "timeout").
-    pub fn navigate(self: *Session, url: []const u8) !void {
-        std.log.info("Session {s}: navigating to {s}", .{ self.id, url });
-        const tab = try self.currentTab();
-        // Step 9: the current browsing context is the top-level one.
-        defer self.resetRemoteContext();
-        const landed = self.host.navigate(self.allocator, tab, url, .{ .wait = .complete, .timeout_ms = self.pageLoadTimeout() }) catch |err| switch (err) {
-            // The page opened a prompt while it loaded: the navigation
-            // command is done, the prompt left for the next command.
-            error.UserPromptOpen => return,
-            else => return mapTabError(err),
-        };
-        self.allocator.free(landed);
+    fn forgetClosed(self: *Session) void {
+        while (self.closed.pop()) |window| window.destroy(self.allocator);
     }
 
-    /// W3C WebDriver "Back": traverse the history by a delta -1, then wait
-    /// for the navigation to complete.
-    pub fn back(self: *Session) !void {
-        const tab = try self.currentTab();
-        defer self.resetRemoteContext();
-        _ = self.host.traverseHistoryAndWait(tab, -1, .{ .wait = .complete, .timeout_ms = self.pageLoadTimeout() }) catch |err| switch (err) {
-            error.UserPromptOpen => return,
-            else => return mapTabError(err),
-        };
+    fn release(self: *Session) void {
+        std.Io.Threaded.mutexUnlock(&self.lock);
     }
 
-    /// W3C WebDriver "Forward": traverse the history by a delta +1, then
-    /// wait for the navigation to complete.
-    pub fn forward(self: *Session) !void {
-        const tab = try self.currentTab();
-        defer self.resetRemoteContext();
-        _ = self.host.traverseHistoryAndWait(tab, 1, .{ .wait = .complete, .timeout_ms = self.pageLoadTimeout() }) catch |err| switch (err) {
-            error.UserPromptOpen => return,
-            else => return mapTabError(err),
-        };
-    }
+    /// Between two commands somebody hears what the pages say: a new tab waits for its session, and a
+    /// page's departure for its answer. (The MCP server has the same: src/devtools/mcp/watcher.zig.)
+    const Listener = struct {
+        session: *Session,
+        bell: std.atomic.Value(u32) = .init(0),
+        is_stopping: std.atomic.Value(bool) = .init(false),
+        thread: ?platform.Thread = null,
 
-    /// W3C WebDriver "Refresh": reload the current top-level browsing
-    /// context as the browser's reload button does, then wait for the
-    /// navigation to complete.
-    pub fn refresh(self: *Session) !void {
-        const tab = try self.currentTab();
-        defer self.resetRemoteContext();
-        const landed = self.host.reload(self.allocator, tab, .{ .wait = .complete, .timeout_ms = self.pageLoadTimeout() }) catch |err| switch (err) {
-            error.UserPromptOpen => return,
-            else => return mapTabError(err),
-        };
-        self.allocator.free(landed);
-    }
-
-    /// Get current URL. OWNED by `allocator`.
-    pub fn getUrl(self: *Session, allocator: Allocator) ![]u8 {
-        const tab = try self.currentTab();
-        return self.host.tabUrl(allocator, tab) catch |err| mapTabError(err);
-    }
-
-    /// Get page title. OWNED by `allocator`.
-    pub fn getTitle(self: *Session, allocator: Allocator) ![]const u8 {
-        return try self.executeScriptReturningString(allocator, "document.title || ''");
-    }
-
-    /// W3C WebDriver "Get Window Handle": the current top-level browsing
-    /// context's, OWNED by `allocator`.
-    pub fn windowHandle(self: *Session, allocator: Allocator) ![]u8 {
-        const tab = try self.currentTab();
-        // Still open?
-        const url = self.host.tabUrl(allocator, tab) catch |err| return mapTabError(err);
-        allocator.free(url);
-        return std.fmt.allocPrint(allocator, "{d}", .{tab});
-    }
-
-    /// W3C WebDriver "Get Window Handles": every open top-level browsing
-    /// context's, in order. OWNED by `allocator` (each, and the list).
-    pub fn windowHandles(self: *Session, allocator: Allocator) ![][]u8 {
-        const tabs = try self.host.listTabs(allocator);
-        defer Browser.freeTabs(allocator, tabs);
-        var handles: std.ArrayListUnmanaged([]u8) = .empty;
-        errdefer {
-            for (handles.items) |h| allocator.free(h);
-            handles.deinit(allocator);
+        fn start(self: *Listener) !void {
+            self.thread = try platform.spawnThread(.{ .name = .from("webdriver-events") }, main, self);
+            self.session.link.listen(.{ .context = self, .pushed = pushed });
+            self.ring();
         }
-        for (tabs) |tab| try handles.append(allocator, try std.fmt.allocPrint(allocator, "{d}", .{tab.id}));
-        return handles.toOwnedSlice(allocator);
+
+        fn stop(self: *Listener) void {
+            self.session.link.listen(null);
+            self.is_stopping.store(true, .release);
+            self.ring();
+            if (self.thread) |thread| platform.joinThread(thread);
+            self.thread = null;
+        }
+
+        fn ring(self: *Listener) void {
+            _ = self.bell.fetchAdd(1, .release);
+            std.Io.Threaded.global_single_threaded.io().futexWake(u32, &self.bell.raw, 1);
+        }
+
+        fn pushed(context: *anyopaque, _: usize) void {
+            const self: *Listener = @ptrCast(@alignCast(context));
+            self.ring();
+        }
+
+        fn main(context: ?*anyopaque) callconv(.c) void {
+            const self: *Listener = @ptrCast(@alignCast(context.?));
+            while (!self.is_stopping.load(.acquire)) {
+                const seen = self.bell.load(.acquire);
+                self.session.acquire();
+                _ = self.session.client.pump(0) catch {};
+                self.session.release();
+                std.Io.Threaded.global_single_threaded.io().futexWaitTimeout(u32, &self.bell.raw, seen, .none) catch {};
+            }
+        }
+    };
+
+    // ------------------------------------------------------------------ events
+
+    fn onEvent(context: *anyopaque, method: []const u8, params: Value, session: []const u8) void {
+        const self: *Session = @ptrCast(@alignCast(context));
+        self.heard(method, params, session) catch {
+            self.is_deaf = true;
+        };
     }
 
-    /// W3C WebDriver "Switch To Window": the open top-level browsing context
-    /// named `handle` becomes current (error.NoSuchWindow when none is).
-    pub fn switchToWindow(self: *Session, handle: []const u8) !void {
-        const id = std.fmt.parseInt(Browser.TabId, handle, 10) catch return error.NoSuchWindow;
-        // "If handle is equal to the associated window handle for some
-        // top-level browsing context": open, and this session's Browser's.
-        const url = self.host.tabUrl(self.allocator, id) catch return error.NoSuchWindow;
-        self.allocator.free(url);
-        self.current_tab = id;
-        self.resetRemoteContext();
-        self.host.activateTab(id) catch {};
+    fn fateOf(context: *anyopaque, session: []const u8) devtools.mcp.client.Fate {
+        const self: *const Session = @ptrCast(@alignCast(context));
+        const window = self.windowOf(session) orelse return .closed;
+        return if (window.has_crashed) .crashed else .open;
     }
 
-    /// W3C WebDriver "Close Window": close the current top-level browsing
-    /// context (HTML close, prompting to unload as the user's close does) and
-    /// answer the handles left; none left ends the session (`ended`).
-    pub fn closeWindow(self: *Session, allocator: Allocator) !struct { handles: [][]u8, ended: bool } {
-        const tab = try self.currentTab();
-        self.host.closeTab(tab, .{ .prompt_unload = true }) catch |err| return mapTabError(err);
-        self.current_tab = null;
-        const handles = try self.windowHandles(allocator);
-        return .{ .handles = handles, .ended = handles.len == 0 };
+    const Event = enum {
+        @"Target.attachedToTarget",
+        @"Target.detachedFromTarget",
+        @"Page.frameStartedNavigating",
+        @"Page.frameNavigated",
+        @"Page.navigatedWithinDocument",
+        @"Page.lifecycleEvent",
+        @"Page.frameStoppedLoading",
+        @"Page.javascriptDialogOpening",
+        @"Page.javascriptDialogClosed",
+        @"Inspector.targetCrashed",
+        @"Inspector.targetReloadedAfterCrash",
+    };
+
+    fn heard(self: *Session, method: []const u8, params: Value, session: []const u8) Allocator.Error!void {
+        const event = std.meta.stringToEnum(Event, method) orelse return;
+        switch (event) {
+            .@"Target.attachedToTarget" => return self.attached(params),
+            .@"Target.detachedFromTarget" => return self.detached(textOf(params, "sessionId")),
+            else => {},
+        }
+        const window = self.windowOf(session) orelse return;
+        // (What is said of a frame within the page is said of its id.)
+        const frame = member(params, "frame") orelse params;
+        const id = if (member(params, "frame") == null) textOf(params, "frameId") else textOf(frame, "id");
+        const is_top = std.mem.eql(u8, id, window.target);
+        switch (event) {
+            .@"Target.attachedToTarget", .@"Target.detachedFromTarget" => {},
+            .@"Page.frameStartedNavigating" => if (is_top) {
+                const kind = textOf(params, "navigationType");
+                if (std.mem.eql(u8, kind, "sameDocument") or std.mem.eql(u8, kind, "historySameDocument")) return;
+                window.coming = loaderOf(params);
+            },
+            // A document of the back/forward cache is there again, and has loaded.
+            .@"Page.frameNavigated" => if (is_top and std.mem.eql(u8, textOf(params, "type"), "BackForwardCacheRestore")) {
+                window.loader = loaderOf(frame);
+                window.coming = null;
+                window.is_loaded = true;
+                window.has_moved = true;
+            },
+            .@"Page.navigatedWithinDocument" => if (is_top) {
+                window.has_moved = true;
+            },
+            .@"Page.lifecycleEvent" => if (is_top) {
+                const loader = loaderOf(params);
+                const name = textOf(params, "name");
+                if (std.mem.eql(u8, name, "init")) {
+                    window.loader = loader;
+                    window.is_loaded = false;
+                    window.has_moved = true;
+                    if (window.coming) |coming| if (std.mem.eql(u8, &coming, &loader)) {
+                        window.coming = null;
+                    };
+                } else if (std.mem.eql(u8, name, "load") and std.mem.eql(u8, &loader, &window.loader)) window.is_loaded = true;
+            },
+            .@"Page.frameStoppedLoading" => if (is_top) {
+                // What was on its way never comes: a download, a 204, a page that was stopped.
+                if (window.coming != null) window.has_moved = true else window.is_loaded = true;
+                window.coming = null;
+            },
+            .@"Page.javascriptDialogOpening" => {
+                // 16: the handler of a "beforeUnload" prompt accepts it, whatever the capabilities say.
+                if (std.mem.eql(u8, textOf(params, "type"), "beforeunload")) return self.client.post("Page.handleJavaScriptDialog", "{\"accept\":true}", window.session) catch |err| switch (err) {
+                    error.OutOfMemory => error.OutOfMemory,
+                    else => {},
+                };
+                self.was_prompted = true;
+                self.dropPrompt();
+                self.prompt = try promptOf(self.allocator, params, window.session);
+            },
+            .@"Page.javascriptDialogClosed" => if (self.prompt) |prompt| {
+                if (std.mem.eql(u8, prompt.session, session)) self.dropPrompt();
+            },
+            .@"Inspector.targetCrashed" => window.has_crashed = true,
+            .@"Inspector.targetReloadedAfterCrash" => window.has_crashed = false,
+        }
     }
 
-    /// W3C WebDriver "New Window": a new top-level browsing context, not
-    /// made current (type hint "tab"). Its handle, OWNED by `allocator`.
-    pub fn newWindow(self: *Session, allocator: Allocator) ![]u8 {
-        const id = try self.host.createTab(.{ .background = true });
+    fn promptOf(allocator: Allocator, params: Value, session: []const u8) Allocator.Error!Prompt {
+        var texts: [4][]u8 = undefined;
+        var made: usize = 0;
+        errdefer for (texts[0..made]) |text| allocator.free(text);
+        for ([_][]const u8{ session, textOf(params, "type"), textOf(params, "message"), textOf(params, "defaultPrompt") }, &texts) |text, *copy| {
+            copy.* = try allocator.dupe(u8, text);
+            made += 1;
+        }
+        return .{ .session = texts[0], .kind = texts[1], .message = texts[2], .default_text = texts[3] };
+    }
+
+    fn dropPrompt(self: *Session) void {
+        if (self.prompt) |prompt| prompt.deinit(self.allocator);
+        self.prompt = null;
+        if (self.alert_text) |text| self.allocator.free(text);
+        self.alert_text = null;
+    }
+
+    /// A tab has opened, and waits until it is a window of the session.
+    fn attached(self: *Session, params: Value) Allocator.Error!void {
+        const info = member(params, "targetInfo") orelse return;
+        const target = textOf(info, "targetId");
+        const token = devtools.ids.parseFrameId(target) orelse return;
+        const window = try self.allocator.create(Window);
+        errdefer self.allocator.destroy(window);
+        window.* = .{ .id = token.navigable_id, .target = try self.allocator.dupe(u8, target), .session = &.{} };
+        errdefer self.allocator.free(window.target);
+        window.session = try self.allocator.dupe(u8, textOf(params, "sessionId"));
+        errdefer self.allocator.free(window.session);
+        try self.closed.ensureTotalCapacity(self.allocator, self.closed.items.len + self.windows.items.len + 1);
+        try self.windows.append(self.allocator, window);
+        for ([_][2][]const u8{
+            .{ "Page.enable", "{}" },
+            .{ "Inspector.enable", "{}" },
+            .{ "Page.setLifecycleEventsEnabled", "{\"enabled\":true}" },
+            .{ "Runtime.runIfWaitingForDebugger", "{}" },
+        }) |its| self.client.post(its[0], its[1], window.session) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory;
+    }
+
+    fn detached(self: *Session, session: []const u8) void {
+        for (self.windows.items, 0..) |window, i| if (std.mem.eql(u8, window.session, session)) {
+            if (self.prompt) |prompt| if (std.mem.eql(u8, prompt.session, session)) self.dropPrompt();
+            // (Its place is there since it opened.)
+            return self.closed.appendAssumeCapacity(self.windows.orderedRemove(i));
+        };
+    }
+
+    fn windowOf(self: *const Session, session: []const u8) ?*Window {
+        for (self.windows.items) |window| if (std.mem.eql(u8, window.session, session)) return window;
+        return null;
+    }
+
+    fn windowById(self: *const Session, id: u64) ?*Window {
+        for (self.windows.items) |window| if (window.id == id) return window;
+        return null;
+    }
+
+    /// The current top-level browsing context's. It may be gone after any call.
+    fn currentWindow(self: *const Session) Error!*Window {
+        return self.windowById(self.current orelse return error.NoSuchWindow) orelse error.NoSuchWindow;
+    }
+
+    // ------------------------------------------------------------------ asking
+
+    fn errorOf(err: anyerror) Error {
+        return switch (err) {
+            error.PageCrashed => error.TabCrashed,
+            error.PageClosed => error.NoSuchWindow,
+            error.Timeout => error.Timeout,
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.BrowserGone,
+        };
+    }
+
+    /// `method`, which is refused only where the browser is at its end.
+    fn command(self: *Session, session: []const u8, method: []const u8, params: []const u8) Error!void {
+        var answer = self.client.call(method, params, session, command_ms) catch |err| return errorOf(err);
+        defer answer.deinit();
+        if (answer.errorMessage()) |message| {
+            log.warn("{s}: {s}", .{ method, message });
+            return error.BrowserGone;
+        }
+    }
+
+    /// `method`'s answer, or null where a prompt opened first: the page stands in it.
+    fn unlessPrompted(self: *Session, session: []const u8, method: []const u8, params: []const u8, timeout_ms: u32) Error!?Response {
+        return self.client.callOrAbort(method, params, session, timeout_ms, &self.was_prompted) catch |err| if (err == error.Aborted) null else errorOf(err);
+    }
+
+    /// Everything that the browser has said by now is heard after this: an answer of its own comes
+    /// behind it.
+    fn catchUp(self: *Session) Error!void {
+        var answer = self.client.call("Browser.getVersion", "{}", "", command_ms) catch |err| return errorOf(err);
+        answer.deinit();
+    }
+
+    // -------------------------------------------------------------- navigation
+
+    /// Navigate To (10.1): as the browser's address bar does, and until the page has loaded.
+    pub fn navigate(self: *Session, url: []const u8) Error!void {
+        self.acquire();
+        defer self.release();
+        const window = try self.currentWindow();
+        const params = try std.fmt.allocPrint(self.allocator, "{{\"url\":{f}}}", .{std.json.fmt(url, .{})});
+        defer self.allocator.free(params);
+        var wait: Wait = .begin(self, window);
+        var answer = try self.unlessPrompted(window.session, "Page.navigate", params, wait.deadline.leftMs()) orelse return;
+        defer answer.deinit();
+        const result = answer.result() orelse return error.InvalidUrl;
+        // It stayed in its document, or no document comes: a download, a 204, a javascript: address.
+        if (textOf(result, "loaderId").len == 0 or std.mem.eql(u8, textOf(result, "errorText"), "net::ERR_ABORTED")) return;
+        return wait.finish();
+    }
+
+    /// Refresh (10.5).
+    pub fn refresh(self: *Session) Error!void {
+        self.acquire();
+        defer self.release();
+        const window = try self.currentWindow();
+        var wait: Wait = .begin(self, window);
+        var answer = try self.unlessPrompted(window.session, "Page.reload", "{}", wait.deadline.leftMs()) orelse return;
+        defer answer.deinit();
+        return wait.finish();
+    }
+
+    /// Back (10.3) and Forward (10.4), a step of the history; nothing where there is none.
+    pub fn traverse(self: *Session, delta: i32) Error!void {
+        self.acquire();
+        defer self.release();
+        const window = try self.currentWindow();
+        var wait: Wait = .begin(self, window);
+        var history = try self.unlessPrompted(window.session, "Page.getNavigationHistory", "{}", wait.deadline.leftMs()) orelse return;
+        defer history.deinit();
+        const result = history.result() orelse return error.BrowserGone;
+        const entries = member(result, "entries") orelse return error.BrowserGone;
+        const index = member(result, "currentIndex") orelse return error.BrowserGone;
+        if (entries != .array or index != .integer) return error.BrowserGone;
+        const next = index.integer + delta;
+        if (next < 0 or next >= entries.array.items.len) return;
+        const entry = member(entries.array.items[@intCast(next)], "id") orelse return error.BrowserGone;
+        if (entry != .integer) return error.BrowserGone;
+        var buffer: [48]u8 = undefined;
+        const params = std.fmt.bufPrint(&buffer, "{{\"entryId\":{d}}}", .{entry.integer}) catch return error.BrowserGone;
+        var answer = try self.unlessPrompted((try self.currentWindow()).session, "Page.navigateToHistoryEntry", params, wait.deadline.leftMs()) orelse return;
+        defer answer.deinit();
+        return wait.finish();
+    }
+
+    /// One wait for a navigation to complete, in the time of the session's page load timeout.
+    const Wait = struct {
+        session: *Session,
+        window: u64,
+        before: [32]u8,
+        deadline: Deadline,
+
+        /// Before the navigation is asked for.
+        fn begin(session: *Session, window: *Window) Wait {
+            session.was_prompted = false;
+            window.has_moved = false;
+            window.starts_at_top = true;
+            return .{
+                .session = session,
+                .window = window.id,
+                .before = window.loader,
+                .deadline = .after(std.math.lossyCast(u32, session.timeouts.pageLoad orelse protocol.Timeouts.default_page_load)),
+            };
+        }
+
+        /// The navigation is done, or a prompt has opened, which the next command finds.
+        fn finish(self: *const Wait) Error!void {
+            while (true) {
+                const window = self.session.windowById(self.window) orelse return error.NoSuchWindow;
+                if (window.has_crashed) return error.TabCrashed;
+                if (self.session.was_prompted or window.isThere(&self.before)) return;
+                const left = self.deadline.leftNs() orelse return error.Timeout;
+                _ = self.session.client.pumpNext(@min(left, std.time.ns_per_s)) catch |err| return errorOf(err);
+                if (self.session.link.closed) return error.BrowserGone;
+            }
+        }
+    };
+
+    /// Get Current URL (10.2), which the browser knows of each page. OWNED by `allocator`.
+    pub fn currentUrl(self: *Session, allocator: Allocator) Error![]u8 {
+        self.acquire();
+        defer self.release();
+        const window = try self.currentWindow();
+        const params = try std.fmt.allocPrint(self.allocator, "{{\"targetId\":\"{s}\"}}", .{window.target});
+        defer self.allocator.free(params);
+        var answer = self.client.call("Target.getTargetInfo", params, "", command_ms) catch |err| return errorOf(err);
+        defer answer.deinit();
+        const info = member(answer.result() orelse return error.NoSuchWindow, "targetInfo") orelse return error.NoSuchWindow;
+        return allocator.dupe(u8, textOf(info, "url"));
+    }
+
+    // ----------------------------------------------------------------- windows
+
+    fn handleOf(allocator: Allocator, id: u64) Allocator.Error![]u8 {
         return std.fmt.allocPrint(allocator, "{d}", .{id});
     }
 
-    /// A command's answer as an HTTP session hands it on: the success data's
-    /// JSON text, or an error. OWNED by the allocator `runRemote` was given.
+    /// Get Window Handle (11.1). OWNED by `allocator`.
+    pub fn windowHandle(self: *Session, allocator: Allocator) Error![]u8 {
+        self.acquire();
+        defer self.release();
+        try self.catchUp();
+        return handleOf(allocator, (try self.currentWindow()).id);
+    }
+
+    /// Get Window Handles (11.4): every open one's, in order. OWNED by `allocator`, each and the
+    /// list.
+    pub fn windowHandles(self: *Session, allocator: Allocator) Error![][]u8 {
+        self.acquire();
+        defer self.release();
+        try self.catchUp();
+        return self.handles(allocator);
+    }
+
+    fn handles(self: *const Session, allocator: Allocator) Allocator.Error![][]u8 {
+        const all = try allocator.alloc([]u8, self.windows.items.len);
+        var made: usize = 0;
+        errdefer {
+            for (all[0..made]) |handle| allocator.free(handle);
+            allocator.free(all);
+        }
+        for (self.windows.items, all) |window, *handle| {
+            handle.* = try handleOf(allocator, window.id);
+            made += 1;
+        }
+        return all;
+    }
+
+    /// Switch To Window (11.3).
+    pub fn switchToWindow(self: *Session, handle: []const u8) Error!void {
+        self.acquire();
+        defer self.release();
+        try self.catchUp();
+        const window = self.windowById(std.fmt.parseInt(u64, handle, 10) catch return error.NoSuchWindow) orelse return error.NoSuchWindow;
+        window.starts_at_top = true;
+        self.current = window.id;
+        const params = try std.fmt.allocPrint(self.allocator, "{{\"targetId\":\"{s}\"}}", .{window.target});
+        defer self.allocator.free(params);
+        self.client.post("Target.activateTarget", params, "") catch |err| return errorOf(err);
+    }
+
+    /// Close Window (11.2): the page is asked whether it may go, as the user's close asks it, and
+    /// goes. The handles that are left, OWNED by `allocator`: with none the session ends.
+    pub fn closeWindow(self: *Session, allocator: Allocator) Error![][]u8 {
+        self.acquire();
+        defer self.release();
+        const window = try self.currentWindow();
+        const id = window.id;
+        self.command(window.session, "Page.close", "{}") catch |err| switch (err) {
+            // It went first.
+            error.NoSuchWindow => {},
+            else => return err,
+        };
+        const deadline: Deadline = .after(command_ms);
+        while (self.windowById(id) != null) {
+            const left = deadline.leftNs() orelse return error.Timeout;
+            _ = self.client.pumpNext(@min(left, std.time.ns_per_s)) catch |err| return errorOf(err);
+        }
+        self.current = null;
+        return self.handles(allocator);
+    }
+
+    /// New Window (11.5): a tab, which does not become the current one. Its handle, OWNED by
+    /// `allocator`.
+    pub fn newWindow(self: *Session, allocator: Allocator) Error![]u8 {
+        self.acquire();
+        defer self.release();
+        var answer = self.client.call("Target.createTarget", "{\"url\":\"about:blank\",\"background\":true}", "", command_ms) catch |err| return errorOf(err);
+        defer answer.deinit();
+        const made = devtools.ids.parseFrameId(textOf(answer.result() orelse return error.BrowserGone, "targetId")) orelse return error.BrowserGone;
+        const deadline: Deadline = .after(command_ms);
+        while (self.windowById(made.navigable_id) == null) {
+            const left = deadline.leftNs() orelse return error.Timeout;
+            _ = self.client.pumpNext(@min(left, std.time.ns_per_s)) catch |err| return errorOf(err);
+        }
+        return handleOf(allocator, made.navigable_id);
+    }
+
+    // ------------------------------------------------- what the remote end does
+
+    /// The success data's JSON text, or an error.
     pub const RemoteAnswer = union(enum) {
         success: []u8,
         failure: struct { code: protocol.ErrorCode, message: []u8 },
@@ -311,227 +643,133 @@ pub const Session = struct {
         }
     };
 
-    /// Run `command` on the remote end, on the Browser's thread, with the
-    /// URL variable `id` and the request body `body` (JSON; empty for none),
-    /// and wait for its answer. error.InvalidJson: the body is no JSON.
-    pub fn runRemote(self: *Session, allocator: Allocator, command: remote_end.Command, id: []const u8, id2: []const u8, body: []const u8) !RemoteAnswer {
-        const call = try RemoteCall.create(self, allocator, command, id, id2, body);
-        defer call.release();
-        if (!self.host.post(call, RemoteCall.start, RemoteCall.dropUnrun)) return error.BrowserGone;
-        // The remote end keeps the command's own timeouts (the script
-        // timeout, the implicit wait); this bounds only a Browser that never
-        // answers. A null script timeout is no bound at all.
-        const bound: ?u64 = if (self.timeouts.script) |script| script +| (self.timeouts.implicit orelse 0) +| 60_000 else null;
-        if (bound) |ms| {
-            if (!waitSignal(&call.done, ms)) {
-                call.abandoned.store(true, .release);
-                return error.Timeout;
+    /// `name` on the current window's page, with the URL variables `id` and `id2` and the request's
+    /// `body` (JSON; empty for none). The answer is OWNED by `allocator`.
+    pub fn run(self: *Session, allocator: Allocator, name: remote_end.Command, id: []const u8, id2: []const u8, body: []const u8) Error!RemoteAnswer {
+        self.acquire();
+        defer self.release();
+        const window = try self.currentWindow();
+        if (window.has_crashed) return error.TabCrashed;
+        const trimmed = std.mem.trim(u8, body, " \t\r\n");
+        if (trimmed.len != 0 and !try std.json.validate(self.allocator, trimmed)) return error.InvalidJson;
+        var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const implicit = self.timeouts.implicit orelse protocol.Timeouts.default_implicit;
+        const params = try std.fmt.allocPrint(arena, "{{\"command\":\"{t}\",\"id\":{f},\"id2\":{f},\"script\":{f},\"implicit\":{d},\"top\":{},\"parameters\":{s}}}", .{
+            name,
+            std.json.fmt(id, .{}),
+            std.json.fmt(id2, .{}),
+            std.json.fmt(self.timeouts.script, .{}),
+            implicit,
+            window.starts_at_top,
+            if (trimmed.len == 0) "null" else trimmed,
+        });
+        window.starts_at_top = false;
+        // The remote end keeps the command's own timeouts (the script timeout, the implicit wait);
+        // this bounds only a page that never answers. No script timeout is no bound at all.
+        const bound: u32 = if (self.timeouts.script) |script| std.math.lossyCast(u32, script +| implicit +| 60_000) else std.math.maxInt(u32);
+        self.was_prompted = false;
+        var answer = self.client.callTextOrAbort(commands_in_pages.method, params, window.session, bound, &self.was_prompted) catch |err| {
+            if (err != error.Aborted) return errorOf(err);
+            // A prompt opened, and the page stands in it. What acts on a page is done (13.2: "if
+            // the prompt was opened by the script, return null"), and the next command finds the
+            // prompt; what asks something of it cannot be answered.
+            switch (name) {
+                .execute_script, .execute_async_script, .element_click, .element_send_keys, .perform_actions, .release_actions => return .{ .success = try allocator.dupe(u8, "null") },
+                else => return self.refuseForPrompt(),
             }
-        } else call.done.wait();
-        const answer = call.answer orelse return error.BrowserGone;
-        call.answer = null;
-        return answer;
-    }
-
-    /// One `runRemote`: shared by its caller, who may stop waiting
-    /// (`abandoned`), and the command on the Browser's thread, whose answer
-    /// may come much later (a script's promise).
-    const RemoteCall = struct {
-        session: *Session,
-        result_allocator: Allocator,
-        command: remote_end.Command,
-        /// OWNED (the session's allocator), as the parsed body is.
-        id: []u8,
-        id2: []u8,
-        parsed: ?std.json.Parsed(std.json.Value),
-        timeouts: remote_end.Timeouts,
-        refs: std.atomic.Value(u32) = .init(2),
-        abandoned: std.atomic.Value(bool) = .init(false),
-        done: Signal = .{},
-        answer: ?RemoteAnswer = null,
-
-        fn create(session: *Session, result_allocator: Allocator, command: remote_end.Command, id: []const u8, id2: []const u8, body: []const u8) !*RemoteCall {
-            const allocator = session.allocator;
-            const trimmed = std.mem.trim(u8, body, " \t\r\n");
-            const parsed: ?std.json.Parsed(std.json.Value) = if (trimmed.len == 0) null else std.json.parseFromSlice(std.json.Value, allocator, trimmed, .{}) catch return error.InvalidJson;
-            errdefer if (parsed) |p| p.deinit();
-            const copy = try allocator.dupe(u8, id);
-            errdefer allocator.free(copy);
-            const copy2 = try allocator.dupe(u8, id2);
-            errdefer allocator.free(copy2);
-            const call = try allocator.create(RemoteCall);
-            call.* = .{
-                .session = session,
-                .result_allocator = result_allocator,
-                .command = command,
-                .id = copy,
-                .id2 = copy2,
-                .parsed = parsed,
-                .timeouts = .{
-                    .script = session.timeouts.script,
-                    .implicit = session.timeouts.implicit orelse protocol.Timeouts.default_implicit,
-                },
-            };
-            return call;
-        }
-
-        fn release(self: *RemoteCall) void {
-            if (self.refs.fetchSub(1, .acq_rel) != 1) return;
-            const allocator = self.session.allocator;
-            if (self.answer) |a| a.deinit(self.result_allocator);
-            if (self.parsed) |p| p.deinit();
-            allocator.free(self.id);
-            allocator.free(self.id2);
-            allocator.destroy(self);
-        }
-
-        fn start(ctx: ?*anyopaque, _: *Browser) void {
-            const self: *RemoteCall = @ptrCast(@alignCast(ctx.?));
-            const remote = self.session.remote orelse return answered(self, .{ .failure = .{ .code = .invalid_session_id, .message = "the session has ended" } });
-            remote.run(.{
-                .command = self.command,
-                .id = self.id,
-                .id2 = self.id2,
-                .parameters = if (self.parsed) |p| p.value else .null,
-                .timeouts = self.timeouts,
-            }, .{ .context = self, .done = answered });
-        }
-
-        fn answered(context: *anyopaque, result: remote_end.Answer) void {
-            const self: *RemoteCall = @ptrCast(@alignCast(context));
-            defer self.release();
-            if (!self.abandoned.load(.acquire)) {
-                const allocator = self.result_allocator;
-                self.answer = switch (result) {
-                    .success => |json| if (allocator.dupe(u8, json)) |copy| .{ .success = copy } else |_| null,
-                    .failure => |f| if (allocator.dupe(u8, f.message)) |copy| .{ .failure = .{ .code = f.code, .message = copy } } else |_| null,
-                };
-            }
-            self.done.set();
-        }
-
-        fn dropUnrun(ctx: ?*anyopaque) void {
-            const self: *RemoteCall = @ptrCast(@alignCast(ctx.?));
-            self.done.set();
-            self.release();
-        }
-    };
-
-    /// Block until `signal` is set, at most `timeout_ms`: whether it was.
-    fn waitSignal(signal: *Signal, timeout_ms: u64) bool {
-        const deadline = platform.monotonicNow().ns +| timeout_ms *| std.time.ns_per_ms;
-        while (true) {
-            const now = platform.monotonicNow().ns;
-            if (now >= deadline) return signal.isSet();
-            if (signal.waitTimeout(deadline - now)) return true;
-        }
-    }
-
-    /// Evaluate `script` in the current top-level browsing context and
-    /// return its completion value when it is a string, OWNED by
-    /// `allocator`.
-    fn executeScriptReturningString(self: *Session, allocator: Allocator, script: []const u8) ![]const u8 {
-        const tab = try self.currentTab();
-        const answer = self.host.evaluate(allocator, tab, script, .{}, self.timeouts.script orelse protocol.Timeouts.default_script) catch |err| switch (err) {
-            // A prompt the script opened: the command returns null, the
-            // prompt open for the next command to handle (W3C WebDriver 13).
-            error.UserPromptOpen => return allocator.dupe(u8, "null"),
-            else => return mapTabError(err),
         };
-        defer answer.deinit(allocator);
-        if (answer.kind == .exception) {
-            std.log.err("Script execution error: {s}", .{answer.json});
-            return error.JavascriptError;
-        }
-        return stringOfRemoteValue(allocator, answer.json);
+        defer answer.deinit();
+        return switch (try commands_in_pages.Read.of(arena, answer.text)) {
+            .value => |json| .{ .success = try allocator.dupe(u8, json) },
+            .failure => |failure| .{ .failure = .{ .code = failure.code, .message = try allocator.dupe(u8, failure.message) } },
+            .neither => error.BrowserGone,
+        };
     }
 
-    /// The string a BiDi RemoteValue's JSON carries ({"type":"string",
-    /// "value":...}); "null" for any other value.
-    fn stringOfRemoteValue(allocator: Allocator, json: []const u8) ![]u8 {
-        const parsed = std.json.parseFromSlice(struct { type: []const u8, value: ?std.json.Value = null }, allocator, json, .{ .ignore_unknown_fields = true }) catch return error.JavascriptError;
-        defer parsed.deinit();
-        if (std.mem.eql(u8, parsed.value.type, "string")) {
-            if (parsed.value.value) |value| switch (value) {
-                .string => |text| return allocator.dupe(u8, text),
-                else => {},
-            };
-        }
-        return allocator.dupe(u8, "null");
+    // ----------------------------------------------------------------- prompts
+
+    /// "Handle any user prompts" (16.2) with the unhandled prompt behaviour "dismiss and notify",
+    /// the default: an open prompt is dismissed, and the command fails.
+    pub fn handleUserPrompts(self: *Session) Error!void {
+        self.acquire();
+        defer self.release();
+        try self.catchUp();
+        if (self.prompt != null) return self.refuseForPrompt();
     }
 
-    // ------------------------------------------------------------------
-    // User prompts (W3C WebDriver 16)
-    // ------------------------------------------------------------------
-
-    /// The open prompt of the session's Browser, OWNED, or null.
-    fn openPrompt(self: *Session) ?browser_mod.host_events.UserPromptInfo {
-        return self.host.userPromptOf(self.allocator) catch null;
-    }
-
-    /// "Handle any user prompts" (16.2) with the unhandled prompt behaviour
-    /// "dismiss and notify", the default: an open prompt is dismissed and
-    /// the command fails with "unexpected alert open".
-    pub fn handleUserPrompts(self: *Session) !void {
-        const info = self.openPrompt() orelse return;
-        defer info.deinit(self.allocator);
-        _ = self.host.answerUserPrompt(info.tab, false, "");
-        self.clearAlertText();
+    fn refuseForPrompt(self: *Session) Error {
+        self.answerPrompt(false, "");
         return error.UnexpectedAlertOpen;
     }
 
-    fn clearAlertText(self: *Session) void {
-        if (self.alert_text) |text| self.allocator.free(text);
-        self.alert_text = null;
+    /// The prompt goes. `text`: of a prompt()'s answer.
+    fn answerPrompt(self: *Session, accept: bool, text: []const u8) void {
+        // (Its end is heard in the call below.)
+        const prompt = self.prompt orelse return;
+        self.prompt = null;
+        defer prompt.deinit(self.allocator);
+        defer self.dropPrompt();
+        const params = std.fmt.allocPrint(self.allocator, "{{\"accept\":{},\"promptText\":{f}}}", .{ accept, std.json.fmt(text, .{}) }) catch return;
+        defer self.allocator.free(params);
+        self.command(prompt.session, "Page.handleJavaScriptDialog", params) catch {};
     }
 
-    /// Dismiss Alert (16.3): an alert is acknowledged, a confirm or prompt
-    /// answered "cancel". error.NoSuchAlert with none open.
-    pub fn dismissAlert(self: *Session) !void {
-        const info = self.openPrompt() orelse return error.NoSuchAlert;
-        defer info.deinit(self.allocator);
-        self.clearAlertText();
-        if (!self.host.answerUserPrompt(info.tab, info.kind == .alert, "")) return error.NoSuchAlert;
+    fn openPrompt(self: *Session) Error!*const Prompt {
+        try self.catchUp();
+        return if (self.prompt) |*prompt| prompt else error.NoSuchAlert;
     }
 
-    /// Accept Alert (16.4): OK - a prompt with the text Send Alert Text
-    /// gave, else its default.
-    pub fn acceptAlert(self: *Session) !void {
-        const info = self.openPrompt() orelse return error.NoSuchAlert;
-        defer info.deinit(self.allocator);
-        const text: []const u8 = if (info.kind == .prompt) (self.alert_text orelse info.default_prompt) else "";
-        const answered = self.host.answerUserPrompt(info.tab, true, text);
-        self.clearAlertText();
-        if (!answered) return error.NoSuchAlert;
+    /// Dismiss Alert (16.3): an alert is acknowledged, a confirm or prompt answered "cancel".
+    pub fn dismissAlert(self: *Session) Error!void {
+        self.acquire();
+        defer self.release();
+        const prompt = try self.openPrompt();
+        self.answerPrompt(std.mem.eql(u8, prompt.kind, "alert"), "");
     }
 
-    /// Get Alert Text (16.5): the open prompt's message, OWNED.
-    pub fn alertText(self: *Session, allocator: Allocator) ![]u8 {
-        const info = self.openPrompt() orelse return error.NoSuchAlert;
-        defer info.deinit(self.allocator);
-        return allocator.dupe(u8, info.message);
+    /// Accept Alert (16.4): OK - a prompt with the text that Send Alert Text gave, else its default.
+    pub fn acceptAlert(self: *Session) Error!void {
+        self.acquire();
+        defer self.release();
+        const prompt = try self.openPrompt();
+        self.answerPrompt(true, if (std.mem.eql(u8, prompt.kind, "prompt")) self.alert_text orelse prompt.default_text else "");
     }
 
-    /// Send Alert Text (16.6): only a prompt takes text ("element not
-    /// interactable" for an alert or confirm); kept for Accept Alert.
-    pub fn sendAlertText(self: *Session, text: []const u8) !void {
-        const info = self.openPrompt() orelse return error.NoSuchAlert;
-        defer info.deinit(self.allocator);
-        if (info.kind != .prompt) return error.ElementNotInteractable;
+    /// Get Alert Text (16.5): the prompt's message, OWNED by `allocator`.
+    pub fn alertText(self: *Session, allocator: Allocator) Error![]u8 {
+        self.acquire();
+        defer self.release();
+        return allocator.dupe(u8, (try self.openPrompt()).message);
+    }
+
+    /// Send Alert Text (16.6): only a prompt takes text; kept for Accept Alert.
+    pub fn sendAlertText(self: *Session, text: []const u8) Error!void {
+        self.acquire();
+        defer self.release();
+        const prompt = try self.openPrompt();
+        if (!std.mem.eql(u8, prompt.kind, "prompt")) return error.ElementNotInteractable;
         const copy = try self.allocator.dupe(u8, text);
-        self.clearAlertText();
+        if (self.alert_text) |old| self.allocator.free(old);
         self.alert_text = copy;
     }
-
-    /// A tab error as WebDriver's: a closed or unknown tab is "no such
-    /// window", a wait past its timeout "timeout".
-    fn mapTabError(err: anyerror) anyerror {
-        return switch (err) {
-            error.NoSuchTab, error.NoSuchTraversable, error.BrowserGone => error.NoSuchWindow,
-            else => err,
-        };
-    }
 };
+
+fn member(value: Value, name: []const u8) ?Value {
+    return if (value == .object) value.object.get(name) else null;
+}
+
+fn textOf(value: Value, name: []const u8) []const u8 {
+    const found = member(value, name) orelse return "";
+    return if (found == .string) found.string else "";
+}
+
+/// `loaderId`, a token of 32 digits.
+fn loaderOf(value: Value) [32]u8 {
+    const text = textOf(value, "loaderId");
+    return if (text.len == 32) text[0..32].* else @splat(0);
+}
 
 /// Session manager - maintains active sessions
 pub const SessionManager = struct {

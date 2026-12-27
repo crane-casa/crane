@@ -12,6 +12,7 @@ const Allocator = std.mem.Allocator;
 const LocalLink = @import("../server.zig").LocalLink;
 const SessionLink = @import("../outbound.zig").SessionLink;
 const held_commands = @import("../held_commands.zig");
+const invariant = @import("invariant");
 const platform = @import("platform");
 
 /// A command's answer: the whole message, parsed. `deinit` frees it.
@@ -136,19 +137,11 @@ pub const Client = struct {
     /// back (GH #120 - a page that logged at every timer turn kept a wait
     /// that counted only its quiet 10 ms slices from ever ending).
     pub fn call(self: *Client, method: []const u8, params_json: []const u8, session_id: []const u8, timeout_ms: u32) Error!Response {
-        var tab: Tab = .of(self, session_id);
-        try tab.takes(method);
-        const id = try self.send(method, params_json, session_id);
-        const deadline = Deadline.after(timeout_ms);
-        while (deadline.leftNs()) |left_ns| {
-            const text = self.link.receive(@min(left_ns, slice_ns)) orelse {
-                if (self.link.closed) return error.Closed;
-                continue;
-            };
-            if (try self.take(text, id)) |response| return response;
-            try tab.check();
-        }
-        return error.Timeout;
+        const never = false;
+        return self.callOrAbort(method, params_json, session_id, timeout_ms, &never) catch |err| switch (err) {
+            error.Aborted => invariant.fail(@src(), "a call that nobody ends was ended"),
+            else => |other| other,
+        };
     }
 
     /// Like `call` (the same deadline, events dispatched as they come), but
@@ -157,19 +150,11 @@ pub const Client = struct {
     /// #618: parsing it into JSON values was three quarters of the
     /// snapshot's cost over the tree).
     pub fn callText(self: *Client, method: []const u8, params_json: []const u8, session_id: []const u8, timeout_ms: u32) Error!TextResponse {
-        var tab: Tab = .of(self, session_id);
-        try tab.takes(method);
-        const id = try self.send(method, params_json, session_id);
-        const deadline = Deadline.after(timeout_ms);
-        while (deadline.leftNs()) |left_ns| {
-            const text = self.link.receive(@min(left_ns, slice_ns)) orelse {
-                if (self.link.closed) return error.Closed;
-                continue;
-            };
-            if (try self.takeText(text, id)) |answer| return .{ .allocator = self.allocator, .text = answer };
-            try tab.check();
-        }
-        return error.Timeout;
+        const never = false;
+        return self.callTextOrAbort(method, params_json, session_id, timeout_ms, &never) catch |err| switch (err) {
+            error.Aborted => invariant.fail(@src(), "a call that nobody ends was ended"),
+            else => |other| other,
+        };
     }
 
     /// Like `call` (the same wall-clock deadline), but stops waiting
@@ -178,6 +163,15 @@ pub const Client = struct {
     /// `Page.javascriptDialogOpening` paused the Browser thread during an
     /// interactive action). Any reply that arrives later is ignored by `take`.
     pub fn callOrAbort(self: *Client, method: []const u8, params_json: []const u8, session_id: []const u8, timeout_ms: u32, abort: *const bool) (Error || error{Aborted})!Response {
+        return self.asked(Response, method, params_json, session_id, timeout_ms, abort);
+    }
+
+    /// `callOrAbort` whose answer is kept as its text (`callText`).
+    pub fn callTextOrAbort(self: *Client, method: []const u8, params_json: []const u8, session_id: []const u8, timeout_ms: u32, abort: *const bool) (Error || error{Aborted})!TextResponse {
+        return self.asked(TextResponse, method, params_json, session_id, timeout_ms, abort);
+    }
+
+    fn asked(self: *Client, comptime Kept: type, method: []const u8, params_json: []const u8, session_id: []const u8, timeout_ms: u32, abort: *const bool) (Error || error{Aborted})!Kept {
         var tab: Tab = .of(self, session_id);
         try tab.takes(method);
         const id = try self.send(method, params_json, session_id);
@@ -185,11 +179,12 @@ pub const Client = struct {
         while (deadline.leftNs()) |left_ns| {
             if (abort.*) return error.Aborted;
             const text = self.link.receive(@min(left_ns, slice_ns)) orelse {
-                if (abort.*) return error.Aborted;
                 if (self.link.closed) return error.Closed;
                 continue;
             };
-            if (try self.take(text, id)) |response| return response;
+            if (Kept == TextResponse) {
+                if (try self.takeText(text, id)) |answer| return .{ .allocator = self.allocator, .text = answer };
+            } else if (try self.take(text, id)) |response| return response;
             if (abort.*) return error.Aborted;
             try tab.check();
         }

@@ -60,6 +60,8 @@ pub const Server = @import("server.zig").Server;
 pub const LocalLink = @import("server.zig").LocalLink;
 /// Crane's own MCP server (lane mcp1), built with the CDP feature.
 pub const mcp = @import("mcp/root.zig");
+/// What a WebDriver session asks of a page (src/webdriver/session.zig).
+pub const crane_webdriver = @import("domains/crane_webdriver.zig");
 /// Host C ABI MCP exports (`crane_browser_start_mcp`, `crane_browser_stop_mcp`,
 /// `crane_mcp_info_free`; include/crane.h).
 pub const capi = mcp.http.capi;

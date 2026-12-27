@@ -786,7 +786,7 @@ fn addSuiteRuntimeInputs(b: *std.Build, run: *std.Build.Step.Run, launch: *const
     }
     // src/webdriver/keys.zig pins its keyboard tables against the cached
     // WebDriver spec (moved there from tests/wpt_runner/webdriver_keys.zig).
-    if (std.mem.eql(u8, suite_name, "src-webdriver")) {
+    if (std.mem.eql(u8, suite_name, "src-webdriver_remote")) {
         run.addFileInput(b.path("specs/w3c/webdriver2.md"));
     }
     // Recorded Chrome traces in tests/devtools/fixtures/ and heap snapshots in tools/mcp_diff/fixtures/.
@@ -5184,6 +5184,8 @@ pub fn build(b: *std.Build) void {
     if (spec_filter == null or std.mem.eql(u8, spec_filter.?, "all") or std.mem.eql(u8, spec_filter.?, "webdriver")) {
         const webdriver_tests = b.addTest(.{ .root_module = testing_graph.webdriver });
         test_step.dependOn(&addSuiteRun(b, launch, webdriver_tests, "src-webdriver", null).step);
+        const webdriver_remote_tests = b.addTest(.{ .root_module = testing_graph.webdriver_remote });
+        test_step.dependOn(&addSuiteRun(b, launch, webdriver_remote_tests, "src-webdriver_remote", null).step);
 
         // tests/webdriver/: the remote end's commands (src/webdriver/
         // remote_end.zig) run against a Browser on the test's own thread, as
@@ -6283,6 +6285,8 @@ pub fn build(b: *std.Build) void {
         .{ .name = "browser", .module = browser_mod },
         .{ .name = "fetch", .module = fetch_mod },
         .{ .name = "webdriver", .module = webdriver_mod },
+        // Whether this build has the server that a session is a client of.
+        .{ .name = "devtools", .module = devtools_mod },
         // main adopts std.start's Io as the process Io (src/platform/host.zig).
         .{ .name = "host", .module = host_mod },
         // main's first step: engine.initializeBeforeThreadCreation.
@@ -10509,6 +10513,7 @@ const CraneModules = struct {
     xml_document_encoding: *std.Build.Module,
     permissions: *std.Build.Module,
     browser: *std.Build.Module,
+    webdriver_remote: *std.Build.Module,
     webdriver: *std.Build.Module,
     devtools: *std.Build.Module,
     intl: *std.Build.Module,
@@ -12402,39 +12407,39 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // (ModuleConfig.startup_data; GitHub #105).
     browser_mod.addImport("startup_data", config.startup_data);
 
-    // WebDriver module - W3C WebDriver protocol implementation for wptrunner
-    const webdriver_mod = graphModule(b, public, "webdriver", .{
-        .root_source_file = b.path("src/webdriver/root.zig"),
+    // WebDriver's remote end (src/webdriver/remote.zig), on a page's thread:
+    // element references and retrieval read the DOM through its generated
+    // interfaces, script runs through the engine protocol, and input goes
+    // through html's user input (lane vendor1, GH #283). The page sessions of
+    // src/devtools run its commands, and the WPT runner does.
+    const webdriver_remote_mod = graphModule(b, public, "webdriver_remote", .{
+        .root_source_file = b.path("src/webdriver/remote.zig"),
         .target = target,
     });
-    webdriver_mod.addImport("clock", clock_mod);
-    webdriver_mod.addImport("host", host_mod);
-    webdriver_mod.addImport("browser", browser_mod);
+    webdriver_remote_mod.addImport("clock", clock_mod);
+    webdriver_remote_mod.addImport("host", host_mod);
+    webdriver_remote_mod.addImport("browser", browser_mod);
     // A session id's random bits (protocol.generateSessionId).
-    webdriver_mod.addImport("platform", platform_mod);
+    webdriver_remote_mod.addImport("platform", platform_mod);
     // The WebAuthn extension commands (WebAuthn 11.3-11.10).
-    webdriver_mod.addImport("credentials", credentials_mod);
-    // The remote end steps (src/webdriver/remote_end.zig), on the Browser's
-    // thread: element references and retrieval read the DOM through its
-    // generated interfaces, script runs through the engine protocol, and
-    // input goes through html's user input (lane vendor1, GH #283).
-    webdriver_mod.addImport("runtime", runtime_mod);
-    webdriver_mod.addImport("engine", engine_mod);
-    webdriver_mod.addImport("dom", dom_mod);
-    webdriver_mod.addImport("interfaces", interfaces_mod);
-    webdriver_mod.addImport("html", html_mod);
-    webdriver_mod.addImport("cookiestore", cookiestore_mod);
-    webdriver_mod.addImport("permissions", permissions_mod);
+    webdriver_remote_mod.addImport("credentials", credentials_mod);
+    webdriver_remote_mod.addImport("runtime", runtime_mod);
+    webdriver_remote_mod.addImport("engine", engine_mod);
+    webdriver_remote_mod.addImport("dom", dom_mod);
+    webdriver_remote_mod.addImport("interfaces", interfaces_mod);
+    webdriver_remote_mod.addImport("html", html_mod);
+    webdriver_remote_mod.addImport("cookiestore", cookiestore_mod);
+    webdriver_remote_mod.addImport("permissions", permissions_mod);
     // Execute Script's functions are invoked through their generated
     // invoker (callback Function; lint-callbacks).
-    webdriver_mod.addImport("callbacks", callbacks_mod);
+    webdriver_remote_mod.addImport("callbacks", callbacks_mod);
     // New Session's browserVersion: Crane's (build_options.crane_version).
-    webdriver_mod.addImport("build_options", config.build_options_module);
+    webdriver_remote_mod.addImport("build_options", config.build_options_module);
 
     // The Chrome DevTools Protocol remote end (src/devtools; -Dcdp). Off, its
     // root is src/devtools/unavailable.zig, which imports nothing: the
-    // console and WebDriver keep their one import and answer "built without
-    // CDP support".
+    // console keeps its one import and answers "built without CDP support",
+    // and WebDriver, whose sessions are clients of it, makes none.
     const devtools_mod = graphModule(b, public, "devtools", .{
         .root_source_file = b.path(if (config.cdp) "src/devtools/root.zig" else "src/devtools/unavailable.zig"),
         .target = target,
@@ -12455,6 +12460,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         devtools_mod.addImport("url", url_mod); // the MCP server's validateUrl (lane mcp1)
         devtools_mod.addImport("cookiestore", cookiestore_mod); // the CDP cookie commands (lane cookie1, GH #229)
         devtools_mod.addImport("credentials", credentials_mod); // the WebAuthn domain (lane webauthn1)
+        devtools_mod.addImport("webdriver_remote", webdriver_remote_mod); // a WebDriver session's commands in a page (GitHub #691)
         devtools_mod.addImport("permissions", permissions_mod); // Browser.grantPermissions and its kin (GitHub #1001)
         // The page-side domains read documents and nodes through their
         // generated interfaces (DOM.describeNode, Page.getFrameTree), as the
@@ -12466,8 +12472,19 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         devtools_mod.addAnonymousImport("browser_protocol.json", .{ .root_source_file = b.path("specs/devtools-protocol/browser_protocol.json") });
         devtools_mod.addAnonymousImport("js_protocol.json", .{ .root_source_file = b.path("specs/devtools-protocol/js_protocol.json") });
     }
-    // New Session's se:cdp capability (W3C WebDriver; Selenium 4).
+    // WebDriver module - W3C WebDriver's HTTP server and its sessions, each a
+    // client of a DevTools server of its own.
+    const webdriver_mod = graphModule(b, public, "webdriver", .{
+        .root_source_file = b.path("src/webdriver/root.zig"),
+        .target = target,
+    });
+    webdriver_mod.addImport("webdriver_remote", webdriver_remote_mod);
     webdriver_mod.addImport("devtools", devtools_mod);
+    webdriver_mod.addImport("browser", browser_mod);
+    webdriver_mod.addImport("host", host_mod);
+    webdriver_mod.addImport("platform", platform_mod);
+    webdriver_mod.addImport("runtime", runtime_mod);
+    webdriver_mod.addImport("build_options", config.build_options_module);
 
     // Intl module - ECMA-402 Internationalization APIs (pure Zig ICU replacement)
     const intl_mod = graphModule(b, public, "intl", .{
@@ -12628,6 +12645,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .xml_document_encoding = xml_document_encoding_mod,
         .permissions = permissions_mod,
         .browser = browser_mod,
+        .webdriver_remote = webdriver_remote_mod,
         .webdriver = webdriver_mod,
         .devtools = devtools_mod,
         .intl = intl_mod,

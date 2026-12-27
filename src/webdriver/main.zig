@@ -39,6 +39,7 @@ const host = @import("host");
 // The server through the `webdriver` module, not by relative path: server.zig
 // is that module's file, and one file cannot belong to two modules of a compile.
 const webdriver = @import("webdriver");
+const devtools = @import("devtools");
 const Server = webdriver.Server;
 const Config = webdriver.Config;
 
@@ -47,6 +48,11 @@ const Config = webdriver.Config;
 /// which reports leaks when main returns, as the GPA's deinit did), the argument
 /// vector and the process Io.
 pub fn main(init: std.process.Init) !void {
+    // A session is a client of the DevTools server (session.zig).
+    if (comptime !devtools.enabled) {
+        std.debug.print("crane-webdriver: {s}\n", .{devtools.unavailable_message});
+        std.process.exit(1);
+    }
     // The main thread's alternate signal stack, for the life of the process
     // (platform 6.4): std_options sets std's own off.
     _ = @import("platform").attachSignalStack();
