@@ -717,6 +717,12 @@ fn tell(document: *Instance, base: *NodeBase, node: *Instance, reason: platform.
         .text, .inherited, .adopted, .transform => {},
     }
     const send = style_hooks.layoutChanged() orelse return;
+    switch (reason) {
+        .tree, .inserted, .removed, .text, .attribute => if (selectOf(document, base)) |select| {
+            _ = send(document, select, .tree, null);
+        },
+        .style, .inherited, .adopted, .transform => {},
+    }
     if (!send(document, node, reason, child)) return;
     switch (reason) {
         // (A Document's children change seldom, and one that leaves may be all there is: `refcount.DocumentCounts.left` asks whether the parent
@@ -726,6 +732,17 @@ fn tell(document: *Instance, base: *NodeBase, node: *Instance, reason: platform.
         .style, .attribute, .inherited, .adopted, .transform => return,
     }
     base.child_facts.layout_told = true;
+}
+
+/// The select that `base` is in, if the layout has read what a select has in it (`labelsRead`). A layout that is told of a node goes up the flat
+/// tree to the box that the change is for, but the labels are read from the select's own tree: from the child of a shadow host that no slot has, or
+/// of a slot that has other nodes, there is no way up (GitHub #1620). Nor may there be one any more when the layout looks for it, where there was
+/// one when it was told; so the select is always named. (Firefox 162 measures each of these texts again. Chrome 160 and Safari 27.3 miss any that
+/// is not the option's own child.)
+fn selectOf(document: *Instance, base: *NodeBase) ?*Instance {
+    const counts = refcount.countsOfDocumentNode(bridge.getNodeBase(document) orelse return null) orelse return null;
+    if (!counts.readsLabels()) return null;
+    return (refcount.styledSelectAround(base) orelse return null).registeredInstance();
 }
 
 /// The layout has read the child list of `base`, or its data if it is a Text: it is told of the next change there again.
