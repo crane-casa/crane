@@ -41,6 +41,12 @@ pub const Turn = packed struct(u8) {
         return @as(u8, @bitCast(self)) == 0;
     }
 
+    /// Whether what is over a line lies behind it, where the next line is: so it is in `vertical-lr` alone, whose letters stand as in `vertical-rl`, with
+    /// their tops to the right (CSS Writing Modes 4 6.3), while its lines come from the left.
+    pub inline fn overIsLast(self: Turn) bool {
+        return self.crosses and !self.from_right and !self.from_below;
+    }
+
     /// How lines of `mode` lie in horizontal ones.
     pub fn of(lines: LayoutStyle.WritingMode) Turn {
         return switch (lines) {

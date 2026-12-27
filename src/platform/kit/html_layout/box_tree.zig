@@ -925,7 +925,12 @@ pub const Marker = struct {
         const line = style_mod.lineHeight(style, font);
         const above = font.ascent() + style_mod.leadingAbove(line - (font.ascent() + font.descent()));
         var out: Marker = .{ .above = above, .below = line - above };
-        for (pictures) |*picture| out.above = @max(out.above, replaced_mod.ownHeight(&turn_mod.pictureIn(picture.size, space)));
+        for (pictures) |*picture| {
+            const height = replaced_mod.ownHeight(&turn_mod.pictureIn(picture.size, space));
+            // (On a line that goes by its middle a picture stands on its own.)
+            const under = if (font.central) height / 2 else 0;
+            out = .{ .above = @max(out.above, height - under), .below = @max(out.below, under) };
+        }
         return out;
     }
 };
@@ -4182,6 +4187,7 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.hyphens = parent.hyphens;
     style.overflow_wrap = parent.overflow_wrap;
     style.direction = parent.direction;
+    style.letters = parent.letters;
     // What of it is said of the lines of a block, and not of an inline box: these hold some of them.
     switch (parent.unicode_bidi) {
         .bidi_override, .isolate_override, .plaintext => style.unicode_bidi = parent.unicode_bidi,

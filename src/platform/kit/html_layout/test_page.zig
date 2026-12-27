@@ -358,6 +358,7 @@ const Reader = struct {
         style.line_height = around.line_height;
         style.direction = around.direction;
         style.writing_mode = around.writing_mode;
+        style.letters = around.letters;
         style.text_align = around.text_align;
         style.aligns_blocks = around.aligns_blocks;
         style.visibility = around.visibility;
@@ -428,6 +429,16 @@ pub const Style = struct {
         if (eql(u8, name, "margin")) return fourLengths(&out.margin, value);
         if (eql(u8, name, "padding")) return fourLengths(&out.padding, value);
         if (eql(u8, name, "inset")) return fourLengths(&out.inset, value);
+        if (eql(u8, name, "writing-mode")) {
+            out.writing_mode = try keyword(LayoutStyle.WritingMode, value);
+            const is_vertical = out.writing_mode == .vertical_rl or out.writing_mode == .vertical_lr;
+            if (!is_vertical) out.letters = .along_lines else if (out.letters == .along_lines) out.letters = .mixed;
+            return;
+        }
+        if (eql(u8, name, "text-orientation")) {
+            out.letters = if (eql(u8, value, "sideways")) .along_lines else try keyword(LayoutStyle.Letters, value);
+            return;
+        }
         if (eql(u8, name, "text-indent")) {
             out.text_indent = try length(value);
             return;
@@ -446,7 +457,7 @@ pub const Style = struct {
         if (eql(u8, name, "display")) out.display = try display(value) else if (eql(u8, name, "position")) out.position = try keyword(LayoutStyle.Position, value) else if (eql(u8, name, "float")) out.float = try keyword(LayoutStyle.Float, value) else if (eql(u8, name, "clear")) out.clear = try keyword(LayoutStyle.Clear, value) else if (eql(u8, name, "box-sizing")) out.box_sizing = try keyword(LayoutStyle.BoxSizing, value) else if (eql(u8, name, "overflow")) {
             out.overflow_x = try keyword(LayoutStyle.Overflow, value);
             out.overflow_y = out.overflow_x;
-        } else if (eql(u8, name, "overflow-x")) out.overflow_x = try keyword(LayoutStyle.Overflow, value) else if (eql(u8, name, "overflow-y")) out.overflow_y = try keyword(LayoutStyle.Overflow, value) else if (eql(u8, name, "direction")) out.direction = try keyword(LayoutStyle.Direction, value) else if (eql(u8, name, "writing-mode")) out.writing_mode = try keyword(LayoutStyle.WritingMode, value) else if (eql(u8, name, "visibility")) out.visibility = try keyword(platform.LayoutStyle.BoxVisibility, value) else if (eql(u8, name, "text-align")) {
+        } else if (eql(u8, name, "overflow-x")) out.overflow_x = try keyword(LayoutStyle.Overflow, value) else if (eql(u8, name, "overflow-y")) out.overflow_y = try keyword(LayoutStyle.Overflow, value) else if (eql(u8, name, "direction")) out.direction = try keyword(LayoutStyle.Direction, value) else if (eql(u8, name, "visibility")) out.visibility = try keyword(platform.LayoutStyle.BoxVisibility, value) else if (eql(u8, name, "text-align")) {
             // (`-webkit-center` and its like, which `align` says, have the blocks in there too.)
             out.aligns_blocks = std.mem.startsWith(u8, value, "-webkit-");
             out.text_align = try keyword(LayoutStyle.TextAlign, if (out.aligns_blocks) value["-webkit-".len..] else value);
