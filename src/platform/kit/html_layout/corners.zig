@@ -11,6 +11,7 @@ const std = @import("std");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const scroll_mod = @import("scroll.zig");
+const Turn = @import("turn.zig").Turn;
 
 const Allocator = std.mem.Allocator;
 const Index = box_tree.Index;
@@ -96,13 +97,31 @@ pub const Corners = struct {
             var out: BoxCorners = .{};
             const outer = moves.ask();
             defer moves.asking = outer;
-            break :answer if (ask(source.context, node, width, height, &out)) out else null;
+            const space = self.tree.spaceOf(index);
+            const size = space.size(.{ .width = width, .height = height });
+            if (!ask(source.context, node, size.width, size.height, &out)) break :answer null;
+            break :answer if (space.isNone()) out else turned(&out, space);
         };
         // (Out of memory: it is asked for again.)
         self.known.put(self.allocator, index, answer) catch {};
         return answer;
     }
 };
+
+/// The corners of a box that has `on_page` there, as its space sees them that lies so.
+pub fn turned(on_page: *const BoxCorners, space: Turn) BoxCorners {
+    var out = on_page.*;
+    // Each is between two sides, the one before it around the box and the one after it: the first between the left and the top one.
+    for (&out.radii, &out.shapes, 0..) |*radius, *shape, corner| {
+        const one = space.side((corner + 3) % 4);
+        const other = space.side(corner);
+        const there: usize = if ((one + 1) % 4 == other) other else one;
+        const own = on_page.radii[there];
+        radius.* = if (space.crosses) .{ own[1], own[0] } else own;
+        shape.* = on_page.shapes[there];
+    }
+    return out;
+}
 
 const top_left = 0;
 const top_right = 1;

@@ -27,8 +27,10 @@ const style_mod = @import("style.zig");
 const table_borders = @import("table_borders.zig");
 const text_metrics = @import("text_metrics.zig");
 const text_writer = @import("text_writer.zig");
-const Corners = @import("corners.zig").Corners;
+const corners_mod = @import("corners.zig");
+const Corners = corners_mod.Corners;
 const DocumentLayout = @import("root.zig").DocumentLayout;
+const Turn = @import("turn.zig").Turn;
 const Reader = @import("source.zig").Reader;
 
 const dl = platform.display_list;
@@ -192,20 +194,23 @@ pub const Painter = struct {
             painter: *const Painter,
 
             pub fn of(places: @This(), index: Index) Allocator.Error!Rect {
-                return places.painter.placeOf(index);
+                return places.painter.seenPlaceOf(index);
             }
         };
+        const space = self.linesIn(table);
         for (try table_borders.strips(self.tree, self.doc_allocator, self.scratch(), table, Places{ .painter = self })) |*strip| {
-            const node = self.tree.get(strip.box).node;
+            const box = self.tree.get(strip.box);
+            const node = if (box.html_role == .turned) self.tree.get(box.parent).node else box.node;
             if (node.id == 0) continue;
-            _ = try self.askOf(node, .{ .part = .edge, .box = strip.rect, .whole = strip.rect, .viewport = self.window(), .side = strip.side });
+            const at = space.rect(strip.rect);
+            _ = try self.askOf(node, .{ .part = .edge, .box = at, .whole = at, .viewport = self.window(), .side = @intCast(space.side(strip.side)) });
         }
     }
 
     /// Whether the borders of box `index` are drawn with its table's (`tableEdges`).
     fn hasEdges(self: *const Painter, index: Index) bool {
         if (self.tree.collapsing.count() == 0) return false;
-        if (self.tree.collapsing.contains(index)) return true;
+        if (self.tree.collapsing.contains(self.tree.insideOf(index))) return true;
         return self.tree.get(index).part() == .cell and self.tree.collapsing.contains(self.tree.tableOf(index) orelse return false);
     }
 
@@ -220,25 +225,31 @@ pub const Painter = struct {
         if (box.style.visibility != .visible) return;
         if (box.kind == .text) return self.letters(index);
         // (An anonymous box is no element: nothing is seen of it, but for a picture in what is generated, and the sign for one that is not there.)
+        if (box.html_role == .turned) return self.columnRules(index);
         if (box.node.id == 0) return if (box.replaced == .image) self.generatedPicture(index) else if (box.out_of_flow.isFloat()) self.sign(index);
         try self.decorate(index, .box);
         if (box.style.display.list_item) try self.marker(index);
-        if (self.tree.columns.getPtr(index)) |kept| {
-            var gaps: std.ArrayList(Rect) = .empty;
-            try kept.gaps(self.scratch(), &gaps);
-            const place = try self.placeOf(index);
-            const border = box.border();
-            for (gaps.items) |gap| {
-                const at: Rect = .{ .x = place.x + border[3] + box.padding[3] + gap.x, .y = place.y + border[0] + box.padding[0] + gap.y, .height = gap.height };
-                _ = try self.askOf(box.node, .{ .part = .column_rule, .box = at, .whole = at, .viewport = self.window() });
-            }
-        }
+        try self.columnRules(index);
         if (box.replaced != .no) {
             const waits = box.out_of_flow == .no and box.isBlockLevel() and hit_test.layerOf(self.tree, index) == null and box.parent != box_tree.none and !self.tree.get(box.parent).isItemContainer();
             if (waits) try self.replaced_blocks.append(self.scratch(), .{ .box = index, .layer = self.layerAround(index) }) else try self.replacedContents(index);
         }
         const nowhere: Rect = .{};
         if (try self.ask(index, .has_outline, nowhere, .{ .whole = nowhere }) != 0) try self.outlines.append(self.scratch(), .{ .box = index, .layer = self.layerAround(index) });
+    }
+
+    /// The lines between the columns of `index`, or of the box that it is the turned one of.
+    fn columnRules(self: *Painter, index: Index) Error!void {
+        const kept = self.tree.columns.getPtr(index) orelse return;
+        const node = self.tree.get(if (self.tree.get(index).html_role == .turned) self.tree.get(index).parent else index).node;
+        if (node.id == 0) return;
+        var gaps: std.ArrayList(Rect) = .empty;
+        try kept.gaps(self.scratch(), &gaps);
+        const from = self.tree.contentOrigin(index).scrolled(self.frame.scrolledBy(self.tree, index));
+        for (gaps.items) |gap| {
+            const at = from.rect(gap);
+            _ = try self.askOf(node, .{ .part = .column_rule, .box = at, .whole = at, .viewport = self.window() });
+        }
     }
 
     /// Whether the box, or one that it is in, shows its back and says that nothing is seen there.
@@ -257,11 +268,39 @@ pub const Painter = struct {
 
     /// The border box of `index`, without the captions of a table.
     fn placeOf(self: *const Painter, index: Index) Allocator.Error!Rect {
-        const x, const y = self.tree.absolute(index);
-        const by = self.frame.scrolledBy(self.tree, index);
+        const framed = self.tree.framedIn(index);
+        // (Its captions stand outside of the turned box then, which has the borders.)
+        if (framed != box_tree.none) return self.placeOf(framed);
+        const at = self.tree.cornerOf(index).scrolled(self.frame.scrolledBy(self.tree, index));
         const size = self.tree.sizeOf(index);
         const above, const below = self.tree.captionsOf(index);
-        return .{ .x = x - by.x, .y = y - by.y + above, .width = size.width, .height = size.height - above - below };
+        return at.rect(.{ .y = above, .width = size.width, .height = size.height - above - below });
+    }
+
+    /// The same as the space sees it that the box is in (turn.zig): where a line has it, which runs from left to right there.
+    fn seenPlaceOf(self: *const Painter, index: Index) Allocator.Error!Rect {
+        return seenFrom(self.tree.spaceOf(index), try self.placeOf(index));
+    }
+
+    /// `rect` of the page as `space` sees it.
+    fn seenFrom(space: Turn, rect: Rect) Rect {
+        return if (space.isNone()) rect else space.back().rect(rect);
+    }
+
+    /// How the lines lie on the page that are in box `index`.
+    fn linesIn(self: *const Painter, index: Index) Turn {
+        const own = if (self.tree.get(index).html_role == .turned) index else self.tree.turnedIn(index);
+        return if (own == box_tree.none) self.tree.spaceOf(index) else self.tree.turnOf(own).within(self.tree.spaceOf(own));
+    }
+
+    /// The borders of box `index` and its paddings, by the page's sides.
+    fn bordersOf(self: *const Painter, index: Index) [4]f64 {
+        return self.tree.spaceOf(index).sidesOut(f64, self.tree.borderOf(index));
+    }
+
+    fn paddingsOf(self: *const Painter, index: Index) [4]f64 {
+        const framed = self.tree.framedIn(index);
+        return if (framed == box_tree.none) self.tree.spaceOf(index).sidesOut(f64, self.tree.get(index).padding) else self.linesIn(index).sidesOut(f64, self.tree.get(framed).padding);
     }
 
     // What the source writes.
@@ -272,18 +311,26 @@ pub const Painter = struct {
         if (box.kind != .inline_box and self.tree.piecesOf(index) == null) {
             var place = try self.placeOf(index);
             var gap: Rect = .{};
-            const legend = self.tree.legendOf(index);
+            const framed = self.tree.framedIn(index);
+            const legend = self.tree.legendOf(if (framed == box_tree.none) index else framed);
             if (legend != box_tree.none) {
                 // HTML 15.3.12: the border begins in the middle of the legend, and none of it is seen behind that.
                 gap = try self.placeOf(legend);
-                const down = @max(0, gap.y + gap.height / 2 - place.y - box.border()[0] / 2);
-                place.y += down;
-                place.height = @max(0, place.height - down);
+                const lines = self.tree.spaceOf(legend);
+                const its = seenFrom(lines, gap);
+                var own = seenFrom(lines, place);
+                const down = @max(0, its.y + its.height / 2 - own.y - lines.sidesIn(f64, self.bordersOf(index))[0] / 2);
+                own.y += down;
+                own.height = @max(0, own.height - down);
+                place = lines.rect(own);
             }
             return self.cutOut(index, try self.ask(index, part, place, .{ .whole = place, .gap = gap }));
         }
+        // As the box's space has them, where lines run from left to right.
+        const space = self.tree.spaceOf(index);
         const on_lines = box.kind == .inline_box;
         var pieces = try fragments.placesOf(self.tree, self.frame, index, self.scratch());
+        for (pieces) |*piece| piece.* = seenFrom(space, piece.*);
         var shown = if (on_lines) self.tree.shownFragments(index).len else pieces.len;
         if (on_lines and self.tree.line_areas.count() != 0 and self.tree.line_areas.contains(index)) pieces = try self.withoutBlocks(index, pieces, &shown);
         var length: f64 = 0;
@@ -299,7 +346,9 @@ pub const Painter = struct {
             if (i >= shown) continue;
             const is_first = i == 0;
             const is_last = i + 1 == pieces.len;
-            try self.cutOut(index, try self.ask(index, part, piece, .{ .whole = whole, .begins = if (is_turned) is_last else is_first, .ends = if (is_turned) is_first else is_last, .on_lines = on_lines }));
+            // (Of a row of them on the page the left one begins it, and of a column the upper one.)
+            const goes_back = is_turned != if (on_lines != space.crosses) space.from_right else space.from_below;
+            try self.cutOut(index, try self.ask(index, part, space.rect(piece), .{ .whole = space.rect(whole), .begins = if (goes_back) is_last else is_first, .ends = if (goes_back) is_first else is_last, .on_lines = on_lines != space.crosses }));
         }
     }
 
@@ -316,7 +365,7 @@ pub const Painter = struct {
                 continue;
             }
             if (box.out_of_flow == .no and box.isBlockLevel()) {
-                const place = try self.placeOf(at);
+                const place = try self.seenPlaceOf(at);
                 try rows.append(self.scratch(), .{ place.y, place.height });
             }
             while (tree.get(at).next_sibling == box_tree.none) {
@@ -353,7 +402,10 @@ pub const Painter = struct {
             if (box.kind == .text and box.style.visibility == .visible) {
                 const font: text_metrics.Font = .of(box.style);
                 var text: page_text.Drawn = try .of(asked, at);
+                const lines = self.tree.spaceOf(at);
+                try self.alongLines(lines, &text);
                 try self.text.drawLetters(try self.text.placeLetters(&text, &font, box.style, &.{}), &.{}, .{});
+                try self.alongPage(lines);
             }
             if (box.first_child != box_tree.none) {
                 at = box.first_child;
@@ -377,8 +429,8 @@ pub const Painter = struct {
         const what: platform.BoxToPaint = .{
             .part = part,
             .box = place,
-            .border = box.border(),
-            .padding = box.padding,
+            .border = self.bordersOf(index),
+            .padding = self.paddingsOf(index),
             .whole = piece.whole,
             .begins = piece.begins,
             .ends = piece.ends,
@@ -397,7 +449,10 @@ pub const Painter = struct {
         const by: platform.Point = if (self.frame.positions) |positions| scroll_mod.positionOf(self.tree, positions, index) else .{};
         const from_x = if (fragments.scrollsTo(.left, self.tree, index)) client.width - width else 0;
         const from_y = if (fragments.scrollsTo(.up, self.tree, index)) client.height - height else 0;
-        return .{ .x = place.x + client.x + from_x - by.x, .y = place.y + client.y + from_y - by.y, .width = width, .height = height };
+        const space = self.tree.spaceOf(index);
+        const around = seenFrom(space, place);
+        const seen = space.rect(.{ .x = around.x + client.x + from_x, .y = around.y + client.y + from_y, .width = width, .height = height });
+        return .{ .x = seen.x - by.x, .y = seen.y - by.y, .width = seen.width, .height = seen.height };
     }
 
     fn askOf(self: *Painter, node: platform.LayoutNode, what: platform.BoxToPaint) Error!u32 {
@@ -523,17 +578,18 @@ pub const Painter = struct {
     fn addClip(self: *Painter, index: Index) Error!void {
         const size = self.tree.sizeOf(index);
         const shows = scroll_mod.shows(self.tree, index, size).?;
-        const place = try self.placeOf(index);
-        const above, _ = self.tree.captionsOf(index);
+        const space = self.tree.spaceOf(index);
+        const at = self.tree.cornerOf(index).scrolled(self.frame.scrolledBy(self.tree, index)).edges(shows.edges);
         // An axis on which it clips nothing ends where the canvas does.
-        const left = @max(place.x + shows.edges.left, self.canvas.x - 1);
-        const top = @max(place.y - above + shows.edges.top, self.canvas.y - 1);
-        const right = @min(place.x + shows.edges.right, self.canvas.x + self.canvas.width + 1);
-        const bottom = @min(place.y - above + shows.edges.bottom, self.canvas.y + self.canvas.height + 1);
+        const left = @max(at.left, self.canvas.x - 1);
+        const top = @max(at.top, self.canvas.y - 1);
+        const right = @min(at.right, self.canvas.x + self.canvas.width + 1);
+        const bottom = @min(at.bottom, self.canvas.y + self.canvas.height + 1);
         var clip: dl.ClipRect = .{ .shape = .{ .rect = rectOf(.{ .x = left, .y = top, .width = @max(0, right - left), .height = @max(0, bottom - top) }) } };
-        if (self.corners.inside(index, shows)) |own| for (own.radii, &clip.shape.radii) |radius, *to| {
-            to.* = .{ .x = number(radius[0]), .y = number(radius[1]) };
-        };
+        if (self.corners.inside(index, shows)) |own| {
+            const on_page = if (space.isNone()) own else corners_mod.turned(&own, space.back());
+            for (on_page.radii, &clip.shape.radii) |radius, *to| to.* = .{ .x = number(radius[0]), .y = number(radius[1]) };
+        }
         return self.to.add(.clip_rect, clip);
     }
 
@@ -571,28 +627,30 @@ pub const Painter = struct {
         const style = try self.scratch().create(platform.LayoutStyle);
         style.* = .{};
         if (!reader.style(node, style) or style.list_style_position != .outside or style.display.box == .none) return;
-        const place = try self.placeOf(index);
-        const box = self.tree.get(index);
-        const border = box.border();
+        // All of it as the item's lines have it.
+        const space = self.linesIn(index);
+        const place = seenFrom(space, try self.placeOf(index));
+        const border = space.sidesIn(f64, self.bordersOf(index));
+        const padding = space.sidesIn(f64, self.paddingsOf(index));
         const is_turned = style.direction == .rtl;
         // "The marker box is outside the principal block box" (CSS 2 12.5.1): beside its border, in the three browsers.
         const start = if (is_turned) place.x + place.width else place.x;
         const font: text_metrics.Font = .of(style);
-        const baseline = try self.firstBaseline(index) orelse place.y + border[0] + box.padding[0] + style_mod.leadingAbove(style_mod.lineHeight(style, font) - font.ascent() - font.descent()) + font.ascent();
+        const baseline = try self.firstBaseline(index) orelse place.y + border[0] + padding[0] + style_mod.leadingAbove(style_mod.lineHeight(style, font) - font.ascent() - font.descent()) + font.ascent();
         const text = try self.scratch().dupe(u8, reader.text(node));
         if (text.len == 0) {
             const at: Rect = .{ .x = start, .y = baseline - font.ascent(), .height = font.ascent() + font.descent() };
             // (`whole`: its baseline.)
-            _ = try self.askOf(node, .{ .part = .marker, .box = at, .whole = .{ .x = start, .y = @round(baseline) }, .viewport = self.window() });
+            _ = try self.askOf(node, .{ .part = .marker, .box = space.rect(at), .whole = space.rect(.{ .x = start, .y = @round(baseline) }), .viewport = self.window() });
             return;
         }
         var look: platform.TextLook = .{};
         if (reader.source.textLook) |ask_look| if (!ask_look(reader.source.context, node, &look)) return;
         var line: page_text.Drawn = try .written(text, style, if (is_turned) start else start - font.width(text), baseline, self.scratch());
-        return self.text.write(&line, &font, style, &look);
+        return self.writeAlong(space, &line, &font, style, &look);
     }
 
-    /// The baseline of the first line that is in box `index`; null where it has none.
+    /// The baseline of the first line that is in box `index`, as its lines have it; null where it has none.
     fn firstBaseline(self: *Painter, index: Index) Allocator.Error!?f64 {
         const tree = self.tree;
         const asked: page_text.Asked = .{ .tree = tree, .frame = self.frame, .reader = self.reader };
@@ -604,9 +662,9 @@ pub const Painter = struct {
                 const lines = try asked.linesOf(at);
                 if (lines.len != 0) return lines[0].top + lines[0].baseline;
             } else if (is_in_flow and box.kind == .atomic_inline) {
-                const place = try self.placeOf(at);
+                const place = try self.seenPlaceOf(at);
                 return place.y + (box.baselineOrNull() orelse place.height);
-            } else if (is_in_flow and box.first_child != box_tree.none) {
+            } else if (is_in_flow and box.first_child != box_tree.none and (at == tree.turnedIn(index) or tree.turnedIn(at) == box_tree.none)) {
                 at = box.first_child;
                 continue;
             }
@@ -624,7 +682,7 @@ pub const Painter = struct {
         const box = self.tree.get(index);
         const source = &self.reader.source;
         const place = try self.placeOf(index);
-        const border = box.border();
+        const border = self.bordersOf(index);
         // It is seen in the padding box alone.
         const inside: Rect = .{ .x = place.x + border[3], .y = place.y + border[0], .width = place.width - border[1] - border[3], .height = place.height - border[0] - border[2] };
         if (control_text.isControl(box)) {
@@ -635,7 +693,7 @@ pub const Painter = struct {
                 const font: text_metrics.Font = .of(shown.style);
                 var lines: page_text.Drawn = .{ .text = shown.text, .style = shown.style, .lines = shown.lines };
                 try self.to.add(.clip_rect, .{ .shape = .{ .rect = rectOf(inside) } });
-                try self.text.write(&lines, &font, shown.style, &look);
+                try self.writeAlong(self.linesIn(index), &lines, &font, shown.style, &look);
                 return self.to.pop();
             }
         }
@@ -644,17 +702,19 @@ pub const Painter = struct {
         if (!ask_label(source.context, box.node, &label)) return;
         const text = try self.scratch().dupe(u8, label.text.slice());
         const font: text_metrics.Font = .of(box.style);
-        const content_height = inside.height - box.padding[0] - box.padding[2];
-        const baseline = replaced.baseline(box, content_height) orelse return;
+        const space = self.linesIn(index);
+        const seen = seenFrom(space, inside);
+        const padding = space.sidesIn(f64, self.paddingsOf(index));
+        const baseline = replaced.baseline(box, seen.height - padding[0] - padding[2]) orelse return;
         const is_turned = box.style.direction == .rtl;
         const by: f64 = if (box.replaced == .select and !box.style.appearance_none) replaced.drop_down_start else 0;
-        const x = if (is_turned) inside.x + inside.width - box.padding[1] - by - font.width(text) else inside.x + box.padding[3] + by;
+        const x = if (is_turned) seen.x + seen.width - padding[1] - by - font.width(text) else seen.x + padding[3] + by;
         const style = try self.scratch().create(platform.LayoutStyle);
         style.* = box.style.*;
         style.font_italic = style.font_italic or label.is_italic;
-        var line: page_text.Drawn = try .written(text, style, x, place.y + baseline, self.scratch());
+        var line: page_text.Drawn = try .written(text, style, x, seenFrom(space, place).y + baseline, self.scratch());
         try self.to.add(.clip_rect, .{ .shape = .{ .rect = rectOf(inside) } });
-        try self.text.write(&line, &font, style, &label.look);
+        try self.writeAlong(space, &line, &font, style, &label.look);
         try self.to.pop();
     }
 
@@ -671,8 +731,38 @@ pub const Painter = struct {
         const node = self.whoSays(index);
         if (self.reader.source.textLook) |ask_look| if (!ask_look(self.reader.source.context, node, &look)) return;
         if (look.line_count != 0) try self.linesByOwner(index, &look);
-        if (look.part_count != 0) try self.highlighted(&text, &font, look.parts.?[0..look.part_count]);
-        return self.text.write(&text, &font, box.style, &look);
+        if (look.part_count != 0) try self.highlighted(&text, &font, self.tree.spaceOf(index), look.parts.?[0..look.part_count]);
+        return self.writeAlong(self.tree.spaceOf(index), &text, &font, box.style, &look);
+    }
+
+    /// `text`, whose places are as `space` sees them, where that has it on the page.
+    fn writeAlong(self: *Painter, space: Turn, text: *page_text.Drawn, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
+        try self.alongLines(space, text);
+        try self.text.write(text, font, style, look);
+        return self.alongPage(space);
+    }
+
+    /// What comes is written as the lines have it that lie as `space` does, up to `alongPage`. Letters are turned to one side or the other and are never seen in a mirror, as `vertical-lr` would
+    /// have them, whose tops are where the next line is (`Turn.overIsLast`): so the lines of `text`, which is one of these, are told from the other end there.
+    fn alongLines(self: *Painter, space: Turn, text: *page_text.Drawn) Error!void {
+        if (space.isNone()) return;
+        const is_flipped = space.overIsLast();
+        const way: Turn = if (is_flipped) .{ .crosses = true, .from_right = true } else space;
+        if (is_flipped) {
+            const lines = try self.scratch().dupe(@TypeOf(text.lines[0]), text.lines);
+            for (lines) |*line| line.top = -line.top - line.height;
+            text.lines = lines;
+        }
+        self.text.lies = if (!way.crosses) .level else if (way.from_below) .up else .down;
+        const across = way.point(.{ .x = 1 });
+        const down = way.point(.{ .y = 1 });
+        return self.to.add(.transform, .{ .a = number(across.x), .b = number(across.y), .c = number(down.x), .d = number(down.y), .e = 0, .f = 0 });
+    }
+
+    fn alongPage(self: *Painter, space: Turn) Error!void {
+        if (space.isNone()) return;
+        self.text.lies = .level;
+        return self.to.pop();
     }
 
     /// Where the lines under, over and through text box `index` are, by the elements that they are of: how far that one's baseline is from the text's, and whether the text is where it begins or ends.
@@ -734,14 +824,16 @@ pub const Painter = struct {
     }
 
     /// The backgrounds of the parts of a text that are highlighted: as high as its letters are, as an inline box's is.
-    fn highlighted(self: *Painter, text: *const page_text.Drawn, font: *const text_metrics.Font, parts: []const platform.TextPart) Error!void {
+    fn highlighted(self: *Painter, text: *const page_text.Drawn, font: *const text_metrics.Font, space: Turn, parts: []const platform.TextPart) Error!void {
         for (parts) |*part| {
             if (part.background.alpha == 0) continue;
             for (text.lines) |*line| {
                 const from, const to = .{ @max(part.from, line.first), @min(part.to, line.last) };
                 if (from >= to) continue;
                 const edges = text.edgesOn(line, from, to);
-                try self.to.add(.fill_rect, .{ .rect = rectOf(.{ .x = edges[0], .y = line.top + line.baseline - font.ascent(), .width = edges[1] - edges[0], .height = font.ascent() + font.descent() }), .paint = .of(part.background) });
+                const high = font.ascent() + font.descent();
+                const top = if (space.overIsLast()) line.top + line.height - line.baseline - font.descent() else line.top + line.baseline - font.ascent();
+                try self.to.add(.fill_rect, .{ .rect = rectOf(space.rect(.{ .x = edges[0], .y = top, .width = edges[1] - edges[0], .height = high })), .paint = .of(part.background) });
             }
         }
     }
@@ -765,10 +857,11 @@ pub const Painter = struct {
                 var look: platform.TextLook = .{};
                 const node = self.whoSays(own);
                 if (self.reader.source.textLook) |ask_look| _ = ask_look(self.reader.source.context, node, &look);
-                const place = try self.placeOf(block);
-                const box = tree.get(block);
-                const border = box.border();
-                if (cuts_off and look.ends_cut or look.ends_clamped) try cuts.read(block, place.x + border[3] + box.padding[3], place.x + place.width - border[1] - box.padding[1], cuts_off and look.ends_cut, look.ends_clamped);
+                const space = self.linesIn(block);
+                const place = seenFrom(space, try self.placeOf(block));
+                const border = space.sidesIn(f64, self.bordersOf(block));
+                const padding = space.sidesIn(f64, self.paddingsOf(block));
+                if (cuts_off and look.ends_cut or look.ends_clamped) try cuts.read(block, place.x + border[3] + padding[3], place.x + place.width - border[1] - padding[1], cuts_off and look.ends_cut, look.ends_clamped);
             }
         }
         cuts.apply(index, text);

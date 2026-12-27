@@ -2255,6 +2255,9 @@ pub const LayoutStyle = extern struct {
     /// Used: `normal` is 0.
     letter_spacing: f64 = 0,
     word_spacing: f64 = 0,
+    /// How the letters stand on the lines: along them, or as `text-orientation` says where `writing_mode` is `vertical_rl` or `vertical_lr` and it is not
+    /// `sideways` (CSS Writing Modes 4 5.1). What is on such a line is aligned by its middle, the central baseline (4.2).
+    letters: Letters = .along_lines,
     text_indent: LayoutLength = LayoutLength.fixed(0),
     text_align: TextAlign = .start,
     /// Of the last line of a block, and of one that a line break ends.
@@ -2291,6 +2294,8 @@ pub const LayoutStyle = extern struct {
     /// stands for in the text that the Unicode Bidirectional Algorithm has.
     unicode_bidi: UnicodeBidi = .normal,
     writing_mode: WritingMode = .horizontal_tb,
+    /// For a layout alone, which may keep a style as it is seen from a box whose lines are not horizontal, and say here how it did. A source leaves it 0.
+    space: u8 = 0,
     vertical_align: LayoutVerticalAlign = .{},
     list_style_position: ListStylePosition = .outside,
     /// `list-style-type` is `none`, and `list-style-image` is too or its picture is not
@@ -2365,14 +2370,15 @@ pub const LayoutStyle = extern struct {
     justify_content: LayoutAlign = .{},
     align_content: LayoutAlign = .{},
     align_items: LayoutAlign = .{},
-    /// What `justify_self: auto` is of a positioned child without insets.
+    /// What `justify_self: auto` is of a block in it, and of a positioned child without insets.
     justify_items: LayoutAlign = .{},
     column_gap: LayoutLength = LayoutLength.fixed(0),
     row_gap: LayoutLength = LayoutLength.fixed(0),
     /// What an item says to its container (CSS Flexbox 1 7.2, 8.3; CSS Display 4
     /// 4.1), whatever the box is in: who lays it out as anything else reads none of
     /// it. `flex_basis` alone may be `.content`. The first two are an absolutely
-    /// positioned box's too, in its containing block (CSS Position 3 4.3).
+    /// positioned box's too, in its containing block (CSS Position 3 4.3), and
+    /// `justify_self` is a block's, in the room beside it (CSS Align 3 6.1.1).
     align_self: LayoutAlign = .{ .position = .auto },
     justify_self: LayoutAlign = .{ .position = .auto },
     flex_grow: f32 = 0,
@@ -2531,6 +2537,7 @@ pub const LayoutStyle = extern struct {
 
     pub const Overflow = enum(u8) { visible = 0, hidden = 1, clip = 2, scroll = 3, auto = 4 };
     pub const BoxVisibility = enum(u8) { visible = 0, hidden = 1, collapse = 2 };
+    pub const Letters = enum(u8) { along_lines = 0, mixed = 1, upright = 2 };
     pub const TextAlign = enum(u8) { start = 0, end = 1, left = 2, right = 3, center = 4, justify = 5, match_parent = 6 };
     /// `auto`: as `text_align` has the others, and at the start where that is `justify`.
     pub const TextAlignLast = enum(u8) { auto = 0, start = 1, end = 2, left = 3, right = 4, center = 5, justify = 6, match_parent = 7 };
@@ -2546,7 +2553,9 @@ pub const LayoutStyle = extern struct {
     pub const Hyphens = enum(u8) { none = 0, manual = 1, auto = 2 };
     pub const OverflowWrap = enum(u8) { normal = 0, break_word = 1, anywhere = 2 };
     pub const Direction = enum(u8) { ltr = 0, rtl = 1 };
-    pub const WritingMode = enum(u8) { horizontal_tb = 0, vertical_rl = 1, vertical_lr = 2, sideways_rl = 3, sideways_lr = 4 };
+    /// The last four are no value of the property: a source says none of them. They are what a layout may have a mode for that is seen from a box whose own
+    /// lines are not horizontal, where a line may begin at the other end, and the first one be below the others.
+    pub const WritingMode = enum(u8) { horizontal_tb = 0, vertical_rl = 1, vertical_lr = 2, sideways_rl = 3, sideways_lr = 4, horizontal_bt = 5, mirrored_tb = 6, mirrored_bt = 7, mirrored_vertical_rl = 8 };
     pub const ListStylePosition = enum(u8) { outside = 0, inside = 1 };
 
     /// The named families, comma-separated (empty when the list starts

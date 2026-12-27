@@ -1,0 +1,168 @@
+//! The layout of a turned box (turn.zig): all that an element holds whose lines do not run as those around it.
+//!
+//! How long its lines may be is what the space around it knows the other way: as long as the element is high, where that is known before what is in it is
+//! laid out, and else as its contents want within the room that there is (CSS Writing Modes 4 7.3). How wide the element is, where it does not say so, is
+//! how far its lines go then. So this is the one place where a width comes from a height.
+
+const std = @import("std");
+const platform = @import("platform");
+const box_tree = @import("box_tree.zig");
+const block = @import("block.zig");
+const fragments = @import("fragments.zig");
+const style_mod = @import("style.zig");
+const Turn = @import("turn.zig").Turn;
+
+const Allocator = std.mem.Allocator;
+const Index = box_tree.Index;
+const Tree = box_tree.Tree;
+
+const top = style_mod.top;
+const right = style_mod.right;
+const bottom = style_mod.bottom;
+const left = style_mod.left;
+
+/// The turned box in box `index`, whose content box is as wide as `level` says, laid out and put in its place.
+pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, available: *const block.Available) Allocator.Error!void {
+    const tree = ctx.tree;
+    const own = tree.turnedIn(index);
+    const turn = tree.turnOf(own);
+    const width = level.child_available.width;
+    const known = level.child_available.height;
+    // (One that is as wide as its contents has no width that a part of it could be of.)
+    const by_contents = tree.get(index).flags.shrink and std.math.isNan(block.givenTo(tree, index).width);
+    // (What is asked of its contents before it is laid out is asked of them as they will be: `block.heightOf`.)
+    (try tree.keepItem(ctx.allocator, own)).offered = if (turn.crosses and !by_contents) .{ .height = width, .definite = true } else .{ .by_contents = true };
+    if (turn.crosses) {
+        const line = known orelse level.usedHeight(ctx, index, available, try lineWithin(ctx, index, own, .{ available.width, available.height }));
+        tree.itemOf(own).?.offered = .{ .width = line, .height = width, .definite = !by_contents };
+        _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = if (by_contents) null else width, .baseline = available.baseline }, .normal);
+    } else {
+        tree.itemOf(own).?.offered = .{ .width = width, .height = block.optional(known), .definite = known != null };
+        _ = try block.layoutBlockLevel(ctx, own, .{ .width = width, .height = known, .baseline = available.baseline }, .normal);
+    }
+    const box = tree.get(own);
+    const size = turn.size(.{ .width = box.width, .height = box.height });
+    level.content_height = size.height;
+    const height = level.usedHeight(ctx, index, available, size.height);
+    box.x = if (turn.from_right) width - size.width else 0;
+    box.y = if (turn.from_below) height - size.height else 0;
+    // (What is before the side that the box around it is scrolled from counts for nothing in it, and that is where this one stands there: `fragments.extent`.)
+    tree.invalidateOverflow(own);
+}
+
+/// How wide the content box of box `index` is at the least and at the most by what is in its turned box.
+pub noinline fn widths(ctx: *block.Context, index: Index) Allocator.Error!block.Intrinsic {
+    const tree = ctx.tree;
+    const own = tree.turnedIn(index);
+    const turn = tree.turnOf(own);
+    const record = try tree.keepItem(ctx.allocator, own);
+    if (!turn.crosses) return block.intrinsicOuter(ctx, own);
+    // Its layout is that of the box around it, which may not be laid out again for a question: it has what it had then.
+    const box = tree.get(own);
+    const is_current = box.flags.laid_out and !box.flags.needs_layout and !std.math.isNan(box.cache.width);
+    const was: block.Available = .{ .width = box.cache.width, .height = block.numberOrNull(box.cache.height), .baseline = box.more.asked };
+    const offered, const given = .{ record.offered, record.given };
+    record.offered = .{ .by_contents = true };
+    defer tree.itemOf(own).?.offered = offered;
+    const before = .{ ctx.known, ctx.placing, ctx.beside, ctx.across, ctx.measuring, ctx.unfinished };
+    defer ctx.known, ctx.placing, ctx.beside, ctx.across, ctx.measuring, ctx.unfinished = before;
+    const style = tree.get(index).style;
+    const known_line = block.definiteHeight(ctx, index);
+    const line = known_line orelse held: {
+        const parent = tree.get(index).parent;
+        // (Its own layout asks in what it was offered, and so is as wide as the line that it has then.
+        // A cell is asked before its row has a height.)
+        const around: [2]?f64 = if (ctx.known.box == index) ctx.known.around else .{ null, if (parent == box_tree.none) tree.page.size(ctx.viewport).height else if (tree.get(index).part() == .cell) null else block.definiteHeight(ctx, parent) };
+        const pad = style_mod.paddings(style, around[0] orelse 0);
+        break :held style_mod.clamp(style, try lineWithin(ctx, index, own, around), style.min_height, style.max_height, around[1], style_mod.sizingExtra(style, pad, style.border, false));
+    };
+    const question: box_tree.Item.Across = .{ .available_width = 0, .height = line };
+    if (!tree.itemOf(own).?.across.isOf(&question)) {
+        tree.itemOf(own).?.offered = .{ .width = line, .by_contents = true };
+        _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = null, .baseline = box.more.asked }, .normal);
+        tree.itemOf(own).?.across = .{ .available_width = 0, .height = line, .width = tree.get(own).height, .baseline = tree.get(own).baseline };
+    }
+    var width = tree.itemOf(own).?.across.width;
+    // (A ratio makes the width of the lines' length, and that is by what is in them: CSS Sizing 4 5.1. Of a height that is known it is made elsewhere.)
+    if (style.aspect_ratio > 0 and known_line == null) {
+        const pad = style_mod.paddings(style, 0);
+        const by_ratio = block.ratioWidth(style, line, style_mod.sizingExtra(style, pad, style.border, true), style_mod.sizingExtra(style, pad, style.border, false));
+        width = if (block.hasRatioMinimum(style)) @max(by_ratio, width) else by_ratio;
+    }
+    if (is_current) {
+        // (All of it, whoever is only measured now. It answers so itself where nothing was laid out.)
+        ctx.measuring = false;
+        tree.itemOf(own).?.offered = given;
+        _ = try block.layoutBlockLevel(ctx, own, was, .normal);
+    }
+    return block.evenly(width);
+}
+
+/// How long the lines of box `index` are that says nothing of its height, or says it by its contents: as long as these want, in the room that what is
+/// around it leaves, `around` wide and high, or where that height is not known `roomAround` (CSS Writing Modes 4 7.3.2, 7.3.3).
+fn lineWithin(ctx: *block.Context, index: Index, own: Index, around: [2]?f64) Allocator.Error!f64 {
+    const tree = ctx.tree;
+    const style = tree.get(index).style;
+    // (It asks this itself, and lays it out next: what is as it was measured is laid out up to there.)
+    const known = ctx.known;
+    ctx.known = .{ .box = own, .height = if (std.math.isNan(tree.itemOf(own).?.offered.height)) null else tree.itemOf(own).?.offered.height };
+    defer ctx.known = known;
+    const wants = try block.intrinsicOuter(ctx, own);
+    switch (style.height.kind) {
+        .min_content => return wants.min,
+        .max_content => return wants.max,
+        else => {},
+    }
+    // (One that is absolutely positioned has what its insets leave.)
+    const known_room = if (tree.get(index).out_of_flow.isPositioned()) ctx.placing.room_down else around[1];
+    const room = known_room orelse roomAround(tree, ctx.viewport, index);
+    tree.itemOf(own).?.measured.available_height = if (known_room == null) room else std.math.nan(f64);
+    const basis = around[0] orelse 0;
+    const margins = style_mod.margins(style, basis);
+    const pad = style_mod.paddings(style, basis);
+    const inside = room - (margins[top] orelse 0) - (margins[bottom] orelse 0) - pad[top] - pad[bottom] - style.border[top] - style.border[bottom];
+    return @max(wants.min, @min(wants.max, inside));
+}
+
+/// "An additional constraint is used as a fallback in place of the available inline space [...] the smallest of": the largest height that the containing
+/// block says, that of the nearest box around it that scrolls, or the largest one that this says, and the window's (7.3.1). Each of them is a length that
+/// the page says, so that no layout has a part in it; which box says one may be another after a change, and is looked for again then (`checkRooms`).
+pub noinline fn roomAround(tree: *const Tree, viewport: platform.Size, index: Index) f64 {
+    var crosses = tree.spaceOf(index).crosses;
+    var room = if (crosses) viewport.width else viewport.height;
+    // (Across the page or down it: in the space of each box around it is the one or the other.)
+    const is_down = !crosses;
+    var at = tree.get(index).parent;
+    var is_first = true;
+    while (at != box_tree.none) : (at = tree.get(at).parent) {
+        const box = tree.get(at);
+        if (!box.isFrame() or box.html_role == .turned or box.kind == .anonymous_block) continue;
+        crosses = tree.spaceOf(at).crosses;
+        const scrolls = fragments.isScrollContainer(tree, at);
+        if (is_first or scrolls) {
+            const style = box.style;
+            const goes_down = crosses != is_down;
+            const own, const least, const most = if (goes_down) .{ &style.height, &style.min_height, &style.max_height } else .{ &style.width, &style.min_width, &style.max_width };
+            const extra = style_mod.sizingExtra(style, style_mod.paddings(style, 0), style.border, !goes_down);
+            const said = if (scrolls) fixed(style, own, extra) else null;
+            if (said orelse fixed(style, most, extra)) |size| room = @min(room, @max(if (said != null) @min(size, fixed(style, most, extra) orelse size) else size, fixed(style, least, extra) orelse 0));
+        }
+        is_first = false;
+        if (scrolls) break;
+    }
+    return room;
+}
+
+/// Whether `new` may say another room than `old` did for lines that go down in it.
+pub fn saysRoom(old: *const platform.LayoutStyle, new: *const platform.LayoutStyle) bool {
+    inline for (.{ "width", "height", "min_width", "min_height", "max_width", "max_height", "overflow_x", "overflow_y", "box_sizing", "contained", "padding", "border" }) |name| {
+        if (!std.meta.eql(@field(old, name), @field(new, name))) return true;
+    }
+    return false;
+}
+
+/// The length that `size` says; null for any other than one.
+fn fixed(style: *const platform.LayoutStyle, size: *const platform.LayoutLength, extra: f64) ?f64 {
+    if (size.kind != .length or size.has_percent) return null;
+    return style_mod.contentSize(style, size.*, null, extra);
+}

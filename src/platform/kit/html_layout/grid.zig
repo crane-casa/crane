@@ -245,13 +245,7 @@ const Side = struct {
 /// Whether a container of `style` is scrolled from its right, and from its bottom edge:
 /// its columns or its rows begin there (CSS Overflow 3 2.3).
 pub fn scrollsFrom(style: *const LayoutStyle) struct { right: bool, bottom: bool } {
-    const columns = flex.inlineStartFar(style);
-    return if (style.writing_mode == .horizontal_tb) .{ .right = columns, .bottom = false } else .{ .right = rowsFar(style), .bottom = columns };
-}
-
-/// Whether the first row is the one farthest to the right.
-fn rowsFar(style: *const LayoutStyle) bool {
-    return style.writing_mode == .vertical_rl or style.writing_mode == .sideways_rl;
+    return .{ .right = style.direction == .rtl, .bottom = false };
 }
 
 /// Where the lines of a grid container are, kept by the tree with its box: for who asks how
@@ -321,17 +315,17 @@ pub fn tracksOf(tree: *const Tree, index: Index, axis: platform.GridAxis, alloca
 
 /// `room`, the padding box of grid container `container`, as the containing block of
 /// positioned box `index`: the area that its placement names. "auto" is the padding edge
-/// there, and so is a line that the grid does not have (10.1).
-pub fn narrow(tree: *const Tree, container: Index, index: Index, room: *block.Room) void {
+/// there, and so is a line that the grid does not have (10.1). `padding`: how far inside of `room`
+/// the tracks begin, by its sides.
+pub fn narrow(tree: *const Tree, container: Index, index: Index, padding: *const [4]f64, room: *block.Room) void {
     const placement = tree.get(index).style.placement orelse return;
     const kept = tree.grid_lines.getPtr(container) orelse return;
-    const box = tree.get(container);
     for (&kept.sides, 0..) |*side, s| {
         const start, const end = if (side.axis == .columns) .{ &placement.column_start, &placement.column_end } else .{ &placement.row_start, &placement.row_end };
         const lines = side.names.resolve(start, end);
         if (!lines.definite) continue;
         const at, const length = if (s == 0) .{ &room.x, &room.width } else .{ &room.y, &room.height };
-        const pad = box.padding[if (s == 0) left else top];
+        const pad = padding[if (s == 0) left else top];
         // An `auto` line is none that a span of 1 would give the item.
         const area = side.between(
             if (start.kind == .automatic and end.kind != .span) null else lines.from,
@@ -394,6 +388,8 @@ const Item = struct {
     /// How far the baseline that it is aligned by, with others of its row, is from the start of
     /// its area, or from the end where it is their last one.
     line: f64 = 0,
+    /// What it takes of the columns by itself, without what the baseline moves it by (`shimColumns`).
+    own: Takes = .{},
 
     fn span(self: *const Item, side: usize) u32 {
         return self.last[side] - self.first[side];
@@ -441,7 +437,7 @@ pub noinline fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!blo
 /// (`repeat(auto-fill)` and `repeat(auto-fit)`, 7.2.3.2).
 fn repeats(box: *const Box, s: usize) bool {
     const definition = (if (box.isGridContainer()) box.style.grid else null) orelse return false;
-    const tracks = if ((s == 0) == (box.style.writing_mode == .horizontal_tb)) &definition.columns else &definition.rows;
+    const tracks = if (s == 0) &definition.columns else &definition.rows;
     return tracks.repeat_count != 0;
 }
 
@@ -463,7 +459,7 @@ pub fn isStretched(tree: *const Tree, index: Index) bool {
     if (!container.isGridContainer()) return false;
     if (style.height.kind == .stretch) return true;
     if (style.margin[top].kind == .auto or style.margin[bottom].kind == .auto) return false;
-    return switch (alignOf(container.style, style, if (container.style.writing_mode == .horizontal_tb) .rows else .columns).position) {
+    return switch (alignOf(container.style, style, .rows).position) {
         .normal, .auto => !hasNaturalSize(box),
         .stretch => true,
         else => false,
@@ -543,7 +539,6 @@ const Grid = struct {
         const allocator = scratch.allocator();
         const style = tree.get(index).style;
         const definition = style.grid orelse &no_grid;
-        const horizontal = style.writing_mode == .horizontal_tb;
         const self = try allocator.create(Grid);
         self.* = .{
             .ctx = ctx,
@@ -558,11 +553,11 @@ const Grid = struct {
             .offer = .{ .width = 0, .height = null },
         };
         for (&self.sides, sizes, 0..) |*side, size, i| {
-            const axis: Axis = if ((i == 0) == horizontal) .columns else .rows;
+            const axis: Axis = if (i == 0) .columns else .rows;
             const gap = if (axis == .columns) style.column_gap else style.row_gap;
             side.* = .{
                 .axis = axis,
-                .far = if (axis == .columns) flex.inlineStartFar(style) else rowsFar(style),
+                .far = axis == .columns and style.direction == .rtl,
                 .template = if (axis == .columns) &definition.columns else &definition.rows,
                 .size = size,
                 .gap = @max(0, style_mod.resolveOr(style, gap, size, 0)),
@@ -665,8 +660,8 @@ const Grid = struct {
                     item.before = takes;
                     item.by_height = self.isByHeight(item) and (self.depends or goesAgain(self.ctx.tree, self.index));
                     self.depends = self.depends or item.by_height;
-                } else if (!takes.eql(item.takes[0])) self.moved = true;
-                item.takes[0] = takes;
+                } else if (!takes.eql(item.own)) self.moved = true;
+                item.own = takes;
                 const record = self.ctx.tree.itemOf(item.box).?;
                 item.contents = .{ .min = record.least, .max = record.most };
             },
@@ -729,7 +724,7 @@ const Grid = struct {
         }
         self.widths.min = width;
         self.constraint = .most;
-        for (self.items) |*item| item.takes[0] = item.before;
+        for (self.items) |*item| item.own = item.before;
         self.sides[1].size = block.definiteHeight(self.ctx, self.index);
         self.remake(1);
         try self.sizeColumns();
@@ -738,6 +733,7 @@ const Grid = struct {
 
     fn sizeColumns(self: *Grid) Allocator.Error!void {
         self.remake(0);
+        try self.shimColumns();
         try self.sizeTracks(0);
         self.alignTracks(&self.sides[0]);
     }
@@ -795,9 +791,7 @@ const Grid = struct {
             .start, .flex_start, .space_between, .space_around, .space_evenly => {},
             .end, .flex_end => item.place[s] = .end,
             .self_start, .self_end => {
-                const vertical = style.writing_mode != .horizontal_tb;
-                const inline_across = (s == 0) == !vertical;
-                const far = if (inline_across) flex.inlineStartFar(style) else vertical and style.writing_mode != .vertical_lr and style.writing_mode != .sideways_lr;
+                const far = block.beginsLast(style.writing_mode, style.direction, if (s == 0) .across else .down);
                 if ((far == side.far) != (own.position == .self_start)) item.place[s] = .end;
             },
             // "If the property's axis is not parallel with either left↔right axis, this value
@@ -810,13 +804,6 @@ const Grid = struct {
             item.fill[s] = .always;
             if (item.place[s] == .middle or item.place[s] == .end) item.place[s] = .start;
         }
-        // Of columns there is a baseline for vertical items alone: "safe self-start" (CSS Align
-        // 3 4.2).
-        if (s == 0) item.place[s] = switch (item.place[s]) {
-            .first_baseline => .start,
-            .last_baseline => .end,
-            else => |place| place,
-        };
     }
 
     /// Whether `item` is as large as its area on side `s`, where the height of that is `known`
@@ -954,9 +941,8 @@ const Grid = struct {
     /// The placement algorithm, `row` and `column` as with `grid-auto-flow: row`: the other
     /// way round where the items go along the columns.
     noinline fn placeItems(self: *Grid) Allocator.Error!void {
-        const horizontal = self.sides[0].axis == .columns;
-        const columns = &self.sides[if (horizontal) 0 else 1];
-        const rows = &self.sides[if (horizontal) 1 else 0];
+        const columns = &self.sides[0];
+        const rows = &self.sides[1];
         // Which axis the items go along, and the one that has a line more when that is full.
         const along: usize = if (self.definition.by_columns) 1 else 0;
         const over = along ^ 1;
@@ -982,7 +968,7 @@ const Grid = struct {
             if (!spot[0].definite or !spot[1].definite) placed = false;
         }
         if (!placed) try self.placeAutomatic(spots, along, &low, &high, @max(high[along] - low[along] + locked, widest));
-        for (self.items, spots) |*item, *spot| for ([_]usize{ if (horizontal) 0 else 1, if (horizontal) 1 else 0 }, spot, low) |s, *lines, least| {
+        for (self.items, spots) |*item, *spot| for ([_]usize{ 0, 1 }, spot, low) |s, *lines, least| {
             item.first[s] = @intCast(lines.from - least);
             item.last[s] = @intCast(lines.to() - least);
         };
@@ -1269,7 +1255,7 @@ const Grid = struct {
         const margins = style_mod.margins(style, width);
         const outside = (margins[top] orelse 0) + (margins[bottom] orelse 0);
         const measured = &self.ctx.tree.itemOf(item.box).?.measured;
-        const along = flex.alongLine(style, measured.baseline, measured.height);
+        const along = flex.alongLine(style, measured.baseline, block.edgeBaseline(self.ctx.tree, self.index, measured.height));
         // 12.5 step 1: "Shim baseline-aligned items so their intrinsic size contributions
         // reflect their baseline alignment."
         const outer = switch (item.place[1]) {
@@ -1776,7 +1762,7 @@ const Grid = struct {
                 continue;
             }
             const margins = style_mod.margins(style, self.areaOf(item, 0));
-            const along = flex.alongLine(style, baseline, height);
+            const along = flex.alongLine(style, baseline, block.edgeBaseline(tree, self.index, height));
             const own = if (group == 0) (margins[top] orelse 0) + along else height - along + (margins[bottom] orelse 0);
             if (most[group].len == 0) {
                 most[group] = try self.allocator.alloc(f64, rows);
@@ -1896,7 +1882,7 @@ const Grid = struct {
             const start = if (side.far) near ^ 2 else near;
             const area = self.areaOf(item, s);
             const at = side.tracks[item.first[s]].at;
-            if (s == 1 and isByBaseline(item)) continue;
+            if (item.place[s] == .first_baseline or item.place[s] == .last_baseline) continue;
             const free = area - own - margin[near] - margin[near ^ 2];
             var offset: f64 = 0;
             if (item.auto[near] or item.auto[near ^ 2]) {
@@ -1922,6 +1908,7 @@ const Grid = struct {
     /// the height of its row has its last line farther from its end now than when the row was
     /// sized.
     fn standByBaselines(self: *Grid) Allocator.Error!void {
+        try self.standAcrossByBaselines();
         const side = &self.sides[1];
         if (for (self.items) |*item| (if (isByBaseline(item)) break false) else true) return;
         try self.shareBaselines(true);
@@ -1929,10 +1916,83 @@ const Grid = struct {
             const box = self.ctx.tree.get(item.box);
             const area = self.areaOf(item, 1);
             const at = side.tracks[item.first[1]].at;
-            const along = flex.alongLine(box.style, box.baseline, box.height);
+            const along = flex.alongLine(box.style, box.baseline, block.edgeBaseline(self.ctx.tree, self.index, box.height));
             const from_top = if (side.far) side.size.? - at - area else at;
             box.y = from_top + if (item.place[1] == .first_baseline) item.line - along else area - item.line - along;
             self.end = @max(self.end, box.y + box.height + box.margin[bottom]);
+        };
+    }
+
+    fn isByBaselineAcross(item: *const Item) bool {
+        return item.place[0] == .first_baseline or item.place[0] == .last_baseline;
+    }
+
+    /// The baseline of `item`, which is `width` wide, on the side of the columns: how far it is from the edge of its area that it stands by, with its margin
+    /// there, and whether that is the one at the start. `own`: `Tree.baselineOf`.
+    const AcrossLine = struct { from: f64, by_first: bool, from_left: bool };
+
+    fn acrossLineOf(self: *const Grid, item: *const Item, width: f64, own: f64, margins: *const [4]f64) AcrossLine {
+        const place = block.standOf(self.ctx.tree, self.index, item.box, .across, own, width);
+        const by_first = (item.place[0] == .first_baseline) != place.is_opposite;
+        const from_left = by_first != self.sides[0].far;
+        return .{ .from = if (from_left) margins[left] + place.at else margins[right] + width - place.at, .by_first = by_first, .from_left = from_left };
+    }
+
+    /// Those of a column that stand by a baseline share the one that is the farthest from the edge that it is counted from (11.6), and take more of the column by as much as that moves
+    /// them (12.5 step 1), at the least and at the most.
+    fn shimColumns(self: *Grid) Allocator.Error!void {
+        for (self.items) |*item| item.takes[0] = item.own;
+        if (for (self.items) |*item| (if (isByBaselineAcross(item)) break false) else true) return;
+        const tree = self.ctx.tree;
+        const most = try self.allocator.alloc([2]f64, self.sides[0].tracks.len);
+        for ([_]bool{ false, true }) |is_most| {
+            @memset(most, @splat(-inf));
+            for ([_]bool{ true, false }) |is_asked| for (self.items) |*item| if (isByBaselineAcross(item)) {
+                const style = tree.get(item.box).style;
+                const own = tree.askedBaselineOf(item.box);
+                // (As for rows: `shareBaselines`.)
+                if (std.math.isNan(own) and (style.width.has_percent or style.min_width.has_percent or style.max_width.has_percent) and self.isAsked(item, 0)) {
+                    item.place[0] = if (item.place[0] == .first_baseline) .start else .end;
+                    continue;
+                }
+                const found = style_mod.margins(style, 0);
+                const margins: [4]f64 = .{ found[top] orelse 0, found[right] orelse 0, found[bottom] orelse 0, found[left] orelse 0 };
+                const outer = if (is_most) item.own.max else item.own.min;
+                const line = self.acrossLineOf(item, outer - margins[left] - margins[right], own, &margins);
+                const shared = &most[if (line.by_first) item.first[0] else item.last[0] - 1][@intFromBool(line.by_first)];
+                if (is_asked) {
+                    shared.* = @max(shared.*, line.from);
+                    continue;
+                }
+                const more = shared.* - line.from;
+                if (is_most) item.takes[0].max += more else {
+                    item.takes[0].min += more;
+                    item.takes[0].least += more;
+                }
+            };
+        }
+    }
+
+    /// ... and stand there, once each is as wide as it is.
+    noinline fn standAcrossByBaselines(self: *Grid) Allocator.Error!void {
+        if (for (self.items) |*item| (if (isByBaselineAcross(item)) break false) else true) return;
+        const tree = self.ctx.tree;
+        const side = &self.sides[0];
+        const most = try self.allocator.alloc([2]f64, side.tracks.len);
+        @memset(most, @splat(-inf));
+        for ([_]bool{ true, false }) |is_asked| for (self.items) |*item| if (isByBaselineAcross(item)) {
+            const box = tree.get(item.box);
+            const line = self.acrossLineOf(item, box.width, tree.baselineOf(item.box), &box.margin);
+            const shared = &most[if (line.by_first) item.first[0] else item.last[0] - 1][@intFromBool(line.by_first)];
+            if (is_asked) {
+                shared.* = @max(shared.*, line.from);
+                continue;
+            }
+            const area = self.areaOf(item, 0);
+            const at = side.tracks[item.first[0]].at;
+            const from_left = if (side.far) side.size.? - at - area else at;
+            const moved = shared.* - line.from;
+            box.x = if (line.from_left) from_left + box.margin[left] + moved else from_left + area - box.margin[right] - moved - box.width;
         };
     }
 
@@ -1983,7 +2043,7 @@ const Grid = struct {
             if (if (first) item.first[0] < before.first[0] else item.last[0] > before.last[0]) chosen = item;
         };
         const box = tree.get(chosen.?.box);
-        return box.y + flex.alongLine(box.style, box.baseline, box.height);
+        return box.y + flex.alongLine(box.style, box.baseline, block.edgeBaseline(self.ctx.tree, self.index, box.height));
     }
 
     /// 10.2: where a positioned child without insets stands is asked when it is placed
