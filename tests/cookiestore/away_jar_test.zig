@@ -51,6 +51,24 @@ fn expectHeader(jar: *CookieJar, options: cookiestore.RetrieveOptions, expected:
     try testing.expectEqualStrings(expected, said);
 }
 
+test "a cookie of a response is a page's process's to store where a client made the response, and no other" {
+    var two: Two = undefined;
+    try two.start();
+    defer two.stop();
+    const seen: cookiestore.RetrieveOptions = .{ .host = "www.example.com", .path = "/", .is_secure = true };
+    const response: cookiestore.StoreOptions = .{ .is_secure = true, .host = "www.example.com", .http_only_allowed = true };
+    // It says that it has one: what script may not set is not set.
+    _ = try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, "hidden=1; HttpOnly", "/", response);
+    try expectHeader(&two.away, seen, "");
+    try testing.expectEqual(0, two.jar.cookies.items.len);
+    // A client's answer has one, and no more.
+    two.relay.grant(1);
+    for ([_][]const u8{ "sid=1; HttpOnly", "more=1; HttpOnly" }) |line| _ = try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, line, "/", response);
+    try expectHeader(&two.away, seen, "");
+    try testing.expectEqual(1, two.jar.cookies.items.len);
+    try testing.expectEqualStrings("sid", two.jar.cookies.items[0].name);
+}
+
 test "a page's process sets and reads its cookies in the browser's jar" {
     var two: Two = undefined;
     try two.start();
