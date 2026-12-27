@@ -47,30 +47,89 @@ pub const never_read = [_]struct { directory: []const u8, why: []const u8 }{
 /// The Zig variables of the inventory `text`, in its order, which is by file.
 /// They are slices of `text`.
 pub fn parse(arena: std.mem.Allocator, text: []const u8) ![]const Variable {
-    _ = .{ arena, text };
-    return &.{};
+    var variables: std.ArrayList(Variable) = .empty;
+    var lines = std.mem.tokenizeScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (line[0] == '#') continue;
+        // path name count kind class, and a hash of the declaration.
+        var columns = std.mem.tokenizeScalar(u8, line, ' ');
+        const path = columns.next() orelse continue;
+        const name = columns.next() orelse continue;
+        _ = columns.next() orelse continue;
+        _ = columns.next() orelse continue;
+        const class = columns.next() orelse continue;
+        if (std.mem.endsWith(u8, path, ".zig")) try variables.append(arena, .{ .path = path, .name = name, .class = class });
+    }
+    return variables.items;
 }
 
 /// The root of `roots` that has the file `path`, the deepest one; null where
 /// none has it, or no runner may read it.
 pub fn rootOf(path: []const u8, roots: []const Root) ?Root {
-    _ = .{ path, roots };
-    return null;
+    for (never_read) |never| if (std.mem.startsWith(u8, path, never.directory)) return null;
+    var found: ?Root = null;
+    for (roots) |root| if (std.mem.startsWith(u8, path, root.directory)) {
+        if (found == null or root.directory.len > found.?.directory.len) found = root;
+    };
+    return found;
 }
 
 /// What a test program's `suite.zig` says of the variables under its `roots`:
 /// `globals`, a list of tests/test_runner/globals.zig's `File`. Sets `given`
 /// for each of `variables` that is in it.
 pub fn write(w: *std.Io.Writer, variables: []const Variable, roots: []const Root, given: []bool) !void {
-    _ = .{ w, variables, roots, given };
+    try w.writeAll(
+        \\/// The global variables under those roots, from lint-global-state's inventory
+        \\/// (tools/runner_globals.zig).
+        \\pub const globals: []const @import("globals.zig").File = &.{
+        \\
+    );
+    var at: usize = 0;
+    while (at < variables.len) {
+        const path = variables[at].path;
+        var end = at + 1;
+        while (end < variables.len and std.mem.eql(u8, variables[end].path, path)) end += 1;
+        defer at = end;
+        const root = rootOf(path, roots) orelse continue;
+        @memset(given[at..end], true);
+
+        try w.print("    .{{ .path = \"{f}\", .root = @import(\"{f}\"), .way = &.{{", .{ std.zig.fmtString(path), std.zig.fmtString(root.import) });
+        var way = std.mem.tokenizeScalar(u8, path[root.directory.len .. path.len - ".zig".len], '/');
+        var first = true;
+        while (way.next()) |segment| {
+            // A directory's root.zig is the directory itself.
+            if (std.mem.eql(u8, segment, "root") and way.peek() == null) break;
+            try w.print("{s}\"{f}\"", .{ if (first) " " else ", ", std.zig.fmtString(segment) });
+            first = false;
+        }
+        const hook = for (variables[at..end]) |variable| {
+            if (variable.isHook()) break true;
+        } else false;
+        try w.print("{s}}}, .hook = {}, .variables = &.{{\n", .{ if (first) "" else " ", hook });
+        for (variables[at..end]) |variable| {
+            try w.print("        .{{ .name = \"{f}\", .parts = &.{{", .{std.zig.fmtString(variable.name)});
+            var parts = std.mem.tokenizeScalar(u8, variable.name, '.');
+            first = true;
+            while (parts.next()) |part| : (first = false) try w.print("{s}\"{f}\"", .{ if (first) " " else ", ", std.zig.fmtString(part) });
+            try w.print(" }}, .compare = .{s} }},\n", .{variable.compare()});
+        }
+        try w.writeAll("    } },\n");
+    }
+    try w.writeAll("};\n\n");
 }
 
 /// A line for each of `variables` that no test program was `given`, though a
 /// runner may read it: its directory is one that no test program imports the
 /// root of. Empty when there is none.
 pub fn lost(arena: std.mem.Allocator, variables: []const Variable, given: []const bool) ![]const u8 {
-    _ = .{ arena, variables, given };
-    return "";
+    var text: std.Io.Writer.Allocating = .init(arena);
+    for (variables, given) |variable, got| {
+        if (got) continue;
+        for (never_read) |never| {
+            if (std.mem.startsWith(u8, variable.path, never.directory)) break;
+        } else try text.writer.print("\n  {s} {s}", .{ variable.path, variable.name });
+    }
+    return text.written();
 }
 
 const testing = std.testing;
