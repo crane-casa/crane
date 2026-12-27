@@ -68,7 +68,8 @@ fn aReload(page: Tab) !void {
 
 fn anInterception(page: Tab) !void {
     const from = page.fx.rec.log.items.len;
-    _ = try page.ok("Fetch.enable", .{});
+    // Only this one: the page's icon may be under way.
+    _ = try page.ok("Fetch.enable", .{ .patterns = &[_]struct { urlPattern: []const u8 }{.{ .urlPattern = "*/small" }} });
     const asked = try page.begin("fetch('/small').then(r => r.text())");
     const at = try page.hears("Fetch.requestPaused", from, &.{});
     _ = try page.ok("Fetch.continueRequest", .{ .requestId = cdp.stringAt(page.fx.rec.at(at), "params.requestId").? });
