@@ -3042,6 +3042,10 @@ pub const BoxToPaint = extern struct {
     picture: u32 = 0,
     /// Who writes the letters of a drawing, for the source has no fonts. Null: nobody sees them.
     letters: ?*const LetterWriter = null,
+    /// Of an `edge`: 0 the upper one, and on with the clock.
+    side: u8 = 0,
+    /// The borders of the box are drawn apart, as its `edge`s and those of its neighbours.
+    has_edges: bool = false,
 
     pub const Part = enum(u8) {
         /// The background of the whole page (CSS Backgrounds 3 2.11.1), of the root's box: `box` is all of the canvas, `whole` the root's own box.
@@ -3058,6 +3062,10 @@ pub const BoxToPaint = extern struct {
         /// What stands beside a list item, asked of its ::marker, which has no box there: a symbol or a picture. `box` is 0 wide, stands where the item's lines begin and is
         /// as high as the letters on its first one. What is written there is the renderer's (LayoutSource.text).
         marker = 6,
+        /// One border of the box's, side `side`, where it is between two cells of a table whose borders collapse: `box` is the strip that it fills.
+        edge = 7,
+        /// The line between two columns of the box (`column-rule`): `box` is 0 wide in the middle of the gap, and as high as they are.
+        column_rule = 8,
     };
 };
 
@@ -3134,7 +3142,7 @@ pub const TextLine = extern struct {
 };
 
 /// What a control says (LayoutSource.controlLabel). Its letters look as `look` has it.
-pub const ControlLabel = extern struct { text: Str = .empty, look: TextLook = .{} };
+pub const ControlLabel = extern struct { text: Str = .empty, look: TextLook = .{}, is_italic: bool = false };
 
 pub const TextShadow = extern struct { x: f64, y: f64, blur: f64, color: display_list.Color };
 

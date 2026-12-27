@@ -24,6 +24,7 @@ const canvas_2d = @import("canvas_2d.zig");
 const canvas_path = @import("canvas_path.zig");
 const platform = @import("platform");
 const available_images = @import("style/available_images.zig");
+pub const Encoded = available_images.Encoded;
 
 /// Pixels a context can draw: `width` x `height`, RGBA8, rows top down.
 /// BORROWED for the call that asked: the source's owner keeps them.
@@ -120,6 +121,7 @@ pub const Implementation = struct {
     /// HTMLImageElement: its usability as an image source.
     image_usability: ?*const fn (image: *runtime.Instance) Usability = null,
     /// HTMLImageElement: the natural size of its image, where there is one to show.
+    image_file: ?*const fn (*runtime.Instance) ?*available_images.Encoded = null,
     image_size: ?*const fn (image: *runtime.Instance) ?Picture = null,
     /// HTMLImageElement: what stands there where there is none.
     image_instead: ?*const fn (image: *runtime.Instance) Instead = null,
@@ -198,12 +200,20 @@ pub fn installImageElement(
     instead: *const fn (*runtime.Instance) Instead,
     update_image_data: *const fn (*runtime.Instance) void,
     dimension_source: *const fn (*runtime.Instance) ?*runtime.Instance,
+    file: *const fn (*runtime.Instance) ?*available_images.Encoded,
 ) void {
     implementation.installField("image_usability", usability);
     implementation.installField("image_size", size);
     implementation.installField("image_instead", instead);
     implementation.installField("update_image_data", update_image_data);
     implementation.installField("dimension_source", dimension_source);
+    implementation.installField("image_file", file);
+}
+
+/// The file of an img element's image where that is a drawing, which nobody decodes to pixels: BORROWED. Null for any other.
+pub fn imageDrawing(image: *runtime.Instance) ?*available_images.Encoded {
+    const step = implementation.read().image_file orelse return null;
+    return step(image);
 }
 
 /// HTML relevant mutations: the source element notifies following img
