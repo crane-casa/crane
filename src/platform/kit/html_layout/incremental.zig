@@ -1174,6 +1174,9 @@ const Pass = struct {
         const old = tree.nodeStyle(index);
         if (new == old) {
             tree.styles.release(self.allocator, new);
+            // (No kept style says where a transform has its box, and the source tells of that apart only where nothing else is another: dom.style.engine
+            // `resolvedStyleWith`.)
+            if (old.transformed) tree.invalidateOverflow(index);
         } else if (structural(tree.get(index), old, new) or
             old.holds != new.holds and tree.hasPositionedIn(index))
         {
