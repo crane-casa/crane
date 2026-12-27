@@ -338,7 +338,11 @@ const TestLaunch = struct {
     /// `zig build check-tests`: every test executable compiled, none run
     /// (addSuiteRunWith adds each; lane cdpr, the integrator 2026-11-21
     /// 10:05 PM ET: a test file no step builds hides its compile breaks).
+    /// With -Dspec or -Dtest-file those that `step` runs, and no other
+    /// (`checkEveryTestRunsThroughTheLauncher`).
     check_tests: *std.Build.Step,
+    /// Whether every suite is asked for (`everySuite`).
+    every_suite: bool,
     launcher: *std.Build.Step.Compile,
     /// The launcher's own tests run by the build runner directly: they test
     /// the launcher, so they cannot run through it. The one exception
@@ -590,7 +594,7 @@ fn addSuiteRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Build.St
 /// name prefix (`addGroupArgs`).
 fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Build.Step.Compile, name: []const u8, config_name: ?[]const u8, groups: []const SuiteGroup) *std.Build.Step.Run {
     // `check-tests` compiles what the launcher would run.
-    launch.check_tests.dependOn(&test_exe.step);
+    if (launch.every_suite) launch.check_tests.dependOn(&test_exe.step);
     const config = suiteConfig(launch.engine, config_name orelse name);
     // Whether this executable can run the many-Browsers variant's busy
     // Browser: -Dmany-browsers, and it links the engine and the browser module. The
@@ -1896,7 +1900,10 @@ fn checkEveryTestRunsThroughTheLauncher(b: *std.Build, launch: *const TestLaunch
     while (stack.pop()) |step| {
         if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
         if (step.cast(std.Build.Step.Run)) |run| if (launchedProgram(launch, run)) |program| {
-            if (test_suites.launched(suiteOf(b, step, program), select.file, spec)) launch.step.dependOn(step);
+            if (test_suites.launched(suiteOf(b, step, program), select.file, spec)) {
+                launch.step.dependOn(step);
+                if (!launch.every_suite) launch.check_tests.dependOn(&program.step);
+            }
             continue;
         };
         for (step.dependencies.items) |dep| stack.append(b.allocator, dep) catch @panic("OOM");
@@ -1908,7 +1915,9 @@ fn checkEveryTestRunsThroughTheLauncher(b: *std.Build, launch: *const TestLaunch
 /// program. Each program too many is a compile that nobody waits for: `-Dtest-file`
 /// had 164 of them, four with the whole engine in it, and a file of
 /// tests/browser was in none of them, so its run passed and had run no test of it
-/// (GitHub #1751). Read once every step exists, so that a suite which joins the
+/// (GitHub #1751). `check-tests` compiles those programs and none beside them: for
+/// one small directory it had 160 more, five with the whole engine in them
+/// (GitHub #1830). Read once every step exists, so that a suite which joins either
 /// step by another way than `checkEveryTestRunsThroughTheLauncher`'s fails it here,
 /// by name.
 fn checkLaunched(b: *std.Build, launch: *const TestLaunch, select: TestSelection, spec: ?[]const u8) void {
@@ -1934,6 +1943,38 @@ fn checkLaunched(b: *std.Build, launch: *const TestLaunch, select: TestSelection
     if (select.file) |file| if (asked_for == 0 and select.file_holder.* != null) {
         launch.step.dependOn(&b.addFail(b.fmt("`test-launch` runs no test of -Dtest-file={s}, which `{s}` runs", .{ file, select.file_holder.*.?.name })).step);
     };
+
+    if (launch.every_suite) return;
+    var programs: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    for (launch.step.dependencies.items) |step| {
+        const run = step.cast(std.Build.Step.Run) orelse continue;
+        if (launchedProgram(launch, run)) |program| programs.put(b.allocator, &program.step, {}) catch @panic("OOM");
+    }
+    beside.clearRetainingCapacity();
+    too_many = 0;
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    stack.append(b.allocator, launch.check_tests) catch @panic("OOM");
+    while (stack.pop()) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        if (step.cast(std.Build.Step.Compile)) |program| {
+            if (!program.kind.isTest() or programs.contains(step)) continue;
+            too_many += 1;
+            if (too_many > 12) continue;
+            beside.appendSlice(b.allocator, if (too_many == 1) "" else ", ") catch @panic("OOM");
+            // A suite inside a source file has the file for its name, no other.
+            const root = program.root_module.root_source_file;
+            beside.appendSlice(b.allocator, if (root != null and root.? == .src_path) root.?.src_path.sub_path else program.name) catch @panic("OOM");
+            continue;
+        }
+        for (step.dependencies.items) |dep| stack.append(b.allocator, dep) catch @panic("OOM");
+    }
+    if (too_many > 0) launch.check_tests.dependOn(&b.addFail(b.fmt("`check-tests` compiles {d} test programs beside those that `test-launch` runs with the same options: {s}{s}", .{ too_many, beside.items, if (too_many > 12) ", ..." else "" })).step);
+}
+
+/// Whether every suite is asked for: neither -Dspec nor -Dtest-file names one.
+fn everySuite(select: TestSelection, spec: ?[]const u8) bool {
+    return select.file == null and (spec == null or std.mem.eql(u8, spec.?, "all"));
 }
 
 /// The test program that `run`, a run of the launcher, runs; null for a run of
@@ -4125,7 +4166,7 @@ pub fn build(b: *std.Build) void {
         // Every test executable compiled, none run: tests/ directories and
         // src's in-file test roots alike (addSuiteRunWith), and the
         // launcher's own tests.
-        const check_tests_step = b.step("check-tests", "Compile every test executable - the tests/ directories and src's in-file test roots - without running them");
+        const check_tests_step = b.step("check-tests", "Compile every test executable - the tests/ directories and src's in-file test roots - without running them (-Dspec=<dir>, -Dtest-file=<file>: those that test-launch runs with the same option)");
         // queue 43 (lane tools3, [ruling tools3-3]): tests/cli/mcp_flags_test.zig
         // alone (wired with tests/cli) and every directory's configuration
         // around an empty test file, each built and linked as -Dtest-file
@@ -4135,12 +4176,16 @@ pub fn build(b: *std.Build) void {
         // the fix's mutation it failed tests-cli-alone, tests-browser-alone
         // and mcp_flags_test-alone ([ruling tools3-3]).
         test_step.dependOn(test_selection.alone_check.?);
-        check_tests_step.dependOn(test_selection.alone_check.?);
-        check_tests_step.dependOn(&own_tests.step);
+        const every_suite = everySuite(test_selection, spec_filter);
+        if (every_suite) {
+            check_tests_step.dependOn(test_selection.alone_check.?);
+            check_tests_step.dependOn(&own_tests.step);
+        }
         const l = b.allocator.create(TestLaunch) catch @panic("OOM");
         l.* = .{
             .step = launch_step,
             .check_tests = check_tests_step,
+            .every_suite = every_suite,
             .launcher = launcher,
             .own_tests = own_tests,
             .batch = b.option(u32, "launch-batch", "Tests per child process for every suite, overriding build.zig's suite_configs (1 = a process per test; 0 = the whole suite in one process)"),
