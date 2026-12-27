@@ -2744,6 +2744,13 @@ pub const LayoutFace = struct {
     /// The style takes the ligatures of the font: letter-spacing, font-variant-ligatures
     /// and font-feature-settings say no (but to those that are required).
     ligatures: bool = true,
+    /// Where the style puts the axes of a variable font, which `advances` are of, and what
+    /// the style asks for that the font has not got: letters that are bolder, and that
+    /// lean to the right by so many degrees. For who draws them (`displayList`): as wide as
+    /// the font's own they are both.
+    axes: FontAxes = .{},
+    wants_bold: bool = false,
+    wants_lean: f32 = 0,
 
     pub const Range = struct {
         first: u21,
@@ -2761,7 +2768,7 @@ pub const LayoutFace = struct {
 
     /// Whether a text is as wide in the two, and its lines as high.
     pub fn eql(a: *const LayoutFace, b: *const LayoutFace) bool {
-        if (a.advances != b.advances or a.behind != b.behind or a.ligatures != b.ligatures or a.ranges.len != b.ranges.len) return false;
+        if (a.advances != b.advances or a.behind != b.behind or a.ligatures != b.ligatures or a.wants_bold != b.wants_bold or a.wants_lean != b.wants_lean or a.ranges.len != b.ranges.len) return false;
         inline for (.{ "scale", "ascent", "descent", "line_gap", "x_height", "cap_height" }) |length| if (@field(a, length) != @field(b, length)) return false;
         for (a.ranges, b.ranges) |range, other| if (range.first != other.first or range.last != other.last) return false;
         return true;
@@ -3002,6 +3009,12 @@ pub const LayoutSource = extern struct {
     paint: ?*const fn (context: ?*anyopaque, node: LayoutNode, what: *const BoxToPaint, to: *display_list.Builder) callconv(.c) i32 = null,
     /// How the letters look that `node` shows, a Text or a box with generated text; false where nobody sees them (`visibility`). Asked as `paint` is. Optional: black.
     textLook: ?*const fn (context: ?*anyopaque, node: LayoutNode, out: *TextLook) callconv(.c) bool = null,
+    /// The ::marker of list item `node`, `none` for one without: `children` leaves out one that stands outside of the item and moves nothing in it. Its style, its text and
+    /// what `paint` has for it are asked as those of any node. Asked as `paint` is. Optional.
+    markerOf: ?*const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) LayoutNode = null,
+    /// What a control says that `text` does not have: the hint in an empty field, the option that a drop-down box shows, the date in a field for one. False: nothing. It stands
+    /// in the control's line (`textPlace`), in its own letters. Asked as `paint` is. Optional.
+    controlLabel: ?*const fn (context: ?*anyopaque, node: LayoutNode, out: *ControlLabel) callconv(.c) bool = null,
     /// The file of a page's font (`LayoutFace.font`), as an OpenType one. It stands as long as the font does. Optional, and null for one that has not been kept: its letters are not drawn.
     fontFile: ?*const fn (context: ?*anyopaque, font: *const anyopaque, out: *FontFile) callconv(.c) bool = null,
 };
@@ -3023,6 +3036,10 @@ pub const BoxToPaint = extern struct {
     whole: Rect,
     /// The window, which a fixed background stays with.
     viewport: Rect,
+    /// Where nothing of the borders is seen: behind the legend of a fieldset (HTML 15.3.12). Of no width: nowhere.
+    gap: Rect = .{},
+    /// Of a picture in what is generated, `contents` of a pseudo-element: which of its pictures (LayoutStyle.pictures).
+    picture: u32 = 0,
 
     pub const Part = enum(u8) {
         /// The background of the whole page (CSS Backgrounds 3 2.11.1), of the root's box: `box` is all of the canvas, `whole` the root's own box.
@@ -3036,6 +3053,9 @@ pub const BoxToPaint = extern struct {
         group = 4,
         /// The same, before it is closed: a mask.
         group_end = 5,
+        /// What stands beside a list item, asked of its ::marker, which has no box there: a symbol or a picture. `box` is 0 wide, stands where the item's lines begin and is
+        /// as high as the letters on its first one. What is written there is the renderer's (LayoutSource.text).
+        marker = 6,
     };
 };
 
@@ -3051,6 +3071,19 @@ pub const TextLook = extern struct {
     shadow_count: u32 = 0,
     /// The first is on top.
     shadows: ?[*]const TextShadow = null,
+    /// `text-decoration-skip-ink`: the lines under and over it have gaps where a letter goes through them.
+    gaps: Gaps = .letters,
+    /// `font-synthesis-weight` and `-style`: letters are made bolder, or lean, where no font has them so.
+    may_embolden: bool = true,
+    may_lean: bool = true,
+
+    pub const Gaps = enum(u8) {
+        none,
+        /// But at ideographs and kana, most of which go through (`auto`).
+        letters,
+        all,
+        _,
+    };
 };
 
 pub const TextLine = extern struct {
@@ -3067,6 +3100,9 @@ pub const TextLine = extern struct {
     pub const Where = enum(u8) { under, over, through, _ };
     pub const Style = enum(u8) { solid, double, dotted, dashed, wavy, _ };
 };
+
+/// What a control says (LayoutSource.controlLabel). Its letters look as `look` has it.
+pub const ControlLabel = extern struct { text: Str = .empty, look: TextLook = .{} };
 
 pub const TextShadow = extern struct { x: f64, y: f64, blur: f64, color: display_list.Color };
 

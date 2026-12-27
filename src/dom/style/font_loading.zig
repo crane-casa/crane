@@ -848,6 +848,9 @@ const FaceLoad = struct {
             key.referrer_policy = fetch.internal.policy_container.parseReferrerPolicyHeader(source.referrer_policy);
             key.origin_clean = source.origin_clean;
         }
+        // A file has no headers that could let its page have it, and a page that is a file has an origin that no other is the same as: by the letter none could
+        // show the fonts that lie beside it. Chrome 160, Firefox 162 and Safari 27.3 all do. Which page may read a file at all is fetch's to say.
+        if (std.ascii.startsWithIgnoreCase(resource.url, "file:")) key.mode = .no_cors;
         // CSS Values 4 §4.5.4 step 5: the url()'s request modifier steps.
         resource_loading.applyModifiers(&key, resource.modifiers);
         const entry = if (cache) |kept| (try kept.getOrPut(key)).entry else try self.makeOwn(key);

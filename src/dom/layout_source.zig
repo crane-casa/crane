@@ -405,6 +405,8 @@ pub const Source = struct {
             .foreignObjects = foreignObjects,
             .paint = paintBox,
             .textLook = textLook,
+            .controlLabel = controlLabel,
+            .markerOf = markerOf,
             .fontFile = fontFile,
         };
     }
@@ -1160,7 +1162,7 @@ fn picturesIn(source: *Source, id: LayoutNode, resolved: Resolved, computed: *co
 }
 
 /// The picture that the marker of the list item `element` is, by `computed`, the marker's style or its item's; null for one that is as its `list-style-type` says.
-fn markerPicture(element: *Instance, computed: *const ComputedStyle) style_engine.Error!?platform.NaturalSize {
+pub fn markerPicture(element: *Instance, computed: *const ComputedStyle) style_engine.Error!?platform.NaturalSize {
     comptime checkRead(.list_style_image);
     if (!generated_text.hasMarkerImage(computed)) return null;
     const document = documentOf(bridge.getNodeBase(element) orelse return null) orelse return null;
@@ -1609,6 +1611,27 @@ fn textLook(context: ?*anyopaque, id: LayoutNode, out: *platform.TextLook) callc
     var arena: std.heap.ArenaAllocator = .init(source.allocator);
     defer arena.deinit();
     return box_paint.textLook(source, picturing, arena.allocator(), element, if (resolved.pseudo == .none) null else pseudoName(resolved.pseudo), out) catch false;
+}
+
+/// The ::marker of a list item (LayoutSource.markerOf).
+fn markerOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) LayoutNode {
+    const source = sourceOf(context);
+    const resolved = source.resolveRead(id) orelse return .none;
+    if (resolved.pseudo != .none) return .none;
+    const held = (source.heldStyleOf(id, resolved.node) catch return .none) orelse return .none;
+    defer held.release();
+    return if (held.style.display().list_item) idOf(resolved.node, .marker) else .none;
+}
+
+/// What a control says (LayoutSource.controlLabel).
+fn controlLabel(context: ?*anyopaque, id: LayoutNode, out: *platform.ControlLabel) callconv(.c) bool {
+    const source = sourceOf(context);
+    const picturing = source.picturing orelse return false;
+    const resolved = source.resolveRead(id) orelse return false;
+    if (resolved.pseudo != .none) return false;
+    var arena: std.heap.ArenaAllocator = .init(source.allocator);
+    defer arena.deinit();
+    return box_paint.controlLabel(source, picturing, arena.allocator(), resolved.node, &source.scratch, out) catch false;
 }
 
 /// The file of a page's font (LayoutSource.fontFile): layout_fonts.zig has the font's address in its faces.

@@ -66,6 +66,59 @@ pub const Outline = struct {
         return .{ .least = least, .most = most };
     }
 
+    /// From where to where it reaches across between `top` and `bottom`, curves taken as eight lines each; null where it is not there at all.
+    pub fn between(self: *const Outline, top: f32, bottom: f32) ?[2]f32 {
+        var found: [2]f32 = .{ std.math.inf(f32), -std.math.inf(f32) };
+        var at: usize = 0;
+        var here: Point = .{};
+        var began: Point = .{};
+        for (self.verbs.items) |verb| {
+            const own = self.points.items[at..][0..verb.points()];
+            at += own.len;
+            switch (verb) {
+                .move => {
+                    here = own[0];
+                    began = here;
+                    continue;
+                },
+                .line => lineWithin(here, own[0], top, bottom, &found),
+                .quad, .cubic => {
+                    var before = here;
+                    for (1..9) |i| {
+                        const t = @as(f32, @floatFromInt(i)) / 8;
+                        const u = 1 - t;
+                        const to: Point = if (verb == .quad) .{
+                            .x = u * u * here.x + 2 * u * t * own[0].x + t * t * own[1].x,
+                            .y = u * u * here.y + 2 * u * t * own[0].y + t * t * own[1].y,
+                        } else .{
+                            .x = u * u * u * here.x + 3 * u * u * t * own[0].x + 3 * u * t * t * own[1].x + t * t * t * own[2].x,
+                            .y = u * u * u * here.y + 3 * u * u * t * own[0].y + 3 * u * t * t * own[1].y + t * t * t * own[2].y,
+                        };
+                        lineWithin(before, to, top, bottom, &found);
+                        before = to;
+                    }
+                },
+                .close => {
+                    lineWithin(here, began, top, bottom, &found);
+                    here = began;
+                    continue;
+                },
+                _ => continue,
+            }
+            here = own[own.len - 1];
+        }
+        return if (found[0] > found[1]) null else found;
+    }
+
+    fn lineWithin(a: Point, b: Point, top: f32, bottom: f32, found: *[2]f32) void {
+        if (@max(a.y, b.y) <= top or @min(a.y, b.y) >= bottom) return;
+        for ([_]f32{ std.math.clamp(a.y, top, bottom), std.math.clamp(b.y, top, bottom) }) |y| {
+            const x = if (a.y == b.y) a.x else a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y);
+            found.* = .{ @min(found[0], x), @max(found[1], x) };
+        }
+        if (a.y == b.y) found.* = .{ @min(found[0], b.x), @max(found[1], b.x) };
+    }
+
     /// Every part of it is `by` wider on each side: each point goes out by that along the middle of the two directions that meet in it, as FreeType's
     /// FT_Outline_EmboldenXY has it (read for the way; no code taken). An inner contour, which runs the other way, gets smaller.
     pub fn embolden(self: *Outline, by: f32) void {
@@ -148,4 +201,27 @@ test "an outline is as much wider on each side, and a hole in it smaller" {
     }
     outline.embolden(1);
     try testing.expectEqualSlices(Point, &.{ .{ .x = -1, .y = -1 }, .{ .x = 11, .y = -1 }, .{ .x = 11, .y = 11 }, .{ .x = -1, .y = 11 }, .{ .x = 4, .y = 4 }, .{ .x = 4, .y = 6 }, .{ .x = 6, .y = 6 }, .{ .x = 6, .y = 4 } }, outline.points.items);
+}
+
+test "where an outline is between two heights" {
+    const testing = std.testing;
+    var outline: Outline = .{};
+    defer outline.deinit(testing.allocator);
+    // A triangle that stands on its point, and an arch beside it.
+    try outline.add(testing.allocator, .move, &.{.{ .x = 0, .y = 0 }});
+    for ([_]Point{ .{ .x = 10, .y = 0 }, .{ .x = 5, .y = 10 } }) |p| try outline.add(testing.allocator, .line, &.{p});
+    try outline.add(testing.allocator, .close, &.{});
+    try testing.expectEqual([2]f32{ 1, 9 }, outline.between(2, 4).?);
+    try testing.expectEqual([2]f32{ 0, 10 }, outline.between(-5, 4).?);
+    try testing.expectEqual(null, outline.between(10, 12));
+    try testing.expectEqual(null, outline.between(-3, 0));
+    outline.clear();
+    try outline.add(testing.allocator, .move, &.{.{ .x = 20, .y = 0 }});
+    try outline.add(testing.allocator, .quad, &.{ .{ .x = 24, .y = 8 }, .{ .x = 28, .y = 0 } });
+    try outline.add(testing.allocator, .close, &.{});
+    // (It is no higher than halfway to the point that it bends to.)
+    try testing.expectEqual(null, outline.between(4, 9));
+    const top = outline.between(3, 9).?;
+    try testing.expectApproxEqAbs(22, top[0], 0.1);
+    try testing.expectApproxEqAbs(26, top[1], 0.1);
 }

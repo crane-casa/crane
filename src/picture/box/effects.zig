@@ -3,6 +3,7 @@
 const std = @import("std");
 const css = @import("css");
 const dl = @import("display_list");
+const backgrounds = @import("backgrounds.zig");
 const colors = @import("colors.zig");
 const lengths = @import("lengths.zig");
 const root = @import("root.zig");
@@ -22,7 +23,8 @@ pub fn open(asked: *const Asked) Error!u32 {
     const mode = modeOf(style.keyword(.mix_blend_mode));
     const filters = try filtersOf(asked, style.get(.filter));
     const below = try filtersOf(asked, style.get(.backdrop_filter));
-    const isolates = style.keyword(.isolation) == .isolate;
+    // (What a mask leaves is cut out of a sheet of its own.)
+    const isolates = style.keyword(.isolation) == .isolate or backgrounds.hasMask(asked);
     if (opacity == 1 and mode == .normal and filters.len == 0 and below.len == 0 and !isolates) return 0;
     try asked.to.add(.layer, .{
         // A filter of what is behind it is of what is behind its border box.
@@ -33,6 +35,14 @@ pub fn open(asked: *const Asked) Error!u32 {
         .backdrop_filters = below,
     });
     return 1;
+}
+
+/// Before the group is closed: what its mask leaves of it.
+pub fn close(asked: *const Asked) Error!void {
+    if (!backgrounds.hasMask(asked)) return;
+    try asked.to.add(.layer, .{ .bounds = everywhere, .mode = .destination_in });
+    try backgrounds.mask(asked);
+    try asked.to.pop();
 }
 
 pub fn modeOf(keyword: Keyword) dl.Mode {

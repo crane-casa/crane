@@ -329,6 +329,31 @@ test "an image for a border: its corners, its edges, and its middle where it say
     try filled.expect(30, 30, 0x00FF00);
 }
 
+test "a mask leaves of a group what is on it" {
+    const allocator = testing.allocator;
+    var block = css.declarations.DeclarationBlock.init(allocator);
+    defer block.deinit();
+    try testing.expect(try block.setProperty(.{ .allocator = allocator }, "mask", "linear-gradient(90deg, black 50%, transparent 0)", ""));
+    const style = try css.cascade.cascade(.{ .allocator = allocator, .parent = null }, &.{.{ .block = &block, .source = .{ .origin = .author } }});
+    defer style.destroy();
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    var to: dl.Builder = .init(allocator);
+    defer to.deinit();
+    const asked: root.Asked = .{ .style = style, .box = .of(.of(0, 0, 100, 60)), .to = &to, .scratch = arena.allocator() };
+    const opened = try asked.group();
+    try testing.expectEqual(1, opened);
+    try to.add(.fill_rect, .{ .rect = .of(0, 0, 100, 60), .paint = .of(.hex(0xFF0000)) });
+    try asked.endGroup();
+    try to.pop();
+    var list = try to.finish(.{ .x = 100, .y = 60 });
+    defer list.deinit();
+    const seen: Shown = .{ .pixels = try plain.draw(allocator, &list.list, 100, 60, .{ .background = .white }), .list = undefined };
+    defer allocator.free(seen.pixels);
+    try seen.expect(49, 30, 0xFF0000);
+    try seen.expect(50, 30, white);
+}
+
 test "a piece of a box on several lines has the borders that are its own" {
     var box: root.Box = .of(.of(10, 10, 40, 20));
     box.borders = @splat(5);
@@ -341,6 +366,46 @@ test "a piece of a box on several lines has the borders that are its own" {
     try seen.expect(12, 20, 0x00FF00);
     try seen.expect(12, 12, 0xFF0000);
     try seen.expect(47, 20, 0xFF0000);
+}
+
+test "the look of controls that the page leaves to the browser" {
+    const allocator = testing.allocator;
+    const style = try css.computed_style.ComputedStyle.initial(allocator);
+    defer style.destroy();
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    var to: dl.Builder = .init(allocator);
+    defer to.deinit();
+    const at = struct {
+        fn at(s: *const css.computed_style.ComputedStyle, t: *dl.Builder, scratch: Allocator, x: f32, y: f32, w: f32, h: f32) root.Asked {
+            return .{ .style = s, .box = .of(.of(x, y, w, h)), .to = t, .scratch = scratch };
+        }
+    }.at;
+    const scratch = arena.allocator();
+    try root.controls.checkbox(&at(style, &to, scratch, 0, 0, 13, 13), .{});
+    try root.controls.checkbox(&at(style, &to, scratch, 20, 0, 13, 13), .{ .is_checked = true });
+    try root.controls.radio(&at(style, &to, scratch, 40, 0, 13, 13), .{ .is_checked = true });
+    try root.controls.slider(&at(style, &to, scratch, 0, 20, 100, 16), 0.5, .{});
+    try root.controls.progress(&at(style, &to, scratch, 0, 40, 100, 16), 0.25);
+    try root.controls.bullet(&at(style, &to, scratch, 90, 0, 0, 18), .disc, false, false);
+    var list = try to.finish(.{ .x = 100, .y = 60 });
+    defer list.deinit();
+    const seen: Shown = .{ .pixels = try plain.draw(allocator, &list.list, 100, 60, .{ .background = .white }), .list = undefined };
+    defer allocator.free(seen.pixels);
+    try seen.expect(6, 6, white);
+    try seen.expect(6, 0, 0x767676);
+    try seen.expect(22, 11, 0x0075FF);
+    try seen.expectNear(25, 8, white, 90);
+    try seen.expect(46, 6, 0x0075FF);
+    try seen.expect(42, 6, white);
+    try seen.expect(20, 28, 0x0075FF);
+    try seen.expect(50, 28, 0x0075FF);
+    try seen.expect(80, 28, 0xEFEFEF);
+    try seen.expect(12, 48, 0x0075FF);
+    try seen.expect(60, 48, 0xEFEFEF);
+    // 16 px: 14 above the baseline, 9 of that are two thirds, so 5 wide and 7 below their top.
+    try seen.expect(76, 9, 0);
+    try seen.expect(80, 9, white);
 }
 
 test "whatever memory there is not, nothing is lost" {

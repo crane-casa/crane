@@ -29,6 +29,8 @@ pub const Image = images.Image;
 pub const Natural = images.Image.Natural;
 pub const color = @import("colors.zig");
 pub const lengths = @import("lengths.zig");
+/// What a browser draws where the page leaves the look of a control to it, and before a list item.
+pub const controls = @import("controls.zig");
 /// The strokes of borders, outlines and lines under a text.
 pub const lines = @import("lines.zig");
 
@@ -40,16 +42,41 @@ pub const Asked = struct {
     /// What the answer needs, and nobody frees by itself.
     scratch: Allocator,
     pictures: Pictures = .none,
+    /// It is a control of a form whose look the page leaves to the browser (`appearance: auto`).
+    is_native: bool = false,
+    is_disabled: bool = false,
+    /// Where its borders are not seen: behind a legend.
+    gap: dl.Rect = .{},
 
     /// Outer shadows, backgrounds, inner shadows, borders (CSS Backgrounds 3 7.1, CSS 2.2 E.2). With `background` where it is not painted elsewhere (`canvas`).
     pub fn decorations(self: *const Asked, background: bool) Error!void {
         const is_cut = try self.box.cut(self.to);
         const own = try shapes.Shapes.of(self);
         try shadows.outer(self, &own);
-        if (background) try backgrounds.box(self, &own);
-        try shadows.inner(self, &own);
-        try borders.box(self, &own);
+        if (self.is_native and controls.hasOwnFrame(self)) {
+            try controls.frame(self, self.is_disabled);
+        } else {
+            if (background) try backgrounds.box(self, &own);
+            try shadows.inner(self, &own);
+            const has_gap = self.gap.width > 0;
+            if (has_gap) {
+                try self.to.beginPath();
+                for ([2]dl.Rect{ .of(-1e6, -1e6, 2e6, 2e6), self.gap }) |rect| try borders.addRound(self.to, &.{ .rect = rect });
+                try self.to.add(.clip_path, .{ .path = try self.to.endPath(), .rule = .evenodd });
+            }
+            try borders.box(self, &own);
+            if (has_gap) try self.to.pop();
+        }
         if (is_cut) try self.to.pop();
+    }
+
+    /// The backgrounds that the letters of the box cut out (`background-clip: text`): two sheets are open then, and on the inner one the letters are to be drawn. No for a box without.
+    pub fn throughLetters(self: *const Asked) Error!bool {
+        if (!backgrounds.hasLetters(self)) return false;
+        try self.to.add(.layer, .{ .bounds = self.box.whole });
+        try backgrounds.throughLetters(self);
+        try self.to.add(.layer, .{ .bounds = self.box.whole, .mode = .destination_in });
+        return true;
     }
 
     /// The background of the page, on all of `canvas`, placed by the root's box (CSS Backgrounds 3 2.11.1), which `box` is.
@@ -98,6 +125,11 @@ pub const Asked = struct {
     /// What all that is in the box's stacking context is seen through: how many commands it opened. A clip path is the caller's.
     pub fn group(self: *const Asked) Error!u32 {
         return effects.open(self);
+    }
+
+    /// Before those are closed: what a mask leaves.
+    pub fn endGroup(self: *const Asked) Error!void {
+        return effects.close(self);
     }
 };
 
