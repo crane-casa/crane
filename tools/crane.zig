@@ -325,12 +325,32 @@ pub fn formatNavigationEvent(
 // Live Event Logger (thread-safe across main, browser, and worker threads)
 // ============================================================================
 
+const PageLogSink = if (browser_cli.page_processes_built_in) devtools.renderer_process.LogSink else void;
+
+/// devtools.renderer_process.Hooks.attach_log: a page's process logs as this one does, and tells it.
+fn attachPageLog(host: *BrowserHost, sink: devtools.renderer_process.LogSink) void {
+    const allocator = std.heap.c_allocator;
+    // For the process's life.
+    const logger = allocator.create(Logger) catch return;
+    logger.* = .init(allocator, undefined);
+    logger.away = sink;
+    logger.attach(host) catch {};
+}
+
+/// ServerOptions.log: a line of a page's process, in this one.
+fn writePageLog(context: *anyopaque, tab: ?usize, text: []const u8) void {
+    const logger: *Logger = @ptrCast(@alignCast(context));
+    if (tab) |place| logger.logLine("[tab {d}] {s}", .{ place, text }) else logger.emit(text);
+}
+
 pub const Logger = struct {
     allocator: std.mem.Allocator,
     out: *std.Io.Writer,
     mutex: std.Io.Mutex = .init,
     browser: ?*Browser = null,
     attached: bool = false,
+    /// In a page's process (GitHub #691): the browser's writes the lines.
+    away: ?PageLogSink = null,
     nav_statuses: [16]NavStatus = @splat(.{}),
     nav_status_next: usize = 0,
 
@@ -385,6 +405,10 @@ pub const Logger = struct {
 
     pub fn emit(self: *Logger, bytes: []const u8) void {
         if (bytes.len == 0) return;
+        if (comptime browser_cli.page_processes_built_in) if (self.away) |away| {
+            const tab = if (self.browser) |b| b.hostTraversableId() orelse 0 else 0;
+            return away.say(away.context, tab, bytes);
+        };
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
         self.out.writeAll(bytes) catch {};
@@ -582,6 +606,7 @@ pub fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: br
                 .default_host = own_host,
                 .page_processes = if (processes) .{ .keeps_one_ready = true } else null,
                 .first_window = browser_cli.firstWindow(&options),
+                .log = if (processes) .{ .context = &logger, .write = writePageLog } else null,
                 .context_config = config,
                 .default_profile = default_profile,
                 .renderer_limit = options.renderer_process_limit,
@@ -633,7 +658,6 @@ pub fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: br
         logger.emit(banner_buf.written());
     }
 
-    // TODO(#691): what the pages of other processes log is not told here yet.
     if (own_host) |host| {
         try logger.attach(host);
         browser_cli.openFirstWindow(host, options) catch {
@@ -850,7 +874,7 @@ pub fn main(init: std.process.Init) !u8 {
     if (comptime browser_cli.page_processes_built_in) if (rest.len == 1 and std.mem.eql(u8, rest[0], devtools.renderer_process.argument)) {
         crash_handler.setEntry(.page);
         browser_cli.setUpCrashLogOf(.page, init.arena.allocator(), logDirectoryName(channel), reports);
-        devtools.renderer_process.main(std.heap.c_allocator) catch |err| {
+        devtools.renderer_process.main(std.heap.c_allocator, .{ .attach_log = attachPageLog }) catch |err| {
             try err_out.print("crane: {s} is for crane itself to start: {t}\n", .{ devtools.renderer_process.argument, err });
             try err_out.flush();
             return 2;

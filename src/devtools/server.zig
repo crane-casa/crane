@@ -76,10 +76,11 @@ const RuntimeDevtoolsHandlers = struct {
     pub const Runtime = @import("domains/runtime.zig").DevtoolsThread;
 };
 
-/// Security.setIgnoreCertificateErrors on the session of a page that has a process of its
-/// own (domains/security.zig).
-const SecurityDevtoolsHandlers = struct {
+/// What is answered here on the session of a page that has a process of its own, because the
+/// network is this process's (domains/security.zig, network.zig).
+const NetworkDevtoolsHandlers = struct {
     pub const Security = @import("domains/security.zig").DevtoolsThread;
+    pub const Network = network_domain.DevtoolsThread;
 };
 
 /// How long a context's uninstall waits on a page's script before stopping
@@ -132,6 +133,9 @@ pub const Options = struct {
     /// `context_config` wants none (Chrome's --no-startup-window). Without them the
     /// embedder's Browser has it.
     first_window: Window = .{},
+    /// With `page_processes`: who writes what the default context's pages log. Without them the
+    /// embedder hears its own Browser.
+    log: ?Log = null,
     /// What Target.createBrowserContext's Browsers are made with.
     context_config: host_bridge.BrowserConfig = .{},
     /// The default context's Profile, the one `default_host` was made with
@@ -155,6 +159,13 @@ pub const Options = struct {
     pub const Pipe = struct {
         read_fd: i32 = 3,
         write_fd: i32 = 4,
+    };
+
+    pub const Log = struct {
+        context: *anyopaque,
+        /// `text`, whole lines, BORROWED, of the page in the `tab`th tab of those that are open (from
+        /// 1); null: there is only the one. On the devtools thread.
+        write: *const fn (context: *anyopaque, tab: ?usize, text: []const u8) void,
     };
 
     pub const Window = struct {
@@ -914,25 +925,28 @@ pub const Server = struct {
             _ = self.contexts.pop();
             self.freeContext(context);
         }
-        context.side.remote = try self.startRemote(context.side, program, config);
+        // (At the start there is none, and this is it.)
+        const is_default = first == self.default_context;
+        context.side.remote = try self.startRemote(context.side, program, config, is_default);
         return context;
     }
 
     /// A process for the renderer whose record `side` is.
-    fn startRemote(self: *Server, side: *BrowserSide, program: remote_renderer.Program, config: host_bridge.BrowserConfig) !*RemoteRenderer {
+    fn startRemote(self: *Server, side: *BrowserSide, program: remote_renderer.Program, config: host_bridge.BrowserConfig, is_default: bool) !*RemoteRenderer {
         try self.renderers.ensureUnusedCapacity(self.allocator, 1);
+        const tells_log = is_default and self.options.log != null;
         const profile = config.profile.?;
         try profile.configureNetwork(config);
         const remote = remote: {
             if (self.ready_process) |ready| {
                 self.ready_process = null;
-                break :remote RemoteRenderer.start(self.allocator, side, profile, ready, .of(&config)) catch |err| switch (err) {
+                break :remote RemoteRenderer.start(self.allocator, side, profile, ready, tells_log, .of(&config)) catch |err| switch (err) {
                     // It went while it waited.
-                    error.BrowserGone => break :remote try RemoteRenderer.start(self.allocator, side, profile, try program.startProcess(), .of(&config)),
+                    error.BrowserGone => break :remote try RemoteRenderer.start(self.allocator, side, profile, try program.startProcess(), tells_log, .of(&config)),
                     else => return err,
                 };
             }
-            break :remote try RemoteRenderer.start(self.allocator, side, profile, try program.startProcess(), .of(&config));
+            break :remote try RemoteRenderer.start(self.allocator, side, profile, try program.startProcess(), tells_log, .of(&config));
         };
         self.renderers.appendAssumeCapacity(remote);
         return remote;
@@ -2420,10 +2434,11 @@ pub const Server = struct {
                 fetch_interception.letGoWorkerHolds(t.context.side, page);
             };
         }
-        // Which certificates the network takes is for the process to say that has it
-        // (GitHub #691), and Chrome's SecurityHandler is in the browser's for every page.
-        if (session.kind == .page and std.mem.eql(u8, command.method, protocol.Security.setIgnoreCertificateErrors.method)) {
-            if (session.target) |t| if (t.context.side.remote != null) return dispatch.dispatch(SecurityDevtoolsHandlers, session, arena, &command);
+        // Which certificates the network takes, and what its cache keeps, is for the
+        // process to say that has it (GitHub #691). Chrome's SecurityHandler and
+        // NetworkHandler are in the browser's for every page.
+        if (session.kind == .page and (std.mem.eql(u8, command.method, protocol.Security.setIgnoreCertificateErrors.method) or std.mem.eql(u8, command.method, protocol.Network.clearBrowserCache.method))) {
+            if (session.target) |t| if (t.context.side.remote != null) return dispatch.dispatch(NetworkDevtoolsHandlers, session, arena, &command);
         }
         // Runtime.terminateExecution: answered here, as Chrome sends it on
         // the IO thread to a renderer whose script may never return; it
@@ -2541,6 +2556,7 @@ pub const Server = struct {
         if (context.disposed) return dropEvent(event);
         switch (event) {
             .process_gone => unreachable,
+            .log => |l| self.writeLog(context, l.tab, l.text),
             .tab_created => |e| self.addTab(context, e.tab, e.opened_by, e.has_opener, false, e.held),
             .tab_destroyed => |e| if (self.pageTargetOf(context, e.tab)) |t| self.removeTarget(t, true),
             .tab_made => |e| {
@@ -2602,6 +2618,19 @@ pub const Server = struct {
     }
 
     /// An event no context takes: what it carries goes.
+    /// A line of a page's (Options.log), which names its tab where there are several.
+    fn writeLog(self: *Server, context: *targets.Context, tab: host_bridge.TabId, text: []const u8) void {
+        const log_ = self.options.log orelse return;
+        var place: usize = 0;
+        var count: usize = 0;
+        for (self.target_list.items) |t| {
+            if (t.type != .page or t.context.group() != self.default_context) continue;
+            count += 1;
+            if (t.context == context and t.tab == tab) place = count;
+        }
+        log_.write(log_.context, if (count > 1 and place != 0) place else null, text);
+    }
+
     fn dropEvent(event: browser_side.TargetEvent) void {
         switch (event) {
             .crashed => |keep| if (keep) |k| k.destroy(),
@@ -3051,7 +3080,7 @@ pub const Server = struct {
             return err;
         };
         side.worker_door = context.door.retain();
-        if (program) |p| side.remote = self.startRemote(side, p, config) catch |err| {
+        if (program) |p| side.remote = self.startRemote(side, p, config, group == self.default_context) catch |err| {
             side.release();
             host.stop();
             return err;
@@ -3488,6 +3517,7 @@ const TargetEventTask = struct {
         switch (self.event) {
             .navigated => |e| allocator.free(e.url),
             .title_changed => |e| allocator.free(e.title),
+            .log => |l| allocator.free(l.text),
             .download => |change| change.destroy(),
             else => {},
         }

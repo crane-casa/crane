@@ -79,6 +79,9 @@ pub const TargetEvent = union(enum) {
     /// made (null: none). In one process that is a task of its own
     /// (browser_target.CreatedTab).
     tab_made: struct { tab: host_bridge.TabId, made: ?host_bridge.TabId },
+    /// What a page of a process of its own logs (renderer_messages.zig). `text` is OWNED by the
+    /// event.
+    log: struct { tab: host_bridge.TabId, text: []u8 },
     /// A page's process has gone, however it went, and the thread that heard it ends:
     /// it is to be joined (Server.joinRenderer).
     process_gone: *RemoteRenderer,

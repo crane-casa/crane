@@ -147,7 +147,7 @@ pub const RemoteRenderer = struct {
     /// with `settings`; where this fails it has been ended. The two references are the
     /// caller's: the record's, and one for who joins its thread (`join`).
     /// error.BrowserGone: the process had gone.
-    pub fn start(allocator: Allocator, side: *BrowserSide, profile: *browser.Profile, process: platform.PageProcess, settings: messages.Settings) !*RemoteRenderer {
+    pub fn start(allocator: Allocator, side: *BrowserSide, profile: *browser.Profile, process: platform.PageProcess, tells_log: bool, settings: messages.Settings) !*RemoteRenderer {
         const self = allocator.create(RemoteRenderer) catch |err| {
             Program.endProcess(process);
             return err;
@@ -174,6 +174,7 @@ pub const RemoteRenderer = struct {
             .build = messages.build_id,
             .token = side.token,
             .context_id = side.context_id,
+            .tells_log = tells_log,
             .settings = settings,
         })) return error.BrowserGone;
         self.reader = try platform.spawnThread(.{ .name = .from("crane-page-in"), .stack_size = 1024 * 1024 }, readerMain, self);
@@ -405,6 +406,7 @@ pub const RemoteRenderer = struct {
             .run_if_waiting => |e| self.post(.{ .run_if_waiting = .{ .tab = e.tab, .session_id = e.session_id } }),
             .dialog_opening => |tab| self.post(.{ .dialog_opening = .{ .tab = tab, .answer = .{ .context = self, .answer = answeredByTab } } }),
             .dialog_closed => |tab| self.post(.{ .dialog_closed = .{ .tab = tab } }),
+            .log => |l| self.post(.{ .log = .{ .tab = l.tab, .text = try self.allocator.dupe(u8, l.text) } }),
             .cookies_of => |asked| try self.answerCookies(arena_state.allocator(), asked),
             .worker_created => |w| try self.workerCreated(w),
             .worker_started => |w| {

@@ -55,24 +55,38 @@ const AtOnce = struct {
 /// The argument that a page's process is started with (remote_renderer.Program), its only one.
 pub const argument = "--type=page";
 
+/// The program's part in a page's process.
+pub const Hooks = struct {
+    /// Tell `sink` what the pages of `host` log, as the program would write it: asked for once, before
+    /// any page is there, by a browser that writes it (ServerOptions.log).
+    attach_log: ?*const fn (host: *host_bridge.BrowserHost, sink: LogSink) void = null,
+};
+
+/// Where a page's process says what its pages log.
+pub const LogSink = struct {
+    context: *anyopaque,
+    /// `text`, whole lines, BORROWED, of a page of `tab`. Any thread.
+    say: *const fn (context: *anyopaque, tab: host_bridge.TabId, text: []const u8) void,
+};
+
 /// Be a page's process, until the browser goes or ends it: the program's `main`, on its
 /// first thread, once the platform and the engine have had their part of the start before any other
 /// thread (`initializeBeforeThreadCreation`). `allocator` is thread-safe.
-pub fn main(allocator: Allocator) !noreturn {
+pub fn main(allocator: Allocator, hooks: Hooks) !noreturn {
     const stream = try platform.inheritedPageChannel();
     // The engine and the hooks, before anybody has said which page it will be.
     _ = try browser.Process.init(.{});
-    try live(allocator, stream, true);
+    try live(allocator, stream, true, hooks);
     platform.endProcess(0);
 }
 
 /// `main` over any channel, until it is over, in a process that goes on: a test's, on a
 /// thread of its own.
 pub fn serve(allocator: Allocator, stream: platform.PageChannel) !void {
-    return live(allocator, stream, false);
+    return live(allocator, stream, false, .{});
 }
 
-fn live(allocator: Allocator, stream: platform.PageChannel, own_process: bool) !void {
+fn live(allocator: Allocator, stream: platform.PageChannel, own_process: bool, hooks: Hooks) !void {
     const channel: *ipc.Channel = ipc.Channel.create(allocator, stream, .page) catch |err| {
         platform.pageChannelClose(stream);
         return err;
@@ -80,7 +94,7 @@ fn live(allocator: Allocator, stream: platform.PageChannel, own_process: bool) !
     defer channel.release();
     const nobody: *outbound.Outbound = try .create(allocator);
     errdefer nobody.release();
-    var self: RendererProcess = .{ .allocator = allocator, .channel = channel, .settings = .init(allocator), .nobody = nobody, .own_process = own_process, .away = try RendererProcess.askingEnds(allocator, channel) };
+    var self: RendererProcess = .{ .allocator = allocator, .channel = channel, .settings = .init(allocator), .nobody = nobody, .own_process = own_process, .hooks = hooks, .away = try RendererProcess.askingEnds(allocator, channel) };
     // The system takes a process's memory back, all of it at once.
     defer if (!own_process) self.deinit();
     channel.listen(.process, .{ .context = &self, .heard = RendererProcess.started });
@@ -93,6 +107,7 @@ const RendererProcess = struct {
     channel: *ipc.Channel,
     /// The process is this page's alone: it ends with it.
     own_process: bool,
+    hooks: Hooks,
     /// What its Browser asks for what the pages of a browser context share.
     away: browser.BrowserConfig.Away,
     /// What the first message said, for the process's life.
@@ -181,6 +196,7 @@ const RendererProcess = struct {
         self.door = try .create(self.allocator, .{ .context = self, .post = postWorkerEvent }, start.token, self.fetches.?);
         side.worker_door = self.door.?.retain();
         try browser_side.InstallTask.post(side);
+        if (start.tells_log) if (self.hooks.attach_log) |attachTo| attachTo(host, .{ .context = self, .say = sayLog });
     }
 
     // ------------------------------------------------------------------
@@ -418,6 +434,12 @@ const RendererProcess = struct {
         self.tell(.{ .said = .{ .line = line, .message = message } });
     }
 
+    /// LogSink's.
+    fn sayLog(context: *anyopaque, tab: host_bridge.TabId, text: []const u8) void {
+        const self: *RendererProcess = @ptrCast(@alignCast(context));
+        self.tell(.{ .log = .{ .tab = tab, .text = text } });
+    }
+
     /// SessionLink.away's.
     fn askCookies(context: *anyopaque, line: Line, command: i64, urls: []const []const u8, top_level_url: ?[]const u8) void {
         const self: *RendererProcess = @ptrCast(@alignCast(context));
@@ -443,7 +465,7 @@ const RendererProcess = struct {
             .dialog_opening => |e| self.tell(.{ .dialog_opening = e.tab }),
             .dialog_closed => |e| self.tell(.{ .dialog_closed = e.tab }),
             // The browser's words to itself (`MakeTab` says the first of them here).
-            .tab_made, .process_gone => unreachable,
+            .tab_made, .log, .process_gone => unreachable,
             // TODO(#691, downloads): the browser's process has the folder and the clients.
             .download => |change| change.destroy(),
             .crashed => |keep| {

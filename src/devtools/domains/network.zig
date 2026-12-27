@@ -506,6 +506,18 @@ pub fn clearBrowserCache(session: *PageSession, _: N.clearBrowserCache.Params) !
     return .{};
 }
 
+/// Network.clearBrowserCache on the session of a page that has a process of its own, on the
+/// devtools thread: its browser context's caches are this process's (GitHub #691).
+pub const DevtoolsThread = struct {
+    const targets = @import("../targets.zig");
+
+    pub fn clearBrowserCache(session: *targets.Session, _: N.clearBrowserCache.Params) !N.clearBrowserCache.Result {
+        const remote = session.target.?.context.side.remote orelse return session.fail("Target closed");
+        if (remote.profile.scope.existing(fetch.network.NetworkContext)) |network| network.clearCaches();
+        return .{};
+    }
+};
+
 /// Network.setCookie and Network.setCookies, whose params are read here
 /// rather than as the generated types: Chrome takes a sameSite or priority
 /// string it does not know as the default (cookies.Param).

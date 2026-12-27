@@ -38,6 +38,8 @@ pub const Start = struct {
     /// Its half of every frame id (ids.zig), and the browser context it is of.
     token: u64,
     context_id: [32]u8,
+    /// Whether the browser writes what its pages log (`ToBrowser.log`).
+    tells_log: bool,
     settings: Settings,
 };
 
@@ -45,8 +47,8 @@ pub const Start = struct {
 pub const build_id = @import("build_options").crane_version ++ "+" ++ @import("build_options").crane_git_sha;
 
 /// A BrowserConfig as it crosses: what a page may see of how its browser was
-/// started. What is the browser's own stays there: the profile directory, and how the
-/// network is reached - the proxy, the certificates that are trusted.
+/// started. What is the browser's own stays there: the profile directory, how the
+/// network is reached - the proxy, the certificates that are trusted - and its cache.
 pub const Settings = struct {
     user_agent: ?[]const u8 = null,
     local_network: NetworkContext.LocalNetworkPolicy = .permission,
@@ -54,7 +56,6 @@ pub const Settings = struct {
     focus: browser.BrowserConfig.FocusModel = .every_tab,
     back_forward_cache_size: usize,
     back_forward_cache_ttl_seconds: u64,
-    http_cache: browser.BrowserConfig.HttpCacheConfig,
     preferences: @import("platform").UserPreferences,
     js_memory_limit: ?usize = null,
     enable_test_utils: bool = false,
@@ -72,7 +73,6 @@ pub const Settings = struct {
             .focus = given.focus,
             .back_forward_cache_size = given.back_forward_cache_size,
             .back_forward_cache_ttl_seconds = given.back_forward_cache_ttl_seconds,
-            .http_cache = given.http_cache,
             .preferences = given.preferences,
             .js_memory_limit = given.js_memory_limit,
             .enable_test_utils = given.enable_test_utils,
@@ -97,7 +97,6 @@ pub const Settings = struct {
             .focus = self.focus,
             .back_forward_cache_size = self.back_forward_cache_size,
             .back_forward_cache_ttl_seconds = self.back_forward_cache_ttl_seconds,
-            .http_cache = self.http_cache,
             .preferences = self.preferences,
             .js_memory_limit = self.js_memory_limit,
             .enable_test_utils = self.enable_test_utils,
@@ -218,6 +217,9 @@ pub const ToBrowser = union(enum) {
     dialog_opening: TabId,
     dialog_closed: TabId,
 
+    /// Lines for the browser's own log: a console message, a navigation. Of a page of `tab`.
+    log: struct { tab: TabId, text: []const u8 },
+
     /// Its workers (worker_relay.WorkerEvent), each by a number that it has from here on.
     worker_created: struct { worker: u64, kind: WorkerKind, tab: TabId, frame: u64, parent: u64, url: []const u8, target_id: [32]u8 },
     worker_started: struct { worker: u64, url: []const u8, held: bool },
@@ -238,7 +240,7 @@ test "a configuration crosses whole" {
         .js_memory_limit = 123456789,
         .enable_automation = true,
     };
-    const start: Start = .{ .build = build_id, .token = 7, .context_id = @splat('A'), .settings = .of(&given) };
+    const start: Start = .{ .build = build_id, .token = 7, .context_id = @splat('A'), .tells_log = false, .settings = .of(&given) };
     const bytes = try ipc.wire.encode(arena, Start, start);
     const heard = try ipc.wire.decode(bytes, arena, Start);
     const config = heard.settings.config();

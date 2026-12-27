@@ -96,10 +96,6 @@ test "a page's process sets and reads its cookies in the browser's jar" {
     var from_partition = seen;
     from_partition.partition_key = partition;
     try expectHeader(&two.away, from_partition, "two=2; part=p");
-
-    // Clear-Site-Data: "cookies"
-    try testing.expectEqual(2, try cookiestore.clearSiteCookies(testing.allocator, &two.away, "https://www.example.com/", null));
-    try testing.expectEqual(1, two.jar.cookies.items.len);
 }
 
 const Told = struct {

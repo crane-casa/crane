@@ -11,6 +11,7 @@
 //! Spec: https://httpwg.org/http-extensions/draft-ietf-httpbis-layered-cookies.html
 
 const std = @import("std");
+const invariant = @import("invariant");
 const Cookie = @import("cookie.zig").Cookie;
 const jar_mod = @import("jar.zig");
 const CookieJar = jar_mod.CookieJar;
@@ -19,7 +20,6 @@ const domain_matching = @import("domain_matching.zig");
 const clock = @import("clock");
 const SourceScheme = @import("cookie.zig").SourceScheme;
 const PartitionKey = @import("cookie.zig").PartitionKey;
-const CookieChannel = @import("away.zig").CookieChannel;
 const isPotentiallyTrustworthyOrigin = @import("referrer_policy").determine_referrer.isPotentiallyTrustworthyOrigin;
 
 /// The user agent's cookie age limit: 400 days.
@@ -555,8 +555,9 @@ pub fn webdriverAssociatedCookies(jar: *CookieJar, url: []const u8, name: ?[]con
 ///
 /// Of the domains that match, a public suffix below `registered` is somebody else's site: amazonaws.com does not clear the cookies of what is on
 /// compute.amazonaws.com (Chromium's CookieDeletionInfo compares each cookie's own registered domain).
-pub fn clearSiteCookies(allocator: std.mem.Allocator, jar: *CookieJar, url: []const u8, partition: ?PartitionKey) CookieChannel.Error!usize {
-    if (jar.away) |away| return away.clearSite(allocator, url, partition);
+pub fn clearSiteCookies(allocator: std.mem.Allocator, jar: *CookieJar, url: []const u8, partition: ?PartitionKey) std.mem.Allocator.Error!usize {
+    // A response's header is read where the cookies are.
+    invariant.assert(jar.away == null, @src());
     const parts = RequestUrl.of(url) orelse return 0;
     const domain = try domain_matching.siteDomain(allocator, parts.host);
     defer allocator.free(domain);

@@ -115,8 +115,6 @@ const FromPage = union(enum) {
         replaces_only: ?cookie_mod.SameSite,
         source: ?http_integration.CookieSource,
     },
-    /// "Clear cookies for origin": `Answer.cleared`.
-    clear_site: struct { url: []const u8, partition: ?Partition },
     /// Whether what changes is to be said (`Changed`). Not answered.
     hear: bool,
 };
@@ -126,7 +124,6 @@ const Answer = union(enum) {
     items: []const Item,
     stored: StoreResult,
     set: Set,
-    cleared: u64,
 
     const Item = struct { name: []const u8, value: []const u8 };
     const Set = enum { done, no_such_value, no_such_domain, no_such_path, not_secure };
@@ -269,16 +266,6 @@ pub const CookieChannel = struct {
         };
     }
 
-    /// http_integration.clearSiteCookies.
-    pub fn clearSite(self: *CookieChannel, allocator: Allocator, url: []const u8, partition: ?PartitionKey) Error!usize {
-        var arena: std.heap.ArenaAllocator = .init(allocator);
-        defer arena.deinit();
-        return switch (try self.ask(.{ .clear_site = .{ .url = url, .partition = .of(partition) } }, arena.allocator())) {
-            .cleared => |count| std.math.cast(usize, count) orelse std.math.maxInt(usize),
-            else => error.BrowserGone,
-        };
-    }
-
     /// Whether a script of this process hears the jar (CookieJar.wantsChanges).
     pub fn hear(self: *CookieChannel, somebody: bool) void {
         _ = self.channel.tell(.cookies, FromPage, .{ .hear = somebody });
@@ -390,7 +377,6 @@ pub const CookieRelay = struct {
                 error.SecurityError => .not_secure,
                 else => |other| return other,
             } },
-            .clear_site => |c| return .{ .cleared = try http_integration.clearSiteCookies(arena, self.jar, c.url, Partition.keyOf(c.partition)) },
             .hear => unreachable,
         }
     }
