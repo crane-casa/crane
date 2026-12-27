@@ -4051,6 +4051,8 @@ pub const Builder = struct {
             } else none;
             if (into == none) {
                 tree.get(kids[i]).kind = .block;
+                // (What is in it was in an inline box until now.)
+                try self.fixupLevel(kids[i]);
                 continue;
             }
             gone[i] = true;
