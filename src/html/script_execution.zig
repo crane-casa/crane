@@ -3330,16 +3330,26 @@ fn responseEncoding(allocator: std.mem.Allocator, headers: *const fetch.internal
     return encoding;
 }
 
-/// The speculative parser's fetch of a classic script has its response, which
-/// `document` keeps in `entry` for the element's fetch: a large one's text is
-/// parsed by another thread from here on (script_parse.Ahead), as "create a
-/// classic script" would when the element comes. `fallback`: prepare step 23's
-/// encoding, by the attributes that the speculative parser read.
+/// The speculative parser's fetch of a classic script has its response, or a
+/// link's preload of one, which `document` keeps in `entry` for the element's
+/// fetch: a large one's text is parsed by another thread from here on
+/// (script_parse.Ahead), as "create a classic script" would when the element
+/// comes. `fallback`: prepare step 23's encoding, by the attributes that the
+/// speculative parser read, or the document's.
+///
+/// A page that preloads its scripts has all of them here at once, and its
+/// parser comes to each when the one before has run. Chrome and Firefox parse
+/// what a link preloads too (Blink's PreloadHelper::StartPreload fetches it
+/// with ScriptResource::kAllowStreaming; Gecko: ScriptLoader.cpp under
+/// dom.script_loader.external_scripts.speculate_link_preload.enabled); WebKit
+/// parses all scripts on the page's thread.
 pub fn parseAhead(document: *runtime.Instance, entry: *fetch.internal.document_resources.Entry, fallback: script_encodings.Encoding) void {
     const response = entry.response orelse return;
     if (response.response_type == .@"error" or response.status < 200 or response.status >= 300) return;
     // The element has come meanwhile, and its fetch has the response too; or the document has been parsed, and none comes.
     if (!script_parse.isPreloaded(document, entry)) return;
+    // What a link preloads stays for a script that has yet to be thought of. Its parse is not begun for that: nothing says when it is to go.
+    if ((interfaces.Document.get_readyState(document) catch return) != ._loading_) return;
     const bytes: []const u8 = if (response.body) |body| body.getBytes() else return;
     const allocator = document.ctx.allocator;
     const encoding = responseEncoding(allocator, &response.header_list, fallback) catch return;

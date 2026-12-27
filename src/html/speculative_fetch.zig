@@ -234,7 +234,9 @@ pub const Speculation = struct {
         if (!resources.beginSpeculativeFetch(url, request)) return;
         request.speculative_preload = true;
         const client = try Detached.create(allocator, document.ctx);
-        const encoding: ?script_encodings.Encoding = if (found.kind == .classic_script) request.no_cors_javascript_fallback_encoding else null;
+        // A classic script, or what a link preloads for one: that link's element takes this over, with the entry.
+        const is_script = found.kind == .classic_script or found.kind == .preload and found.destination == .script;
+        const encoding: ?script_encodings.Encoding = if (is_script) request.no_cors_javascript_fallback_encoding else null;
         // The fetch owns the request from here, even when it fails to start.
         request_owned = false;
         const started = AsyncFetch.start(allocator, request, .{}, dom.agent_fetches.of(document.ctx), client.client()) catch |err| {
