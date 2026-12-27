@@ -434,7 +434,7 @@ pub const Style = struct {
             // (`-webkit-center` and its like, which `align` says, have the blocks in there too.)
             out.aligns_blocks = std.mem.startsWith(u8, value, "-webkit-");
             out.text_align = try keyword(LayoutStyle.TextAlign, if (out.aligns_blocks) value["-webkit-".len..] else value);
-        } else if (eql(u8, name, "font-size")) out.font_size = try pixels(value) else if (eql(u8, name, "line-height")) {
+        } else if (eql(u8, name, "text-indent")) out.text_indent = try length(value) else if (eql(u8, name, "font-size")) out.font_size = try pixels(value) else if (eql(u8, name, "line-height")) {
             out.line_height = if (std.mem.endsWith(u8, value, "px")) .{ .kind = .length, .value = try pixels(value) } else .{ .kind = .number, .value = try std.fmt.parseFloat(f64, value) };
         } else if (eql(u8, name, "white-space")) {
             if (eql(u8, value, "nowrap")) out.text_wrap_mode = .nowrap else if (eql(u8, value, "pre")) {
