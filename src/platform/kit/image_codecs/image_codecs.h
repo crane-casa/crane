@@ -10,14 +10,16 @@ struct crane_jpeg *crane_jpeg_open(const unsigned char *, size_t, uint32_t *, ui
  * row would fill is left as it was where the data ends before it. */
 int crane_jpeg_decode(struct crane_jpeg *, unsigned char *, uint32_t *);
 unsigned char crane_jpeg_orientation(struct crane_jpeg *);
-/* What a picture's one scan needs of its header, whose memory is the
- * decoder's (jpeg_scan.zig `Plan`, which says what each is). */
+/* What a picture's scans need of its header, whose memory is the decoder's
+ * (jpeg_scan.zig `Plan`, which says what each is). */
 struct crane_jpeg_huffman { const unsigned char *lengths, *symbols; };
 struct crane_jpeg_plan {
     const unsigned char *data;
     size_t length;
     uint32_t width, height, restart_interval, components, across, down;
-    struct { const uint16_t *table; struct crane_jpeg_huffman dc, ac; } parts[3];
+    uint32_t is_progressive, scan_components, scan_parts[3], scan_first, scan_last, scan_high, scan_low;
+    struct { const uint16_t *table; uint32_t id, dc, ac; } parts[3];
+    struct crane_jpeg_huffman dc[4], ac[4];
     const struct crane_jpeg_kernels *kernels;
 };
 /* 0 for a picture that jpeg_scan.zig does not read. */

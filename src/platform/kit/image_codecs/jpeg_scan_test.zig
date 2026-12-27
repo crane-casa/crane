@@ -24,20 +24,23 @@ fn Codes(comptime count: usize) type {
             var self: @This() = .{ .symbols = symbols };
             random.shuffle(u8, &self.symbols);
             var left: u32 = 0xffff;
-            var chosen: [count]u5 = undefined;
-            for (&chosen, 0..) |*bits, i| {
+            for (0..count) |i| {
                 const most = left - @as(u32, @intCast(count - 1 - i));
                 const fewest = 16 - std.math.log2_int(u32, most);
-                bits.* = @intCast(@max(fewest, random.intRangeAtMost(u32, 2, 16)));
-                left -= @as(u32, 1) << @intCast(16 - @as(u32, bits.*));
-            }
-            std.mem.sort(u5, &chosen, {}, std.sort.asc(u5));
-            var next: u32 = 0;
-            for (chosen, self.symbols, 0..) |bits, symbol, i| {
-                if (i > 0) next = (next + 1) << @intCast(bits - chosen[i - 1]);
+                const bits = @max(fewest, random.intRangeAtMost(u32, 2, 16));
                 self.lengths[bits] += 1;
-                self.code[symbol] = @intCast(next);
-                self.bits[symbol] = bits;
+                left -= @as(u32, 1) << @intCast(16 - bits);
+            }
+            var next: u32 = 0;
+            var at: usize = 0;
+            for (1..17) |bits| {
+                next <<= 1;
+                for (self.symbols[at..][0..self.lengths[bits]]) |symbol| {
+                    self.code[symbol] = @intCast(next);
+                    self.bits[symbol] = @intCast(bits);
+                    next += 1;
+                }
+                at += self.lengths[bits];
             }
             return self;
         }
@@ -73,12 +76,11 @@ const Writer = struct {
     }
 };
 
+/// Every symbol that an AC number can have, and those that end blocks: one block (0x00), and of a picture in many scans up to 2^15.
 const ac_symbols = symbols: {
-    var all: [162]u8 = undefined;
-    all[0] = 0x00;
-    all[1] = 0xf0;
-    var n: usize = 2;
-    for (0..16) |run| for (1..11) |size| {
+    var all: [176]u8 = undefined;
+    var n: usize = 0;
+    for (0..16) |run| for (0..11) |size| {
         all[n] = run << 4 | size;
         n += 1;
     };
@@ -92,8 +94,218 @@ fn segment(out: *std.ArrayList(u8), marker: u8, parts: []const []const u8) !void
     for (parts) |part| try out.appendSlice(testing.allocator, part);
 }
 
-/// A file, and where its scan begins.
+/// One component's blocks, their numbers in a file's order.
+const Part = struct {
+    /// Blocks of a unit.
+    across: usize,
+    down: usize,
+    /// In a row, with those that only fill a unit; and its own, across and down.
+    stride: usize,
+    own: [2]usize,
+    blocks: [][64]i16,
+};
+
+/// A file that is being written, and what it is of.
+const Maker = struct {
+    random: Random,
+    out: *std.ArrayList(u8),
+    components: u8,
+    units: [2]usize,
+    parts: [3]Part,
+    interval: u8,
+    dc: [2]Codes(12) = undefined,
+    ac: [2]Codes(ac_symbols.len) = undefined,
+    writer: Writer,
+
+    fn codes(self: *Maker, which: usize) !void {
+        self.dc[which] = .any(self.random, .{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 });
+        self.ac[which] = .any(self.random, ac_symbols);
+        try segment(self.out, 0xc4, &.{ &.{@intCast(which)}, self.dc[which].lengths[1..], &self.dc[which].symbols, &.{@intCast(0x10 | which)}, self.ac[which].lengths[1..], &self.ac[which].symbols });
+    }
+
+    fn begin(self: *Maker, components: []const u8, range: [2]u8, high: u8, low: u8) !void {
+        var own: [6]u8 = undefined;
+        for (components, 0..) |place, i| own[2 * i ..][0..2].* = .{ place + 1, if (place == 0) 0x00 else 0x11 };
+        try segment(self.out, 0xda, &.{ &.{@intCast(components.len)}, own[0 .. 2 * components.len], &range, &.{high << 4 | low} });
+        self.writer = .{ .out = self.out };
+    }
+
+    /// Whether a marker stands before unit `i` of a scan.
+    fn restarts(self: *Maker, i: usize) !bool {
+        if (self.interval == 0 or i == 0 or i % self.interval != 0) return false;
+        try self.writer.end();
+        self.writer = .{ .out = self.out };
+        try self.out.appendSlice(testing.allocator, &.{ 0xff, 0xd0 + @as(u8, @intCast((i / self.interval - 1) & 7)) });
+        return true;
+    }
+
+    /// All numbers in one scan (F.1).
+    fn one(self: *Maker) !void {
+        try self.begin(([_]u8{ 0, 1, 2 })[0..self.components], .{ 0, 63 }, 0, 0);
+        var last: [3]i32 = @splat(0);
+        for (0..self.units[0] * self.units[1]) |i| {
+            if (try self.restarts(i)) last = @splat(0);
+            for (self.parts[0..self.components], last[0..self.components], 0..) |*part, *before, place| {
+                const which: usize = @intFromBool(place > 0);
+                for (0..part.down) |y| for (0..part.across) |x| {
+                    const own = &part.blocks[(i / self.units[0] * part.down + y) * part.stride + i % self.units[0] * part.across + x];
+                    try self.writer.number(&self.dc[which], 0, own[0] - before.*);
+                    before.* = own[0];
+                    var zeros: u8 = 0;
+                    for (own[1..]) |value| {
+                        if (value == 0) {
+                            zeros += 1;
+                            continue;
+                        }
+                        while (zeros > 15) : (zeros -= 16) try self.symbol(which, 0xf0);
+                        try self.writer.number(&self.ac[which], zeros, value);
+                        zeros = 0;
+                    }
+                    if (zeros > 0) try self.symbol(which, 0);
+                };
+            }
+        }
+        try self.writer.end();
+    }
+
+    fn symbol(self: *Maker, which: usize, of: u8) !void {
+        try self.writer.put(self.ac[which].code[of], self.ac[which].bits[of]);
+    }
+
+    /// The first numbers, their bits from `low` on; or bit `low` of them alone (G.1.2.1).
+    fn firsts(self: *Maker, components: []const u8, high: u8, low: u4) !void {
+        try self.begin(components, .{ 0, 0 }, high, low);
+        const alone = components.len == 1;
+        const units = if (alone) self.parts[components[0]].own else self.units;
+        var last: [3]i32 = @splat(0);
+        for (0..units[0] * units[1]) |i| {
+            if (try self.restarts(i)) last = @splat(0);
+            for (components) |place| {
+                const part = &self.parts[place];
+                const wide = if (alone) 1 else part.across;
+                const tall = if (alone) 1 else part.down;
+                for (0..tall) |y| for (0..wide) |x| {
+                    const value = @as(i32, part.blocks[(i / units[0] * tall + y) * part.stride + i % units[0] * wide + x][0]) >> low;
+                    if (high == 0) {
+                        try self.writer.number(&self.dc[@intFromBool(place > 0)], 0, value - last[place]);
+                        last[place] = value;
+                    } else try self.writer.put(@intCast(value & 1), 1);
+                };
+            }
+        }
+        try self.writer.end();
+    }
+
+    /// So many blocks end where they are, and what those had still to say of numbers that were there.
+    const Run = struct { blocks: u32 = 0, corrections: std.ArrayList(u1) = .empty };
+
+    fn endRun(self: *Maker, which: usize, run: *Run) !void {
+        if (run.blocks == 0) return;
+        const size = std.math.log2_int(u32, run.blocks);
+        try self.symbol(which, @as(u8, size) << 4);
+        try self.writer.put(run.blocks - (@as(u32, 1) << size), size);
+        for (run.corrections.items) |bit| try self.writer.put(bit, 1);
+        run.corrections.clearRetainingCapacity();
+        run.blocks = 0;
+    }
+
+    /// Numbers `from` to `to` of one component, their bits from `low` on; or bit `low` of them alone, and those that begin with it (G.1.2.2, G.1.2.3).
+    fn others(self: *Maker, place: u8, from: u8, to: u8, high: u8, low: u4) !void {
+        try self.begin(&.{place}, .{ from, to }, high, low);
+        const part = &self.parts[place];
+        const which: usize = @intFromBool(place > 0);
+        var run: Run = .{};
+        defer run.corrections.deinit(testing.allocator);
+        var own_corrections: std.ArrayList(u1) = .empty;
+        defer own_corrections.deinit(testing.allocator);
+        for (0..part.own[0] * part.own[1]) |i| {
+            if (self.interval != 0 and i != 0 and i % self.interval == 0) try self.endRun(which, &run);
+            _ = try self.restarts(i);
+            const block = &part.blocks[i / part.own[0] * part.stride + i % part.own[0]];
+            // The last one that is new.
+            var end: usize = 0;
+            for (from..@as(usize, to) + 1) |k| if (@abs(block[k]) >> low != 0 and (high == 0 or @abs(block[k]) >> low == 1)) {
+                end = k;
+            };
+            var zeros: u8 = 0;
+            for (from..@as(usize, to) + 1) |k| {
+                const size = @abs(block[k]) >> low;
+                if (size == 0) {
+                    zeros += 1;
+                    continue;
+                }
+                while (zeros > 15 and k <= end) : (zeros -= 16) {
+                    try self.endRun(which, &run);
+                    try self.symbol(which, 0xf0);
+                    for (own_corrections.items) |bit| try self.writer.put(bit, 1);
+                    own_corrections.clearRetainingCapacity();
+                }
+                if (high != 0 and size > 1) {
+                    try own_corrections.append(testing.allocator, @intCast(size & 1));
+                    continue;
+                }
+                try self.endRun(which, &run);
+                try self.writer.number(&self.ac[which], zeros, if (block[k] < 0) -@as(i32, size) else size);
+                for (own_corrections.items) |bit| try self.writer.put(bit, 1);
+                own_corrections.clearRetainingCapacity();
+                zeros = 0;
+            }
+            if (zeros > 0 or own_corrections.items.len > 0) {
+                run.blocks += 1;
+                try run.corrections.appendSlice(testing.allocator, own_corrections.items);
+                own_corrections.clearRetainingCapacity();
+                // (No more than the largest of the symbols can say here, and now and then before.)
+                if (run.blocks == 0x7fff or self.random.uintLessThan(u8, 40) == 0) try self.endRun(which, &run);
+            }
+        }
+        try self.endRun(which, &run);
+        try self.writer.end();
+    }
+
+    /// The same in many scans: any that there can be.
+    fn many(self: *Maker) !void {
+        const random = self.random;
+        const all = ([_]u8{ 0, 1, 2 })[0..self.components];
+        var low = random.uintAtMost(u4, 2);
+        if (random.boolean() or all.len == 1) try self.firsts(all, 0, low) else {
+            try self.firsts(all[0..1], 0, low);
+            try self.firsts(all[1..], 0, low);
+        }
+        while (low > 0) : (low -= 1) {
+            try self.between();
+            try self.firsts(all, low, low - 1);
+        }
+        for (all) |place| {
+            const cut = random.intRangeAtMost(u8, 1, 63);
+            for ([2][2]u8{ .{ 1, cut }, .{ cut + 1, 63 } }) |range| {
+                if (range[0] > range[1]) continue;
+                try self.between();
+                low = random.uintAtMost(u4, 3);
+                try self.others(place, range[0], range[1], 0, low);
+                while (low > 0) : (low -= 1) {
+                    try self.between();
+                    try self.others(place, range[0], range[1], low, low - 1);
+                }
+            }
+        }
+    }
+
+    /// What may stand between two scans.
+    fn between(self: *Maker) !void {
+        if (self.random.uintLessThan(u8, 4) == 0) try segment(self.out, 0xfe, &.{"a comment"});
+        if (self.random.uintLessThan(u8, 4) == 0) try self.codes(self.random.uintLessThan(usize, if (self.components == 1) 1 else 2));
+        if (self.random.uintLessThan(u8, 8) == 0) {
+            self.interval = self.random.uintAtMost(u8, 9);
+            try segment(self.out, 0xdd, &.{&.{ 0, self.interval }});
+        }
+    }
+};
+
+/// A file, and where its first scan begins.
 fn anyFile(random: Random, out: *std.ArrayList(u8)) !usize {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
     const components: u8 = if (random.uintLessThan(u8, 4) == 0) 1 else 3;
     const across = random.intRangeAtMost(u8, 1, 2);
     const down = random.intRangeAtMost(u8, 1, across);
@@ -101,6 +313,7 @@ fn anyFile(random: Random, out: *std.ArrayList(u8)) !usize {
     const longest: u8 = if (random.uintLessThan(u8, 8) == 0) 255 else 80;
     const width = random.intRangeAtMost(u8, 5, longest);
     const height = random.intRangeAtMost(u8, 1, longest);
+    const is_progressive = random.boolean();
     try out.appendSlice(testing.allocator, &.{ 0xff, 0xd8 });
     for (0..2) |i| {
         var table: [64]u8 = undefined;
@@ -109,54 +322,32 @@ fn anyFile(random: Random, out: *std.ArrayList(u8)) !usize {
         try segment(out, 0xdb, &.{ &.{@intCast(i)}, &table });
     }
     const factors = if (components == 1) 0x11 else across << 4 | down;
-    try segment(out, 0xc0, &.{ &.{ 8, 0, height, 0, width, components }, ([_]u8{ 1, factors, 0, 2, 0x11, 1, 3, 0x11, 1 })[0 .. 3 * @as(usize, components)] });
-    var dc: [2]Codes(12) = undefined;
-    var ac: [2]Codes(162) = undefined;
-    for (&dc, &ac, 0..) |*of_dc, *of_ac, i| {
-        of_dc.* = .any(random, .{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 });
-        of_ac.* = .any(random, ac_symbols);
-        try segment(out, 0xc4, &.{ &.{@intCast(i)}, of_dc.lengths[1..], &of_dc.symbols });
-        try segment(out, 0xc4, &.{ &.{@intCast(0x10 | i)}, of_ac.lengths[1..], &of_ac.symbols });
-    }
-    const interval = if (random.boolean()) 0 else random.intRangeAtMost(u8, 1, 9);
-    if (interval != 0) try segment(out, 0xdd, &.{&.{ 0, interval }});
-    try segment(out, 0xda, &.{ &.{components}, ([_]u8{ 1, 0x00, 2, 0x11, 3, 0x11 })[0 .. 2 * @as(usize, components)], &.{ 0, 63, 0 } });
-    const begin = out.items.len;
+    try segment(out, if (is_progressive) 0xc2 else 0xc0, &.{ &.{ 8, 0, height, 0, width, components }, ([_]u8{ 1, factors, 0, 2, 0x11, 1, 3, 0x11, 1 })[0 .. 3 * @as(usize, components)] });
 
-    const unit: [2]usize = if (components == 1) .{ 8, 8 } else .{ @as(usize, across) * 8, @as(usize, down) * 8 };
-    const units = ((width + unit[0] - 1) / unit[0]) * ((height + unit[1] - 1) / unit[1]);
+    const unit: [2]usize = if (components == 1) .{ 1, 1 } else .{ across, down };
+    var maker: Maker = .{ .random = random, .out = out, .components = components, .units = .{ (width + 8 * unit[0] - 1) / (8 * unit[0]), (height + 8 * unit[1] - 1) / (8 * unit[1]) }, .parts = undefined, .interval = 0, .writer = undefined };
+    for (0..if (components == 1) 1 else 2) |which| try maker.codes(which);
+    if (random.boolean()) {
+        maker.interval = random.intRangeAtMost(u8, 1, 9);
+        try segment(out, 0xdd, &.{&.{ 0, maker.interval }});
+    }
     const most = ([_]usize{ 0, 2, 8, 63 })[random.uintLessThan(usize, 4)];
-    var writer: Writer = .{ .out = out };
-    var last: [3]i32 = @splat(0);
-    for (0..units) |i| {
-        if (interval != 0 and i > 0 and i % interval == 0) {
-            try writer.end();
-            try out.appendSlice(testing.allocator, &.{ 0xff, 0xd0 + @as(u8, @intCast((i / interval - 1) & 7)) });
-            last = @splat(0);
-        }
-        for (0..components) |component| {
-            const blocks: usize = if (component == 0 and components == 3) @as(usize, across) * down else 1;
-            for (0..blocks) |_| {
-                const which: usize = @intFromBool(component > 0);
-                const level = random.intRangeAtMost(i32, -1000, 1000);
-                try writer.number(&dc[which], 0, level - last[component]);
-                last[component] = level;
-                const numbers = random.uintAtMost(usize, most);
-                var k: usize = 1;
-                for (0..numbers) |_| {
-                    if (k > 63) break;
-                    var zeros = if (most == 63) 0 else random.uintAtMost(usize, @min(40, 63 - k));
-                    k += zeros + 1;
-                    while (zeros > 15) : (zeros -= 16) try writer.put(ac[which].code[0xf0], ac[which].bits[0xf0]);
-                    const largest: i32 = if (random.uintLessThan(u8, 8) == 0) 1023 else 6;
-                    const value = random.intRangeAtMost(i32, 1, largest);
-                    try writer.number(&ac[which], @intCast(zeros), if (random.boolean()) value else -value);
-                }
-                if (k <= 63) try writer.put(ac[which].code[0], ac[which].bits[0]);
+    for (maker.parts[0..components], 0..) |*part, i| {
+        const own: [2]usize = if (i == 0) unit else .{ 1, 1 };
+        const shown: [2]usize = if (i == 0) .{ width, height } else .{ (width + unit[0] - 1) / unit[0], (height + unit[1] - 1) / unit[1] };
+        const stride = maker.units[0] * own[0];
+        part.* = .{ .across = own[0], .down = own[1], .stride = stride, .own = .{ (shown[0] + 7) / 8, (shown[1] + 7) / 8 }, .blocks = try arena.alloc([64]i16, stride * maker.units[1] * own[1]) };
+        for (part.blocks) |*block| {
+            block.* = @splat(0);
+            block[0] = random.intRangeAtMost(i16, -1000, 1000);
+            for (0..random.uintAtMost(usize, most)) |_| {
+                const largest: i16 = if (random.uintLessThan(u8, 8) == 0) 1023 else 6;
+                block[if (random.boolean()) random.intRangeAtMost(usize, 1, 63) else random.intRangeAtMost(usize, 1, 9)] = random.intRangeAtMost(i16, -largest, largest);
             }
         }
     }
-    try writer.end();
+    const begin = out.items.len;
+    if (is_progressive) try maker.many() else try maker.one();
     try out.appendSlice(testing.allocator, &.{ 0xff, 0xd9 });
     return begin;
 }
@@ -166,12 +357,14 @@ fn damage(random: Random, file: *std.ArrayList(u8), begin: usize) !void {
     if (file.items.len < 2) return;
     const from = if (random.uintLessThan(u8, 4) == 0 or begin >= file.items.len) 0 else begin;
     const at = random.intRangeLessThan(usize, from, file.items.len);
-    switch (random.uintLessThan(u8, 6)) {
+    switch (random.uintLessThan(u8, 7)) {
         0 => file.items[at] = random.int(u8),
         1 => file.items[at] ^= @as(u8, 1) << random.int(u3),
         2 => file.items[at] = 0xff,
-        3 => _ = file.orderedRemove(at),
-        4 => try file.insert(testing.allocator, at, random.int(u8)),
+        // (Two such are the largest length that there is, and more than what follows.)
+        3 => @memset(file.items[at..][0..@min(2, file.items.len - at)], 0xff),
+        4 => _ = file.orderedRemove(at),
+        5 => try file.insert(testing.allocator, at, random.int(u8)),
         else => file.shrinkRetainingCapacity(@max(at, 1)),
     }
 }

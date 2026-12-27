@@ -17,8 +17,8 @@ unmodified; this directory contains only Crane's adapters and licence texts.
 This software is based in part on the work of the Independent JPEG Group.
 
 A JPEG's header is libjpeg-turbo's on every target. The picture itself, where it
-is of the kind that nearly every one is - 8 bits, Huffman coded, in one scan - is
-read by Crane's own code (`jpeg_scan.zig`), which gives up at the first thing in a
+is of the kind that nearly every one is - 8 bits, Huffman coded, in one scan or
+in many - is read by Crane's own code (`jpeg_scan.zig`), which gives up at the first thing in a
 file that an encoder does not write; then, and for every other kind, the library
 reads it.
 

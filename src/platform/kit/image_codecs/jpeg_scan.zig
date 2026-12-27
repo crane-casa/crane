@@ -1,7 +1,8 @@
 //! The pictures that nearly every JPEG is, read in one go: of brightness alone
-//! or with two colours, 8 bits to a sample, Huffman coded (ITU-T T.81, F.2.2)
-//! in one scan, a colour's sample for one, two or four of the picture's pixels.
-//! libjpeg-turbo has read the header (jpeg.c), and does every other picture.
+//! or with two colours, 8 bits to a sample, Huffman coded, in one scan (ITU-T
+//! T.81, F.2.2) or in many (G), a colour's sample for one, two or four of the
+//! picture's pixels. libjpeg-turbo has read the header (jpeg.c), and does every
+//! other picture.
 //!
 //! IT SAYS NO RATHER THAN GUESS. Where the numbers of a file are not as an
 //! encoder writes them - a code that is none, a block with too many numbers, a
@@ -35,18 +36,33 @@ pub const Plan = extern struct {
     /// Samples of brightness for one of a colour: 1 x 1, 2 x 1 or 2 x 2.
     across: u32,
     down: u32,
+    /// The picture is in many scans, each with more of its numbers (T.81, G), and this is of the first: how many components it is of, and which; from which number to
+    /// which; down to which bit those before it went, and it goes.
+    is_progressive: u32,
+    scan_components: u32,
+    scan_parts: [3]u32,
+    scan_first: u32,
+    scan_last: u32,
+    scan_high: u32,
+    scan_low: u32,
     parts: [3]Part,
+    /// By the numbers that a scan has for them. Of a picture in one scan those are there that it needs.
+    dc: [4]Huffman,
+    ac: [4]Huffman,
     kernels: *const Kernels,
 
     const Part = extern struct {
         /// How much each number of a block counts, by rows.
         table: *const [64]u16,
-        dc: Huffman,
-        ac: Huffman,
+        /// What the file calls the component.
+        id: u32,
+        /// Its codes' numbers in the first scan.
+        dc: u32,
+        ac: u32,
     };
 
-    /// How many codes there are of each length (from the second on), and what each says.
-    const Huffman = extern struct { lengths: *const [17]u8, symbols: *const [256]u8 };
+    /// How many codes there are of each length (from the second on), and what each says. Null: nothing was said of them yet.
+    const Huffman = extern struct { lengths: ?*const [17]u8, symbols: ?*const [256]u8 };
 };
 
 /// `struct crane_jpeg_kernels` (jpeg_kernels.h).
@@ -94,23 +110,28 @@ const Codes = struct {
         value: i16,
     };
 
-    /// More zeros than a block has: the rest of it.
+    /// More zeros than a block has: the rest of it. In a picture of many scans, and more by r than that: so are the next blocks, 2^r of them and as many as r more
+    /// bits say, this one among them (G.1.2.2).
     const the_rest = 128;
 
+    const Kind = enum { dc, ac, ac_of_many };
+
     /// jpeg_make_d_derived_tbl's checks: false for what is no table of codes.
-    fn init(self: *Codes, from: Plan.Huffman, comptime is_dc: bool) bool {
-        self.symbols = from.symbols;
+    fn init(self: *Codes, from: *const Plan.Huffman, comptime kind: Kind) bool {
+        const lengths = from.lengths orelse return false;
+        const symbols = from.symbols orelse return false;
+        self.symbols = symbols;
         @memset(&self.entries, .{ .bits = 0, .more = false, .zeros = 0, .value = 0 });
         var code: u32 = 0;
         var at: u32 = 0;
         for (1..17) |length| {
-            const count = from.lengths[length];
+            const count = lengths[length];
             self.offset[length] = @as(i32, @intCast(at)) - @as(i32, @intCast(code));
             // No code has ones alone.
             if (at + count > 256 or code + count >= @as(u32, 1) << @intCast(length)) return false;
-            for (from.symbols[at..][0..count]) |symbol| {
-                if (is_dc and symbol > 15) return false;
-                if (length <= look) self.enter(code, @intCast(length), symbol, is_dc);
+            for (symbols[at..][0..count]) |symbol| {
+                if (kind == .dc and symbol > 15) return false;
+                if (length <= look) self.enter(code, @intCast(length), symbol, kind);
                 code += 1;
             }
             at += count;
@@ -121,9 +142,9 @@ const Codes = struct {
     }
 
     /// One code of no more than `look` bits, and all that can follow it there.
-    fn enter(self: *Codes, code: u32, length: u5, symbol: u8, is_dc: bool) void {
+    fn enter(self: *Codes, code: u32, length: u5, symbol: u8, kind: Kind) void {
         const size: u5 = @intCast(symbol & 15);
-        const zeros = zerosOf(symbol, is_dc);
+        const zeros = zerosOf(symbol, kind);
         const rest: u5 = look - length;
         const all = self.entries[code << rest ..][0 .. @as(usize, 1) << rest];
         for (all, 0..) |*entry, next| entry.* = if (size > rest)
@@ -145,9 +166,10 @@ const Codes = struct {
         return null;
     }
 
-    fn zerosOf(symbol: u8, is_dc: bool) u8 {
-        if (is_dc) return 0;
-        return if (symbol & 15 == 0 and symbol != 0xf0) the_rest else symbol >> 4;
+    fn zerosOf(symbol: u8, kind: Kind) u8 {
+        if (kind == .dc) return 0;
+        if (symbol & 15 != 0 or symbol == 0xf0) return symbol >> 4;
+        return if (kind == .ac) the_rest else the_rest + (symbol >> 4);
     }
 };
 
@@ -246,8 +268,15 @@ const Bits = struct {
         self.count -%= bits;
     }
 
+    /// The next `n` bits, 32 at most, which there are.
+    fn take(self: *Bits, n: u6) callconv(hot) u32 {
+        const own: u32 = @intCast(self.buffer >> 1 >> (63 - n));
+        self.skip(n);
+        return own;
+    }
+
     /// The next symbol and its number: no more than 31 bits, which there are.
-    fn number(self: *Bits, codes: *const Codes, comptime is_dc: bool) callconv(hot) ?struct { u8, i16 } {
+    fn number(self: *Bits, codes: *const Codes, comptime kind: Codes.Kind) callconv(hot) ?struct { u8, i16 } {
         const entry = codes.entries[self.buffer >> (64 - Codes.look)];
         if (entry.bits != 0 and !entry.more) {
             self.skip(entry.bits);
@@ -265,7 +294,7 @@ const Bits = struct {
         const size: u5 = @intCast(symbol & 15);
         const value = extended(self.buffer, size);
         self.skip(size);
-        return .{ Codes.zerosOf(symbol, is_dc), value };
+        return .{ Codes.zerosOf(symbol, kind), value };
     }
 
     /// Whether what was read ends in the last byte before the marker. If so, the marker's own byte, behind which the next bits begin.
@@ -311,6 +340,7 @@ const Work = struct {
     planes: [3]Plane,
     dc: [3]Codes,
     ac: [3]Codes,
+    numbers: [64]i16 align(32),
     window: [Bits.window_size]u8,
 };
 
@@ -318,24 +348,17 @@ const Work = struct {
 pub fn decode(allocator: Allocator, plan: *const Plan, pixels: []u8) Allocator.Error!bool {
     const work = try allocator.create(Work);
     defer allocator.destroy(work);
+    work.numbers = @splat(0);
     const planes = work.planes[0..plan.components];
-    const units_across = (plan.width + 8 * plan.across - 1) / (8 * plan.across);
-    const units_down = (plan.height + 8 * plan.down - 1) / (8 * plan.down);
+    const units: [2]u32 = .{ (plan.width + 8 * plan.across - 1) / (8 * plan.across), (plan.height + 8 * plan.down - 1) / (8 * plan.down) };
     const color_width = (plan.width + plan.across - 1) / plan.across;
 
     var room: usize = 0;
     for (planes, 0..) |*plane, i| {
-        const part = &plan.parts[i];
-        // Both colours mostly have the same codes.
-        const has_own = i != 2 or !std.meta.eql(part.dc, plan.parts[1].dc) or !std.meta.eql(part.ac, plan.parts[1].ac);
-        const codes = if (has_own) i else 1;
-        if (has_own and (!work.dc[i].init(part.dc, true) or !work.ac[i].init(part.ac, false))) return false;
-        plane.dc = &work.dc[codes];
-        plane.ac = &work.ac[codes];
-        for (&plane.table, part.table) |*to, from| to.* = @bitCast(from);
+        for (&plane.table, plan.parts[i].table) |*to, from| to.* = @bitCast(from);
         plane.across = if (i == 0) plan.across else 1;
         plane.down = if (i == 0) plan.down else 1;
-        plane.stride = @as(usize, units_across) * plane.across * 8;
+        plane.stride = @as(usize, units[0]) * plane.across * 8;
         plane.last = 0;
         room += plane.stride * plane.down * 16;
     }
@@ -350,36 +373,66 @@ pub fn decode(allocator: Allocator, plan: *const Plan, pixels: []u8) Allocator.E
             row.* = plane.samples[(8 * i + y) * plane.stride ..].ptr;
         };
     }
-    var picture: Picture = .{ .plan = plan, .planes = planes, .color_width = color_width, .widened = .{ samples[given..][0..wide], samples[given + wide ..][0..wide] }, .pixels = pixels };
+    var picture: Picture = .{ .plan = plan, .planes = planes, .units = units, .color_width = color_width, .widened = .{ samples[given..][0..wide], samples[given + wide ..][0..wide] }, .pixels = pixels };
+    return if (plan.is_progressive != 0) decodeMany(allocator, work, &picture) else decodeOne(work, &picture);
+}
 
+/// Restart markers (T.81, E.2.4): after how many units the next one is, and which.
+const Restarts = struct {
+    interval: u32,
+    left: u32,
+    next: u8 = 0,
+
+    fn init(interval: u32) Restarts {
+        return .{ .interval = interval, .left = interval };
+    }
+
+    /// Before a unit. Null: the marker that has to be here is not; true: it was.
+    fn unit(self: *Restarts, bits: *Bits) ?bool {
+        if (self.interval == 0) return false;
+        if (self.left != 0) {
+            self.left -= 1;
+            return false;
+        }
+        if (bits.end() != 0xd0 + (self.next & 7)) return null;
+        self.next +%= 1;
+        self.left = self.interval - 1;
+        return true;
+    }
+};
+
+/// A picture in one scan: its rows are made as the units come.
+fn decodeOne(work: *Work, picture: *Picture) bool {
+    const plan = picture.plan;
+    const planes = picture.planes;
+    for (planes, plan.parts[0..planes.len], 0..) |*plane, *part, i| {
+        // Both colours mostly have the same codes.
+        const has_own = i != 2 or part.dc != plan.parts[1].dc or part.ac != plan.parts[1].ac;
+        const codes = if (has_own) i else 1;
+        if (has_own and (!work.dc[i].init(&plan.dc[part.dc], .dc) or !work.ac[i].init(&plan.ac[part.ac], .ac))) return false;
+        plane.dc = &work.dc[codes];
+        plane.ac = &work.ac[codes];
+    }
     var bits: Bits = .{ .data = plan.data[0..plan.length], .window = &work.window };
-    var numbers: [64]i16 align(32) = @splat(0);
-    var until_restart = plan.restart_interval;
-    var restarts: u8 = 0;
-    for (0..units_down) |unit_row| {
-        for (0..units_across) |unit| {
-            if (plan.restart_interval != 0) {
-                if (until_restart == 0) {
-                    if (bits.end() != 0xd0 + (restarts & 7)) return false;
-                    restarts +%= 1;
-                    until_restart = plan.restart_interval;
-                    for (planes) |*plane| plane.last = 0;
-                }
-                until_restart -= 1;
-            }
+    var restarts: Restarts = .init(plan.restart_interval);
+    for (0..picture.units[1]) |unit_row| {
+        for (0..picture.units[0]) |unit| {
+            if (restarts.unit(&bits) orelse return false) for (planes) |*plane| {
+                plane.last = 0;
+            };
             if (!bits.ready()) return false;
             var own = bits;
             for (planes) |*plane| {
                 for (0..plane.down) |y| {
                     const rows = &plane.rows[(unit_row & 1) * plane.down + y];
                     for (0..plane.across) |x| {
-                        if (!block(&own, plane, plan.kernels, &numbers, rows, @intCast((unit * plane.across + x) * 8))) return false;
+                        if (!block(&own, plane, plan.kernels, &work.numbers, rows, @intCast((unit * plane.across + x) * 8))) return false;
                     }
                 }
             }
             bits = own;
         }
-        picture.put(unit_row, unit_row + 1 == units_down);
+        picture.put(unit_row);
     }
     // The end of the picture, and nothing between (jpeg_finish_decompress warns of what is).
     return bits.end() == 0xd9;
@@ -388,14 +441,14 @@ pub fn decode(allocator: Allocator, plan: *const Plan, pixels: []u8) Allocator.E
 /// One block's samples in `rows` from `column` on. `numbers` are 0 before and after.
 fn block(bits: *Bits, plane: *Plane, kernels: *const Kernels, numbers: *align(32) [64]i16, rows: *const [8][*]u8, column: u32) callconv(hot) bool {
     if (bits.count < 32) bits.refill();
-    _, const difference = bits.number(plane.dc, true) orelse return false;
+    _, const difference = bits.number(plane.dc, .dc) orelse return false;
     // A damaged file's sum may leave its 32 bits, and the block has the lower 16.
     plane.last +%= difference;
     const first: i16 = @truncate(plane.last);
     var k: usize = 1;
     while (k < 64) {
         if (bits.count < 32) bits.refill();
-        const zeros, const value = bits.number(plane.ac, false) orelse return false;
+        const zeros, const value = bits.number(plane.ac, .ac) orelse return false;
         k += zeros;
         if (k > 63) {
             if (zeros != Codes.the_rest) return false;
@@ -420,22 +473,375 @@ fn flat(first: i16, rows: *const [8][*]u8, column: u32) callconv(hot) void {
     for (rows) |row| row[column..][0..8].* = @bitCast(@as(u64, sample) * 0x0101_0101_0101_0101);
 }
 
+// ----------------------------------------------------------------------------
+// Many scans (T.81, G): the numbers of all blocks are there at once, and each
+// scan has some of them, or one more bit of some. jdphuff.c goes through them
+// one by one; here every block also says in 64 bits which of its numbers are
+// something (`Stored.set`), so that a scan with one bit more goes from one of
+// those to the next, and over what is nothing in one step.
+
+/// The numbers of one component.
+const Stored = struct {
+    /// Blocks in a row, those of whole units; and how many of them, and of the rows, are the component's own: a scan of it alone has no others.
+    stride: usize,
+    own: [2]usize,
+    /// By rows, as the transform wants them.
+    numbers: [][64]i16,
+    /// Bit k: number k, in a file's order, is something. The first one's is never set.
+    set: []u64,
+    /// Down to which bit each number is known. -1: nothing is.
+    known: [64]i8,
+
+    /// Bits `from` to `to` of `set`, both of them too.
+    fn between(from: u32, to: u32) callconv(hot) u64 {
+        return (@as(u64, std.math.maxInt(u64)) >> @intCast(63 - to)) & (@as(u64, std.math.maxInt(u64)) << @intCast(from));
+    }
+};
+
+/// What a scan says before its data (B.2.3).
+const Scan = struct {
+    /// Which components, by their places.
+    parts: []const u8,
+    first: u32,
+    last: u32,
+    /// Down to which bit the scans before it went, and it goes.
+    high: u4,
+    low: u4,
+};
+
+/// A picture in many scans.
+fn decodeMany(allocator: Allocator, work: *Work, picture: *Picture) Allocator.Error!bool {
+    const plan = picture.plan;
+    const planes = picture.planes;
+    var blocks: usize = 0;
+    for (planes) |*plane| blocks += @as(usize, picture.units[0]) * plane.across * picture.units[1] * plane.down;
+    // (Nothing is written into them before they are cleared, as the allocator's `alloc` would.)
+    const numbers = @as([*][64]i16, @ptrCast(@alignCast(allocator.rawAlloc(blocks * 128, .@"32", @returnAddress()) orelse return error.OutOfMemory)))[0..blocks];
+    defer allocator.rawFree(std.mem.sliceAsBytes(numbers), .@"32", @returnAddress());
+    @memset(std.mem.sliceAsBytes(numbers), 0);
+    const set = try allocator.alloc(u64, blocks);
+    defer allocator.free(set);
+    @memset(set, 0);
+    var parts: [3]Stored = undefined;
+    var given: usize = 0;
+    for (parts[0..planes.len], planes) |*part, *plane| {
+        const stride = @as(usize, picture.units[0]) * plane.across;
+        const count = stride * picture.units[1] * plane.down;
+        // Of a colour, half as many samples and as many blocks as those need.
+        const width = if (plane == &planes[0]) plan.width else picture.color_width;
+        const height = if (plane == &planes[0]) plan.height else (plan.height + plan.down - 1) / plan.down;
+        part.* = .{ .stride = stride, .own = .{ (width + 7) / 8, (height + 7) / 8 }, .numbers = numbers[given..][0..count], .set = set[given..][0..count], .known = @splat(-1) };
+        given += count;
+    }
+
+    var header: Header = .{ .plan = plan, .data = plan.data[0..plan.length], .restart_interval = plan.restart_interval, .dc = plan.dc, .ac = plan.ac };
+    for (&header.selectors, plan.parts) |*own, part| own.* = .{ part.dc, part.ac };
+    var scan = header.first();
+    var bits: Bits = .{ .data = header.data, .window = &work.window };
+    // The library gives up at the hundredth (jpeg.c `progress`).
+    for (0..99) |_| {
+        if (!isNext(&scan, parts[0..planes.len])) return false;
+        const is_done = if (scan.first != 0)
+            scanNumbers(work, &header, &bits, &scan, &parts[scan.parts[0]])
+        else
+            scanFirsts(work, &header, &bits, &scan, picture, parts[0..planes.len]);
+        if (!is_done) return false;
+        // Between two scans there may be other codes for the next.
+        const marker = bits.end() orelse return false;
+        if (marker == 0xd9) break;
+        scan = header.next(marker, &bits.at) orelse return false;
+    } else return false;
+    // Where some of it never came the library makes up for that (jdcoefct.c, "block smoothing").
+    for (parts[0..planes.len]) |*part| for (part.known) |bit| if (bit != 0) return false;
+
+    for (0..picture.units[1]) |unit_row| {
+        for (planes, parts[0..planes.len]) |*plane, *part| for (0..plane.down) |y| {
+            const rows = &plane.rows[(unit_row & 1) * plane.down + y];
+            const from = (unit_row * plane.down + y) * part.stride;
+            for (part.numbers[from..][0..part.stride], part.set[from..][0..part.stride], 0..) |*own, others, x| {
+                if (others == 0) flat(own[0] *% plane.table[0], rows, @intCast(x * 8)) else plan.kernels.transform(own, &plane.table, rows, @intCast(x * 8));
+            }
+        };
+        picture.put(unit_row);
+    }
+    return true;
+}
+
+/// Whether the scan goes on where those before it ended (start_pass_phuff_decoder, which only warns, or gives up).
+fn isNext(scan: *const Scan, parts: []Stored) bool {
+    if (scan.first > scan.last or scan.last > 63 or scan.low > 13) return false;
+    if (scan.first == 0 and scan.last != 0) return false;
+    if (scan.first != 0 and scan.parts.len != 1) return false;
+    if (scan.high != 0 and scan.low != scan.high - 1) return false;
+    for (scan.parts) |place| {
+        const known = &parts[place].known;
+        if (scan.first != 0 and known[0] < 0) return false;
+        for (known[scan.first .. scan.last + 1]) |*bit| {
+            if (@max(bit.*, 0) != scan.high) return false;
+            // (One that says again what is known.)
+            if (bit.* >= 0 and scan.high == 0) return false;
+            bit.* = scan.low;
+        }
+    }
+    return true;
+}
+
+/// The first numbers of blocks: of some components together in units, or of one, in rows of its own (G.1.2.1).
+fn scanFirsts(work: *Work, header: *const Header, bits: *Bits, scan: *const Scan, picture: *const Picture, parts: []Stored) bool {
+    const is_new = scan.high == 0;
+    if (is_new) for (scan.parts) |place| {
+        if (!work.dc[place].init(&header.dc[header.selectors[place][0]], .dc)) return false;
+    };
+    var last: [3]i32 = @splat(0);
+    var restarts: Restarts = .init(header.restart_interval);
+    const alone = if (scan.parts.len == 1) &parts[scan.parts[0]] else null;
+    const across = if (alone) |part| part.own[0] else picture.units[0];
+    const down = if (alone) |part| part.own[1] else picture.units[1];
+    for (0..down) |unit_row| for (0..across) |unit| {
+        if (restarts.unit(bits) orelse return false) last = @splat(0);
+        if (!bits.ready()) return false;
+        for (scan.parts) |place| {
+            const part = &parts[place];
+            const plane = &picture.planes[place];
+            const wide: usize = if (alone == null) plane.across else 1;
+            const high: usize = if (alone == null) plane.down else 1;
+            for (0..high) |y| for (part.numbers[(unit_row * high + y) * part.stride + unit * wide ..][0..wide]) |*own| {
+                if (bits.count < 32) bits.refill();
+                if (is_new) {
+                    _, const difference = bits.number(&work.dc[place], .dc) orelse return false;
+                    last[place] += difference;
+                    // (More than any picture has; the library counts on, or gives up.)
+                    if (@abs(last[place]) > 1 << 20) return false;
+                    own[0] = @truncate(last[place] << scan.low);
+                } else if (bits.take(1) != 0) own[0] |= @as(i16, 1) << scan.low;
+            };
+        }
+    };
+    return true;
+}
+
+/// Other numbers of one component's blocks, from `scan.first` to `scan.last`: new ones (G.1.2.2), or one more bit of those that are there and new ones of one bit (G.1.2.3).
+fn scanNumbers(work: *Work, header: *const Header, from: *Bits, scan: *const Scan, part: *Stored) bool {
+    const codes = &work.ac[0];
+    if (!codes.init(&header.ac[header.selectors[scan.parts[0]][1]], .ac_of_many)) return false;
+    var restarts: Restarts = .init(header.restart_interval);
+    // So many more blocks have nothing new.
+    var run: u32 = 0;
+    for (0..part.own[1]) |y| {
+        const numbers = part.numbers[y * part.stride ..][0..part.own[0]];
+        const set = part.set[y * part.stride ..][0..part.own[0]];
+        for (numbers, set) |*own, *some| {
+            if (restarts.unit(from) orelse return false) run = 0;
+            if (!from.ready()) return false;
+            var bits = from.*;
+            const is_good = if (scan.high == 0) newNumbers(&bits, codes, scan, &run, own, some) else betterNumbers(&bits, codes, scan, &run, own, some);
+            if (!is_good) return false;
+            from.* = bits;
+        }
+    }
+    return true;
+}
+
+/// How many blocks have nothing more, this one among them: `zeros` said so (`Codes.the_rest`).
+fn runOf(bits: *Bits, zeros: u8) callconv(hot) u32 {
+    const size: u6 = @intCast(zeros - Codes.the_rest);
+    if (bits.count < 32) bits.refill();
+    return (@as(u32, 1) << @intCast(size)) + bits.take(size);
+}
+
+fn newNumbers(bits: *Bits, codes: *const Codes, scan: *const Scan, run: *u32, own: *[64]i16, some: *u64) callconv(hot) bool {
+    if (run.* != 0) {
+        run.* -= 1;
+        return true;
+    }
+    var k = scan.first;
+    var set = some.*;
+    while (k <= scan.last) {
+        if (bits.count < 32) bits.refill();
+        const zeros, const value = bits.number(codes, .ac_of_many) orelse return false;
+        if (zeros >= Codes.the_rest) {
+            run.* = runOf(bits, zeros) - 1;
+            break;
+        }
+        k += zeros;
+        if (k > scan.last) return false;
+        const shifted = @as(i32, value) << scan.low;
+        // (Sixteen zeros are said with a number that is none.)
+        if (value != 0) {
+            own[places[k]] = std.math.cast(i16, shifted) orelse return false;
+            set |= @as(u64, 1) << @intCast(k);
+        }
+        k += 1;
+    }
+    some.* = set;
+    return true;
+}
+
+fn betterNumbers(bits: *Bits, codes: *const Codes, scan: *const Scan, run: *u32, own: *[64]i16, some: *u64) callconv(hot) bool {
+    const bit = @as(i16, 1) << scan.low;
+    var k = scan.first;
+    const set = some.*;
+    var added: u64 = 0;
+    if (run.* == 0) while (k <= scan.last) {
+        if (bits.count < 32) bits.refill();
+        const zeros, const value = bits.number(codes, .ac_of_many) orelse return false;
+        if (zeros >= Codes.the_rest) {
+            run.* = runOf(bits, zeros);
+            break;
+        }
+        // A new number is one bit, whose sign is the whole of what it says.
+        if (value < -1 or value > 1) return false;
+        // Where it goes: behind so many that are nothing. Those that are something on the way have a bit each.
+        var free = ~set & Stored.between(k, scan.last);
+        for (0..zeros) |_| free &= free -% 1;
+        const to: u32 = if (free != 0) @ctz(free) else scan.last + 1;
+        if (to > k) correct(bits, own, set & Stored.between(k, to - 1), bit);
+        k = to + 1;
+        if (value == 0) continue;
+        if (free == 0) return false;
+        own[places[to]] = value * bit;
+        added |= @as(u64, 1) << @intCast(to);
+    };
+    if (run.* != 0) {
+        if (k <= scan.last) correct(bits, own, set & Stored.between(k, scan.last), bit);
+        run.* -= 1;
+    }
+    some.* = set | added;
+    return true;
+}
+
+/// One bit for each of the numbers in `which`, the first one's first: whether it has `bit` too, away from 0.
+fn correct(bits: *Bits, own: *[64]i16, which: u64, bit: i16) callconv(hot) void {
+    var left = which;
+    while (left != 0) {
+        bits.refill();
+        // (Of 56 bits that there are.)
+        const count = @min(@popCount(left), 32);
+        var says: u32 = bits.take(@intCast(count)) << @intCast(32 - count);
+        for (0..count) |_| {
+            if (says >> 31 != 0) {
+                const number = &own[places[@ctz(left)]];
+                // (Not one that has it: a scan again, which the library lets be.)
+                if (number.* & bit == 0) number.* +%= if (number.* >= 0) bit else -bit;
+            }
+            says <<= 1;
+            left &= left - 1;
+        }
+    }
+}
+
+/// What stands between scans, and what each is of.
+const Header = struct {
+    plan: *const Plan,
+    data: []const u8,
+    restart_interval: u32,
+    dc: [4]Plan.Huffman,
+    ac: [4]Plan.Huffman,
+    /// Which codes each component has: DC, AC.
+    selectors: [3][2]u32 = undefined,
+    /// Codes that came between scans.
+    lengths: [8][17]u8 = undefined,
+    symbols: [8][256]u8 = undefined,
+    scan_parts: [3]u8 = undefined,
+
+    fn first(self: *Header) Scan {
+        const plan = self.plan;
+        for (self.scan_parts[0..plan.scan_components], plan.scan_parts[0..plan.scan_components]) |*to, from| to.* = @intCast(from);
+        return .{ .parts = self.scan_parts[0..plan.scan_components], .first = plan.scan_first, .last = plan.scan_last, .high = @intCast(plan.scan_high), .low = @intCast(plan.scan_low) };
+    }
+
+    /// The next scan, whose data begins at `at` then: `marker` stands before that now. Null: something is there that is not as it is written mostly.
+    fn next(self: *Header, given: u8, at: *usize) ?Scan {
+        var marker = given;
+        while (true) {
+            const rest = self.data[at.*..];
+            if (rest.len < 2) return null;
+            const length: usize = std.mem.readInt(u16, rest[0..2], .big);
+            if (length < 2 or length + 2 > rest.len) return null;
+            const own = rest[2..length];
+            switch (marker) {
+                0xc4 => if (!self.codes(own)) return null,
+                0xdd => {
+                    if (own.len != 2) return null;
+                    self.restart_interval = std.mem.readInt(u16, own[0..2], .big);
+                },
+                0xda => {
+                    at.* += length;
+                    return self.scanOf(own);
+                },
+                // A comment, and what an application says.
+                0xfe, 0xe0...0xef => {},
+                else => return null,
+            }
+            at.* += length;
+            if (rest[length] != 0xff) return null;
+            marker = rest[length + 1];
+            at.* += 2;
+        }
+    }
+
+    /// DHT (B.2.4.2).
+    fn codes(self: *Header, given: []const u8) bool {
+        var rest = given;
+        while (rest.len != 0) {
+            if (rest.len < 17) return false;
+            const class = rest[0] >> 4;
+            const which = rest[0] & 15;
+            if (class > 1 or which > 3) return false;
+            const place = class * 4 + which;
+            var count: usize = 0;
+            for (rest[1..17]) |some| count += some;
+            if (count > 256 or rest.len < 17 + count) return false;
+            self.lengths[place] = rest[0..17].*;
+            self.symbols[place] = @splat(0);
+            @memcpy(self.symbols[place][0..count], rest[17..][0..count]);
+            const own: Plan.Huffman = .{ .lengths = &self.lengths[place], .symbols = &self.symbols[place] };
+            if (class == 0) self.dc[which] = own else self.ac[which] = own;
+            rest = rest[17 + count ..];
+        }
+        return true;
+    }
+
+    /// SOS (B.2.3).
+    fn scanOf(self: *Header, own: []const u8) ?Scan {
+        if (own.len < 1) return null;
+        const count = own[0];
+        if (count < 1 or count > self.plan.components or own.len != 4 + 2 * @as(usize, count)) return null;
+        var before: ?u8 = null;
+        for (self.scan_parts[0..count], 0..) |*part, i| {
+            const id, const selectors = own[1 + 2 * i ..][0..2].*;
+            part.* = for (0..self.plan.components) |place| {
+                if (self.plan.parts[place].id == id) break @intCast(place);
+            } else return null;
+            // In the picture's own order, each once.
+            if (before) |other| if (part.* <= other) return null;
+            before = part.*;
+            if (selectors >> 4 > 3 or selectors & 15 > 3) return null;
+            self.selectors[part.*] = .{ selectors >> 4, selectors & 15 };
+        }
+        const range = own[1 + 2 * @as(usize, count) ..][0..3];
+        return .{ .parts = self.scan_parts[0..count], .first = range[0], .last = range[1], .high = @intCast(range[2] >> 4), .low = @intCast(range[2] & 15) };
+    }
+};
+
 const Picture = struct {
     plan: *const Plan,
-    planes: []const Plane,
+    planes: []Plane,
+    /// So many units across, and down.
+    units: [2]u32,
     color_width: u32,
     /// A row of each colour as wide as the picture.
     widened: [2][]u8,
     pixels: []u8,
 
     /// The rows that can be made once this row of units is there. A colour with one row for two of the picture's needs the next one for its last.
-    fn put(self: *Picture, unit_row: usize, is_last: bool) void {
+    fn put(self: *const Picture, unit_row: usize) void {
         const plan = self.plan;
         const width: usize = plan.width;
         const high = 8 * plan.down;
         const wait: usize = if (plan.down == 2) 1 else 0;
         const first = unit_row * high -| wait;
-        const end = if (is_last) plan.height else (unit_row + 1) * high - wait;
+        const end = if (unit_row + 1 == self.units[1]) plan.height else (unit_row + 1) * high - wait;
         for (first..end) |y| {
             const luma = self.planes[0].row(y)[0..width];
             const to = self.pixels[y * width * 4 ..][0 .. width * 4];
