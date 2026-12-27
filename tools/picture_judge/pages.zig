@@ -105,6 +105,9 @@ const groups = [_]Group{
         .{ "inside", "outline: 3px solid #00c; outline-offset: -15px" },
         .{ "dashed", "outline: 4px dashed #000" },
         .{ "round", "outline: 4px solid #090; border-radius: 30px" },
+        .{ "auto", "outline: auto" },
+        .{ "auto-color", "outline: auto #c00; border-radius: 20px" },
+        .{ "auto-offset", "outline: auto; outline-offset: 5px; border: 1px solid #888" },
     } },
     .{ .name = "shadow", .style = box ++ " #t { background: #fff }", .cases = &.{
         .{ "sharp", "box-shadow: 10px 10px #0008" },
@@ -320,6 +323,8 @@ const others = [_][2][]const u8{
     .{ "picture-drawn", "<img src=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><circle cx='5' cy='5' r='4' fill='red'/></svg>\" width=80> <img src=picture.png style='width: 80px; height: 80px; object-fit: contain; background: #eee'> <img src=picture.png style='border-radius: 50%; width: 80px; height: 80px; object-fit: cover'>" },
     .{ "dialog", "<p>what is behind it</p><dialog id=d style='border: 2px solid #333; padding: 20px'>In front</dialog><script>d.showModal()</script>" },
     .{ "popover", "<p>what is behind it</p><div popover id=d style='padding: 20px'>In front</div><script>d.showPopover()</script>" },
+    .{ "focus-field", "<input value=field autofocus> <input value=other>" },
+    .{ "focus-button", "<button id=b>Press me</button> <a href=#>a link</a><script>b.focus({ focusVisible: true })</script>" },
     .{ "ruby", "<p style='font-size: 24px'><ruby>base<rt>above</rt></ruby> and <sup>up</sup> <sub>down</sub> <mark>marked</mark> <kbd>key</kbd> <s>struck</s> <u>under</u></p>" },
     .{ "table-plain", "<table border=1 cellpadding=5><caption>A caption</caption><tr><th>Head<th>Two<tr><td>one<td>two<tr><td colspan=2 bgcolor=#ffc>both</table>" },
     .{ "list-definitions", "<dl><dt>Term<dd>What it is<dt>Another<dd>And that</dl><menu><li>a<li>b</menu>" },
