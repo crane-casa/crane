@@ -873,6 +873,8 @@ const Running = struct {
     /// no start timeout, lifecycle timeout or idle termination ends it
     /// meanwhile (`setDevToolsAttached`).
     devtools_attached: bool = false,
+    /// In a home: what came for it before `started`, oldest first.
+    waiting: std.ArrayListUnmanaged(Manager.ForWorker) = .empty,
 };
 
 pub const Manager = struct {
@@ -1092,7 +1094,9 @@ pub const Manager = struct {
             link.release();
             self.job_link = null;
         }
-        for (self.running.items) |entry| {
+        for (self.running.items) |*entry| {
+            for (entry.waiting.items) |what| self.refuse(entry.worker_id, what);
+            entry.waiting.deinit(self.allocator);
             const started = entry.started orelse continue;
             self.host.terminate(self, started);
             if (started.link) |link| link.join();
@@ -3500,7 +3504,9 @@ pub const Manager = struct {
         for (self.running.items, 0..) |entry, i| {
             if (entry.worker_id != worker_id) continue;
             if (entry.started) |started| self.host.let_go(self, started);
-            _ = self.running.swapRemove(i);
+            var gone = self.running.swapRemove(i);
+            for (gone.waiting.items) |what| self.refuse(worker_id, what);
+            gone.waiting.deinit(self.allocator);
             return;
         }
     }
@@ -3600,8 +3606,8 @@ pub const Manager = struct {
     // A home of a site's workers: what the browser's process has it do
     // ------------------------------------------------------------------
 
-    /// Run a service worker here (`Host.start`), on the job thread; what is said
-    /// to it before that has is kept.
+    /// Run a service worker here (`Host.start`), on the job thread; what is for it
+    /// before its thread is there is kept (`giveHere`).
     pub fn startHere(self: *Manager, start: *const away_messages.Start) Allocator.Error!void {
         const task = try self.allocator.create(HomeStart);
         errdefer self.allocator.destroy(task);
@@ -3672,42 +3678,47 @@ pub const Manager = struct {
         if (self.findRunning(worker_id)) |entry| self.terminateEntry(entry);
     }
 
-    /// `Host.dispatch`, here.
-    pub fn dispatchHere(self: *Manager, worker_id: u64, event: LifecycleEvent, op: u64) void {
+    /// What `Host` gives a service worker's thread, from the browser's process.
+    pub const ForWorker = union(enum) {
+        lifecycle: struct { event: LifecycleEvent, op: u64 },
+        message: struct { message: *WorkerMessage, generation: u64 },
+        fetch: struct { dispatch: *FetchDispatch, generation: u64 },
+        functional: struct { event: *FunctionalEvent, generation: u64 },
+    };
+
+    /// `what`, taken, is for the service worker `worker_id`, which runs here: its
+    /// thread's, at once or as soon as that is there. A worker that has ended has
+    /// nothing of it, and the browser's process hears so.
+    pub fn giveHere(self: *Manager, worker_id: u64, what: ForWorker) void {
         self.lock();
         defer self.unlock();
-        const started = if (self.findRunning(worker_id)) |entry| entry.started else null;
-        if (started) |its| return self.host.dispatch(self, its, event, op);
-        self.report(.{ .lifecycle_done = .{ .op = op, .failed = true } });
+        const entry = self.findRunning(worker_id) orelse return self.refuse(worker_id, what);
+        if (entry.started) |started| return self.give(started, worker_id, what);
+        entry.waiting.append(self.allocator, what) catch self.refuse(worker_id, what);
     }
 
-    /// `Host.post_message`, here. `message` is taken.
-    pub fn postHere(self: *Manager, worker_id: u64, message: *WorkerMessage, generation: u64) void {
-        self.lock();
-        defer self.unlock();
-        const started = if (self.findRunning(worker_id)) |entry| entry.started else null;
-        if (started) |its| return self.host.post_message(self, its, message, worker_id, generation);
-        message.destroy();
-        self.report(.{ .message_done = .{ .worker = worker_id, .generation = generation } });
+    fn give(self: *Manager, started: Started, worker_id: u64, what: ForWorker) void {
+        switch (what) {
+            .lifecycle => |its| self.host.dispatch(self, started, its.event, its.op),
+            .message => |its| self.host.post_message(self, started, its.message, worker_id, its.generation),
+            .fetch => |its| self.host.dispatch_fetch(self, started, its.dispatch, worker_id, its.generation),
+            .functional => |its| self.host.dispatch_functional(self, started, its.event, worker_id, its.generation),
+        }
     }
 
-    /// `Host.dispatch_fetch`, here. `dispatch` is taken.
-    pub fn fetchHere(self: *Manager, worker_id: u64, dispatch: *FetchDispatch, generation: u64) void {
-        self.lock();
-        defer self.unlock();
-        const started = if (self.findRunning(worker_id)) |entry| entry.started else null;
-        if (started) |its| return self.host.dispatch_fetch(self, its, dispatch, worker_id, generation);
-        dispatch.fail();
-        self.report(.{ .fetch_done = .{ .worker = worker_id, .generation = generation } });
-    }
-
-    /// `Host.dispatch_functional`, here. `event` is taken.
-    pub fn fireHere(self: *Manager, worker_id: u64, event: *FunctionalEvent, generation: u64) void {
-        self.lock();
-        defer self.unlock();
-        const started = if (self.findRunning(worker_id)) |entry| entry.started else null;
-        if (started) |its| return self.host.dispatch_functional(self, its, event, worker_id, generation);
-        dropFunctional(self, .{ .link = null }, event, worker_id, generation);
+    fn refuse(self: *Manager, worker_id: u64, what: ForWorker) void {
+        switch (what) {
+            .lifecycle => |its| self.report(.{ .lifecycle_done = .{ .op = its.op, .failed = true } }),
+            .message => |its| {
+                its.message.destroy();
+                self.report(.{ .message_done = .{ .worker = worker_id, .generation = its.generation } });
+            },
+            .fetch => |its| {
+                its.dispatch.fail();
+                self.report(.{ .fetch_done = .{ .worker = worker_id, .generation = its.generation } });
+            },
+            .functional => |its| dropFunctional(self, .{ .link = null }, its.event, worker_id, its.generation),
+        }
     }
 
     fn findRunning(self: *Manager, worker_id: u64) ?*Running {
@@ -3890,6 +3901,8 @@ pub const Manager = struct {
             return null;
         };
         entry.started = started;
+        for (entry.waiting.items) |what| self.give(started, worker_id, what);
+        entry.waiting.clearAndFree(self.allocator);
         if (entry.terminate_requested) self.host.terminate(self, started);
         return entry;
     }

@@ -371,7 +371,7 @@ pub const Fetches = struct {
             whole.dispatch.call.answer(.network_error);
             whole.dispatch.call.abandon();
         } else try WireRequest.giveBody(whole.dispatch.request, whole.bytes.items);
-        manager.fetchHere(whole.worker, whole.dispatch, whole.generation);
+        manager.giveHere(whole.worker, .{ .fetch = .{ .dispatch = whole.dispatch, .generation = whole.generation } });
     }
 
     /// The other end has read `bytes` more of a body that goes from here.
@@ -401,7 +401,7 @@ pub const Fetches = struct {
             if (waiting) |whole| {
                 var bytes = whole.bytes;
                 bytes.deinit(self.allocator);
-                manager.fetchHere(whole.worker, whole.dispatch, whole.generation);
+                manager.giveHere(whole.worker, .{ .fetch = .{ .dispatch = whole.dispatch, .generation = whole.generation } });
             }
             return;
         }
@@ -489,7 +489,7 @@ pub const Fetches = struct {
         }
         const dispatch = try FetchDispatch.create(allocator, call, request, &facts, said.replaces_client_id, said.timing_start);
         call.asker_elsewhere = .{ .context = answering, .answered = Answering.answered, .drop = Answering.drop };
-        if (!waits) return manager.fetchHere(said.worker, dispatch, said.generation);
+        if (!waits) return manager.giveHere(said.worker, .{ .fetch = .{ .dispatch = dispatch, .generation = said.generation } });
         self.lock();
         defer self.unlock();
         // (This thread alone takes it out before it is answered.)

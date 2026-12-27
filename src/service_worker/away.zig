@@ -711,20 +711,20 @@ pub const ServiceWorkerChannel = struct {
             .window_data => |its| try self.findWindowData(manager.?, its.environment, its.query, its.slot),
             .start => |*start| try manager.?.startHere(start),
             .terminate => |worker| manager.?.terminateHere(worker),
-            .lifecycle => |its| manager.?.dispatchHere(its.worker, its.event, its.op),
+            .lifecycle => |its| manager.?.giveHere(its.worker, .{ .lifecycle = .{ .event = its.event, .op = its.op } }),
             .message => |*its| {
                 const ported = try unpack(self.ports, &its.message);
                 errdefer if (ported) |port_message| port_message.destroy();
                 var source = try its.source.clone(self.memory);
                 errdefer source.deinit(self.memory);
-                manager.?.postHere(its.worker, try .create(self.memory, ported, its.origin, source), its.generation);
+                manager.?.giveHere(its.worker, .{ .message = .{ .message = try .create(self.memory, ported, its.origin, source), .generation = its.generation } });
             },
             .cookie_change => |its| {
                 var lists: functional_event.CookieChangeLists = .{};
                 errdefer lists.deinit(self.memory);
                 lists.changed = try ownItems(self.memory, its.changed);
                 lists.deleted = try ownItems(self.memory, its.deleted);
-                manager.?.fireHere(its.worker, try .create(self.memory, its.registration, .{ .cookie_change = lists }), its.generation);
+                manager.?.giveHere(its.worker, .{ .functional = .{ .event = try .create(self.memory, its.registration, .{ .cookie_change = lists }), .generation = its.generation } });
             },
             .fetch_answer => |*its| try self.fetches.answered(its.number, if (its.reserved) |*facts| facts else null, &its.answer),
             .fetch_races => |number| self.fetches.races(number),

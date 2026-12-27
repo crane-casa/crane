@@ -164,6 +164,11 @@ pub const ServiceWorkerProcesses = struct {
         defer homes.unlock();
         const number = relay.processNumber();
         _ = self.relays.swapRemove(number);
+        // Its workers have ended with it, and the Manager knows before anybody hears of that whose next fetch is for the next run (Registry.workerStopping):
+        // each is `ended` as soon as its home is no more.
+        for (self.runs.values()) |run| if (homes.homes.get(run.home)) |home| if (home.relay == relay.shared) {
+            self.manager.?.report(.{ .stopping = .{ .worker = run.worker } });
+        };
         // Its fetches go; and those that a worker in it was to answer fail.
         var i = self.fetches.count();
         while (i > 0) {
