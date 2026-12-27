@@ -43,6 +43,7 @@ const column_units = @import("column_units.zig");
 const fragments_mod = @import("fragments.zig");
 
 const Allocator = std.mem.Allocator;
+const Arena = @import("scratch_arena.zig").Arena;
 const Box = box_tree.Box;
 const Index = box_tree.Index;
 const Tree = box_tree.Tree;
@@ -170,7 +171,7 @@ pub const Kept = struct {
 
     pub fn deinit(self: *Kept, allocator: Allocator) void {
         self.dropRows(allocator);
-        self.dropMoves(allocator);
+        self.dropMoves();
     }
 
     fn dropRows(self: *Kept, allocator: Allocator) void {
@@ -179,8 +180,8 @@ pub const Kept = struct {
         self.rows = &.{};
     }
 
-    fn dropMoves(self: *Kept, allocator: Allocator) void {
-        if (self.moves) |*moves| moves.deinit(allocator);
+    fn dropMoves(self: *Kept) void {
+        if (self.moves) |*moves| moves.deinit();
         self.moves = null;
     }
 
@@ -239,7 +240,7 @@ pub const Pieces = struct {
 
 /// What is moved for a container, and from where: so that all of it can be put back, and moved again when nothing in the container is another one.
 pub const Moves = struct {
-    arena: std.heap.ArenaAllocator.State,
+    arena: Arena,
     /// Those that stand elsewhere, and are as large as before.
     boxes: []const Moved = &.{},
     /// Those that have another size too: that of the smallest rectangle around their pieces.
@@ -279,8 +280,8 @@ pub const Moves = struct {
     const Dropped = struct { box: Index, shift: f64 };
     const Stood = struct { box: Index, rect: Rect };
 
-    pub fn deinit(self: *Moves, general: Allocator) void {
-        self.arena.promote(general).deinit();
+    pub fn deinit(self: *Moves) void {
+        self.arena.deinit();
     }
 
     /// Whether everything in the container is where it was when they were made. (It was not laid out since, or they would be gone.)
@@ -845,7 +846,8 @@ pub const Filling = struct {
             const across = if (last == main.last) box_tree.none else units[last].box;
             // (Between two boxes that stand across there may be nothing.)
             if (first != last) {
-                const ends = if (across == box_tree.none) contents.height else units[last].top - self.tree.get(across).margin[top];
+                // (Contents that end above the top of the box are none of its height, but all of them are shared out.)
+                const ends = if (across != box_tree.none) units[last].top - self.tree.get(across).margin[top] else if (contents.height > 0) contents.height else @min(contents.height, units[last - 1].bottom);
                 const row: u32 = @intCast(self.rows.items.len);
                 const count = main.breaks.items.len;
                 self.runner.folds = &.{};
@@ -866,7 +868,8 @@ pub const Filling = struct {
                 is_below_across = false;
             }
             self.height = y;
-            if (across == box_tree.none) return y;
+            // (A box across with a negative margin may end above the top of the first row, or above its own.)
+            if (across == box_tree.none) return @max(0, y);
             if (first != last) self.runner.endRow(units[last].parent, self.runner.ends[last - 1]);
             const box = self.tree.get(across);
             // Its margins are one with nothing but those of another such box right above it.
@@ -1088,7 +1091,7 @@ pub const Filling = struct {
         kept.contents = contents.*;
         kept.holds_placed = null;
         kept.is_plain = self.inner.len == 0 and (rows.len == 0 or (rows.len == 1 and rows[0].used == 1 and rows[0].folds.len == 0 and !kept.shape.from_right and rows[0].height >= contents.height - column_units.tiny));
-        kept.dropMoves(general);
+        kept.dropMoves();
     }
 };
 
@@ -1294,6 +1297,9 @@ const Moving = struct {
                         continue;
                     }
                     try self.parted(own.breaks.items, i);
+                    // (On the border of its first piece, which may begin further down than another one: the corner of the box is that of all of them.)
+                    const legend = self.tree.legendOf(unit.box);
+                    if (legend != box_tree.none) try self.boxes.put(self.scratch, legend, .{ .by = self.shiftOf(place, unit.top) });
                     if (self.tree.get(unit.box).part() == .table) try self.tracks(own.breaks.items, i);
                     if (unit.count != 0) try self.lines(&list.blocks.items[unit.count - 1]);
                 },
@@ -1868,14 +1874,14 @@ fn boundsOf(rects: []const Rect) Rect {
 /// What is in every container of `tree` goes to its column. Out of memory it stays where the one
 /// column has it.
 pub noinline fn share(tree: *Tree, general: Allocator) Allocator.Error!void {
-    var arena: std.heap.ArenaAllocator = .init(general);
+    var arena: Arena = .init(general);
     defer arena.deinit();
     errdefer gather(tree);
     for (0..tree.columns.count()) |n| try shareIn(tree, general, &arena, tree.columns.keys()[n]);
 }
 
 /// The same of container `index`, and of the one around it before, which may move what is in this one too.
-fn shareIn(tree: *Tree, general: Allocator, arena: *std.heap.ArenaAllocator, index: Index) Allocator.Error!void {
+fn shareIn(tree: *Tree, general: Allocator, arena: *Arena, index: Index) Allocator.Error!void {
     const kept = tree.columns.getPtr(index).?;
     if (kept.is_shared) return;
     const around = containerAround(tree, index);
@@ -1904,7 +1910,7 @@ fn moveIn(tree: *Tree, general: Allocator, scratch: Allocator, filling: *Filling
     const kept = tree.columns.getPtr(filling.index).?;
     var own = try movesOf(tree, general, scratch, filling);
     own.is_alone = is_alone;
-    kept.dropMoves(general);
+    kept.dropMoves();
     kept.moves = own;
     try doMoves(tree, general, filling.index);
     for (filling.inner) |*inner| {
@@ -1969,13 +1975,13 @@ fn movesOf(tree: *Tree, general: Allocator, scratch: Allocator, filling: *Fillin
     if (blocks.len != 0 and blocks[0].box == filling.index) try moving.lines(&blocks[0]);
     try moving.flow(0);
     try moving.positioned();
-    var arena: std.heap.ArenaAllocator = .init(general);
+    var arena: Arena = .init(general);
     errdefer arena.deinit();
     var out = try moving.moves(arena.allocator());
     const inner = try arena.allocator().alloc(Index, filling.inner.len);
     for (inner, filling.inner) |*index, *own| index.* = own.index;
     out.inner = inner;
-    out.arena = arena.state;
+    out.arena = arena;
     return out;
 }
 

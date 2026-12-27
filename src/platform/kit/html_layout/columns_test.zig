@@ -5044,6 +5044,206 @@ test "a column that has no room for its first thing ends behind that, wherever i
     };
 }
 
+test "the legend of a fieldset in several columns is with its first piece, wherever that begins (HTML 15.3.12; GitHub #1372, #1432)" {
+    // Chrome 160's. Firefox 162 and Safari 27.3 have the same but on the third page, where they part the legend: 10 at the end of the first column, and 10 in the next.
+    try test_page.expectPieces(&.{
+        .{
+            .what = "below a margin, in the first of three columns",
+            .page =
+            \\<div t=c style="columns:2;column-gap:10px;column-fill:auto;height:60px;width:320px"><fieldset t=f style="border:0;padding:0;margin:10px 0 0;min-width:0;height:130px"><legend t=l style="padding:0;height:20px">AA</legend><div t=d style="height:20px"></div></fieldset></div>
+            ,
+            .browser = "c=0,0,320,60 | f=0,10,155,50 + 165,0,155,60 + 330,0,155,20 | l=0,10,20,20 | d=0,30,155,20",
+        },
+        .{
+            .what = "below something, in the first of three",
+            .page =
+            \\<div t=c style="columns:2;column-gap:10px;column-fill:auto;height:60px;width:320px"><div style="height:35px"></div><fieldset t=f style="border:0;padding:0;margin:0;min-width:0;height:130px"><legend t=l style="padding:0;height:20px">AA</legend><div t=d style="height:20px"></div></fieldset></div>
+            ,
+            .browser = "c=0,0,320,60 | f=0,35,155,25 + 165,0,155,60 + 330,0,155,45 | l=0,35,20,20 | d=0,55,155,5 + 165,0,155,15",
+        },
+        .{
+            .what = "with no room for the legend at the end of a column",
+            .page =
+            \\<div t=c style="columns:2;column-gap:10px;column-fill:auto;height:60px;width:320px"><div style="height:50px"></div><fieldset t=f style="border:0;padding:0;margin:0;min-width:0;height:130px"><legend t=l style="padding:0;height:20px">AA</legend><div t=d style="height:20px"></div></fieldset></div>
+            ,
+            .browser = "c=0,0,320,60 | f=165,0,155,60 + 330,0,155,60 + 495,0,155,10 | l=165,0,20,20 | d=165,20,155,20",
+        },
+        .{
+            .what = "as high as what is in it",
+            .page =
+            \\<div t=c style="columns:2;column-gap:10px;column-fill:auto;height:60px;width:320px"><div style="height:25px"></div><fieldset t=f style="border:0;padding:0;margin:0;min-width:0;"><legend t=l style="padding:0;height:20px">AA</legend><div t=d style="height:100px"></div></fieldset></div>
+            ,
+            .browser = "c=0,0,320,60 | f=0,25,155,35 + 165,0,155,60 + 330,0,155,25 | l=0,25,20,20 | d=0,45,155,15 + 165,0,155,60 + 330,0,155,25",
+        },
+    });
+}
+
+test "columns are no higher than the ratio of their container makes that, and go on to the side (CSS Sizing 4 4.3, CSS Multicol 1 8.2; GitHub #1372)" {
+    // The three browsers, but for the last page: Firefox 162 has the container as high as the thing in it, 50. (Chrome 160 and Safari 27.3 as here.)
+    try test_page.expectPieces(&.{
+        .{
+            .what = "as high as its ratio says, which is less than its contents balanced",
+            .page =
+            \\<div t=c style="width:120px;aspect-ratio:2;columns:3;column-gap:10px">XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX</div>
+            ,
+            .browser = "c=0,0,120,60",
+        },
+        .{
+            .what = "and no higher than 40",
+            .page =
+            \\<div t=c style="width:120px;aspect-ratio:2;max-height:40px;columns:3;column-gap:10px">XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX</div>
+            ,
+            .browser = "c=0,0,120,40",
+        },
+        .{
+            .what = "and no lower than 50",
+            .page =
+            \\<div t=c style="width:120px;aspect-ratio:2;min-height:50px;columns:3;column-gap:10px">XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX</div>
+            ,
+            .browser = "c=0,0,120,60",
+        },
+        .{
+            .what = "filled one after the other",
+            .page =
+            \\<div t=c style="width:120px;aspect-ratio:4;column-fill:auto;columns:3;column-gap:10px">XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX</div>
+            ,
+            .browser = "c=0,0,120,30",
+        },
+        .{
+            .what = "higher than it takes, filled",
+            .page =
+            \\<div t=c style="width:120px;aspect-ratio:1;column-fill:auto;columns:3;column-gap:10px">XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX</div>
+            ,
+            .browser = "c=0,0,120,120",
+        },
+        .{
+            .what = "higher than it takes, balanced",
+            .page =
+            \\<div t=c style="width:120px;aspect-ratio:1;columns:3;column-gap:10px">XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX<br>XX</div>
+            ,
+            .browser = "c=0,0,120,120",
+        },
+        .{
+            .what = "a thing in it that is higher",
+            .page =
+            \\<div t=c style="width:120px;aspect-ratio:4;columns:3;column-gap:10px"><div t=a style="height:50px;contain:size"></div><div t=b style="height:20px"></div></div>
+            ,
+            .browser = "c=0,0,120,30 | a=0,0,33.328,50 | b=43.328,0,33.328,20",
+        },
+    });
+}
+
+test "a list item with columns has no line for its marker, whatever is in it that is out of the flow (GitHub #1372)" {
+    // The three browsers.
+    try test_page.expectPieces(&.{
+        .{
+            .what = "a list item with a positioned block alone",
+            .page =
+            \\<div t=i style="display:list-item;margin-left:40px;columns:2"><div t=p style="position:absolute;width:20px;height:10px"></div></div>
+            ,
+            .browser = "i=40,0,360,0 | p=40,0,20,10",
+        },
+        .{
+            .what = "a list item with a positioned picture alone",
+            .page =
+            \\<div t=i style="display:list-item;margin-left:40px;columns:2"><canvas t=p width=20 height=10 style="position:absolute"></canvas></div>
+            ,
+            .browser = "i=40,0,360,0 | p=40,0,20,10",
+        },
+        .{
+            .what = "a list item with nothing",
+            .page =
+            \\<div t=i style="display:list-item;margin-left:40px;columns:2"></div>
+            ,
+            .browser = "i=40,0,360,0",
+        },
+    });
+}
+
+test "a container of columns is never less than 0 high, however far up a box across them goes (CSS Multicol 1 6.1; GitHub #1372)" {
+    // Chrome 160, and Safari 27.3 but for a piece without a height more on the page with a block of 4 above. Firefox 162 begins the row below the box at the top of the container, not at the end of
+    // that box: it is 2 and 10 high with the blocks of 4 and 20 below, and 2 with the one above. All else is as here.
+    try test_page.expectPieces(&.{
+        .{
+            .what = "a box across with nothing in it, 5 up",
+            .page =
+            \\<div style="line-height:20px;width:320px"><div t=c style="columns:2;column-gap:10px"><div t=a style="margin-top:-5px;column-span:all"></div></div></div>
+            ,
+            .browser = "c=0,0,320,0 | a=0,-5,320,0",
+        },
+        .{
+            .what = "3 high, 5 up",
+            .page =
+            \\<div style="line-height:20px;width:320px"><div t=c style="columns:2;column-gap:10px"><div t=a style="margin-top:-5px;column-span:all;height:3px"></div></div></div>
+            ,
+            .browser = "c=0,0,320,0 | a=0,-5,320,3",
+        },
+        .{
+            .what = "8 high, 5 up",
+            .page =
+            \\<div style="line-height:20px;width:320px"><div t=c style="columns:2;column-gap:10px"><div t=a style="margin-top:-5px;column-span:all;height:8px"></div></div></div>
+            ,
+            .browser = "c=0,0,320,3 | a=0,-5,320,8",
+        },
+        .{
+            .what = "and a block of 4 below",
+            .page =
+            \\<div style="line-height:20px;width:320px"><div t=c style="columns:2;column-gap:10px"><div t=a style="margin-top:-5px;column-span:all"></div><p t=p style="margin:0;height:4px"></p></div></div>
+            ,
+            .browser = "c=0,0,320,0 | a=0,-5,320,0 | p=0,-5,155,2 + 165,-5,155,2",
+        },
+        .{
+            .what = "and a block of 20 below",
+            .page =
+            \\<div style="line-height:20px;width:320px"><div t=c style="columns:2;column-gap:10px"><div t=a style="margin-top:-5px;column-span:all"></div><p t=p style="margin:0;height:20px"></p></div></div>
+            ,
+            .browser = "c=0,0,320,5 | a=0,-5,320,0 | p=0,-5,155,10 + 165,-5,155,10",
+        },
+        .{
+            .what = "behind a block of 4",
+            .page =
+            \\<div style="line-height:20px;width:320px"><div t=c style="columns:2;column-gap:10px"><p t=p style="margin:0;height:4px"></p><div t=a style="margin-top:-5px;column-span:all"></div></div></div>
+            ,
+            .browser = "c=0,0,320,0 | p=0,0,155,2 + 165,0,155,2 | a=0,-3,320,0",
+        },
+        .{
+            .what = "5 less below it",
+            .page =
+            \\<div style="line-height:20px;width:320px"><div t=c style="columns:2;column-gap:10px"><div t=a style="margin-bottom:-5px;column-span:all"></div></div></div>
+            ,
+            .browser = "c=0,0,320,0 | a=0,0,320,0",
+        },
+        .{
+            .what = "the container has a border",
+            .page =
+            \\<div style="line-height:20px;width:320px"><div t=c style="columns:2;column-gap:10px;border:1px solid"><div t=a style="margin-top:-5px;column-span:all"></div></div></div>
+            ,
+            .browser = "c=0,0,320,2 | a=1,-4,318,0",
+        },
+        .{
+            .what = "with a block below the container",
+            .page =
+            \\<div style="line-height:20px;width:320px"><div style="border:1px solid"><div t=c style="columns:2;column-gap:10px"><div t=a style="margin-top:-5px;column-span:all"></div></div><p t=p style="margin:0;height:4px"></p></div></div>
+            ,
+            .browser = "c=1,1,318,0 | a=1,-4,318,0 | p=1,1,318,4",
+        },
+        .{
+            .what = "two of them",
+            .page =
+            \\<div style="line-height:20px;width:320px"><div t=c style="columns:2;column-gap:10px"><div t=a style="margin-top:-5px;column-span:all"></div><div t=b style="margin-top:-5px;column-span:all"></div></div></div>
+            ,
+            .browser = "c=0,0,320,0 | a=0,-5,320,0 | b=0,-10,320,0",
+        },
+        .{
+            .what = "min-height 3",
+            .page =
+            \\<div style="line-height:20px;width:320px"><div t=c style="columns:2;column-gap:10px;min-height:3px"><div t=a style="margin-top:-5px;column-span:all"></div></div></div>
+            ,
+            .browser = "c=0,0,320,3 | a=0,-5,320,0",
+        },
+    });
+}
+
 test "a container that goes on in a hundred columns of another one is not filled again for each of them (GitHub #1372)" {
     // Of 9 pages of a container that goes on in many low columns of another one the three browsers are alike on none; Chrome and Firefox on 2.
     const work = try workOf(

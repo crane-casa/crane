@@ -980,6 +980,7 @@ const Pass = struct {
         self.paint_order_stale = true;
         const last = tree.get(p).last_child;
         var builder = self.builder;
+        defer self.builder.unreached = builder.unreached;
         builder.begin(p);
         builder.offered = null;
         try builder.childOf(p, child, tree.nodeStyle(p));
@@ -1029,6 +1030,11 @@ const Pass = struct {
         // is in no flat tree now (put back anywhere, another report would
         // name it), so none read it from the source.
         if (tree.of(child)) |boxed| return self.detach(boxed);
+        // One without a box may have been the legend of a group of options, in the place of its label (`detach`).
+        if (tree.of(parent)) |at| if (tree.get(at).html_role == .option_group and tree.groupLabel(at) == none) {
+            _ = tree.contents.swapRemove(child.id);
+            return self.regenerateLevel(at, true);
+        };
         // No box of its own: a display: contents element's children have
         // theirs in the level it was generated into (`Tree.contents`), which
         // is generated again; anything else made none (a Text node with no
@@ -2102,6 +2108,8 @@ const Pass = struct {
         for (dropped.items) |child| tree.freeSubtree(allocator, child);
         // The new level.
         var builder = self.builder;
+        // (What it left out is asked for again: `readDrawings`.)
+        defer self.builder.unreached = builder.unreached;
         builder.begin(index);
         builder.offered = if (can_reuse) &offered else null;
         // (Its ::marker says it again, if it has one.)

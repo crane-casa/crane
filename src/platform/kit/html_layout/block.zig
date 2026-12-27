@@ -46,6 +46,7 @@ const grid = @import("grid.zig");
 const text_metrics = @import("text_metrics.zig");
 const columns = @import("columns.zig");
 const list_box = @import("list_box.zig");
+const scratch_arena = @import("scratch_arena.zig");
 
 const Box = box_tree.Box;
 const Index = box_tree.Index;
@@ -166,7 +167,7 @@ pub const Fresh = struct {
 /// depth's arrival never moves a shallower one's.
 pub const Scratch = struct {
     allocator: Allocator,
-    levels: std.ArrayList(*std.heap.ArenaAllocator) = .empty,
+    levels: std.ArrayList(*scratch_arena.Arena) = .empty,
     depth: usize = 0,
 
     /// What an arena keeps for its depth's next context when one is done.
@@ -197,7 +198,7 @@ pub const Scratch = struct {
     /// nest).
     pub fn enter(self: *Scratch) Allocator.Error!Level {
         if (self.depth == self.levels.items.len) {
-            const arena = try self.allocator.create(std.heap.ArenaAllocator);
+            const arena = try self.allocator.create(scratch_arena.Arena);
             errdefer self.allocator.destroy(arena);
             arena.* = .init(self.allocator);
             try self.levels.append(self.allocator, arena);
@@ -209,7 +210,7 @@ pub const Scratch = struct {
 
     pub const Level = struct {
         scratch: *Scratch,
-        arena: *std.heap.ArenaAllocator,
+        arena: *scratch_arena.Arena,
 
         pub fn allocator(self: Level) Allocator {
             return self.arena.allocator();
@@ -382,6 +383,19 @@ pub const FloatContext = struct {
     looked: Looked = if (counts_floats) 0 else {},
 
     const Looked = if (counts_floats) usize else void;
+
+    /// There are none, whatever was here: as `.{}`, but for what else is in `before_waiting` than its lists, which nobody reads before one waits.
+    fn makeEmpty(self: *FloatContext) void {
+        self.left = .{};
+        self.right = .{};
+        self.count = 0;
+        self.last_top = -std.math.inf(f64);
+        self.waiting = .empty;
+        self.waiting_at = 0;
+        self.before_waiting.left.stretches = .empty;
+        self.before_waiting.right.stretches = .empty;
+        if (counts_floats) self.looked = 0;
+    }
 
     pub const Side = enum { left, right };
 
@@ -910,16 +924,30 @@ pub fn relativeOffset(tree: *const Tree, index: Index, width: f64, height: ?f64)
 
 /// Lay out block-level (or atomic) box `index` in `available`: its used
 /// width, margins, borders, paddings, its contents and its height.
+///
+/// (Of it this has the declaration of what a layout keeps, and nothing else: ReleaseSafe fills
+/// what is `undefined` where it is declared, 584 bytes for each box here, and `begin` says all of
+/// it. So this declaration alone is without runtime safety there, which is lexical: `layoutWith`,
+/// `inline` for the stack, keeps every check, as src/html/inner_text.zig has it.)
 pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode: WidthMode) Allocator.Error!Result {
-    if (try isCurrent(ctx, index, &available, mode)) return ctx.tree.get(index).result();
+    @setRuntimeSafety(fills_undefined);
     var level: Midway = undefined;
+    return layoutWith(&level, ctx, index, available, mode);
+}
+
+/// A Debug build fills what is declared `undefined`, so that a test finds what nobody has said.
+const fills_undefined = builtin.mode == .debug;
+
+// inline: a Debug build has a frame for each call, and this one stands on the stack once for every box around (depth_test.zig).
+inline fn layoutWith(level: *Midway, ctx: *Context, index: Index, available: Available, mode: WidthMode) Allocator.Error!Result {
+    if (try isCurrent(ctx, index, &available, mode)) return ctx.tree.get(index).result();
     try level.begin(ctx, index, &available, mode);
     defer level.end(ctx, index);
     switch (level.contents) {
         .none => {},
         .inline_level => try level.layoutLines(ctx, index),
         .blocks => level.flow = try layoutBlockChildren(ctx, index, &level.child_available, level.top_separated, &level.result.top),
-        else => try layoutInside(ctx, index, &level, &available),
+        else => try layoutInside(ctx, index, level, &available),
     }
     return level.finish(ctx, index, &available, mode);
 }
@@ -1339,7 +1367,7 @@ pub const Midway = struct {
             .clamp = if (shares) available.clamp else null,
         };
 
-        level.own_floats = .{};
+        level.own_floats.makeEmpty();
         level.result = .{ .top = Strut.of(box.margin[top]), .bottom = Strut.of(box.margin[bottom]) };
         const top_separated = bfc or border[top] > 0 or box.padding[top] > 0 or box.replaced != .no;
         const bottom_separated = bfc or border[bottom] > 0 or box.padding[bottom] > 0 or specified_height != null or box.replaced != .no;
@@ -1593,13 +1621,16 @@ pub const Midway = struct {
         };
         // (Its own height, where what is in it says how high it is at the least: that is asked here.)
         const largest = level.usedHeight(ctx, index, offered, std.math.inf(f64));
-        const most = if (largest < std.math.inf(f64)) largest else level.specified_height;
+        // (One whose ratio makes its height is as high as that says, as if nothing were in it: what has no room goes on to the side, so its contents take no
+        // more. The three browsers.)
+        const by_ratio = if (level.specified_height == null and level.ratio_height != null) level.usedHeight(ctx, index, offered, 0) else null;
+        const most = by_ratio orelse if (largest < std.math.inf(f64)) largest else level.specified_height;
         const scratch = try ctx.scratch.enter();
         defer scratch.leave();
         const out = try columns.layOut(ctx, scratch.allocator(), index, .{
             .height = contents,
             .limit = most,
-            .definite = level.specified_height != null,
+            .definite = level.specified_height != null or by_ratio != null,
             .asked = level.child_available.baseline,
         });
         const box = tree.get(index);
@@ -2067,7 +2098,14 @@ pub fn endsOnEdge(tree: *const Tree, index: Index) bool {
 /// top strut joins `parent_top` and the child sits at the content box's
 /// top. (`available` learns where that is: `follow`.)
 fn layoutBlockChildren(ctx: *Context, index: Index, available: *Available, top_separated: bool, parent_top: *Strut) Allocator.Error!FlowResult {
+    // (The declaration alone, as in `layoutBlockLevel`: 264 bytes that `begin` says right away.)
+    @setRuntimeSafety(fills_undefined);
     var children: Children = undefined;
+    return layoutChildrenWith(&children, ctx, index, available, top_separated, parent_top);
+}
+
+// inline: a Debug build has a frame for each call, and this one stands on the stack once for every box around (depth_test.zig).
+inline fn layoutChildrenWith(children: *Children, ctx: *Context, index: Index, available: *Available, top_separated: bool, parent_top: *Strut) Allocator.Error!FlowResult {
     children.begin(ctx, index, available, top_separated);
     defer children.trailing_through.deinit(ctx.allocator);
     while (true) switch (try children.next(ctx, index, available, parent_top)) {

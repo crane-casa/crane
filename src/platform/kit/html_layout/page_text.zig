@@ -803,8 +803,9 @@ pub const Asked = struct {
         const box = self.tree.get(before);
         const last: Rect = switch (box.kind) {
             .text => last: {
-                const text = box_tree.textOf(self.tree, self.reader, before);
-                if (letters_mod.collapsesSpaces(box.style) and isSpace(text[text.len - 1])) return false;
+                // (Behind a space may be letters that are not shown, which stand nowhere.)
+                const text = box_tree.shownOf(self.tree, self.reader, before);
+                if (letters_mod.collapsesSpaces(box.style)) if (text.lastShown()) |at| if (isSpace(text.own[at])) return false;
                 const rects = self.tree.fragmentsOf(box);
                 break :last rects[rects.len - 1];
             },
