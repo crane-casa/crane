@@ -806,7 +806,9 @@ pub const Transaction = struct {
     /// The scratch buffers, by use.
     pub const Slot = enum { lower, upper, key, prefix, aux_lower, aux_upper, aux_key };
 
-    /// The buffer `slot`, emptied. Grown with `allocator()`.
+    /// The buffer `slot`, emptied. It is this transaction's, and grows with
+    /// `gpa()` only: the allocator of whoever fills it can be another heap's
+    /// (GitHub #1832).
     pub fn buffer(self: *Transaction, slot: Slot) *std.ArrayListUnmanaged(u8) {
         const out = &self.scratch[@backingInt(slot)];
         out.clearRetainingCapacity();

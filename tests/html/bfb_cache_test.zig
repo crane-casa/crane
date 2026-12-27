@@ -398,6 +398,21 @@ test "the page that opened a popup ending evicts its cached pages first" {
     try testing.expect(!realm_a.hasEngine());
 }
 
+// Two of the popup's cached pages have a frame, whose navigable leaves the Browser's list as the page leaves the cache (GitHub #1831).
+test "the page that opened a popup ending evicts its cached pages with their frames" {
+    const fixture = try Fixture.start(.{});
+    defer fixture.stop();
+    const bc = try fixture.openPopup("/frame.html");
+    const realm = activeRealm(bc).?;
+    try fixture.goTo(bc, "location.href = '/b.html'", "/b.html");
+    try fixture.goTo(bc, "location.href = '/frame.html'", "/frame.html");
+    try fixture.goTo(bc, "location.href = '/c.html'", "/c.html");
+    try testing.expectEqual(@as(usize, 3), fixture.cached());
+    try fixture.browser.navigateWithOptions(host_url, .window, .{ .skip_load = true });
+    try testing.expectEqual(@as(usize, 0), fixture.cached());
+    try testing.expect(!realm.hasEngine());
+}
+
 test "a Browser that ends with two cached pages leaks nothing" {
     const fixture = try Fixture.start(.{});
     const bc = try fixture.openPopup("/a.html");
