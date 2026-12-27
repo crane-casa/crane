@@ -67,7 +67,7 @@ pub noinline fn widths(ctx: *block.Context, index: Index) Allocator.Error!block.
     const before = .{ ctx.known, ctx.placing, ctx.beside, ctx.across, ctx.measuring, ctx.unfinished };
     defer ctx.known, ctx.placing, ctx.beside, ctx.across, ctx.measuring, ctx.unfinished = before;
     const style = tree.get(index).style;
-    const known_line = block.definiteHeight(ctx, index);
+    const known_line = if (tree.get(index).part() == .cell) null else block.definiteHeight(ctx, index);
     const line = known_line orelse held: {
         const parent = tree.get(index).parent;
         // (Its own layout asks in what it was offered, and so is as wide as the line that it has then.
@@ -108,6 +108,9 @@ fn lineWithin(ctx: *block.Context, index: Index, own: Index, around: [2]?f64) Al
     ctx.known = .{ .box = own, .height = if (std.math.isNan(tree.itemOf(own).?.offered.height)) null else tree.itemOf(own).?.offered.height };
     defer ctx.known = known;
     const wants = try block.intrinsicOuter(ctx, own);
+    // (A cell's height is its least one: "the height of a cell box is the minimum height required by the content", CSS 2 17.5.3. Its lines are as long as that says, where their words let them:
+    // Chrome 160, Firefox 162 and Safari 27.3.)
+    if (tree.get(index).part() == .cell) if (block.definiteHeight(ctx, index)) |said| return @max(wants.min, said);
     switch (style.height.kind) {
         .min_content => return wants.min,
         .max_content => return wants.max,
