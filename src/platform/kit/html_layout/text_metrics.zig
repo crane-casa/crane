@@ -131,6 +131,9 @@ pub const Font = struct {
     size: f64,
     letter_spacing: f64 = 0,
     word_spacing: f64 = 0,
+    /// Its lines go by their middle (`LayoutStyle.letters`): that is as far from the one side of the letters as from the other, and `ascent` and `descent`
+    /// are from there.
+    central: bool = false,
 
     /// The face for `style`'s family list, weight and size (the family list
     /// is LayoutStyle.font_family: its names, lowercased, comma-separated):
@@ -148,6 +151,7 @@ pub const Font = struct {
             .size = if (style.font_size_adjust < 0) style.font_size else adjusted(style, face),
             .letter_spacing = style.letter_spacing,
             .word_spacing = style.word_spacing,
+            .central = style.letters != .along_lines,
         };
     }
 
@@ -167,11 +171,13 @@ pub const Font = struct {
     /// How far the font goes above the baseline and below it, the A and the D of CSS 2 10.8.1: as the font says, and no whole px (GitHub #1664). So has WebKit
     /// them; Chrome 160 rounds each, and Firefox 162 rounds each up, and the lines of a long page are pixels away from where they are by the specification.
     pub fn ascent(self: Font) f64 {
-        return exact(self.face.ascent * self.size / units_per_em);
+        const above = exact(self.face.ascent * self.size / units_per_em);
+        return if (self.central) (above + exact(self.face.descent * self.size / units_per_em)) / 2 else above;
     }
 
     pub fn descent(self: Font) f64 {
-        return exact(self.face.descent * self.size / units_per_em);
+        const below = exact(self.face.descent * self.size / units_per_em);
+        return if (self.central) (exact(self.face.ascent * self.size / units_per_em) + below) / 2 else below;
     }
 
     /// To a 4096th of a px. What a font of 2048 units an em says at a whole size stands as it is then, and so does its half, and every sum of such numbers is

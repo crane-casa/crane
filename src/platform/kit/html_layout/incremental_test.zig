@@ -6290,6 +6290,9 @@ fn turnPage(tree: *TestTree, by: Turn) void {
         if (node.freed) continue;
         turn_mod.turnStyle(&node.style, by.back());
         node.style.space = 0;
+        // Letters stand on `vertical-lr` with their tops to where the lines go on to, and to where they come from on every other: what is over a line is
+        // under it on the other page.
+        if (by.crosses != by.from_right and !by.from_below) turnOver(&node.style.vertical_align);
         const natural = &node.natural;
         if (by.crosses) {
             std.mem.swap(f64, &natural.width, &natural.height);
@@ -6303,6 +6306,17 @@ fn turnPage(tree: *TestTree, by: Turn) void {
             }
         }
     }
+}
+
+/// What stands at the one side of a line stands so at the other. (The middle, `sub` and `super` are not as far from the line's own middle on both.)
+fn turnOver(at: *platform.LayoutVerticalAlign) void {
+    at.kind = switch (at.kind) {
+        .top => .bottom,
+        .bottom => .top,
+        .text_top => .text_bottom,
+        .text_bottom => .text_top,
+        .baseline, .length, .middle, .sub, .super => .baseline,
+    };
 }
 
 /// A random page of `version`, some of whose elements have lines of the second of `modes` and all others of the first. (`fuzz` has its grids.)
@@ -6321,6 +6335,16 @@ fn chooseTurned(f: *Fixture, fuzz: *Fuzz, seed: u64, version: u8, modes: [2]Layo
         node.style.clip_path = false;
         node.corners = null;
         node.style.writing_mode = modes[0];
+        // A line of `vertical-lr` is that of any other mode in a mirror where all on it goes by its middle.
+        if (modes[0] == .vertical_lr or modes[1] == .vertical_lr) {
+            node.style.letters = .mixed;
+            switch (node.style.vertical_align.kind) {
+                .top, .bottom, .text_top, .text_bottom, .baseline => {},
+                .length, .middle, .sub, .super => node.style.vertical_align = .{},
+            }
+            // (In a cell it says how far down in that all is, and is as it was.)
+            if (node.style.display.box == .internal) node.style.vertical_align = .{};
+        }
         // (A drawing knows nothing of lines.)
         if (node.namespace == .svg) node.style.display = .{ .box = .none };
     }
@@ -6384,14 +6408,16 @@ fn expectTurned(seed: u64, version: u8, modes: [2]LayoutStyle.WritingMode, by: T
     }
 }
 
-const turned_versions = [_]u8{ 14, 21, 26, 27, 28, 30, 31, 32, 34, 37 };
+const turned_versions = [_]u8{ 14, 21, 26, 27, 28, 30, 31, 32, 33, 34, 37, 44, 45, 46, 47 };
 
 test "a page that is turned is laid out as the page is: horizontal lines and those of `sideways-rl` as those of `sideways-lr` and horizontal ones (GitHub #1431)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1431);
     for (turned_versions) |version| for (0..6) |_| try expectTurned(prng.random().int(u64), version, .{ .horizontal_tb, .sideways_rl }, .of(.sideways_lr));
+    for (turned_versions) |version| for (0..6) |_| try expectTurned(prng.random().int(u64), version, .{ .horizontal_tb, .sideways_lr }, .of(.sideways_rl));
 }
 
 test "a page that is seen in a mirror is laid out as the page is: vertical lines from the left as those from the right, and those as these (GitHub #1431)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x51431);
     for (turned_versions) |version| for (0..6) |_| try expectTurned(prng.random().int(u64), version, .{ .vertical_lr, .vertical_rl }, .{ .from_right = true });
+    for (turned_versions) |version| for (0..6) |_| try expectTurned(prng.random().int(u64), version, .{ .horizontal_tb, .vertical_lr }, .of(.vertical_lr));
 }

@@ -2243,6 +2243,9 @@ pub const LayoutStyle = extern struct {
     /// Used: `normal` is 0.
     letter_spacing: f64 = 0,
     word_spacing: f64 = 0,
+    /// How the letters stand on the lines: along them, or as `text-orientation` says where `writing_mode` is `vertical_rl` or `vertical_lr` and it is not
+    /// `sideways` (CSS Writing Modes 4 5.1). What is on such a line is aligned by its middle, the central baseline (4.2).
+    letters: Letters = .along_lines,
     text_indent: LayoutLength = LayoutLength.fixed(0),
     text_align: TextAlign = .start,
     /// `text_align`, which is left, center or right then, is of the blocks in the box too (HTML 15.2 "align descendants": `<center>`, and `align` on
@@ -2504,6 +2507,7 @@ pub const LayoutStyle = extern struct {
     pub const ClipBox = enum(u8) { padding_box = 0, content_box = 1, border_box = 2 };
     pub const Overflow = enum(u8) { visible = 0, hidden = 1, clip = 2, scroll = 3, auto = 4 };
     pub const BoxVisibility = enum(u8) { visible = 0, hidden = 1, collapse = 2 };
+    pub const Letters = enum(u8) { along_lines = 0, mixed = 1, upright = 2 };
     pub const TextAlign = enum(u8) { start = 0, end = 1, left = 2, right = 3, center = 4, justify = 5, match_parent = 6 };
     /// `other`: letters that none of the three says, `full-width` or `full-size-kana` among them (`LayoutSource.shownText`).
     pub const TextTransform = enum(u8) { none = 0, uppercase = 1, lowercase = 2, capitalize = 3, other = 4 };
