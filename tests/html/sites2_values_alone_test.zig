@@ -56,6 +56,22 @@ test "a value that the children of an element read has them styled again, and no
     try helpers.onFreshThread(countStyles);
 }
 
+fn whoReadsThem() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\document.head.innerHTML = '<style>#p::before { content: "x"; padding: inherit } #c { display: contents }</style>'; document.body.innerHTML = '<p id=p>x</p><div id=f><div id=c><b id=b>x</b></div></div>';
+        \\const padding = () => getComputedStyle(p, '::before').paddingTop, display = () => getComputedStyle(b).display, is = (got, want) => { if (got !== want) throw new Error(`${got} for ${want}`); };
+        \\document.body.offsetHeight; is(padding(), '0px'); is(display(), 'inline');
+        \\p.style.padding = '7px'; document.body.offsetHeight; is(padding(), '7px'); p.style.padding = '8px'; is(padding(), '8px');
+        \\f.style.display = 'flex'; document.body.offsetHeight; is(display(), 'block'); f.style.display = 'block'; is(display(), 'inline'); f.style.display = 'grid'; is(display(), 'block');
+    );
+}
+
+test "a value reaches the element's own pseudo-element, and a grandchild through one with display: contents" {
+    try helpers.onFreshThread(whoReadsThem);
+}
+
 /// In the first of two frames `step()` gives an element, the root too, another value, or takes one, and reads a style or a size now and then. `holds()` has a copy of its
 /// whole document put into the second frame, and compares every style.
 const random_page =
@@ -74,7 +90,7 @@ const random_page =
     \\for (const e of [...doc.body.children].slice(0, 2)) if (e.localName === 'div' || e.localName === 'p') { const r = e.attachShadow({ mode: 'open', clonable: true }), s = doc.createElement('style'), slot = doc.createElement('slot'), inner = tree(2); s.textContent = css + still; slot.append(tree(1)); inner.append(slot); r.append(s, inner, tree(2)); }
     \\if (!next(3)) { const s = doc.createElement('select'); s.className = 'a'; s.innerHTML = '<option>1</option><option class=b>2</option>'; doc.body.append(s); } if (!next(3)) { const d = doc.createElement('details'); d.innerHTML = '<summary>s</summary><p class=a><b>x</b></p>'; doc.body.append(d); }
     \\const all = (of) => { const found = []; const walk = (e) => { if (e.localName !== 'style') found.push(e); if (e.shadowRoot) for (const c of e.shadowRoot.children) walk(c); for (const c of e.children) walk(c); }; walk(of.documentElement); return found; };
-    \\const read = (view) => all(view.document).map((e) => { const s = view.getComputedStyle(e), b = view.getComputedStyle(e, '::before'); return [e.localName, ...['color', 'paddingTop', 'marginLeft', 'fontSize', 'lineHeight', 'display', 'borderTopColor', 'textAlign', 'backgroundColor', 'justifyItems', 'top', 'width', 'direction', 'writingMode', 'letterSpacing', 'visibility', 'fontFamily', 'cursor', 'zoom'].map((p) => s[p]), s.getPropertyValue('--v'), s.getPropertyValue('--w'), b.color, b.fontSize, b.marginLeft, b.display].join(); });
+    \\const read = (view) => all(view.document).map((e) => { const s = view.getComputedStyle(e), b = view.getComputedStyle(e, '::before'); return [e.localName, ...['color', 'paddingTop', 'marginLeft', 'fontSize', 'lineHeight', 'display', 'borderTopColor', 'textAlign', 'backgroundColor', 'justifyItems', 'top', 'width', 'direction', 'writingMode', 'letterSpacing', 'visibility', 'fontFamily', 'cursor', 'zoom'].map((p) => s[p]), s.getPropertyValue('--v'), s.getPropertyValue('--w'), b.color, b.fontSize, b.marginLeft, b.paddingTop, b.display].join(); });
     \\globalThis.last = []; globalThis.step = () => { last = []; for (let k = 1 + next(3); k > 0; k--) { const list = all(doc), e = next(4) ? one(list) : one([doc.documentElement, doc.body, ...doc.body.children]); const what = say();
     \\  switch (next(5)) { case 0: case 1: { const at = what.indexOf(':'); e.style.setProperty(what.slice(0, at), what.slice(at + 1).trim()); last.push(`${e.localName}: ${what}`); break; } case 2: e.style.cssText = ''; last.push(`${e.localName}: nothing`); break; case 3: e.className = next(3) ? one(classes) : ''; last.push(`${e.localName}.${e.className}`); break; default: if (e.localName === 'details') e.open = !e.open; else if (e !== doc.documentElement && e !== doc.head && e.localName !== 'select' && e.localName !== 'slot') { doc.body.offsetHeight; e.append(tree(1)); doc.body.offsetHeight; } last.push(`${e.localName}+`); }
     \\  switch (next(5)) { case 0: own.getComputedStyle(one(list)).color; break; case 1: doc.body.offsetHeight; break; case 2: own.getComputedStyle(one(list), '::before').color; break; } } if (next(2)) doc.body.offsetHeight; };

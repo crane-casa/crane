@@ -133,6 +133,55 @@ test "a change reaches the elements whose :has() looks where it is" {
     try helpers.onFreshThread(whereItLooks);
 }
 
+/// A state that no attribute says, or that a text does: `x` is what the rule is for while `on` has been, and is not before that and after `off`.
+const states = [_]struct { rule: []const u8, page: []const u8, on: []const u8, off: []const u8 }{
+    .{ .rule = ":has(:checked) b", .page = "<p><input type=checkbox><b id=x></b></p>", .on = "q('input').checked = true", .off = "q('input').checked = false" },
+    .{ .rule = ":has(:indeterminate) b", .page = "<p><input type=checkbox><b id=x></b></p>", .on = "q('input').indeterminate = true", .off = "q('input').indeterminate = false" },
+    .{ .rule = ":has(:placeholder-shown) b", .page = "<p><input placeholder=a value=b><b id=x></b></p>", .on = "q('input').value = ''", .off = "q('input').value = 'c'" },
+    .{ .rule = ":has(> :invalid) b", .page = "<p><input required value=a><b id=x></b></p>", .on = "q('input').value = ''", .off = "q('input').value = 'c'" },
+    .{ .rule = "div:has(form:invalid) b", .page = "<div><form><input required value=a></form><b id=x></b></div>", .on = "q('input').value = ''", .off = "q('input').value = 'c'" },
+    .{ .rule = "div:has(> :disabled) b", .page = "<div><fieldset><input></fieldset><b id=x></b></div>", .on = "q('fieldset').disabled = true", .off = "q('fieldset').disabled = false" },
+    .{ .rule = ":has(:popover-open) b", .page = "<p><i popover>x</i><b id=x></b></p>", .on = "q('i').showPopover()", .off = "q('i').hidePopover()" },
+    .{ .rule = ":has(:modal) b", .page = "<div><dialog>x</dialog><b id=x></b></div>", .on = "q('dialog').showModal()", .off = "q('dialog').close()" },
+    .{ .rule = ":has(:open) b", .page = "<div><details>x</details><b id=x></b></div>", .on = "q('details').open = true", .off = "q('details').open = false" },
+    .{ .rule = ":has(:focus-visible) b", .page = "<p><input><b id=x></b></p>", .on = "q('input').focus()", .off = "q('input').blur()" },
+    .{ .rule = ":has(> :focus-within) b", .page = "<div><p><input></p><b id=x></b></div>", .on = "q('input').focus()", .off = "q('input').blur()" },
+    .{ .rule = "div:has(:empty) b", .page = "<div><i>x</i><b id=x>y</b></div>", .on = "q('i').firstChild.remove()", .off = "q('i').append('z')" },
+    .{ .rule = "div:has(> i:empty) b", .page = "<div><i>x</i><b id=x>y</b></div>", .on = "q('i').firstChild.data = ''", .off = "q('i').firstChild.data = 'z'" },
+    .{ .rule = ":has(:dir(rtl)) b", .page = "<div><i>x</i><b id=x>y</b></div>", .on = "q('i').dir = 'rtl'", .off = "q('i').dir = 'ltr'" },
+    // By a text in an element with dir=auto: its own direction, and that of an element in it.
+    .{ .rule = "div:has(> i:dir(rtl)) b", .page = "<div><i dir=auto>x</i><b id=x>y</b></div>", .on = "q('i').firstChild.data = '\\u05d0'", .off = "q('i').textContent = 'z'" },
+    .{ .rule = "div:has(> p > i:dir(rtl)) b", .page = "<div><p dir=auto><i>x</i></p><b id=x dir=ltr>y</b></div>", .on = "q('i').textContent = '\\u05d0'", .off = "q('i').firstChild.data = 'z'" },
+    .{ .rule = "p:has(> i:dir(rtl)) b", .page = "<p dir=auto><i>x</i><b id=x dir=ltr></b></p>", .on = "q('i').textContent = '\\u05d0'", .off = "q('i').firstChild.data = 'z'" },
+    .{ .rule = "i:dir(rtl) + b", .page = "<div><i dir=auto>x</i><b id=x>y</b></div>", .on = "q('i').firstChild.data = '\\u05d0'", .off = "q('i').textContent = 'z'" },
+    .{ .rule = ":has(:state(a)) b", .page = "<p><x-s></x-s><b id=x></b></p>", .on = "q('x-s').i.states.add('a')", .off = "q('x-s').i.states.delete('a')" },
+    .{ .rule = ":has(:lang(de)) b", .page = "<div><section><i></i></section><b id=x></b></div>", .on = "q('section').lang = 'de'", .off = "q('section').lang = 'en'" },
+    .{ .rule = ":has(:in-range) b", .page = "<p><input type=number max=3 value=5><b id=x></b></p>", .on = "q('input').value = 2", .off = "q('input').value = 9" },
+    .{ .rule = ":has(:link) b", .page = "<p><a>x</a><b id=x></b></p>", .on = "q('a').href = 'x:y'", .off = "q('a').removeAttribute('href')" },
+};
+
+fn whatStatesReach() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\customElements.define('x-s', class extends HTMLElement { constructor() { super(); this.i = this.attachInternals(); } }); globalThis.q = (s) => document.querySelector(s);
+        \\globalThis.is = (want, when) => { document.body.offsetHeight; const got = getComputedStyle(q('#x')).color === 'rgb(1, 2, 3)'; if (got !== want || got !== q('#x').matches(rule)) throw new Error(`${when}: the rule is for it: ${want}, its style: ${got}`); };
+    );
+    var wrong: usize = 0;
+    for (states) |of| {
+        const script = try std.fmt.allocPrint(a, "rule = `{s}`; document.head.innerHTML = `<style>${{rule}} {{ color: rgb(1, 2, 3) }}</style>`; document.body.innerHTML = `{s}`; is(false, 'at first'); {s}; is(true, 'with it'); {s}; is(false, 'without it');", .{ of.rule, of.page, of.on, of.off });
+        defer a.free(script);
+        page.run(script) catch {
+            wrong += 1;
+        };
+    }
+    try std.testing.expectEqual(@as(usize, 0), wrong);
+}
+
+test "a state that a :has() asks for reaches an element without a name that is asked, whoever says it" {
+    try helpers.onFreshThread(whatStatesReach);
+}
+
 /// More arguments than are known apart: 200, of which each has its element, and what is in it.
 fn manyArguments() !void {
     const page = try helpers.Page.open();
