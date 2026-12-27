@@ -38,13 +38,13 @@ test "a new tab's window has its members from the startup data" {
     for (0..3) |_| {
         const before = try counter("members_defined");
         _ = try browser.createTab(.{});
-        try testing.expectEqual(0, try counter("members_defined") - before -| most);
+        try testing.expectEqual(0, @max(0, try counter("members_defined") - before - most));
     }
     // A secure page has some two hundred constructs more.
     for (0..3) |_| {
         const before = try counter("members_defined");
         try browser.current_context.?.loadHTML("<!doctype html><p>text", .{ .base_url = "https://example.test/" });
-        try testing.expectEqual(0, try counter("members_defined") - before -| most);
+        try testing.expectEqual(0, @max(0, try counter("members_defined") - before - most));
     }
     const said = try browser.current_context.?.evaluateScriptToString("isSecureContext && 'cookieStore' in window && typeof caches.open === 'function' && typeof Clipboard === 'function'", testing.allocator);
     defer testing.allocator.free(said);
