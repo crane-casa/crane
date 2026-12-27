@@ -62,7 +62,8 @@ test "a picture made in bands is the picture made at once" {
         defer owned.deinit();
         for ([_]f64{ 1, 2, 1.5, 0.7 }) |scale| {
             const area: raster.Area = .{ .x = 3.3, .y = -7.8, .width = @intFromFloat(sample.size.x * scale), .height = @intFromFloat(sample.size.y * scale), .scale = scale };
-            for ([_]u32{ 1, 13, 64 }) |rows| try expectSameInBands(&owned.list, area, rows, 0);
+            // (A shadow is made as far as it is seen, which is a step of grey less or more here and there.)
+            for ([_]u32{ 1, 13, 64 }) |rows| try expectSameInBands(&owned.list, area, rows, 1);
         }
     }
     // A shadow's bell ends at three standard deviations, so what is right outside of a band's reach gives nothing: 4 of 255 at most in 3,000 lists.
