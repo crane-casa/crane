@@ -363,6 +363,8 @@ const Reader = struct {
         style.visibility = around.visibility;
         style.white_space_collapse = around.white_space_collapse;
         style.text_wrap_mode = around.text_wrap_mode;
+        style.text_box_over = around.text_box_over;
+        style.text_box_under = around.text_box_under;
         style.orphans = around.orphans;
         style.widows = around.widows;
         return style;
@@ -434,6 +436,16 @@ pub const Style = struct {
             // (`-webkit-center` and its like, which `align` says, have the blocks in there too.)
             out.aligns_blocks = std.mem.startsWith(u8, value, "-webkit-");
             out.text_align = try keyword(LayoutStyle.TextAlign, if (out.aligns_blocks) value["-webkit-".len..] else value);
+        } else if (eql(u8, name, "text-box-trim")) {
+            out.text_box_trim_start = eql(u8, value, "trim-start") or eql(u8, value, "trim-both");
+            out.text_box_trim_end = eql(u8, value, "trim-end") or eql(u8, value, "trim-both");
+        } else if (eql(u8, name, "text-box-edge")) {
+            // "If only one value is specified, both edges are assigned that same keyword if possible; else text is assumed as the missing value."
+            var edges = std.mem.splitScalar(u8, if (eql(u8, value, "auto")) "text" else value, ' ');
+            const first = try keyword(platform.TextEdge, edges.next().?);
+            const second = if (edges.next()) |edge| try keyword(platform.TextEdge, edge) else first;
+            out.text_box_over = if (first == .alphabetic) .text else first;
+            out.text_box_under = if (second == .cap or second == .ex) .text else second;
         } else if (eql(u8, name, "text-indent")) out.text_indent = try length(value) else if (eql(u8, name, "font-size")) out.font_size = try pixels(value) else if (eql(u8, name, "line-height")) {
             out.line_height = if (std.mem.endsWith(u8, value, "px")) .{ .kind = .length, .value = try pixels(value) } else .{ .kind = .number, .value = try std.fmt.parseFloat(f64, value) };
         } else if (eql(u8, name, "white-space")) {

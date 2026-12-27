@@ -2122,6 +2122,10 @@ pub const LayoutLineHeight = extern struct {
     pub const Kind = enum(u8) { normal = 0, number = 1, length = 2 };
 };
 
+/// What of a font a box of text ends at (CSS Inline 3 5.1, `<text-edge>`): its ascent and its
+/// descent, how high its capitals or its low letters are, the baseline, or an ideograph's.
+pub const TextEdge = enum(u8) { text = 0, cap = 1, ex = 2, alphabetic = 3, ideographic = 4, ideographic_ink = 5 };
+
 /// `vertical-align` computed (CSS 2 10.8.1; CSS Inline 3 4).
 pub const LayoutVerticalAlign = extern struct {
     kind: Kind = .baseline,
@@ -2316,6 +2320,14 @@ pub const LayoutStyle = extern struct {
     /// 4.2.1): `auto` is the last one's of an inline-block, and the first one's of
     /// a flex or grid container and of a table.
     baseline_source: BaselineSource = .auto,
+    /// `text-box-trim` (CSS Inline 3 6.2): the first line of a block container begins at
+    /// the edge of its letters that `text_box_over` names, and its last one ends at that
+    /// which `text_box_under` names; an inline box reaches from the one to the other.
+    text_box_trim_start: bool = false,
+    text_box_trim_end: bool = false,
+    /// `text-box-edge` (6.3), of which `auto` is `text`.
+    text_box_over: TextEdge = .text,
+    text_box_under: TextEdge = .text,
     /// `table-layout: fixed` (CSS Tables 3 3.5.1): a table with it and with a width
     /// is as wide as that says, however wide what is in it is.
     table_layout_fixed: bool = false,
