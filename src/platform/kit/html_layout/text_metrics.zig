@@ -171,13 +171,18 @@ pub const Font = struct {
     /// How far the font goes above the baseline and below it, the A and the D of CSS 2 10.8.1: as the font says, and no whole px (GitHub #1664). So has WebKit
     /// them; Chrome 160 rounds each, and Firefox 162 rounds each up, and the lines of a long page are pixels away from where they are by the specification.
     pub fn ascent(self: Font) f64 {
-        const above = exact(self.face.ascent * self.size / units_per_em);
-        return if (self.central) (above + exact(self.face.descent * self.size / units_per_em)) / 2 else above;
+        if (self.central) return self.half();
+        return exact(self.face.ascent * self.size / units_per_em);
     }
 
     pub fn descent(self: Font) f64 {
-        const below = exact(self.face.descent * self.size / units_per_em);
-        return if (self.central) (exact(self.face.ascent * self.size / units_per_em) + below) / 2 else below;
+        if (self.central) return self.half();
+        return exact(self.face.descent * self.size / units_per_em);
+    }
+
+    /// Half of the two together.
+    noinline fn half(self: Font) f64 {
+        return (exact(self.face.ascent * self.size / units_per_em) + exact(self.face.descent * self.size / units_per_em)) / 2;
     }
 
     /// To a 4096th of a px. What a font of 2048 units an em says at a whole size stands as it is then, and so does its half, and every sum of such numbers is

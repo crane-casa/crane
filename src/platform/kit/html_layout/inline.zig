@@ -2305,6 +2305,7 @@ fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: 
         const own = spans[first..end];
         first = end;
         const b = tree.get(box_index);
+        const is_last = overIsLast(tree, box_index);
         rects.clearRetainingCapacity();
         runs.clearRetainingCapacity();
         // Its rectangle without the lines of the blocks in it.
@@ -2337,7 +2338,6 @@ fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: 
             const x0 = if (std.math.isInf(sp.x0)) 0 else sp.x0;
             const x1 = if (std.math.isInf(sp.x1)) x0 else sp.x1;
             var rect: platform.Rect = .{ .x = x0, .y = baseline - ascent, .width = @max(0, x1 - x0), .height = ascent + descent };
-            const is_last = overIsLast(tree, box_index);
             if (b.kind == .inline_box) {
                 const border = b.border();
                 const over: usize = if (is_last) bottom else top;
