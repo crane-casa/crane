@@ -308,6 +308,9 @@ pub const Server = struct {
     /// The pages' processes, each with the reference of who joins its channel's
     /// thread (`joinRenderer`). Devtools thread, and `start` and `stop` around it.
     renderers: std.ArrayList(*RemoteRenderer) = .empty,
+    /// The process that waits for the next renderer (Program.keeps_one_ready). As
+    /// `renderers`.
+    ready_process: ?platform.PageProcess = null,
 
     /// Start the server: its listener and/or pipe, the devtools thread, and
     /// the default browser context's record on its Browser. OWNED by the
@@ -920,13 +923,35 @@ pub const Server = struct {
         try self.renderers.ensureUnusedCapacity(self.allocator, 1);
         const profile = config.profile.?;
         try profile.configureNetwork(config);
-        const remote = try RemoteRenderer.start(self.allocator, side, profile, program, .of(&config));
+        const remote = remote: {
+            if (self.ready_process) |ready| {
+                self.ready_process = null;
+                break :remote RemoteRenderer.start(self.allocator, side, profile, ready, .of(&config)) catch |err| switch (err) {
+                    // It went while it waited.
+                    error.BrowserGone => break :remote try RemoteRenderer.start(self.allocator, side, profile, try program.startProcess(), .of(&config)),
+                    else => return err,
+                };
+            }
+            break :remote try RemoteRenderer.start(self.allocator, side, profile, try program.startProcess(), .of(&config));
+        };
         self.renderers.appendAssumeCapacity(remote);
         return remote;
     }
 
+    /// A page's process has its tab: the next one can start without being in its way.
+    fn keepOneReady(self: *Server) void {
+        const program = self.options.page_processes orelse return;
+        if (!program.keeps_one_ready or self.ready_process != null) return;
+        self.ready_process = program.startProcess() catch |err| {
+            log.warn("devtools: no page's process waits ready: {t}", .{err});
+            return;
+        };
+    }
+
     /// The server ends: every page's process has gone after this, and the thread that heard it.
     fn joinRenderers(self: *Server) void {
+        if (self.ready_process) |ready| remote_renderer.Program.endProcess(ready);
+        self.ready_process = null;
         for (self.renderers.items) |remote| {
             remote.end();
             remote.join();
@@ -2521,6 +2546,7 @@ pub const Server = struct {
             .tab_made => |e| {
                 var made: browser_target.CreatedTab = .{ .side = side, .tab = e.tab, .made = e.made };
                 made.run(self);
+                self.keepOneReady();
             },
             // A commit: the new document's URL, its title not known yet (the
             // URL stands for it, Chrome's fallback); a same-document

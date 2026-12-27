@@ -580,7 +580,7 @@ pub fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: br
                 .user_data_dir = options.user_data_dir,
                 .user_agent = options.user_agent orelse "",
                 .default_host = own_host,
-                .page_processes = if (processes) .{} else null,
+                .page_processes = if (processes) .{ .keeps_one_ready = true } else null,
                 .first_window = browser_cli.firstWindow(&options),
                 .context_config = config,
                 .default_profile = default_profile,

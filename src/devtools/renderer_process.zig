@@ -22,7 +22,6 @@ const outbound = @import("outbound.zig");
 const dispatch = @import("dispatch.zig");
 const protocol = @import("protocol/root.zig");
 const cookiestore = @import("cookiestore");
-const fetch = @import("fetch");
 const ids = @import("ids.zig");
 const host_bridge = @import("host_bridge.zig");
 const browser_side = @import("browser_side.zig");
@@ -81,7 +80,7 @@ fn live(allocator: Allocator, stream: platform.PageChannel, own_process: bool) !
     defer channel.release();
     const nobody: *outbound.Outbound = try .create(allocator);
     errdefer nobody.release();
-    var self: RendererProcess = .{ .allocator = allocator, .channel = channel, .settings = .init(allocator), .nobody = nobody, .own_process = own_process, .shared = try .create(allocator, channel) };
+    var self: RendererProcess = .{ .allocator = allocator, .channel = channel, .settings = .init(allocator), .nobody = nobody, .own_process = own_process, .away = try RendererProcess.askingEnds(allocator, channel) };
     // The system takes a process's memory back, all of it at once.
     defer if (!own_process) self.deinit();
     channel.listen(.process, .{ .context = &self, .heard = RendererProcess.started });
@@ -94,8 +93,8 @@ const RendererProcess = struct {
     channel: *ipc.Channel,
     /// The process is this page's alone: it ends with it.
     own_process: bool,
-    /// What stands in place of what the pages of a browser context share.
-    shared: Shared,
+    /// What its Browser asks for what the pages of a browser context share.
+    away: browser.BrowserConfig.Away,
     /// What the first message said, for the process's life.
     settings: std.heap.ArenaAllocator,
     /// The connection that a session's link here has: nothing is ever written to it
@@ -116,33 +115,12 @@ const RendererProcess = struct {
     workers: std.AutoHashMapUnmanaged(u64, *WorkerRelay) = .empty,
     workers_lock: std.Io.Mutex = .init,
 
-    /// The asking ends of what the browser's process has.
-    const Shared = struct {
-        cookies: *cookiestore.CookieChannel,
-        network: *fetch.network.NetworkChannel,
-
-        /// Before `channel` runs.
-        fn create(allocator: Allocator, channel: *ipc.Channel) Allocator.Error!Shared {
-            const cookies: *cookiestore.CookieChannel = try .create(allocator, channel);
-            errdefer cookies.destroy();
-            return .{ .cookies = cookies, .network = try .create(allocator, channel) };
-        }
-
-        /// Once it runs no more, and the Browser has ended.
-        fn destroy(self: Shared) void {
-            self.network.destroy();
-            self.cookies.destroy();
-        }
-
-        /// The Browser's thread, before anything of a page is there: what its Browser has of its
-        /// own of these is empty, and asks.
-        fn serve(context: ?*anyopaque, b: *host_bridge.Browser) void {
-            const self: *const Shared = @ptrCast(@alignCast(context.?));
-            self.cookies.serve(b.cookie_jar);
-            // (Browser.init made it.)
-            b.scope.existing(fetch.network.NetworkContext).?.channel = self.network;
-        }
-    };
+    /// The asking ends of what the browser's process has. Before `channel` runs.
+    fn askingEnds(allocator: Allocator, channel: *ipc.Channel) Allocator.Error!browser.BrowserConfig.Away {
+        const cookies: *cookiestore.CookieChannel = try .create(allocator, channel);
+        errdefer cookies.destroy();
+        return .{ .cookies = cookies, .network = try .create(allocator, channel) };
+    }
 
     /// For a process that goes on (`serve` in a test): the Browser ends, and its record.
     fn deinit(self: *RendererProcess) void {
@@ -164,7 +142,9 @@ const RendererProcess = struct {
         if (self.side) |side| side.release();
         if (self.fetches) |fetches| fetches.release();
         self.nobody.release();
-        self.shared.destroy();
+        // The Browser has ended, and the channel runs no more.
+        self.away.network.destroy();
+        self.away.cookies.destroy();
         self.settings.deinit();
     }
 
@@ -191,9 +171,10 @@ const RendererProcess = struct {
 
     fn begin(self: *RendererProcess, start: *const messages.Start) !void {
         @import("html").window.browsing_context.startContextIdsAt(messages.first_own_id);
-        const host = try host_bridge.BrowserHost.start(self.allocator, start.settings.config());
+        var config = start.settings.config();
+        config.away = self.away;
+        const host = try host_bridge.BrowserHost.start(self.allocator, config);
         self.host = host;
-        try host.call(&self.shared, Shared.serve);
         const side = try BrowserSide.create(self.allocator, host, start.token, start.context_id, .{ .context = self, .post = postEvent });
         self.side = side;
         self.fetches = try .create(self.allocator, start.token);

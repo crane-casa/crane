@@ -139,6 +139,10 @@ pub const BrowserConfig = struct {
     /// wrong one is a panic (GitHub #1823). A test of a Browser that is of none
     /// says false.
     own_profile: bool = @import("builtin").is_test,
+    /// In a page's process (GitHub #691): where the Browser asks for what the pages of a
+    /// browser context share, and the browser's process has. With it there is no
+    /// Profile here. BORROWED for the Browser's life.
+    away: ?Away = null,
     /// The Browser's profile directory (docs/instances.md): its stores
     /// persist under it, and it is the Browser's alone while it lives - a
     /// second live Browser given the same directory fails to start with
@@ -288,6 +292,11 @@ pub const BrowserConfig = struct {
     pub const HttpCacheConfig = NetworkContext.HttpCacheConfig;
     /// One of `address_space_overrides`.
     pub const AddressSpaceOverride = @import("fetch").network.address_space.Override;
+
+    pub const Away = struct {
+        cookies: *cookiestore.CookieChannel,
+        network: *@import("fetch").network.NetworkChannel,
+    };
 
     /// `focus`: every tab has system focus, or only the active one.
     pub const FocusModel = enum { every_tab, active_tab };
@@ -845,6 +854,7 @@ pub const Browser = struct {
         // it. (The jar first: supplements end in reverse, so the listeners
         // go before the jar they hear.)
         const cookie_jar = try scope.of(cookiestore.CookieJar);
+        if (config.away) |away| away.cookies.serve(cookie_jar);
         (try scope.of(@import("dom").cookie_change_listeners.CookieChangeListeners)).hearJar(cookie_jar);
         // A Browser made with a Profile hears the other Browsers' changes to
         // its shared local storage, for the storage event (lane conc1 B3;
@@ -859,6 +869,7 @@ pub const Browser = struct {
         // Profile's when the Browser shares one, configured at the start
         // (`init`, lane conc1 B5b).
         const network = try scope.of(@import("fetch").network.NetworkContext);
+        if (config.away) |away| network.channel = away.network;
         if (config.profile == null) try network.configure(networkOptions(config, if (scope.existing(@import("html").platform_state.PlatformState)) |state| state.browser else null));
         // What a response's Clear-Site-Data header clears: this Browser's
         // state, never another's (src/browser/clear_site_data.zig) - or,

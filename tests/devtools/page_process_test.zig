@@ -27,11 +27,15 @@ const Fixture = struct {
     client: *cdp.Client,
 
     fn start(allocator: std.mem.Allocator) !*Fixture {
+        return startWith(allocator, .{});
+    }
+
+    fn startWith(allocator: std.mem.Allocator, program: devtools.remote_renderer.Program) !*Fixture {
         const self = try allocator.create(Fixture);
         errdefer allocator.destroy(self);
         const profile = try browser.Profile.create(allocator, .{});
         errdefer profile.release();
-        const server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = .{}, .default_profile = profile, .renderer_limit = 8 });
+        const server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = program, .default_profile = profile, .renderer_limit = 8 });
         errdefer server.stop();
         self.* = .{ .allocator = allocator, .profile = profile, .server = server, .client = undefined };
         self.client = try self.connect();
@@ -89,6 +93,11 @@ const Tab = struct {
         const params = try std.fmt.allocPrint(self.allocator, "{{\"url\":{f}}}", .{std.json.fmt(url, .{})});
         defer self.allocator.free(params);
         (try send(client, "Page.navigate", params, self.session)).deinit();
+    }
+
+    /// A command whose answer nobody waits for here: the page stands in it.
+    fn commandText(self: Tab, buffer: []u8, id: i64, method: []const u8, params: []const u8) ![]const u8 {
+        return std.fmt.bufPrint(buffer, "{{\"id\":{d},\"method\":\"{s}\",\"params\":{s},\"sessionId\":\"{s}\"}}", .{ id, method, params, self.session });
     }
 
     fn navigateIn(self: Tab, client: *cdp.Client, site: *events.Site, path: []const u8) !void {
@@ -212,6 +221,77 @@ test "a worker of a page in a process of its own is a target: it waits for its c
     platform.killPageProcess(try processOf(fixture.server, tab.target));
     (try client.waitEventOn("Inspector.targetCrashed", session)).deinit();
     (try client.waitEventOn("Inspector.targetCrashed", tab.session)).deinit();
+}
+
+test "what a page's thread stands in is answered in its process: a held request, a dialog; its window and its popup are the browser's" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{ .{ "/", "a page", "" }, .{ "/popup", "a popup", "" } });
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    const tab = try Tab.open(client, allocator);
+    defer tab.deinit();
+    try tab.navigateIn(client, site, "/");
+    var command_buffer: [512]u8 = undefined;
+
+    // A request that its script waits for, answered by the client.
+    (try send(client, "Fetch.enable", "{\"patterns\":[{\"urlPattern\":\"*/held\"}]}", tab.session)).deinit();
+    try client.sendText(try tab.commandText(&command_buffer, 9001, "Runtime.evaluate", "{\"expression\":\"(() => { const x = new XMLHttpRequest(); x.open('GET', '/held', false); x.send(); return x.status + x.responseText; })()\"}"));
+    const paused = try client.waitEventOn("Fetch.requestPaused", tab.session);
+    defer paused.deinit();
+    var buffer: [256]u8 = undefined;
+    const fulfilled = try std.fmt.bufPrint(&buffer, "{{\"requestId\":\"{s}\",\"responseCode\":201,\"body\":\"aGVsZA==\"}}", .{cdp.stringAt(paused.value, "params.requestId").?});
+    (try send(client, "Fetch.fulfillRequest", fulfilled, tab.session)).deinit();
+    try tab.expect(client, "'its script goes on'", "its script goes on");
+    (try send(client, "Fetch.disable", "{}", tab.session)).deinit();
+
+    // A dialog.
+    (try send(client, "Page.enable", "{}", tab.session)).deinit();
+    try client.sendText(try tab.commandText(&command_buffer, 9002, "Runtime.evaluate", "{\"expression\":\"globalThis.said = prompt('?')\"}"));
+    (try client.waitEventOn("Page.javascriptDialogOpening", tab.session)).deinit();
+    (try send(client, "Page.handleJavaScriptDialog", "{\"accept\":true,\"promptText\":\"an answer\"}", tab.session)).deinit();
+    try tab.expect(client, "said", "an answer");
+
+    // Its window.
+    const window = try send(client, "Browser.getWindowForTarget", "{}", tab.session);
+    defer window.deinit();
+    const resized = try std.fmt.bufPrint(&buffer, "{{\"windowId\":{d},\"bounds\":{{\"width\":777,\"height\":555}}}}", .{cdp.at(window.value, "result.windowId").?.integer});
+    (try send(client, "Browser.setWindowBounds", resized, tab.session)).deinit();
+    try tab.expect(client, "String(outerWidth)", "777");
+
+    // A popup that can reach its opener is in the same process, and a target of its own.
+    (try send(client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
+    _ = client.dropQueued("Target.targetCreated");
+    try tab.expect(client, "globalThis.popup = open('/popup'), 'opened'", "opened");
+    const created = try client.waitEvent("Target.targetCreated");
+    defer created.deinit();
+    const target = cdp.stringAt(created.value, "params.targetInfo.targetId").?;
+    try testing.expectEqualStrings(tab.target, cdp.stringAt(created.value, "params.targetInfo.openerId").?);
+    try testing.expectEqual(try processOf(fixture.server, tab.target), try processOf(fixture.server, target));
+    const popup: Tab = .{ .allocator = allocator, .target = @constCast(target), .session = try attach(client, allocator, target) };
+    defer allocator.free(popup.session);
+    try popup.expect(client, loaded ++ "document.body.textContent + (opener !== null))", "a popuptrue");
+}
+
+test "a process waits ready for the next tab, and one that was killed as it waited is not missed" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const fixture = try Fixture.startWith(testing.allocator, .{ .keeps_one_ready = true });
+    defer fixture.stop();
+    for ([_]bool{ false, true }) |killed| {
+        const tab = try Tab.open(fixture.client, testing.allocator);
+        defer tab.deinit();
+        try tab.expect(fixture.client, "String(6 * 7)", "42");
+        // The devtools thread has heard by now that the tab was made, and has nothing to do.
+        (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
+        const ready = fixture.server.ready_process.?.id;
+        if (killed) platform.killPageProcess(ready);
+        const next = try Tab.open(fixture.client, testing.allocator);
+        defer next.deinit();
+        try next.expect(fixture.client, "String(6 * 7)", "42");
+        try testing.expectEqual(!killed, try processOf(fixture.server, next.target) == ready);
+    }
 }
 
 test "a server that cannot start leaves no page's process behind" {

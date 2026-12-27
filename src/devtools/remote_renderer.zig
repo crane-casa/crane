@@ -58,6 +58,29 @@ fn unlock(mutex: *std.Io.Mutex) void {
 pub const Program = struct {
     path: ?[]const u8 = null,
     arguments: []const []const u8 = &.{"--type=page"},
+    /// One more process than there are renderers waits for the next, its engine started: a new
+    /// tab then costs no start of a process. (Chrome's spare renderer, Firefox's preallocated
+    /// processes and Safari's prewarmed one are the same.) For a browser that somebody
+    /// opens tabs in, not for one that prints a page and ends.
+    keeps_one_ready: bool = false,
+
+    /// Start one: the caller's to give to a renderer (`RemoteRenderer.start`) or to end (`endProcess`).
+    pub fn startProcess(self: Program) platform.Error!platform.PageProcess {
+        var arguments: [8]platform.Str = undefined;
+        invariant.assert(self.arguments.len <= arguments.len, @src());
+        for (self.arguments, arguments[0..self.arguments.len]) |argument, *out| out.* = .from(argument);
+        return platform.startPageProcess(&.{
+            .program = if (self.path) |path| .from(path) else .empty,
+            .arguments = .from(arguments[0..self.arguments.len]),
+        });
+    }
+
+    /// End one that no renderer has.
+    pub fn endProcess(process: platform.PageProcess) void {
+        platform.killPageProcess(process.id);
+        _ = platform.waitPageProcess(process.id);
+        platform.pageChannelClose(process.channel);
+    }
 };
 
 pub const RemoteRenderer = struct {
@@ -120,19 +143,16 @@ pub const RemoteRenderer = struct {
         once: bool,
     };
 
-    /// Start a page's process for `side`, of `profile`'s browser context, and give it
-    /// `settings`. Its two references are the caller's: the record's, and one for who joins its
-    /// thread (`join`).
-    pub fn start(allocator: Allocator, side: *BrowserSide, profile: *browser.Profile, program: Program, settings: messages.Settings) !*RemoteRenderer {
-        const self = try allocator.create(RemoteRenderer);
+    /// `process` (Program.startProcess) is `side`'s from here on, of `profile`'s browser context,
+    /// with `settings`; where this fails it has been ended. The two references are the
+    /// caller's: the record's, and one for who joins its thread (`join`).
+    /// error.BrowserGone: the process had gone.
+    pub fn start(allocator: Allocator, side: *BrowserSide, profile: *browser.Profile, process: platform.PageProcess, settings: messages.Settings) !*RemoteRenderer {
+        const self = allocator.create(RemoteRenderer) catch |err| {
+            Program.endProcess(process);
+            return err;
+        };
         errdefer allocator.destroy(self);
-        var arguments: [8]platform.Str = undefined;
-        invariant.assert(program.arguments.len <= arguments.len, @src());
-        for (program.arguments, arguments[0..program.arguments.len]) |argument, *out| out.* = .from(argument);
-        const process = try platform.startPageProcess(&.{
-            .program = if (program.path) |path| .from(path) else .empty,
-            .arguments = .from(arguments[0..program.arguments.len]),
-        });
         errdefer {
             platform.killPageProcess(process.id);
             _ = platform.waitPageProcess(process.id);
