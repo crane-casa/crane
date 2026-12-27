@@ -154,56 +154,56 @@ test "runDump --json: several URLs, each in its own tab, one object per URL in o
     const home = try site.url(testing.allocator, "/home");
     defer testing.allocator.free(home);
 
-    var run = try runDump(&.{ "--html-dump=markdown,links", "--json", a, b, gone, refused, "http://[bad/" });
-    defer run.deinit();
-    // Two of the five failed: the run says so in its status.
-    try testing.expectEqual(@as(u8, 1), run.code);
-    const lines = try jsonLines(run.out.written());
-    defer freeLines(lines);
-    try testing.expectEqual(@as(usize, 5), lines.len);
+    for (both_ways) |processes| {
+        var run = try runDumpIn(processes, &.{ "--html-dump=markdown,links", "--json", a, b, gone, refused, "http://[bad/" });
+        defer run.deinit();
+        // Two of the five failed: the run says so in its status.
+        try testing.expectEqual(@as(u8, 1), run.code);
+        const lines = try jsonLines(run.out.written());
+        defer freeLines(lines);
+        try testing.expectEqual(@as(usize, 5), lines.len);
 
-    const first = lines[0].value;
-    try testing.expectEqualStrings(a, field(first, "url").string);
-    try testing.expectEqualStrings(a, field(first, "requested_url").string);
-    try testing.expectEqual(@as(i64, 200), field(first, "status").integer);
-    try testing.expect(field(first, "error") == .null);
-    try testing.expect(!field(first, "timed_out").bool);
-    // Raw mode keeps the page's navigation (fit mode drops it).
-    const page_a_markdown = try std.fmt.allocPrint(testing.allocator, "[Home]({s})\n\n# Page A\n\nAlpha.\n", .{home});
-    defer testing.allocator.free(page_a_markdown);
-    try testing.expectEqualStrings(page_a_markdown, field(first, "markdown").string);
-    // The page signals at the top, the links as an array of records.
-    try testing.expectEqualStrings(a, field(first, "canonical").string);
-    try testing.expectEqualStrings("en", field(first, "lang").string);
-    const links = field(first, "links").array.items;
-    try testing.expectEqual(@as(usize, 2), links.len);
-    try testing.expectEqualStrings(a, field(links[0], "url").string);
-    try testing.expectEqualStrings("link", field(links[0], "tag").string);
-    try testing.expectEqualStrings(home, field(links[1], "url").string);
-    try testing.expectEqualStrings("nav", field(links[1], "region").string);
-    try testing.expect(links[1].object.get("kind") == null);
+        const first = lines[0].value;
+        try testing.expectEqualStrings(a, field(first, "url").string);
+        try testing.expectEqualStrings(a, field(first, "requested_url").string);
+        try testing.expectEqual(@as(i64, 200), field(first, "status").integer);
+        try testing.expect(field(first, "error") == .null);
+        try testing.expect(!field(first, "timed_out").bool);
+        // Raw mode keeps the page's navigation (fit mode drops it).
+        const page_a_markdown = try std.fmt.allocPrint(testing.allocator, "[Home]({s})\n\n# Page A\n\nAlpha.\n", .{home});
+        defer testing.allocator.free(page_a_markdown);
+        try testing.expectEqualStrings(page_a_markdown, field(first, "markdown").string);
+        // The page signals at the top, the links as an array of records.
+        try testing.expectEqualStrings(a, field(first, "canonical").string);
+        try testing.expectEqualStrings("en", field(first, "lang").string);
+        const links = field(first, "links").array.items;
+        try testing.expectEqual(@as(usize, 2), links.len);
+        try testing.expectEqualStrings(a, field(links[0], "url").string);
+        try testing.expectEqualStrings("link", field(links[0], "tag").string);
+        try testing.expectEqualStrings(home, field(links[1], "url").string);
+        try testing.expectEqualStrings("nav", field(links[1], "region").string);
+        try testing.expect(links[1].object.get("kind") == null);
 
-    // Its own tab: page A's window.name is not page B's.
-    try testing.expectEqualStrings(b, field(lines[1].value, "url").string);
-    try testing.expectEqualStrings("# Page B\n\nname: none\n", field(lines[1].value, "markdown").string);
+        // Its own tab: page A's window.name is not page B's.
+        try testing.expectEqualStrings(b, field(lines[1].value, "url").string);
+        try testing.expectEqualStrings("# Page B\n\nname: none\n", field(lines[1].value, "markdown").string);
 
-    // An HTTP error is a page, not a failure.
-    try testing.expectEqual(@as(i64, 404), field(lines[2].value, "status").integer);
-    try testing.expect(field(lines[2].value, "error") == .null);
-    try testing.expectEqualStrings("# Not here\n", field(lines[2].value, "markdown").string);
+        // An HTTP error is a page, not a failure.
+        try testing.expectEqual(@as(i64, 404), field(lines[2].value, "status").integer);
+        try testing.expect(field(lines[2].value, "error") == .null);
+        try testing.expectEqualStrings("# Not here\n", field(lines[2].value, "markdown").string);
 
-    // A network error and a string that is no URL: named, with no dump.
-    try testing.expectEqualStrings(refused, field(lines[3].value, "requested_url").string);
-    try testing.expectEqualStrings("net::ERR_CONNECTION_REFUSED", field(lines[3].value, "error").string);
-    try testing.expectEqual(@as(i64, 0), field(lines[3].value, "status").integer);
-    try testing.expect(lines[3].value.object.get("markdown") == null);
-    try testing.expectEqualStrings("http://[bad/", field(lines[4].value, "requested_url").string);
-    try testing.expectEqualStrings("net::ERR_INVALID_URL", field(lines[4].value, "error").string);
+        // A network error and a string that is no URL: named, with no dump.
+        try testing.expectEqualStrings(refused, field(lines[3].value, "requested_url").string);
+        try testing.expectEqualStrings("net::ERR_CONNECTION_REFUSED", field(lines[3].value, "error").string);
+        try testing.expectEqual(@as(i64, 0), field(lines[3].value, "status").integer);
+        try testing.expect(lines[3].value.object.get("markdown") == null);
+        try testing.expectEqualStrings("http://[bad/", field(lines[4].value, "requested_url").string);
+        try testing.expectEqualStrings("net::ERR_INVALID_URL", field(lines[4].value, "error").string);
+    }
 
-    // Each page was fetched once.
-    try testing.expectEqual(@as(u32, 1), site.count("/a"));
-    try testing.expectEqual(@as(u32, 1), site.count("/b"));
-    try testing.expectEqual(@as(u32, 1), site.count("/gone"));
+    // Each page was fetched once in each run.
+    for ([_][]const u8{ "/a", "/b", "/gone" }) |path| try testing.expectEqual(@as(u32, both_ways.len), site.count(path));
 }
 
 test "runDump: without --json each URL's dumps print under a line naming the format and the URL; --fail-on-http-error fails a 404 and still prints it" {
@@ -273,8 +273,8 @@ test "runDump --wait-until=domcontentloaded dumps at DOMContentLoaded; at load, 
     defer site.stop();
     const page = try site.url(testing.allocator, "/dcl");
     defer testing.allocator.free(page);
-    {
-        var run = try runDump(&.{ "--html-dump=markdown", "--json", "--wait-until=domcontentloaded", "--html-markdown-images=none", page });
+    for (both_ways) |processes| {
+        var run = try runDumpIn(processes, &.{ "--html-dump=markdown", "--json", "--wait-until=domcontentloaded", "--html-markdown-images=none", page });
         defer run.deinit();
         try testing.expectEqual(@as(u8, 0), run.code);
         const lines = try jsonLines(run.out.written());
@@ -283,8 +283,8 @@ test "runDump --wait-until=domcontentloaded dumps at DOMContentLoaded; at load, 
         try testing.expectEqualStrings("# Waiting\n\ninteractive\n", field(lines[0].value, "markdown").string);
         try testing.expectEqualStrings("", run.err.written());
     }
-    {
-        var run = try runDump(&.{ "--html-dump=markdown", "--json", "--timeout=400", "--html-markdown-images=none", page });
+    for (both_ways) |processes| {
+        var run = try runDumpIn(processes, &.{ "--html-dump=markdown", "--json", "--timeout=400", "--html-markdown-images=none", page });
         defer run.deinit();
         // Giving up is not a failure: the page is dumped as it is.
         try testing.expectEqual(@as(u8, 0), run.code);

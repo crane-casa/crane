@@ -5,6 +5,7 @@ const std = @import("std");
 const cookiestore = @import("cookiestore");
 const ipc = @import("ipc");
 const platform = @import("platform");
+const give_up = @import("give_up");
 const testing = std.testing;
 const CookieJar = cookiestore.CookieJar;
 
@@ -59,11 +60,12 @@ test "a page's process sets and reads its cookies in the browser's jar" {
     try testing.expect(cookiestore.http_integration.hasCookiesForHost(&two.away, "www.example.com"));
     try expectHeader(&two.away, seen, "");
 
-    // document.cookie = '...'
-    try testing.expectEqual(.stored, try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, "one=1; Path=/", "/a", secure));
-    try testing.expectEqual(.unchanged, try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, "one=1; Path=/", "/a", secure));
-    try testing.expectEqual(.ignored, try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, "hidden=1; HttpOnly", "/a", secure));
-    try testing.expectEqual(.ignored, try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, "wide=1; Domain=com", "/a", secure));
+    // document.cookie = '...', which nobody waits for; and what may not be set is not.
+    for ([_][]const u8{ "one=1; Path=/", "one=1; Path=/", "hidden=1; HttpOnly", "wide=1; Domain=com" }) |line| {
+        try testing.expectEqual(.said, try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, line, "/a", secure));
+    }
+    try expectHeader(&two.away, seen, "one=1");
+    try testing.expectEqual(1, two.jar.cookies.items.len);
     // What the browser's own network set beside it.
     try testing.expectEqual(.stored, try cookiestore.parseAndStoreCookie(testing.allocator, &two.jar, "sid=s; HttpOnly", "/", .{ .is_secure = true, .host = "www.example.com", .http_only_allowed = true }));
     try testing.expectEqual(0, two.away.cookies.items.len);
@@ -91,7 +93,7 @@ test "a page's process sets and reads its cookies in the browser's jar" {
     const partition: cookiestore.PartitionKey = .{ .top_level_site = "https://top.example", .has_cross_site_ancestor = true };
     var partitioned = secure;
     partitioned.partition = partition;
-    try testing.expectEqual(.stored, try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, "part=p; Secure; SameSite=None; Partitioned", "/", partitioned));
+    _ = try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, "part=p; Secure; SameSite=None; Partitioned", "/", partitioned);
     try expectHeader(&two.away, seen, "two=2");
     var from_partition = seen;
     from_partition.partition_key = partition;
@@ -120,7 +122,7 @@ test "whoever hears a page's jar is told of what anybody changed that script may
     two.away.hear(&hearer);
     two.away.wantsChanges(true);
 
-    _ = try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, "one=1; Path=/p; SameSite=Lax", "/", secure);
+    try cookiestore.setCookie(testing.allocator, &two.away, "www.example.com", .{ .name = "one", .value = "1", .path = "/p", .same_site = .lax });
     // Its own change was said before the answer to it.
     try testing.expectEqual(1, told.changes.load(.acquire));
     // Another page's, and the network's; and one that no script may know of.
@@ -128,14 +130,60 @@ test "whoever hears a page's jar is told of what anybody changed that script may
     _ = try cookiestore.parseAndStoreCookie(testing.allocator, &two.jar, "sid=s; HttpOnly", "/", network);
     _ = try cookiestore.parseAndStoreCookie(testing.allocator, &two.jar, "one=; Path=/p; Max-Age=0", "/", network);
     // What was said is heard before what is asked next is answered.
-    try expectHeader(&two.away, .{ .host = "www.example.com" }, "");
+    try expectHeader(&two.away, .{ .host = "www.example.com", .path = "/elsewhere" }, "");
     try testing.expectEqualStrings("changed one=1 of www.example.com/p lax;deleted one= of www.example.com/p unset;", told.text[0..told.len]);
 
     // Nobody listens any more, and nothing is said.
     two.away.wantsChanges(false);
-    _ = try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, "late=1", "/", secure);
+    try cookiestore.setCookie(testing.allocator, &two.away, "www.example.com", .{ .name = "late", .value = "1" });
     two.away.stopHearing(&hearer);
     try testing.expectEqual(2, told.changes.load(.acquire));
+}
+
+test "what document.cookie said is said again without a question until something has changed" {
+    var two: Two = undefined;
+    try two.start();
+    defer two.stop();
+    const network: cookiestore.StoreOptions = .{ .is_secure = true, .host = "www.example.com", .http_only_allowed = true };
+    const seen: cookiestore.RetrieveOptions = .{ .host = "www.example.com", .path = "/a", .is_secure = true };
+    _ = try cookiestore.parseAndStoreCookie(testing.allocator, &two.jar, "one=1", "/", network);
+
+    try expectHeader(&two.away, seen, "one=1");
+    const asked = two.page.sent.load(.monotonic);
+    for (0..100) |_| try expectHeader(&two.away, seen, "one=1");
+    try testing.expectEqual(asked, two.page.sent.load(.monotonic));
+    // Another document's cookies are another question, and each has its answer.
+    var other = seen;
+    other.host = "elsewhere.example";
+    for (0..100) |_| {
+        try expectHeader(&two.away, other, "");
+        try expectHeader(&two.away, seen, "one=1");
+    }
+    try testing.expectEqual(asked + 1, two.page.sent.load(.monotonic));
+
+    // Its own write is seen at once, though nobody waited for it.
+    _ = try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, "own=2", "/", secure);
+    try expectHeader(&two.away, seen, "one=1; own=2");
+    // Another's, once the page has heard anything that was said behind it. A cookie that script may not
+    // see takes the place of one that it saw.
+    for ([_][2][]const u8{ .{ "three=3", "one=1; own=2; three=3" }, .{ "one=hidden; HttpOnly", "own=2; three=3" } }) |step| {
+        _ = try cookiestore.parseAndStoreCookie(testing.allocator, &two.jar, step[0], "/", network);
+        var items = try cookiestore.queryCookies(testing.allocator, &two.away, "nobody.example", "/", null, .strict_or_less, null);
+        items.deinit(testing.allocator);
+        try expectHeader(&two.away, seen, step[1]);
+    }
+    // One that expires is not said beyond its time, though nobody says that it has gone.
+    _ = try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, "brief=4; Max-Age=1", "/", secure);
+    try expectHeader(&two.away, seen, "own=2; three=3; brief=4");
+    const until: give_up.Deadline = .default();
+    while (true) {
+        const said = try cookiestore.generateCookieHeader(testing.allocator, &two.away, seen);
+        defer testing.allocator.free(said);
+        if (std.mem.eql(u8, said, "own=2; three=3")) break;
+        try testing.expectEqualStrings("own=2; three=3; brief=4", said);
+        if (until.expired()) return error.StillSaid;
+        std.Io.sleep(testing.io, .fromMilliseconds(5), .awake) catch {};
+    }
 }
 
 test "a jar whose browser has gone says so, and stands still for nobody" {

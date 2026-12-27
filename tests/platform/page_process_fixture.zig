@@ -33,6 +33,14 @@ pub fn main(init: std.process.Init) !u8 {
         try say(channel, &open);
         return 0;
     }
+    if (std.mem.eql(u8, what, "score")) {
+        // What it says to Linux's memory killer.
+        const fd = c.open("/proc/self/oom_score_adj", .{ .ACCMODE = .RDONLY });
+        var buffer: [16]u8 = undefined;
+        const got = c.read(fd, &buffer, buffer.len);
+        if (got > 0) try say(channel, buffer[0..@intCast(got)]);
+        return 0;
+    }
     if (std.mem.eql(u8, what, "sleep")) {
         try say(channel, "up");
         // It reads nothing and ends by nothing of its own.

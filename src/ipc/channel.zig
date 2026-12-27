@@ -166,7 +166,7 @@ pub const Channel = struct {
 
     // -- Calls: under `calling` --------------------------------------------
     calling: std.Io.Mutex = .init,
-    calls: std.AutoHashMapUnmanaged(u64, *Call) = .empty,
+    calls: std.AutoArrayHashMapUnmanaged(u64, *Call) = .empty,
     last_call: u64 = 0,
     answers_nothing: bool = false,
 
@@ -420,7 +420,7 @@ pub const Channel = struct {
     fn takeCall(self: *Channel, id: u64) ?*Call {
         lock(&self.calling);
         defer unlock(&self.calling);
-        return (self.calls.fetchRemove(id) orelse return null).value;
+        return (self.calls.fetchSwapRemove(id) orelse return null).value;
     }
 
     // ------------------------------------------------------------------
@@ -433,15 +433,14 @@ pub const Channel = struct {
         const end = self.readAll();
         self.finish(end);
         // The calls first: a listener's end may wait for a thread that stands in one.
-        var left: std.AutoHashMapUnmanaged(u64, *Call) = .empty;
+        var left: std.AutoArrayHashMapUnmanaged(u64, *Call) = .empty;
         {
             lock(&self.calling);
             defer unlock(&self.calling);
             self.answers_nothing = true;
             std.mem.swap(@TypeOf(left), &left, &self.calls);
         }
-        var each = left.valueIterator();
-        while (each.next()) |waiting| waiting.*.settle(error.Gone);
+        for (left.values()) |waiting| waiting.settle(error.Gone);
         left.deinit(self.allocator);
         for (self.listeners) |maybe| if (maybe) |listener| if (listener.over) |over| over(listener.context, self);
     }

@@ -7,7 +7,7 @@
 //! What it does is browser_cli.runDump's: each URL in a tab of its own, all at once; each
 //! until it is ready or `--timeout` has passed; then their documents in order.
 //!
-//! TODO(#691): `--json` and the two Markdown options are runDump's alone yet (`missing`).
+//! TODO(#691): the two Markdown options are runDump's alone yet (`missing`).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -15,12 +15,12 @@ const platform = @import("platform");
 const devtools = @import("devtools");
 const browser_cli = @import("browser_cli.zig");
 const Client = devtools.mcp.client.Client;
+const Response = devtools.mcp.client.Response;
 const Options = browser_cli.Options;
 const Value = std.json.Value;
 
 /// What `options` ask of the dump that a page of another process does not give yet.
 pub fn missing(options: *const Options) ?[]const u8 {
-    if (options.json) return "--json";
     if (options.html_markdown_negotiate) return "--html-markdown-negotiate";
     if (options.html_markdown_alternate) return "--html-markdown-alternate";
     return null;
@@ -36,8 +36,10 @@ const Page = struct {
     /// OWNED; empty: none was made.
     session: []const u8 = "",
     target: []const u8 = "",
-    /// Its navigation failed, by the network's name for it or DevTools'. OWNED.
+    /// Its navigation failed, by the network's name for it or DevTools', or its process
+    /// ended. OWNED.
     failure: ?[]const u8 = null,
+    crashed: bool = false,
     /// The answer to its last navigation: its status, whose loader.
     status: u16 = 0,
     /// The loader of the document that is there, and of one that is on its way. OWNED.
@@ -57,13 +59,26 @@ const Run = struct {
     client: Client,
     options: *const Options,
     pages: []Page,
+    /// Every answer, for what is read of them: they go with the run.
+    answers: std.ArrayListUnmanaged(Response) = .empty,
+
+    fn pageOf(self: *const Run, session: []const u8) ?*Page {
+        return for (self.pages) |*page| {
+            if (page.session.len != 0 and std.mem.eql(u8, page.session, session)) break page;
+        } else null;
+    }
 
     fn onEvent(context: *anyopaque, method: []const u8, params: Value, session: []const u8) void {
         const self: *Run = @ptrCast(@alignCast(context));
-        const page = for (self.pages) |*page| {
-            if (page.session.len != 0 and std.mem.eql(u8, page.session, session)) break page;
-        } else return;
+        const page = self.pageOf(session) orelse return;
         self.heard(page, method, params) catch {};
+    }
+
+    /// A page whose process has gone answers nothing: nobody waits for it.
+    fn fateOf(context: *anyopaque, session: []const u8) devtools.mcp.client.Fate {
+        const self: *const Run = @ptrCast(@alignCast(context));
+        const page = self.pageOf(session) orelse return .open;
+        return if (page.crashed) .crashed else .open;
     }
 
     /// An event of `page`'s. The top frame's id is its target's.
@@ -99,7 +114,8 @@ const Run = struct {
             // A document that never comes: a download, a 204.
             if (is(textOf(params, "requestId"), page.coming)) page.coming = "";
         } else if (is(method, "Inspector.targetCrashed")) {
-            page.failure = "crashed";
+            page.crashed = true;
+            page.failure = "its process ended (crashed or killed)";
         } else if (is(method, "Page.javascriptDialogOpening")) {
             // Nobody is there to answer: as headless Chrome's own handler does.
             var buffer: [40]u8 = undefined;
@@ -109,15 +125,15 @@ const Run = struct {
         }
     }
 
-    fn call(self: *Run, page: ?*const Page, method: []const u8, params: []const u8) !devtools.mcp.client.Response {
-        return self.client.call(method, params, if (page) |p| p.session else "", command_ms);
+    fn call(self: *Run, page: ?*const Page, method: []const u8, params: []const u8) !*const Response {
+        try self.answers.ensureUnusedCapacity(self.arena, 1);
+        self.answers.appendAssumeCapacity(try self.client.call(method, params, if (page) |p| p.session else "", command_ms));
+        return &self.answers.items[self.answers.items.len - 1];
     }
 
-    /// `method`'s answer in the run's memory; an error answer is error.Refused.
+    /// `method`'s answer, there as long as the run; an error answer is error.Refused.
     fn ask(self: *Run, page: ?*const Page, method: []const u8, params: []const u8) !Value {
-        const response = try self.call(page, method, params);
-        // (Its memory is the client's allocator's, which is the run's.)
-        return response.result() orelse error.Refused;
+        return (try self.call(page, method, params)).result() orelse error.Refused;
     }
 
     fn print(self: *Run, comptime format: []const u8, arguments: anytype) Allocator.Error![]const u8 {
@@ -142,7 +158,11 @@ const Run = struct {
     }
 
     fn navigate(self: *Run, page: *Page) !void {
-        const response = try self.call(page, "Page.navigate", try self.print("{{\"url\":{s}}}", .{try self.quoted(page.requested)}));
+        const response = self.call(page, "Page.navigate", try self.print("{{\"url\":{s}}}", .{try self.quoted(page.requested)})) catch |err| return switch (err) {
+            // Said where the event was heard.
+            error.PageCrashed => {},
+            else => err,
+        };
         // The one thing that it refuses: "Cannot navigate to invalid URL".
         const answer = response.result() orelse {
             page.failure = "net::ERR_INVALID_URL";
@@ -165,7 +185,7 @@ const Run = struct {
         if (milestone == .networkIdle and !page.reached.contains(.networkIdle)) return false;
         const selector = self.options.wait_selector orelse return true;
         if (page.matches) return true;
-        const answer = try self.ask(page, "Runtime.evaluate", try self.print("{{\"returnByValue\":true,\"expression\":{s}}}", .{try self.quoted(try self.print("document.querySelector({s}) !== null", .{try self.quoted(selector)}))}));
+        const answer = self.ask(page, "Runtime.evaluate", try self.print("{{\"returnByValue\":true,\"expression\":{s}}}", .{try self.quoted(try self.print("document.querySelector({s}) !== null", .{try self.quoted(selector)}))})) catch |err| return if (err == error.PageCrashed) true else err;
         // Its own error is the selector's.
         if (member(answer, "exceptionDetails") != null) return error.InvalidSelector;
         const value = member(member(answer, "result") orelse return false, "value") orelse return false;
@@ -192,31 +212,88 @@ const Run = struct {
                 for (self.pages) |*page| page.timed_out = !try self.ready(page);
                 return;
             }
-            _ = try self.client.pump(@intCast(@min(left, turn_ms) * std.time.ns_per_ms));
+            _ = try self.client.pumpNext(@intCast(@min(left, turn_ms) * std.time.ns_per_ms));
         }
     }
 
-    const Dump = struct { text: []const u8, fell_back_to_raw: bool };
+    const Dump = struct { text: []const u8, fell_back_to_raw: bool, truncated: bool, url: []const u8 };
 
-    fn dump(self: *Run, page: *const Page, format: browser_cli.DumpFormat) !union(enum) { dump: Dump, refused: []const u8 } {
+    fn dump(self: *Run, page: *const Page, format: browser_cli.DumpFormat) !Dumped {
+        return self.dumpOf(page, format, self.options.html_dump_selector, self.options.html_dump_max_bytes);
+    }
+
+    const Dumped = union(enum) {
+        dump: Dump,
+        /// Why there is none (html.document_dump.Error).
+        refused: anyerror,
+    };
+
+    fn dumpOf(self: *Run, page: *const Page, format: browser_cli.DumpFormat, selector: ?[]const u8, max_bytes: ?usize) !Dumped {
         const o = self.options;
         var text: std.Io.Writer.Allocating = .init(self.arena);
         var json: std.json.Stringify = .{ .writer = &text.writer };
         try json.write(.{
             .format = @tagName(format),
-            .selector = o.html_dump_selector,
-            .maxBytes = o.html_dump_max_bytes,
+            .selector = selector,
+            .maxBytes = max_bytes,
             .withFrames = o.html_with_frames,
             .mode = @tagName(o.html_markdown.mode),
             .links = @tagName(o.html_markdown.links),
             .images = @tagName(o.html_markdown.images),
         });
-        const response = try self.call(page, "Crane._craneDumpDocument", text.written());
-        const result = response.result() orelse return .{ .refused = response.errorMessage() orelse "error" };
-        const fell_back = member(result, "fellBackToRaw") orelse Value{ .bool = false };
-        return .{ .dump = .{ .text = textOf(result, "text"), .fell_back_to_raw = fell_back == .bool and fell_back.bool } };
+        const response = self.call(page, "Crane._craneDumpDocument", text.written()) catch |err| switch (err) {
+            // It ended after it was ready.
+            error.PageCrashed => return .{ .refused = err },
+            else => return err,
+        };
+        const result = response.result() orelse return .{ .refused = refusalOf(response.errorMessage() orelse "") };
+        return .{ .dump = .{ .text = textOf(result, "text"), .fell_back_to_raw = isTrue(result, "fellBackToRaw"), .truncated = isTrue(result, "truncated"), .url = textOf(result, "url") } };
+    }
+
+    /// `page`'s `--json` object. False: one of its dumps failed.
+    fn writeJson(self: *Run, page: *const Page, out: *std.Io.Writer, err_out: *std.Io.Writer, program: []const u8) !bool {
+        const formats = self.options.dumpFormats();
+        var texts: [browser_cli.max_dump_formats]?[]const u8 = @splat(null);
+        var json: browser_cli.JsonPage = .{ .url = page.requested, .requested = page.requested, .status = page.status, .dump_error = null, .timed_out = page.timed_out, .record = null, .texts = &texts, .truncated = false, .fell_back = false };
+        for (formats, 0..) |format, i| switch (try self.dump(page, format)) {
+            .refused => |why| {
+                json.dump_error = browser_cli.dumpErrorName(why);
+                break;
+            },
+            .dump => |dumped| {
+                texts[i] = dumped.text;
+                json.url = dumped.url;
+                json.truncated = json.truncated or dumped.truncated;
+                json.fell_back = json.fell_back or dumped.fell_back_to_raw;
+            },
+        };
+        if (json.fell_back) try err_out.print("{s}: {s}: --html-markdown-mode=fit would remove most of the page's text; it is printed raw\n", .{ program, page.requested });
+        // The page's crawl signals, whatever the formats: the first line of its links.
+        switch (try self.dumpOf(page, .links, null, null)) {
+            .refused => {},
+            .dump => |links| {
+                json.url = links.url;
+                var lines = std.mem.splitScalar(u8, links.text, '\n');
+                while (lines.next()) |line| {
+                    const record = std.json.parseFromSliceLeaky(Value, self.arena, line, .{}) catch continue;
+                    if (!std.mem.eql(u8, textOf(record, "kind"), "page")) continue;
+                    json.record = record;
+                    break;
+                }
+            },
+        }
+        try browser_cli.writeJsonObject(self.arena, out, formats, &json);
+        return json.dump_error == null;
     }
 };
+
+/// The dump's own error by what DevTools says of it (domains/crane_content.zig).
+fn refusalOf(message: []const u8) anyerror {
+    if (std.mem.eql(u8, message, "No element matches the selector")) return error.NoMatch;
+    if (std.mem.eql(u8, message, "The selector is not a valid CSS selector")) return error.InvalidSelector;
+    if (std.mem.eql(u8, message, "Document is not available")) return error.NoDocument;
+    return error.Refused;
+}
 
 fn member(value: Value, name: []const u8) ?Value {
     return if (value == .object) value.object.get(name) else null;
@@ -225,6 +302,11 @@ fn member(value: Value, name: []const u8) ?Value {
 fn textOf(value: Value, name: []const u8) []const u8 {
     const found = member(value, name) orelse return "";
     return if (found == .string) found.string else "";
+}
+
+fn isTrue(value: Value, name: []const u8) bool {
+    const found = member(value, name) orelse return false;
+    return found == .bool and found.bool;
 }
 
 fn numberOf(value: Value, name: []const u8) i64 {
@@ -246,8 +328,9 @@ pub fn run(allocator: Allocator, program: []const u8, options: *const Options, s
     const urls: []const []const u8 = if (options.url_count == 0) &.{"about:blank"} else options.dumpUrls();
     const pages = try arena.alloc(Page, urls.len);
     for (pages, urls) |*page, url| page.* = .{ .requested = url };
-    var self: Run = .{ .arena = arena, .client = .{ .allocator = arena, .link = link }, .options = options, .pages = pages };
-    self.client.sink = .{ .context = &self, .on_event = Run.onEvent };
+    var self: Run = .{ .arena = arena, .client = .{ .allocator = allocator, .link = link }, .options = options, .pages = pages };
+    self.client.sink = .{ .context = &self, .on_event = Run.onEvent, .fate = Run.fateOf };
+    defer for (self.answers.items) |*answer| answer.deinit();
 
     for (pages, 0..) |*page, i| try self.open(page, i == 0);
     for (pages) |*page| if (!std.mem.eql(u8, page.requested, "about:blank")) try self.navigate(page);
@@ -266,17 +349,21 @@ pub fn run(allocator: Allocator, program: []const u8, options: *const Options, s
         if (page.timed_out) try err_out.print("{s}: {s}: not ready after {d} ms; dumping what is there\n", .{ program, page.requested, options.timeout_ms });
         if (page.failure) |name| {
             code = 1;
-            try err_out.print("{s}: {s}: {s}\n", .{ program, page.requested, name });
+            if (options.json) try browser_cli.writeJsonFailureOf(out, page.requested, page.timed_out, name) else try err_out.print("{s}: {s}: {s}\n", .{ program, page.requested, name });
             continue;
         }
         if (options.fail_on_http_error and page.status >= 400) {
             code = 1;
             try err_out.print("{s}: {s}: HTTP status {d}\n", .{ program, page.requested, page.status });
         }
+        if (options.json) {
+            if (!try self.writeJson(page, out, err_out, program)) code = 1;
+            continue;
+        }
         for (formats) |format| switch (try self.dump(page, format)) {
             .refused => |why| {
                 code = 1;
-                try err_out.print("{s}: {s}: --html-dump={t}: {s}\n", .{ program, page.requested, format, why });
+                try browser_cli.writeDumpError(err_out, program, options, page.requested, format, why);
                 break;
             },
             .dump => |dumped| {
