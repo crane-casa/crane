@@ -580,8 +580,9 @@ pub const NetworkContext = struct {
         };
         self.allocator.free(self.address_overrides);
         self.address_overrides = address_overrides;
-        // The HTTP cache, once, before any request.
-        if (self.http_cache == null and options.http_cache.max_bytes > 0) {
+        // The HTTP cache, once, before any request. (A page's process has none:
+        // the browser's looks before it goes to the network.)
+        if (self.http_cache == null and options.http_cache.max_bytes > 0 and self.channel == null) {
             self.http_cache = try HttpCache.create(self.allocator, options.http_cache);
         }
     }

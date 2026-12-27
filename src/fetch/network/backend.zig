@@ -219,6 +219,29 @@ pub const NetworkRequest = struct {
     /// every request of its page - and not the cookie jar's
     /// (FetchJob.overrideNetworkRequest).
     cookie_given: bool = false,
+    /// It is emulated to have no network (CDP): the HTTP cache of the browser's process
+    /// may still answer it. In one process no such request is made.
+    offline: bool = false,
+    /// What the HTTP cache of the browser's process is asked for it, where the page's has
+    /// none. Null: in one process, whose Fetch asks its own before there is any such
+    /// request; and for one without a cache. BORROWED.
+    cache: ?CacheAsk = null,
+
+    /// What HTTP-network-or-cache fetch has decided of a request's use of the HTTP cache
+    /// (relay_cache.zig; GitHub #691).
+    pub const CacheAsk = struct {
+        /// The network partition key.
+        partition: []const u8,
+        /// After its step 8.16.
+        mode: @import("../internal/request.zig").CacheMode,
+        /// includeCredentials.
+        credentialed: bool,
+        /// It may wait for a response of its key that is on its way.
+        may_wait: bool,
+        /// HTTP fetch may yet block its response, which is not stored before the page's
+        /// process has said (`NetworkResponse.held_store`).
+        hold: bool,
+    };
 
     pub const Header = struct {
         name: []const u8,
@@ -296,6 +319,12 @@ pub const NetworkResponse = struct {
     /// The IP address space of the server's address. Null through a proxy:
     /// what is behind it only the proxy knows.
     address_space: ?address_space.AddressSpace = null,
+    /// It is a stored response, or one that the server said is as it was stored: said by
+    /// the browser's process, whose HTTP cache a page's asks (relay_cache.zig).
+    cache_state: @import("../internal/response.zig").CacheState = .empty,
+    /// The transfer whose response that process stores once it hears that HTTP fetch has
+    /// let it through (NetworkChannel.decideStore). 0: none.
+    held_store: u64 = 0,
 
     // === Resource Timing API fields ===
     // All times are in milliseconds after the transfer started, with their

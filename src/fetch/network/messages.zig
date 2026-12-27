@@ -14,6 +14,8 @@
 //!   taken, how much of that is read       reads on once enough is
 //!   cancel: nothing more is wanted
 //!                                         end, once, the last word
+//!   decided, where the head said that
+//!     its store waits for it
 //!
 //! A WebSocket's messages are in `Socket`: the same, with frames both ways.
 //!
@@ -51,6 +53,9 @@ pub const FromPage = union(enum) {
     /// How many bytes of the body the page has read since it last said so.
     taken: struct { id: Id, bytes: u64 },
     cancel: Id,
+    /// HTTP fetch has let the response through, or not, whose store waits for that
+    /// (`Head.held_store`).
+    decided: struct { id: Id, keep: bool },
     socket: Socket.Ask,
 
     pub const Start = struct {
@@ -171,6 +176,9 @@ pub const Request = struct {
     cookies: ?cookies.Facts,
     /// That header is a DevTools client's own.
     cookie_given: bool,
+    offline: bool,
+    /// The HTTP cache is the browser's process's too (relay_cache.zig).
+    cache: ?NetworkRequest.CacheAsk,
 
     pub const Header = NetworkRequest.Header;
     pub const ConnectionKey = struct { partition: ?[]const u8, credentials: bool };
@@ -197,6 +205,8 @@ pub const Request = struct {
             .max_send_speed_bps = request.max_send_speed_bps,
             .cookies = request.cookies,
             .cookie_given = request.cookie_given,
+            .offline = request.offline,
+            .cache = request.cache,
         };
     }
 
@@ -221,6 +231,8 @@ pub const Request = struct {
             .max_send_speed_bps = self.max_send_speed_bps,
             .cookies = self.cookies,
             .cookie_given = self.cookie_given,
+            .offline = self.offline,
+            .cache = self.cache,
         };
     }
 };
@@ -241,6 +253,8 @@ pub const Head = struct {
     remote_ip: ?[]const u8,
     remote_port: ?u16,
     address_space: ?@import("address_space.zig").AddressSpace,
+    cache_state: @FieldType(NetworkResponse, "cache_state"),
+    held_store: Id,
     dns_lookup_time_ms: f64,
     connect_time_ms: f64,
     app_connect_time_ms: f64,
@@ -316,6 +330,8 @@ test "a response's head crosses whole, and nothing of it is lost when memory end
         .remote_ip = "127.0.0.1",
         .remote_port = 443,
         .address_space = .loopback,
+        .cache_state = .validated,
+        .held_store = 7,
         .connection_reused = true,
         .queue_wait_ms = 0.25,
     };
@@ -349,6 +365,8 @@ test "what a request says is what the browser's process hears" {
         .max_send_speed_bps = 5,
         .cookies = .{ .is_top_level_navigation = true, .client_has_cross_site_ancestor = false, .initiator = "https://b.test", .url_list = &.{ "https://b.test/", "https://a.test/x" }, .dropped_cross_site = true, .method = "PATCH", .top_level_site = null },
         .cookie_given = true,
+        .offline = true,
+        .cache = .{ .partition = "https://a.test", .mode = .no_cache, .credentialed = true, .may_wait = true, .hold = true },
     };
     const said: Request = .of(&request);
     try testing.expectEqualDeep(request, said.asked());

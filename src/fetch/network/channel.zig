@@ -126,6 +126,13 @@ pub const NetworkChannel = struct {
         ex.owed = 0;
     }
 
+    /// HTTP fetch has let the response of `transfer` through, or not: the
+    /// browser's process stores it now, or never (`NetworkResponse.held_store`). What this
+    /// thread asks for after this is answered by what is stored.
+    pub fn decideStore(self: *NetworkChannel, transfer: messages.Id, is_let_through: bool) void {
+        _ = self.tell(.{ .decided = .{ .id = transfer, .keep = is_let_through } });
+    }
+
     // -- WebSockets -----------------------------------------------------------
 
     /// Ask for the connection of `socket`, which hears of it from here on.

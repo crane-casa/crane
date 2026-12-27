@@ -52,7 +52,7 @@ pub const Facts = struct {
         };
     }
 
-    fn currentUrl(self: *const Facts) []const u8 {
+    pub fn currentUrl(self: *const Facts) []const u8 {
         return self.url_list[self.url_list.len - 1];
     }
 
@@ -187,20 +187,10 @@ pub fn storeFrom(allocator: Allocator, jar: *cookiestore.CookieJar, facts: *cons
 
 /// The partition of `request`'s cookies: of the site at the top that it is made below (`network_partition_key`), and whether its client, or its
 /// own URL, is of another. A page that is navigated to is at the top itself, whoever goes there. The key OWNS its site where it had to make one.
-pub fn partitionOf(allocator: Allocator, request: *const InternalRequest) !?cookiestore.PartitionKey {
-    return partitionBy(allocator, &.of(request));
-}
-
-fn partitionBy(allocator: Allocator, facts: *const Facts) !?cookiestore.PartitionKey {
+pub fn partitionBy(allocator: Allocator, facts: *const Facts) !?cookiestore.PartitionKey {
     const url = facts.currentUrl();
     if (!facts.is_top_level_navigation) return cookiestore.partitionOf(allocator, facts.top_level_site, url, facts.client_has_cross_site_ancestor);
     return .{ .top_level_site = (try cookiestore.siteOf(allocator, url)) orelse return null, .allocator = allocator };
-}
-
-/// Clear Site Data 4.2.4 steps 1 to 3, for the response to `request` in `partition`: the cookies of its site leave the jar that the request is
-/// sent with.
-pub fn clearResponseCookies(allocator: Allocator, request: *const InternalRequest, partition: ?cookiestore.PartitionKey) !void {
-    _ = try cookiestore.clearSiteCookies(allocator, request.cookie_jar orelse return, request.currentUrl(), partition);
 }
 
 /// A top-level navigation request, for SameSite cookies: mode "navigate"

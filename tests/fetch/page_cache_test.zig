@@ -3,114 +3,47 @@
 
 const std = @import("std");
 const testing = std.testing;
+const clock = @import("clock");
+const give_up = @import("give_up");
 const fetch = @import("fetch");
 const network = fetch.network;
 const InternalRequest = fetch.internal.InternalRequest;
 const Rig = @import("page_network_rig").Rig;
-const LoopbackListener = @import("loopback_listener").LoopbackListener;
+const Heard = @import("page_network_rig").Heard;
+const HoldServer = @import("netthread1_hold_server.zig").HoldServer;
+const Server = @import("page_server.zig").Server;
 
 const allocator = testing.allocator;
 
-/// A server that counts, and answers by the path.
-const Server = struct {
-    listener: LoopbackListener,
-    thread: ?std.Thread = null,
-    requests: std.atomic.Value(u32) = .init(0),
-    /// The last request's head: read once its answer is there.
-    head: [4096]u8 = undefined,
-    head_len: usize = 0,
-
-    const Answer = struct { status: []const u8 = "200 OK", fields: []const u8 = "", body: []const u8 = "" };
-
-    const big = blk: {
-        @setEvalBranchQuota(20_000);
-        var bytes: [8192]u8 = undefined;
-        for (&bytes, 0..) |*byte, i| byte.* = @truncate(i *% 31 +% (i >> 8));
-        break :blk bytes;
-    };
-    const big_times = 640;
-
-    fn answerTo(path: []const u8, is_conditional: bool) Answer {
-        const is = struct {
-            fn is(a: []const u8, b: []const u8) bool {
-                return std.mem.eql(u8, a, b);
-            }
-        }.is;
-        if (is(path, "/fresh")) return .{ .fields = "Cache-Control: max-age=600\r\nX-Is: first\r\nSet-Cookie: once=1\r\n", .body = "fresh" };
-        if (is(path, "/checked")) return if (is_conditional)
-            .{ .status = "304 Not Modified", .fields = "ETag: \"v1\"\r\nX-Is: second\r\nSet-Cookie: again=1\r\n" }
-        else
-            .{ .fields = "Cache-Control: no-cache\r\nETag: \"v1\"\r\nX-Is: first\r\n", .body = "checked" };
-        if (is(path, "/vary")) return .{ .fields = "Cache-Control: max-age=600\r\nVary: Cookie\r\n", .body = "vary" };
-        if (is(path, "/none")) return .{ .fields = "Cache-Control: no-store\r\n", .body = "none" };
-        if (is(path, "/html")) return .{ .fields = "Cache-Control: max-age=600\r\nContent-Type: text/html\r\n", .body = "<!DOCTYPE html><title>secret</title>" };
-        if (is(path, "/script")) return .{ .fields = "Cache-Control: max-age=600\r\nContent-Type: text/javascript\r\n", .body = "f()" };
-        return .{ .status = "404 Not Found" };
-    }
-
-    fn start(self: *Server) !void {
-        self.* = .{ .listener = try LoopbackListener.open(.{}) };
-        errdefer self.listener.close();
-        self.thread = try .spawn(.{}, serve, .{self});
-    }
-
-    fn stop(self: *Server) void {
-        self.listener.stop();
-        if (self.thread) |thread| thread.join();
-        self.listener.close();
-    }
-
-    fn serve(self: *Server) void {
-        while (self.listener.accept()) |stream| {
-            defer stream.close(testing.io);
-            self.answer(stream) catch {};
-        }
-    }
-
-    fn answer(self: *Server, stream: std.Io.net.Stream) !void {
-        var in_buf: [8192]u8 = undefined;
-        var reader = stream.reader(testing.io, &in_buf);
-        const in = &reader.interface;
-        const end = while (true) {
-            if (std.mem.indexOf(u8, in.buffered(), "\r\n\r\n")) |at| break at + 4;
-            try in.fillMore();
-        };
-        @memcpy(self.head[0..end], in.buffered()[0..end]);
-        self.head_len = end;
-        _ = self.requests.fetchAdd(1, .release);
-        const head = self.head[0..end];
-        const from = std.mem.indexOfScalar(u8, head, ' ').? + 1;
-        const path = head[from..][0..std.mem.indexOfScalar(u8, head[from..], ' ').?];
-        var out_buf: [8192]u8 = undefined;
-        var writer = stream.writer(testing.io, &out_buf);
-        const out = &writer.interface;
-        if (std.mem.eql(u8, path, "/big")) {
-            try out.print("HTTP/1.1 200 OK\r\nContent-Length: {d}\r\nCache-Control: max-age=600\r\nConnection: close\r\n\r\n", .{big.len * big_times});
-            for (0..big_times) |_| try out.writeAll(&big);
-        } else {
-            const says = answerTo(path, std.mem.indexOf(u8, head, "\r\nIf-None-Match: \"v1\"") != null);
-            try out.print("HTTP/1.1 {s}\r\n", .{says.status});
-            if (!std.mem.startsWith(u8, says.status, "304")) try out.print("Content-Length: {d}\r\n", .{says.body.len});
-            try out.print("Connection: close\r\n{s}\r\n{s}", .{ says.fields, says.body });
-        }
-        try out.flush();
-    }
-
-    fn count(self: *Server) u32 {
-        return self.requests.load(.acquire);
-    }
-
-    fn saw(self: *Server, text: []const u8) bool {
-        return std.mem.indexOf(u8, self.head[0..self.head_len], text) != null;
-    }
+const big = blk: {
+    @setEvalBranchQuota(20_000);
+    var bytes: [8192]u8 = undefined;
+    for (&bytes, 0..) |*byte, i| byte.* = @truncate(i *% 31 +% (i >> 8));
+    break :blk bytes;
 };
+const big_times = 640;
+
+fn answerTo(asked: *const Server.Asked) Server.Answer {
+    if (asked.of("/fresh")) return .{ .fields = "Cache-Control: max-age=600\r\nX-Is: first\r\nSet-Cookie: once=1\r\n", .body = "fresh" };
+    if (asked.of("/checked")) return if (asked.has("If-None-Match: \"v1\""))
+        .{ .status = "304 Not Modified", .fields = "ETag: \"v1\"\r\nX-Is: second\r\nSet-Cookie: again=1\r\n" }
+    else
+        .{ .fields = "Cache-Control: no-cache\r\nETag: \"v1\"\r\nX-Is: first\r\n", .body = "checked" };
+    if (asked.of("/vary")) return .{ .fields = "Cache-Control: max-age=600\r\nVary: Cookie\r\n", .body = "vary" };
+    if (asked.of("/none")) return .{ .fields = "Cache-Control: no-store\r\n", .body = "none" };
+    if (asked.of("/html")) return .{ .fields = "Cache-Control: max-age=600\r\nContent-Type: text/html\r\nX-Content-Type-Options: nosniff\r\n", .body = "<!DOCTYPE html><title>secret</title>" };
+    if (asked.of("/text")) return .{ .fields = "Cache-Control: max-age=600\r\nContent-Type: text/plain\r\n", .body = "a text" };
+    if (asked.of("/script")) return .{ .fields = "Cache-Control: max-age=600\r\nContent-Type: text/javascript\r\n", .body = "f()" };
+    if (asked.of("/big")) return .{ .fields = "Cache-Control: max-age=600\r\n", .body = &big, .times = big_times };
+    return .{ .status = "404 Not Found" };
+}
 
 const Fixture = struct {
     server: Server,
     rig: Rig,
 
     fn init(self: *Fixture) !void {
-        try self.server.start();
+        try self.server.start(answerTo);
         errdefer self.server.stop();
         try self.rig.init(.{});
     }
@@ -122,7 +55,7 @@ const Fixture = struct {
 
     fn request(self: *Fixture, path: []const u8) !*InternalRequest {
         var url_buf: [64]u8 = undefined;
-        const made = try InternalRequest.init(allocator, try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}{s}", .{ self.server.listener.port(), path }));
+        const made = try InternalRequest.init(allocator, try self.server.url(&url_buf, "", path));
         errdefer made.deinit();
         try made.setOrigin("http://a.test");
         made.network = &self.rig.page;
@@ -131,6 +64,7 @@ const Fixture = struct {
         made.network_partition_key = try allocator.dupe(u8, "http://a.test");
         // (As a client of the browser reads: nothing is checked of its response but what these tests check.)
         made.mode = .navigate;
+        made.destination = .document;
         return made;
     }
 
@@ -187,7 +121,7 @@ test "a stored response that has to be checked is, with what the browser's proce
     const response = try its.fetchWith(try its.request("/checked"));
     defer response.deinit();
     try testing.expectEqual(2, its.server.count());
-    try testing.expect(its.server.saw("\r\nIf-None-Match: \"v1\"\r\n"));
+    try testing.expect(its.server.saw("If-None-Match: \"v1\""));
     try testing.expectEqual(200, response.status);
     try testing.expectEqual(.validated, response.cache_state);
     try testing.expectEqualStrings("checked", response.body.?.getBytes());
@@ -207,9 +141,9 @@ test "a stored body that is longer than may be under way arrives whole" {
         defer response.deinit();
         try testing.expectEqual(state, response.cache_state);
         const body = response.body.?.getBytes();
-        try testing.expectEqual(Server.big.len * Server.big_times, body.len);
+        try testing.expectEqual(big.len * big_times, body.len);
         var at: usize = 0;
-        while (at < body.len) : (at += Server.big.len) try testing.expect(std.mem.eql(u8, &Server.big, body[at..][0..Server.big.len]));
+        while (at < body.len) : (at += big.len) try testing.expect(std.mem.eql(u8, &big, body[at..][0..big.len]));
     }
     try testing.expectEqual(1, its.server.count());
 }
@@ -252,7 +186,7 @@ test "a response that varies by the cookies is stored for those that the browser
     // (It sets one.)
     try its.expect(try its.request("/fresh"), "fresh", .empty);
     try its.expect(try its.request("/vary"), "vary", .empty);
-    try testing.expect(its.server.saw("\r\nCookie: once=1\r\n"));
+    try testing.expect(its.server.saw("Cookie: once=1"));
     try its.expect(try its.request("/vary"), "vary", .local);
     try testing.expectEqual(3, its.server.count());
 }
@@ -261,8 +195,8 @@ test "a response that its page may not have is not stored either" {
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
-    // Another site's, by a request that may not read it: opaque-response blocking.
-    for ([_][]const u8{ "/html", "/script" }, [_]bool{ false, true }) |path, is_kept| {
+    // Another site's, by a request that may not read it: opaque-response blocking, which says so of these at the head, at the head, and at the body's end.
+    for ([_][]const u8{ "/html", "/script", "/text" }, [_]bool{ false, true, true }) |path, is_kept| {
         const before = its.server.count();
         for (0..2) |_| {
             const asked = try its.request(path);
@@ -274,5 +208,56 @@ test "a response that its page may not have is not stored either" {
         }
         try testing.expectEqual(@as(u32, if (is_kept) 1 else 2), its.server.count() - before);
     }
-    try testing.expectEqual(1, its.rig.browser.http_cache.?.entryCount());
+    try testing.expectEqual(2, its.rig.browser.http_cache.?.entryCount());
+}
+
+test "requests of one key wait for the response that the first of them brings, whichever page's they are" {
+    var server: HoldServer = undefined;
+    try server.start();
+    defer server.stop();
+    server.is_storable = true;
+    var rig: Rig = undefined;
+    try rig.init(.{});
+    defer rig.deinit();
+    var scheduler: network.NetworkScheduler = .init(allocator);
+    defer scheduler.deinit();
+    var url_buf: [128]u8 = undefined;
+    const asked: network.NetworkRequest = .{
+        .url = try server.url(&url_buf, "/parts"),
+        .method = "GET",
+        .headers = &.{},
+        .body = null,
+        .cache = .{ .partition = "http://a.test", .mode = .default, .credentialed = true, .may_wait = true, .hold = false },
+    };
+    var heard: [3]Heard = @splat(.{});
+    defer for (&heard) |*one| one.deinit();
+    for (heard[0..2]) |*one| _ = try scheduler.startStreaming(allocator, &asked, &rig.route(), one.client());
+    const job = try scheduler.startStreaming(allocator, &asked, &rig.route(), heard[2].client());
+    const deadline = give_up.Deadline.default();
+    // The first is with the server, and the others with the relay.
+    server.sendPart();
+    while (heard[0].status == 0) {
+        try deadline.check("the first one's head");
+        _ = scheduler.pump();
+        clock.sleep(std.time.ns_per_ms / 2);
+    }
+    try testing.expectEqual(3, rig.relay.inFlight());
+    try testing.expectEqual(0, heard[1].status);
+    // One that goes leaves the others alone.
+    scheduler.cancel(job);
+    server.sendPart();
+    server.sendPart();
+    while (!heard[0].ended or !heard[1].ended or rig.relay.inFlight() != 0) {
+        try deadline.check("both ends");
+        _ = scheduler.pump();
+        clock.sleep(std.time.ns_per_ms / 2);
+    }
+    for (heard[0..2]) |*one| {
+        try testing.expectEqual(null, one.err);
+        try testing.expect(one.in_order);
+        try testing.expectEqualStrings("first second", one.body.items);
+    }
+    try testing.expectEqual(0, heard[2].status);
+    try testing.expectEqual(1, heard[0].requests_sent);
+    try testing.expectEqual(0, heard[1].requests_sent);
 }
