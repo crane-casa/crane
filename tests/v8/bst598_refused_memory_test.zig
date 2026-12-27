@@ -1,0 +1,240 @@
+//! A script that asks for memory outside its heap and does not get it - a buffer, shared or not, a resizable one, a WebAssembly memory - hears of it, a RangeError,
+//! and goes on (GitHub #1941).
+//!
+//! Before V8 gives such a piece up it collects, and in its last resort it calls the callback of a heap at its limit, as it does for a piece of the heap
+//! (src/heap/heap-allocator.cc RetryCustomAllocate, src/heap/heap.cc CollectAllAvailableGarbage). It does not say which of the two it is. The callback took
+//! each for a full heap and killed the agent: the script had its RangeError, caught it, and its page was gone when it ended.
+//!
+//! - Each kind of memory outside the heap, refused twenty times: twenty RangeErrors, and nobody is killed.
+//! - A heap that really is full is as before: right after a refusal, by small arrays or by one piece, and while another agent has nothing but refusals.
+//!
+//! What the pieces take is addresses: nobody writes into them.
+
+const std = @import("std");
+const test_process = @import("test_process.zig");
+const runtime = @import("runtime");
+const engine = @import("engine");
+const interfaces = @import("interfaces");
+
+const mb = 1024 * 1024;
+
+/// The agents' own limit: several times what a Window realm takes, and a script fills it in no time.
+const memory_limit = 32 * mb;
+
+fn createGlobal(realm: runtime.Context, _: runtime.JSValue, _: ?*anyopaque) ?*runtime.Instance {
+    return interfaces.Window.init(realm.allocator, realm) catch null;
+}
+
+fn report(_: ?*anyopaque, _: *const engine.ErrorInfo) void {}
+
+/// How often an agent's host heard that the agent was killed at its limit.
+const Heard = struct {
+    kills: std.atomic.Value(u32) = .init(0),
+
+    fn killed(host: ?*anyopaque, _: *engine.Agent) void {
+        const self: *Heard = @ptrCast(@alignCast(host.?));
+        _ = self.kills.fetchAdd(1, .monotonic);
+    }
+};
+
+const hooks: engine.HostHooks = .{ .scriptExceededMemoryLimit = Heard.killed };
+
+/// An agent with a Window realm of a cross-origin isolated page, which has a SharedArrayBuffer.
+const Agent = struct {
+    heard: Heard = .{},
+    scope: runtime.BrowserScope,
+    agent: *engine.Agent,
+    realm: runtime.Context,
+
+    fn init(self: *Agent, limit: ?usize) !void {
+        self.* = .{ .scope = runtime.BrowserScope.init(std.testing.allocator), .agent = undefined, .realm = undefined };
+        errdefer self.scope.deinit();
+        self.agent = try engine.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = &hooks, .host = &self.heard, .allocator = std.testing.allocator, .memory_limit = limit });
+        errdefer engine.destroyAgent(self.agent);
+        self.realm = try engine.createWindowRealm(&.{ .agent_cluster_cross_origin_isolated = true, .agent = self.agent, .allocator = std.testing.allocator, .from_snapshot = false, .timer = null, .origin = "https://refused.test", .browser_scope = &self.scope, .create_global_object = createGlobal });
+    }
+
+    fn deinit(self: *Agent) void {
+        engine.destroyWindowRealm(self.realm, .global_detached);
+        engine.destroyAgent(self.agent);
+        self.scope.deinit();
+    }
+
+    /// `source`'s value as a string, or the error that ended it.
+    fn run(self: *Agent, source: []const u8) ![]u8 {
+        return engine.evaluateClassicScriptToString(self.realm, .{ .utf8 = source }, "refused.js", null, std.testing.allocator, .{ .report = report });
+    }
+
+    /// `source`'s value is the string `expected`.
+    fn expect(self: *Agent, expected: []const u8, source: []const u8) !void {
+        const got = self.run(source) catch |err| {
+            if (self.heard.kills.load(.monotonic) != 0) std.debug.print("the agent was killed as if its heap were full\n", .{});
+            return err;
+        };
+        defer std.testing.allocator.free(got);
+        try std.testing.expectEqualStrings(expected, got);
+    }
+
+    /// `source` never comes to its end, for the agent is killed, once.
+    fn expectKilledBy(self: *Agent, source: []const u8) !void {
+        if (self.run(source)) |value| {
+            std.testing.allocator.free(value);
+            return error.TheScriptWentPastItsLimit;
+        } else |_| {}
+        try std.testing.expectEqual(@as(u32, 1), self.heard.kills.load(.monotonic));
+        if (self.run("6 * 7")) |value| {
+            std.testing.allocator.free(value);
+            return error.ScriptRanAfterTheKill;
+        } else |_| {}
+    }
+};
+
+/// `check` on a thread of its own, whose agent it makes.
+fn onThread(comptime check: fn () anyerror!void) !void {
+    if (engine.capabilities.memory_limit == .unsupported) return error.SkipZigTest;
+    const Run = struct {
+        fn thread(result: *anyerror!void) void {
+            test_process.start();
+            result.* = check();
+        }
+    };
+    var result: anyerror!void = {};
+    const thread = try std.Thread.spawn(.{ .stack_size = 16 * mb }, Run.thread, .{&result});
+    thread.join();
+    try result;
+}
+
+/// How many of twenty times `ask` threw a RangeError; anything else that it throws ends the script. A first statement of its own takes what there is.
+fn refusals(comptime first: []const u8, comptime ask: []const u8) []const u8 {
+    return "globalThis.kept = []; let refused = 0; " ++ first ++ "for (let i = 0; i < 20; i++) try { " ++ ask ++ "; } catch (error) { if (!(error instanceof RangeError)) throw error; refused++; } String(refused)";
+}
+
+/// Takes pieces until there is none left, and more than one.
+fn takesAll(comptime piece: []const u8) []const u8 {
+    return "try { for (;;) kept.push(" ++ piece ++ "); } catch (error) { if (kept.length < 2) throw new Error(kept.length + ' and then ' + error); } ";
+}
+
+fn refusedAndGoesOn(comptime first: []const u8, comptime ask: []const u8) !void {
+    try onThread(struct {
+        fn check() !void {
+            // With the smallest limit too, and with V8's own.
+            for ([_]?usize{ memory_limit, null }) |limit| {
+                var agent: Agent = undefined;
+                try agent.init(limit);
+                defer agent.deinit();
+                try agent.expect("20", comptime refusals(first, ask));
+                try std.testing.expectEqual(@as(u32, 0), agent.heard.kills.load(.monotonic));
+                // The page is there still, with all that it had.
+                try agent.expect("true 42", "String(kept.length >= 0) + ' ' + 6 * 7");
+            }
+        }
+    }.check);
+}
+
+test "a script that is refused a buffer goes on" {
+    try refusedAndGoesOn("", "new ArrayBuffer(2 ** 34)");
+}
+
+test "a script that is refused one more buffer when it has many goes on" {
+    try refusedAndGoesOn(takesAll("new ArrayBuffer(2 ** 30)"), "kept.push(new ArrayBuffer(2 ** 30))");
+}
+
+test "a script that is refused a shared buffer goes on" {
+    try refusedAndGoesOn(takesAll("new SharedArrayBuffer(2 ** 30)"), "kept.push(new SharedArrayBuffer(2 ** 30))");
+}
+
+test "a script that is refused a larger copy of its buffer goes on" {
+    try refusedAndGoesOn("kept.push(new ArrayBuffer(1024)); " ++ takesAll("new ArrayBuffer(2 ** 30)"), "kept[0].transfer(2 ** 30)");
+}
+
+test "a script that is refused a resizable buffer goes on" {
+    try refusedAndGoesOn(takesAll("new ArrayBuffer(8, { maxByteLength: 2 ** 34 })"), "kept.push(new ArrayBuffer(8, { maxByteLength: 2 ** 34 }))");
+}
+
+test "a script that is refused a WebAssembly memory goes on" {
+    try refusedAndGoesOn(takesAll("new WebAssembly.Memory({ initial: 1 })"), "kept.push(new WebAssembly.Memory({ initial: 1 }))");
+}
+
+test "a script whose WebAssembly memory cannot grow goes on" {
+    try refusedAndGoesOn("kept.push(new WebAssembly.Memory({ initial: 1, maximum: 100 })); ", "kept[0].grow(100)");
+}
+
+/// Buffers until one is refused.
+const refused_once = "globalThis.kept = []; try { for (;;) kept.push(new ArrayBuffer(2 ** 30)); } catch (error) { if (!(error instanceof RangeError)) throw error; } ";
+
+test "a heap that fills right after a refusal is full all the same" {
+    try onThread(struct {
+        fn check() !void {
+            var agent: Agent = undefined;
+            try agent.init(memory_limit);
+            defer agent.deinit();
+            try agent.expectKilledBy(refused_once ++ "const arrays = []; for (;;) arrays.push(new Array(8192).fill(0));");
+        }
+    }.check);
+}
+
+test "a piece of the heap that is more than its limit ends the agent right after a refusal too" {
+    // One flat text of a gigabyte, after which nothing more is asked for.
+    try onThread(struct {
+        fn check() !void {
+            var agent: Agent = undefined;
+            try agent.init(memory_limit);
+            defer agent.deinit();
+            try agent.expectKilledBy(refused_once ++ "const text = '\\u0100'.repeat((1 << 29) - 24); text.charCodeAt(3); for (;;) ;");
+        }
+    }.check);
+}
+
+/// Two agents, each on its thread: one is refused buffers for as long as the other fills its heap.
+const Beside = struct {
+    refused: std.atomic.Value(bool) = .init(false),
+    full: std.atomic.Value(bool) = .init(false),
+    refused_result: anyerror!void = {},
+    full_result: anyerror!void = {},
+
+    fn refusedOnes(self: *Beside) void {
+        test_process.start();
+        self.refused_result = self.refusedSteps();
+        self.refused.store(true, .release);
+    }
+
+    fn refusedSteps(self: *Beside) !void {
+        var agent: Agent = undefined;
+        try agent.init(memory_limit);
+        defer agent.deinit();
+        // What it has it keeps, so that all of it at once is never there.
+        try agent.expect("true", refused_once ++ "globalThis.held = kept; String(held.length > 0)");
+        var ended = false;
+        while (!ended) {
+            ended = self.full.load(.acquire);
+            try agent.expect("20", comptime refusals("", "new ArrayBuffer(2 ** 33)"));
+            self.refused.store(true, .release);
+        }
+        try std.testing.expectEqual(@as(u32, 0), agent.heard.kills.load(.monotonic));
+    }
+
+    fn fullOne(self: *Beside) void {
+        test_process.start();
+        while (!self.refused.load(.acquire)) std.Thread.yield() catch {};
+        self.full_result = fullSteps();
+        self.full.store(true, .release);
+    }
+
+    fn fullSteps() !void {
+        var agent: Agent = undefined;
+        try agent.init(memory_limit);
+        defer agent.deinit();
+        try agent.expectKilledBy("const arrays = []; for (;;) arrays.push(new Array(8192).fill(0));");
+    }
+};
+
+test "an agent whose heap is full is killed, whatever another one is refused at the time, and the other goes on" {
+    if (engine.capabilities.memory_limit == .unsupported) return error.SkipZigTest;
+    var beside: Beside = .{};
+    const refused = try std.Thread.spawn(.{ .stack_size = 16 * mb }, Beside.refusedOnes, .{&beside});
+    const full = try std.Thread.spawn(.{ .stack_size = 16 * mb }, Beside.fullOne, .{&beside});
+    full.join();
+    refused.join();
+    try beside.refused_result;
+    try beside.full_result;
+}
