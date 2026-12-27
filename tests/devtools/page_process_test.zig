@@ -307,6 +307,28 @@ test "a process waits ready for the next tab, and one that was killed as it wait
     }
 }
 
+test "the system's memory runs short: the browser tells its pages, and lets the process go that waits ready" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const fixture = try Fixture.startWith(testing.allocator, .{ .keeps_one_ready = true });
+    defer fixture.stop();
+    const tab = try Tab.open(fixture.client, testing.allocator);
+    defer tab.deinit();
+    // Nothing else holds it: a page that is told collects it.
+    try tab.expect(fixture.client, "globalThis.weak = new WeakRef({}), 'held'", "held");
+    (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
+    try testing.expect(fixture.server.ready_process != null);
+    (try send(fixture.client, "Memory.simulatePressureNotification", "{\"level\":\"critical\"}", "")).deinit();
+    try tab.expect(fixture.client, "new Promise((r) => { const look = () => weak.deref() ? setTimeout(look, 1) : r('gone'); look(); })", "gone");
+    (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
+    try testing.expectEqual(null, fixture.server.ready_process);
+    // The next tab starts its own, and one waits behind it again.
+    const next = try Tab.open(fixture.client, testing.allocator);
+    defer next.deinit();
+    try next.expect(fixture.client, "String(6 * 7)", "42");
+    (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
+    try testing.expect(fixture.server.ready_process != null);
+}
+
 test "a server that cannot start leaves no page's process behind" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const fixture = try Fixture.start(testing.allocator);

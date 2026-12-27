@@ -180,7 +180,17 @@ pub const RemoteRenderer = struct {
         _ = self.retain();
         errdefer _ = self.refs.fetchSub(1, .acq_rel);
         self.reader = try platform.spawnThread(.{ .name = .from("crane-page-in"), .stack_size = 1024 * 1024 }, readerMain, self);
+        profile.hearPressure(self.pressureHearer()) catch |err| log.warn("a page's process hears nothing of the system's memory: {t}", .{err});
         return self;
+    }
+
+    fn pressureHearer(self: *RemoteRenderer) browser.Profile.PressureHearer {
+        return .{ .context = self, .call = tellPressure };
+    }
+
+    fn tellPressure(context: *anyopaque, level: platform.MemoryPressureLevel) void {
+        const self: *RemoteRenderer = @ptrCast(@alignCast(context));
+        self.tell(.{ .memory_pressure = level }) catch {};
     }
 
     fn readerMain(context: ?*anyopaque) callconv(.c) void {
@@ -227,6 +237,7 @@ pub const RemoteRenderer = struct {
     /// Wait for the channel's thread to end, once `end` was asked for or the process has
     /// gone by itself, and let go of the reference that is for this.
     pub fn join(self: *RemoteRenderer) void {
+        self.profile.unhearPressure(self.pressureHearer());
         if (self.reader) |reader| platform.joinThread(reader);
         self.reader = null;
         // Not with the last reference: that may go on the network's thread, which the

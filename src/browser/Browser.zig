@@ -640,6 +640,8 @@ pub const Browser = struct {
             // A Profile's Browser opens no directory: its stores are the Profile's.
             .profile_dir = if (config.profile == null) if (config.profile_dir) |dir| platform.Str.from(dir) else null else null,
             .preferences = config.preferences,
+            // In a page's process the browser's says it (devtools/remote_renderer.zig).
+            .watches_memory = config.away == null,
         }, platform_events.eventSink()) catch |err| return switch (err) {
             // Another live Browser holds the profile directory.
             error.Busy => error.ProfileInUse,

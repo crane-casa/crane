@@ -386,6 +386,8 @@ pub const Server = struct {
         }
 
         if (options.page_processes != null and options.context_config.first_page) try self.openFirstTab(default_context, options.first_window);
+        if (options.page_processes) |program| if (program.keeps_one_ready) try options.default_profile.?.hearPressure(self.pressureHearer());
+        errdefer self.unhearPressure();
 
         if (options.port) |port| {
             const listener = try platform.devtoolsListen(port);
@@ -415,6 +417,28 @@ pub const Server = struct {
         }
         if (options.user_data_dir) |dir| self.writeActivePort(dir);
         return self;
+    }
+
+    fn pressureHearer(self: *Server) host_bridge.Profile.PressureHearer {
+        const Heard = struct {
+            /// The process that waits ready is what nobody misses: the next tab starts its own. All
+            /// three browsers let theirs go (Chrome's SpareRenderProcessHostManager, Firefox's
+            /// PreallocatedProcessManager, WebKit's WebProcessPool).
+            fn call(context: *anyopaque, level: platform.MemoryPressureLevel) void {
+                const server: *Server = @ptrCast(@alignCast(context));
+                if (level != .normal) _ = server.postTask(struct {
+                    pub fn run(_: *const @This(), s: *Server) void {
+                        s.endReadyProcess();
+                    }
+                }, .{});
+            }
+        };
+        return .{ .context = self, .call = Heard.call };
+    }
+
+    fn unhearPressure(self: *Server) void {
+        if (self.options.page_processes == null) return;
+        if (self.options.default_profile) |profile| profile.unhearPressure(self.pressureHearer());
     }
 
     /// The first tab, in a page's process, as Target.createTarget makes one: its targets
@@ -466,6 +490,7 @@ pub const Server = struct {
         for (self.contexts.items) |c| c.door.close();
         self.inbox.close();
         // Nor does a page's process.
+        self.unhearPressure();
         self.joinRenderers();
         self.inbox.release();
         if (self.listener) |l| platform.devtoolsCloseListener(l);
@@ -962,10 +987,14 @@ pub const Server = struct {
         };
     }
 
-    /// The server ends: every page's process has gone after this, and the thread that heard it.
-    fn joinRenderers(self: *Server) void {
+    fn endReadyProcess(self: *Server) void {
         if (self.ready_process) |ready| remote_renderer.Program.endProcess(ready);
         self.ready_process = null;
+    }
+
+    /// The server ends: every page's process has gone after this, and the thread that heard it.
+    fn joinRenderers(self: *Server) void {
+        self.endReadyProcess();
         for (self.renderers.items) |remote| {
             remote.end();
             remote.join();

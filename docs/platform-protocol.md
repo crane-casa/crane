@@ -196,6 +196,7 @@ pub inline fn destroyBrowserPlatform(browser: *BrowserPlatform) void
 | `proxy: ?ProxyConfig` | Explicit proxies only for 0.1 (docs/instances.md). |
 | `extra_trust_anchors_pem: Bytes` | Added to the platform's trust store (the WPT runner's cacert.pem). |
 | `preferences: UserPreferences` | The user's preferences (Media Queries 5 section 12) that `userPreferences` (6.10.4) answers: the embedder's, never read from the OS (main's ruling icon2-1, 2026-11-29). Default `.{}`: light, no-preference, no forced colors, on every OS - what headless Chrome answers on Linux. BrowserConfig.preferences and the C ABI's `color_scheme` set it; CDP Emulation.setEmulatedMedia overrides it per tab. |
+| `watches_memory: bool` | Whether the platform watches the system's memory for this Browser and posts `memory_pressure` (section 7). False: its host tells it, as the browser's process tells its pages that are processes of their own (6.13), so that one thread watches for all of them. Default: true. |
 | `platform: PlatformBrowserOptions` | The platform's own options (3.2). |
 
 ### 3.2 The platform's own options
