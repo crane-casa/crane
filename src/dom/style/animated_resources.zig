@@ -240,8 +240,11 @@ fn whereIs(effect: *const model.Effect, before: u64) u64 {
 }
 
 fn touch(state: *State, element: *runtime.Instance, one: *Looked.One) Allocator.Error!void {
-    const held = (try @import("engine.zig").computedStyle(element, null)) orelse return;
+    const engine = @import("engine.zig");
+    const held = (try engine.computedStyle(element, null)) orelse return;
     defer held.release();
+    // What runs below it ends with an effect that showed it.
+    try engine.endBelowHidden(element);
     // Those below it had what it hands down without the effect before there was one.
     const before: ?*const ComputedStyle = one.style orelse baseOf(element);
     state.touch(element, if (before) |was| handsDownOther(was, held.style) else false);

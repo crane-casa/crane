@@ -11060,6 +11060,28 @@ const UpdateWalk = struct {
     }
 };
 
+/// `element`, whose `display` an effect may move, has the style of now: where it is not displayed, what runs below it ends, as an
+/// update of the styles has it end (`UpdateWalk.hideBelow`). None comes to an element for the time of an animation, which no change of
+/// the document says (animated_resources.zig `look`).
+pub fn endBelowHidden(element: *runtime.Instance) Allocator.Error!void {
+    const node = instance_bridge.getNodeBase(element) orelse return;
+    const state = element_style.existingOf(element) orelse return;
+    const cached = if (state.cached) |*cached| cached else return;
+    if (cached.rendered != .no) {
+        state.walk.below_hidden = false;
+        return;
+    }
+    if (state.walk.below_hidden) return;
+    var walk: UpdateWalk = .{ .allocator = element.ctx.getAllocator(), .generated = generatedPseudoRules(node) };
+    defer walk.deinit();
+    walk.hideBelow(node) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        // The next update does it.
+        error.Unsized => return,
+    };
+    state.walk.below_hidden = true;
+}
+
 /// `node`, an element of a document, is in no flat tree, so it has no style, nor has what is below it: the styles that they had go,
 /// and are made anew when they are in one again, and the animations and the transitions that those made end, as for an element that
 /// leaves the document. (Blink's HTMLSlotElement::ApplyRecalcSideEffects calls Node::RemovedFromFlatTree for a slot's fallback, which
