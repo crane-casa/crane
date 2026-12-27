@@ -936,7 +936,9 @@ pub const Animation = struct {
             (running and document != null) or
             (self.isRelevant() and self.targetConnected()) or
             @import("css_transitions.zig").isRunningMember(self) or
-            @import("css_animations.zig").isListedMember(self);
+            @import("css_animations.zig").isListedMember(self) or
+            // And while the page has to hear of it yet (css_events.State.waits).
+            (if (self.css) |state| state.waits else false);
         if (keep == self.kept) return;
         if (!self.instance.ctx.hasEngine()) return;
         // A keep the engine could not record is not taken (lane traceerr1):

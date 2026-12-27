@@ -29,6 +29,13 @@ globalThis.skipped = (() => {
     async 'an animation ends'(way) { const [c, p] = make('an'); return passes(way, c, p, p.getAnimations()[0], 20000); },
     async 'an animation has another turn'(way) { const [c, p] = make('turns'); return passes(way, c, p, p.getAnimations()[0], 10000); },
     async 'a transition ends'(way) { const [c, p] = make('tr'); getComputedStyle(p).opacity; p.className = 'tr to'; return passes(way, c, p, p.getAnimations()[0], 20000); },
+    // A style looks at it once it has ended, which ends it for its element. The page has a listener at it, and a property, and no more hold on it than getAnimations() gave.
+    // (All three tell all four. Firefox and Safari have `finish` before `end`, Safari at once, and Chrome tells everything at once here.)
+    async 'a transition ends, and a style is asked for'(way) {
+      const [c, p] = make('tr'); getComputedStyle(p).opacity; p.className = 'tr to'; const collect = globalThis.collectNow ?? (() => {});
+      await (async () => { const a = p.getAnimations()[0]; a.mine = 'its own'; a.onfinish = (x) => { p.heard.push(`finish, ${x.target.mine}`); }; await a.ready; await frames(2); ways[way][0](c); await frames(2); a.currentTime = 19999; })();
+      await frames(4); p.style.color = 'red'; getComputedStyle(p).color; await frames(2); collect(); await frames(1); collect(); await frames(1); const there = names(p); ways[way][1](c); await frames(4); return `${there} | ${names(p)}`;
+    },
     // A style is what it is at the time that a script asks for it.
     async 'the style goes on'(way) { const [c, p] = make('an'), a = p.getAnimations()[0]; await a.ready; ways[way][0](c); await frames(2); const said = []; for (const at of [5000, 15000]) { a.currentTime = at; a.pause(); said.push(getComputedStyle(p).opacity); } return said.join(' '); },
     // (Safari tells of the beginning at once.)
