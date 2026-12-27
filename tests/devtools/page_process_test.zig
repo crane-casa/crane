@@ -195,6 +195,20 @@ test "pages in two processes have the browser's cookies and its network" {
         try testing.expectEqualStrings("sid", cdp.stringAt(cookies[0], "name").?);
         try testing.expectEqualStrings("secret", cdp.stringAt(cookies[0], "value").?);
     }
+
+    // An answer that a client makes sets cookies as a server's does, one that script may not see too.
+    (try send(fixture.client, "Fetch.enable", "{\"patterns\":[{\"urlPattern\":\"*/made\"}]}", one.session)).deinit();
+    var command_buffer: [256]u8 = undefined;
+    try fixture.client.sendText(try one.commandText(&command_buffer, 9001, "Runtime.evaluate", "{\"expression\":\"globalThis.made = fetch('/made').then((r) => r.text())\"}"));
+    const paused = try fixture.client.waitEventOn("Fetch.requestPaused", one.session);
+    defer paused.deinit();
+    const fulfilled = try std.fmt.allocPrint(allocator, "{{\"requestId\":\"{s}\",\"responseCode\":200,\"responseHeaders\":[{{\"name\":\"Set-Cookie\",\"value\":\"made=1; HttpOnly\"}},{{\"name\":\"set-cookie\",\"value\":\"open=1\"}}],\"body\":\"b2s=\"}}", .{cdp.stringAt(paused.value, "params.requestId").?});
+    defer allocator.free(fulfilled);
+    (try send(fixture.client, "Fetch.fulfillRequest", fulfilled, one.session)).deinit();
+    try one.expect(fixture.client, "made", "ok");
+    try one.expect(fixture.client, "document.cookie", "seen=1; late=2; open=1");
+    try other.navigateIn(fixture.client, site, "/echo");
+    try other.expect(fixture.client, loaded ++ "/^Cookie: (.*)$/m.exec(document.body.textContent)[1])", "sid=secret; seen=1; late=2; made=1; open=1");
 }
 
 test "a worker of a page in a process of its own is a target: it waits for its client, answers it, and goes" {
