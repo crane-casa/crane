@@ -7394,6 +7394,11 @@ pub fn build(b: *std.Build) void {
         }) }},
     });
     build_cost_module.addOptions("build_cost_fixture", build_cost_fixture_path);
+    const build_cost_run = b.addRunArtifact(b.addExecutable(.{ .name = "build_cost", .root_module = build_cost_module }));
+    build_cost_run.has_side_effects = true;
+    build_cost_run.setCwd(b.path("."));
+    build_cost_run.addPassthruArgs();
+    b.step("build-cost", "Run a build and say how much memory all of its processes held at once and what it took; fails at 12 GB (-- [--build=<name>] [--limit=<bytes>] [--history=<file>] [--against=<file>] -- zig build <step> -j2)").dependOn(&build_cost_run.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = build_cost_module }), "tools-build_cost", null).step);
 
     // ========================================================================

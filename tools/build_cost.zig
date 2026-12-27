@@ -47,8 +47,8 @@ const least_seen = 0.9;
 /// The share of the build's CPU time that the processes that were seen took. A
 /// second may be missing: some systems count CPU time in hundredths of one.
 fn shareSeen(seen_ns: u64, all_ns: u64) f64 {
-    _ = .{ seen_ns, all_ns };
-    return 1;
+    if (all_ns -| seen_ns < std.time.ns_per_s) return 1;
+    return @as(f64, @floatFromInt(seen_ns)) / @as(f64, @floatFromInt(all_ns));
 }
 
 /// How much more than in the last record a build may hold.
@@ -78,14 +78,24 @@ pub const system_name = @tagName(builtin.cpu.arch) ++ "-" ++ @tagName(builtin.os
 
 /// The last record of the same build, system and number of jobs.
 pub fn lastOf(arena: Allocator, history: []const u8, record: Record) ?Record {
-    _ = .{ arena, history, record };
-    return null;
+    var found: ?Record = null;
+    var lines = std.mem.tokenizeScalar(u8, history, '\n');
+    while (lines.next()) |line| {
+        const r = std.json.parseFromSliceLeaky(Record, arena, line, .{ .ignore_unknown_fields = true }) catch continue;
+        if (std.mem.eql(u8, r.build, record.build) and std.mem.eql(u8, r.system, record.system) and r.jobs == record.jobs) found = r;
+    }
+    return found;
 }
 
 /// Why `record` fails, a line for each reason; empty when it does not.
 pub fn faults(arena: Allocator, record: Record, limit: u64, before: ?Record, seen: f64) ![]const []const u8 {
-    _ = .{ arena, record, limit, before, seen };
-    return &.{};
+    var out: std.ArrayList([]const u8) = .empty;
+    if (seen < least_seen) try out.append(arena, try std.fmt.allocPrint(arena, "the processes that were seen took {d:.1} % of the build's CPU time: its memory and its instructions are not known", .{100 * seen}));
+    if (limit > 0 and record.memory >= limit) try out.append(arena, try std.fmt.allocPrint(arena, "the build held {d:.2} GB, and {d:.2} GB is the limit", .{ gigabytes(record.memory), gigabytes(limit) }));
+    if (before) |b| if (@as(f64, @floatFromInt(record.memory)) > growth_allowed * @as(f64, @floatFromInt(b.memory))) {
+        try out.append(arena, try std.fmt.allocPrint(arena, "the build held {d:.2} GB, {d:.0} % more than at {s} ({d:.2} GB)", .{ gigabytes(record.memory), 100 * (@as(f64, @floatFromInt(record.memory)) / @as(f64, @floatFromInt(b.memory)) - 1), if (b.commit.len > 0) b.commit else "the last record", gigabytes(b.memory) }));
+    };
+    return out.items;
 }
 
 fn gigabytes(bytes: u64) f64 {
@@ -96,8 +106,29 @@ fn gigabytes(bytes: u64) f64 {
 /// makes, a C file, a linker, or the program's name. `response`: the text of the
 /// file that the compiler takes its arguments from (`@file`).
 pub fn describe(arena: Allocator, argv: []const []const u8, response: ?[]const u8) ![]const u8 {
-    _ = .{ arena, argv, response };
-    return "?";
+    if (argv.len == 0) return "?";
+    const program = std.fs.path.basename(argv[0]);
+    if (argv.len < 2) return program;
+    const verb = argv[1];
+    for ([_][]const u8{ "build-exe", "build-lib", "build-obj", "test" }) |kind| if (std.mem.eql(u8, verb, kind)) {
+        const name = argumentAfter(argv, response, "--name") orelse "";
+        if (name.len > 0 and !std.mem.eql(u8, name, "test")) return std.fmt.allocPrint(arena, "{s} {s}", .{ kind, name });
+        // A suite inside a source file has that file for its name, no other, and a part of
+        // a program that LLVM gets by itself (tools/llvm_parts) its object.
+        const root = argumentWith(argv, response, "-Mroot=") orelse argumentWith(argv, response, "-femit-bin=") orelse return kind;
+        return std.fmt.allocPrint(arena, "{s} {s}", .{ kind, fromRepository(root) });
+    };
+    for ([_][]const u8{ "ld.lld", "ld64.lld", "lld-link", "wasm-ld" }) |linker| if (std.mem.eql(u8, verb, linker)) {
+        return std.fmt.allocPrint(arena, "{s} {s}", .{ linker, std.fs.path.basename(argumentAfter(argv, response, "-o") orelse "") });
+    };
+    for ([_][]const u8{ "clang", "cc", "c++", "-cc1", "-cc1as" }) |compiler| if (std.mem.eql(u8, verb, compiler)) {
+        for (argv[2..]) |a| for ([_][]const u8{ ".c", ".cc", ".cpp", ".cxx", ".S", ".s", ".m", ".mm" }) |ending| {
+            if (std.mem.endsWith(u8, a, ending)) return std.fmt.allocPrint(arena, "clang {s}", .{std.fs.path.basename(a)});
+        };
+        return "clang";
+    };
+    if (std.mem.eql(u8, program, "zig")) return std.fmt.allocPrint(arena, "zig {s}", .{verb});
+    return program;
 }
 
 /// The argument after the last `flag`: a compile names its own program last.
@@ -184,7 +215,35 @@ const Watch = struct {
     const names_until = 20;
 
     fn look(self: *Watch) !void {
-        _ = self;
+        var pids: [proc.max_processes]i32 = undefined;
+        const n = proc.members(.{ .root = self.root }, &pids);
+        var parts: std.ArrayList(Part) = .empty;
+        var together: u64 = 0;
+        for (pids[0..n]) |pid| {
+            const usage = proc.usageOf(pid) orelse continue;
+            const seen = try self.find(pid, usage.start_abs);
+            if (seen.named < names_until) {
+                seen.named += 1;
+                if (self.nameOf(pid)) |name| {
+                    if (!std.mem.eql(u8, name, seen.name)) seen.name = name;
+                } else |_| {}
+            }
+            const memory = memoryOf(usage);
+            seen.peak = @max(seen.peak, memory, usage.peak_lifetime);
+            seen.cpu_ns = @max(seen.cpu_ns, usage.cpu_ns);
+            seen.instructions = @max(seen.instructions, usage.instructions);
+            seen.cycles = @max(seen.cycles, usage.cycles);
+            together += memory;
+            try parts.append(self.arena, .{ .name = seen.name, .memory = memory });
+        }
+        if (together <= self.memory) return;
+        self.memory = together;
+        std.mem.sort(Part, parts.items, {}, struct {
+            fn larger(_: void, a: Part, b: Part) bool {
+                return a.memory > b.memory;
+            }
+        }.larger);
+        self.at_peak = parts;
     }
 
     fn find(self: *Watch, pid: i32, start: u64) !*Seen {
@@ -425,7 +484,16 @@ fn report(arena: Allocator, outcome: *const Outcome, record: Record, seen: f64) 
 
 /// The record at the end of the history file, which is made if there is none.
 fn addLine(arena: Allocator, io: Io, path: []const u8, record: Record) !void {
-    _ = .{ arena, io, path, record };
+    const old = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(64 << 20)) catch |err| switch (err) {
+        error.FileNotFound => "",
+        else => return err,
+    };
+    var text: std.Io.Writer.Allocating = .init(arena);
+    try text.writer.writeAll(old);
+    if (old.len > 0 and old[old.len - 1] != '\n') try text.writer.writeByte('\n');
+    try std.json.Stringify.value(record, .{}, &text.writer);
+    try text.writer.writeByte('\n');
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = text.written() });
 }
 
 const testing = std.testing;
