@@ -937,6 +937,7 @@ const Pass = struct {
         if (kind == .text) {
             const data = reader.text(child);
             if (data.len == 0) return;
+            if (parent_box.style.combines) return self.regenerateLevel(p, true);
             // An item of its own, or a part of the one beside it.
             if (parent_box.isItemContainer()) return self.regenerateLevel(p, true);
             if (part.isTabular()) return if (!level_inline and isWhite(data)) {} else self.regenerateLevel(p, true);
@@ -1829,6 +1830,8 @@ const Pass = struct {
         if (new.details) return true;
         // Which runs of white space have boxes (box_tree's anonymous blocks).
         if (old.white_space_collapse != new.white_space_collapse) return true;
+        // Each of its texts has a box of its own style (`Builder.combined`).
+        if (old.combines or new.combines) return true;
         if (old.list_style_position != new.list_style_position) return true;
         // Which pictures it has, and the boxes of those are made from its style (box_tree.Builder.write).
         if (old.picture_count != 0 or new.picture_count != 0) return true;

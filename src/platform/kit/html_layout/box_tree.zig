@@ -2904,6 +2904,39 @@ pub const Builder = struct {
         return made;
     }
 
+    /// Where a text of an element of `style` stands that is one upright letter in `parent`: "similar to the contents of an inline-block box with a horizontal writing mode and a line-height of 1em
+    /// [...] the effective size of the composition is assumed to be 1em square" (CSS Writing Modes 4 9.1.2). Nobody's box of that size, and the turned one in it. (What is wider than the square is
+    /// drawn as wide as it is: paint.zig `letters`.)
+    noinline fn combined(self: *Builder, parent: Index, style: *const LayoutStyle) Allocator.Error!Index {
+        var value = anonymousStyle(style);
+        value.space = 0;
+        value.writing_mode = .horizontal_tb;
+        value.letters = .along_lines;
+        value.combines = false;
+        value.display = .{ .outer = .@"inline", .inner = .flow_root };
+        value.width = .fixed(style.font_size);
+        value.height = value.width;
+        value.line_height = .{ .kind = .length, .value = style.font_size };
+        value.letter_spacing = 0;
+        value.text_indent = .fixed(0);
+        value.text_align = .center;
+        value.text_wrap_mode = .nowrap;
+        const own = value;
+        turn_mod.turnStyle(&value, self.space);
+        const kept = try self.tree.styles.intern(self.allocator, &value);
+        const box = try self.append(parent, .{ .node = .none, .node_kind = .none, .kind = .atomic_inline, .style = kept });
+        if (self.offered) |offered| if (offered.holds(parent)) try offered.inner.append(self.reader.scratch, box);
+        return self.turnedInside(box, &own);
+    }
+
+    /// Whether text box `index` is one upright letter (`combined`).
+    pub fn isCombined(tree: *const Tree, index: Index) bool {
+        const around = tree.get(index).parent;
+        if (around == none or tree.get(around).html_role != .turned) return false;
+        const box = tree.get(tree.get(around).parent);
+        return box.kind == .atomic_inline and box.node.id == 0;
+    }
+
     /// `node`'s computed style, shared with every box whose values are the
     /// same, one reference the caller owns; null when it has none.
     pub fn styleOf(self: *Builder, node: LayoutNode) Allocator.Error!?*const LayoutStyle {
@@ -3657,8 +3690,12 @@ pub const Builder = struct {
                     self.noBox(child);
                     return .passed;
                 }
-                self.tree.styles.retain(parent_style);
-                const index = try self.append(parent, .{ .node = child, .node_kind = .text, .kind = .text, .style = parent_style });
+                // (One in an element without a box is on the lines of what is around that.)
+                const is_one = parent_style.combines and self.space.crosses;
+                const holder = if (is_one) try self.combined(parent, parent_style) else parent;
+                const own_style = if (is_one) self.tree.get(holder).style else parent_style;
+                self.tree.styles.retain(own_style);
+                const index = try self.append(holder, .{ .node = child, .node_kind = .text, .kind = .text, .style = own_style });
                 try self.tree.by_node.put(self.allocator, child.id, index);
             },
             .element, .backdrop, .before, .after, .marker => |kind| {
