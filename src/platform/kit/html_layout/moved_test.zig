@@ -86,6 +86,32 @@ test "a transform moves a box and what is in it, lays nothing out, and is asked 
     try testing.expect(next != 0 and next != number);
 }
 
+test "a box that is told of another style, and is the same to the layout, is scrolled to where its transform has it by now (GitHub #513)" {
+    // `list-style` of what is no list item, for one, changed together with the transform.
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var scrolls = sized(100, 50);
+    scrolls.overflow_x = .auto;
+    scrolls.overflow_y = .auto;
+    const around = try f.tree.element(body, "div", scrolls);
+    const box = try f.tree.element(around, "div", transformed(sized(20, 60)));
+    const before = try f.tree.create(.{ .kind = .before, .style = transformed(sized(5, 5)) });
+    try f.tree.insertBefore(box, before, 0);
+    f.tree.at(box).moves = matrix(1, 0, 0, 1, 0, 100);
+    try f.start();
+    try testing.expectEqual(@as(f64, 160), f.layout.layoutBox(TestTree.document, .{ .id = around }).?.scroll_height);
+    f.tree.movedBeside(box, matrix(1, 0, 0, 1, 0, 10));
+    f.restyled(box);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 70), f.layout.layoutBox(TestTree.document, .{ .id = around }).?.scroll_height);
+    // And a pseudo-element, of which its element's report says it.
+    f.tree.movedBeside(before, matrix(1, 0, 0, 1, 0, 200));
+    f.restyled(box);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 215), f.layout.layoutBox(TestTree.document, .{ .id = around }).?.scroll_height);
+}
+
 test "a point goes through the transforms, to the box that is seen there" {
     var f = try Fixture.init();
     defer f.deinit();

@@ -4061,6 +4061,13 @@ const Fuzz = struct {
         return false;
     }
 
+    /// `node`, of which a style is told, is seen a little lower too.
+    fn lower(self: *Fuzz, node: u64) void {
+        var moves_now = self.f.tree.at(node).moves;
+        moves_now.own[13] += 3;
+        self.f.tree.movedBeside(node, moves_now);
+    }
+
     fn connected(self: *Fuzz, node: u64) bool {
         return self.inside(node, TestTree.document.id);
     }
@@ -4106,6 +4113,7 @@ const Fuzz = struct {
                 } else {
                     f.tree.at(pseudo).style.font_size = @floatFromInt(8 + r.uintLessThan(u32, 10));
                 }
+                if (self.version >= 23) self.lower(pseudo);
                 f.restyled(owner);
             },
             // A text's data.
@@ -4129,6 +4137,8 @@ const Fuzz = struct {
                 f.tree.at(element).style = self.styleOf(f.tree.at(element).name);
                 self.decide(element);
                 const now = f.tree.at(element).style;
+                // It may be the same to the layout, and is somewhere else (GitHub #513).
+                if (self.version >= 23) self.lower(element);
                 f.note("({s}/{s}/{s} {s} {s} -> {s}/{s}/{s} {s} {s}) ", .{ @tagName(was.display.box), @tagName(was.display.outer), @tagName(was.display.inner), @tagName(was.position), @tagName(was.float), @tagName(now.display.box), @tagName(now.display.outer), @tagName(now.display.inner), @tagName(now.position), @tagName(now.float) });
                 f.restyled(element);
                 if (r.boolean()) {
