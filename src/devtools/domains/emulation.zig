@@ -21,7 +21,7 @@ const frames = @import("../frames.zig");
 const E = protocol.Emulation;
 
 const host_overrides = @import("html").window.host_overrides;
-const emulated_time_zone = @import("html").emulated_time_zone;
+const emulated_region = @import("html").emulated_region;
 const user_agent = @import("fetch").internal.user_agent;
 
 /// Per-session state of the domain.
@@ -113,9 +113,12 @@ pub fn sessionEnded(session: *PageSession) void {
         }
     }
     const bc = tabOf(session) orelse return;
-    // Its time zone too (InspectorEmulationAgent::disable resets its
-    // TimeZoneOverride).
-    if (comptime emulated_time_zone.supported) if (browser.agent) |agent| emulated_time_zone.clear(browser.scope, agent, bc, owner(session));
+    // Its time zone and its locale too (InspectorEmulationAgent::disable resets
+    // both).
+    if (browser.agent) |agent| {
+        if (comptime emulated_region.has_time_zones) emulated_region.clearTimeZone(browser.scope, agent, bc, owner(session));
+        if (comptime emulated_region.has_locales) emulated_region.clearLocale(browser.scope, agent, bc, owner(session));
+    }
     disableScripting(session, bc, false);
     // Its focus emulation ends with it, as Chrome's EmulationHandler::Disable
     // turns SetFocusEmulationEnabled off.
@@ -452,26 +455,23 @@ fn brandListOf(allocator: Allocator, list: []const E.UserAgentBrandVersion) ![]u
     return out;
 }
 
-/// The default locale of the tab's Intl. V8's Intl reads it from ICU's
-/// process-wide default (V8 15.7 Isolate::DefaultLocale fills its per-isolate
-/// cache only from there; the public API can clear that cache, never set it),
-/// and the V8 adapter sets that default once, from the platform's preferred
-/// language, when V8 starts (snapshot_loader.icuDefaultLocale). Chrome
-/// overrides it per renderer process (Blink LocaleController: ICU's default,
-/// then every isolate notified), which is one browsing context group there;
-/// in Crane one process holds several isolated Browsers, so changing the
-/// process default for one tab would change Intl in every other Browser (the
-/// user's ruling, 2026-11-22 10:43 AM ET: no process-wide setter). Until V8
-/// has a per-isolate setter - requested in
-/// https://issues.chromium.org/issues/589285004 (filed 2026-11-22) - a
-/// locale other than the default is refused with
-/// Chrome's own message for a second override (design risk R13), which
-/// Playwright tolerates; the navigator's languages follow
-/// setUserAgentOverride's acceptLanguage.
+/// The locale that script of the tab has where it names none: Playwright's `locale`,
+/// which it sends for each page of the context (GitHub #1306; `navigator.language` and
+/// Accept-Language are setUserAgentOverride's). Blink's InspectorEmulationAgent::
+/// setLocaleOverride, its answers and its words, which Playwright reads: a second
+/// session is refused whatever it asks for. As with the time zone, the locale is the
+/// tab's and not the renderer process's (docs/deviations.md).
 pub fn setLocaleOverride(session: *PageSession, params: E.setLocaleOverride.Params) !E.setLocaleOverride.Result {
-    const locale = params.locale orelse return .{};
-    if (locale.len == 0 or std.ascii.eqlIgnoreCase(locale, "en-US") or std.ascii.eqlIgnoreCase(locale, "en")) return .{};
-    return session.fail("Another locale override is already in effect");
+    if (comptime !emulated_region.has_locales) return session.fail("This engine has no locale of a page's own");
+    const browser = session.browser orelse return session.fail("Target is not a page");
+    const agent = browser.agent orelse return session.fail("Target is not a page");
+    const bc = tabOf(session) orelse return session.fail("Target is not a page");
+    emulated_region.setLocale(browser.scope, agent, bc, owner(session), params.locale orelse "") catch |err| return switch (err) {
+        error.AlreadyInEffect => session.fail("Another locale override is already in effect"),
+        error.InvalidLocale => session.fail("Invalid locale name"),
+        error.OutOfMemory => |e| e,
+    };
+    return .{};
 }
 
 /// The time zone of the tab: Playwright's `timezoneId`, Puppeteer's
@@ -484,11 +484,11 @@ pub fn setLocaleOverride(session: *PageSession, params: E.setLocaleOverride.Para
 /// known one and keeps the old zone (TimeZoneOverride::change returns nothing), so
 /// that `Invalid timezone ID` never reaches the client's test.
 pub fn setTimezoneOverride(session: *PageSession, params: E.setTimezoneOverride.Params) !E.setTimezoneOverride.Result {
-    if (comptime !emulated_time_zone.supported) return session.fail("This engine has no time zone of a page's own");
+    if (comptime !emulated_region.has_time_zones) return session.fail("This engine has no time zone of a page's own");
     const browser = session.browser orelse return session.fail("Target is not a page");
     const agent = browser.agent orelse return session.fail("Target is not a page");
     const bc = tabOf(session) orelse return session.fail("Target is not a page");
-    emulated_time_zone.set(browser.scope, agent, bc, owner(session), params.timezoneId) catch |err| return switch (err) {
+    emulated_region.setTimeZone(browser.scope, agent, bc, owner(session), params.timezoneId) catch |err| return switch (err) {
         error.AlreadyInEffect => session.fail("Timezone override is already in effect"),
         error.InvalidTimeZone => session.failWithCode(.invalid_params, "Invalid timezone id"),
         error.OutOfMemory => |e| e,
@@ -597,7 +597,7 @@ fn geolocationOf(params: E.setGeolocationOverride.Params) host_overrides.Geoloca
 /// crashed: EmulationHandler answers those itself), the focus emulation and
 /// CPU throttling, and the tab's overrides this session set - media and the
 /// forced colors theme, touch points, the user agent, geolocation, the time
-/// zone - read off the crashed tab, set on the new one. Chrome 157 keeps every one of them
+/// zone, the locale - read off the crashed tab, set on the new one. Chrome 157 keeps every one of them
 /// (wpt-results/lanes/crash420/evidence/probe/result2-chrome-state.txt).
 pub const Carry = struct {
     device: ?E.setDeviceMetricsOverride.Params = null,
@@ -615,7 +615,7 @@ pub const Carry = struct {
     /// OWNED (the session's allocator).
     user_agent_metadata: ?*host_overrides.UserAgentMetadata = null,
     geolocation: ?host_overrides.GeolocationOverride = null,
-    time_zone: ?host_overrides.TimeZoneName = null,
+    region: host_overrides.Region = .{},
     scripting_disabled: bool = false,
 };
 
@@ -634,7 +634,8 @@ pub fn carryOut(session: *PageSession, carry: *Carry) void {
     if (overrides.emulated_forced_colors_theme_owner == o) carry.forced_colors_theme = overrides.emulated_forced_colors_theme;
     if (overrides.touch_owner == o) carry.max_touch_points = overrides.max_touch_points;
     if (overrides.geolocation_owner == o) carry.geolocation = overrides.geolocation;
-    if (overrides.time_zone_owner == o) carry.time_zone = overrides.time_zone;
+    if (overrides.time_zone_owner == o) carry.region.time_zone = overrides.region.time_zone;
+    if (overrides.locale_owner == o) carry.region.locale = overrides.region.locale;
     if (overrides.user_agent_owner == o) {
         carry.has_user_agent = true;
         carry.user_agent = if (overrides.user_agent) |v| session.allocator.dupe(u8, v) catch null else null;
@@ -662,7 +663,8 @@ pub fn carryIn(session: *PageSession, carry: *Carry) void {
         if (carry.user_agent_metadata) |m| overrides.adoptUserAgentMetadata(bc.allocator, m.clone(bc.allocator) catch null);
     }
     if (carry.geolocation) |g| @import("html").geolocation.setEmulatedPositionData(bc, o, g);
-    if (carry.time_zone) |*name| _ = setTimezoneOverride(session, .{ .timezoneId = name.slice() }) catch {};
+    if (carry.region.time_zone) |*name| _ = setTimezoneOverride(session, .{ .timezoneId = name.slice() }) catch {};
+    if (carry.region.locale) |*name| _ = setLocaleOverride(session, .{ .locale = name.slice() }) catch {};
     disableScripting(session, bc, carry.scripting_disabled);
     if (carry.focus_emulated) {
         session.states.Emulation.focus_emulated = true;

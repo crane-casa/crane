@@ -3559,8 +3559,8 @@ fn ownerDevtools(realm: runtime.Context) OwnerDevtools {
 }
 
 /// `link` is of the tab of `realm`, a Window's that starts the worker, with the time
-/// zone that a client gave the tab (html.emulated_time_zone). A worker that starts
-/// another gives it its own as the registry takes it (WorkerRegistry.register).
+/// zone and the locale that a client gave the tab (html.emulated_region). A worker that
+/// starts another gives it its own as the registry takes it (WorkerRegistry.register).
 fn giveTab(link: *WorkerLink, realm: runtime.Context) void {
     if (!realm.isWindow()) return;
     const record = realm.getRealm() orelse return;
@@ -3568,7 +3568,7 @@ fn giveTab(link: *WorkerLink, realm: runtime.Context) void {
     const bc = @import("dom").browser_state.browsingContextOf(window) orelse return;
     const top = bc.getTop();
     link.tab = top.id;
-    link.time_zone = top.host_overrides.time_zone;
+    link.region = top.host_overrides.region;
 }
 
 /// The user agent override of a worker global scope's realm `ctx` - a
@@ -5055,11 +5055,11 @@ const ThreadHost = struct {
         // until it lets the worker go - its owner's messages, a shared
         // worker's first connect wait for the script (Blink's
         // WorkerInspectorController::WaitForDebuggerIfNeeded). Terminated
-        // meanwhile: it runs nothing. The time zone of its tab is its own from
-        // its first line, and from what a session evaluates before that.
-        thread.link.takeTimeZone();
+        // meanwhile: it runs nothing. The time zone and the locale of its tab are its
+        // own from its first line, and from what a session evaluates before that.
+        thread.link.takeRegion();
         if (!worker_host.waitForDebuggerIfHeld(thread, self.inspectedScript(worker_host))) return false;
-        thread.link.takeTimeZone();
+        thread.link.takeRegion();
 
         // onComplete 10: run the script.
         switch (self.start.worker_type) {

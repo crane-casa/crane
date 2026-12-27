@@ -1647,6 +1647,11 @@ pub const Capabilities = struct {
     /// (JavaScriptCore's is one for the process, and private: WTF
     /// setTimeZoneOverride; QuickJS asks the C library).
     system_time_zone: Support,
+    /// The host says which locale script has where it names none, for each tab and
+    /// each worker (`setDefaultLocale`). Unsupported: every realm has the machine's,
+    /// and a client that asks for another is refused (JavaScriptCore's is one for the
+    /// process, and private: WTF overrideUserPreferredLanguages; QuickJS has no Intl).
+    default_locale: Support,
 };
 
 /// The capabilities of the engine this build selected.
@@ -1867,6 +1872,31 @@ pub const SystemTimeZoneError = error{
 pub inline fn setSystemTimeZone(agent: *Agent, tab: ?*TabScope, identifier: ?[]const u8) SystemTimeZoneError!void {
     comptime gate(.system_time_zone, "setSystemTimeZone");
     return impl.setSystemTimeZone(agent, tab, identifier);
+}
+
+/// Why a locale was not set (`setDefaultLocale`), and nothing changed.
+pub const DefaultLocaleError = error{
+    /// It has not the structure of a locale's name.
+    InvalidLocale,
+    OutOfMemory,
+};
+
+/// ECMA-402 DefaultLocale(): what the realms of `tab` have from their next call on
+/// where script names no locale - `Intl` without one, `toLocaleString()` and its kin,
+/// `localeCompare()`, `toLocaleLowerCase()`. Whose it is, when it holds and how it
+/// ends is as `setSystemTimeZone` says of the zone; the two are apart.
+///
+/// `identifier` is a name as BCP 47 ("de-DE") or as ICU writes it ("de_DE"); null
+/// gives the machine's back. A name of the right structure that the engine has no data
+/// for is taken: script is answered with it, from the data of the root. An object that
+/// was made with a locale, as a NumberFormat is, keeps it. V8's Date has one text that
+/// stays in the machine's: the time zone's name in `toString()`.
+///
+/// Two tabs of one agent that have two locales are slow where their scripts take
+/// turns: V8 drops the code that it optimized for the one.
+pub inline fn setDefaultLocale(agent: *Agent, tab: ?*TabScope, identifier: ?[]const u8) DefaultLocaleError!void {
+    comptime gate(.default_locale, "setDefaultLocale");
+    return impl.setDefaultLocale(agent, tab, identifier);
 }
 
 /// HTML 8.1.4.5 "abort a running script": the script running in `agent`

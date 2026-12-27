@@ -16,7 +16,8 @@
 //!   rules of emulateNetworkConditionsByRule hold in Crane from the command
 //!   on (network.zig `State.rules`, GitHub #1534);
 //! - Network.setUserAgentOverride and Emulation.setUserAgentOverride change
-//!   the worker's requests' User-Agent, not its navigator.userAgent;
+//!   the worker's requests' User-Agent, not its navigator.userAgent, and its
+//!   languages, for its requests and its navigator (Chrome 160, GitHub #1306);
 //! - Emulation.setDeviceMetricsOverride is "Operation is only supported for
 //!   pages, not workers".
 //!
@@ -199,25 +200,25 @@ pub fn canEmulateNetworkConditions(_: *WorkerSession, _: N.canEmulateNetworkCond
 }
 
 /// The worker's requests send `userAgent`; its navigator keeps the copy it
-/// was made with (result-chrome-1.txt).
+/// was made with (result-chrome-1.txt). `acceptLanguage` is what both say from
+/// here on (NavigatorLanguage.zig, user_agent_override.zig): a client sends it to
+/// each worker of a page that has a locale, before the worker's script runs.
 pub fn setUserAgentOverride(session: *WorkerSession, params: N.setUserAgentOverride.Params) !N.setUserAgentOverride.Result {
-    try setUserAgent(session, params.userAgent, params.platform);
+    try setUserAgent(session, params.userAgent, params.platform, params.acceptLanguage);
     return .{};
 }
 
-fn setUserAgent(session: *WorkerSession, user_agent: []const u8, platform: ?[]const u8) !void {
+fn setUserAgent(session: *WorkerSession, user_agent: []const u8, platform: ?[]const u8, accept_language: ?[]const u8) !void {
     const overrides = session.relay.overrides orelse return session.fail("Not supported");
     // As a page session's (emulation.zig): each field applies only when
     // non-empty; all empty clears this session's override.
     const no_platform = if (platform) |given| given.len == 0 else true;
-    if (user_agent.len == 0 and no_platform) {
+    const no_language = if (accept_language) |given| given.len == 0 else true;
+    if (user_agent.len == 0 and no_platform and no_language) {
         if (overrides.record.user_agent_owner == owner(session)) try overrides.record.setUserAgent(overrides.allocator, 0, null, null, null);
         return;
     }
-    // The navigator's languages are not a worker request's: no
-    // Accept-Language here (lesson
-    // spec-compliance-a-devtools-override-reaches-only-the-contexts-of-its-own-session).
-    try overrides.record.setUserAgent(overrides.allocator, owner(session), user_agent, platform, null);
+    try overrides.record.setUserAgent(overrides.allocator, owner(session), user_agent, platform, accept_language);
 }
 
 /// As on a page session (network.zig): the rules the worker's own requests
@@ -276,7 +277,7 @@ pub const Emulation = struct {
     const E = protocol.Emulation;
 
     pub fn setUserAgentOverride(session: *WorkerSession, params: E.setUserAgentOverride.Params) !E.setUserAgentOverride.Result {
-        try setUserAgent(session, params.userAgent, params.platform);
+        try setUserAgent(session, params.userAgent, params.platform, params.acceptLanguage);
         return .{};
     }
 
