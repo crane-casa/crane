@@ -402,6 +402,10 @@ input:is([type=radio i], [type=checkbox i], [type=reset i], [type=button i],
  box-sizing: border-box;
 }
 
+/* The arrows of a number field, which a page takes away with `appearance: none` for
+ * them (html/forms/number_arrows.zig). */
+input::-webkit-inner-spin-button { appearance: auto; }
+
 textarea { white-space: pre-wrap; }
 
 /* Not in the text: a word that no line has room for is broken, in the style sheets
