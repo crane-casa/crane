@@ -120,6 +120,12 @@ pub const Asked = struct {
         if (is_cut) try self.to.pop();
     }
 
+    /// Its background alone.
+    pub fn ownBackground(self: *const Asked) Error!void {
+        const own = try shapes.Shapes.of(self);
+        return backgrounds.box(self, &own);
+    }
+
     /// The backgrounds that the letters of the box cut out (`background-clip: text`): two sheets are open then, and on the inner one the letters are to be drawn. No for a box without.
     pub fn throughLetters(self: *const Asked) Error!bool {
         if (!backgrounds.hasLetters(self)) return false;
@@ -154,7 +160,8 @@ pub const Asked = struct {
         const area = own.content.rect;
         if (area.width <= 0 or area.height <= 0) return;
         const place = try self.placeOfObject(area, image.natural());
-        const is_cut = own.content.isRound() or place.x < area.x or place.y < area.y or place.x + place.width > area.x + area.width + 0.01 or place.y + place.height > area.y + area.height + 0.01;
+        // (`overflow: clip` is the browser's own rule for such elements: CSS Overflow 4 3.1.)
+        const is_cut = own.content.isRound() or self.style.keyword(.overflow_x) != .visible and (place.x < area.x or place.y < area.y or place.x + place.width > area.x + area.width + 0.01 or place.y + place.height > area.y + area.height + 0.01);
         if (is_cut) try own.content.clip(self.to);
         try image.draw(self, place);
         if (is_cut) try self.to.pop();

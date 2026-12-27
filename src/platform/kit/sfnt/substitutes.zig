@@ -22,9 +22,17 @@ const from = bytes.from;
 pub const most_features = 64;
 const most_lookups = 256;
 
-/// By glyph the one that is in its place; null where that is each itself. `features`: the last one of a name counts.
-pub fn read(arena: Allocator, gpa: Allocator, face: sfnt.Face, num_glyphs: u16, features: []const Feature) error{OutOfMemory}!?[]const u16 {
-    if (features.len == 0 or num_glyphs == 0) return null;
+/// What a text has without asking (CSS Fonts 4 7.1), unless a style says no.
+const by_themselves = [_]Feature{ .{ .tag = tag("ccmp"), .value = 1 }, .{ .tag = tag("rlig"), .value = 1 }, .{ .tag = tag("liga"), .value = 1 }, .{ .tag = tag("clig"), .value = 1 }, .{ .tag = tag("calt"), .value = 1 } };
+
+/// By glyph the one that is in its place; null where that is each itself. `asked`: the last one of a name counts.
+pub fn read(arena: Allocator, gpa: Allocator, face: sfnt.Face, num_glyphs: u16, asked: []const Feature) error{OutOfMemory}!?[]const u16 {
+    if (num_glyphs == 0) return null;
+    var both: [by_themselves.len + most_features]Feature = undefined;
+    @memcpy(both[0..by_themselves.len], &by_themselves);
+    const count = @min(asked.len, most_features);
+    @memcpy(both[by_themselves.len..][0..count], asked[0..count]);
+    const features = both[0 .. by_themselves.len + count];
     const table = face.find(tag("GSUB")) orelse return null;
     const all = try arena.alloc(u16, num_glyphs);
     for (all, 0..) |*glyph, i| glyph.* = @intCast(i);
@@ -43,7 +51,7 @@ fn apply(gpa: Allocator, table: []const u8, all: []u16, features: []const Featur
     defer asked.deinit(gpa);
     var own: std.ArrayList(u16) = .empty;
     defer own.deinit(gpa);
-    for (features[0..@min(features.len, most_features)], 0..) |feature, i| {
+    for (features, 0..) |feature, i| {
         const is_last = for (features[i + 1 ..]) |later| {
             if (later.tag == feature.tag) break false;
         } else true;

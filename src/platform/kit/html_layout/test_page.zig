@@ -387,6 +387,10 @@ pub const Style = struct {
         }
         // (What `normal` is, which every container of columns says here that has no gap of its own.)
         if ((out.column_count != 0 or !std.math.isNan(out.column_width)) and (std.mem.indexOf(u8, declarations, "gap") == null or std.mem.indexOf(u8, declarations, "column-gap:normal") != null)) out.column_gap = LayoutLength.fixed(out.font_size);
+        if (out.grid) |grid| if ((grid.columns.subgrid or grid.rows.subgrid) and std.mem.indexOf(u8, declarations, "gap") == null) {
+            out.column_gap = .{};
+            out.row_gap = .{};
+        };
         // CSS Display 4 2.7, CSS 2 9.7: what the source has done to `display`.
         const in_container = around.display.inner == .flex or around.display.inner == .grid;
         const positioned = out.position == .absolute or out.position == .fixed;
@@ -515,6 +519,10 @@ pub const Style = struct {
             out.column_count = if (eql(u8, value, "auto")) 0 else try std.fmt.parseInt(u32, value, 10);
         } else if (eql(u8, name, "column-width")) {
             out.column_width = if (eql(u8, value, "auto")) std.math.nan(f64) else try pixels(value);
+        } else if (eql(u8, name, "column-height")) {
+            out.column_height = if (eql(u8, value, "auto")) std.math.nan(f64) else try pixels(value);
+        } else if (eql(u8, name, "column-wrap")) {
+            out.columns_wrap = eql(u8, value, "wrap");
         } else if (eql(u8, name, "column-fill")) {
             out.column_fill_auto = eql(u8, value, "auto");
         } else if (eql(u8, name, "column-span")) {

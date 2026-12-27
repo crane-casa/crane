@@ -105,9 +105,7 @@ pub const Writer = struct {
         try self.linesOf(look, rows, placed, font, is_turned, true);
     }
 
-    /// CSS Text Decoration 4 3: a mark over each letter, or under it, in the middle and outside of what the font takes of the line: half as large as the letter is.
-    ///
-    /// APPROXIMATION: a line whose height leaves no room for them is not higher for them (3.4 has it grow, "as ruby annotations").
+    /// CSS Text Decoration 4 3: a mark over each letter, or under it, in the middle and outside of what the font takes of the line: half as large as the letter is. (The line has room for them: inline.zig `metricsOf`.)
     fn emphasize(self: *Writer, placed: []const Placed, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
         const mark: u21 = @intCast(@min(look.emphasis, 0x10FFFF));
         var bytes: [4]u8 = undefined;
@@ -126,7 +124,7 @@ pub const Writer = struct {
         var run: Run = .{ .writer = self, .ink = &ink };
         for (placed) |*letter| {
             if (isPunctuation(letter.character)) continue;
-            const own = if (letter.font) |of_it| of_it.file.advanceOf(letter.id) * letter.size else letter.size;
+            const own = if (letter.font) |of_it| (if (letter.shown.len != 0) font.width(letter.shown) - font.letter_spacing else of_it.file.advanceOf(letter.id) * letter.size) else letter.size;
             for (one_mark.items) |*each| {
                 var here = each.*;
                 here.line = letter.line;

@@ -1724,7 +1724,17 @@ fn imageKey(occurrence: css.style_values.ResourceUrl, mode: fetch.internal.Reque
 /// step that asks for it (`fetchImageWith`), which a layout does not: script reads a page behind what it wrote.
 pub fn sizeOfPicture(state: *State, occurrence: css.style_values.ResourceUrl, reader: u64) Allocator.Error!?available_images.Size {
     if (!occurrence.valid or occurrence.local_fragment) return null;
-    const cached = try state.cache.getOrPut(imageKey(occurrence, .no_cors, .include));
+    return sizeOfRequested(state, imageKey(occurrence, .no_cors, .include), reader);
+}
+
+/// The same of the picture that is the shape of a float.
+pub fn sizeOfShape(state: *State, occurrence: css.style_values.ResourceUrl, reader: u64) Allocator.Error!?available_images.Size {
+    if (!occurrence.valid or occurrence.local_fragment) return null;
+    return sizeOfRequested(state, imageKey(occurrence, .cors, .same_origin), reader);
+}
+
+fn sizeOfRequested(state: *State, key: RequestKey, reader: u64) Allocator.Error!?available_images.Size {
+    const cached = try state.cache.getOrPut(key);
     const entry = cached.entry;
     if (!cached.found_existing) entry.status = .wanted;
     if (entry.size) |size| return size;

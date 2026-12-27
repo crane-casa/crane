@@ -756,7 +756,7 @@ pub fn startStyle(element: *runtime.Instance, text: []const u8, parser_created: 
 /// document is asked for where there are any: most style elements import nothing, and the media attribute, the base URL and the
 /// environment were read for each.
 fn startStyleImports(load: *Load, text: []const u8, parser_created: bool) void {
-    const requests = css.import_rules.importRequests(load.allocator, text) catch {
+    const requests = css.import_rules.importRequests(load.allocator, text, dom.style.rules.dropsSelector) catch {
         load.failed = true;
         return;
     };
@@ -1498,7 +1498,7 @@ fn fail(load: *Load) void {
 /// Fetch the @import rules of `text`, which `sheet` fetched, resolving them
 /// against `base`.
 fn fetchImports(load: *Load, sheet: *Sheet, text: []const u8, base: []const u8) void {
-    const requests = css.import_rules.importRequests(load.allocator, text) catch {
+    const requests = css.import_rules.importRequests(load.allocator, text, dom.style.rules.dropsSelector) catch {
         load.failed = true;
         return;
     };

@@ -312,7 +312,7 @@ pub const Placed = struct {
         const s = &shape.rect;
         const covers = t.x <= s.x and t.y <= s.y and t.x + t.width >= s.x + s.width and t.y + t.height >= s.y + s.height;
         // (One that covers all is there once, however often it would be repeated; one colour is the same everywhere.)
-        const repeats = !covers and image.* != .color and (self.step[0] != 0 or self.step[1] != 0);
+        const repeats = !covers and (self.step[0] != 0 or self.step[1] != 0) and (image.* != .color or self.step[0] == 0 or self.step[1] == 0);
         if (repeats) {
             try to.beginPattern();
             try image.draw(asked, t.*);

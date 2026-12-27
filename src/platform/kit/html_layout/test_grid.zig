@@ -144,8 +144,25 @@ const Lists = struct {
 
 fn template(allocator: Allocator, out: *LayoutTracks, value: []const u8) !void {
     if (std.mem.eql(u8, value, "none")) return;
-    if (std.mem.eql(u8, value, "subgrid")) {
+    if (std.mem.startsWith(u8, value, "subgrid")) {
         out.subgrid = true;
+        var names: std.ArrayList(platform.LayoutLineName) = .empty;
+        var rest = value["subgrid".len..];
+        while (std.mem.indexOfAny(u8, rest, "[(")) |at| {
+            if (rest[at] == '(') {
+                out.repeat_first = out.subgrid_lines;
+                rest = rest[at + 1 ..];
+                continue;
+            }
+            const end = std.mem.indexOfScalar(u8, rest, ']').?;
+            const fills = std.mem.indexOfScalar(u8, rest[end..], ')') != null;
+            var words = std.mem.tokenizeScalar(u8, rest[at + 1 .. end], ' ');
+            while (words.next()) |word| try names.append(allocator, .{ .name = hash(word, ""), .line = out.subgrid_lines + out.repeat_count, .repeated = fills });
+            if (fills) out.repeat_count += 1 else out.subgrid_lines += 1;
+            rest = rest[end + 1 ..];
+        }
+        if (names.items.len != 0) out.names = names.items.ptr;
+        out.name_count = @intCast(names.items.len);
         return;
     }
     var lists: Lists = .{};

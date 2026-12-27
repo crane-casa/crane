@@ -1832,6 +1832,7 @@ const Pass = struct {
         if (old.content_visibility_hidden != new.content_visibility_hidden) return true;
         // What the fixed boxes in it are placed in (box_tree.OutOfFlow).
         if (old.layout_containment != new.layout_containment or old.paint_containment != new.paint_containment) return true;
+        if (old.is_picture != new.is_picture or (new.is_picture and !std.meta.eql(old.pictures.?[0].size, new.pictures.?[0].size))) return true;
         if (old.base_select != new.base_select or old.picker_open != new.picker_open) return true;
         // When its contents are read.
         if (old.size_container != new.size_container) return true;
@@ -2332,7 +2333,9 @@ const Pass = struct {
                 const by_contents = (tree.get(at).flags.shrink or is_turned_so) and tree.get(at).part() != .table;
                 is_turned_so = tree.get(at).html_role == .turned;
                 // (So is a list box, of the highest row that is in it, however deep: list_box.zig.)
-                if (by_contents or tree.get(at).html_role == .list_box or (has_items and flex.isMeasuredOtherwise(tree, at)) or (tree.has_columns and tree.columns.contains(at))) try self.markLayout(at);
+                if (by_contents or tree.get(at).html_role == .list_box or (has_items and flex.isMeasuredOtherwise(tree, at)) or (tree.has_columns and tree.columns.contains(at)) or
+                    // (The tracks of a grid may be of what is in a subgrid in it.)
+                    (tree.subgrids.count() != 0 and tree.get(at).isGridContainer())) try self.markLayout(at);
             }
         }
         var order: std.ArrayList(Root) = .empty;

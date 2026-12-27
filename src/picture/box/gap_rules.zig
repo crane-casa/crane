@@ -166,7 +166,9 @@ fn segmentsOf(asked: *const Asked, kind: Kind, gap: *const Gap, at: usize, out: 
     // 3.2: `normal` is of the kind of the container.
     if (how == .normal and (kind == .flex or kind == .lanes and !gap.is_grid_axis)) how = .none;
     if (how == .normal and kind == .columns) how = if (gap.is_column) .intersection else .none;
-    const shows = if (kind == .grid or kind == .lanes) asked.style.keyword(if (gap.is_column) .column_rule_visibility_items else .row_rule_visibility_items) else .normal;
+    var shows: Keyword = if (kind != .flex) asked.style.keyword(if (gap.is_column) .column_rule_visibility_items else .row_rule_visibility_items) else .normal;
+    // 3.4: between two columns there is a line where both have something in them.
+    if (shows == .normal and kind == .columns and gap.is_column) shows = .between;
     var i: usize = 0;
     while (i < parts.len) {
         if (!isSeen(&parts[i], how, shows)) {

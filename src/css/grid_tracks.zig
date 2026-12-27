@@ -250,6 +250,7 @@ pub const Tracks = struct {
     /// a single bracketed set". `self`: null for a template of `none`.
     pub fn serializeUsed(self: ?*const Tracks, used: *const UsedTracks, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
         if (used.sizes.len == 0) return out.appendSlice(allocator, "none");
+        if (self) |tracks| if (tracks.subgrid) return tracks.serializeSubgrid(used.sizes.len + 1, out, allocator);
         var list: UsedList = .{ .used = used, .out = out, .allocator = allocator, .start = out.items.len };
         for (0..@min(used.before, used.sizes.len)) |_| try list.track();
         if (self) |tracks| try list.items(tracks.items);
@@ -257,6 +258,41 @@ pub const Tracks = struct {
         // does not size.)
         try list.endNames();
         while (list.next < used.sizes.len) try list.track();
+    }
+
+    /// 7.2.6.2: "the used value is the subgrid keyword followed by a list representing each of its lines as a line name set of all the line's names explicitly defined on the subgrid
+    /// (not including those adopted from the parent grid), without using the repeat() notation".
+    fn serializeSubgrid(self: *const Tracks, lines: usize, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
+        try out.appendSlice(allocator, "subgrid");
+        var others: usize = 0;
+        var each: usize = 0;
+        for (self.items) |item| switch (item) {
+            .names => others += 1,
+            .track => {},
+            .repeat => |r| switch (r.count) {
+                .integer => |count| others += r.items.len * @as(usize, @trunc(std.math.clamp(count.number(), 1, 1e4))),
+                .auto_fill, .auto_fit => each = r.items.len,
+            },
+        };
+        const times = if (each == 0) 0 else (lines -| others) / each;
+        var left = lines;
+        for (self.items) |*item| {
+            const names, const count = switch (item.*) {
+                .names => .{ item[0..1], 1 },
+                .track => continue,
+                .repeat => |r| .{ r.items, switch (r.count) {
+                    .integer => |count| @as(usize, @trunc(std.math.clamp(count.number(), 1, 1e4))),
+                    .auto_fill, .auto_fit => times,
+                } },
+            };
+            for (0..count) |_| for (names) |name| {
+                if (left == 0) return;
+                left -= 1;
+                try out.append(allocator, ' ');
+                try serializeNames(if (name == .names) name.names else &.{}, out, allocator);
+            };
+        }
+        for (0..left) |_| try out.appendSlice(allocator, " []");
     }
 
     pub fn consume(options: properties.ParseOptions, stream: *Stream, mode: Mode) Allocator.Error!?*Tracks {

@@ -188,7 +188,7 @@ fn sameGrid(one: ?*const LayoutGrid, other: ?*const LayoutGrid) bool {
     if (a.area_columns != b.area_columns or a.area_rows != b.area_rows or a.area_count != b.area_count or a.by_columns != b.by_columns or a.dense != b.dense or
         a.lanes != b.lanes or a.fill_reverse != b.fill_reverse or a.track_reverse != b.track_reverse or a.packs != b.packs or !std.meta.eql(a.tolerance, b.tolerance)) return false;
     for ([_]*const LayoutTracks{ &a.columns, &a.rows }, [_]*const LayoutTracks{ &b.columns, &b.rows }) |x, y| {
-        if (x.repeat_first != y.repeat_first or x.repeat_count != y.repeat_count or x.fits != y.fits or x.subgrid != y.subgrid) return false;
+        if (x.repeat_first != y.repeat_first or x.repeat_count != y.repeat_count or x.fits != y.fits or x.subgrid != y.subgrid or x.subgrid_lines != y.subgrid_lines) return false;
         if (!sameItems(x.explicit(), y.explicit()) or !sameItems(x.implicit(), y.implicit()) or !sameItems(x.lineNames(), y.lineNames())) return false;
     }
     return sameItems(a.areasOf(), b.areasOf());
@@ -215,6 +215,7 @@ pub fn copyGrid(allocator: std.mem.Allocator, grid: *const LayoutGrid) std.mem.A
         to.repeat_count = from.repeat_count;
         to.fits = from.fits;
         to.subgrid = from.subgrid;
+        to.subgrid_lines = from.subgrid_lines;
         if (from.track_count != 0) {
             to.tracks = (try allocator.dupe(platform.LayoutTrack, from.explicit())).ptr;
             to.track_count = from.track_count;
@@ -302,7 +303,7 @@ pub fn hashStyle(style: *const LayoutStyle) u64 {
     if (style.grid) |grid| {
         std.hash.autoHash(&hasher, .{ grid.area_columns, grid.area_rows, grid.by_columns, grid.dense, grid.lanes, grid.fill_reverse, grid.track_reverse, grid.packs, grid.tolerance.kind, @as(u64, @bitCast(grid.tolerance.px)), @as(u64, @bitCast(grid.tolerance.percent)) });
         for ([_]*const LayoutTracks{ &grid.columns, &grid.rows }) |tracks| {
-            std.hash.autoHash(&hasher, .{ tracks.repeat_first, tracks.repeat_count, tracks.fits, tracks.subgrid, tracks.track_count, tracks.automatic_count });
+            std.hash.autoHash(&hasher, .{ tracks.repeat_first, tracks.repeat_count, tracks.fits, tracks.subgrid, tracks.subgrid_lines, tracks.track_count, tracks.automatic_count });
             for ([_][]const platform.LayoutTrack{ tracks.explicit(), tracks.implicit() }) |list| for (list) |*track| {
                 std.hash.autoHash(&hasher, .{ track.kind, @as(u64, @bitCast(track.flex)) });
                 for ([_]*const LayoutLength{ &track.min, &track.max }) |length| std.hash.autoHash(&hasher, .{ length.kind, length.first_step, length.step_count, @as(u64, @bitCast(length.px)), @as(u64, @bitCast(length.percent)) });

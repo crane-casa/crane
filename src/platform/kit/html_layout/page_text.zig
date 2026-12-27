@@ -21,6 +21,7 @@
 
 const std = @import("std");
 const platform = @import("platform");
+const bidi = @import("bidi.zig");
 const box_tree = @import("box_tree.zig");
 const columns = @import("columns.zig");
 const fragments = @import("fragments.zig");

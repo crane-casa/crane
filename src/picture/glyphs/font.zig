@@ -89,7 +89,6 @@ pub const Font = struct {
 
     /// Has the letters from here on that `features` ask for.
     pub fn ask(self: *Font, allocator: Allocator, features: []const Feature) Allocator.Error!void {
-        if (features.len == 0) return;
         const gsub = tableOf(self.data, self.face, "GSUB") catch return;
         const joined = ligatures.Ligatures.of(allocator, gsub, features) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -97,6 +96,8 @@ pub const Font = struct {
         };
         self.ligatures.deinit(allocator);
         self.ligatures = joined;
+        self.substitutes.deinit(allocator);
+        self.substitutes = .{};
         self.substitutes = substitutes.Substitutes.of(allocator, gsub, features) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.BadFont => .{},

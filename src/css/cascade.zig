@@ -3693,7 +3693,8 @@ const Builder = struct {
         // establish an independent formatting context. Contain 2 §§3.3,
         // 3.5 and §4: layout/paint containment, including content-visibility.
         const content_visibility = s.keyword(.content_visibility);
-        const independent = containment.layout or containment.paint or content_visibility == .auto or content_visibility == .hidden;
+        const independent = containment.layout or containment.paint or content_visibility == .auto or content_visibility == .hidden or
+            @import("container_values.zig").sizeType(s.get(.container_type)) != null;
         s.flags.subgrid_ineligible = s.flags.box_context != .suppressed and display.box == .normal and display.inner == .grid and
             (parent_box != .grid or out_of_flow or independent);
 

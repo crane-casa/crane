@@ -175,6 +175,12 @@ pub const Picturing = struct {
         const its = (svg_geometry.Drawing.beginFile(allocator, root, .{ at.width, at.height }, self.drawing_host) catch return error.OutOfMemory) orelse return;
         defer its.end();
         try to.add(.clip_rect, .{ .shape = .{ .rect = at } });
+        // The svg element is a box, whose background is the picture's (SVG 2 2.1, "the outermost svg element").
+        if (its.styleOf(root) catch null) |held| {
+            defer held.release();
+            const it: box_picture.Asked = .{ .style = held.style, .box = .of(at), .to = to, .scratch = scratch };
+            try it.ownBackground();
+        }
         try to.add(.transform, .translation(at.x, at.y));
         // (Such a file loads nothing, SVG 2 2.6.4: its pictures are those that it brings, `broughtBy`.)
         var painter: svg_picture.Painter = .{ .drawing = its, .to = to, .scratch = scratch, .writer = writer, .picturing = self };
@@ -485,7 +491,9 @@ fn bodyForCanvas(source: *Source, root: *Instance, style: *const ComputedStyle) 
             // (Seen where its borders are alone, it is the body's own: Chrome, Firefox and Safari.)
             const held = (source.readStyleOf(its, null) catch return its) orelse return its;
             defer held.release();
-            return if (box_picture.isBorderArea(held.style.get(.background_clip))) null else its;
+            // (Nor from one that has no box.)
+            const box = held.style.display().box;
+            return if (box == .none or box == .contents or box_picture.isBorderArea(held.style.get(.background_clip))) null else its;
         }
     }
     return null;
@@ -501,6 +509,14 @@ fn isContained(style: *const ComputedStyle) bool {
 
 fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
     if (asked.pseudo != null) return generated(asked, style);
+    if (layout_source.pictureOf(style)) |item| {
+        const it = asked.styled(style);
+        const shown: ?box_picture.Image = if (item.image) |image| try box_picture.Image.of(&it, image) else found: {
+            for (item.resource_urls) |*url| if (try Asked.findPicture(@constCast(asked), url, asked.to)) |picture| break :found .{ .picture = picture };
+            break :found null;
+        };
+        if (shown) |image| return it.object(image);
+    }
     const data = element_data.of(asked.node) orelse return;
     if (data.name.is(.svg, "svg")) return drawing(asked);
     const is_object = data.name.is(.html, "object");
@@ -564,6 +580,13 @@ fn missing(asked: *const Asked, style: *const ComputedStyle, instead: image_sour
         .text => try box_picture.missing.sign(&it, is_rtl),
         .sign => try box_picture.missing.box(&it, is_rtl),
     }
+}
+
+/// The image that is the shape of a float (float_shapes.zig), as large as its box.
+pub fn shapeImage(asked: *const Asked, style: *const ComputedStyle) Error!void {
+    const it = asked.styled(style);
+    const image = try box_picture.Image.of(&it, style.get(.shape_outside)) orelse return;
+    return image.draw(&it, rectOf(asked.what.box));
 }
 
 /// One of the pictures in what a pseudo-element's `content` has, or a marker's (dom.layout_source `picturesIn`, which counts them so).
@@ -872,10 +895,7 @@ pub fn textLook(source: *Source, picturing: *Picturing, scratch: Allocator, elem
     out.emphasis = emphasisOf(style.get(.text_emphasis_style));
     if (out.emphasis != 0) {
         out.emphasis_color = box_picture.color.used(style, .text_emphasis_color);
-        const place = style.get(.text_emphasis_position);
-        if (place == .decoration_keywords) for (place.decoration_keywords.items[0..place.decoration_keywords.count]) |keyword| if (keyword == .under) {
-            out.emphasis_under = true;
-        };
+        out.emphasis_under = layout_source.emphasisIsUnder(style, bridge.getNodeBase(element));
     }
     // (Of two values the second one is for the end; the words of its own that a page may have there are Firefox's alone, and "…" stands for them.)
     out.ends_cut = !style.get(.text_overflow).isKeyword(.clip);

@@ -15,6 +15,7 @@ const sorting = @import("sorting");
 const block = @import("block.zig");
 const flex = @import("flex.zig");
 const grid_mod = @import("grid.zig");
+const subgrid = @import("subgrid.zig");
 const style_mod = @import("style.zig");
 
 const Allocator = std.mem.Allocator;
@@ -62,6 +63,7 @@ pub const Lanes = struct {
         for (grid.items, lines) |*item, *own| {
             const placement = grid.ctx.tree.get(item.box).style.placement;
             own.* = if (placement) |p| (if (side.axis == .columns) side.names.resolve(&p.column_start, &p.column_end) else side.names.resolve(&p.row_start, &p.row_end)) else .{};
+            if (side.given) Grid.within(side, own);
             if (own.definite) {
                 low = @min(low, own.from);
                 high = @max(high, own.to());
@@ -141,6 +143,11 @@ pub const Lanes = struct {
                 if (s == 0) {
                     one.takes[0] = grid.takesAcross(&one, one.outer);
                 } else grid.takesDown(&one);
+                // (What is in a subgrid is there for it.)
+                if (grid.has_subgrids and subgrid.isOn(grid.ctx.tree, grid.ctx.tree.get(item.box), s)) {
+                    try out.append(grid.allocator, one);
+                    continue;
+                }
                 const place = try known.getOrPut(grid.allocator, @as(u64, first) << 32 | wide);
                 if (!place.found_existing) {
                     place.value_ptr.* = out.items.len;
@@ -183,6 +190,7 @@ pub const Lanes = struct {
         for (side.tracks, 0..) |*track, i| track.* = grid.trackOf(side, grid.specOf(side, i) orelse &Grid.automatic_track);
         grid.items = all;
         grid.items = try self.copies(grid);
+        if (grid.has_subgrids) grid.items = try grid.flattened(s);
         try grid.fitContents(s);
         var others: f64 = 0;
         const sizes = try grid.allocator.alloc(f64, each);

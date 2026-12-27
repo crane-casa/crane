@@ -3226,7 +3226,9 @@ noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allo
 /// (Its contents are measured once: tables may stand in one another.)
 pub fn intrinsicOuter(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
     const box = ctx.tree.get(index);
-    const asks = box.replaced != .no or style_mod.resolve(box.style, box.style.width, null) == null or isHeldByContents(box.style);
+    const asks = box.replaced != .no or style_mod.resolve(box.style, box.style.width, null) == null or isHeldByContents(box.style) or
+        // (It tells the grid that it is in what its items take, however wide it says that it is.)
+        ctx.tree.subgridNumber(index) != 0;
     const sizes: Intrinsic = if (asks) try intrinsicContent(ctx, index) else .{};
     return outerOf(ctx, index, if (asks) &sizes else null);
 }

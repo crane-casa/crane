@@ -2272,6 +2272,15 @@ pub const LayoutStyle = extern struct {
     white_space_collapse: WhiteSpaceCollapse = .collapse,
     text_wrap_mode: TextWrapMode = .wrap,
     text_wrap_style: TextWrapStyle = .auto,
+    /// `text-emphasis`: there is a mark half as large as the letters over each of them, or under it, for which a line has room: "as if the emphasis marks were ruby annotations"
+    /// (CSS Text Decoration 3 3.4). What marks they are is `TextLook.emphasis`.
+    emphasis: Emphasis = .none,
+    /// `wrap-inside: avoid` of an inline box (CSS Text 4 5.4): a line ends in it where there is no other place for that.
+    avoids_wrap: bool = false,
+    /// `white-space-trim` of an inline box (4.2): the spaces that collapse before it, behind it, and at both of its ends in it are none.
+    trims_before: bool = false,
+    trims_behind: bool = false,
+    trims_inside: bool = false,
     word_break: WordBreak = .normal,
     line_break: LineBreak = .auto,
     /// The text is in a language that is written in Chinese or Japanese (CSS
@@ -2394,6 +2403,10 @@ pub const LayoutStyle = extern struct {
     /// number are `auto`, which both are in any other box. Its `column_gap` is 1em where that is `normal`.
     column_count: u32 = 0,
     column_width: f64 = std.math.nan(f64),
+    /// How high each is (CSS Multi-column Layout 2 4.2), not a number where that is `auto`; and whether those that the container has no room for beside one
+    /// another make a new line of columns below the first (`column-wrap`, 4.4), as far away as `row_gap`, which is 1em for `normal` too.
+    column_height: f64 = std.math.nan(f64),
+    columns_wrap: bool = false,
     /// `column-fill: auto`: one column is filled after the other. Else they are about as high as each other.
     column_fill_auto: bool = false,
     /// `column-span: all`: the box stands across the columns that it is in.
@@ -2481,6 +2494,8 @@ pub const LayoutStyle = extern struct {
     /// The pictures among what is written in a pseudo-element's box (LayoutSource.text), in their order: `content: url()` and a `list-style-image`
     /// (CSS Content 3 2, CSS Lists 3 3.3; GitHub #1708). Only those that have come: another one comes as another style. The source's, as `steps` are.
     picture_count: u16 = 0,
+    /// The first of `pictures` is all that the element shows, in its own place: "replaces the element's contents" (CSS Content 3 2, `content: url()` on an element).
+    is_picture: bool = false,
     steps: ?[*]const LayoutStep = null,
     pictures: ?[*]const LayoutPicture = null,
     /// The page's own fonts that the style's list of families names and that are
@@ -2520,6 +2535,8 @@ pub const LayoutStyle = extern struct {
 
     pub const FlexDirection = enum(u8) { row = 0, row_reverse = 1, column = 2, column_reverse = 3 };
     pub const FlexWrap = enum(u8) { nowrap = 0, wrap = 1, wrap_reverse = 2 };
+    pub const Emphasis = enum(u8) { none, over, under };
+
     pub const ColumnBreak = enum(u8) { auto = 0, avoid = 1, always = 2 };
 
     pub const Position = enum(u8) { static = 0, relative = 1, absolute = 2, fixed = 3, sticky = 4 };
@@ -2633,8 +2650,9 @@ pub const LayoutTracks = extern struct {
     /// `auto-fit`: a repeated track with nothing in it collapses.
     fits: bool = false,
     /// `subgrid`: the tracks are those of the grid around (9). It has names, and no
-    /// tracks.
+    /// tracks: `line` of a name is which of its lists it is in, `repeat_count` how many of these `repeat(auto-fill)` has, and `subgrid_lines` how many the others are.
     subgrid: bool = false,
+    subgrid_lines: u32 = 0,
 
     pub fn explicit(self: *const LayoutTracks) []const LayoutTrack {
         return if (self.tracks) |tracks| tracks[0..self.track_count] else &.{};
