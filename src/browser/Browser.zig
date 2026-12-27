@@ -1025,6 +1025,7 @@ pub const Browser = struct {
         // any order, the first page's too.
         while (self.tabs.pop()) |ctx| {
             if (ctx.browsing_context) |bc| @import("dom").navigables.destroyDocumentsAtBrowserEnd(bc);
+            ctx.end = .browser_ended;
             ctx.deinit();
             self.allocator.destroy(ctx);
         }
@@ -1040,6 +1041,7 @@ pub const Browser = struct {
             // destroyed and its fetches aborted before the realms end
             // (dom.navigables.destroyDocumentsAtBrowserEnd).
             if (ctx.browsing_context) |bc| @import("dom").navigables.destroyDocumentsAtBrowserEnd(bc);
+            ctx.end = .browser_ended;
             ctx.deinit();
             self.allocator.destroy(ctx);
             self.current_context = null;
@@ -1228,6 +1230,7 @@ pub const Browser = struct {
             // page as it is.
             if (unloadHostPage(old_ctx, .prompt) == .canceled) return error.CloseCanceled;
             replaced_tab = if (old_ctx.browsing_context) |bc| bc.id else null;
+            old_ctx.end = .page_closed;
             old_ctx.deinit();
             self.allocator.destroy(old_ctx);
             self.current_context = null;
@@ -2854,6 +2857,7 @@ pub const Browser = struct {
             _ = self.tabs.orderedRemove(i);
             break;
         }
+        ctx.end = .page_closed;
         ctx.deinit();
         self.allocator.destroy(ctx);
         // Fetch's "terminate a fetch group" for the page that ended, now.
