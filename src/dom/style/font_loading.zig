@@ -145,15 +145,28 @@ pub const Face = struct {
         self.descriptors.deinit();
     }
 
+    /// The realm that made it ends, or the document that its window had: it loads no more.
     pub fn discard(self: *Face) void {
         const hold = engine.holdTeardowns(self.realm);
         defer hold.release();
         self.retired = true;
         for (self.memberships.items) |link| if (link.isLive()) {
-            if (hooks.fontSetOf(link.instance)) |set| set.forgetDescribed();
+            const set = hooks.fontSetOf(link.instance) orelse continue;
+            set.forgetDescribed();
+            // (A set of the same realm ends with it.)
+            if (!self.isGone() or set.realm == self.realm) continue;
+            set.othersMayBeNeeded(self);
+            set.fontsMoved(self, self.getDescriptor("font-family"), 0);
         };
         if (self.load) |load| load.cancel();
         if (self.ownerLive()) self.loaded.abandon(self.owner);
+    }
+
+    /// No set has more of it than its place: it had no font yet when it was discarded. One that has its font keeps it for as long as a set has the face, in whatever
+    /// frame of the page a script made it (askable of any browser: a text stays in the font when the frame is removed, and when it shows another page, in Chrome 160,
+    /// Firefox 162 and Safari 27.3).
+    fn isGone(self: *const Face) bool {
+        return self.retired and self.font == null;
     }
 
     /// Realm destruction ends the shared transport before any client's
@@ -2301,7 +2314,7 @@ pub const Described = struct {
         for (members) |member| {
             if (!member.face.isLive()) continue;
             const face = hooks.fontFaceOf(member.face.instance) orelse continue;
-            if (face.retired) continue;
+            if (face.isGone()) continue;
             if (counted) DescriptorReads.note(set);
             var stream = Stream.init(face.getDescriptor("font-family"));
             const family = try readFamily(arena, &stream) orelse continue;
@@ -2365,11 +2378,11 @@ pub const Described = struct {
         return true;
     }
 
-    /// The face at `place`, unless it has gone.
+    /// The face at `place`, unless it is gone.
     pub fn faceAt(self: *const Described, place: usize) ?*Face {
         const link = self.links[place];
         const face = (if (link.isLive()) hooks.fontFaceOf(link.instance) else null) orelse return null;
-        return if (face.retired) null else face;
+        return if (face.isGone()) null else face;
     }
 
     /// Whether the face at `place` was never asked for, and can be.
