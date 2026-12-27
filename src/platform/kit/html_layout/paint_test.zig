@@ -37,7 +37,7 @@ const Painted = struct {
         if (what.part != .box and what.part != .contents) return;
         try to.add(.fill_rect, .{
             .rect = .of(@floatCast(what.box.x), @floatCast(what.box.y), @floatCast(what.box.width), @floatCast(what.box.height)),
-            .paint = .of(.{ .red = @truncate(node.id), .green = 0, .blue = if (what.part == .contents) 1 else 0 }),
+            .paint = .of(.hex(@as(u24, @as(u8, @truncate(node.id))) << 16 | @as(u24, if (what.part == .contents) 1 else 0))),
         });
     }
 
