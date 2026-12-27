@@ -467,6 +467,8 @@ test "args: --stripped, an executable built without debug information; a run kno
     const arena = arena_state.allocator();
     try std.testing.expect((try Args.parse(arena, &.{ "x", "--stripped" })).stripped);
     try std.testing.expect(!(try Args.parse(arena, &.{"x"})).stripped);
+    // A Debug build has none by default where LLVM makes its code: the option is named.
+    try std.testing.expect(std.mem.indexOf(u8, stripped_note, "-Dstrip-tests=false") != null);
 }
 
 test "args: --child-env repeats, each NAME=VALUE split at its first '='; no '=' or no name is refused" {
