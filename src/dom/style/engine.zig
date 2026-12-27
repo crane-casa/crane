@@ -712,6 +712,11 @@ pub const StyleEngine = struct {
     /// (`linkColorsChanged`), which are found at the same time. Set at first:
     /// nothing has run it for this document.
     page_colors_dirty: bool = true,
+    /// Whether the animations of the document's drawings declare anything
+    /// (dom.smil.document_animations `settle`), which `prepare` asks before
+    /// it takes the key of a read: `unknown` until then, and since one of them
+    /// came, went, or says another thing.
+    drawings: enum(u8) { unknown, still, animated } = .unknown,
     /// A registered sheet owner moved by DOM "move" (`movingSteps`): it ran
     /// no removing or insertion steps, so `owners` may be out of tree order
     /// until `orderOwners` sorts it - once, at the next read of the list.
@@ -1254,6 +1259,11 @@ pub const StyleEngine = struct {
     /// cached.
     pub fn hasActiveSheets(self: *const StyleEngine) bool {
         return self.active != null;
+    }
+
+    /// Whether the document was in quirks mode at its last read of a style.
+    pub inline fn inQuirksMode(self: *const StyleEngine) bool {
+        return if (self.active) |*active| active.quirks else false;
     }
 
     /// A change the style invalidation handled (invalidation.zig): its tree
@@ -2311,6 +2321,7 @@ pub const StyleEngine = struct {
     /// mutation moved the tree version, so every cached style is keyed again on
     /// the generation.
     pub fn animatedOverrideStyleChanged(self: *StyleEngine) void {
+        self.drawings = .unknown;
         self.moveGeneration(.svg_animation);
     }
 
@@ -4720,6 +4731,8 @@ pub const TreeStyleReader = struct {
         if (cached.@"volatile" or own.@"volatile" or !cached.validFor(p.key, false)) return null;
         const effects = if (element.ctx == p.document.ctx) animations.effect_stack.readerOn(p.registry) else animations.effect_stack.reader(element);
         if (cached.animations != effects.component(element, name)) return null;
+        // The style of its `::before`, made since its own was asked for, may have begun a transition: its own is an old one then, if it has a transition too.
+        if (own.animations != 0 and own.animations != effects.component(element, null)) return null;
         const style = cached.style;
         if (builtin.mode == .debug) {
             if (p.engine.rare) |rare| rare.reader_fast_reads += 1;
@@ -5255,6 +5268,9 @@ fn prepare(engine: *StyleEngine, document: *runtime.Instance, into: *?Prepared) 
             engine.moveGeneration(.color_schemes);
         }
     }
+    // What the animations of its drawings declare moves the generation too: the
+    // first svg element that a walk came to found it out, in the middle of it.
+    if (engine.drawings != .still) engine.drawings = if (smil_animations.settle(document)) .animated else .still;
     const singletons = singletonState(engine, document);
     // The realm's animation registry, found once (GitHub #669): the key's
     // serial epoch reads it, and so does every direct read the reader makes
@@ -6623,14 +6639,6 @@ noinline fn isFirstSummary(details: *NodeBase, node: *NodeBase) bool {
 /// What base appearance the element or pseudo-element can have
 /// (css.cascade.AppearanceSupport): a select, and a drop-down select's
 /// ::picker(select).
-/// An HTML legend element: its computed display is blockified (css.cascade
-/// adjust, golden rule 2).
-fn isHtmlLegend(element: *runtime.Instance) bool {
-    const data = element_data.of(element) orelse return false;
-    const ns = data.namespaceSlice() orelse return false;
-    return std.mem.eql(u8, ns, html_namespace) and std.mem.eql(u8, data.localName(), "legend");
-}
-
 fn appearanceSupport(element: *runtime.Instance, pseudo: ?[]const u8) css.cascade.AppearanceSupport {
     const kind = selectKind(element);
     if (kind == .none) return .none;
@@ -6833,8 +6841,6 @@ inline fn contextOf(res: *Resolution, providers: *Providers, element: *runtime.I
         .families_keep_trees = false,
         // HTML 15.5.16: a select and its picker support base appearance.
         .appearance_support = appearanceSupport(element, pseudo),
-        // A legend's computed display is blockified (css.cascade adjust).
-        .blockify_display = pseudo == null and isHtmlLegend(element),
         .slot = if (pseudo == null) userAgentSlot(providers.container.node) else .none,
         // Position 4 §3.1: an element in the top layer, or its ::backdrop.
         .top_layer = res.inTopLayer(element, pseudo),
@@ -7129,13 +7135,11 @@ fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8,
     // matched a block of the element's own is looked up by that block's
     // content (design 3.6; Blink MatchResult::AddMatchedProperties).
     const pseudo_slot = matched_properties_cache.Pseudo.of(pseudo);
-    // A legend neither (its blockified display is an input no entry keys on;
-    // Blink IsCacheCompatible keys a legend's entry by its element type).
     // An element in the top layer neither (Position 4 §3.1's adjustments
     // are an input no entry keys on; a top-layer change recomputes every
     // style anyway, observeTopLayer).
     const cacheable = ctx.parent != null and !ctx.is_root and ctx.appearance_support == .none and
-        !ctx.blockify_display and !ctx.top_layer and pseudo_slot != null;
+        !ctx.top_layer and pseudo_slot != null;
     // The key of the rules alone, where a style attribute may be computed over
     // their style.
     var rules_key: ?u64 = null;
@@ -8191,10 +8195,11 @@ fn generatedPseudosOf(element: *runtime.Instance, style: *const ComputedStyle, o
     // and resolving their styles to find that out costs two resolutions per
     // element on every full read (Blink's Element::CanGeneratePseudoElement
     // asks the same bits first). A list item's ::marker always may: the
-    // user agent's list-style makes it.
+    // user agent's list-style makes it. (A fieldset is never one: it acts as
+    // a flow-root, HTML 15.3.12.)
     if (cached.generated.before) out.before = pseudoGenerates(element, "before", true, reader, failed);
     if (cached.generated.after) out.after = pseudoGenerates(element, "after", true, reader, failed);
-    if (display.list_item and (outside_markers or generated_text.isInside(style) or mayBePictured(element, style, &cached))) out.marker = pseudoGenerates(element, "marker", false, reader, failed);
+    if (display.list_item and (outside_markers or generated_text.isInside(style) or mayBePictured(element, style, &cached)) and !@import("rendered_legend.zig").isFieldset(element)) out.marker = pseudoGenerates(element, "marker", false, reader, failed);
     if (inTopLayerOf(element) and style.keyword(.overlay) == .auto) out.backdrop = pseudoGenerates(element, "backdrop", false, reader, failed);
     return out;
 }
@@ -8870,9 +8875,11 @@ const Replay = struct {
             try res.matched.appendSlice(res.allocator, matched[self.from..again.at]);
             self.from = again.at + 1;
             const rule = again.rule;
-            if (rule.condition) |condition| if (!again.contents.candidateHolds(condition, &res.active.media, res.containerQueries())) continue;
+            // In a full match's order: the size of a container that a rule for the pointer asks for is no matter of an element that the pointer is not over.
             const matcher = self.matcherOf() orelse continue;
-            if (matcher.isIn(self.node, rule.own_states) and matchesUnscoped(matcher, self.node, rule, again.covered)) try res.matched.append(res.allocator, matched[again.at]);
+            if (!matcher.isIn(self.node, rule.own_states)) continue;
+            if (rule.condition) |condition| if (!again.contents.candidateHolds(condition, &res.active.media, res.containerQueries())) continue;
+            if (matchesUnscoped(matcher, self.node, rule, again.covered)) try res.matched.append(res.allocator, matched[again.at]);
         }
         try res.matched.appendSlice(res.allocator, matched[self.from..end]);
         self.from = end;
@@ -11345,11 +11352,12 @@ pub fn isBeingRenderedOrDelegating(element: *runtime.Instance) Error!bool {
 }
 
 /// Whether `element` is in what something skips - `content-visibility: hidden` (CSS
-/// Contain 2 4), or a closed details (dom.details_contents) -, and nothing else in its
-/// document keeps it from being rendered.
+/// Contain 2 4), or `auto` while nobody sees that (html.relevant_contents), or a closed
+/// details (dom.details_contents) -, and nothing else in its document keeps it from being
+/// rendered.
 pub fn isSkipped(element: *runtime.Instance) Error!bool {
-    return try renderedInFlatTree(null, element, .{ .delegates = true, .skipped = .boxed, .in_document = true }) and
-        !try renderedInFlatTree(null, element, .{ .delegates = true, .in_document = true });
+    if (!try renderedInFlatTree(null, element, .{ .delegates = true, .skipped = .boxed, .in_document = true })) return false;
+    return @import("content_visibility.zig").isInIrrelevant(element) or !try renderedInFlatTree(null, element, .{ .delegates = true, .in_document = true });
 }
 
 /// HTML focusability and CSS UI 4 §6.3. Reuse the target's style read for

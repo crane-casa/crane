@@ -645,6 +645,25 @@ pub const Animation = struct {
     // ------------------------------------------------------------------
 
     pub fn updateFinishedState(self: *Animation, did_seek: bool, synchronously_notify: bool) void {
+        const current_finished_state = self.holdAtItsEnd(did_seek);
+        // 5.
+        if (current_finished_state and !self.finished.isResolved()) {
+            if (synchronously_notify) {
+                // 5.2: cancel a queued microtask and notify now.
+                self.finish_serial +%= 1;
+                self.finish_queued = false;
+                self.finishNotificationSteps();
+            } else if (!self.finish_queued) {
+                self.queueFinishNotification();
+            }
+        }
+        // 6.
+        if (!current_finished_state and self.finished.isResolved()) self.finished.replace(self.instance, .pending);
+    }
+
+    /// Steps 1 to 4, alone where nobody is told of the end yet (css_events.
+    /// `waitsToBeSeen`): the current time goes no further than that. Whether it is there.
+    pub fn holdAtItsEnd(self: *Animation, did_seek: bool) bool {
         // 1.
         const unconstrained = if (did_seek) self.currentTime() else self.currentTimeIgnoringHold();
         // 2.
@@ -665,20 +684,7 @@ pub const Animation = struct {
         // 3.
         self.previous_current_time = self.currentTime();
         // 4.
-        const current_finished_state = self.playState() == .finished;
-        // 5.
-        if (current_finished_state and !self.finished.isResolved()) {
-            if (synchronously_notify) {
-                // 5.2: cancel a queued microtask and notify now.
-                self.finish_serial +%= 1;
-                self.finish_queued = false;
-                self.finishNotificationSteps();
-            } else if (!self.finish_queued) {
-                self.queueFinishNotification();
-            }
-        }
-        // 6.
-        if (!current_finished_state and self.finished.isResolved()) self.finished.replace(self.instance, .pending);
+        return self.playState() == .finished;
     }
 
     fn queueFinishNotification(self: *Animation) void {

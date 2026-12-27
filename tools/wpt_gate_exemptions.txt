@@ -2432,3 +2432,12 @@ chrome.result   = wpt.fyi run 5894267609022464: 0/1 (Chrome 159, 378208ebc4)
 firefox.result  = wpt.fyi run 6233913085919232: 0/1 (Firefox 162, 378208ebc4)
 safari.result   = wpt.fyi run 5932233467363328: 0/1 (Safari 27.3, 378208ebc4)
 revisit         = when https://github.com/web-platform-tests/wpt/issues/16826 is resolved
+
+# needs-decoder (lane sel667, 2026-12-26; the integrator's [ruling sel667-122]): it joined the worklist with html/rendering/ (GitHub #1618). A production run of
+# b049dc4bc on linux-2, with 11 of its 14 subtests passed; Chrome 159 passes all, Firefox 162 and Safari 27.3 13.
+
+[html/rendering/replaced-elements/attributes-for-embedded-content-and-images/video-aspect-ratio.html]
+kind      = needs-decoder
+why       = the second subtest waits for the loadeddata event of a video, to find it as wide as high once its own size is known, and the two behind it do so too; the default platform decodes no video, so the resource fails with MEDIA_ERR_SRC_NOT_SUPPORTED and loadeddata never fires. Every subtest that asks before the load passes
+media     = /media/2x2-green.mp4 (video/mp4)
+assertion = TIMEOUT: Aspect ratio for regular video - Test timed out (Aspect ratio for regular video with width:auto and with aspect-ratio:auto are NOTRUN)

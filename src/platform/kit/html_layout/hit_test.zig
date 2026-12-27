@@ -269,16 +269,37 @@ fn visit(tree: *const Tree, out: Origins, index: Index, flow: platform.Point) vo
     while (it.next()) |child| visit(tree, out, child, child_origin);
 }
 
-/// Whether `point` is in box `index` (its border box, or one of the fragments
-/// that it shows).
-fn contains(tree: *const Tree, index: Index, origin: platform.Point, point: platform.Point) bool {
-    const box = tree.get(index);
-    if (box.kind == .inline_box or box.kind == .text) {
-        for (tree.shownFragments(index)) |r| if (isIn(r, origin, point)) return true;
-        return false;
+/// What of box `index` a point is in: its border box, or those of its pieces, or of
+/// the fragments that it shows, that have the point.
+const Parts = struct {
+    all: [1]platform.Rect,
+    /// Of a box in several columns or on lines, from `corner`.
+    each: ?[]const platform.Rect,
+    corner: platform.Point,
+    point: platform.Point,
+    at: usize = 0,
+
+    /// Null where the border box has not got it, which is all that most boxes have.
+    inline fn of(tree: *const Tree, index: Index, origin: platform.Point, point: platform.Point) ?Parts {
+        const box = tree.get(index);
+        const all: platform.Rect = .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height };
+        if (tree.piecesOf(index)) |pieces| return .{ .all = .{all}, .each = pieces, .corner = .{ .x = origin.x + box.x, .y = origin.y + box.y }, .point = point };
+        const each = if (box.kind == .inline_box or box.kind == .text) tree.shownFragments(index) else if (isIn(all, origin, point)) null else return null;
+        return .{ .all = .{all}, .each = each, .corner = origin, .point = point };
     }
-    return isIn(.{ .x = box.x, .y = box.y, .width = box.width, .height = box.height }, origin, point);
-}
+
+    /// The next one, from the point.
+    fn next(self: *Parts) ?platform.Rect {
+        const rects = self.each orelse &self.all;
+        while (self.at < rects.len) {
+            const rect = &rects[self.at];
+            self.at += 1;
+            if (!isIn(rect.*, self.corner, self.point)) continue;
+            return .{ .x = self.corner.x + rect.x - self.point.x, .y = self.corner.y + rect.y - self.point.y, .width = rect.width, .height = rect.height };
+        }
+        return null;
+    }
+};
 
 fn isIn(rect: platform.Rect, origin: platform.Point, point: platform.Point) bool {
     const x = origin.x + rect.x;
@@ -286,11 +307,20 @@ fn isIn(rect: platform.Rect, origin: platform.Point, point: platform.Point) bool
     return point.x >= x and point.x < x + rect.width and point.y >= y and point.y < y + rect.height;
 }
 
-/// Whether `point`, which `contains` has in box `index`, is outside of a round
+/// Whether `point`, which is in box `index`, is outside of a round
 /// corner of it. (A text has its element's style, and no corner.)
 fn isCutOff(tree: *const Tree, corners: *Corners, index: Index, origin: platform.Point, point: platform.Point) bool {
     const box = tree.get(index);
     if (box.kind == .text) return false;
+    if (tree.piecesOf(index)) |pieces| {
+        if (box.kind == .inline_box) return false;
+        var above: f64 = 0;
+        for (pieces) |r| {
+            if (isIn(r, .{ .x = origin.x + box.x, .y = origin.y + box.y }, point)) return corners.cutOff(index, point.x - origin.x - box.x - r.x, point.y - origin.y - box.y - r.y + above);
+            above += r.height;
+        }
+        return false;
+    }
     if (box.kind != .inline_box) return corners.cutOff(index, point.x - origin.x - box.x, point.y - origin.y - box.y);
     for (tree.shownFragments(index), 0..) |r, piece| {
         if (isIn(r, origin, point) and !corners.cutOffPiece(index, piece, point.x - origin.x - r.x, point.y - origin.y - r.y)) return false;
@@ -308,8 +338,8 @@ fn shifts(tree: *const Tree, frame: fragments.Frame, allocator: Allocator) Alloc
 }
 
 fn shift(tree: *const Tree, positions: *const scroll_mod.Positions, out: []platform.Point, index: Index) void {
-    // Its containing block is one of the boxes around it, which are visited.
-    const around = tree.containingBlock(index);
+    // It is one of the boxes around it, which are visited.
+    const around = tree.scrolledIn(index);
     out[index] = if (around == box_tree.none) .{} else sum(out[around], scroll_mod.positionOf(tree, positions, around));
     var it = tree.children(index);
     while (it.next()) |child| shift(tree, positions, out, child);
@@ -325,20 +355,50 @@ fn seenFrom(moved: ?[]const platform.Point, index: Index, point: platform.Point)
 }
 
 /// Whether an ancestor of `index` clips what is at the point away (`scroll.
-/// shows`): each in the plane that it is in itself, and with its round corners.
-fn clipped(tree: *const Tree, corners: *Corners, at_origins: Origins, moved: ?[]const platform.Point, index: Index, points: Points) bool {
-    var at = tree.containingBlock(index);
-    while (at != box_tree.none) : (at = tree.containingBlock(at)) {
+/// shows`), which is `part` of the box (`Parts`): each in the plane that it is in
+/// itself, and with its round corners.
+fn clipped(tree: *const Tree, corners: *Corners, at_origins: Origins, moved: ?[]const platform.Point, index: Index, part: platform.Rect, points: Points) bool {
+    var at = tree.scrolledIn(index);
+    while (at != box_tree.none) : (at = tree.scrolledIn(at)) {
         const a = tree.get(at);
         if (a.parent == box_tree.none and !a.style.paint_containment) break;
-        const shown = scroll_mod.shows(tree, at) orelse continue;
+        const shown = scroll_mod.shows(tree, at, tree.sizeOf(at)) orelse continue;
         const seen = seenFrom(moved, at, points.in(at));
-        const x = seen.x - at_origins[at].x - a.x;
-        const y = seen.y - at_origins[at].y - a.y;
+        var x = seen.x - at_origins[at].x - a.x;
+        var y = seen.y - at_origins[at].y - a.y;
+        if (tree.piecesOf(at)) |pieces| {
+            // One in several columns clips in each what of it is there, and has no edge where one of these ends (CSS Fragmentation 3 5.4).
+            const n = pieceAround(pieces, .{ .x = x + part.x, .y = y + part.y, .width = part.width, .height = part.height }, a.style.direction == .rtl);
+            x -= pieces[n].x;
+            y -= pieces[n].y;
+            if (std.math.isFinite(shown.edges.bottom) and (n != 0 and y < 0 or n + 1 != pieces.len and y >= pieces[n].height)) return true;
+            for (pieces[0..n]) |*above| y += above.height;
+        }
         if (x < shown.edges.left or x >= shown.edges.right or y < shown.edges.top or y >= shown.edges.bottom) return true;
         if (corners.cutOffInside(at, shown, x, y)) return true;
     }
     return false;
+}
+
+/// In the column of which of `pieces` of a box `part` of one in it is: of the nearest to its middle, or to that of as much of it as is no larger than the
+/// piece, for what sticks out does so at its end.
+fn pieceAround(pieces: []const platform.Rect, part: platform.Rect, from_right: bool) usize {
+    var out: usize = 0;
+    var least: [2]f64 = @splat(std.math.inf(f64));
+    for (pieces, 0..) |*piece, n| {
+        const half = @min(part.width, piece.width) / 2;
+        const x = if (from_right) part.x + part.width - half else part.x + half;
+        const y = part.y + @min(part.height, piece.height) / 2;
+        const far = [2]f64{ outside(x, piece.x, piece.x + piece.width), outside(y, piece.y, piece.y + piece.height) };
+        if (far[0] > least[0] or far[0] == least[0] and far[1] >= least[1]) continue;
+        least = far;
+        out = n;
+    }
+    return out;
+}
+
+fn outside(at: f64, from: f64, to: f64) f64 {
+    return @max(0, from - at, at - to);
 }
 
 /// Whether a clip path, of box `index` or of one that it is in, leaves the point out:
@@ -397,7 +457,7 @@ pub fn hit(tree: *const Tree, reader: Reader, order: []const Index, point: platf
     var places: std.ArrayList(moved_mod.Matrices.Place) = .empty;
     defer places.deinit(allocator);
     var i = order.len;
-    while (i > 0) {
+    boxes: while (i > 0) {
         i -= 1;
         const box = tree.get(order[i]);
         // An svg element is there whatever it says of itself: who asks knows
@@ -408,7 +468,8 @@ pub fn hit(tree: *const Tree, reader: Reader, order: []const Index, point: platf
         if (box.part().isBare()) continue;
         const points: Points = .{ .point = point, .by_box = by_box, .scroll = if (fragments.inFixedSubtree(tree, order[i])) .{} else frame.scroll };
         const seen = seenFrom(moved, order[i], points.in(order[i]));
-        if (!contains(tree, order[i], at_origins[order[i]], seen)) continue;
+        var parts = Parts.of(tree, order[i], at_origins[order[i]], seen) orelse continue;
+        var part = parts.next() orelse continue;
         if (tree.isSuppressed(order[i])) continue;
         const element = tree.elementOf(order[i]);
         if (element.id == 0) continue;
@@ -416,7 +477,7 @@ pub fn hit(tree: *const Tree, reader: Reader, order: []const Index, point: platf
         // (Of the element whose box is right above nothing more is to be said.)
         if (by_box == null and !names_itself and isAt(out.items, out.items.len, element)) continue;
         if (isCutOff(tree, &corners, order[i], at_origins[order[i]], seen)) continue;
-        if (clipped(tree, &corners, at_origins, moved, order[i], points)) continue;
+        while (clipped(tree, &corners, at_origins, moved, order[i], part, points)) part = parts.next() orelse continue :boxes;
         if (isClippedOut(tree, &paths, at_origins, moved, order[i], points, frame.scroll)) continue;
         // In one space the nearest is the topmost.
         var at = out.items.len;

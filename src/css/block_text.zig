@@ -436,21 +436,23 @@ pub fn mayAnimate(text: []const u8) bool {
     return false;
 }
 
-/// Whether a declaration in `text`, a block's or a sheet's, may be one of contain-intrinsic-* that says `auto`: it has the word in it, in any case, and
-/// before the next `;` or `}` that keyword, or what may stand for it: a function, an escape, a comment. (A name with an escape in it is not seen here.)
+/// Whether a declaration in `text`, a block's or a sheet's, may be one of contain-intrinsic-* or of content-visibility that says `auto`: it has the word in it, in any case,
+/// and before the next `;` or `}` that keyword, or what may stand for it: a function, an escape, a comment. (A name with an escape in it is not seen here.)
 pub fn mayRemember(text: []const u8) bool {
-    const name = "contain-intrinsic-";
-    if (text.len < name.len + "size:auto 0".len) return false;
-    // It has an `ins` at 12, and few other words of a sheet have one.
-    const before = 12;
+    if (text.len < "content-visibility:auto".len) return false;
     var at: usize = 0;
     while (at < text.len) : (at += 16) {
         const lower: Bytes = @splat(0x20);
-        var found: u16 = @bitCast(((bytesAt(text, at) | lower) == @as(Bytes, @splat('i'))) & ((bytesAt(text, at + 1) | lower) == @as(Bytes, @splat('n'))) &
-            ((bytesAt(text, at + 2) | lower) == @as(Bytes, @splat('s'))));
+        const first = bytesAt(text, at) | lower;
+        const second = bytesAt(text, at + 1) | lower;
+        // The one has an `ins` in it, and the other a `vis`: few other words of a sheet have the first.
+        var found: u16 = @bitCast(((bytesAt(text, at + 2) | lower) == @as(Bytes, @splat('s'))) & (((first == @as(Bytes, @splat('i'))) & (second == @as(Bytes, @splat('n')))) |
+            ((first == @as(Bytes, @splat('v'))) & (second == @as(Bytes, @splat('i'))))));
         while (found != 0) {
             const i = at + @ctz(found);
             found &= found - 1;
+            const name = if (text[i] | 0x20 == 'i') "contain-intrinsic-" else "content-visibility";
+            const before: usize = if (text[i] | 0x20 == 'i') 12 else 8;
             if (i < before or !std.ascii.startsWithIgnoreCase(text[i - before ..], name)) continue;
             const rest = text[i - before + name.len ..];
             const value = rest[0 .. std.mem.indexOfAny(u8, rest, ";}") orelse rest.len];

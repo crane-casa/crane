@@ -178,6 +178,12 @@ pub fn layoutChanged() @FieldType(Hooks, "layout_changed") {
     return hooks.read().layout_changed;
 }
 
+/// Whether the layout knows a font of the family `name`, one that is installed.
+pub fn knowsFamily(document: *runtime.Instance, name: []const u8) bool {
+    const f = hooks.read().text_metrics orelse return false;
+    return f(document, name, .none, .{}) != null;
+}
+
 /// Nothing, before HTML installed its own.
 pub fn textMetrics(document: *runtime.Instance, family: []const u8, generic: platform.LayoutGenericFamily, font: css.font_request.View) ?platform.FontMetrics {
     const f = hooks.read().text_metrics orelse return null;

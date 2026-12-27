@@ -54,6 +54,7 @@ const pending_values = @import("pending_values.zig");
 const Pending = pending_values.Pending;
 const owned_room = @import("owned_room.zig");
 const custom_store_cache = @import("custom_store_cache.zig");
+const sizing_values = @import("sizing_values.zig");
 
 const Longhand = properties.Longhand;
 const Value = values.Value;
@@ -205,9 +206,6 @@ pub const Context = struct {
     viewport_height: f64 = 768,
     /// The element is the root element (Display 4 2.8).
     is_root: bool = false,
-    /// The element's computed display is blockified whatever its parent: an
-    /// HTML legend (adjust(), golden rule 2).
-    blockify_display: bool = false,
     /// The slot of the user agent's that is between the element and `parent`.
     slot: Slot = .none,
     /// Position 4 §3.1: the element is in its node document's top layer -
@@ -971,7 +969,7 @@ const over_rules: LonghandSet = blk: {
 
 /// What the adjustments read (`Builder.adjust`): one of these computed anew
 /// has them made anew.
-const adjusting: LonghandSet = .initMany(&.{ .display, .position, .float, .overflow_x, .overflow_y, .@"continue", ._webkit_box_orient, .contain, .content_visibility });
+const adjusting: LonghandSet = .initMany(&.{ .display, .position, .float, .overflow_x, .overflow_y, .@"continue", ._webkit_box_orient, .contain, .content_visibility, .contain_intrinsic_width, .contain_intrinsic_height });
 
 /// Whether `own`, a style attribute, may be computed over the style that the
 /// rules alone make of its element (`declareOver`), as far as it says itself.
@@ -3601,19 +3599,8 @@ const Builder = struct {
         // display type."
         const parent_blockifies = if (self.ctx.parent) |p| blockifiesChildren(p) and self.ctx.slot != .block else false;
         if (self.ctx.is_root or out_of_flow or floated or parent_blockifies) display = display.blockified();
-        // HTML 15.3.13: a rendered legend's display "is expected to behave as
-        // if its computed value was blockified. This does not change the
-        // computed value." Chrome and Safari blockify the COMPUTED display of
-        // every legend element, in a fieldset or not, except display:
-        // contents: Blink StyleAdjuster::AdjustStyleForHTMLElement
-        // (style_adjuster.cc; its comment concedes that HTML wants the
-        // computed value left alone), WebKit Style::Adjuster::adjust
-        // (`legendTag`). Gecko follows HTML. No newer spec is involved, so
-        // the majority decides (golden rule 2): html/rendering/.../legend-display.html Chrome 28/80,
-        // Firefox 80/80, Safari 28/80; css/css-transitions/starting-style-
-        // adjustment.html, whose starting style display: inline must
-        // blockify, passes in all three (wpt.fyi 2358bd4835).
-        if (self.ctx.blockify_display and display.box != .contents) display = display.blockified();
+        // (A legend's is what the page says: "This does not change the computed value",
+        // HTML 15.3.12. dom.style.rendered_legend.)
         // Display 4 2.8: "a display of contents computes to block on the root
         // element."
         if (self.ctx.is_root and display.box == .contents) display = Display.block_flow;
@@ -3663,6 +3650,13 @@ const Builder = struct {
         const independent = containment.layout or containment.paint or content_visibility == .auto or content_visibility == .hidden;
         s.flags.subgrid_ineligible = s.flags.box_context != .suppressed and display.box == .normal and display.inner == .grid and
             (parent_box != .grid or out_of_flow or independent);
+
+        // Contain 2 §4 `auto` and Sizing 4 §5.2 by the resolution of csswg-drafts #8407: an element that skips its contents while nobody sees them remembers how large
+        // it was, so its intrinsic size gains an `auto`, whatever its box is and also where it is `none` (Chrome 160, Firefox 162 and Safari 27.3).
+        if (content_visibility == .auto) inline for (.{ .contain_intrinsic_width, .contain_intrinsic_height }) |l| {
+            const size = s.get(l);
+            if (!sizing_values.saysAuto(size)) try self.setAdjusted(l, try sizing_values.withAuto(self.ctx.allocator, size));
+        };
 
         // Overflow 3 §3.1: visible computes to auto when either axis is
         // scrollable. The current rule keeps clip as clip (row125 Q13).
@@ -4036,28 +4030,6 @@ test "a flex container blockifies its children" {
     const child = try cascade(.{ .allocator = testing.allocator, .parent = parent }, &.{.{ .block = &child_block.block, .source = .{ .origin = .author } }});
     defer child.destroy();
     try expectResolved(child, .display, "block");
-}
-
-test "blockify_display (a legend) blockifies the computed display, but not contents" {
-    const cases = [_][2][]const u8{
-        .{ "display: inline", "block" },
-        .{ "display: inline-flex", "flex" },
-        .{ "display: inline-grid", "grid" },
-        .{ "display: contents", "contents" },
-        .{ "display: none", "none" },
-    };
-    for (cases) |case| {
-        var block = try TestBlock.make(case[0]);
-        defer block.deinit();
-        const style = try cascade(.{ .allocator = testing.allocator, .parent = null, .blockify_display = true }, &.{.{ .block = &block.block, .source = .{ .origin = .author } }});
-        defer style.destroy();
-        try expectResolved(style, .display, case[1]);
-    }
-    var plain = try TestBlock.make("display: inline");
-    defer plain.deinit();
-    const style = try cascade(.{ .allocator = testing.allocator, .parent = null }, &.{.{ .block = &plain.block, .source = .{ .origin = .author } }});
-    defer style.destroy();
-    try expectResolved(style, .display, "inline");
 }
 
 test "the top layer (Position 4 3.1): contents computes to block, static and relative to absolute, with overlay auto" {

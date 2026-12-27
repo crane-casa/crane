@@ -287,7 +287,7 @@ fn readStyle(styles: *StyleReader, element: *runtime.Instance) !?Style {
     defer held.release();
     const style = held.style;
     return .{
-        .display = style.display(),
+        .display = dom.style.rendered_legend.usedDisplay(element, style),
         .visible = style.keyword(.visibility) == .visible,
         .white_space = switch (style.keyword(.white_space_collapse)) {
             .preserve, .break_spaces, .preserve_spaces => .preserve,

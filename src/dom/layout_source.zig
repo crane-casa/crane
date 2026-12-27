@@ -39,12 +39,14 @@ const NodeBase = @import("node_base.zig").NodeBase;
 const details_contents = @import("details_contents.zig");
 const bridge = @import("instance_bridge.zig");
 const a11y = @import("accessibility.zig");
+const shown_text = @import("shown_text.zig");
 const element_data = @import("element_data.zig");
 const attribute_names = @import("attribute_names.zig");
 const shadows = @import("shadow_hosts.zig");
 const slots = @import("slot_helpers.zig");
 const retarget = @import("retarget.zig");
 const style_engine = @import("style/engine.zig");
+const layout_fonts = @import("style/layout_fonts.zig");
 const style_hooks = @import("style/hooks.zig");
 const content_visibility = @import("style/content_visibility.zig");
 const element_style = @import("style/element_style.zig");
@@ -167,6 +169,8 @@ pub const Source = struct {
     scope: *runtime.BrowserScope,
     /// What `text` answers for a pseudo-element: valid until the next read.
     scratch: std.ArrayList(u8) = .empty,
+    /// What `shownText` answered last.
+    shown: shown_text.Shown = .{},
     /// The steps of the calculations in what `style` answered last.
     steps: std.ArrayList(platform.LayoutStep) = .empty,
     /// The tracks, names and areas of its grid, and its place in one.
@@ -239,15 +243,17 @@ pub const Source = struct {
             pass.numbered.deinit(self.allocator);
         }
         self.scratch.deinit(self.allocator);
+        self.shown.deinit(self.allocator);
         self.steps.deinit(self.allocator);
         self.grids.deinit();
         self.pictures.deinit(self.allocator);
     }
 
-    /// Whether the element of number `id`, whose style is `values`, remembers how large it is (a `contain-intrinsic-*` of it says `auto`), or did until now
-    /// (`rememberedSize`): it is laid out by more than its style.
+    /// Whether the element of number `id`, whose style is `values`, remembers how large it is (a `contain-intrinsic-*` or the `content-visibility` of it says
+    /// `auto`), or did until now (`rememberedSize`): it is laid out by more than its style.
     fn isAskedForSize(self: *Source, id: LayoutNode, values: *const ComputedStyle) bool {
-        if (saysAuto(values.get(.contain_intrinsic_width)) or saysAuto(values.get(.contain_intrinsic_height))) return true;
+        if (values.keyword(.content_visibility) == .auto) return true;
+        if (css.sizing_values.saysAuto(values.get(.contain_intrinsic_width)) or css.sizing_values.saysAuto(values.get(.contain_intrinsic_height))) return true;
         const pass = self.openPass() orelse return true;
         const sizes = pass.remembered orelse return false;
         return sizes.elements.contains(id.id);
@@ -292,7 +298,7 @@ pub const Source = struct {
 
     /// The computed style of `element`, or of its pseudo-element `pseudo`, held
     /// for the caller: the one that is there, where it is current, else read.
-    fn readStyleOf(self: *Source, element: *Instance, pseudo: ?[]const u8) style_engine.Error!?style_engine.HeldStyle {
+    pub fn readStyleOf(self: *Source, element: *Instance, pseudo: ?[]const u8) style_engine.Error!?style_engine.HeldStyle {
         const reader = self.passReader() orelse {
             return style_engine.computedStyle(element, pseudo);
         };
@@ -374,6 +380,7 @@ pub const Source = struct {
             .passRanOutOfMemory = passRanOutOfMemory,
             .scrolled = scrolled,
             .boxesMade = boxesMade,
+            .shownText = shownText,
             .styleChanged = styleChanged,
             .styleNumber = styleNumber,
             .pulledInputs = pulledInputs,
@@ -972,14 +979,16 @@ fn kind(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutNodeKi
 }
 
 /// Whether what is in `element`, whose computed style is `computed`, has no box, as far as a layout asks for none: it is skipped
-/// (`content-visibility: hidden`), or it is what a replaced element has beside what it shows. (What a closed details skips is told by its
+/// (`content-visibility`), or it is what a replaced element has beside what it shows. (What a closed details skips is told by its
 /// children: dom.details_contents.)
 pub fn skipsContents(element: *Instance, node: *const NodeBase, computed: *const ComputedStyle) bool {
     const read: Read = .{ .style = computed };
-    if (content_visibility.contentsSkipped(element, computed)) return true;
+    if (content_visibility.skipsNow(element, computed)) return true;
     const data = element_data.ofNode(node) orelse return false;
     if (data.name.namespace == .svg) return data.name.is(.svg, "svg");
-    if (data.name.is(.html, "select")) return read.keyword(.appearance) != .base_select;
+    // (The options of a list box have boxes, and what is in one is its label's.)
+    if (data.name.is(.html, "select")) return selector_matching.selectKindOf(data) != .list_box and read.keyword(.appearance) != .base_select;
+    if (data.name.is(.html, "option")) return isRow(node);
     if (data.name.is(.html, "object")) return !embedded_rendering.representsNestedContent(element);
     inline for (.{ "video", "audio", "canvas", "iframe", "embed", "textarea", "meter", "progress" }) |replaced| if (data.name.is(.html, replaced)) return true;
     return false;
@@ -1003,7 +1012,7 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
                 return platform.Str.from(data);
             }
             noteAttributesRead(resolved);
-            return platform.Str.from(controlText(source, resolved.node) orelse buttonLabel(resolved.node) orelse alternativeText(resolved.node) orelse optionLabels(source, resolved));
+            return platform.Str.from(controlText(source, resolved.node) orelse buttonLabel(resolved.node) orelse alternativeText(resolved.node) orelse rowLabel(source, resolved) orelse optionLabels(source, resolved));
         },
         .backdrop => return .empty,
         .before, .after, .marker => {},
@@ -1012,6 +1021,36 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
         noteOutOfMemory(source);
         return .empty;
     });
+}
+
+/// `text`, and what is shown for it under `text-transform` (platform.LayoutShownText).
+fn shownText(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutShownText {
+    const source = sourceOf(context);
+    const own = text(context, id);
+    const as_it_is: platform.LayoutShownText = .{ .text = own, .shown = own };
+    const resolved = source.resolveRead(id) orelse return as_it_is;
+    // A Text node has the style and the language of what it is in.
+    const node = resolved.nodeBase() orelse return as_it_is;
+    const is_text = resolved.pseudo == .none and character_data.dataOf(resolved.node) != null;
+    const styled = if (is_text) (source.resolveRead(parentOf(context, id)) orelse return as_it_is).node else resolved.node;
+    const held = (source.readStyleOf(styled, if (resolved.pseudo == .none) null else pseudoName(resolved.pseudo)) catch {
+        noteOutOfMemory(source);
+        return as_it_is;
+    }) orelse return as_it_is;
+    defer held.release();
+    const transform = (Read{ .style = held.style }).textTransform();
+    if (transform.isNone()) return as_it_is;
+    const language = laidOutLanguage(bridge.getNodeBase(styled) orelse return as_it_is);
+    const result = if (option_list.isSelect(node) and resolved.pseudo == .none)
+        source.shown.ofLines(source.allocator, own.slice(), transform, language)
+    else
+        source.shown.of(source.allocator, own.slice(), transform, language, if (is_text and transform.case == .capitalize) shown_text.wordBefore(node, source) else .{});
+    result catch {
+        noteOutOfMemory(source);
+        return as_it_is;
+    };
+    const starts = source.shown.starts.items;
+    return .{ .text = own, .shown = platform.Str.from(source.shown.text.items), .starts = if (starts.len == 0) null else starts.ptr };
 }
 
 /// What a pseudo-element of `element` has written in its box, as the layout of the Browser of `source` reads it: until the next read.
@@ -1184,7 +1223,28 @@ fn alternativeText(node: *Instance) ?[]const u8 {
     return a11y.attribute(node, "alt") orelse "";
 }
 
-/// What a select shows its list by (HTML 15.5.16), a line for each option and
+/// What the row of an option or of a group shows in a list box (HTML 15.5.16); null for any other node.
+fn rowLabel(source: *Source, resolved: Resolved) ?[]const u8 {
+    const node = resolved.nodeBase() orelse return null;
+    const what = option_list.rowOf(node) orelse return null;
+    source.scratch.clearRetainingCapacity();
+    if (what == .option) labelsRead(node);
+    option_list.writeLabel(node, what, source.allocator, &source.scratch) catch {
+        noteOutOfMemory(source);
+        return "";
+    };
+    return source.scratch.items;
+}
+
+/// Whether option `node` is a row of a list box that shows its label, and not what is in it (`appearance: base-select`).
+fn isRow(node: *const NodeBase) bool {
+    const select = option_list.selectAround(node) orelse return false;
+    if (selector_matching.selectKindOf(element_data.ofElement(select)) != .list_box) return false;
+    const state = element_style.existingOf(select.instance()) orelse return true;
+    return if (state.cached) |*cached| (Read{ .style = cached.style }).keyword(.appearance) != .base_select else true;
+}
+
+/// What a drop-down box shows its list by (HTML 15.5.16), a line for each option and
 /// group with what it is in front (platform.LayoutLabel). Empty for any other node.
 fn optionLabels(source: *Source, resolved: Resolved) []const u8 {
     const select = resolved.nodeBase() orelse return "";
@@ -1198,7 +1258,7 @@ fn optionLabels(source: *Source, resolved: Resolved) []const u8 {
     return source.scratch.items;
 }
 
-/// The layout has read what `select` has in it, for one box: it is told of the next change of each list and text there again (`readNow`), and of
+/// The layout has read what `select` has in it, or an option, for one box: it is told of the next change of each list and text there again (`readNow`), and of
 /// an attribute of what is there, one of which is a label (`noteAttributesRead`).
 fn labelsRead(select: *NodeBase) void {
     const counts = refcount.countsOfDocumentNode(select.documentBase() orelse return) orelse return;
@@ -1294,6 +1354,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         out.pictures = source.pictures.items.ptr;
         out.picture_count = std.math.cast(u16, source.pictures.items.len) orelse std.math.maxInt(u16);
     }
+    if (resolved.nodeBase()) |node| layout_fonts.fill(node, held.style, out);
     const state = element_style.existingOf(resolved.node);
     // The layout is told of an element that comes to the document by its style only if it has a style state (invalidation.markInserted):
     // any other has no box yet.
@@ -1341,6 +1402,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         .its_styles => {},
         .foreign => asForeign(out),
         .fieldset => asFieldset(out),
+        .list_box => asListBox(out),
     }
     if (showsItsText(resolved.node)) asItsText(resolved.node, out);
     if (out.size_containment == .none and isOnALine(out.display)) containAtomic(held.style, resolved.node, out);
@@ -1351,19 +1413,18 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     return true;
 }
 
-/// Whether a computed `contain-intrinsic-*` is `auto` and a length, or none (`containIntrinsic`).
-fn saysAuto(value: Value) bool {
-    return value == .text_values;
-}
-
 /// CSS Sizing 4 5.1 and 5.2.1, of the element that `resolved` names, whose box `out` describes: from now on it remembers how large it is on the axes whose
 /// `contain-intrinsic-size` says `auto`, and is that large on them while it skips its contents, instead of what the property has beside that word. One without
 /// a box says nothing: what it remembers stays (dom.style.remembered_sizes).
+///
+/// One whose `content-visibility` says `auto` is among them, whatever its `contain-intrinsic-size` says, and skips its contents until it is found to be relevant to
+/// the user (CSS Contain 2 4.3; html.relevant_contents). It has the containments all the same, but that of its size.
 fn rememberedSize(id: LayoutNode, resolved: Resolved, values: *const ComputedStyle, out: *LayoutStyle) std.mem.Allocator.Error!void {
     if (out.display.box == .none or out.display.box == .contents) return;
     const computed: Read = .{ .style = values };
-    const width = saysAuto(computed.get(.contain_intrinsic_width));
-    const height = saysAuto(computed.get(.contain_intrinsic_height));
+    const is_auto = resolved.pseudo == .none and computed.keyword(.content_visibility) == .auto and content_visibility.applies(resolved.node, values.display());
+    const width = is_auto or css.sizing_values.saysAuto(computed.get(.contain_intrinsic_width));
+    const height = is_auto or css.sizing_values.saysAuto(computed.get(.contain_intrinsic_height));
     const base = resolved.nodeBase() orelse return;
     const document = (if (base.documentIsLive()) base.documentInstance() else null) orelse return;
     const sizes = (if (width or height) style_engine.rememberSizes(document) else style_engine.rememberedSizes(document)) orelse return;
@@ -1376,7 +1437,13 @@ fn rememberedSize(id: LayoutNode, resolved: Resolved, values: *const ComputedSty
         .auto = if (vertical) .{ height, width } else .{ width, height },
         .records = boxed and !out.content_visibility_hidden,
         .vertical = vertical,
+        .relevance = is_auto,
     })) orelse return;
+    if (its.relevance.isSkipped()) {
+        out.content_visibility_hidden = true;
+        out.size_containment = .size;
+        its.records = false;
+    }
     if (!out.content_visibility_hidden) return;
     const said: [2]?f64 = .{ its.axes[@intFromBool(vertical)].size, its.axes[@intFromBool(!vertical)].size };
     if (width) if (said[0]) |size| {
@@ -1540,20 +1607,39 @@ fn isBreak(element: *Instance) bool {
 }
 
 /// Whose `display` the box of `element` has: what its style says, or another one by what the element is.
-fn ownDisplay(element: *Instance) enum { its_styles, foreign, fieldset } {
+fn ownDisplay(element: *Instance) enum { its_styles, foreign, fieldset, list_box } {
     const data = element_data.of(element) orelse return .its_styles;
     if (data.name.is(.svg, "foreignObject")) return .foreign;
+    if (data.name.is(.html, "select")) return if (selector_matching.selectKindOf(data) == .list_box) .list_box else .its_styles;
     return if (data.name.is(.html, "fieldset")) .fieldset else .its_styles;
 }
 
-/// HTML 15.3.12: the `display` of a fieldset acts as `inline-block` where it is an inline one, and as `flow-root` else, a part of a table too; what
-/// is in it is in a flex or a grid container where it says so (the "anonymous fieldset content box").
+/// `out`, the style of a select that shows its options in rows, as its box has it (HTML 15.5.16: "expected to render as an 'inline-block' box"): a block
+/// container, whatever the inner display type is that the page says, and one that scrolls, also where the page says `overflow: visible`. The options that
+/// have no room would stand over what is below the select then, and be out of reach where that hides them (Firefox 162 and Safari 27.3 scroll it too;
+/// Chrome 160 lets them out).
+fn asListBox(out: *LayoutStyle) void {
+    const display = &out.display;
+    if (display.box == .none or display.box == .contents) return;
+    const on_a_line = display.box == .internal or display.outer == .inline_;
+    display.* = .{ .outer = if (on_a_line) .inline_ else .block, .inner = .flow_root, .was_inline = display.was_inline };
+    if (out.overflow_x == .visible and out.overflow_y == .visible) {
+        out.overflow_x = .hidden;
+        out.overflow_y = .scroll;
+    }
+    out.column_count = 0;
+    out.column_width = std.math.nan(f64);
+    out.line_clamp = 0;
+}
+
+/// HTML 15.3.12: the `display` of a fieldset acts as `inline-block` where it is an inline one, and as `flow-root` else, a part of a table and a list item too, which has no
+/// marker so; what is in it is in a flex or a grid container where it says so (the "anonymous fieldset content box").
 fn asFieldset(out: *LayoutStyle) void {
     const display = &out.display;
     if (display.box == .none or display.box == .contents) return;
     if (display.box == .normal and (display.inner == .flex or display.inner == .grid)) return;
     const on_a_line = display.box == .normal and display.outer == .inline_;
-    display.* = .{ .outer = if (on_a_line) .inline_ else .block, .inner = .flow_root, .list_item = display.list_item, .was_inline = display.was_inline };
+    display.* = .{ .outer = if (on_a_line) .inline_ else .block, .inner = .flow_root, .was_inline = display.was_inline };
 }
 
 /// `out`, the style of a foreignObject, as its box has it: a block, "implicitly absolutely-positioned for the purposes of CSS layout" (12.1), which holds and
@@ -1570,6 +1656,12 @@ fn asForeign(out: *LayoutStyle) void {
     out.clip_path = false;
     // (It is no size container.)
     out.size_container = false;
+}
+
+/// The contents of `element`, whose `content-visibility` says `auto`, are skipped from now on, or are there (dom.style.remembered_sizes `Relevance`).
+pub fn relevanceMoved(element: *Instance) void {
+    if (element_style.existingOf(element)) |state| state.layout.own = true;
+    changed(element, .style);
 }
 
 /// `out`, of an element on which `content-visibility: hidden` has no effect
@@ -1759,6 +1851,11 @@ fn elementState(source: *Source, element: *runtime.Instance, computed: *const Co
     return out;
 }
 
+/// Whether which letters a text of this style shows goes by its language (CSS Text 4 2.1.1).
+fn showsByLanguage(computed: *const ComputedStyle) bool {
+    return (Read{ .style = computed }).textTransform().case != .none;
+}
+
 /// Whether where a line of the text of this style ends goes by its language (CSS Text 3 5.2).
 fn breaksByLanguage(computed: *const ComputedStyle) bool {
     return switch ((Read{ .style = computed }).keyword(.line_break)) {
@@ -1767,13 +1864,18 @@ fn breaksByLanguage(computed: *const ComputedStyle) bool {
     };
 }
 
-/// Whether the text of the element `node` is in a language that is written in Chinese or Japanese. The document hears of a language that moves from
-/// now on. (Without memory for that note it does not.)
+/// Whether the text of the element `node` is in a language that is written in Chinese or Japanese.
 fn isIdeographic(node: *NodeBase) bool {
+    return writtenInIdeographs(laidOutLanguage(node));
+}
+
+/// The language of the text of the element `node`, which its layout goes by. The document hears of a language that moves from now on. (Without memory
+/// for that note it does not.)
+fn laidOutLanguage(node: *NodeBase) []const u8 {
     if (documentOf(node)) |document| if (style_hooks.engineOf(document)) |engine| if (engine.ensureRare()) |rare| {
         rare.language_laid_out = true;
     } else |_| {};
-    return writtenInIdeographs(selector_matching.languageOf(node));
+    return selector_matching.languageOf(node);
 }
 
 fn documentOf(node: *NodeBase) ?*Instance {
@@ -1781,20 +1883,32 @@ fn documentOf(node: *NodeBase) ?*Instance {
 }
 
 /// The language of `root`, an element or the Document, and of what is in it and says none of its own is another one: each text whose
-/// `line-break` goes by its language is told to the layout. Asked only where one was laid out (`StyleEngine.Rare.language_laid_out`).
+/// `line-break` or `text-transform` goes by its language is told to the layout. Asked only where one was laid out
+/// (`StyleEngine.Rare.language_laid_out`).
 pub fn languageMoved(document_base: *NodeBase, root: *NodeBase) void {
     var walk = @import("tree_helpers.zig").ShadowIncludingWalk.init(root);
     while (walk.next()) |node| {
         if (node.node_type != NodeBase.ELEMENT_NODE) continue;
         const state = element_style.existingOfNode(node) orelse continue;
         const cached = state.cached orelse continue;
-        const asks = breaksByLanguage(cached.style) or for (state.pseudo.items) |*p| {
-            if (breaksByLanguage(p.cached.style)) break true;
-        } else false;
-        if (!asks) continue;
-        state.layout.own = true;
-        for (state.pseudo.items) |*p| state.layout.markPseudo(p.name);
-        changedIn(document_base, node.registeredInstance() orelse continue, .style);
+        var breaks = breaksByLanguage(cached.style);
+        var shows = showsByLanguage(cached.style);
+        for (state.pseudo.items) |*p| {
+            breaks = breaks or breaksByLanguage(p.cached.style);
+            shows = shows or showsByLanguage(p.cached.style);
+        }
+        if (!breaks and !shows) continue;
+        const element = node.registeredInstance() orelse continue;
+        if (breaks) {
+            state.layout.own = true;
+            for (state.pseudo.items) |*p| state.layout.markPseudo(p.name);
+            changedIn(document_base, element, .style);
+        }
+        // No value of a style says it: the texts in it are read again, and the label of a control.
+        if (shows) {
+            changedIn(document_base, element, .tree);
+            changedIn(document_base, element, .attribute);
+        }
     }
 }
 
@@ -2205,8 +2319,17 @@ pub const layout_longhands = [_]Longhand{
     .border_spacing,       .caption_side,        .grid_template_columns,   .grid_template_rows,
     .grid_auto_columns,    .grid_auto_rows,      .grid_template_areas,     .grid_auto_flow,
     .grid_row_start,       .grid_row_end,        .grid_column_start,       .grid_column_end,
-    .font_size_adjust,
-};
+    .column_count,         .column_width,        .column_fill,             .column_span,
+    .break_before,         .break_after,         .break_inside,            .orphans,
+    .widows,               .font_size_adjust,
+} ++ longhands_of_own_fonts;
+
+/// What a font of the page's own goes by, beside what every text does (style/layout_fonts.zig).
+const longhands_of_own_fonts = [_]Longhand{ .font_variation_settings, .font_width, .font_optical_sizing, .font_variant_ligatures, .font_feature_settings };
+
+comptime {
+    for (layout_fonts.longhands) |l| checkRead(l);
+}
 
 const Longhand = css.properties.Longhand;
 
@@ -2462,10 +2585,13 @@ fn displayOf(display: css.style_values.Display) platform.LayoutDisplay {
 }
 
 /// What `style` says of how its text is measured (platform.measureText): the
-/// part of `fill` that a text of no box is asked with, a drawing's.
-pub fn textStyle(style_values: *const ComputedStyle) LayoutStyle {
+/// part of `fill` that a text of no box is asked with, a drawing's, as it is shown.
+/// `node`: of the document whose fonts it may have; null for none.
+pub fn textStyle(node: ?*NodeBase, style_values: *const ComputedStyle) LayoutStyle {
     var out: LayoutStyle = .{};
     fillFont(.{ .style = style_values }, &out);
+    if (node) |its| layout_fonts.fill(its, style_values, &out);
+    out.text_transform = .none;
     return out;
 }
 
@@ -2488,11 +2614,12 @@ fn fillFont(computed: Read, out: *LayoutStyle) void {
     };
     out.letter_spacing = px(computed.get(.letter_spacing));
     out.word_spacing = px(computed.get(.word_spacing));
-    out.text_transform = switch (computed.textTransform().case) {
+    const transform = computed.textTransform();
+    out.text_transform = if (transform.full_width or transform.full_size_kana) .other else switch (transform.case) {
         .uppercase => .uppercase,
         .lowercase => .lowercase,
         .capitalize => .capitalize,
-        else => .none,
+        .none => .none,
     };
 }
 
@@ -2696,6 +2823,7 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     };
     out.appearance_none = computed.keyword(.appearance) == .none;
     out.table_layout_fixed = computed.keyword(.table_layout) == .fixed;
+    try inColumns(computed, calculations, out);
     out.border_collapse = computed.keyword(.border_collapse) == .collapse;
     out.caption_bottom = computed.keyword(.caption_side) == .bottom;
     const spacing = computed.get(.border_spacing);
@@ -2764,6 +2892,43 @@ fn alignsContents(computed: Read, calculations: Calculations, out: *LayoutStyle)
     if (column_gap != .keyword) out.column_gap = try calculations.size(column_gap);
     const row_gap = computed.get(.row_gap);
     if (row_gap != .keyword) out.row_gap = try calculations.size(row_gap);
+}
+
+/// What a multi-column container says of its columns, and a box in one of the breaks between them (CSS Multi-column Layout 1 3 and 7, CSS Fragmentation 3 3).
+/// `always` and `all` ask for a break of the columns too: they are "of all types" (CSS Fragmentation 4 3.1). Chrome 160 and Safari 27.3 know neither, and
+/// Firefox 162 has `always` for pages alone.
+fn inColumns(computed: Read, calculations: Calculations, out: *LayoutStyle) std.mem.Allocator.Error!void {
+    if (computed.hasOwn(.column_count) or computed.hasOwn(.column_width)) {
+        const count = computed.get(.column_count);
+        if (count == .integer) out.column_count = @intCast(std.math.clamp(count.integer, 1, std.math.maxInt(u16)));
+        const width = computed.get(.column_width);
+        if (width != .keyword) out.column_width = @max(0, px(width));
+        // (A flex and a grid container are none of columns, and `normal` is no gap at all in them: CSS Box Alignment 3 8.)
+        const is_container = out.display.inner != .flex and out.display.inner != .grid;
+        if (is_container and (out.column_count != 0 or width != .keyword)) {
+            const gap = computed.get(.column_gap);
+            out.column_gap = if (gap == .keyword) .fixed(out.font_size) else try calculations.size(gap);
+        }
+    }
+    if (computed.hasOwn(.column_fill)) out.column_fill_auto = computed.keyword(.column_fill) == .auto;
+    if (computed.hasOwn(.column_span)) out.column_span = computed.keyword(.column_span) == .all;
+    if (computed.hasOwn(.break_before)) out.break_before = columnBreak(computed.keyword(.break_before));
+    if (computed.hasOwn(.break_after)) out.break_after = columnBreak(computed.keyword(.break_after));
+    if (computed.hasOwn(.break_inside)) out.avoids_break = columnBreak(computed.keyword(.break_inside)) == .avoid;
+    if (computed.hasOwn(.orphans)) out.orphans = lineCount(computed.get(.orphans));
+    if (computed.hasOwn(.widows)) out.widows = lineCount(computed.get(.widows));
+}
+
+fn columnBreak(keyword: css.style_values.Keyword) LayoutStyle.ColumnBreak {
+    return switch (keyword) {
+        .column, .always, .all => .always,
+        .avoid, .avoid_column => .avoid,
+        else => .auto,
+    };
+}
+
+fn lineCount(value: Value) u16 {
+    return if (value == .integer) @intCast(std.math.clamp(value.integer, 1, std.math.maxInt(u16))) else 1;
 }
 
 /// `display: -webkit-box` is a flex container that the older properties speak of
@@ -3278,31 +3443,10 @@ fn fontFamilies(value: Value, out: *LayoutStyle) void {
     var len: usize = 0;
     for (value.font_family.items) |item| {
         const family = switch (item) {
-            .generic => |generic| switch (generic) {
-                .serif => {
-                    out.font_generic = .serif;
-                    break;
-                },
-                .sans_serif => {
-                    out.font_generic = .sans_serif;
-                    break;
-                },
-                .monospace => {
-                    out.font_generic = .monospace;
-                    break;
-                },
-                .system_ui => {
-                    out.font_generic = .system_ui;
-                    break;
-                },
-                .cursive => "cursive",
-                .fantasy => "fantasy",
-                .math => "math",
-                .ui_serif => "ui-serif",
-                .ui_sans_serif => "ui-sans-serif",
-                .ui_monospace => "ui-monospace",
-                .ui_rounded => "ui-rounded",
-            },
+            .generic => |generic| if (generic.isEverywhere()) {
+                out.font_generic = @import("style/font_figures.zig").layoutGeneric(generic);
+                break;
+            } else generic.name(),
             .named => |named| named.name,
         };
         const comma = @intFromBool(len > 0);

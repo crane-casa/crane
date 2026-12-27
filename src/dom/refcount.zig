@@ -585,8 +585,8 @@ pub const DocumentCounts = struct {
     boxes_asked: bool = false,
     /// ... as this layout of it had them (platform.currentLayout), 0 where no layout could be named.
     boxes_layout: u32 = 0,
-    /// The user has moved a caret in this document, or in one in it, since anybody asked where something is: the first who asks
-    /// is told after its line is in view (html.caret_view).
+    /// The user has moved a caret in this document, or in one in it, or the page has chosen an option of a list box there, since
+    /// anybody asked where something is: the first who asks is told after its line is in view, or the option (html.caret_view).
     caret_unseen: bool = false,
     /// The kinds of element, by the places of their names (dom.element_name ElementName.place), of whose attributes the layout read one:
     /// a box may be another one for an attribute of such an element, and for no other's (`attributeChanged`; dom.layout_source).
