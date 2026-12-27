@@ -3,6 +3,7 @@
 const std = @import("std");
 const css = @import("css");
 const dl = @import("display_list");
+const border_lines = @import("borders.zig");
 const colors = @import("colors.zig");
 const gradients = @import("gradients.zig");
 const images = @import("images.zig");
@@ -66,7 +67,13 @@ fn paint(asked: *const Asked, own: *const Shapes, all: ?dl.Rect) Error!void {
     const count = layers.count(given);
     // 2.10: "The background color ... is painted below any background images", and is seen where the last layer is.
     const color = colors.used(style, .background_color);
-    if (color.alpha > 0) if (clipOf(own, layers.atUsed(style.get(.background_clip), count - 1), all)) |shape| try shapes.fill(asked.to, shape, .of(color));
+    if (color.alpha > 0) {
+        const clip = layers.atUsed(style.get(.background_clip), count - 1);
+        const by_borders = all == null and isBorderArea(clip);
+        if (by_borders) try asked.to.add(.layer, .{ .bounds = own.border.rect });
+        if (clipOf(own, clip, all)) |shape| try shapes.fill(asked.to, shape, .of(color));
+        if (by_borders) try cutByBorders(asked, own);
+    }
     if (given == .keyword) return;
     // Compositing 1 4.4.1: "Each background layer must blend with the element's background layer that is below it and the element's background color", and with nothing else.
     var i = count;
@@ -75,9 +82,27 @@ fn paint(asked: *const Asked, own: *const Shapes, all: ?dl.Rect) Error!void {
         const image = try Image.of(asked, layers.at(given, i)) orelse continue;
         const mode = effectModeOf(layers.atUsed(style.get(.background_blend_mode), i));
         if (mode != .normal) try asked.to.add(.layer, .{ .bounds = all orelse own.border.rect, .mode = mode });
-        if (clipOf(own, layers.atUsed(style.get(.background_clip), i), all)) |shape| try layer(asked, own, &image, i, all, shape, &background);
+        const clip = layers.atUsed(style.get(.background_clip), i);
+        const by_borders = all == null and isBorderArea(clip);
+        if (by_borders) try asked.to.add(.layer, .{ .bounds = own.border.rect });
+        if (clipOf(own, clip, all)) |shape| try layer(asked, own, &image, i, all, shape, &background);
+        if (by_borders) try cutByBorders(asked, own);
         if (mode != .normal) try asked.to.pop();
     }
+}
+
+/// Backgrounds 4 2.7: "The background is painted within (clipped to) the area painted by the border, taking border-width and border-style into account but ignoring any transparency introduced by
+/// border-color."
+pub fn isBorderArea(value: Value) bool {
+    return value == .image_keyword and value.image_keyword == .border_area;
+}
+
+/// What is on the sheet that is open stays where the borders are, and the sheet is done.
+fn cutByBorders(asked: *const Asked, own: *const Shapes) Error!void {
+    try asked.to.add(.layer, .{ .bounds = own.border.rect, .mode = .destination_in });
+    try border_lines.stencil(asked, own);
+    try asked.to.pop();
+    try asked.to.pop();
 }
 
 fn effectModeOf(value: Value) dl.Mode {

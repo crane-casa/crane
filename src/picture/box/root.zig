@@ -27,6 +27,7 @@ pub const Pictures = images.Pictures;
 pub const Picture = images.Picture;
 pub const Image = images.Image;
 pub const Natural = images.Image.Natural;
+pub const isBorderArea = backgrounds.isBorderArea;
 pub const color = @import("colors.zig");
 pub const lengths = @import("lengths.zig");
 /// What a browser draws where the page leaves the look of a control to it, and before a list item.

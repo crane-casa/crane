@@ -28,6 +28,8 @@ const svg_resources = @import("style/svg_resources.zig");
 const svg_filter = @import("svg_filter.zig");
 const svg_geometry = @import("svg_geometry.zig");
 const svg_picture = @import("svg_picture.zig");
+const svg_reflection = @import("svg_reflection.zig");
+const svg_values = @import("svg_values.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
 
 const Allocator = std.mem.Allocator;
@@ -122,6 +124,14 @@ pub const Picturing = struct {
         is_read: bool = false,
         document: node_holds.RefHold = .{},
 
+        /// Its svg element; null for a file of something else.
+        fn root(self: *const DrawingFile) ?*NodeBase {
+            const document = self.document.get() orelse return null;
+            const first = (bridge.getNodeBase(document) orelse return null).firstElementChild() orelse return null;
+            const data = element_data.ofNode(first) orelse return null;
+            return if (data.name.is(.svg, "svg")) first else null;
+        }
+
         fn read(context: ?*anyopaque) void {
             const self: *DrawingFile = @ptrCast(@alignCast(context.?));
             _ = svg_resources.parseDocument(self.owner.ctx.allocator, self.owner, self.owner.ctx, self.file.bytes, self.file.mime, "about:blank", &self.document) catch {};
@@ -141,10 +151,9 @@ pub const Picturing = struct {
 
     /// `file` where `at` is, as large as that, its letters by `writer`.
     pub fn drawFile(self: *Picturing, file: *const DrawingFile, allocator: Allocator, scratch: Allocator, writer: ?*const platform.LetterWriter, to: *dl.Builder, at: dl.Rect) box_picture.Error!void {
-        const document = file.document.get() orelse return;
-        const root = (bridge.getNodeBase(document) orelse return).firstElementChild() orelse return;
-        const data = element_data.ofNode(root) orelse return;
-        if (!data.name.is(.svg, "svg")) return;
+        const root = file.root() orelse return;
+        // 8.6: "A value of zero disables rendering of the element."
+        if (svg_reflection.text(root.instance(), "viewBox", .animated)) |given| if (svg_values.parseViewBox(given)) |box| if (box.width == 0 or box.height == 0) return;
         const its = (svg_geometry.Drawing.beginFile(allocator, root, .{ at.width, at.height }, self.drawing_host) catch return error.OutOfMemory) orelse return;
         defer its.end();
         try to.add(.clip_rect, .{ .shape = .{ .rect = at } });
@@ -218,10 +227,10 @@ pub const Asked = struct {
         const size = &its.size.metadata;
         if (its.size.vector) {
             const file = try self.picturing.drawingFile(its.encoded, document) orelse return null;
-            const wide: f64 = @floatFromInt(size.width);
-            const high: f64 = @floatFromInt(size.height);
-            if (size.sizeless) return .{ .ratio = if (size.ratio > 0) size.ratio else null, .what = .{ .drawing = file } };
-            return .{ .width = wide, .height = high, .ratio = if (high > 0) wide / high else null, .what = .{ .drawing = file } };
+            // What its root says (SVG 2 7.12), which the image that a script reads has rounded and filled up.
+            const root = file.root() orelse return null;
+            const natural = layout_source.drawingsSize(root.registeredInstance() orelse return null);
+            return .{ .width = if (natural.has_width) natural.width else null, .height = if (natural.has_height) natural.height else null, .ratio = if (natural.ratio > 0) natural.ratio else null, .what = .{ .drawing = file } };
         }
         const image = try self.picturing.decoded(its.encoded, to) orelse return null;
         const width: f64 = @floatFromInt(size.width);
@@ -318,7 +327,7 @@ fn canvas(asked: *const Asked, style: *const ComputedStyle) Error!void {
     var it = asked.styled(style);
     it.box.border = it.box.whole;
     const all = rectOf(asked.what.box);
-    if (bodyForCanvas(asked.node, style)) |body| {
+    if (bodyForCanvas(asked.source, asked.node, style)) |body| {
         const held = (try asked.source.readStyleOf(body, null)) orelse return;
         defer held.release();
         if (isContained(held.style)) return;
@@ -341,11 +350,11 @@ fn isOnCanvas(source: *Source, element: *Instance, style: *const ComputedStyle) 
     const root = parent.registeredInstance() orelse return false;
     const held = (source.readStyleOf(root, null) catch return false) orelse return false;
     defer held.release();
-    return bodyForCanvas(root, held.style) == element;
+    return bodyForCanvas(source, root, held.style) == element;
 }
 
 /// 2.11.2: the body whose background the page has, where the root, an html element, has none itself. ("... from that element's first HTML BODY or XHTML body child element.")
-fn bodyForCanvas(root: *Instance, style: *const ComputedStyle) ?*Instance {
+fn bodyForCanvas(source: *Source, root: *Instance, style: *const ComputedStyle) ?*Instance {
     if (style.get(.background_image) != .keyword or style.usedColor(.background_color).a != 0 or isContained(style)) return null;
     const node = bridge.getNodeBase(root) orelse return null;
     const data = element_data.ofNode(node) orelse return null;
@@ -353,7 +362,13 @@ fn bodyForCanvas(root: *Instance, style: *const ComputedStyle) ?*Instance {
     var child = node.firstChild();
     while (child) |one| : (child = one.next_sibling) {
         const own = element_data.ofNode(one) orelse continue;
-        if (own.name.is(.html, "body")) return one.registeredInstance();
+        if (own.name.is(.html, "body")) {
+            const its = one.registeredInstance() orelse return null;
+            // (Seen where its borders are alone, it is the body's own: Chrome, Firefox and Safari.)
+            const held = (source.readStyleOf(its, null) catch return its) orelse return its;
+            defer held.release();
+            return if (box_picture.isBorderArea(held.style.get(.background_clip))) null else its;
+        }
     }
     return null;
 }

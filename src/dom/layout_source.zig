@@ -2251,7 +2251,7 @@ fn asItsText(element: *Instance, out: *LayoutStyle) void {
 /// SVG 2 8.6, "Intrinsic sizing properties of SVG content", of the outermost svg element of a drawing: its `width` and `height` where they are
 /// lengths and no percentages - its computed size is mostly the same, but where a rule says `auto` - and the ratio of the two, or that of its
 /// `viewBox`.
-fn drawingsSize(svg: *Instance) platform.NaturalSize {
+pub fn drawingsSize(svg: *Instance) platform.NaturalSize {
     var out: platform.NaturalSize = .{};
     for ([_][]const u8{ "width", "height" }, [_]*f64{ &out.width, &out.height }, [_]*bool{ &out.has_width, &out.has_height }) |side_name, side, has| {
         const length = svg_values.parseLength(svg_reflection.text(svg, side_name, .animated) orelse continue) orelse continue;

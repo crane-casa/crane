@@ -62,6 +62,15 @@ pub fn box(asked: *const Asked, own: *const shapes.Shapes) Error!void {
     if (any) try paint(asked.to, own.border, &sides);
 }
 
+/// Where its borders are, in black, whatever colour they have (`background-clip: border-area`).
+pub fn stencil(asked: *const Asked, own: *const shapes.Shapes) Error!void {
+    var sides: [4]Side = @splat(.{});
+    inline for (&sides, styles, asked.box.borders) |*side, style, width| {
+        if (width > 0) side.* = .{ .width = width, .style = asked.style.keyword(style), .color = .black };
+    }
+    return paint(asked.to, own.border, &sides);
+}
+
 /// Side `which` of the borders in the strip `asked.box`, as long as that is: one that two cells of a table share (Backgrounds 3 4.2: there `inset` is as `ridge`, and `outset` as
 /// `groove`).
 pub fn strip(asked: *const Asked, which: u8) Error!void {
