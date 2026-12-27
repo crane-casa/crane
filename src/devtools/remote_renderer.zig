@@ -246,7 +246,7 @@ pub const RemoteRenderer = struct {
         // Whoever waited for an answer gets none from it.
         self.dropLines();
         // The last it does: the devtools thread joins it.
-        self.post(.{ .process_gone = self });
+        self.post(.{ .process_gone = self.retain() });
         side.release();
     }
 

@@ -819,6 +819,7 @@ pub const protocol = struct {
     pub const openCursor = State.openCursor;
     pub const cursorNext = State.cursorNext;
     pub const closeCursor = State.closeCursor;
+    pub const compactStore = State.compactStore;
     pub const storeSize = State.storeSize;
     /// The host's own requests reach loopback servers only: a test's own
     /// server answers them (tests/cli/cli3_crash_report_test.zig), and no

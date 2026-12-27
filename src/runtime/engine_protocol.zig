@@ -99,6 +99,8 @@ pub const JSValue = runtime.JSValue;
 /// own `ctx`, which goes with it. (Blink keeps a reachable object alive past
 /// its context's end; Crane does not yet.)
 pub const Instance = runtime.Instance;
+/// What a tab emulates that a page can tell by the names on its objects.
+pub const Emulates = runtime.Emulates;
 
 /// Steps an operation runs inside a realm; `data` is the pointer the caller
 /// passed alongside them.
@@ -1100,7 +1102,8 @@ pub const HostHooks = struct {
     /// a worker host kills the worker). Called once per agent.
     ///
     /// RECORD AND POST ONLY. It is called on the agent's thread from inside
-    /// the engine's collection that found the limit: it must not run
+    /// the engine's collection that found the limit, or as the script goes on
+    /// after the piece that took its heap past it: it must not run
     /// script, enter or leave a realm, call any operation of the protocol,
     /// allocate on the engine's heap, or wait for anything another thread
     /// may hold. Setting a flag, waking a loop and posting a task are all it
@@ -2155,6 +2158,19 @@ pub inline fn detachWindowRealm(realm: Context) void {
 /// Document it read before.
 pub inline fn windowDocumentChanged(window: *Instance) Error!void {
     return impl.windowDocumentChanged(window);
+}
+
+/// The tab of `window` emulates `emulates` now, and `window` is one that no
+/// script of a page has reached yet (GitHub #1898): the objects of its realms
+/// have the members that go with it (WindowRealmOptions.emulates), as if they
+/// were made now. A page that opens a tab gets its Window before the tab's
+/// client has said what it emulates there. Members are added, and none is
+/// taken away. A Window that a page has reached is not asked about: what a
+/// script has seen of it stays, and the next document's realm has the members.
+/// The caller sees to that (its tab is held, so that window.open() has not
+/// returned), for an engine does not know who has reached a Window.
+pub inline fn windowEmulationChanged(window: *Instance, emulates: runtime.Emulates) Error!void {
+    return impl.windowEmulationChanged(window, emulates);
 }
 
 /// `name` became, or stopped being, one of `document`'s supported property

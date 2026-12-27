@@ -1610,6 +1610,8 @@ test {
     _ = @import("alternative_test.zig");
     _ = @import("pictures_test.zig");
     _ = @import("floats_test.zig");
+    _ = @import("text_box_test.zig");
+    _ = @import("text_box_pages_test.zig");
     _ = @import("heights_test.zig");
     _ = @import("breaks_test.zig");
 }

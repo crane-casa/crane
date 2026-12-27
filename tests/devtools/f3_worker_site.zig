@@ -308,6 +308,8 @@ pub const Site = struct {
             .{ .content_type = "text/html", .body = page_html }
         else if (std.mem.eql(u8, path, "/idle.html"))
             .{ .content_type = "text/html", .body = idle_html }
+        else if (std.mem.eql(u8, path, "/kept.html")) // one that the back/forward cache may keep: a no-store page it does not (GitHub #1550)
+            .{ .content_type = "text/html", .cache_control = "no-cache", .body = "<!doctype html><title>kept</title>" }
         else if (std.mem.eql(u8, path, "/dw.js"))
             .{ .body = dedicated_js }
         else if (std.mem.eql(u8, path, "/nested.js"))
