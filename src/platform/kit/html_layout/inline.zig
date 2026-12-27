@@ -669,6 +669,8 @@ pub const Line = struct {
     /// In one that runs from right to left: how wide the spaces are to its left, which
     /// `width` does not have.
     behind: f64 = 0,
+    /// How much wider each space between two words on it is than in its font, where it is justified.
+    spread: f64 = 0,
     at_edges: AtEdges = .empty,
 };
 
@@ -743,6 +745,8 @@ pub const TextLine = struct {
     /// Its letters run from right to left where this is odd (box_tree.TextRun): the
     /// first one is at `right`, and the hyphen at `left`.
     level: bidi.Level = 0,
+    /// How much wider its spaces are than in the font (`Line.spread`).
+    spread: f64 = 0,
 };
 
 /// Where a layout's lines go to when they are asked for.
@@ -763,6 +767,7 @@ fn keepLines(text: *const text_metrics.Text, pieces: []const Piece, lines: []con
             .height = line.height,
             .baseline = line.baseline,
             .hyphen = if (line.hyphenated != null) last.hyphen else 0,
+            .spread = line.spread,
         });
     }
 }
@@ -1452,6 +1457,7 @@ const Breaker = struct {
             // (The end of the text is as a line break in it.)
             const wrapped = end < pieces.len and last.kind != .forced_break and pieces[end].kind != .block;
             if (behindLine(on_line)) |spaces_behind| if (wrapped or line.width > band_right) self.hang(&line, on_line, band_left + from, spaces_behind, wrapped);
+            if (wrapped) self.justify(&line, on_line, band_left + from);
             try self.stand(&line, on_line);
             // One that nothing is on has no height, so that what is beside it is at its top alone: it may have been put where a whole line has room.
             if (!line.visible) if (self.available.floats) |floats| if (floats.count != 0) {
@@ -1649,6 +1655,32 @@ const Breaker = struct {
         }
         const right_end = measure(on_line, from);
         if (!wrapped) line.width = right_end;
+    }
+
+    /// CSS Text 3 6.4 `text-align: justify`: what room is left on a line that the text goes on behind goes to the spaces between its words, as much to each. (The last line of a
+    /// block, and one before a line break, are as they are: `text-align-last: auto`.) So it is in the three browsers.
+    ///
+    /// APPROXIMATION: a no-break space gets nothing, which in the browsers is a space here too, nor does what is between two ideographs.
+    fn justify(self: *const Breaker, line: *Line, on_line: []Piece, from: f64) void {
+        if (self.ctx.tree.get(self.index).style.text_align != .justify) return;
+        const room = line.left + line.room - line.width;
+        if (room <= grain) return;
+        var last = on_line.len;
+        while (last != 0) : (last -= 1) switch (on_line[last - 1].kind) {
+            .word, .atomic => break,
+            else => {},
+        };
+        var count: f64 = 0;
+        for (on_line[0..last]) |*p| if (p.kind == .space and !p.skipped) {
+            count += 1;
+        };
+        if (count == 0) return;
+        line.spread = room / count;
+        for (on_line[0..last]) |*p| if (p.kind == .space and !p.skipped) {
+            p.width += line.spread;
+        };
+        _ = measure(on_line, from);
+        line.width = line.left + line.room;
     }
 
     /// Whether the line that begins with piece `start` runs from right to left.
@@ -1977,6 +2009,10 @@ fn spansOf(tree: *const Tree, scratch: Allocator, pieces: []const Piece, lines: 
     var open_boxes: std.ArrayList(Index) = .empty;
     try open.ensureTotalCapacity(scratch, 8);
     try open_boxes.ensureTotalCapacity(scratch, 8);
+    // (Which letters are on a line of a text can be told from how wide they are, but not where its spaces are wider.)
+    const keeps_runs = for (lines) |*line| {
+        if (line.spread != 0) break true;
+    } else false;
     for (lines, 0..) |line, li| {
         // Boxes open from before continue on this line.
         open.clearRetainingCapacity();
@@ -2038,14 +2074,16 @@ fn spansOf(tree: *const Tree, scratch: Allocator, pieces: []const Piece, lines: 
                         // Chrome: who looks for a letter tells them by it
                         // (page_text.zig `Asked.linesOf`).
                         const hyphen: f64 = if (line.hyphenated == i) p.hyphen else 0;
+                        const last = p.from + p.len;
                         if (text_span != null and spans.items[text_span.?].box == p.box) {
                             const own = &spans.items[text_span.?];
                             own.x1 = @max(own.x1, x1 - hyphen);
+                            if (keeps_runs) own.run.last = last;
                         } else {
-                            try spans.append(scratch, .{ .box = p.box, .line = li, .x0 = p.x, .x1 = x1 - hyphen });
+                            try spans.append(scratch, .{ .box = p.box, .line = li, .x0 = p.x, .x1 = x1 - hyphen, .run = if (keeps_runs) .{ .first = p.from, .last = last, .spread = @floatCast(line.spread) } else .{} });
                             text_span = spans.items.len - 1;
                         }
-                        if (hyphen != 0) try spans.append(scratch, .{ .box = p.box, .line = li, .x0 = x1 - hyphen, .x1 = x1 });
+                        if (hyphen != 0) try spans.append(scratch, .{ .box = p.box, .line = li, .x0 = x1 - hyphen, .x1 = x1, .run = if (keeps_runs) .{ .first = last, .last = last } else .{} });
                     } else {
                         text_span = null;
                     }

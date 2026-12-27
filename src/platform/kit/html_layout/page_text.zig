@@ -968,6 +968,7 @@ const Made = struct {
             .height = rect.height,
             .baseline = Font.of(self.style).ascent(),
             .level = run.level,
+            .spread = run.spread,
         });
     }
 
@@ -1322,6 +1323,7 @@ fn lettersOf(line: *const Line, style: *const LayoutStyle, text: Text) Letters {
     var letters: Letters = .of(style, text, line.first, line.last, line.left);
     letters.most = line.right;
     letters.hyphen = line.hyphen;
+    letters.spread = line.spread;
     // One that collapses is on no line.
     letters.after_space = false;
     return letters;

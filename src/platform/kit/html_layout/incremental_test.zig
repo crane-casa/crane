@@ -4072,7 +4072,7 @@ const Fuzz = struct {
         // (A table's rounds are drawn after these.)
         if (self.version != 30 or r.uintLessThan(u8, 5) != 0) return;
         s.aligns_blocks = true;
-        s.text_align = ([_]LayoutStyle.TextAlign{ .left, .right, .center })[r.uintLessThan(usize, 3)];
+        s.text_align = ([_]LayoutStyle.TextAlign{ .left, .right, .center, .justify })[r.uintLessThan(usize, 4)];
     }
 
     /// Some transform, of a box and of what is in it.
