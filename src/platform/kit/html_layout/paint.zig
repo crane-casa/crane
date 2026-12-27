@@ -271,9 +271,14 @@ pub const Painter = struct {
         const framed = self.tree.framedIn(index);
         // (Its captions stand outside of the turned box then, which has the borders.)
         if (framed != box_tree.none) return self.placeOf(framed);
-        const at = self.tree.cornerOf(index).scrolled(self.frame.scrolledBy(self.tree, index));
+        var at = self.tree.cornerOf(index).scrolled(self.frame.scrolledBy(self.tree, index));
         const size = self.tree.sizeOf(index);
         const above, const below = self.tree.captionsOf(index);
+        // (A turned box is as large as it is said to be where its own lines run.)
+        if (self.tree.get(index).html_role == .turned) {
+            const turn = self.tree.turnOf(index);
+            at = at.into(turn, turn.size(size));
+        }
         return at.rect(.{ .y = above, .width = size.width, .height = size.height - above - below });
     }
 
@@ -289,8 +294,7 @@ pub const Painter = struct {
 
     /// How the lines lie on the page that are in box `index`.
     fn linesIn(self: *const Painter, index: Index) Turn {
-        const own = if (self.tree.get(index).html_role == .turned) index else self.tree.turnedIn(index);
-        return if (own == box_tree.none) self.tree.spaceOf(index) else self.tree.turnOf(own).within(self.tree.spaceOf(own));
+        return self.tree.spaceOf(self.tree.insideOf(index));
     }
 
     /// The borders of box `index` and its paddings, by the page's sides.

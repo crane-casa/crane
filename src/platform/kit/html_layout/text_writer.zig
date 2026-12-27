@@ -198,9 +198,9 @@ pub const Writer = struct {
 
         /// One that is not has the middle of what it is wide there, and of what the font is high in the middle of its room on the line. (APPROXIMATION: what a font says itself of where its
         /// letters stand on such a line, `vhea`, `vmtx` and `VORG`, is not read.)
-        fn stand(self: *const Middle, placed: *Placed, room: f64) void {
+        fn stand(self: *const Middle, placed: *Placed, wide: f64, room: f64) void {
             placed.is_upright = true;
-            placed.x = -placed.level - room / 2;
+            placed.x = -placed.level - wide / 2;
             placed.y = placed.along + (room + self.ascent - self.descent) / 2;
         }
     };
@@ -253,7 +253,7 @@ pub const Writer = struct {
             };
             const scale: f64 = if (owner == .page) owner.page.scale else 1;
             var placed: Placed = .{ .font = its.font, .drawing = its.drawing, .id = glyph, .size = font.size * scale, .x = x, .y = first.y, .character = first.character, .shown = shown, .line = line, .along = x, .level = first.y };
-            if (middle) |own| if (is_upright) own.stand(&placed, its.font.file.advanceOf(glyph) * placed.size) else own.turn(&placed);
+            if (middle) |own| if (is_upright) own.stand(&placed, its.font.file.advanceOf(glyph) * placed.size, font.advance(first.character)) else own.turn(&placed);
             if (stands == .no) {
                 base = null;
             } else if (all.items.len != 0 and i > 1 and row[i - 2].shown.ptr + row[i - 2].shown.len == first.shown.ptr) {
@@ -511,7 +511,7 @@ pub const Writer = struct {
         installed: *const text_metrics.Face,
 
         fn of(face: *const text_metrics.Face, character: u21) Owner {
-            const fonts = face.page orelse return .{ .installed = face };
+            const fonts = face.page orelse return .{ .installed = face.lying orelse face };
             return switch (fonts.fontOf(character)) {
                 .page => |own| .{ .page = own },
                 .installed => |installed| .{ .installed = installed },

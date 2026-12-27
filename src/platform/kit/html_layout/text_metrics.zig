@@ -71,6 +71,8 @@ pub const Face = struct {
     letters: [256]u16 = @splat(0),
     /// It is of several fonts, some of them the page's own: whose the characters past U+00FF are, that says.
     page: ?*PageFonts = null,
+    /// Of one whose letters stand upright on a line that goes down (`text-orientation: upright`): the face that they are of (`standing`).
+    lying: ?*const Face = null,
 
     fn of(comptime face: Face) Face {
         var whole = face;
@@ -79,7 +81,42 @@ pub const Face = struct {
         };
         return whole;
     }
+
+    /// `of_it` for a line that goes down on which its letters stand upright: each takes as much of the line as the face is high, but one that fills a square, which is an em. (APPROXIMATION:
+    /// what a font says of that itself, `vmtx`, is not read. One without it has what is here in the three browsers.) Nothing is between two of them beside that.
+    pub fn standing(of_it: *const Face) Face {
+        var out = of_it.*;
+        out.lying = of_it;
+        out.kerning = &.{};
+        for (&out.advances) |*own| own.* = standingUnits(of_it, own.*);
+        for (&out.letters) |*own| own.* = standingUnits(of_it, own.*);
+        return out;
+    }
+
+    fn standingUnits(self: *const Face, across: u16) u16 {
+        return if (across == 0 or across == 2048) across else @intFromFloat(@min(@round(self.ascent + self.descent), std.math.maxInt(u16)));
+    }
 };
+
+/// Every installed face, and what it is on a line that goes down with its letters upright.
+const upright_faces = faces: {
+    const all = [_]*const Face{
+        &ahem,            &liberation_serif,     &liberation_serif_bold,  &liberation_serif_italic,     &liberation_serif_bold_italic,
+        &liberation_sans, &liberation_sans_bold, &liberation_sans_italic, &liberation_sans_bold_italic, &liberation_mono,
+        &dejavu_serif,    &dejavu_serif_bold,    &dejavu_sans,            &dejavu_sans_bold,            &dejavu_sans_mono,
+    };
+    @setEvalBranchQuota(20_000);
+    var out: [all.len]Face = undefined;
+    for (all, &out) |face, *upright| upright.* = .standing(face);
+    break :faces out;
+};
+
+/// `face` with its letters upright. (Few pages have a line with such letters.)
+noinline fn uprightOf(face: *const Face) *const Face {
+    if (face.page) |page| return page.upright() catch face;
+    for (&upright_faces) |*upright| if (upright.lying == face) return upright;
+    return face;
+}
 
 /// The families that `Font.characterWidths` counts zeros for: each asked of Chrome 160.
 /// (It goes by the capitals of the name too, and pages write these as they are.)
@@ -162,7 +199,8 @@ pub const Font = struct {
         // (A list that holds a font of the page's own stands as it is: page_fonts.zig.)
         const settled: ?u8 = if (style.fonts == null and families.len > 0 and families.len <= 2 and families[0] -% 1 < names.len) families[0] - 1 else null;
         const of_page = if (style.fonts) |fonts| PageFonts.faceOf(fonts, style) else null;
-        const face = of_page orelse if (settled) |number| names[number].face(cut) else faceFor(families, style.font_generic, cut);
+        const found = of_page orelse if (settled) |number| names[number].face(cut) else faceFor(families, style.font_generic, cut);
+        const face = if (style.letters == .upright) uprightOf(found) else found;
         return .{
             .face = face,
             .size = if (style.font_size_adjust < 0) style.font_size else adjusted(style, face),
@@ -313,7 +351,7 @@ pub const Font = struct {
     /// The width of `word` where its font shows it as one glyph (page_fonts.zig `unitsOfWord`); null for any other.
     pub fn widthAsOne(self: Font, word: []const u8) callconv(hot) ?f64 {
         const page = self.face.page orelse return null;
-        if (!page.has_words) return null;
+        if (!page.has_words or self.face.lying != null) return null;
         return @as(f64, @floatFromInt(page.unitsOfWord(word) orelse return null)) * self.size / units_per_em + self.letter_spacing;
     }
 
@@ -688,6 +726,7 @@ pub fn hasCharacter(face: *const Face, cp: u21) bool {
 }
 
 noinline fn unitsPast(face: *const Face, cp: u21) u16 {
+    if (face.lying) |lying| return lying.standingUnits(unitsOf(lying, cp));
     if (face.page) |page| return page.unitsOf(cp);
     // Ideographs, kana and the syllables of Korean: no table has one, and each is an em wide.
     if (cp >= 0x2E80 and cp <= 0xA4CF or cp >= 0xAC00 and cp <= 0xD7A3) return 2048;

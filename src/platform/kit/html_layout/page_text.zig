@@ -28,6 +28,7 @@ const letters_mod = @import("letters.zig");
 const source_mod = @import("source.zig");
 const style_mod = @import("style.zig");
 const Font = @import("text_metrics.zig").Font;
+const mirrored = @import("mirrored.zig").mirrored;
 const text_metrics = @import("text_metrics.zig");
 const Text = text_metrics.Text;
 const Line = @import("inline.zig").TextLine;
@@ -1133,7 +1134,7 @@ pub const Drawn = struct {
                 if (isSpace(own[0]) or text_metrics.isZeroWidth(character) and !isMark(character)) continue;
                 defer self.begins_line = false;
                 // (Where a line runs to the left, a letter begins at what is its end.)
-                return .{ .character = character, .x = if (isTurned(line)) turned(line, x + width) else x, .y = line.top + line.baseline, .shown = own, .begins_line = self.begins_line };
+                return .{ .character = if (isTurned(line)) mirrored(character) else character, .x = if (isTurned(line)) turned(line, x + width) else x, .y = line.top + line.baseline, .shown = own, .begins_line = self.begins_line };
             }
             if (self.letters == null) {
                 self.letters = lettersOf(line, self.style, self.text);

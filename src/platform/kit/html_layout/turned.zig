@@ -121,7 +121,13 @@ fn lineWithin(ctx: *block.Context, index: Index, own: Index, around: [2]?f64) Al
     const margins = style_mod.margins(style, basis);
     const pad = style_mod.paddings(style, basis);
     const inside = room - (margins[top] orelse 0) - (margins[bottom] orelse 0) - pad[top] - pad[bottom] - style.border[top] - style.border[bottom];
-    return @max(wants.min, @min(wants.max, inside));
+    const by_contents = @max(wants.min, @min(wants.max, inside));
+    if (known_room != null or !(style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent)) return by_contents;
+    // "In such cases a percentage of the containing block's inline size cannot be defined [...] an additional constraint is used as a fallback in place of the available inline space for calculations
+    // that require a definite available inline space" (7.3.1): a part of the same room. (So have it Chrome 160, Firefox 162 and Safari 27.3.)
+    const extra = style_mod.sizingExtra(style, pad, style.border, false);
+    const said = if (style.height.has_percent) style_mod.contentSize(style, style.height, room, extra) orelse by_contents else by_contents;
+    return style_mod.clamp(style, said, style.min_height, style.max_height, room, extra);
 }
 
 /// "An additional constraint is used as a fallback in place of the available inline space [...] the smallest of": the largest height that the containing

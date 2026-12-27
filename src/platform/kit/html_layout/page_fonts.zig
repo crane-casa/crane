@@ -43,6 +43,16 @@ pub const PageFonts = struct {
     planes: [17]?*[256]?*Page = @splat(null),
     /// Whether a font of the list has a glyph for a whole word (`unitsOfWord`).
     has_words: bool = false,
+    /// The face with its letters upright on a line that goes down, once it was asked for.
+    upright_face: ?*const Face = null,
+
+    pub fn upright(self: *PageFonts) Allocator.Error!*const Face {
+        if (self.upright_face) |known| return known;
+        const made = try self.arena.allocator().create(Face);
+        made.* = .standing(&self.face);
+        self.upright_face = made;
+        return made;
+    }
 
     /// The face of the fonts of `style`, which has some of the page's own; null without memory for it.
     pub fn faceOf(fonts: *LayoutFonts, style: *const platform.LayoutStyle) ?*const Face {
