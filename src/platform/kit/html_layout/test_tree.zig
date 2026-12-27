@@ -22,6 +22,8 @@ pub const Node = struct {
     children: std.ArrayList(u64) = .empty,
     attributes: std.ArrayList(struct { []const u8, []const u8 }) = .empty,
     natural: platform.NaturalSize = .{},
+    /// Of its ::first-letter (LayoutSource.letterStyle), whose node is `letter_node` with the element's id.
+    letter: ?*const LayoutStyle = null,
     /// Freed (`free`): its id names nothing, as a LayoutNode kept past its
     /// node's end does in Crane.
     freed: bool = false,
@@ -297,7 +299,16 @@ pub const TestTree = struct {
             .containerSized = containerSizedOf,
             .passEnds = passEndsOf,
             .shownText = shownTextOf,
+            .letterStyle = letterStyleOf,
         };
+    }
+
+    pub const letter_node: u64 = 1 << 40;
+
+    fn letterStyleOf(context: ?*anyopaque, of_block: LayoutNode, _: LayoutNode, out: *LayoutStyle) callconv(.c) LayoutNode {
+        const n = of(context).nodeOf(of_block) orelse return .none;
+        out.* = (n.letter orelse return .none).*;
+        return .{ .id = of_block.id | letter_node };
     }
 
     fn heldBackOf(context: ?*anyopaque, node: LayoutNode, all: bool) callconv(.c) bool {
@@ -600,12 +611,13 @@ pub const TestTree = struct {
 
     /// What a text shows here: the letters of ASCII in their other case, and three that say how long such a letter may be. In capitals an "\u{E9}",
     /// of two bytes, is "EE'", and an "\u{4E00}", of three, is "1"; in small letters the first of them is not shown at all.
-    fn shownTextOf(context: ?*anyopaque, node: LayoutNode) callconv(.c) platform.LayoutShownText {
+    fn shownTextOf(context: ?*anyopaque, node: LayoutNode, by: LayoutNode) callconv(.c) platform.LayoutShownText {
         const self = of(context);
         const own = textOf(context, node);
         const n = self.nodeOf(node) orelse return .{};
         const styled = if (n.kind == .text) self.nodeOf(.{ .id = n.parent }) orelse return .{ .text = own, .shown = own } else n;
-        const how = styled.style.text_transform;
+        const of_letter = if (by.id & letter_node == 0) null else if (self.nodeOf(.{ .id = by.id & ~letter_node })) |its| its.letter else null;
+        const how = (of_letter orelse &styled.style).text_transform;
         if (how == .none or how == .other) return .{ .text = own, .shown = own };
         const letters = own.slice();
         self.shown.clearRetainingCapacity();

@@ -1433,7 +1433,7 @@ pub const Contents = struct {
     /// beside it in each tree that has it (engine.zig `ActiveSheet.facts`), where
     /// they are read when it has left, and its rules may be freed.
     pub const Facts = packed struct(u64) {
-        /// A rule styles ::before, ::after or ::marker.
+        /// A rule styles ::before, ::after or ::marker, a ::first-letter or a ::first-line.
         generated: bool = false,
         /// Another size of the viewport may choose other rules.
         viewport: bool = false,
@@ -1497,7 +1497,7 @@ pub const Contents = struct {
         const b = &self.buckets;
         for ([_][]const u32{ b.pseudo.items, b.slotted.items, b.part.items }) |indices| for (indices) |index| {
             const p = self.rules.items[index].pseudo orelse continue;
-            if (std.ascii.eqlIgnoreCase(p, "before") or std.ascii.eqlIgnoreCase(p, "after") or std.ascii.eqlIgnoreCase(p, "marker")) return true;
+            if (Generated.of(p) != Generated{}) return true;
         };
         return false;
     }
@@ -1548,7 +1548,7 @@ pub const Contents = struct {
             if (found.with(one) == found) continue;
             if (of == .a_host and !selector_matching.featurelessAllows(&rule.complex.compound)) continue;
             // (Where there is no memory to read its declarations, it may.)
-            if (one.marker or declaresContent(rule.declarations(self) catch return .all)) found = found.with(one);
+            if (one.needsNoContent() or declaresContent(rule.declarations(self) catch return .all)) found = found.with(one);
         }
         return found;
     }
@@ -2681,7 +2681,7 @@ fn declaresLetters(block: *const css.declarations.DeclarationBlock) bool {
 /// ::before, ::after and ::marker: the pseudo-elements that make a box of
 /// their own wherever a rule gives them one (CSS Pseudo 4).
 pub fn isGenerated(name: []const u8) bool {
-    return std.mem.eql(u8, name, "before") or std.mem.eql(u8, name, "after") or std.mem.eql(u8, name, "marker");
+    return Generated.of(name) != Generated{};
 }
 
 fn pseudoElementOf(compound: *const selector.CompoundSelector) ?[]const u8 {

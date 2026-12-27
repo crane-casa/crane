@@ -2026,7 +2026,7 @@ pub const HitTargets = enum(u8) { pointer = 0, all = 1 };
 /// a box generated from a pseudo-element of an element (CSS Pseudo 4).
 /// `none`: a node that generates no box whatever its style (a comment, a
 /// processing instruction, a doctype), or an id that names nothing now.
-pub const LayoutNodeKind = enum(u8) { none = 0, document = 1, element = 2, text = 3, before = 4, after = 5, marker = 6, backdrop = 7 };
+pub const LayoutNodeKind = enum(u8) { none = 0, document = 1, element = 2, text = 3, before = 4, after = 5, marker = 6, backdrop = 7, first_letter = 8 };
 
 /// An element's namespace, for HTML's rendering section (LayoutSource.name).
 pub const LayoutNamespace = enum(u8) { other = 0, html = 1, svg = 2, mathml = 3 };
@@ -2261,6 +2261,8 @@ pub const LayoutStyle = extern struct {
     /// `text-combine-upright: all` where `writing_mode` is `vertical_rl` or `vertical_lr`: each text of the element is one upright letter, a square of an em with all of the text in it,
     /// beside one another (9.1).
     combines: bool = false,
+    /// A rule is for the ::first-letter of this block container (`LayoutSource.letterStyle`).
+    first_letter: bool = false,
     text_indent: LayoutLength = LayoutLength.fixed(0),
     text_align: TextAlign = .start,
     /// Of the last line of a block, and of one that a line break ends.
@@ -3034,7 +3036,11 @@ pub const LayoutSource = extern struct {
     /// of the source, as what `text` answers does. Optional: a renderer that finds null, or
     /// asks for no more than `text`, has the text as it stands in the document, and may map its
     /// letters by itself (GitHub #1512).
-    shownText: ?*const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) LayoutShownText = null,
+    /// `by`: the node whose style says it, where that is another than the text's own: a ::first-letter's (`letterStyle`).
+    shownText: ?*const fn (context: ?*anyopaque, node: LayoutNode, by: LayoutNode) callconv(.c) LayoutShownText = null,
+    /// The style of the ::first-letter of `block`, an element with `LayoutStyle.first_letter`, where the letter is in `around`, whose style it inherits from: the element that the letter's text is in, or a
+    /// pseudo-element of it (CSS Pseudo 4 2.2). The node of the letter's box: `style`, `paint` and all that is asked of a node answer for that from here on. None: it looks as what is around it.
+    letterStyle: ?*const fn (context: ?*anyopaque, block: LayoutNode, around: LayoutNode, out: *LayoutStyle) callconv(.c) LayoutNode = null,
     /// Where the box of `node`, one with `LayoutStyle.transformed`, and what is in
     /// it are seen (CSS Transforms 1 and 2; GitHub #513): two matrices about the
     /// corner of its border box, which `box` says how large it is. False: neither

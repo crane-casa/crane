@@ -6565,6 +6565,44 @@ pub fn authorDeclares(element: *runtime.Instance, names: []const []const u8) Err
     return false;
 }
 
+/// The style of `element`, or of its pseudo-element `pseudo`, with `parent` for what it inherits from: of what is in a ::first-line, which "inherits from the first-line", and of a ::first-letter,
+/// "in the innermost" element around the letter (CSS Pseudo 4 2.1.2, 2.2.2). Resolved at every call, and nothing keeps it. Null: no style, or a pseudo-element that no rule is for.
+pub fn styleUnder(element: *runtime.Instance, pseudo: ?[]const u8, parent: *const ComputedStyle) Error!?HeldStyle {
+    const node = instance_bridge.getNodeBase(element) orelse return null;
+    if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return null;
+    const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return null;
+    const engine = hooks.engineOf(document) orelse return null;
+    const state = element_style.existingOf(element) orelse return null;
+    engine.enterResolution();
+    defer engine.resolving = false;
+    var inputs: ?Prepared = null;
+    const prepared = try prepare(engine, document, &inputs);
+    var res: Resolution = .{
+        .allocator = engine.allocator,
+        .document = document,
+        .engine = engine,
+        .active = prepared.active,
+        .key = prepared.key,
+        .focused_element = prepared.focused_element,
+        .preferred_color_scheme = prepared.preferred_color_scheme,
+        .page_color_scheme = prepared.page_color_scheme,
+        .registered = prepared.registered,
+        .dom_version = prepared.dom_version,
+        .top_layer = prepared.top_layer,
+        .top_layer_read = true,
+        .registry = prepared.registry,
+    };
+    defer res.deinit();
+    if (interfaces.Document.get_documentElement(document) catch null) |root| if (element_style.existingOf(root)) |of_root| if (of_root.cached) |*cached| res.takeRootMetrics(cached.style);
+    var reads: selector_matching.StateReads = .{};
+    try collectMatched(&res, element, node, state, pseudo, &reads);
+    if (pseudo != null and res.matched.items.len == 0) return null;
+    var providers: Providers = .of(&res, element, node, pseudo);
+    const made = try css.cascade.cascade(contextOf(&res, &providers, element, pseudo, parent, false), res.matched.items);
+    defer made.release();
+    return held_style.hold(element.ctx, made);
+}
+
 /// Whether `element` has the pseudo-element `name` at all. CSS Forms'
 /// ::picker(select) is a drop-down box's picker: a select that is a list
 /// box (`multiple`, or a display size above 1) has none, and its computed
@@ -6897,7 +6935,7 @@ fn checkForeseen(res: *const Resolution, state: *const ElementStyle, name: []con
     const own = if (state.cached) |*cached| cached else return;
     if (one == element_style.Generated{} or own.generated.has(name)) return;
     // (The user agent's rule for a ::marker is every element's, and makes none: marker.css.)
-    for (res.matched.items) |*declared| if (if (one.marker) declared.source.origin != .user_agent else sheet_mod.declaresContent(declared.block)) invariant.fail(@src(), "a rule makes a pseudo-element that its element's style did not say there may be");
+    for (res.matched.items) |*declared| if (if (one.needsNoContent()) declared.source.origin != .user_agent else sheet_mod.declaresContent(declared.block)) invariant.fail(@src(), "a rule makes a pseudo-element that its element's style did not say there may be");
 }
 
 /// The cascade for one element (or pseudo-element), its parent's style
@@ -9441,8 +9479,8 @@ fn pseudoRulesFor(comptime recording: bool, res: *Resolution, matcher: *selector
 fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, keys: *const sheet_mod.ElementKeys, contents: *const Contents, quirks: bool, found: *element_style.Generated) Error!void {
     // (Another element of the path may not have all three: what one of them has
     // for a reason of its own.)
-    if (!recording and found.before and found.after and found.marker) return;
-    // A sheet with no ::before, ::after or ::marker rule (most author
+    if (!recording and found.* == element_style.Generated.all) return;
+    // A sheet with no rule for any of them (most author
     // sheets): nothing to collect (lane sel667, GitHub #667).
     if (contents.buckets.generated.filed == 0) return;
     res.candidates.items.len = 0; // no ReleaseSafe fill (R3-1)
@@ -9457,11 +9495,11 @@ fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_ma
         if (rule.starting and !res.starting) continue;
         if (found.has(name)) {
             // Not matched here: another element of the path may need it.
-            if (recording and (std.mem.eql(u8, name, "marker") or sheet_mod.declaresContent(try rule.declarations(contents)))) try noteGeneratedStep(res, rule, rule.scope == null);
+            if (recording and (element_style.Generated.of(name).needsNoContent() or sheet_mod.declaresContent(try rule.declarations(contents)))) try noteGeneratedStep(res, rule, rule.scope == null);
             continue;
         }
         // ::before and ::after only from a rule that declares `content`.
-        if (!std.mem.eql(u8, name, "marker") and !sheet_mod.declaresContent(try rule.declarations(contents))) continue;
+        if (!element_style.Generated.of(name).needsNoContent() and !sheet_mod.declaresContent(try rule.declarations(contents))) continue;
         if (recording) matcher.matcher.state_reads.?.beyond_path = false;
         const holds = matcher.isIn(node, rule.own_states) and (rule.scope != null or matcher.matchesCandidate(node, rule.complex, name));
         if (recording) {

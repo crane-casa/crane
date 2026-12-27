@@ -89,7 +89,7 @@ const ComputedStyle = css.computed_style.ComputedStyle;
 const Value = css.style_values.Value;
 
 /// Which box of a node an id names.
-pub const Pseudo = enum(u3) { none = 0, before = 1, after = 2, marker = 3, backdrop = 4 };
+pub const Pseudo = enum(u3) { none = 0, before = 1, after = 2, marker = 3, backdrop = 4, first_letter = 5 };
 
 const Heap = runtime.BrowserScope.Heap;
 const slot_shift = std.math.log2_int(usize, runtime.heap.classes.natural_alignment);
@@ -181,6 +181,9 @@ pub const Source = struct {
     grids: std.heap.ArenaAllocator,
     /// The pictures among what is written in it.
     pictures: std.ArrayList(platform.LayoutPicture) = .empty,
+    /// What each ::first-letter that a layout has a box of is in, by the number of its block (`letterStyle`).
+    // tombstones: nothing is taken out but all of them at once.
+    letters: std.AutoHashMapUnmanaged(u64, LayoutNode) = .empty,
     /// The Browser's platform, which `revision` reads the environment's
     /// revision from (html.platform_state sets it with the source): a
     /// read's revision asks no supplement lookup for it.
@@ -260,6 +263,7 @@ pub const Source = struct {
         self.steps.deinit(self.allocator);
         self.grids.deinit();
         self.pictures.deinit(self.allocator);
+        self.letters.deinit(self.allocator);
     }
 
     /// Whether the element of number `id`, whose style is `values`, remembers how large it is (a `contain-intrinsic-*` or the `content-visibility` of it says
@@ -312,6 +316,7 @@ pub const Source = struct {
     /// The computed style of `element`, or of its pseudo-element `pseudo`, held
     /// for the caller: the one that is there, where it is current, else read.
     pub fn readStyleOf(self: *Source, element: *Instance, pseudo: ?[]const u8) style_engine.Error!?style_engine.HeldStyle {
+        if (pseudo) |pseudo_name| if (self.letters.count() != 0 and std.mem.eql(u8, pseudo_name, pseudoName(.first_letter))) return self.styleOfLetter(element);
         const reader = self.passReader() orelse {
             return style_engine.computedStyle(element, pseudo);
         };
@@ -322,6 +327,14 @@ pub const Source = struct {
             return held_style.hold(element.ctx, there);
         }
         return held_style.hold(element.ctx, (try reader.walkStyle(element)) orelse return null);
+    }
+
+    /// The style of the ::first-letter of `element`, which inherits from what the letter is in: the innermost element around it, or a pseudo-element of that one.
+    fn styleOfLetter(self: *Source, element: *Instance) style_engine.Error!?style_engine.HeldStyle {
+        const around = self.resolveRead(self.letters.get(idOf(element, .none).id) orelse return null) orelse return null;
+        const above = (try self.readStyleOf(around.node, if (around.pseudo == .none) null else pseudoName(around.pseudo))) orelse return null;
+        defer above.release();
+        return style_engine.styleUnder(element, pseudoName(.first_letter), above.style);
     }
 
     /// The reader of the innermost open pass, its scope opened now if this is
@@ -394,6 +407,7 @@ pub const Source = struct {
             .scrolled = scrolled,
             .boxesMade = boxesMade,
             .shownText = shownText,
+            .letterStyle = letterStyle,
             .styleChanged = styleChanged,
             .styleNumber = styleNumber,
             .pulledInputs = pulledInputs,
@@ -834,7 +848,7 @@ pub fn inheritedChanged(element: *Instance, node: *NodeBase, generated: element_
 /// of a closed details, which have boxes once one is asked for, and what is in a slot of another tree. And what a box takes from its
 /// element's state (`elementState`) is nothing that a style says.
 pub fn restyled(element: *Instance, node: *NodeBase, moved: bool, below: bool, generated: element_style.Generated) void {
-    if (moved or mayHaveState(node)) changed(element, .style);
+    if (moved or mayHaveState(node) or generated.ofText()) changed(element, .style);
     if (below and (slots.isSlot(node) or details_contents.isDetails(node) and !details_contents.isOpen(node))) inheritedChanged(element, node, generated);
 }
 
@@ -1018,6 +1032,7 @@ fn kind(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutNodeKi
         .after => return .after,
         .marker => return .marker,
         .backdrop => return .backdrop,
+        .first_letter => return .first_letter,
         .none => {},
     }
     const base = resolved.nodeBase() orelse return .none;
@@ -1065,7 +1080,7 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
             noteAttributesRead(resolved);
             return platform.Str.from(controlText(source, resolved.node) orelse buttonLabel(resolved.node) orelse alternativeText(resolved.node) orelse rowLabel(source, resolved) orelse optionLabels(source, resolved));
         },
-        .backdrop => return .empty,
+        .backdrop, .first_letter => return .empty,
         .before, .after, .marker => {},
     }
     return platform.Str.from(generatedText(source, id, resolved) catch {
@@ -1075,7 +1090,7 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
 }
 
 /// `text`, and what is shown for it under `text-transform` (platform.LayoutShownText).
-fn shownText(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutShownText {
+fn shownText(context: ?*anyopaque, id: LayoutNode, by: LayoutNode) callconv(.c) platform.LayoutShownText {
     const source = sourceOf(context);
     const own = text(context, id);
     const as_it_is: platform.LayoutShownText = .{ .text = own, .shown = own };
@@ -1084,7 +1099,8 @@ fn shownText(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutS
     const node = resolved.nodeBase() orelse return as_it_is;
     const is_text = resolved.pseudo == .none and character_data.dataOf(resolved.node) != null;
     const styled = if (is_text) (source.resolveRead(parentOf(context, id)) orelse return as_it_is).node else resolved.node;
-    const held = (source.readStyleOf(styled, if (resolved.pseudo == .none) null else pseudoName(resolved.pseudo)) catch {
+    const other = if (by.id == 0) null else source.resolveRead(by);
+    const held = (source.readStyleOf(if (other) |it| it.node else styled, if (other) |it| pseudoName(it.pseudo) else if (resolved.pseudo == .none) null else pseudoName(resolved.pseudo)) catch {
         noteOutOfMemory(source);
         return as_it_is;
     }) orelse return as_it_is;
@@ -1102,6 +1118,20 @@ fn shownText(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutS
     };
     const starts = source.shown.starts.items;
     return .{ .text = own, .shown = platform.Str.from(source.shown.text.items), .starts = if (starts.len == 0) null else starts.ptr };
+}
+
+/// The style of the ::first-letter of element `block`, whose text is in `around` (LayoutSource.letterStyle).
+fn letterStyle(context: ?*anyopaque, block: LayoutNode, around: LayoutNode, out: *LayoutStyle) callconv(.c) LayoutNode {
+    const source = sourceOf(context);
+    const element = (source.resolveRead(block) orelse return .none).node;
+    // (Those of blocks that have none any more stay until there are many.)
+    if (source.letters.count() > 4096) source.letters.clearRetainingCapacity();
+    source.letters.put(source.allocator, block.id, around) catch {
+        noteOutOfMemory(source);
+        return .none;
+    };
+    const node = idOf(element, .first_letter);
+    return if (style(context, node, out)) node else .none;
 }
 
 /// What a pseudo-element of `element` has written in its box, as the layout of the Browser of `source` reads it: until the next read.
@@ -1368,6 +1398,7 @@ fn pseudoName(pseudo: Pseudo) []const u8 {
         .after => "after",
         .marker => "marker",
         .backdrop => "backdrop",
+        .first_letter => "first-letter",
         .none => "",
     };
 }
@@ -1482,7 +1513,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
             };
             out.list_style_none = picture == null;
         },
-        .backdrop => {},
+        .backdrop, .first_letter => {},
     }
     if (zoom_of_it != 1) for (source.pictures.items) |*picture| {
         picture.size.width *= @floatCast(zoom_of_it);
@@ -1520,6 +1551,9 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         out.details_open = now.details_open;
         out.line_break_ideographic = now.line_break_ideographic;
         out.size_container = source.isContainer(resolved.node, held.style);
+        if (state) |s| if (s.cached) |*cached| {
+            out.first_letter = cached.generated.first_letter and holdsLines(&out.display);
+        };
         // What was answered is the layout's now (`styleChanged`).
         if (state) |s| s.layout.answered(now.bits());
     } else {
@@ -1684,6 +1718,15 @@ fn boxTransforms(context: ?*anyopaque, id: LayoutNode, box: *const platform.Tran
         for ([_]*platform.Rect{ &unzoomed.content, &unzoomed.holder_border, &unzoomed.holder_padding, &unzoomed.holder_content }) |rect| rect.* = scaledRect(rect.*, 1 / zoom);
     }
     return transformsIn(source, resolved, held.style, &unzoomed, zoom, out);
+}
+
+/// Whether a box of `display` is a block container, which has a first line (CSS Pseudo 4 2.1: "a block container, or a multi-column container, table cell or caption").
+fn holdsLines(display: *const platform.LayoutDisplay) bool {
+    return switch (display.box) {
+        .normal => display.inner == .flow_root or display.inner == .flow and display.outer != .inline_,
+        .internal => display.internal == .table_cell or display.internal == .table_caption,
+        else => false,
+    };
 }
 
 fn scaledRect(rect: platform.Rect, by: f64) platform.Rect {
@@ -2084,6 +2127,8 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     // (Nor has one that is laid out by more than its style: `ownDisplay`, `asItsText`, `skipsNothing`, `containAtomic`, `rememberedSize`.)
     // (How large the lengths of a zoomed one are, what it is in says too: `zoomOf`.)
     if (held.style.flags.zoomed or saysLogical(held.style) or isEmphasizedByLanguage(held.style) or ownDisplay(element) != .its_styles or showsItsText(element) or containmentAsksWhose(held.style) or source.isAskedForSize(id, held.style)) return 0;
+    // (Nor which rules are for its first letter.)
+    if (element_style.existingOf(element)) |state| if (state.cached) |*cached| if (cached.generated.ofText()) return 0;
     if (source.holdsSize(held.style) and !source.isContainer(element, held.style)) return 0;
     const entry = pass.numbered.getOrPutAdapted(source.allocator, NumberedStyle.Asked{ .style = held.style, .state = now }, NumberedStyle.Adapted{}) catch return 0;
     if (!entry.found_existing) {
@@ -2160,7 +2205,7 @@ fn mayDiffer(state: *const element_style.ElementStyle, computed: *const Computed
     // layout would ask for. (One that a rule made until now is `own`.)
     const marks = state.layout;
     const may = (state.cached orelse return true).generated;
-    return marks.own or marks.before and may.before or marks.after and may.after or
+    return marks.own or marks.before and may.before or marks.after and may.after or may.ofText() or
         marks.marker and (may.marker or computed.display().list_item);
 }
 

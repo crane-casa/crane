@@ -24,6 +24,7 @@ const platform = @import("platform");
 const bidi = @import("bidi.zig");
 const box_tree = @import("box_tree.zig");
 const columns = @import("columns.zig");
+const first_letter = @import("first_letter.zig");
 const fragments = @import("fragments.zig");
 const letters_mod = @import("letters.zig");
 const source_mod = @import("source.zig");
@@ -59,11 +60,21 @@ pub const Asked = struct {
     /// Where in the text of box `index`, a Text node's, `at` is. An offset in what no line
     /// shows - the space that a line wraps at - is where the letters before it end. Null: no
     /// line shows any of the text.
-    pub fn placeIn(self: Asked, index: Index, at: platform.TextAt) Allocator.Error!?TextPlace {
+    pub fn placeIn(self: Asked, first: Index, asked: platform.TextAt) Allocator.Error!?TextPlace {
+        const index, const at = self.inCut(first, asked);
         const lines = try self.linesOf(index);
         if (lines.len == 0) return null;
         const own = self.lineOf(index, lines, at);
         return self.placeOn(index, lines, own, std.math.clamp(at.offset, lines[own].first, lines[own].last));
+    }
+
+    /// Which box of the text of `index` has `at`, and where that is in what the box shows.
+    fn inCut(self: Asked, index: Index, at: platform.TextAt) struct { Index, platform.TextAt } {
+        if (self.tree.text_cuts.count() == 0) return .{ index, at };
+        var out = at;
+        const box = self.tree.cutAt(index, at.offset);
+        out.offset -= @min(out.offset, self.tree.startOf(box));
+        return .{ box, out };
     }
 
     /// Which of `lines`, those of the text of box `index`, `at` is on.
@@ -82,10 +93,21 @@ pub const Asked = struct {
     /// for a space that a line wraps at, and Firefox none for what is after an empty line:
     /// rangerects.txt.)
     pub fn rectsIn(self: Asked, index: Index, first: usize, last: usize, allocator: Allocator) Allocator.Error![]Rect {
-        const box = self.tree.get(index);
-        const lines = try self.linesOf(index);
         var out: std.ArrayList(Rect) = .empty;
         errdefer out.deinit(allocator);
+        var at = index;
+        while (at != box_tree.none) {
+            const cut: first_letter.Cut = self.tree.text_cuts.get(at) orelse .{ .from = 0, .to = std.math.maxInt(u32) };
+            if (last >= cut.from and first <= cut.to) try self.addRectsIn(at, first -| cut.from, @min(last, cut.to) - cut.from, allocator, &out);
+            at = cut.next;
+        }
+        if (out.items.len == 0) if (try self.placeIn(index, .{ .kind = .offset, .offset = first })) |place| try out.append(allocator, place.caret);
+        return out.toOwnedSlice(allocator);
+    }
+
+    fn addRectsIn(self: Asked, index: Index, first: usize, last: usize, allocator: Allocator, out: *std.ArrayList(Rect)) Allocator.Error!void {
+        const box = self.tree.get(index);
+        const lines = try self.linesOf(index);
         const text = box_tree.shownOf(self.tree, self.reader, index);
         for (lines) |*line| {
             const from = @max(first, line.first);
@@ -96,8 +118,6 @@ pub const Asked = struct {
             const end = edgeOn(line, box.style, text, to);
             try out.append(allocator, self.onPage(index, .{ .x = @min(begin, end), .y = line.top, .width = @abs(end - begin), .height = line.height }));
         }
-        if (out.items.len == 0) if (try self.placeIn(index, .{ .kind = .offset, .offset = first })) |place| try out.append(allocator, place.caret);
-        return out.toOwnedSlice(allocator);
     }
 
     /// The pieces of the text of box `index`, a Text node's or a pseudo-element's (protocol 6.9 textBoxes): of all that is written in the latter, where
@@ -106,7 +126,16 @@ pub const Asked = struct {
         var out: std.ArrayList(platform.TextBox) = .empty;
         errdefer out.deinit(allocator);
         if (self.tree.get(index).style.picture_count == 0) {
-            if (self.tree.textOn(index)) |text| try self.addBoxesOf(text, allocator, &out);
+            var text = self.tree.textOn(index) orelse box_tree.none;
+            while (text != box_tree.none) {
+                const begun = out.items.len;
+                try self.addBoxesOf(text, allocator, &out);
+                for (out.items[begun..]) |*box| {
+                    box.first += self.tree.startOf(text);
+                    box.last += self.tree.startOf(text);
+                }
+                text = if (self.tree.text_cuts.getPtr(text)) |cut| cut.next else box_tree.none;
+            }
             return out.toOwnedSlice(allocator);
         }
         var at = self.tree.get(index).first_child;
@@ -116,8 +145,8 @@ pub const Asked = struct {
             try self.addBoxesOf(at, allocator, &out);
             const before, _ = box_tree.betweenPictures(self.tree, index, at);
             for (out.items[begun..]) |*box| {
-                box.first += before;
-                box.last += before;
+                box.first += before + self.tree.startOf(at);
+                box.last += before + self.tree.startOf(at);
             }
         }
         return out.toOwnedSlice(allocator);
@@ -416,8 +445,8 @@ pub const Asked = struct {
     pub fn beyond(self: Asked, index: Index, at: platform.TextAt, within: Index) Allocator.Error!?TextPlace {
         // Which line of a box is met first.
         const met: Side = if (at.kind == .below) .start else .end;
-        var box = index;
-        var own = try self.ownLine(index, at);
+        var box, const inside = self.inCut(index, at);
+        var own = try self.ownLine(box, inside);
         var point = self.tree.spaceOf(index).back().point(at.point);
         while (box != within) {
             const block = self.blockAround(box);
@@ -444,7 +473,8 @@ pub const Asked = struct {
 
     /// Where the line begins that `at` of box `index` is on, or where it ends, in what box `within` holds.
     pub fn endOfLine(self: Asked, index: Index, at: platform.TextAt, within: Index) Allocator.Error!?TextPlace {
-        const line = try self.onLine(index, try self.ownLine(index, at)) orelse return null;
+        const box, const inside = self.inCut(index, at);
+        const line = try self.onLine(box, try self.ownLine(box, inside)) orelse return null;
         const part = self.partIn(within, line.leaves());
         if (part.len == 0) return null;
         if (at.kind == .line_start) return self.edgeOf(&part[0], .start);
@@ -454,8 +484,11 @@ pub const Asked = struct {
         const wraps = line.to < line.all.len and !line.all[line.to - 1].ends_line and &part[part.len - 1] == &line.all[line.to - 1];
         if (last.lines.len == 0 or !wraps) return place;
         const text = box_tree.textOf(self.tree, self.reader, last.box);
-        while (place.offset < text.len and isSpace(text[place.offset]) and !(isLineBreak(text[place.offset]) and keepsLineBreaks(self.tree.get(last.box).style))) place.offset += 1;
-        place.upstream = last.own + 1 < last.lines.len and last.lines[last.own + 1].first == place.offset;
+        const start = self.tree.startOf(last.box);
+        var end = place.offset - start;
+        while (end < text.len and isSpace(text[end]) and !(isLineBreak(text[end]) and keepsLineBreaks(self.tree.get(last.box).style))) end += 1;
+        place.offset = start + end;
+        place.upstream = last.own + 1 < last.lines.len and last.lines[last.own + 1].first == end;
         return place;
     }
 
@@ -714,15 +747,16 @@ pub const Asked = struct {
         const text = box_tree.shownOf(self.tree, self.reader, index);
         const wraps = own + 1 < lines.len and lines[own + 1].first == line.last;
         const leading = leadingOf(box.style);
+        const start = self.tree.startOf(index);
         return .{
             .node = box.node,
-            .offset = offset,
+            .offset = start + offset,
             .upstream = wraps and offset == line.last,
             .wraps = wraps,
             .caret = self.onPage(index, .{ .x = edgeOn(line, box.style, text, offset), .y = line.top, .height = line.height }),
             .line = self.onPage(index, .{ .x = line.left, .y = line.top - style_mod.leadingAbove(leading), .width = line.right - line.left, .height = line.height + leading }),
-            .first = line.first,
-            .last = line.last,
+            .first = start + line.first,
+            .last = start + line.last,
         };
     }
 

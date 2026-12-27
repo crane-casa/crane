@@ -103,7 +103,7 @@ pub const Asked = struct {
         const doc = self.doc;
         const box = self.boxOf();
         const reader: source_mod.Reader = .{ .source = self.src, .scratch = self.allocator };
-        const text: Text = if (box.style.text_transform == .none) .same(reader.text(box.node)) else reader.shownText(box.node);
+        const text: Text = if (box.style.text_transform == .none) .same(reader.text(box.node)) else reader.shownText(box.node, .none);
         const key = keyOf(box, self.content().width, &text);
         if (doc.control.node != box.node.id or doc.control.key != key or (what == .lines and doc.control.lines.items.len == 0)) try self.lay(&text, key);
         if (what == .size) doc.control.trim(self.allocator);

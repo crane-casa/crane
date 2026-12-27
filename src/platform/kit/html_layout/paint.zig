@@ -841,6 +841,16 @@ pub const Painter = struct {
         const node = self.whoSays(index);
         if (self.reader.source.textLook) |ask_look| if (!ask_look(self.reader.source.context, node, &look)) return;
         if (look.line_count != 0) try self.linesByOwner(index, &look);
+        const start = self.tree.startOf(index);
+        if (look.part_count != 0 and start != 0) {
+            // (They are of all of the text, of which this box shows a part.)
+            const parts = try self.scratch().dupe(platform.TextPart, look.parts.?[0..look.part_count]);
+            for (parts) |*part| {
+                part.from -|= @intCast(start);
+                part.to -|= @intCast(start);
+            }
+            look.parts = parts.ptr;
+        }
         if (look.part_count != 0) try self.highlighted(&text, &font, self.tree.spaceOf(index), look.parts.?[0..look.part_count]);
         if (box_tree.Builder.isCombined(self.tree, index) and text.lines.len != 0) {
             // Writing Modes 4 9.1.3: "the UA must fit the contents within 1em": by making it as narrow. (APPROXIMATION: a font's own narrow letters, `hwid`, `twid` and `qwid`, come first there.)
@@ -966,7 +976,7 @@ pub const Painter = struct {
 
     /// Whose style the letters of text box `index` have: a Text's, or the element's or the pseudo-element's that they were generated for.
     fn whoSays(self: *const Painter, index: Index) platform.LayoutNode {
-        var at = index;
+        var at = self.tree.letterAround(index) orelse index;
         while (at != box_tree.none) : (at = self.tree.get(at).parent) if (self.tree.get(at).node.id != 0) return self.tree.get(at).node;
         return .none;
     }

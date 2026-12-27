@@ -520,7 +520,7 @@ pub const Layout = struct {
     fn pseudoMoved(self: *Layout, doc: *DocumentLayout, index: box_tree.Index) bool {
         const box = doc.tree.get(index);
         switch (box.node_kind) {
-            .before, .after, .marker, .backdrop => {
+            .before, .after, .marker, .backdrop, .first_letter => {
                 doc.moves.forget(index);
                 doc.tree.invalidateOverflow(index);
                 return true;
@@ -1662,4 +1662,6 @@ test {
     _ = @import("heights_test.zig");
     _ = @import("breaks_test.zig");
     _ = @import("text_trim_test.zig");
+    _ = @import("first_letter.zig");
+    _ = @import("first_letter_test.zig");
 }
