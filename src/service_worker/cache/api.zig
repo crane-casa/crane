@@ -930,7 +930,7 @@ const PutOp = struct {
         };
         defer self.allocator.free(operations);
         for (self.slots, operations) |*slot, *operation| operation.* = .{ .kind = .put, .request = &slot.request, .response = &slot.response.? };
-        const browser = storePlatformOf(self.realm) orelse {
+        const browser = (if (self.realm.browserScope()) |scope| storePlatformOf(scope) else null) orelse {
             self.settled = false;
             return self.failWith(error.InvalidStateError);
         };

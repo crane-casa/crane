@@ -148,7 +148,7 @@ pub const Fetches = struct {
         new.timing_start = fetch.algorithms.http_fetch.getCurrentTimeMs();
         const given_up = try allocator.create(GivenUp);
         errdefer allocator.destroy(given_up);
-        given_up.* = .{ .fetches = self, .number = number };
+        given_up.* = .{ .fetches = self, .number = number, .allocator = allocator };
         const call = try Call.create(allocator);
         errdefer allocator.destroy(call);
         const begins: ?*Outgoing = if (upload) |its| its.retain() else null;
@@ -205,12 +205,14 @@ pub const Fetches = struct {
     const GivenUp = struct {
         fetches: *Fetches,
         number: u64,
+        /// (The last one to let go of the call may be later than `fetches`.)
+        allocator: Allocator,
 
         fn run(context: *anyopaque) void {
             const self: *GivenUp = @ptrCast(@alignCast(context));
             const fetches = self.fetches;
             const number = self.number;
-            fetches.allocator.destroy(self);
+            self.allocator.destroy(self);
             const asked = asked: {
                 fetches.lock();
                 defer fetches.unlock();
@@ -228,7 +230,7 @@ pub const Fetches = struct {
 
         fn drop(context: *anyopaque) void {
             const self: *GivenUp = @ptrCast(@alignCast(context));
-            self.fetches.allocator.destroy(self);
+            self.allocator.destroy(self);
         }
     };
 
@@ -444,7 +446,7 @@ pub const Fetches = struct {
         const number = said.number;
         const answering = try allocator.create(Answering);
         errdefer allocator.destroy(answering);
-        answering.* = .{ .fetches = self, .number = number };
+        answering.* = .{ .fetches = self, .number = number, .allocator = allocator };
         const call = try Call.create(allocator);
         errdefer allocator.destroy(call);
         const request = try said.request.make(allocator);
@@ -517,12 +519,14 @@ pub const Fetches = struct {
     const Answering = struct {
         fetches: *Fetches,
         number: u64,
+        /// (As `GivenUp.allocator`.)
+        allocator: Allocator,
 
         fn answered(context: *anyopaque, value: Call.Answer) void {
             const self: *Answering = @ptrCast(@alignCast(context));
             const fetches = self.fetches;
             const number = self.number;
-            fetches.allocator.destroy(self);
+            self.allocator.destroy(self);
             fetches.answerWith(number, value) catch {
                 log.err("no memory for a service worker's answer", .{});
                 fetches.channel.channel.close();
@@ -531,7 +535,7 @@ pub const Fetches = struct {
 
         fn drop(context: *anyopaque) void {
             const self: *Answering = @ptrCast(@alignCast(context));
-            self.fetches.allocator.destroy(self);
+            self.allocator.destroy(self);
         }
     };
 
