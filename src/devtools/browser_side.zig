@@ -66,10 +66,10 @@ pub const TargetEvent = union(enum) {
     /// the devtools thread updates the target whose tab it is
     /// (Target.targetInfoChanged). `url` is OWNED by the event (allocated
     /// with the side's allocator).
-    /// `group`: a tab's commit, the number of the page that it shows now among
-    /// the tab's pages, those that the back/forward cache keeps included
-    /// (frames.zig `Record.group`).
-    navigated: struct { navigable: u64, url: []u8, cross_document: bool = true, group: ?u16 = null },
+    /// `page`: a tab's, the number of the page that it shows now among the tab's
+    /// pages, those that the back/forward cache keeps included (frames.zig
+    /// `Record.group`), and whether the one that it left is gone.
+    navigated: struct { navigable: u64, url: []u8, cross_document: bool = true, page: ?struct { number: u16, left_is_gone: bool } = null },
     /// A tab's document title is known or changed (read when the parser
     /// pops its title element, as script changes it, at its document's
     /// DOMContentLoaded and load, and of a tab already open when the remote
@@ -398,7 +398,7 @@ pub const BrowserSide = struct {
         for (tabs) |t| {
             self.sink.post(self.sink.context, self, .{ .tab_created = .{ .tab = t.id, .opened_by = t.opened_by, .has_opener = t.has_opener } });
             // It has committed its document already: its URL and title.
-            self.postNavigated(t.id, t.url, .committed);
+            self.postNavigated(t.id, t.url, .there);
             if (t.title.len > 0) self.postTitle(t.id, t.title);
         }
         // And their realms are the inspector's from now on.
@@ -582,14 +582,18 @@ pub const BrowserSide = struct {
         return if (bc.parent == null and bc.is_created_by_web_content) bc else null;
     }
 
-    fn postNavigated(self: *BrowserSide, navigable: u64, url: []const u8, how: enum { committed, stayed, same_document }) void {
+    fn postNavigated(self: *BrowserSide, navigable: u64, url: []const u8, how: enum { there, committed, stayed, same_document }) void {
         const owned = self.allocator.dupe(u8, url) catch return;
         const records = if (self.browser) |b| @import("frames.zig").of(b) else null;
         self.sink.post(self.sink.context, self, .{ .navigated = .{
             .navigable = navigable,
             .url = owned,
             .cross_document = how != .same_document,
-            .group = if (how == .committed) if (records) |known| known.groupOf(navigable) else null else null,
+            .page = if (records) |known| switch (how) {
+                .there => .{ .number = known.groupOf(navigable), .left_is_gone = false },
+                .committed => .{ .number = known.groupOf(navigable), .left_is_gone = known.turn.tab == navigable and !known.turn.left_is_kept },
+                .stayed, .same_document => null,
+            } else null,
         } });
     }
 

@@ -2418,7 +2418,13 @@ pub const Server = struct {
             // URL stands for it, Chrome's fallback); a same-document
             // navigation keeps the title.
             .navigated => |e| if (self.pageTargetOf(context, e.navigable)) |page| {
-                if (e.group) |number| page.page_number = number;
+                if (e.page) |shown| {
+                    // Its workers are on their way out: the next page's number may be the same.
+                    if (shown.left_is_gone) for (self.target_list.items) |t| {
+                        if (t.type == .worker and t.context == context and t.tab == page.tab and t.page_number == page.page_number) t.page_number = null;
+                    };
+                    page.page_number = shown.number;
+                }
                 // Chrome's order: the workers of the page that was left, then
                 // the page's own news.
                 self.letGoOfWorkers(page);
