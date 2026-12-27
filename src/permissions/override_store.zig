@@ -173,15 +173,19 @@ pub const OverrideStore = struct {
     pub fn replace(self: *OverrideStore, permission_key: []const u8, entries: []const Entry) void {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        // (A key stays, with nothing said of it: no more come than sites.)
         for (std.enums.values(types.PermissionName)) |name| for ([_][]const u8{ permission_key, everywhere }) |key| {
-            const gone = self.entries.fetchRemove(.{ .permission_key = key, .name = name }) orelse continue;
-            self.allocator.free(gone.key.permission_key);
+            if (self.entries.getPtr(.{ .permission_key = key, .name = name })) |states| states.* = @splat(null);
         };
         for (entries) |entry| {
-            const key = self.allocator.dupe(u8, if (entry.is_everywhere) everywhere else permission_key) catch return;
-            const place = self.entries.getOrPut(self.allocator, .{ .permission_key = key, .name = entry.name }) catch return self.allocator.free(key);
-            if (place.found_existing) self.allocator.free(key);
-            place.value_ptr.* = .{ entry.weak, entry.strong };
+            const said: States = .{ entry.weak, entry.strong };
+            const key: Key = .{ .permission_key = if (entry.is_everywhere) everywhere else permission_key, .name = entry.name };
+            if (self.entries.getPtr(key)) |states| {
+                states.* = said;
+                continue;
+            }
+            const owned_key = self.allocator.dupe(u8, key.permission_key) catch return;
+            self.entries.put(self.allocator, .{ .permission_key = owned_key, .name = key.name }, said) catch return self.allocator.free(owned_key);
         }
     }
 
