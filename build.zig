@@ -1888,7 +1888,7 @@ fn checkCrossLinks(b: *std.Build, check: *std.Build.Step, roots: []const []const
         };
         const query = (compile.root_module.resolved_target orelse continue).query;
         if (framework) |name| if (links and !says_where and !query.isNativeOs())
-            lost.print(b.allocator, "\n  {s} ({t}-{t}) asks for {s}", .{ compile.name, target.cpu.arch, target.os.tag, name }) catch @panic("OOM");
+            lost.print(b.allocator, "\n  {s} ({s}) asks for {s}", .{ compile.name, target.zigTriple(b.allocator) catch @panic("OOM"), name }) catch @panic("OOM");
     }
     if (lost.items.len > 0) check.dependOn(&b.addFail(b.fmt(
         "check-cross-links: a program asks for a system framework, and no module of it says where that is: a build for another target cannot link it (give a module of it what `platform_build.prepareC` has for the target):{s}",
@@ -2171,6 +2171,22 @@ fn checkTestFilters(b: *std.Build, launch: *const TestLaunch) void {
             for (step.dependencies.items) |dep| stack.append(b.allocator, dep) catch @panic("OOM");
         }
     }
+    // One step may have another one's suites below it, as test-browser has those of test-c-abi, and the patterns mean its own alone: it takes what
+    // that one runs, and not what that one says of the patterns.
+    for (tops, below) |top, has| if (std.mem.indexOfScalar(bool, has, true) != null) {
+        const steps = &top.step.dependencies;
+        var i: usize = 0;
+        while (i < steps.items.len) {
+            const inner = for (tops, below) |other, its| {
+                if (&other.step == steps.items[i] and std.mem.indexOfScalar(bool, its, true) != null) break &other.step;
+            } else {
+                i += 1;
+                continue;
+            };
+            _ = steps.orderedRemove(i);
+            steps.appendSlice(b.allocator, inner.dependencies.items) catch @panic("OOM");
+        }
+    };
     for (tops, below) |top, has| {
         if (std.mem.indexOfScalar(bool, has, true) == null) continue;
         const check = b.addRunArtifact(checker);
