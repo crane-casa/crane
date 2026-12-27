@@ -2322,7 +2322,7 @@ pub const StyleEngine = struct {
     pub fn animatedDeclarationsChanged(self: *StyleEngine, document: *runtime.Instance, node: *NodeBase) void {
         if (self.active == null) return;
         const document_node = instance_bridge.getNodeBase(document) orelse return self.animatedOverrideStyleChanged();
-        if (!invalidation.animatedDeclarationsChanged(node, document_node, self)) return self.animatedOverrideStyleChanged();
+        if (!invalidation.declarationsChanged(node, document_node, self)) return self.animatedOverrideStyleChanged();
         self.stateChangeHandled(document);
     }
 
@@ -9286,6 +9286,8 @@ noinline fn appendHints(res: *Resolution, element: *runtime.Instance, node: *Nod
         // 15.3.8: a td's or th's table's cellpadding and border (the table the
         // cell's row is in: tr, then a row group or the table itself).
         if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) attributes.takeTableOf(node);
+        // 15.4.3: an img's are its dimension attribute source's.
+        if (std.mem.eql(u8, local, "img")) attributes.takeSourceOf(element, node);
         try appendHint(res, try dimension_hints.dimensionHint(state, local, attributes), .{ .serial = own_scope });
     }
     // (Few items of a list have any, and few had.)
@@ -10339,6 +10341,19 @@ pub fn dynamicStateChanged(element: *runtime.Instance) void {
     // The styles that read the element's states, invalidated ([ruling
     // stylerecalc1-23]); what that does not model makes every style stale.
     if (invalidation.stateChanged(node, element, document_base, engine)) return engine.stateChangeHandled(document);
+    engine.notifyDynamicStateChanged(document);
+}
+
+/// The presentational hints of `element` are others, and no attribute of its
+/// own says so: an image has its width and its height from the source of its
+/// picture (image_sources.dimensionSource).
+pub fn hintsChanged(element: *runtime.Instance) void {
+    const node = instance_bridge.getNodeBase(element) orelse return;
+    if (!node.is_connected) return;
+    const document_base = node.getNodeDocument() orelse return;
+    const document = document_base.registeredInstance() orelse return;
+    const engine = invalidation.engineOfNode(document_base) orelse return;
+    if (invalidation.declarationsChanged(node, document_base, engine)) return engine.stateChangeHandled(document);
     engine.notifyDynamicStateChanged(document);
 }
 

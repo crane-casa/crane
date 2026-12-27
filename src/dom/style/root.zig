@@ -61,6 +61,7 @@ pub const scopeSheets = engine.scopeSheets;
 pub const slotAssignmentChanged = engine.slotAssignmentChanged;
 pub const SlotChange = engine.SlotChange;
 pub const dynamicStateChanged = engine.dynamicStateChanged;
+pub const hintsChanged = engine.hintsChanged;
 pub const inlineValue = inline_style.inlineValue;
 
 /// What a computed CSSStyleDeclaration is of (getComputedStyle's construction
