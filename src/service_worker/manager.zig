@@ -1367,6 +1367,9 @@ pub const Manager = struct {
         var owned = delivery;
         const endpoint = endpointOfEnvironment(environment) orelse return owned.deinit(self.allocator);
         if (endpoint.elsewhere) |elsewhere| {
+            // A page that hears of a registration may send another page there: that
+            // one's process knows by then that there is any.
+            if (self.processes) |processes| processes.noteRegistrations(self.registry.registrations.items.len != 0);
             elsewhere.deliver(elsewhere.context, &owned);
             return owned.deinit(self.allocator);
         }
