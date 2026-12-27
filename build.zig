@@ -10276,6 +10276,8 @@ fn checkLinkedC(b: *std.Build, engine: *const engine_build.Engine, builds: []con
                 .sanitize_c = library.root_module.sanitize_c,
                 .want_optimize = checked.c.optimize,
                 .want_sanitize_c = kit_build.expectedSanitizer(library.name, checked.c.as_shipped) orelse checked.c.sanitize_c,
+                .in_pieces = library.link_function_sections and library.link_data_sections,
+                .want_in_pieces = kit_build.inPieces(library.rootModuleTarget(), checked.c.optimize),
             }) catch @panic("OOM");
         }
     }
@@ -10692,6 +10694,7 @@ fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Buil
             // C code that calls a function of the program by its name.
             const library = owner.addLibrary(.{ .name = "counted_library", .linkage = .static, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .link_libc = true }) });
             library.root_module.addCSourceFile(.{ .file = owner.path("tests/release/counted_library.c") });
+            if (kit_build.inPieces(module.resolved_target.?.result, module.optimize.?)) kit_build.takeApart(library);
             const optimized = kit_build.optimizeAtLink(owner, .{ .name = name, .target = module.resolved_target.?.result, .tool = optimizer, .code = &.{compiled.getEmittedLlvmBc()}, .archives = &.{library.getEmittedBin()}, .counts = counts, .least_counted_percent = counted_bar.least_percent });
             const exe = owner.addExecutable(.{ .name = name, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .link_libc = true }) });
             exe.root_module.linkLibrary(library);

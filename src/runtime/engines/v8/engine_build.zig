@@ -621,6 +621,12 @@ fn addSource(b: *std.Build, module: *std.Build.Module, resolved: *const Resolved
         }),
     });
     if (!sanitized) wrapper.bundle_ubsan_rt = false;
+    // Each function a piece of its own to the link of an optimized program, as
+    // in the engine's own archives.
+    if (wrapper.root_module.optimize != .Debug and module.resolved_target.?.result.ofmt == .elf) {
+        wrapper.link_function_sections = true;
+        wrapper.link_data_sections = true;
+    }
     const flags = if (sanitized) std.mem.concat(b.allocator, []const u8, &.{ extra, &.{"-DCRANE_V8_WRAPPER_APART_FOR_TSAN=1"} }) catch @panic("OOM") else extra;
     addSourceTo(b, wrapper.root_module, resolved, wrapper_source, flags);
     module.linkLibrary(wrapper);

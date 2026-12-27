@@ -346,6 +346,8 @@ pub fn checkEngineHeaders(w: *std.Io.Writer, builds: []const LinkedEngineHeaders
 ///   graph adds its own library to, as the network library had two HTTP/2 ones);
 /// - no artifact is linked by two builds whose modes for it differ: a shared
 ///   dependency instance, written per graph;
+/// - a library whose link is to take what it needs and no more is in pieces
+///   (`LinkedCLibrary.want_in_pieces`);
 /// - it links Zig's UBSan runtime exactly when its modes need one
 ///   (`runtimes`).
 /// Writes one line per problem, naming the build and the artifact, and
@@ -369,6 +371,10 @@ pub fn checkCLibraries(w: *std.Io.Writer, libraries: []const LinkedCLibrary, run
                 lib.build,                   lib.library,    modeName(lib.optimize), @tagName(has),
                 modeName(lib.want_optimize), @tagName(want),
             });
+            problems += 1;
+        }
+        if (lib.want_in_pieces and !lib.in_pieces) {
+            try w.print("{s}: the functions and constants of {s} have no sections of their own, so its link keeps those that nothing uses and puts none of them in front\n", .{ lib.build, lib.library });
             problems += 1;
         }
         for (libraries[0..i]) |earlier| {
