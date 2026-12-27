@@ -259,9 +259,9 @@ pub const CookieJar = struct {
     }
 
     /// The most hearers told of one change: one per Browser attached to a
-    /// Profile, which its renderer pool caps far below this
+    /// Profile or page's process of it, which RendererPool caps below this
     /// (tmp/plans/conc1-design.md 4.1).
-    const max_hearers = 64;
+    const max_hearers = 128;
 
     /// Tell `on_change` and every hearer of a change, `cookie` borrowed for
     /// each call - outside every lock of the jar.

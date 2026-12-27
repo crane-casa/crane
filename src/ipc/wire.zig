@@ -26,6 +26,7 @@
 //! error its place in its set.
 
 const std = @import("std");
+const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 
 pub const Error = error{ OutOfMemory, Malformed };
@@ -102,13 +103,13 @@ pub const Writer = struct {
                         return self.write(Field, &@field(value.*, name));
                     }
                 }
-                unreachable;
+                invariant.fail(@src(), "a union has one of its tags");
             },
             .error_set => |set| {
                 inline for (comptime set.error_names.?, 0..) |name, place| {
                     if (value.* == @field(anyerror, name)) return self.number(u16, place);
                 }
-                unreachable;
+                invariant.fail(@src(), "an error is one of its set");
             },
             .error_union => |both| if (value.*) |*payload| {
                 try self.raw(&.{1});

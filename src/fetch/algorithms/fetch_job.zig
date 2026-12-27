@@ -971,6 +971,9 @@ pub const FetchJob = struct {
         const request = if (self.network_request) |*r| r else return;
         const watched = self.watchedRequest() orelse return;
         const o = self.observer() orelse return;
+        if (o.watches) |watches| if (watched.network) |its_network| if (its_network.channel != null) {
+            request.watched = watches(o.context, watched);
+        };
         if (o.request_sent) |sent| sent(o.context, watched, request);
     }
 

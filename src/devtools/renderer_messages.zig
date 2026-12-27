@@ -204,6 +204,9 @@ pub const ToBrowser = union(enum) {
     /// Network.getCookies, `line`'s command `command`, is for these URLs, of a page of that
     /// one: the browser answers it.
     cookies_of: struct { line: Line, command: i64, urls: []const []const u8, top_level_url: ?[]const u8 },
+    /// `line`'s Network domain is enabled, or no more: the browser says the two events of what goes over
+    /// the network, whose headers the page's process has not whole.
+    hears_network: struct { line: Line, hears: bool },
     /// The page's thread came to that `marker`.
     passed: u64,
     /// `create_tab` was carried out: which tab it made (null: none).

@@ -388,7 +388,14 @@ pub const SessionLink = struct {
         /// The other process answers Network.getCookies `command` for `urls`: the cookies
         /// are there. BORROWED for the call.
         cookies_of: *const fn (context: *anyopaque, line: u64, command: i64, urls: []const []const u8, top_level_url: ?[]const u8) void,
+        /// The other process has the network, and tells the session what goes over it.
+        hears_network: *const fn (context: *anyopaque, line: u64, hears: bool) void,
     };
+
+    /// The session's Network domain was enabled, or disabled.
+    pub fn hearNetwork(self: *const SessionLink, hears: bool) void {
+        if (self.away) |away| away.hears_network(away.context, away.line, hears);
+    }
 
     pub fn create(allocator: Allocator, outbound: *Outbound, session_id: []const u8) Allocator.Error!*SessionLink {
         std.debug.assert(session_id.len <= 32);

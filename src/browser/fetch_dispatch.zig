@@ -52,6 +52,7 @@ pub const FetchDispatch = struct {
         .bypass_service_worker = bypassServiceWorker,
         .refuses_request = refusesRequest,
         .served_from_cache = servedFromCache,
+        .watches = watches,
         .request_sent = requestSent,
         .response_head_received = responseHeadReceived,
         .response_received = responseReceived,
@@ -160,6 +161,12 @@ pub const FetchDispatch = struct {
         const l = of(context).listener orelse return;
         const call = l.served_from_cache orelse return;
         call(l.context, request);
+    }
+
+    fn watches(context: *anyopaque, request: *const InternalRequest) ?network.NetworkRequest.Watched {
+        const l = of(context).listener orelse return null;
+        const call = l.watches orelse return null;
+        return call(l.context, request);
     }
 
     fn requestSent(context: *anyopaque, request: *const InternalRequest, network_request: *const network.NetworkRequest) void {
