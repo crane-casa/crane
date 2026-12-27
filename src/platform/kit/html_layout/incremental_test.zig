@@ -3535,6 +3535,8 @@ const Fuzz = struct {
     /// half of the elements are selects, most of which show their options in rows, options,
     /// groups of these and legends, with labels and numbers of rows that change).
     version: u8 = 2,
+    /// `Model.subgrids`.
+    subgrids: bool = false,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
     /// `chooseFew`; none in a round of few changes, whose random numbers stay
@@ -4075,6 +4077,9 @@ const Fuzz = struct {
         if (r.uintLessThan(u8, 4) == 0) s.justify_self = self.alignment();
         if (r.uintLessThan(u8, 3) == 0) _ = try test_grid.declare(allocator, s, "grid-column", lines[r.uintLessThan(usize, lines.len)]);
         if (r.uintLessThan(u8, 3) == 0) _ = try test_grid.declare(allocator, s, "grid-row", lines[r.uintLessThan(usize, lines.len)]);
+        if (!self.subgrids) return;
+        if (s.display.inner == .grid and r.boolean()) _ = try test_grid.declare(allocator, s, "grid-template-rows", "subgrid");
+        if (r.uintLessThan(u8, 3) == 0) s.align_self = .{ .position = .baseline };
     }
 
     /// Sizes that the contents of a box say, and one that is a part of what the box is in.
@@ -4670,6 +4675,8 @@ const Model = struct {
     /// The most changes between two reads, three where nothing says more:
     /// with more, most are made to a few nodes (`Fuzz.few_nodes`).
     changes: usize = 3,
+    /// The rows of half the grids (version 32) are those of the grid around, and more items stand by a line.
+    subgrids: bool = false,
     /// Where the round adds what its layout was told of.
     held_back: ?*usize = null,
 };
@@ -4688,7 +4695,7 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
     };
     if (version >= 2 and rand.uintLessThan(u8, 4) == 0) f.tree.quirks = .quirks;
     _, const body = try test_tree.page(&f.tree);
-    var fuzz: Fuzz = .{ .f = &f, .rand = rand, .body = body, .version = version, .inserted_style = inserted_style };
+    var fuzz: Fuzz = .{ .f = &f, .rand = rand, .body = body, .version = version, .subgrids = model.subgrids, .inserted_style = inserted_style };
     defer fuzz.deinit();
     if (version == 8) {
         for (&fuzz.few) |*style| style.* = fuzz.styleOfItsOwn();
@@ -4716,7 +4723,7 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
             };
         }
         f.expectWhole() catch |err| {
-            std.debug.print("fuzz round seed 0x{x}, version {d}{s}{s}, at most {d} changes between two reads\n", .{ seed, version, if (inserted_style and version < 4) " (an inserted element restyled)" else "", if (model.marks) ", told as Crane tells" else "", model.changes });
+            std.debug.print("fuzz round seed 0x{x}, version {d}{s}{s}{s}, at most {d} changes between two reads\n", .{ seed, version, if (inserted_style and version < 4) " (an inserted element restyled)" else "", if (model.marks) ", told as Crane tells" else "", if (model.subgrids) ", with subgrids" else "", model.changes });
             return err;
         };
     }
@@ -5689,6 +5696,11 @@ test "what is written before the contents of a select that the page draws has no
 test "fuzz (version 50): list boxes, with options, groups of them and anything else in them, that show another number of rows, are drop-down boxes for a while, and have labels that change (GitHub #1403)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1403);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 50, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
+}
+
+test "fuzz (version 32, with subgrids): their first row shares its line with the items beside it: every box is where the whole layout has it (GitHub #1486)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x34512);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 32, .{ .subgrids = true, .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
 test "fuzz (version 26), of few changes: what a container keeps of its items is old once something in one of them is another one (GitHub #512)" {

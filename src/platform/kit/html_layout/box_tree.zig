@@ -62,11 +62,11 @@ const std = @import("std");
 const platform = @import("platform");
 const source_mod = @import("source.zig");
 const replaced_mod = @import("replaced.zig");
+const text_metrics = @import("text_metrics.zig");
 const grid_mod = @import("grid.zig");
 const columns_mod = @import("columns.zig");
 const date_fields = replaced_mod.date_fields;
 const style_mod = @import("style.zig");
-const text_metrics = @import("text_metrics.zig");
 const moved_mod = @import("moved.zig");
 const foreign = @import("foreign.zig");
 
@@ -285,8 +285,7 @@ pub const Flags = packed struct(u16) {
 };
 
 /// What of a text a fragment of its box has, in a formatting context whose lines are put in order (line_order.zig): from the first byte to behind the
-/// last, and their level: from right to left where that is odd. (Of a text as its style has it, which is as long as its node's: `text_metrics.
-/// transformed`.) None: one that begins and ends at 0.
+/// last of what is shown for it (`text_metrics.Text`), and their level: from right to left where that is odd. None: one that begins and ends at 0.
 pub const TextRun = struct {
     first: u32 = 0,
     last: u32 = 0,
@@ -767,6 +766,9 @@ pub const Item = struct {
     /// Something in it has, or had, a percentage of its height: its contents are
     /// laid out again when that is another one (block.readsHeight).
     reads_height: bool = false,
+    /// It is a subgrid, and something in its first row stands by its first line there: the items
+    /// of the row that it is in share that line where they stand by theirs (grid.zig `lends`).
+    lends_line: bool = false,
 
     const nan = std.math.nan(f64);
 
@@ -1125,7 +1127,7 @@ pub const Tree = struct {
     /// `measure`): no layout of the document knows of any.
     control: ?ControlText = null,
     /// What its text boxes say, in the tree that a control's text is laid out in.
-    given_text: ?[]const u8 = null,
+    given_text: ?text_metrics.Text = null,
     /// Painting order (hit_test.zig), made on the first hit test after the
     /// tree's structure or a box's stacking changed; null until then.
     paint_order: ?[]Index = null,
@@ -1586,7 +1588,7 @@ pub const Tree = struct {
         const own = self.naturals.getPtr(index) orelse return null;
         const box = self.get(index);
         if (box.replaced == .select and !own.has_width) {
-            own.width = try replaced_mod.widthOfLabels(box, reader.text(box.node), reader.scratch);
+            own.width = replaced_mod.widthOfLabels(box, if (box.style.text_transform == .none) reader.text(box.node) else reader.shownText(box.node).shown);
             own.has_width = true;
             self.measured_labels += 1;
         }
@@ -2333,6 +2335,7 @@ pub const StyleStore = struct {
 
     fn destroy(allocator: Allocator, shared: *Shared) void {
         if (shared.style.step_count != 0) allocator.free(style_mod.stepsOf(&shared.style));
+        if (shared.style.fonts) |fonts| fonts.release();
         if (shared.style.grid) |grid| style_mod.freeGrid(allocator, grid);
         if (shared.style.placement) |placement| allocator.destroy(placement);
         if (shared.style.picture_count != 0) allocator.free(style_mod.picturesOf(&shared.style));
@@ -2354,6 +2357,7 @@ pub const StyleStore = struct {
         shared.style.picture_count = 0;
         shared.style.grid = null;
         shared.style.placement = null;
+        shared.style.fonts = null;
         errdefer destroy(allocator, shared);
         if (value.step_count != 0) {
             shared.style.steps = (try allocator.dupe(platform.LayoutStep, style_mod.stepsOf(value))).ptr;
@@ -2368,6 +2372,10 @@ pub const StyleStore = struct {
         if (value.picture_count != 0) {
             shared.style.pictures = (try allocator.dupe(platform.LayoutPicture, style_mod.picturesOf(value))).ptr;
             shared.style.picture_count = value.picture_count;
+        }
+        if (value.fonts) |fonts| {
+            fonts.retain();
+            shared.style.fonts = fonts;
         }
         entry.key_ptr.* = shared;
         return &shared.style;
@@ -3747,18 +3755,33 @@ pub const Builder = struct {
 /// the anonymous one that a flex container has its text in), what of that is
 /// between the pictures around it. Borrowed until the next read.
 pub fn textOf(tree: *const Tree, reader: source_mod.Reader, index: Index) []const u8 {
+    if (tree.given_text) |text| return text.own;
+    const around = boxWithText(tree, index) orelse return "";
+    const text = reader.text(tree.get(around).node);
+    if (tree.get(around).style.picture_count == 0) return text;
+    const first, const last = betweenPictures(tree, around, index);
+    // (A text that is another one since is made again with its boxes: incremental.zig `recheckGeneratedText`.)
+    return text[@min(first, text.len)..@min(last, text.len)];
+}
+
+/// ... and what is shown for it (LayoutStyle.text_transform), borrowed as that is.
+pub fn shownOf(tree: *const Tree, reader: source_mod.Reader, index: Index) text_metrics.Text {
     if (tree.given_text) |text| return text;
+    if (tree.get(index).style.text_transform == .none) return .same(textOf(tree, reader, index));
+    const around = boxWithText(tree, index) orelse return .{};
+    const text = reader.shownText(tree.get(around).node);
+    if (tree.get(around).style.picture_count == 0) return text;
+    const first, const last = betweenPictures(tree, around, index);
+    return text.part(first, last);
+}
+
+/// The box whose node has the text that box `index` has: itself, or the nearest one around it that has a node.
+fn boxWithText(tree: *const Tree, index: Index) ?Index {
     var at = index;
     while (at != none) : (at = tree.get(at).parent) {
-        const box = tree.get(at);
-        if (box.node.id == 0) continue;
-        const text = reader.text(box.node);
-        if (box.style.picture_count == 0) return text;
-        const first, const last = betweenPictures(tree, at, index);
-        // (A text that is another one since is made again with its boxes: incremental.zig `recheckGeneratedText`.)
-        return text[@min(first, text.len)..@min(last, text.len)];
+        if (tree.get(at).node.id != 0) return at;
     }
-    return "";
+    return null;
 }
 
 /// Where the text of box `index` begins and ends in what is written in box `around`, which has pictures among it.
@@ -3782,6 +3805,7 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.font_generic = parent.font_generic;
     style.font_family = parent.font_family;
     style.font_family_len = parent.font_family_len;
+    style.fonts = parent.fonts;
     style.font_italic = parent.font_italic;
     style.font_weight = parent.font_weight;
     style.font_size_adjust = parent.font_size_adjust;

@@ -1,6 +1,6 @@
 //! Where letters stand on their line. A superscript went up by a third of its own letters' size, not of those around it, and what was in it stayed on
-//! the line: a line with a footnote was too low, and the rectangle of the footnote's link was beside it. And letters stood half a pixel lower than in
-//! Chrome wherever their line was higher than they are by an odd number of pixels.
+//! the line: a line with a footnote was too low, and the rectangle of the footnote's link was beside it. And letters stand where half of the leading is
+//! above them, by the font's own heights (GitHub #1664).
 //!
 //! The rows are in sel667_raised.js, which a browser runs as it stands.
 const std = @import("std");
@@ -30,6 +30,6 @@ test "what is in a raised element is raised with it, and a superscript by the si
     try helpers.onFreshThread(raised);
 }
 
-test "the letters of a line, and those of a form control, stand on whole pixels of it, as in Chrome" {
+test "the letters of a line, and those of a form control, stand in the middle of it" {
     try helpers.onFreshThread(placed);
 }

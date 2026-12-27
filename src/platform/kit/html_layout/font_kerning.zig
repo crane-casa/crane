@@ -26,14 +26,18 @@ pub const Kerning = struct {
     ascii_ends: []const [2]u64 = &.{},
     /// The last of `firsts`.
     last: u16 = 0,
+    /// The tables are of pairs in ASCII alone; those of others this says (page_fonts.zig).
+    page: ?*@import("page_fonts.zig").PageFonts = null,
 
     /// What is added to the advance of `first` where `second` comes after it, in 1/2048 em. (Most letters begin no pair, and those that do make
     /// one with few of a word's: a text asks this between any two of its letters.)
     pub inline fn between(self: *const Kerning, first: u21, second: u21) i16 {
         if (first < 0x80) {
             const row = self.ascii[@intCast(first)];
-            if (row == 0 or second < 0x80 and !self.hasInAscii(row, @intCast(second))) return 0;
-        } else if (first > self.last) return 0;
+            if (second < 0x80) {
+                if (row == 0 or !self.hasInAscii(row, @intCast(second))) return 0;
+            } else if (self.page) |page| return page.between(first, second) else if (row == 0) return 0;
+        } else if (self.page) |page| return page.between(first, second) else if (first > self.last) return 0;
         return self.ofPair(first, second);
     }
 

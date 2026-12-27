@@ -1395,6 +1395,82 @@ test "items on one baseline, and the one of the grid itself (CSS Grid 2 11.6, CS
     });
 }
 
+test "an item that stands by its first line is on one with what does so in the first row of a subgrid beside it, which fills its area (CSS Grid 2 9, 11.6)" {
+    // (Chrome 160 and Safari 27.3's WebKit. Firefox 162 lines up the items of the two grids apart: `a` stays where it is.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "a subgrid beside it, whose border, padding and margin move its line down",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:auto auto;justify-content:start;"><div t=a style="align-self:baseline">X</div><div t=b style="display:grid;grid-template-rows:subgrid;border:3px solid;margin-top:5px;padding-top:2px"><div t=c style="align-self:baseline">X</div></div></div>
+            ,
+            .browser = "g=0,0,400,23 | a=0,10,10,10 | b=10,5,16,18 | c=13,10,10,10",
+        },
+        .{
+            .what = "the subgrid is first",
+            .page =
+            \\<div>X<div t=g style="display:inline-grid;grid-template-columns:auto auto"><div t=b style="display:grid;grid-template-rows:subgrid;padding-top:7px"><div t=c style="align-self:baseline">X</div></div><div t=a style="align-self:baseline">X</div></div></div>
+            ,
+            .browser = "g=10,0,20,17 | b=10,0,10,17 | c=10,7,10,10 | a=20,7,10,10",
+        },
+        .{
+            .what = "said of the items of both",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:auto auto;justify-content:start;align-items:baseline"><div t=a>X</div><div t=b style="display:grid;grid-template-rows:subgrid;align-items:baseline;padding-top:7px"><div t=c>X</div></div></div>
+            ,
+            .browser = "g=0,0,400,17 | a=0,7,10,10 | b=10,0,10,17 | c=10,7,10,10",
+        },
+        .{
+            .what = "nothing in it stands by its line: it does not itself, whatever is said of it",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:auto auto;justify-content:start;align-items:baseline"><div t=a>X</div><div t=b style="display:grid;grid-template-rows:subgrid;padding-top:7px"><div t=c>X</div></div></div>
+            ,
+            .browser = "g=0,0,400,17 | a=0,0,10,10 | b=10,0,10,17 | c=10,7,10,10",
+        },
+        .{
+            .what = "one of two in its first row",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:auto auto;justify-content:start;"><div t=a style="align-self:baseline">X</div><div t=b style="display:grid;grid-template-rows:subgrid;padding-top:7px;grid-template-columns:auto auto"><div t=c>X</div><div t=d style="align-self:baseline;padding-top:4px">X</div></div></div>
+            ,
+            .browser = "g=0,0,400,21 | a=0,11,10,10 | b=10,0,20,21 | c=10,7,10,14 | d=20,7,10,14",
+        },
+        .{
+            .what = "one in its second row is not in that of the first",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:auto auto;justify-content:start;grid-template-rows:20px 20px"><div t=a style="align-self:baseline">X</div><div t=b style="display:grid;grid-template-rows:subgrid;grid-row:span 2"><div style="grid-row:2;align-self:baseline;padding-top:5px">X</div></div><div t=e>X</div></div>
+            ,
+            .browser = "g=0,0,400,40 | a=0,0,10,10 | b=10,0,10,40 | e=0,20,10,20",
+        },
+        .{
+            .what = "it fills its area, whatever is said of its place",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:auto auto;justify-content:start;grid-template-rows:60px"><div t=a style="align-self:baseline">X</div><div t=b style="display:grid;grid-template-rows:subgrid;align-self:end;padding-top:7px"><div t=c style="align-self:baseline">X</div></div></div>
+            ,
+            .browser = "g=0,0,400,60 | a=0,7,10,10 | b=10,0,10,60 | c=10,7,10,10",
+        },
+        .{
+            .what = "... and of its height",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:auto auto;justify-content:start;grid-template-rows:60px"><div t=a style="align-self:baseline">X</div><div t=b style="display:grid;grid-template-rows:subgrid;height:30px;padding-top:7px"><div t=c style="align-self:baseline">X</div></div></div>
+            ,
+            .browser = "g=0,0,400,60 | a=0,7,10,10 | b=10,0,10,60 | c=10,7,10,10",
+        },
+        .{
+            .what = "a grid that is no subgrid has lines of its own",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:auto auto;justify-content:start;"><div t=a style="align-self:baseline">X</div><div t=b style="display:grid;padding-top:7px"><div t=c style="align-self:baseline">X</div></div></div>
+            ,
+            .browser = "g=0,0,400,17 | a=0,0,10,10 | b=10,0,10,17 | c=10,7,10,10",
+        },
+        .{
+            .what = "a subgrid in a subgrid",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:auto auto;justify-content:start;"><div t=a style="align-self:baseline">X</div><div t=b style="display:grid;grid-template-rows:subgrid;padding-top:7px"><div t=c style="display:grid;grid-template-rows:subgrid;padding-top:4px"><div t=d style="align-self:baseline">X</div></div></div></div>
+            ,
+            .browser = "g=0,0,400,21 | a=0,11,10,10 | b=10,0,10,21 | c=10,7,10,14 | d=10,11,10,10",
+        },
+    });
+}
+
 test "what an item is, and how large where the grid does not say (CSS Grid 2 6)" {
     try test_page.expectBrowser(&.{
         .{

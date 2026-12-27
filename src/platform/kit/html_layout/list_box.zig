@@ -42,11 +42,11 @@ pub fn heightOf(tree: *const Tree, index: Index) f64 {
     return heightOfNone(tree, index);
 }
 
-/// ... of one with no option that is displayed, or with size containment, "as if [it] were empty" (CSS Contain 2 3.2): a row is a line of its font high then, and
+/// ... of one with no option that is displayed, or with size containment, "as if [it] were empty" (CSS Contain 2 3.2): a row is a line of its font high then, in whole px, and
 /// a pixel (Chrome 160; Firefox 162 has no pixel more).
 pub fn heightOfNone(tree: *const Tree, index: Index) f64 {
     const font = text_metrics.Font.of(tree.get(index).style);
-    return rowsOf(tree, index) * (font.ascent() + font.descent() + 1);
+    return rowsOf(tree, index) * (font.wholeAscent() + font.wholeDescent() + 1);
 }
 
 fn rowsOf(tree: *const Tree, index: Index) f64 {

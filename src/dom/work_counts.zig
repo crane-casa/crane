@@ -46,6 +46,10 @@ pub const Counts = struct {
     /// Children that a `childNodes` or a `children` list came to on its way to what it was asked for, or that a place among the siblings
     /// was counted by (child_index.zig, NodeBase.index).
     children_walked: u64 = 0,
+    /// Walks over a document for the elements that have other fonts for a face that came or went (style/layout_fonts.zig `moved`), and the elements that were
+    /// told of it.
+    font_walks: u64 = 0,
+    font_tells: u64 = 0,
     /// Elements whose attributes were looked through for the language that an element has (selector_matching.zig).
     languages_read: u64 = 0,
 };

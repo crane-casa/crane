@@ -24,26 +24,10 @@ const NodeBase = @import("node_base.zig").NodeBase;
 const tree_maps = @import("tree_ordered_map.zig");
 const image_maps = @import("image_maps.zig");
 const spaces = " \t\n\r\x0c";
+const shown_text = @import("shown_text.zig");
 
 fn isSpace(byte: u8) bool {
     return std.mem.indexOfScalar(u8, spaces, byte) != null;
-}
-
-const unicode_case = @import("infra").unicode_case;
-
-/// CSS Text 3 capitalize: whether the code point at `index` starts a word -
-/// a letter or number with no word character of a letter or number before
-/// it in the same word.
-fn wordStart(points: []const u21, index: usize) bool {
-    if (!unicode_case.isLetterOrNumber(points[index])) return false;
-    var before = index;
-    while (before > 0) {
-        before -= 1;
-        const cp = points[before];
-        if (!unicode_case.isWordCharacter(cp)) return true;
-        if (unicode_case.isLetterOrNumber(cp)) return false;
-    }
-    return true;
 }
 
 /// The HTML focus algorithm is supplied by the host; DOM does not import
@@ -1060,39 +1044,24 @@ fn nextUnder(root: *NodeBase, node: *NodeBase, way: enum { into, past }) ?*NodeB
     return null;
 }
 
-/// A Text's characters with its parent element's text-transform applied:
-/// each Text maps its own code points, capitalize at each word start within
-/// it (as Blink's LayoutText and WebKit's RenderText map each Text
-/// separately; the accessibility tree's StaticText reads the same). OWNED by
-/// `allocator` (an arena's).
+/// A Text's characters as they are shown under its parent element's text-transform (dom.shown_text), as the browsers' trees have them: Blink's
+/// StaticText has the LayoutText's, WebKit's the RenderText's. OWNED by `allocator` (an arena's).
+///
+/// In the case that they are shown in, and otherwise as they are written: `full-size-kana` would make a beauty parlor of the word for a hospital, and `full-width`
+/// is a shape of the same letters (accname's comp_name_from_content.html, which Firefox 162 and Safari 27.3 answer so; Chrome 159 knows neither value).
 pub fn transformedText(allocator: Allocator, text_node: *Instance, bytes: []const u8) ![]const u8 {
-    const element = parent(text_node) orelse return try allocator.dupe(u8, bytes);
-    const computed_hold = (try style.computedStyle(element, null)) orelse return try allocator.dupe(u8, bytes);
+    const node = bridge.getNodeBase(text_node) orelse return allocator.dupe(u8, bytes);
+    const element = parent(text_node) orelse return allocator.dupe(u8, bytes);
+    const computed_hold = (try style.computedStyle(element, null)) orelse return allocator.dupe(u8, bytes);
     defer computed_hold.release();
-    const computed = computed_hold.style;
-    const case = computed.textTransform().case;
-    if (case == .none) return try allocator.dupe(u8, bytes);
-    var points: std.ArrayList(u21) = .empty;
-    defer points.deinit(allocator);
-    const view = std.unicode.Wtf8View.init(bytes) catch return try allocator.dupe(u8, bytes);
-    var it = view.iterator();
-    while (it.nextCodepoint()) |cp| try points.append(allocator, cp);
-    var out: std.ArrayList(u8) = .empty;
-    for (points.items, 0..) |cp, index| {
-        const mode: ?unicode_case.CaseMode = switch (case) {
-            .uppercase => .upper,
-            .lowercase => .lower,
-            .capitalize => if (wordStart(points.items, index)) .title else null,
-            .none => null,
-        };
-        const mapping = if (mode) |m| unicode_case.map(points.items, index, m, "") else unicode_case.Mapping.identity(cp);
-        for (mapping.points[0..mapping.len]) |mapped| {
-            var encoded: [4]u8 = undefined;
-            const length = try std.unicode.wtf8Encode(mapped, &encoded);
-            try out.appendSlice(allocator, encoded[0..length]);
-        }
-    }
-    return out.items;
+    var transform = computed_hold.style.textTransform();
+    transform.full_width = false;
+    transform.full_size_kana = false;
+    if (transform.isNone()) return allocator.dupe(u8, bytes);
+    const language = @import("selector_matching.zig").languageOf(bridge.getNodeBase(element).?);
+    var shown: shown_text.Shown = .{};
+    try shown.of(allocator, bytes, transform, language, if (transform.case == .capitalize) shown_text.wordBefore(node, shown_text.Styles{}) else .{});
+    return shown.text.items;
 }
 
 /// AccName's flattening of a computed text alternative: runs of white
