@@ -1,10 +1,10 @@
 //! Two traversals at once (GitHub #1896): a page asks for one while another is on its way, whose navigate event has been fired. To the same entry it asks for the same thing: the promises
-//! are those of the first, which nobody settled for the second, and from then on none led to that entry any more. To another entry it ends the first, as every navigation does: an
-//! intercepted one was left without an answer, and the second had the first one's entry.
+//! are those of the first, which nobody settled for the second, and from then on none led to that entry any more. From the navigate event itself, where that is still being decided, it is
+//! refused. To another entry it ends the first, as every navigation does: an intercepted one was left without an answer, and the second had the first one's entry.
 //!
 //! To another entry Chrome 160.0.8195.19 says what is here in every row, and Firefox 162.0 in all but the three where both are asked for in one task and nobody intercepts the first: the second has the first one's
 //! entry there, and the first is aborted. To the same entry all three browsers do so where both are asked for in one task. From the navigate event itself, or a microtask later, Chrome rejects the second with an
-//! InvalidStateError, Safari 27.3 with an AbortError, and Firefox never settles it: after a push the page cannot go back there any more, as it could not in Crane.
+//! InvalidStateError, as Crane does, Safari 27.3 with an AbortError, and Firefox never settles it: after a push the page cannot go back there any more, as it could not in Crane.
 const std = @import("std");
 const testing = std.testing;
 const give_up = @import("give_up");
@@ -29,7 +29,7 @@ const script =
     \\  const own = firsts[first](key); if (when === 'beside it') ask(); for (let i = 0; i < 300 && (!second || second[1] === 'pending' || own?.[1] === 'pending'); i++) await turn(); for (let i = 0; i < 6; i++) await turn();
     \\  navigation.onnavigate = navigation.oncurrententrychange = null; const said = [place(b), 'the second ' + second?.join(' '), own ? 'the first ' + own.join(' ') : null, events === 1 ? 'one event' : events + ' events'], back = watch(navigation.back()); for (let i = 0; i < 30 && back[0] === 'pending'; i++) await turn();
     \\  return [...said, back[0] === 'pending' ? 'stands' : 'goes back'].filter(x => x).join(', '); };
-    \\const wants = (where, first, when, then, takes) => { let at, second, own = null, events = 'one event'; if (where === 'same') { at = then === 'a push' ? '#P 2/3' : '#B 1/3'; own = second = then === 'a push' ? '#B AbortError' : '#B #B'; }
+    \\const wants = (where, first, when, then, takes) => { let at, second, own = null, events = 'one event'; if (where === 'same') { at = then === 'a push' ? '#P 2/3' : '#B 1/3'; own = second = then === 'a push' ? '#B AbortError' : '#B #B'; if (when === 'in its event' || when === 'a microtask later') second = 'InvalidStateError InvalidStateError'; }
     \\  else { at = '#A 0/3'; second = '#A #A'; events = '2 events'; own = takes === 'handler' ? '#B AbortError' : takes === 'precommit' && when !== 'behind it' ? 'AbortError AbortError' : '#B #B'; } return [at, 'the second ' + second, first === 'history.back()' ? null : 'the first ' + own, events, 'goes back'].filter(x => x).join(', '); };
     \\const table = []; for (const takes of ['', 'handler', 'precommit']) for (const first in firsts) for (const when of ['beside it', 'in its event', 'a microtask later', 'a task later', 'behind it']) for (const then of ['', 'a push']) for (const where of ['same', 'other']) {
     \\  // What comes a task later may come behind the push, and then it is the only one; and behind the first there is no other to its entry.

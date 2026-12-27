@@ -749,9 +749,16 @@ fn traverseToKey(instance: *runtime.Instance, key: []const u8, info: runtime.JSV
     // STATED DEVIATION ([ruling train-184]; docs/deviations.md; GitHub #1896): so it does when a traversal to that entry is on its way whose navigate event has been fired: this call asks for what that one does.
     // By the letter a second traversal is appended, which finds its entry the active one and settles nothing (12.3, "that previous traversal will have dealt with apiMethodTracker already": but
     // that one had looked for its tracker as it fired its event). The promises then never settle, and step 6 gives them to every later traversal to the entry, which goes nowhere. Chrome 160
-    // rejects them with an InvalidStateError, or fulfils them where the call came a task later; in Firefox 162 they never settle. A call before the event has the promises of the traversal in
-    // every browser, and one after it means the same.
+    // fulfils them; in Firefox 162 they never settle. A call before the event has the promises of the traversal in every browser, and one after it means the same.
+    //
+    // From the event itself, where it is still being decided whether the page goes there, the call is refused with an InvalidStateError, as in Chrome 160 (in Safari 27.3 with an AbortError; in
+    // Firefox 162 it never settles): navigate-history-traversal-during-onnavigate-should-reject.html of the web platform tests has it rejected.
     if (traversalOnItsWay(internal, scope, destination)) |record| {
+        if (record.dispatching) {
+            const refused = try addUpcomingTraverseTracker(instance, internal, tracker_key, info);
+            queueTraversalCheck(instance, scope.window, refused, .on_its_way);
+            return derivedResult(instance, internal, refused);
+        }
         const tracker = internal.ongoing_tracker orelse made: {
             // It was asked for by history.back(), or the user: nobody had promises of it.
             const made = try newTracker(instance, internal, .undefined);
@@ -866,6 +873,9 @@ const TraversalCheckKind = enum {
     /// Step 12.6: the traversal was "initiator-disallowed" - a
     /// SecurityError.
     initiator_disallowed,
+    /// It was asked for from the navigate event of a traversal to the same
+    /// entry (`traverseToKey`) - an InvalidStateError.
+    on_its_way,
 };
 
 const ActiveTargetCheck = struct {
@@ -896,7 +906,8 @@ const ActiveTargetCheck = struct {
             return;
         }
         _ = key;
-        const reason = engine.createDOMException(self.navigation.ctx, "InvalidStateError", "The traversal's destination is already the current entry.") catch {
+        const why = if (self.kind == .on_its_way) "A traversal to that entry is on its way." else "The traversal's destination is already the current entry.";
+        const reason = engine.createDOMException(self.navigation.ctx, "InvalidStateError", why) catch {
             cleanUp(internal, self.tracker);
             return;
         };
