@@ -460,6 +460,22 @@ test "a client's word for a permission is every page's, in whichever process, an
     try tabs[1].expect(fixture.client, "new Promise((r) => { const look = () => Notification.permission === 'denied' ? r('denied') : setTimeout(look, 1); look(); })", "denied");
 }
 
+test "a page in a process of its own is told where it is, by a client's grant that it never asked about" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{.{ "/", "page", "" }});
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const tab = try Tab.open(fixture.client, allocator);
+    defer tab.deinit();
+    var buffer: [128]u8 = undefined;
+    (try send(fixture.client, "Browser.grantPermissions", try std.fmt.bufPrint(&buffer, "{{\"origin\":\"http://127.0.0.1:{d}\",\"permissions\":[\"geolocation\"]}}", .{site.listener.port()}), "")).deinit();
+    try tab.navigateIn(fixture.client, site, "/");
+    (try send(fixture.client, "Emulation.setGeolocationOverride", "{\"latitude\":10,\"longitude\":20,\"accuracy\":0}", tab.session)).deinit();
+    try tab.expect(fixture.client, loaded ++ "new Promise((r) => navigator.geolocation.getCurrentPosition((p) => r(`${p.coords.latitude} ${p.coords.longitude}`), (e) => r(e.message))))", "10 20");
+}
+
 test "pages in two processes have one Cache Storage, and what one holds goes with it" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const allocator = testing.allocator;
