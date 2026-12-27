@@ -324,7 +324,7 @@ const RendererProcess = struct {
     /// its number there. OWNED.
     fn linkOf(self: *RendererProcess, line: Line, session_id: []const u8, is_local: bool) Allocator.Error!*outbound.SessionLink {
         const link: *outbound.SessionLink = try .create(self.allocator, self.nobody, session_id);
-        link.away = .{ .context = self, .line = line, .say = say, .say_paused = sayPaused, .cookies_of = askCookies, .hears_network = hearNetwork };
+        link.away = .{ .context = self, .line = line, .say = say, .say_paused = sayPaused, .cookies_of = askCookies, .hears_network = hearNetwork, .hold = sayCommits };
         link.is_local = is_local;
         return link;
     }
@@ -530,6 +530,12 @@ const RendererProcess = struct {
         self.tell(.{ .paused = .{ .line = line, .message = message, .url = waiting.url, .cookies = waiting.cookies.? } });
     }
 
+    /// SessionLink.Away.hold.
+    fn sayCommits(context: *anyopaque, line: Line, holds: bool) void {
+        const self: *RendererProcess = @ptrCast(@alignCast(context));
+        self.tell(.{ .commits = .{ .line = line, .holds = holds } });
+    }
+
     /// SessionLink.away's.
     fn hearNetwork(context: *anyopaque, line: Line, hears: bool) void {
         const self: *RendererProcess = @ptrCast(@alignCast(context));
@@ -568,8 +574,11 @@ const RendererProcess = struct {
             },
             .navigated => |e| {
                 defer side.allocator.free(e.url);
-                // (What its links have to wait for is in the browser's process, and so is that wait.)
-                defer BrowserSide.letGo(side.allocator, e.held);
+                // What they wait for (`sayCommits`) is over as the browser's devtools thread has heard this.
+                defer {
+                    for (e.held) |link| link.release();
+                    side.allocator.free(e.held);
+                }
                 // Its script may run on for good in this very turn.
                 if (side.browser) |b| tellTabs(self, b);
                 self.tell(.{ .navigated = .{ .navigable = e.navigable, .url = e.url, .cross_document = e.cross_document, .page = e.page } });

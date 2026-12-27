@@ -198,6 +198,9 @@ pub const RemoteRenderer = struct {
     held: std.AutoArrayHashMapUnmanaged(TabId, held_tab.Held) = .empty,
     /// The cookies of the requests that clients hold.
     told_cookies: @import("paused_cookies.zig").Told = .{},
+    /// The links that wait for the news of a page that has just come (`holdForWorkers`), each with a
+    /// reference. The channel's thread's.
+    committing: std.ArrayListUnmanaged(*outbound.SessionLink) = .empty,
 
     const Waiting = struct {
         /// A reference.
@@ -281,6 +284,8 @@ pub const RemoteRenderer = struct {
             self.answers = false;
         }
         self.relays.destroy();
+        _ = self.goOn();
+        self.committing.clearAndFree(self.allocator);
         // Its end of the channel is closed, and all that it said was heard. As a rule it is dead; one
         // that is not - it said what is no message, it does not read - is ended now.
         self.kill();
@@ -750,7 +755,10 @@ pub const RemoteRenderer = struct {
             },
             .navigated => |e| {
                 const url = try self.allocator.dupe(u8, e.url);
-                self.post(.{ .navigated = .{ .navigable = e.navigable, .url = url, .cross_document = e.cross_document, .page = e.page, .held = if (e.page != null) self.holdForWorkers(e.navigable) else &.{} } });
+                self.post(.{ .navigated = .{ .navigable = e.navigable, .url = url, .cross_document = e.cross_document, .page = e.page, .held = if (e.page != null) self.committing.toOwnedSlice(self.allocator) catch self.goOn() else &.{} } });
+            },
+            .commits => |c| if (c.holds) try self.holdForWorkers(c.line) else {
+                _ = self.goOn();
             },
             .title_changed => |e| self.post(.{ .title_changed = .{ .tab = e.tab, .title = try self.allocator.dupe(u8, e.title) } }),
             .run_if_waiting => |e| self.post(.{ .run_if_waiting = .{ .tab = e.tab, .session_id = e.session_id } }),
@@ -795,25 +803,25 @@ pub const RemoteRenderer = struct {
         }
     }
 
-    /// The links of the sessions on `tab` that have sessions on its workers, held until the devtools thread has
-    /// heard which page came: it says first that those have ended (BrowserSide.holdForWorkers). OWNED.
-    fn holdForWorkers(self: *RemoteRenderer, tab: TabId) []*outbound.SessionLink {
-        var links: std.ArrayListUnmanaged(*outbound.SessionLink) = .empty;
-        lock(&self.lines_lock);
-        defer unlock(&self.lines_lock);
-        for (self.lines.values()) |waiting| {
-            if (waiting.tab != tab or !waiting.link.has_workers.load(.acquire)) continue;
-            links.append(self.allocator, waiting.link) catch break;
-            waiting.link.retain().hold();
+    /// `line`'s tab shows another page: its link is held, if its session has sessions on workers, until the
+    /// devtools thread has heard which one it is (BrowserSide.holdForWorkers).
+    fn holdForWorkers(self: *RemoteRenderer, line: Line) Allocator.Error!void {
+        try self.committing.ensureUnusedCapacity(self.allocator, 1);
+        const link = self.linkOf(line, false) orelse return;
+        // (A page that says it twice is none of ours.)
+        if (!link.has_workers.load(.acquire) or std.mem.indexOfScalar(*outbound.SessionLink, self.committing.items, link) != null) return link.release();
+        link.hold();
+        self.committing.appendAssumeCapacity(link);
+    }
+
+    /// Those links wait for nothing any more. None: what an event has of them then.
+    fn goOn(self: *RemoteRenderer) []*outbound.SessionLink {
+        for (self.committing.items) |link| {
+            link.letGo();
+            link.release();
         }
-        return links.toOwnedSlice(self.allocator) catch {
-            for (links.items) |link| {
-                link.letGo();
-                link.release();
-            }
-            links.deinit(self.allocator);
-            return &.{};
-        };
+        self.committing.clearRetainingCapacity();
+        return &.{};
     }
 
     /// The history of `tab` as a client lists it, in `arena`: what its page has said, which is never
