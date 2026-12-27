@@ -250,6 +250,7 @@ pub const SystemRoots = struct {
     read: *const fn (arena: std.mem.Allocator) error{OutOfMemory}![]const Listed,
     /// Held by who reads, for as long as it takes: all others need what is read.
     mutex: std.Io.Mutex = .init,
+    // page-allocator: an arena's backing, in whole chunks, once for the process and never given back
     arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator),
     /// Written once, under `mutex`.
     kept: []const Listed = &.{},
