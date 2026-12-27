@@ -78,18 +78,24 @@ fn windowChange(parameters: std.json.Value) ?browser_mod.viewport.WindowChange {
         .null => return change,
         else => return null,
     };
-    inline for (.{ "width", "height", "x", "y" }, 0..) |name, i| if (given.get(name)) |value| {
-        const number: f64 = switch (value) {
-            .integer => |n| @floatFromInt(n),
-            .float => |n| n,
-            .null => continue,
-            else => return null,
-        };
+    inline for (.{ "width", "height", "x", "y" }, 0..) |name, i| {
         const least: f64 = if (i < 2) 0 else -(1 << 31);
-        if (!(number >= least and number <= (1 << 31) - 1)) return null;
-        @field(change, name) = std.math.lossyCast(i32, number);
-    };
+        if (!wholeNumber(given.get(name) orelse .null, least, &@field(change, name))) return null;
+    }
     return change;
+}
+
+/// False for a value that is neither null nor a number from `least` on that a window can have.
+fn wholeNumber(value: std.json.Value, least: f64, out: *?i32) bool {
+    const number: f64 = switch (value) {
+        .integer => |n| @floatFromInt(n),
+        .float => |n| n,
+        .null => return true,
+        else => return false,
+    };
+    if (!(number >= least and number <= (1 << 31) - 1)) return false;
+    out.* = std.math.lossyCast(i32, number);
+    return true;
 }
 
 // ============================================================================
