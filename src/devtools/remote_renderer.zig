@@ -46,6 +46,8 @@ const PageSession = @import("page_session.zig").PageSession;
 const WorkerSession = @import("worker_session.zig").WorkerSession;
 const worker_relay = @import("worker_relay.zig");
 const worker_fetch_observer = @import("worker_fetch_observer.zig");
+const fetch_interception = @import("fetch_interception.zig");
+const fetch_domain = @import("domains/fetch.zig");
 const WorkerRelay = worker_relay.WorkerRelay;
 const page_domains = @import("domains/page_domains.zig");
 const held_tab = @import("held_tab.zig");
@@ -105,6 +107,8 @@ pub const Started = struct {
     channel: *ipc.Channel,
     /// What its Browser is made with, as it crossed. OWNED.
     settings: []u8,
+    /// The first of its ids (`messages.firstIdOf`).
+    first_id: u64,
 
     /// `process` (Program.startProcess) is to make its Browser with `settings`; its ids begin at
     /// `first_id` (`messages.firstIdOf`). Where this fails it has been ended.
@@ -113,7 +117,7 @@ pub const Started = struct {
             Program.endProcess(process);
             return err;
         };
-        var self: Started = .{ .process = process.id, .channel = channel, .settings = &.{} };
+        var self: Started = .{ .process = process.id, .channel = channel, .settings = &.{}, .first_id = first_id };
         errdefer self.end(allocator);
         self.settings = try ipc.wire.encode(allocator, messages.Settings, settings);
         // (One that has gone already is no error: who gives it to a renderer hears of it.)
@@ -176,6 +180,11 @@ pub const RemoteRenderer = struct {
     lines_lock: std.Io.Mutex = .init,
     lines: std.AutoArrayHashMapUnmanaged(Line, Waiting) = .empty,
     last_line: Line = 0,
+    /// The first of the ids that its process gives.
+    first_id: u64,
+    /// The sessions of the browser's own target that hold its requests, and the line of each (`holdFor`).
+    /// The devtools thread's.
+    holders: std.AutoArrayHashMapUnmanaged(*const anyopaque, Line) = .empty,
     /// Its workers that have not ended, by its own numbers for them, each a reference. The
     /// channel's thread's.
     workers: std.AutoArrayHashMapUnmanaged(u64, *WorkerRelay) = .empty,
@@ -200,6 +209,9 @@ pub const RemoteRenderer = struct {
         worker: u64 = 0,
         /// Its Network domain is enabled.
         hears_network: bool = false,
+        /// A session of the browser's own target, by a link of its own, on which the answers are awaited
+        /// that its process owes it.
+        holds: enum { no, yes, no_more } = .no,
         /// What the page's process has said of the session's domains since it attached there.
         /// OWNED.
         kept: page_domains.Kept = .{},
@@ -207,6 +219,13 @@ pub const RemoteRenderer = struct {
         fn letGo(self: Waiting, allocator: Allocator) void {
             var kept = self.kept;
             kept.deinit(allocator);
+            if (self.holds != .no) {
+                // The requests that it decided on went with their page.
+                var left: std.ArrayListUnmanaged(i64) = .empty;
+                defer left.deinit(allocator);
+                self.link.takeExpected(allocator, &left) catch {};
+                for (left.items) |id| dispatch.sendError(self.link, id, @backingInt(dispatch.Code.invalid_params), fetch_interception.invalid_id, null);
+            }
             self.link.release();
         }
     };
@@ -228,7 +247,7 @@ pub const RemoteRenderer = struct {
         }
         profile.retain();
         errdefer profile.release();
-        self.* = .{ .allocator = allocator, .side = side.retain(), .token = side.own_token, .process = started.process, .channel = channel, .profile = profile, .relays = relays };
+        self.* = .{ .allocator = allocator, .side = side.retain(), .token = side.own_token, .process = started.process, .first_id = started.first_id, .channel = channel, .profile = profile, .relays = relays };
         errdefer side.release();
         // (Its reference is made with the thread, below.)
         relays.network.watcher = .{ .context = self, .sent = NetworkTold.sent, .answered = NetworkTold.answered, .release = NetworkTold.release };
@@ -408,6 +427,7 @@ pub const RemoteRenderer = struct {
         for (self.held.values()) |*held| held.deinit(self.allocator);
         self.held.deinit(self.allocator);
         self.markers.deinit(self.allocator);
+        self.holders.deinit(self.allocator);
         self.told_cookies.deinit(self.allocator);
         self.workers.deinit(self.allocator);
         self.channel.release();
@@ -482,6 +502,7 @@ pub const RemoteRenderer = struct {
         invariant.assert(self.lines.count() == 0 and self.markers.count() == 0, @src());
         std.mem.swap(@TypeOf(self.lines), &self.lines, &gone.lines);
         std.mem.swap(@TypeOf(self.markers), &self.markers, &gone.markers);
+        std.mem.swap(@TypeOf(self.holders), &self.holders, &gone.holders);
         self.last_line = gone.last_line;
         // (One that takes none of it goes too, and is heard of.)
         for (said.items) |bytes| {
@@ -493,11 +514,11 @@ pub const RemoteRenderer = struct {
         return true;
     }
 
-    fn addLine(self: *RemoteRenderer, link: *outbound.SessionLink, whose: struct { once: bool = false, tab: TabId = 0, worker: u64 = 0 }) Allocator.Error!Line {
+    fn addLine(self: *RemoteRenderer, link: *outbound.SessionLink, whose: struct { once: bool = false, tab: TabId = 0, worker: u64 = 0, holds: bool = false }) Allocator.Error!Line {
         lock(&self.lines_lock);
         defer unlock(&self.lines_lock);
         self.last_line += 1;
-        try self.lines.put(self.allocator, self.last_line, .{ .link = link.retain(), .once = whose.once, .tab = whose.tab, .worker = whose.worker });
+        try self.lines.put(self.allocator, self.last_line, .{ .link = link.retain(), .once = whose.once, .tab = whose.tab, .worker = whose.worker, .holds = if (whose.holds) .yes else .no });
         return self.last_line;
     }
 
@@ -586,6 +607,55 @@ pub const RemoteRenderer = struct {
         session.release();
     }
 
+    /// `session`, one of the browser's own target, holds of its requests what `held` says from here on: of
+    /// none, none. `its` is that session's link.
+    pub fn holdFor(self: *RemoteRenderer, session: *const anyopaque, its: *outbound.SessionLink, held: fetch_domain.Kept) void {
+        const line = self.holders.get(session) orelse new: {
+            if (held.patterns == null) return;
+            break :new self.addHolder(session, its) catch return;
+        };
+        if (held.patterns == null) {
+            _ = self.holders.swapRemove(session);
+            lock(&self.lines_lock);
+            defer unlock(&self.lines_lock);
+            // What is owed to it comes still (`ToBrowser.holds_none`), and no event.
+            if (self.lines.getPtr(line)) |waiting| waiting.holds = .no_more;
+        }
+        self.tell(.{ .hold_for = .{ .line = line, .session_id = its.sessionId(), .is_local = its.is_local, .held = held } }) catch {};
+    }
+
+    fn addHolder(self: *RemoteRenderer, session: *const anyopaque, its: *outbound.SessionLink) Allocator.Error!Line {
+        try self.holders.ensureUnusedCapacity(self.allocator, 1);
+        const own: *outbound.SessionLink = try .create(self.allocator, its.outbound, its.sessionId());
+        defer own.release();
+        own.is_local = its.is_local;
+        own.tracks = true;
+        const line = try self.addLine(own, .{ .holds = true });
+        self.holders.putAssumeCapacity(session, line);
+        return line;
+    }
+
+    /// Whether `id` is one that its process gave.
+    pub fn gave(self: *const RemoteRenderer, id: u64) bool {
+        return id >= self.first_id and id - self.first_id < messages.own_ids;
+    }
+
+    /// `session`'s command `id` is about a request that it held here, and is answered there. False: it holds none
+    /// here, or the process has gone.
+    pub fn decideFor(self: *RemoteRenderer, session: *const anyopaque, id: i64, raw: []const u8) bool {
+        const line = self.holders.get(session) orelse return false;
+        const link = self.linkOf(line, true) orelse return false;
+        defer link.release();
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        _ = link.expect(id);
+        self.tell(.{ .decide_for = .{ .line = line, .raw = self.told_cookies.untell(self.allocator, arena.allocator(), raw) } }) catch {
+            link.answered(id);
+            return false;
+        };
+        return true;
+    }
+
     /// The page's process is to answer `reply`, by what this says of it. The reply stays the
     /// caller's: it lets go of it once the question is said, or answers it itself and
     /// forgets this (`forgetAnswer`).
@@ -665,7 +735,7 @@ pub const RemoteRenderer = struct {
                 defer unlock(&self.lines_lock);
                 // Its session may have gone here.
                 const waiting = self.lines.getPtr(k.line) orelse return;
-                if (waiting.once or waiting.worker != 0) return error.Malformed;
+                if (waiting.once or waiting.worker != 0 or waiting.holds != .no) return error.Malformed;
                 _ = try waiting.kept.put(self.allocator, k.state.domain, k.state.bytes);
             },
             .history => |h| {
@@ -690,6 +760,15 @@ pub const RemoteRenderer = struct {
             },
             .log => |l| self.post(.{ .log = .{ .tab = l.tab, .text = try self.allocator.dupe(u8, l.text) } }),
             .paused => |*its| try self.passPaused(arena_state.allocator(), its),
+            .holds_none => |line| {
+                {
+                    lock(&self.lines_lock);
+                    defer unlock(&self.lines_lock);
+                    const waiting = self.lines.getPtr(line) orelse return;
+                    if (waiting.holds != .no_more) return error.Malformed;
+                }
+                self.dropLine(line);
+            },
             .cookies_of => |asked| try self.answerCookies(arena_state.allocator(), asked),
             .worker_created => |w| try self.workerCreated(w),
             .worker_started => |w| {
@@ -865,7 +944,7 @@ pub const RemoteRenderer = struct {
     /// Network.getCookies for the page and its frames, whose URLs only its process knows:
     /// answered here, where the cookies are.
     fn answerCookies(self: *RemoteRenderer, arena: Allocator, asked: anytype) ipc.wire.Error!void {
-        const link = self.linkOf(asked.line) orelse return;
+        const link = self.linkOf(asked.line, true) orelse return;
         const reply: dispatch.Reply(N.getCookies) = .{ .link = link, .id = asked.command };
         const jar = self.profile.scope.existing(cookiestore.CookieJar) orelse return reply.fail(.internal_error, "Internal error");
         const found = cookies.forUrls(arena, jar, asked.urls, asked.top_level_url) catch return reply.fail(.internal_error, "Out of memory");
@@ -882,12 +961,13 @@ pub const RemoteRenderer = struct {
         self.side.sink.post(self.side.sink.context, self.side, event);
     }
 
-    /// Whose line `line` is: a reference. Null: its session has gone here, and what it still
-    /// said there comes to nobody.
-    fn linkOf(self: *RemoteRenderer, line: Line) ?*outbound.SessionLink {
+    /// Whose line `line` is, for an answer to it or for an event: a reference. Null: its session has gone
+    /// here, or holds nothing any more, and what it still said there comes to nobody.
+    fn linkOf(self: *RemoteRenderer, line: Line, answers: bool) ?*outbound.SessionLink {
         lock(&self.lines_lock);
         defer unlock(&self.lines_lock);
         const waiting = self.lines.get(line) orelse return null;
+        if (waiting.holds == .no_more and !answers) return null;
         if (waiting.once) _ = self.lines.swapRemove(line) else _ = waiting.link.retain();
         return waiting.link;
     }
@@ -904,7 +984,7 @@ pub const RemoteRenderer = struct {
 
     /// One message of a session goes to its client.
     fn pass(self: *RemoteRenderer, line: Line, text: []const u8) ipc.wire.Error!void {
-        const link = self.linkOf(line) orelse return;
+        const link = self.linkOf(line, outbound.SessionLink.responseId(text) != null) orelse return;
         defer link.release();
         link.send(try link.allocator.dupe(u8, text));
     }

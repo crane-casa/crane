@@ -22,6 +22,7 @@ pub const TabId = host_bridge.TabId;
 const WorkerDoor = @import("worker_relay.zig").WorkerDoor;
 const WorkerKind = @import("html").worker_inspection.Kind;
 const page_domains = @import("domains/page_domains.zig");
+const fetch_domain = @import("domains/fetch.zig");
 const held_tab = @import("held_tab.zig");
 const joint_history = @import("html").navigation.joint_history;
 const Download = @import("html").navigation.download_events.Change;
@@ -179,6 +180,13 @@ pub const ToPage = union(enum) {
     /// `at_once`: a request that the session held is decided, on the thread that reads.
     worker_message: struct { line: Line, at_once: bool, raw: []const u8 },
     detach_worker: Line,
+
+    /// What a session of the browser's own target holds of the requests of every page (Fetch.enable
+    /// there); of none, it holds nothing any more, and says so (`ToBrowser.holds_none`).
+    hold_for: struct { line: Line, session_id: []const u8, is_local: bool, held: fetch_domain.Kept },
+    /// That session's word about a request that it held here (`raw`, as it came), answered on the thread that reads.
+    decide_for: struct { line: Line, raw: []const u8 },
+
     /// No client keeps the worker from its script any more.
     release_worker: u64,
     /// A client ended it (Target.closeTarget).
@@ -239,6 +247,8 @@ pub const ToBrowser = union(enum) {
     /// Network.getCookies, `line`'s command `command`, is for these URLs, of a page of that
     /// one: the browser answers it.
     cookies_of: struct { line: Line, command: i64, urls: []const []const u8, top_level_url: ?[]const u8 },
+    /// `line` holds nothing here any more, and all that it asked is answered.
+    holds_none: Line,
     /// `line`'s Network domain is enabled, or no more: the browser says the two events of what goes over
     /// the network, whose headers the page's process has not whole.
     hears_network: struct { line: Line, hears: bool },

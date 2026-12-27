@@ -132,6 +132,9 @@ const RendererProcess = struct {
     sessions: std.AutoArrayHashMapUnmanaged(Line, *PageSession) = .empty,
     /// The same of its workers' sessions, each a reference.
     worker_sessions: std.AutoArrayHashMapUnmanaged(Line, *WorkerSession) = .empty,
+    /// The links of the sessions of the browser's own target that hold the page's requests: `fetches` knows each
+    /// by its link.
+    holders: std.AutoArrayHashMapUnmanaged(Line, *outbound.SessionLink) = .empty,
     /// The workers that the browser knows of, by the number that it has for each
     /// (WorkerRelay.id), each a reference. Any thread, under `workers_lock`.
     workers: std.AutoArrayHashMapUnmanaged(u64, *WorkerRelay) = .empty,
@@ -150,6 +153,8 @@ const RendererProcess = struct {
         self.sessions.deinit(self.allocator);
         for (self.worker_sessions.values()) |half| half.release();
         self.worker_sessions.deinit(self.allocator);
+        for (self.holders.values()) |link| link.release();
+        self.holders.deinit(self.allocator);
         if (self.door) |door| {
             door.close();
             door.release();
@@ -285,6 +290,14 @@ const RendererProcess = struct {
                 worker_fetch_observer.disable(half.value);
                 worker_session.DetachTask.post(half.value);
             },
+            .hold_for => |h| try self.holdFor(side, h.line, h.session_id, h.is_local, &h.held),
+            .decide_for => |d| if (self.holders.get(d.line)) |link| {
+                const arena = arena_state.allocator();
+                const command = try commandOf(d.raw, arena) orelse return;
+                const holds: fetch_interception.BrowserHolds = .{ .list = self.fetches.?, .doors = &.{self.door.?}, .sides = &.{side}, .session = link };
+                var one: targets.Session = .{ .id = .{ .text = link.id_buffer }, .implicit = link.sessionId().len == 0, .kind = .browser, .connection_id = 0, .link = link, .holds = &holds, .server = self };
+                dispatch.dispatch(AtOnce, &one, arena, &command);
+            },
             .release_worker => |worker| if (self.workerOf(worker)) |relay| {
                 defer relay.release();
                 relay.releaseHold();
@@ -342,6 +355,24 @@ const RendererProcess = struct {
         var target: targets.Target = .{ .id = session.target_id, .type = .page, .context = &context, .tab = session.tab, .url = &.{}, .title = &.{}, .window_id = 0 };
         var half: targets.Session = .{ .id = .{ .text = session.link.id_buffer }, .implicit = false, .kind = .page, .connection_id = 0, .link = session.link, .target = &target, .page = session, .server = self };
         dispatch.dispatch(AtOnce, &half, arena, &command);
+    }
+
+    /// The session of the browser's own target that is `line` holds what `held` says of the page's requests.
+    fn holdFor(self: *RendererProcess, side: *BrowserSide, line: Line, session_id: []const u8, is_local: bool, held: *const @import("domains/fetch.zig").Kept) ipc.wire.Error!void {
+        if (session_id.len > 32) return error.Malformed;
+        const given = held.patterns orelse {
+            const link = (self.holders.fetchSwapRemove(line) orelse return error.Malformed).value;
+            defer link.release();
+            fetch_interception.disableBrowser(self.fetches.?, &.{self.door.?}, &.{side}, link);
+            return self.tell(.{ .holds_none = line });
+        };
+        const link = self.holders.get(line) orelse new: {
+            try self.holders.ensureUnusedCapacity(self.allocator, 1);
+            const link = try self.linkOf(line, session_id, is_local);
+            self.holders.putAssumeCapacity(line, link);
+            break :new link;
+        };
+        fetch_interception.enableBrowser(self.fetches.?, link, link, self.allocator, try @import("domains/fetch.zig").copyPatterns(self.allocator, given), held.handle_auth);
     }
 
     /// Null: it is none, which the browser's process has seen already.

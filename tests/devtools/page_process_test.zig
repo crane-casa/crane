@@ -488,6 +488,33 @@ test "a client that holds the requests of pages in two processes knows them apar
         (try send(client, "Fetch.continueRequest", try std.fmt.bufPrint(&buffer, "{{\"requestId\":\"{s}\"}}", .{name}), "")).deinit();
     }
     for ([_]Tab{ one, two }, [_][]const u8{ "one", "two" }) |tab, text| try tab.expect(client, loaded ++ "document.body.textContent)", text);
+
+    // A page that comes later, in a process that did not run yet, is held too, and has the client's answer.
+    const three = try Tab.open(client, allocator);
+    defer three.deinit();
+    const go = try std.fmt.allocPrint(allocator, "{{\"url\":\"http://127.0.0.1:{d}/one\"}}", .{site.listener.port()});
+    defer allocator.free(go);
+    var command: [256]u8 = undefined;
+    try client.sendText(try three.commandText(&command, 9003, "Page.navigate", go));
+    const third = try client.waitEvent("Fetch.requestPaused");
+    defer third.deinit();
+    (try send(client, "Fetch.fulfillRequest", try std.fmt.bufPrint(&buffer, "{{\"requestId\":\"{s}\",\"responseCode\":200,\"responseHeaders\":[{{\"name\":\"Content-Type\",\"value\":\"text/html\"}}],\"body\":\"bWFkZQ==\"}}", .{cdp.stringAt(third.value, "params.requestId").?}), "")).deinit();
+    try three.expect(client, loaded ++ "document.body.textContent)", "made");
+
+    // One whose page has gone with its process is no request any more, and who asks for it hears that.
+    try client.sendText(try three.commandText(&command, 9004, "Page.navigate", go));
+    const gone = try client.waitEvent("Fetch.requestPaused");
+    defer gone.deinit();
+    platform.killPageProcess(try processOf(fixture.server, three.target));
+    (try client.waitEventOn("Inspector.targetCrashed", three.session)).deinit();
+    const refused = try client.call("Fetch.continueRequest", try std.fmt.bufPrint(&buffer, "{{\"requestId\":\"{s}\"}}", .{cdp.stringAt(gone.value, "params.requestId").?}), "");
+    defer refused.deinit();
+    try testing.expectEqualStrings("Invalid InterceptionId.", cdp.stringAt(refused.value, "error.message") orelse "");
+
+    // And no page is held once the client holds nothing.
+    (try send(client, "Fetch.disable", "{}", "")).deinit();
+    try one.navigateIn(client, site, "/two");
+    try one.expect(client, loaded ++ "document.body.textContent)", "two");
 }
 
 test "a page in a process of its own is told where it is, by a client's grant that it never asked about" {

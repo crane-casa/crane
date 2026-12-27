@@ -402,6 +402,9 @@ pub const Session = struct {
     /// ends with it, and whether it hears of downloads. Devtools thread; OWNED.
     download_contexts: std.ArrayListUnmanaged(ids.Token) = .empty,
     download_events: bool = false,
+    /// Of a session of the browser target, in a page's process (renderer_process.zig): where it holds
+    /// requests there. BORROWED for the command.
+    holds: ?*const @import("fetch_interception.zig").BrowserHolds = null,
     /// The server this session belongs to (for handlers).
     server: *anyopaque,
 
