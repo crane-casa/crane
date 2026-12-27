@@ -226,6 +226,29 @@ test "two pages of a site in two processes have one localStorage, and hear each 
     try one.expect(fixture.client, loaded ++ "Object.entries(localStorage).join())", "c,later");
 }
 
+test "a BroadcastChannel reaches a page in another process, after what was stored before it" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{.{ "/", "page", "" }});
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const one: Tab = try .open(fixture.client, allocator);
+    defer one.deinit();
+    const two: Tab = try .open(fixture.client, allocator);
+    defer two.deinit();
+    try testing.expect(try processOf(fixture.server, one.target) != try processOf(fixture.server, two.target));
+    for ([_]Tab{ one, two }) |tab| {
+        try tab.navigateIn(fixture.client, site, "/");
+        try tab.expect(fixture.client, loaded ++ "(globalThis.news = new BroadcastChannel('news'), globalThis.heard = new Promise((r) => { news.onmessage = r; }), 'open'))", "open");
+    }
+    try one.expect(fixture.client, "(localStorage.edition = '7', news.postMessage({ at: new Date(0), cover: new Blob(['ink'], { type: 'image/x' }) }), 'said')", "said");
+    try two.expect(fixture.client, "heard.then(async (e) => [e.origin === origin, e.data.at.getTime(), e.data.cover.type, await e.data.cover.text(), localStorage.edition].join())", "true,0,image/x,ink,7");
+    // The other way, from a worker of the page.
+    try two.expect(fixture.client, "(new Worker(URL.createObjectURL(new Blob([\"new BroadcastChannel('news').postMessage('from a worker')\"]))), 'started')", "started");
+    try one.expect(fixture.client, "heard.then((e) => e.data)", "from a worker");
+}
+
 test "a client's word for a permission is every page's, in whichever process, and a page's own answer too" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const allocator = testing.allocator;
