@@ -63,6 +63,7 @@
 
 const std = @import("std");
 const infra = @import("infra");
+const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 
 pub const State = enum { open, closed, errored };
@@ -352,6 +353,13 @@ pub const BodyPipe = struct {
         if (self.state != .open or self.buffered.capacity != 0 or room.capacity > most_room) return infra.bytes.freePayload(self.allocator, room.allocatedSlice());
         self.buffered = room;
         self.buffered.items.len = 0;
+    }
+
+    /// `bytes`, this pipe's `allocator`'s, are what has arrived so far: a body that had been here, whose source has pushed nothing.
+    pub fn begin(self: *BodyPipe, bytes: std.ArrayListUnmanaged(u8)) void {
+        invariant.assert(self.buffered.capacity == 0 and self.received == 0, @src());
+        self.buffered = bytes;
+        self.received = bytes.items.len;
     }
 
     /// Whether there is anything to take.

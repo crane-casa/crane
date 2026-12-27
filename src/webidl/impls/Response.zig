@@ -584,6 +584,7 @@ const body_kind = fetch_body.Owner.Kind{
     .package = packageSteps,
     .rejection = abortReason,
     .made = errorWithAbortReason,
+    .gives_bytes = true,
 };
 
 /// This Response as the Body mixin's steps see it.

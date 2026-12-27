@@ -286,6 +286,8 @@ pub const Owner = struct {
         rejection: ?*const fn (instance: *runtime.Instance, realm: js.Realm) ?js.Value = null,
         /// Told of a stream just made for the body.
         made: ?*const fn (instance: *runtime.Instance, stream: *runtime.Instance) void = null,
+        /// The bytes of its body are its stream's once that is made, as those are that still arrive: nobody sends them again, as a Request's may be.
+        gives_bytes: bool = false,
     };
 };
 
@@ -319,7 +321,9 @@ fn bodyStreamReading(o: Owner, mode: blob_bytes.ReadMode) !?*runtime.Instance {
                 return err;
             };
             // A body a method read whole has nothing left for a stream.
-            if (!body.isUsed()) source.push(body.data.items);
+            if (!body.isUsed()) {
+                if (o.kind.gives_bytes) p.begin(body.giveBytes()) else source.push(body.data.items);
+            }
             source.finish();
             break :pipe_blk p;
         };
@@ -378,8 +382,9 @@ pub fn takeBackStream(o: Owner) !void {
     o.stream.* = null;
 }
 
-/// What a made stream's source had of `body`. A body of bytes still has them,
-/// and a file-backed one its source; a closed stream's body had nothing left.
+/// What a made stream's source had of `body`. A Request's body of bytes still
+/// has them, and a file-backed one its source; a closed stream's body had
+/// nothing left.
 fn takeBackPipe(body: *fetch.internal.Body, source: ?srd.Source) void {
     const s = source orelse return;
     if (s.vtable != &PipeStream.vtable) return;
@@ -389,6 +394,8 @@ fn takeBackPipe(body: *fetch.internal.Body, source: ?srd.Source) void {
     pipe_stream.pipe = null;
     pipe.consumer = null;
     body.pipe = pipe;
+    // One that had been bytes (`Kind.gives_bytes`), or has all of them by now, is bytes.
+    if (pipe.state == .closed) body.settlePipe() catch {};
 }
 
 /// Fetch §5.3 textStream().
