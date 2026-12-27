@@ -16,10 +16,14 @@
 //!   indexes, key generators, the version) is kept in memory, as Chromium
 //!   keeps IndexedDBDatabaseMetadata.
 //! - An IndexedDB transaction is a `Transaction` here: a read snapshot of
-//!   the store taken when it starts, and a WRITE BATCH of its own changes
+//!   the store taken at its first read, and a WRITE BATCH of its own changes
 //!   that its reads see over the snapshot (LevelDBTransaction: a tree of
 //!   changes over a snapshot, read through a TransactionIterator that merges
-//!   the two). Its commit writes the batch in one short store transaction,
+//!   the two). The snapshot ends as the commit begins, or - while the store's
+//!   log waits for its readers - after each read, to be taken again at the
+//!   next (`Transaction.rest`): the scheduler keeps every other writer away
+//!   from the object stores of a transaction for as long as it runs, so both
+//!   show it the same. Its commit writes the batch in one short store transaction,
 //!   one commit at a time; its abort drops the batch. The IndexedDB
 //!   scheduler (server.zig) never runs two transactions that write the same
 //!   object store at once, so batches applied in commit order are
@@ -468,6 +472,15 @@ pub const BackingStore = struct {
     /// at Browser.init, before any realm). Null - no profile directory, or no
     /// Browser - commits are written on the committing thread.
     sequence: ?*sequence_mod.StorageSequence = null,
+    /// The store's log has grown large, and transactions that read hold it
+    /// (platform.compactStore): each lets go of its snapshot after every
+    /// read, until the log was emptied (GitHub #1902).
+    log_waits: std.atomic.Value(bool) = .init(false),
+    /// Another look at a log that waits, on the sequence, for when a
+    /// transaction has let go of its snapshot; `log_asked` while it is
+    /// queued.
+    log_job: sequence_mod.Job = .{ .run = lookAtLog, .drop = dropLookAtLog },
+    log_asked: std.atomic.Value(bool) = .init(false),
 
     /// The store of `browser`, its database counter read.
     pub fn init(allocator: Allocator, browser: *platform.BrowserPlatform) Error!BackingStore {
@@ -494,15 +507,46 @@ pub const BackingStore = struct {
         return platform.openStore(self.browser, platform.Str.from(store_name), .{});
     }
 
-    /// A transaction over a snapshot taken now.
+    /// A transaction, whose snapshot is taken at its first read.
     pub fn begin(self: *BackingStore) platform.StoreError!*Transaction {
         const store = try self.open();
         errdefer platform.closeStore(store);
-        const snapshot = try platform.beginTransaction(store, .read);
-        errdefer platform.abortTransaction(snapshot);
         const transaction = try self.allocator.create(Transaction);
-        transaction.* = .{ .backing = self, .store = store, .snapshot = snapshot };
+        transaction.* = .{ .backing = self, .store = store };
         return transaction;
+    }
+
+    /// Behind a commit, on its thread: the store's log is emptied if it has
+    /// grown large. Where somebody reads from it, every transaction hears
+    /// so, and their reads that run now are waited for, a tenth of a second
+    /// at most; one that holds its snapshot for longer ends it at its next
+    /// read or with itself, and asks for another look (`askForLog`).
+    fn emptyLog(self: *BackingStore, store: *platform.Store) void {
+        if (platform.compactStore(self.browser, store, .now)) return self.log_waits.store(false, .release);
+        if (self.log_waits.swap(true, .acq_rel)) return;
+        if (platform.compactStore(self.browser, store, .wait)) self.log_waits.store(false, .release);
+    }
+
+    /// A transaction has let go of its snapshot while the log waits. Its
+    /// agent's thread.
+    fn askForLog(self: *BackingStore) void {
+        const sequence = self.sequence orelse return;
+        if (!self.log_asked.swap(true, .acq_rel)) sequence.post(&self.log_job);
+    }
+
+    /// On the storage sequence, where every commit is written.
+    fn lookAtLog(job: *sequence_mod.Job) void {
+        const self: *BackingStore = @alignCast(@fieldParentPtr("log_job", job));
+        self.log_asked.store(false, .release);
+        if (!self.log_waits.load(.acquire)) return;
+        const store = self.open() catch return;
+        defer platform.closeStore(store);
+        if (platform.compactStore(self.browser, store, .wait)) self.log_waits.store(false, .release);
+    }
+
+    fn dropLookAtLog(job: *sequence_mod.Job) void {
+        const self: *BackingStore = @alignCast(@fieldParentPtr("log_job", job));
+        self.log_asked.store(false, .release);
     }
 
     /// Write `changes` - each key's value, or null for its deletion - in one
@@ -530,6 +574,7 @@ pub const BackingStore = struct {
             if (counter_was_dirty) self.counter_dirty.store(true, .release);
             return err;
         };
+        self.emptyLog(store);
     }
 
     fn writeAll(self: *BackingStore, writer: *platform.StoreTransaction, ranges: []const OwnedRange, changes: []const Change, counter: bool) platform.StoreError!void {
@@ -779,7 +824,12 @@ pub const Bounds = struct {
 pub const Transaction = struct {
     backing: *BackingStore,
     store: *platform.Store,
-    snapshot: *platform.StoreTransaction,
+    /// Taken at the first read (`view`), and ended as the commit begins:
+    /// nothing is read after that, and what the commit writes is copied from
+    /// the store's log at once only if nobody reads from it (GitHub #1902).
+    snapshot: ?*platform.StoreTransaction = null,
+    /// How many walks read from it (`iterate`), beside which a read may come.
+    walks: u32 = 0,
     /// The changes, sorted by key (a value, or null: deleted). OWNED.
     changes: std.ArrayListUnmanaged(Change) = .empty,
     /// Range deletions, in the order made: a snapshot key inside one is
@@ -819,9 +869,29 @@ pub const Transaction = struct {
         self.changes.deinit(allocator);
         self.ranges.deinit(allocator);
         for (&self.scratch) |*slot_buffer| slot_buffer.deinit(allocator);
-        platform.abortTransaction(self.snapshot);
+        self.rest();
+        self.endSnapshot();
         platform.closeStore(self.store);
         allocator.destroy(self);
+    }
+
+    /// The snapshot, for a read.
+    pub fn view(self: *Transaction) platform.StoreError!*platform.StoreTransaction {
+        if (self.snapshot == null) self.snapshot = try platform.beginTransaction(self.store, .read);
+        return self.snapshot.?;
+    }
+
+    fn endSnapshot(self: *Transaction) void {
+        if (self.snapshot) |snapshot| platform.abortTransaction(snapshot);
+        self.snapshot = null;
+    }
+
+    /// A read is over: the snapshot goes too while the store's log waits for
+    /// its readers.
+    fn rest(self: *Transaction) void {
+        if (self.walks > 0 or !self.backing.log_waits.load(.acquire)) return;
+        self.endSnapshot();
+        self.backing.askForLog();
     }
 
     fn dropChanges(self: *Transaction) void {
@@ -847,6 +917,7 @@ pub const Transaction = struct {
     /// Write the changes (LevelDBTransaction::Commit). On failure nothing
     /// was written and the changes are kept for an abort.
     pub fn commit(self: *Transaction) platform.StoreError!void {
+        self.endSnapshot();
         try self.backing.apply(self.ranges.items, self.changes.items, self.revoked);
         self.dropChanges();
     }
@@ -864,11 +935,11 @@ pub const Transaction = struct {
     /// The changes, moved into a job for the Browser's storage sequence (the
     /// backing store has one), to be handed over with `CommitJob.post`:
     /// `notify` is told once it was written (null: the caller waits), and
-    /// `hold` is held until then. The snapshot stays the transaction's.
-    /// Takes `notify` whatever happens. The job's waiter reference is the
+    /// `hold` is held until then. The snapshot ends. Takes `notify` whatever happens. The job's waiter reference is the
     /// caller's.
     pub fn prepareCommit(self: *Transaction, notify: ?server_mod.Endpoint, hold: ?CommitJob.Hold) Allocator.Error!*CommitJob {
         invariant.assert(self.backing.sequence != null, @src());
+        self.endSnapshot();
         const job = self.backing.allocator.create(CommitJob) catch |err| {
             if (notify) |endpoint| {
                 var owned = endpoint;
@@ -953,7 +1024,8 @@ pub const Transaction = struct {
             return try allocator.dupe(u8, value);
         }
         if (self.hidden(key)) return null;
-        return platform.storeGet(self.snapshot, allocator, platform.Bytes.from(key));
+        defer self.rest();
+        return platform.storeGet(try self.view(), allocator, platform.Bytes.from(key));
     }
 
     /// Whether the transaction sees `key`.
@@ -975,7 +1047,8 @@ pub const Transaction = struct {
     /// Walk the merged view over `bounds` in `direction`. Close it before
     /// the transaction changes.
     pub fn iterate(self: *Transaction, bounds: Bounds, direction: Direction) platform.StoreError!Iterator {
-        const cursor = try platform.openCursor(self.snapshot, bounds.platformRange(), if (direction == .forward) .forward else .reverse);
+        const cursor = try platform.openCursor(try self.view(), bounds.platformRange(), if (direction == .forward) .forward else .reverse);
+        self.walks += 1;
         var iterator: Iterator = .{ .transaction = self, .bounds = bounds, .direction = direction, .cursor = cursor };
         iterator.change_at = iterator.firstChange();
         return iterator;
@@ -998,6 +1071,8 @@ pub const Transaction = struct {
         pub fn close(self: *Iterator) void {
             self.dropHeld();
             platform.closeCursor(self.cursor);
+            self.transaction.walks -= 1;
+            self.transaction.rest();
         }
 
         fn dropHeld(self: *Iterator) void {
