@@ -26,9 +26,11 @@ fn widths() !void {
         \\  ['uppercase', 'ελλάδα μάιος ή', 'el'], ['uppercase', 'ελλάδα μάιος ή', ''], ['uppercase', 'istanbul ılık', 'tr'], ['lowercase', 'ISPARTA İZMİR', 'tr'], ['lowercase', 'Ì Į́ J́ Ĩ', 'lt'],
         \\  ['capitalize', "“quoted” (word) don't été à", 'fr'], ['capitalize', 'ijsland', 'nl'], ['capitalize', 'd<span>on</span>\'t <span>w</span>ait b c<br>d <span>é</span>t<span>é</span>', ''], ['uppercase full-width', 'aß', '']];
         \\for (const [how, html, lang] of texts) { const is = wide(html, how, lang ?? ''), shown = box.innerText, want = wide(shown.replace(/\n/g, '<br>'), 'none', ''); if (Math.abs(is - want) > 0.05 || shown === html) off.push(`${how} ${lang ?? ''} ${html}: ${is.toFixed(2)}, and "${shown}" is ${want.toFixed(2)}`); }
-        // Each letter of the alphabets that have two cases, by JavaScript's tables. (The two of them are Unicode's.)
+        // Each letter of the alphabets that have two cases, by JavaScript's tables. (The two of them are Unicode's.) All stand in one page, each as wide as it is by itself: with a page
+        // for each of them this took 38 s with the thread checker (GitHub #1894).
+        \\const each = (letters, how) => { box.style.textTransform = how; box.lang = ''; box.innerHTML = letters.map(c => `<p style="margin: 0; width: max-content">${c}</p>`).join(''); return [...box.children].map(e => e.getBoundingClientRect().width); };
         \\const letters = []; for (const [a, b] of [[0xC0, 0x24F], [0x250, 0x2AF], [0x370, 0x52F], [0x531, 0x587], [0x1E00, 0x1FFF], [0xFB00, 0xFB17]]) for (let i = a; i <= b; i++) letters.push(String.fromCodePoint(i));
-        \\for (const [how, to] of [['uppercase', 'toUpperCase'], ['lowercase', 'toLowerCase']]) for (const c of letters) { const shown = c[to](); if (shown === c) continue; const is = wide(c, how, ''), want = wide(shown, 'none', ''); if (Math.abs(is - want) > 0.05) off.push(`${how} ${c}: ${is}, and ${shown} is ${want}`); }
+        \\for (const [how, to] of [['uppercase', 'toUpperCase'], ['lowercase', 'toLowerCase']]) { const some = letters.filter(c => c[to]() !== c), shown = some.map(c => c[to]()), is = each(some, how), want = each(shown, 'none'); if (some.length < 500) off.push(`${some.length} letters`); some.forEach((c, i) => { if (Math.abs(is[i] - want[i]) > 0.05) off.push(`${how} ${c}: ${is[i]}, and ${shown[i]} is ${want[i]}`); }); }
         \\return off.length ? off.length + ' off: ' + off.slice(0, 12).join('; ') : 'ok'; })()
     );
 }
