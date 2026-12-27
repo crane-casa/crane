@@ -238,7 +238,7 @@ pub const Server = struct {
     cancelled_tabs: std.ArrayList(CancelledTab) = .empty,
     /// The downloads of every context's pages (domains/downloads.zig).
     downloads: downloads_domain.State = .{},
-    /// Page.navigate's waits on its tab's running script (`watchNavigate`).
+    /// The navigations' waits on their tabs' running scripts (`watchNavigate`).
     navigate_watches: std.ArrayList(NavigateWatch) = .empty,
     /// Aborts asked for a tab, renewed while undecided (`watchAbort`).
     abort_watches: std.ArrayList(AbortWatch) = .empty,
@@ -643,8 +643,8 @@ pub const Server = struct {
     /// with too.
     pub const navigate_hang_ms: i64 = host_bridge.navigate_hang_ms;
 
-    /// Devtools thread: Page.navigate on `target`'s tab is on its way. A
-    /// marker goes ahead of it to the Browser's thread; if the marker has
+    /// Devtools thread: a navigation of `target`'s tab (`startsNavigation`)
+    /// is on its way. A marker goes ahead of it to the Browser's thread; if the marker has
     /// not run by `navigate_hang_ms`, the thread is held, and the tab's
     /// running script - if it is the one - is stopped
     /// (host_bridge.abortTabScript).
@@ -2246,11 +2246,12 @@ pub const Server = struct {
             if (session.target) |t| self.watchAbort(t.context, t.tab);
             return dispatch.dispatch(RuntimeDevtoolsHandlers, session, arena, &command);
         }
-        // Page.navigate: a script of the tab's that holds the Browser's
-        // thread past `navigate_hang_ms` is stopped, or the navigation would
-        // wait behind it for good - every tab shares that thread
-        // (`watchNavigate`; GH #130).
-        if (session.kind == .page and std.mem.eql(u8, command.method, protocol.Page.navigate.method)) {
+        // Page.navigate, a reload, a history step: a script of the tab's that
+        // holds the Browser's thread past `navigate_hang_ms` is stopped, or
+        // the navigation would wait behind it for good - every tab shares
+        // that thread (`watchNavigate`; GH #130; GitHub #1897 for the last
+        // two: a page that asks its user without end is never past it).
+        if (session.kind == .page and startsNavigation(command.method)) {
             if (session.target) |t| if (t.pending == null) self.watchNavigate(t);
         }
         // A page session's message: to its Browser's thread - or, its tab
@@ -3826,7 +3827,7 @@ const CancelledTab = struct {
     tab: host_bridge.TabId,
 };
 
-/// A Page.navigate's wait on its tab's running script (Server.watchNavigate).
+/// A navigation's wait on its tab's running script (Server.watchNavigate).
 /// An abort asked for `tab`, renewed every `Server.abort_renew_ms` from
 /// `next_ms` while it is pending, `left` times more.
 const AbortWatch = struct {
@@ -3844,7 +3845,7 @@ const NavigateWatch = struct {
     marker: *NavigateMarker,
 };
 
-/// What goes ahead of a Page.navigate to the Browser's thread: run there,
+/// What goes ahead of a navigation to the Browser's thread: run there,
 /// the navigation is not held behind a script. Two references - the
 /// watch's and the posted marker's - the last release frees it, on either
 /// thread.

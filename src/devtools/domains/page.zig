@@ -157,7 +157,7 @@ fn onHostEvent(context: *anyopaque, event: *const @import("browser").host_events
 /// ([ruling cmds1-42], GitHub #1686). Chrome 160 says true in every case, and a
 /// page of its headless mode does stand still.
 fn dialogOpening(session: *PageSession, opening: *const @import("browser").host_events.DialogOpening) void {
-    if (!state(session).enabled or opening.tab != session.tab) return;
+    if (!state(session).enabled or opening.tab != session.tab or isUnheard(session)) return;
     const frame_id = session.frameId(opening.navigable);
     session.emit(P.javascriptDialogOpening, .{
         .url = opening.url,
@@ -182,9 +182,16 @@ fn isHeardByAnother(session: *PageSession) bool {
     return false;
 }
 
+/// Whether the dialog is one that opened while a client was taking its tab elsewhere, and is answered already
+/// (browser_side.zig `Departures`).
+fn isUnheard(session: *PageSession) bool {
+    const side = session.side orelse return false;
+    return side.dialog_unheard;
+}
+
 /// The dialog closed, whoever answered: Page.javascriptDialogClosed.
 fn dialogClosed(session: *PageSession, closed: *const @import("browser").host_events.DialogClosed) void {
-    if (!state(session).enabled or closed.tab != session.tab) return;
+    if (!state(session).enabled or closed.tab != session.tab or isUnheard(session)) return;
     const frame_id = session.frameId(closed.navigable);
     session.emit(P.javascriptDialogClosed, .{
         .frameId = frame_id.slice(),
