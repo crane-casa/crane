@@ -73,7 +73,11 @@ pub const Programs = struct {
         if (self.least) |bytes| analysis.addArg(b.fmt("--least={d}", .{bytes}));
         _ = analysis.addDepFileOutputArg2("inputs.d", .{ .prefix = "--inputs=" });
         const files = b.allocator.alloc(LazyPath, self.parts) catch @panic("OOM");
-        for (files, 0..) |*file, i| file.* = analysis.addOutputFileArg2(b.fmt("part{d}.bc", .{i}), .{ .prefix = "--part=" });
+        const sums = b.allocator.alloc(LazyPath, self.parts) catch @panic("OOM");
+        for (files, sums, 0..) |*file, *sum, i| {
+            file.* = analysis.addOutputFileArg2(b.fmt("part{d}.bc", .{i}), .{ .prefix = "--part=" });
+            sum.* = analysis.addOutputFileArg2(b.fmt("part{d}.sum", .{i}), .{ .prefix = "--sum=" });
+        }
         const common = self.sharedBelow(root);
         if (common) |shared| {
             analysis.addFileArg2(shared.text, .{ .prefix = "--shared=" });
@@ -93,13 +97,16 @@ pub const Programs = struct {
         link.link_libc = if (linked.c) true else null;
         link.link_libcpp = if (linked.cpp) true else null;
         const objects = b.allocator.alloc(LazyPath, files.len) catch @panic("OOM");
-        for (files, objects, 1..) |file, *object, number| {
+        for (files, sums, objects, 1..) |file, sum, *object, number| {
             const llvm = b.addRunArtifact(self.tool);
             llvm.setName(b.fmt("LLVM {s}, part {d} of {d}", .{ said, number, files.len }));
             llvm.step.max_rss = self.llvm_memory;
             llvm.addArg("object");
             llvm.addDirectoryArg2(.{ .relative = .{ .base = .local_cache, .sub_path = "llvm-parts" } }, .{ .prefix = "--kept=" });
-            llvm.addFileArg2(file, .{ .prefix = "--part=" });
+            // The build reads what is an input to know whether it is another one. The sum says it.
+            llvm.addFileArg2(sum, .{ .prefix = "--sum=" });
+            llvm.addDirectoryArg2(file.dirname(), .{ .prefix = "--in=" });
+            llvm.addArg(b.fmt("--part=part{d}.bc", .{number - 1}));
             object.* = llvm.addOutputFileArg2(b.fmt("{s}-{d}.o", .{ program.name, number }), .{ .prefix = "--out=" });
             link.addObjectFile(object.*);
             llvm.addArg("--");
