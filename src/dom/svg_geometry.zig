@@ -37,6 +37,7 @@ const layout_source = @import("layout_source.zig");
 const path_length = @import("path_length.zig");
 const path_overlap = @import("path_overlap.zig");
 const platform = @import("platform");
+const shown_text = @import("shown_text.zig");
 const style_engine = @import("style/engine.zig");
 const svg_fragments = @import("svg_fragments.zig");
 const svg_lengths = @import("svg_lengths.zig");
@@ -94,7 +95,7 @@ pub fn outlineLeaves(allocator: Allocator, commands: []const canvas_path.Command
     return around.isBeforeEnd(p) and try canvas_path.contains(allocator, commands, p, rule);
 }
 
-/// Of a clip path alone: nobody measures its letters, and a text in it clips all away. APPROXIMATION.
+/// Of a clip path alone, for an element of HTML: nobody measures its letters, and a text in it clips all away. APPROXIMATION (GitHub #1715).
 const no_page: Host = .{ .measureText = &measuresNothing };
 
 fn measuresNothing(_: *runtime.Instance, _: *const platform.LayoutStyle, _: []const u8, _: []f64) ?platform.TextMeasure {
@@ -2859,12 +2860,12 @@ const TextCollector = struct {
         if (text.len == 0) return;
         const advances = try allocator.alloc(f64, text.len);
         defer allocator.free(advances);
-        var asked = layout_source.textStyle(style);
+        var asked = layout_source.textStyle(self.drawing.svg, style);
         const scale = try self.scaleOf(style);
         asked.font_size *= scale;
         asked.letter_spacing *= scale;
         asked.word_spacing *= scale;
-        const measured = self.drawing.host.measureText(self.drawing.svg.instance(), &asked, text, advances) orelse {
+        const measured = (try self.measure(level.node, style, &asked, text, advances)) orelse {
             self.hangs = false;
             return;
         };
@@ -2908,9 +2909,36 @@ const TextCollector = struct {
         }
     }
 
-    /// How much larger than in its own coordinates the text is on the page. Its letters are measured as large as they are there: a renderer has
-    /// whole pixels for the height of a font (Blink's LayoutSVGInlineText::ComputeNewScaledFontForStyle, WebKit's RenderSVGInlineText the
-    /// same; Gecko's SVGTextFrame keeps the size between 8 and 200). 1 with `text-rendering: geometricPrecision`, and in a box that a
+    /// platform.measureText of what `text`, in `element`, shows under `text-transform`: `advances` is for the bytes of `text` itself.
+    fn measure(self: *TextCollector, element: *NodeBase, style: *const ComputedStyle, asked: *const platform.LayoutStyle, text: []const u8, advances: []f64) Error!?platform.TextMeasure {
+        const svg = self.drawing.svg.instance();
+        const transform = style.textTransform();
+        if (transform.isNone()) return self.drawing.host.measureText(svg, asked, text, advances);
+        const allocator = self.drawing.allocator;
+        var shown: shown_text.Shown = .{};
+        defer shown.deinit(allocator);
+        // (Each Text begins a word: APPROXIMATION.)
+        try shown.of(allocator, text, transform, @import("selector_matching.zig").languageOf(element), .{});
+        const starts = shown.starts.items;
+        const theirs = try allocator.alloc(f64, shown.text.items.len);
+        defer allocator.free(theirs);
+        const measured = self.drawing.host.measureText(svg, asked, shown.text.items, theirs) orelse return null;
+        // A letter is as wide as all that is shown for it. One that shows nothing belongs to the one before it (platform.measureText: NaN).
+        @memset(advances, std.math.nan(f64));
+        var at: usize = 0;
+        while (at < text.len) {
+            const next = @min(text.len, at + (std.unicode.utf8ByteSequenceLength(text[at]) catch 1));
+            for (if (starts.len == 0) theirs[at..next] else theirs[starts[at]..starts[next]]) |width| if (!std.math.isNan(width)) {
+                advances[at] = width + if (std.math.isNan(advances[at])) 0 else advances[at];
+            };
+            at = next;
+        }
+        return measured;
+    }
+
+    /// How much larger than in its own coordinates the text is on the page. Its letters are measured as large as they are there, for a renderer may
+    /// have them in whole pixels (Blink's LayoutSVGInlineText::ComputeNewScaledFontForStyle, WebKit's RenderSVGInlineText the same; Gecko's
+    /// SVGTextFrame keeps the size between 8 and 200). 1 with `text-rendering: geometricPrecision`, and in a box that a
     /// transform turns around: that has no place on the page yet.
     fn scaleOf(self: *TextCollector, style: *const ComputedStyle) Error!f64 {
         if (self.drawing.finding or style.keyword(.text_rendering) == .geometricprecision) return 1;
@@ -2970,7 +2998,7 @@ const TextCollector = struct {
             .length => |length| length.value,
             // `normal`: as high as the font is, without the gap that it wants between two lines.
             else => {
-                const asked = layout_source.textStyle(style);
+                const asked = layout_source.textStyle(self.drawing.svg, style);
                 const measured = self.drawing.host.measureText(self.drawing.svg.instance(), &asked, "", &.{}) orelse return 0;
                 return measured.ascent + measured.descent;
             },

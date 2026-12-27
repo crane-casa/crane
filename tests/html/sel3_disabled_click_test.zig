@@ -1,4 +1,5 @@
-//! HTML option disabledness suppresses trusted clicks, not dispatchEvent.
+//! HTML option disabledness suppresses trusted clicks, not dispatchEvent. An enabled option of a disabled select hears its own click, and
+//! nothing above it does (Chrome 160, Firefox 162 and WebKit 27.2, in a list box; GitHub #1721).
 const std = @import("std");
 const interfaces = @import("interfaces");
 const runtime = @import("runtime");
@@ -30,8 +31,8 @@ fn disabledClicks() !void {
         \\const enabled = document.createElement('option');
         \\enabled.id = 'enabled'; disabledSelect.append(enabled);
         \\document.body.append(disabledSelect);
-        \\for (const option of [direct, grouped, wrapped, enabled]) {
-        \\  option.addEventListener('click', event => clicks.push(event.isTrusted));
+        \\for (const option of [direct, grouped, wrapped, enabled, disabledSelect]) {
+        \\  option.addEventListener('click', event => clicks.push(event.isTrusted ? event.currentTarget.id : false));
         \\}
     );
     const document = page.browser.current_context.?.document_instance.?;
@@ -42,16 +43,17 @@ fn disabledClicks() !void {
         input.pointerDown(&pointer, 0, .{});
         input.pointerUp(&pointer, 0, .{});
     }
-    const count = try page.evaluate("clicks.length");
-    defer std.testing.allocator.free(count);
-    try std.testing.expectEqualStrings("0", count);
+    const heard = try page.evaluate("clicks.splice(0).join(' ')");
+    defer std.testing.allocator.free(heard);
+    try std.testing.expectEqualStrings("enabled", heard);
     try page.run(
         \\for (const id of ['direct', 'grouped', 'wrapped', 'enabled']) {
         \\  const option = document.getElementById(id);
         \\  option.dispatchEvent(new MouseEvent('click'));
         \\  option.click();
         \\}
-        \\if (clicks.length !== 8 || clicks.some(Boolean)) throw new Error('synthetic dispatch was suppressed');
+        \\// (click() goes on to the select from the last one.)
+        \\if (clicks.length !== 9 || clicks.some(Boolean)) throw new Error('synthetic dispatch was suppressed');
     );
 }
 

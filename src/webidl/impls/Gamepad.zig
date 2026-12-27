@@ -105,7 +105,7 @@ pub fn get_hapticActuators(instance: *runtime.Instance) anyerror!runtime.JSValue
     return error.NotImplemented;
 }
 
-/// Getter for pose
+// not yet: #276
 pub fn get_pose(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

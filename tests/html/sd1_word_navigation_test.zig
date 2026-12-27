@@ -7,27 +7,26 @@ fn probeCases() !void {
     const page = try helpers.Page.open();
     defer page.close();
     try page.run(
-        \\// Forward uses Crane's existing next-word-start convention. The
-        \\// probe used macOS word ends; backward needs no adjustment.
+        \\// Forwards to the end of a word, backwards to its beginning, as in Chrome, Firefox and Safari (GitHub #1719).
         \\const cases = [
-        \\  ['héllo wörld end',0,'forward',6], // word end5 -> next start6
+        \\  ['héllo wörld end',0,'forward',5], // unanimous
         \\  ['héllo wörld end',11,'backward',6], // unanimous
-        \\  ['😀😀 ab end',0,'forward',5], // next word-like start; existing sf2
-        \\  ['😀😀 ab end',1,'forward',5], // mid-pair; existing sf2
+        \\  ['😀😀 ab end',0,'forward',4], // a run of symbols
+        \\  ['😀😀 ab end',1,'forward',4], // mid-pair
         \\  ['😀😀 ab end',3,'backward',0], // Chrome/Safari symbol run
         \\  ['😀😀 ab end',7,'backward',5], // unanimous
         \\  ['ab 😀😀 end',4,'backward',3], // Chrome/Firefox symbol run
-        \\  ['ab 😀😀 end',6,'forward',8], // next start8, macOS next end11
-        \\  ["can't go",0,'forward',6], // Chrome/Safari keep apostrophe; start6
-        \\  ["can't go",5,'forward',6], // next start6, macOS next end8
+        \\  ['ab 😀😀 end',6,'forward',11], // mid-pair: from behind it
+        \\  ["can't go",0,'forward',5], // Chrome/Safari keep apostrophe
+        \\  ["can't go",5,'forward',8], // unanimous
         \\  ["can't go",8,'backward',6], // unanimous
-        \\  ['hello,world',0,'forward',6], // next start6, C/S word end5
+        \\  ['hello,world',0,'forward',5], // Chrome/Safari
         \\  ['hello,world',6,'backward',0], // Firefox/Safari skip punctuation
         \\  ['희진DJ',0,'forward',2], // unanimous adjacent script boundary
         \\  ['희진DJ',4,'backward',2], // unanimous
         \\  ['DJ희진',0,'forward',2], // unanimous
         \\  ['DJ희진',4,'backward',2], // unanimous
-        \\  ['ab 😀😀 end',0,'forward',3] // existing symbol run may be the next word
+        \\  ['ab 😀😀 end',0,'forward',2] // unanimous
         \\];
         \\globalThis.sd1WordFailures = [];
         \\for (const [text, offset, direction, expected] of cases) {
@@ -46,7 +45,7 @@ fn probeCases() !void {
     try std.testing.expectEqualStrings("[]", failures);
 }
 
-test "sd1 seventeen word probe cases and symbol-run entry retain the next-start convention and UTF16 offsets" {
+test "sd1 eighteen word probe cases stop at the ends of words and of symbol runs, by UTF16 offsets" {
     try helpers.onFreshThread(probeCases);
 }
 
@@ -141,19 +140,18 @@ fn unicodeSpaceCases() !void {
         \\// Row129 Q30/RULING.md, Chrome156/Firefox158/Safari27,
         \\// 2026-10-27: NBSP is skipped, NNBSP belongs to the word,
         \\// and EM/IDEOGRAPHIC spaces are their own stops (C/F).
-        \\// Forward uses Q15's next-start convention, not macOS word ends.
         \\const cases = [];
         \\for (const [label, space, expected] of [
-        \\  ['NBSP','\u00a0',[3,3,0,3]],
+        \\  ['NBSP','\u00a0',[2,5,0,3]],
         \\  ['EM SPACE','\u2003',[2,3,2,3]],
-        \\  ['NARROW NBSP','\u202f',[6,6,0,0]],
+        \\  ['NARROW NBSP','\u202f',[5,5,0,0]],
         \\  ['IDEOGRAPHIC SPACE','\u3000',[2,3,2,3]]
         \\]) {
         \\  const starts=[[0,'forward'],[2,'forward'],[3,'backward'],[5,'backward']];
         \\  for(let i=0;i<starts.length;i++)
         \\    cases.push([label,'ab'+space+'cd end',...starts[i],expected[i]]);
         \\}
-        \\cases.push(['emoji NBSP forward','😀\u00a0😀 ab',0,'forward',3]);
+        \\cases.push(['emoji NBSP forward','😀\u00a0😀 ab',0,'forward',2]);
         \\cases.push(['emoji NBSP backward','😀\u00a0😀 ab',3,'backward',0]);
         \\globalThis.sd1SpaceFailures=[];
         \\for(const [label,value,offset,direction,expected] of cases) {
@@ -179,7 +177,7 @@ fn utf16RegressionCases() !void {
     const page = try helpers.Page.open();
     defer page.close();
     try page.run(
-        \\// Native replay of the unchanged 74-case sf2 WPT control.
+        \\// Native replay of the 74-case sf2 WPT control.
         \\globalThis.sd1Utf16Cases=0;
         \\globalThis.sd1Utf16Failures=[];
         \\function assert_equals(actual,expected,message) {
@@ -241,19 +239,19 @@ fn utf16RegressionCases() !void {
         \\}
         \\
         \\test(() => {
-        \\  // Code units, not bytes: "héllo " is six code units and seven bytes.
-        \\  assert_array_equals(move("héllo wörld end", 0, "move", "forward"), [6, 6]);
+        \\  // Code units, not bytes: "héllo" is five code units and six bytes.
+        \\  assert_array_equals(move("héllo wörld end", 0, "move", "forward"), [5, 5]);
         \\  assert_array_equals(move("héllo wörld end", 11, "move", "backward"), [6, 6]);
-        \\  assert_array_equals(move("\u{1F600}\u{1F600} ab end", 0, "move", "forward"), [5, 5]);
+        \\  assert_array_equals(move("\u{1F600}\u{1F600} ab end", 0, "move", "forward"), [4, 4]);
         \\  assert_array_equals(move("\u{1F600}\u{1F600} ab end", 7, "move", "backward"), [5, 5]);
         \\}, "word moves count UTF-16 code units");
         \\
         \\test(() => {
         \\  // An offset between the two halves of a surrogate pair is inside a word.
-        \\  assert_array_equals(move("\u{1F600}\u{1F600} ab end", 1, "move", "forward"), [5, 5]);
+        \\  assert_array_equals(move("\u{1F600}\u{1F600} ab end", 1, "move", "forward"), [4, 4]);
         \\  assert_array_equals(move("\u{1F600}\u{1F600} ab end", 3, "move", "backward"), [0, 0]);
         \\  assert_array_equals(move("ab \u{1F600}\u{1F600} end", 4, "extend", "backward"), [4, 3]);
-        \\  assert_array_equals(move("ab \u{1F600}\u{1F600} end", 6, "extend", "forward"), [6, 8]);
+        \\  assert_array_equals(move("ab \u{1F600}\u{1F600} end", 6, "extend", "forward"), [6, 11]);
         \\}, "a word move from inside a surrogate pair leaves it whole");
     );
     const result = try page.evaluate("JSON.stringify([sd1Utf16Cases,sd1Utf16Failures])");
@@ -261,78 +259,76 @@ fn utf16RegressionCases() !void {
     try std.testing.expectEqualStrings("[74,[]]", result);
 }
 
-test "sd1 retains all 74 unchanged sf2 UTF16 word movement cases" {
+test "sd1 retains all 74 sf2 UTF16 word movement cases" {
     try helpers.onFreshThread(utf16RegressionCases);
 }
 
-// Row129 Q32/Q33, Chrome156/Firefox158/Safari27, 2026-10-27.
-// q32w and q32z have 62 identical Chrome/Firefox results. Forward uses
-// Q15's next START convention: the next backward stop, never a WB3d
-// interior. Every row states the measured macOS value and Crane's value.
+// Row129 Q32/Q33, 2026-10-27: 62 rows that Chrome 156 and Firefox 158 have the same, in both directions. Of several spaces in one segment the one at the
+// stop says what they are: the last forwards, the first backwards.
 const MixedSpaceCase = struct { text: []const u8, offset: u32, forward: bool, expected: u32 };
 const mixed_space_cases = [_]MixedSpaceCase{
-    .{ .text = "ab cd end", .offset = 0, .forward = true, .expected = 2 }, // q32w FIGURE SPACE: raw macOS 2 -> Crane 2 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32w FIGURE SPACE: raw macOS 3 -> Crane 3 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32w FIGURE SPACE: raw macOS 2 -> Crane 2 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 5, .forward = false, .expected = 3 }, // q32w FIGURE SPACE: raw macOS 3 -> Crane 3 (Q15/Q32/Q33).
-    .{ .text = "ab  cd end", .offset = 0, .forward = true, .expected = 4 }, // q32w ASCII EM: raw macOS 2 -> Crane 4 (Q15/Q32/Q33).
-    .{ .text = "ab  cd end", .offset = 2, .forward = true, .expected = 4 }, // q32w ASCII EM: raw macOS 4 -> Crane 4 (Q15/Q32/Q33).
-    .{ .text = "ab  cd end", .offset = 3, .forward = true, .expected = 4 }, // q32w ASCII EM: raw macOS 4 -> Crane 4 (Q15/Q32/Q33).
-    .{ .text = "ab  cd end", .offset = 3, .forward = false, .expected = 0 }, // q32w ASCII EM: raw macOS 0 -> Crane 0 (Q15/Q32/Q33).
-    .{ .text = "ab  cd end", .offset = 4, .forward = false, .expected = 0 }, // q32w ASCII EM: raw macOS 0 -> Crane 0 (Q15/Q32/Q33).
-    .{ .text = "ab  cd end", .offset = 6, .forward = false, .expected = 4 }, // q32w ASCII EM: raw macOS 4 -> Crane 4 (Q15/Q32/Q33).
-    .{ .text = "ab  cd end", .offset = 0, .forward = true, .expected = 2 }, // q32w EM ASCII: raw macOS 2 -> Crane 2 (Q15/Q32/Q33).
-    .{ .text = "ab  cd end", .offset = 2, .forward = true, .expected = 4 }, // q32w EM ASCII: raw macOS 6 -> Crane 4 (Q15/Q32/Q33).
-    .{ .text = "ab  cd end", .offset = 3, .forward = true, .expected = 4 }, // q32w EM ASCII: raw macOS 6 -> Crane 4 (Q15/Q32/Q33).
-    .{ .text = "ab  cd end", .offset = 3, .forward = false, .expected = 2 }, // q32w EM ASCII: raw macOS 2 -> Crane 2 (Q15/Q32/Q33).
-    .{ .text = "ab  cd end", .offset = 4, .forward = false, .expected = 2 }, // q32w EM ASCII: raw macOS 2 -> Crane 2 (Q15/Q32/Q33).
-    .{ .text = "ab  cd end", .offset = 6, .forward = false, .expected = 4 }, // q32w EM ASCII: raw macOS 4 -> Crane 4 (Q15/Q32/Q33).
-    .{ .text = "ab  cd end", .offset = 0, .forward = true, .expected = 2 }, // q32w EM EM: raw macOS 2 -> Crane 2 (Q15/Q32/Q33).
-    .{ .text = "ab  cd end", .offset = 2, .forward = true, .expected = 4 }, // q32w EM EM: raw macOS 4 -> Crane 4 (Q15/Q32/Q33).
-    .{ .text = "ab  cd end", .offset = 3, .forward = true, .expected = 4 }, // q32w EM EM: raw macOS 4 -> Crane 4 (Q15/Q32/Q33).
-    .{ .text = "ab  cd end", .offset = 3, .forward = false, .expected = 2 }, // q32w EM EM: raw macOS 2 -> Crane 2 (Q15/Q32/Q33).
-    .{ .text = "ab  cd end", .offset = 4, .forward = false, .expected = 2 }, // q32w EM EM: raw macOS 2 -> Crane 2 (Q15/Q32/Q33).
-    .{ .text = "ab  cd end", .offset = 6, .forward = false, .expected = 4 }, // q32w EM EM: raw macOS 4 -> Crane 4 (Q15/Q32/Q33).
-    .{ .text = "ab\tcd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 9: raw macOS 5 -> Crane 3 (Q15/Q32/Q33).
-    .{ .text = "ab\tcd end", .offset = 3, .forward = false, .expected = 0 }, // q32z 9: raw macOS 0 -> Crane 0 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 20: raw macOS 5 -> Crane 3 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 0 }, // q32z 20: raw macOS 0 -> Crane 0 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z a0: raw macOS 5 -> Crane 3 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 0 }, // q32z a0: raw macOS 0 -> Crane 0 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 1680: raw macOS 3 -> Crane 3 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 1680: raw macOS 2 -> Crane 2 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 2000: raw macOS 3 -> Crane 3 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 2000: raw macOS 2 -> Crane 2 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 2001: raw macOS 3 -> Crane 3 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 2001: raw macOS 2 -> Crane 2 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 2002: raw macOS 3 -> Crane 3 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 2002: raw macOS 2 -> Crane 2 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 2003: raw macOS 3 -> Crane 3 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 2003: raw macOS 2 -> Crane 2 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 2004: raw macOS 3 -> Crane 3 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 2004: raw macOS 2 -> Crane 2 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 2005: raw macOS 3 -> Crane 3 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 2005: raw macOS 2 -> Crane 2 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 2006: raw macOS 3 -> Crane 3 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 2006: raw macOS 2 -> Crane 2 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 2007: raw macOS 3 -> Crane 3 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 2007: raw macOS 2 -> Crane 2 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 2008: raw macOS 3 -> Crane 3 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 2008: raw macOS 2 -> Crane 2 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 2009: raw macOS 3 -> Crane 3 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 2009: raw macOS 2 -> Crane 2 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 200a: raw macOS 3 -> Crane 3 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 200a: raw macOS 2 -> Crane 2 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 6 }, // q32z 202f: raw macOS 5 -> Crane 6 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 0 }, // q32z 202f: raw macOS 0 -> Crane 0 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 205f: raw macOS 3 -> Crane 3 (Q15/Q32/Q33).
-    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 205f: raw macOS 2 -> Crane 2 (Q15/Q32/Q33).
-    .{ .text = "ab　cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 3000: raw macOS 3 -> Crane 3 (Q15/Q32/Q33).
-    .{ .text = "ab　cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 3000: raw macOS 2 -> Crane 2 (Q15/Q32/Q33).
-    .{ .text = "ab  cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z a0+2003: raw macOS 4 -> Crane 3 (Q15/Q32/Q33).
-    .{ .text = "ab  cd end", .offset = 4, .forward = false, .expected = 3 }, // q32z a0+2003: raw macOS 3 -> Crane 3 (Q15/Q32/Q33).
-    .{ .text = "ab  cd end", .offset = 2, .forward = true, .expected = 4 }, // q32z 2003+a0: raw macOS 3 -> Crane 4 (Q15/Q32/Q33).
-    .{ .text = "ab  cd end", .offset = 4, .forward = false, .expected = 2 }, // q32z 2003+a0: raw macOS 2 -> Crane 2 (Q15/Q32/Q33).
+    .{ .text = "ab cd end", .offset = 0, .forward = true, .expected = 2 }, // q32w FIGURE SPACE
+    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32w FIGURE SPACE
+    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32w FIGURE SPACE
+    .{ .text = "ab cd end", .offset = 5, .forward = false, .expected = 3 }, // q32w FIGURE SPACE
+    .{ .text = "ab  cd end", .offset = 0, .forward = true, .expected = 2 }, // q32w ASCII EM
+    .{ .text = "ab  cd end", .offset = 2, .forward = true, .expected = 4 }, // q32w ASCII EM
+    .{ .text = "ab  cd end", .offset = 3, .forward = true, .expected = 4 }, // q32w ASCII EM
+    .{ .text = "ab  cd end", .offset = 3, .forward = false, .expected = 0 }, // q32w ASCII EM
+    .{ .text = "ab  cd end", .offset = 4, .forward = false, .expected = 0 }, // q32w ASCII EM
+    .{ .text = "ab  cd end", .offset = 6, .forward = false, .expected = 4 }, // q32w ASCII EM
+    .{ .text = "ab  cd end", .offset = 0, .forward = true, .expected = 2 }, // q32w EM ASCII
+    .{ .text = "ab  cd end", .offset = 2, .forward = true, .expected = 6 }, // q32w EM ASCII
+    .{ .text = "ab  cd end", .offset = 3, .forward = true, .expected = 6 }, // q32w EM ASCII
+    .{ .text = "ab  cd end", .offset = 3, .forward = false, .expected = 2 }, // q32w EM ASCII
+    .{ .text = "ab  cd end", .offset = 4, .forward = false, .expected = 2 }, // q32w EM ASCII
+    .{ .text = "ab  cd end", .offset = 6, .forward = false, .expected = 4 }, // q32w EM ASCII
+    .{ .text = "ab  cd end", .offset = 0, .forward = true, .expected = 2 }, // q32w EM EM
+    .{ .text = "ab  cd end", .offset = 2, .forward = true, .expected = 4 }, // q32w EM EM
+    .{ .text = "ab  cd end", .offset = 3, .forward = true, .expected = 4 }, // q32w EM EM
+    .{ .text = "ab  cd end", .offset = 3, .forward = false, .expected = 2 }, // q32w EM EM
+    .{ .text = "ab  cd end", .offset = 4, .forward = false, .expected = 2 }, // q32w EM EM
+    .{ .text = "ab  cd end", .offset = 6, .forward = false, .expected = 4 }, // q32w EM EM
+    .{ .text = "ab\tcd end", .offset = 2, .forward = true, .expected = 5 }, // q32z 9
+    .{ .text = "ab\tcd end", .offset = 3, .forward = false, .expected = 0 }, // q32z 9
+    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 5 }, // q32z 20
+    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 0 }, // q32z 20
+    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 5 }, // q32z a0
+    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 0 }, // q32z a0
+    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 1680
+    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 1680
+    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 2000
+    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 2000
+    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 2001
+    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 2001
+    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 2002
+    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 2002
+    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 2003
+    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 2003
+    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 2004
+    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 2004
+    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 2005
+    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 2005
+    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 2006
+    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 2006
+    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 2007
+    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 2007
+    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 2008
+    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 2008
+    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 2009
+    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 2009
+    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 200a
+    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 200a
+    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 5 }, // q32z 202f
+    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 0 }, // q32z 202f
+    .{ .text = "ab cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 205f
+    .{ .text = "ab cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 205f
+    .{ .text = "ab　cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 3000
+    .{ .text = "ab　cd end", .offset = 3, .forward = false, .expected = 2 }, // q32z 3000
+    .{ .text = "ab  cd end", .offset = 2, .forward = true, .expected = 4 }, // q32z a0+2003
+    .{ .text = "ab  cd end", .offset = 4, .forward = false, .expected = 3 }, // q32z a0+2003
+    .{ .text = "ab  cd end", .offset = 2, .forward = true, .expected = 3 }, // q32z 2003+a0
+    .{ .text = "ab  cd end", .offset = 4, .forward = false, .expected = 2 }, // q32z 2003+a0
 };
 
 fn mixedSpaceCase(index: usize) !void {

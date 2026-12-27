@@ -92,7 +92,7 @@ pub fn call_createTransformFeedback(instance: *runtime.Instance) anyerror!*runti
     return error.NotImplemented;
 }
 
-/// Operation: getQuery
+// not yet: #265
 pub fn call_getQuery(instance: *runtime.Instance, target: typedefs.GLenum, pname: typedefs.GLenum) anyerror!?*runtime.Instance {
     _ = instance;
     _ = target;
@@ -129,7 +129,7 @@ pub fn call_clearBufferuiv(instance: *runtime.Instance, buffer: typedefs.GLenum,
     return error.NotImplemented;
 }
 
-/// Operation: getUniformIndices
+// not yet: #265
 pub fn call_getUniformIndices(instance: *runtime.Instance, program: *runtime.Instance, uniformNames: []const runtime.DOMString) anyerror!?runtime.JSValue {
     _ = instance;
     _ = program;
@@ -225,7 +225,7 @@ pub fn call_invalidateSubFramebuffer(instance: *runtime.Instance, target: typede
     return error.NotImplemented;
 }
 
-/// Operation: fenceSync
+// not yet: #265
 pub fn call_fenceSync(instance: *runtime.Instance, condition: typedefs.GLenum, flags: typedefs.GLbitfield) anyerror!?*runtime.Instance {
     _ = instance;
     _ = condition;
@@ -524,7 +524,7 @@ pub fn call_createQuery(instance: *runtime.Instance) anyerror!*runtime.Instance 
     return error.NotImplemented;
 }
 
-/// Operation: getActiveUniformBlockName
+// not yet: #265
 pub fn call_getActiveUniformBlockName(instance: *runtime.Instance, program: *runtime.Instance, uniformBlockIndex: typedefs.GLuint) anyerror!?runtime.DOMString {
     _ = instance;
     _ = program;
@@ -676,7 +676,7 @@ pub fn call_vertexAttribIPointer(instance: *runtime.Instance, index: typedefs.GL
     return error.NotImplemented;
 }
 
-/// Operation: getTransformFeedbackVarying
+// not yet: #265
 pub fn call_getTransformFeedbackVarying(instance: *runtime.Instance, program: *runtime.Instance, index: typedefs.GLuint) anyerror!?*runtime.Instance {
     _ = instance;
     _ = program;

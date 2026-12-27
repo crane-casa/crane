@@ -33,7 +33,7 @@ const library =
     \\  onpopstate = onhashchange = () => again(5);
     \\  for (let i = 0; i < steps; i++) { deep = 0; go(); if (any(3) === 0) await turn(); if (navigation.currentEntry.url !== location.href) return 'step ' + i + ': the current entry is ' + navigation.currentEntry.url + ' at ' + location.href; }
     \\  clear(); onpopstate = onhashchange = null; over = true; for (let i = 0; i < 6; i++) await turn();
-    \\  return navigation.currentEntry.url === location.href ? 'whole, ' + (heard > 3 ? 'heard' : 'hardly heard') : 'the end: the current entry is ' + navigation.currentEntry.url + ' at ' + location.href; };
+    \\  return navigation.currentEntry.url === location.href ? 'whole, ' + heard : 'the end: the current entry is ' + navigation.currentEntry.url + ' at ' + location.href; };
 ;
 
 fn start() !*Browser {
@@ -93,8 +93,10 @@ test "navigations at random from the handlers of navigations" {
             std.debug.print("{s}\n", .{answer});
             return error.TestUnexpectedResult;
         }
-        heard += @intFromBool(std.mem.eql(u8, answer, "whole, heard"));
+        heard += try std.fmt.parseInt(usize, answer["whole, ".len..], 10);
     }
-    // The handlers have navigated in most of them.
-    try testing.expect(heard > 20);
+    // Most navigations are the handlers' own. How many each round has says nothing: a page may make 200 in ten seconds (browsing_context.zig `navigation_rate_limit`),
+    // which are gone after two or three rounds, and then it can only go to the entries that it has, as in Chrome 160 and Firefox 162. (Of 1,000 seeds the least had 367.)
+    errdefer std.debug.print("the handlers navigated {d} times in all\n", .{heard});
+    try testing.expect(heard > 100);
 }

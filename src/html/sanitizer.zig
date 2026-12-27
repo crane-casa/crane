@@ -504,31 +504,8 @@ fn elementLess(_: void, a: Element, b: Element) bool {
 }
 
 fn stringLess(_: void, a: []const u8, b: []const u8) bool {
-    var left = CodeUnits{ .points = std.unicode.Wtf8View.initUnchecked(a).iterator() };
-    var right = CodeUnits{ .points = std.unicode.Wtf8View.initUnchecked(b).iterator() };
-    while (left.next()) |l| {
-        const r = right.next() orelse return false;
-        if (l != r) return l < r;
-    }
-    return right.next() != null;
+    return infra.wtf8.order(a, b) == .lt;
 }
-
-const CodeUnits = struct {
-    points: std.unicode.Wtf8Iterator,
-    trailing: ?u16 = null,
-
-    fn next(self: *CodeUnits) ?u16 {
-        if (self.trailing) |unit| {
-            self.trailing = null;
-            return unit;
-        }
-        const point = self.points.nextCodepoint() orelse return null;
-        if (point <= 0xffff) return @intCast(point);
-        const offset = point - 0x10000;
-        self.trailing = @intCast(0xdc00 + (offset & 0x3ff));
-        return @intCast(0xd800 + (offset >> 10));
-    }
-};
 
 fn normalizedNamespace(value: ?DOMString) ?[]const u8 {
     const string = value orelse return null;

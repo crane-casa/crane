@@ -69,7 +69,7 @@ pub fn get_data(instance: *runtime.Instance) anyerror!runtime.JSValue {
     return error.NotImplemented;
 }
 
-/// Getter for breakToken
+// not yet: #1465
 pub fn get_breakToken(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

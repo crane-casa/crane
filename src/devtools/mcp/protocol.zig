@@ -65,6 +65,8 @@ pub const ToolResult = struct {
     /// `--experimentalStructuredContent` (src/ToolHandler.ts: only then is
     /// it on the result); null: none.
     structured: ?json.Value = null,
+    /// The result's `_meta`: none by default.
+    meta: ?json.Value = null,
 };
 
 /// A client's request while it is served. A tool that waits reads it.
@@ -596,6 +598,10 @@ pub fn writeToolResult(arena: Allocator, w: *std.Io.Writer, result: ToolResult, 
     if (result.is_error) try w.writeAll(",\"isError\":true");
     if (result.structured) |value| {
         try w.writeAll(",\"structuredContent\":");
+        try json_value.write(arena, w, value, .compact);
+    }
+    if (result.meta) |value| {
+        try w.writeAll(",\"_meta\":");
         try json_value.write(arena, w, value, .compact);
     }
     try w.writeAll("}");

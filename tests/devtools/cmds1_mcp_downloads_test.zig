@@ -54,6 +54,7 @@ const Client = struct {
         while (waiting.on("the downloads to end")) {
             const answer = try self.h.send("tools/call", "{\"name\":\"list_downloads\",\"arguments\":{}}");
             const list = answer.object.get("result").?.object.get("structuredContent").?.object.get("downloads").?.array.items;
+            try self.expectSame(answer.object.get("result").?.object.get("content").?.array.items[0].object.get("text").?.string, list);
             var ended: usize = 0;
             for (list) |one| if (!std.mem.eql(u8, one.object.get("state").?.string, "inProgress")) {
                 ended += 1;
@@ -62,6 +63,27 @@ const Client = struct {
             try self.h.settle(10);
         }
         return error.NeverEnded;
+    }
+
+    /// The two parts of the answer say the same, record by record (GitHub #1800).
+    fn expectSame(self: *Client, text: []const u8, list: []const std.json.Value) !void {
+        var expected: std.ArrayList(u8) = .empty;
+        const a = self.h.arena.allocator();
+        for (list, 0..) |one, i| {
+            if (i != 0) try expected.append(a, '\n');
+            const received = one.object.get("receivedBytes").?.integer;
+            const state = member(one, "state");
+            if (std.mem.eql(u8, state, "completed")) {
+                try expected.print(a, "{s}: {s} ({d} bytes), from {s}", .{ member(one, "name"), member(one, "path"), received, member(one, "url") });
+            } else if (std.mem.eql(u8, state, "canceled")) {
+                try expected.print(a, "{s}: {s}, from {s}", .{ member(one, "name"), member(one, "reason"), member(one, "url") });
+            } else {
+                try expected.print(a, "{s}: {d}", .{ member(one, "name"), received });
+                if (one.object.get("totalBytes")) |total| try expected.print(a, " of {d}", .{total.integer});
+                try expected.print(a, " bytes so far, from {s}", .{member(one, "url")});
+            }
+        }
+        try testing.expectEqualStrings(if (list.len == 0) "No page has downloaded anything." else expected.items, text);
     }
 };
 

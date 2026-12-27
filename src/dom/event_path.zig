@@ -48,6 +48,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 
@@ -86,11 +87,20 @@ pub const Input = struct {
     /// MouseEvent whose type is "click"): the activation behaviour an
     /// EventTarget has, or null - dom.activation.of.
     activation_of: ?*const fn (target: *runtime.Instance) ?activation.Behavior = null,
+    /// What the path of nearly no event needs: one question for all of it.
+    special: ?*const Special = null,
+};
+
+/// What a dispatch may say of its path beside.
+pub const Special = union(enum) {
     /// DOM dispatch step 5's targetOverride when "legacy target override
     /// flag" is set: the target Window's associated Document (HTML sets the
-    /// flag for the Window's load, pageshow, pagehide and unload). Null - the
-    /// flag unset - makes targetOverride the target itself.
-    target_override: ?*runtime.Instance = null,
+    /// flag for the Window's load, pageshow, pagehide and unload). The
+    /// flag unset makes targetOverride the target itself.
+    target_override: *runtime.Instance,
+    /// The way up ends below the first parent of which this says yes, and that one and what is above it hear nothing: a press on a disabled control
+    /// (dom.fire_event.dispatchTrustedUpTo).
+    ends_below: *const fn (parent: *runtime.Instance) bool,
 };
 
 /// An activation target and its behaviour.
@@ -183,7 +193,7 @@ const Walk = struct {
 
     /// The depth-0 tree's root `root` has been reached: if it is a shadow
     /// root, every item since the tree's first is in a shadow tree.
-    fn resolveScope(self: *Walk, root: *NodeBase) void {
+    fn resolveScope(self: *Walk, root: *NodeBase) callconv(hot) void {
         if (!retarget.isShadowRoot(root)) return;
         for (self.path.items()[self.scope_start..]) |*item| item.invocation_target_in_shadow_tree = true;
     }
@@ -340,7 +350,7 @@ pub fn build(state: *EventState, path: *DispatchPath, target: *runtime.Instance,
     // Step 4: "Let relatedTarget be the result of retargeting event's
     // relatedTarget against target" - and steps 6.1-6.2's touchTargets,
     // retargeted against target too (nothing observes their order).
-    try walk.retargetAgainst(target);
+    try @call(.always_inline, Walk.retargetAgainst, .{ &walk, target });
 
     // Step 6: "If target is not relatedTarget or target is event's
     // relatedTarget". Otherwise the path stays empty: no listener runs.
@@ -348,7 +358,7 @@ pub fn build(state: *EventState, path: *DispatchPath, target: *runtime.Instance,
 
     // Step 5: "Let targetOverride be target, if legacy target override flag
     // is not given, and target's associated Document otherwise" - HTML's,
-    // for the Window's load and page transition events (`target_override`).
+    // for the Window's load and page transition events (`Special`).
     // Step 6.3: "Append to an event path with event, target, targetOverride,
     // relatedTarget, touchTargets, and false."
     try walk.append(target, target_node, true, false);
@@ -356,12 +366,32 @@ pub fn build(state: *EventState, path: *DispatchPath, target: *runtime.Instance,
     // shadow-adjusted target at or before it, here targetOverride itself.
     // Not an invocation target, so not held by the path: its dispatcher
     // holds it (EventTarget's dispatchTrustedLegacyTargetOverride).
-    if (input.target_override) |override| path.items()[0].target = override;
+    if (input.special) |special| switch (special.*) {
+        .target_override => |override| path.items()[0].target = override,
+        .ends_below => |ends| {
+            // (By a copy: `walk`, which nobody else has the address of, stays in registers.)
+            var own = walk;
+            return climbUpTo(&own, target, target_node, ends);
+        },
+    };
 
     // Steps 6.4-6.5: isActivationEvent (activation_of non-null), and the
     // target itself as activationTarget.
-    walk.result.activation_target = walk.activationOf(target);
+    walk.result.activation_target = @call(.always_inline, Walk.activationOf, .{ &walk, target });
+    return climb(&walk, target, target_node, false, undefined);
+}
 
+/// Steps 6.4 to 6.11 for `Special.ends_below`, apart: no other event asks each parent, nor finds a function of the walk outside of its loop.
+noinline fn climbUpTo(walk: *Walk, target: *runtime.Instance, target_node: ?*NodeBase, ends: *const fn (parent: *runtime.Instance) bool) error{OutOfMemory}!Result {
+    walk.result.activation_target = walk.activationOf(target);
+    return climb(walk, target, target_node, true, ends);
+}
+
+/// Steps 6.6 to 6.11 from `target` on, whose item is the path's first. `may_end`: `Special.ends_below`, which is `ends`.
+fn climb(walk: *Walk, target: *runtime.Instance, target_node: ?*NodeBase, comptime may_end: bool, ends: *const fn (parent: *runtime.Instance) bool) callconv(hot) error{OutOfMemory}!Result {
+    const path = walk.path;
+    // The loop that every event takes has the walk's functions in it, whoever else calls them.
+    const how: std.builtin.CallModifier = if (may_end) .auto else .always_inline;
     // Steps 6.6-6.7: slottable and slotInClosedTree are the (b) move: a
     // parent reached from an assigned slottable is its slot.
     // Step 6.8: "Let parent be the result of invoking target's get the
@@ -370,7 +400,12 @@ pub fn build(state: *EventState, path: *DispatchPath, target: *runtime.Instance,
     var current_node: ?*NodeBase = target_node;
 
     // Step 6.9: "While parent is non-null".
-    while (walk.parentOf(current, current_node)) |parent| {
+    while (@call(how, Walk.parentOf, .{ walk, current, current_node })) |parent| {
+        if (may_end and ends(parent.instance)) {
+            // The root of the tree that the way up is in is not come to: what kind it is, the items ask all the same.
+            if (retarget.nodeOf(walk.target)) |node| walk.resolveScope(retarget.rootOf(node));
+            break;
+        }
         var slot_in_closed_tree = false;
         switch (parent.move) {
             .tree => {},
@@ -381,9 +416,9 @@ pub fn build(state: *EventState, path: *DispatchPath, target: *runtime.Instance,
                 const slot_root = retarget.rootOf(parent.node.?);
                 slot_in_closed_tree = retarget.isShadowRoot(slot_root) and retarget.isClosed(slot_root);
                 // Steps 6.9.3-6.9.5 in the slot's tree.
-                try walk.retargetAgainst(parent.instance);
+                try @call(how, Walk.retargetAgainst, .{ walk, parent.instance });
             },
-            .host, .window => try walk.retargetAgainst(parent.instance),
+            .host, .window => try @call(how, Walk.retargetAgainst, .{ walk, parent.instance }),
             // retarget against an object that is not a node depends on
             // nothing but that: the values the last move left hold.
             .other => {},
@@ -406,8 +441,8 @@ pub fn build(state: *EventState, path: *DispatchPath, target: *runtime.Instance,
             if (parent.move == .slot) walk.depth += 1;
             if (parent.move == .host) walk.depth -= 1;
             // Step 6.9.6.1.
-            if (input.bubbles and walk.result.activation_target == null) {
-                walk.result.activation_target = walk.activationOf(parent.instance);
+            if (walk.input.bubbles and walk.result.activation_target == null) {
+                walk.result.activation_target = @call(how, Walk.activationOf, .{ walk, parent.instance });
             }
             // Step 6.9.6.2: "Append to an event path with event, parent,
             // null, relatedTarget, touchTargets, and slotInClosedTree."
@@ -425,7 +460,7 @@ pub fn build(state: *EventState, path: *DispatchPath, target: *runtime.Instance,
             walk.result.last_target_index = path.len;
             // Step 6.9.8.2.
             if (walk.result.activation_target == null) {
-                walk.result.activation_target = walk.activationOf(parent.instance);
+                walk.result.activation_target = @call(how, Walk.activationOf, .{ walk, parent.instance });
             }
             // Step 6.9.8.3: "Append to an event path with event, parent,
             // target, relatedTarget, touchTargets, and slotInClosedTree."

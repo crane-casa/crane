@@ -223,6 +223,9 @@ pub const XMLHttpRequestState = struct {
     /// page's sessions may hold it (lane cdp2 F3c2b). Set by the WebIDL impl
     /// as send() blocks; null asks the Browser's observer alone.
     agent_observer: ?*const ?fetch.network.observer.Observer = null,
+    /// A blocking send's fetch: what ends its wait when its agent ends or its
+    /// script is aborted (AgentFetches.blocking). Set with `agent_observer`.
+    blocking: ?*fetch.internal.BlockingWait = null,
 
     /// Initialize state
     ///

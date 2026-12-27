@@ -51,19 +51,20 @@ const recorded =
     "fetch, script, script loaded, image, its text, " ++
     "timer 1, timer 4, frame, timer of the frame, idle, next frame, timer 40";
 
-/// A worker's loop has fewer kinds of task, and no frame. Its clock goes on while it works, so no timer of it has a delay but the last.
+/// A worker's loop has fewer kinds of task, and no frame. Its clock goes on while it works, and a machine with too much to do may leave its thread without a
+/// processor for any time: 60 ms go by here in the middle of the tasks. So none of its timers has a delay, and what ends a round is the last entry and no moment
+/// (GitHub #1839).
 const worker_script =
-    \\const log = [], note = (name) => { log.push(name); };
-    \\let left = 0;
+    \\const log = [], note = (name) => { if (log.push(name) === 11) postMessage(log.join(', ')); };
+    \\const cell = new Int32Array(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }).buffer);
     \\const ask = () => {
     \\  log.length = 0;
     \\  setTimeout(note, 0, 'timer 0');
     \\  const channel = new MessageChannel();
-    \\  channel.port1.onmessage = (e) => { note(e.data); if (e.data === 'port 2') channel.port1.close(); };
+    \\  channel.port1.onmessage = (e) => { note(e.data); if (e.data === 'port 1') Atomics.wait(cell, 0, 0, 60); else channel.port1.close(); };
     \\  channel.port2.postMessage('port 1');
     \\  fetch('data:text/plain,text').then((r) => { note('fetch'); return r.text(); }).then(() => note('its text'));
     \\  const reader = new FileReader(); reader.onload = () => note('file'); reader.readAsText(new Blob(['text']));
-    \\  setTimeout(() => { note('timer 40'); postMessage(log.join(', ')); }, 40);
     \\  Promise.resolve().then(() => note('microtask'));
     \\  setTimeout(() => {
     \\    note('nested');
@@ -77,7 +78,7 @@ const worker_script =
 ;
 
 /// As the loop ran them on 2026-12-24, too.
-const recorded_in_worker = "script end, microtask, timer 0, nested, nested microtask, file, fetch, port 1, nested timer, its text, port 2, timer 40";
+const recorded_in_worker = "script end, microtask, timer 0, nested, nested microtask, file, fetch, port 1, nested timer, its text, port 2";
 
 /// The worker's answer to the last question is there.
 fn untilAnswered(browser: *browser_mod.Browser, page: anytype) !void {

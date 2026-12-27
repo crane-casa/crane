@@ -3,6 +3,7 @@
 //! (content/browser/devtools/protocol/io_handler.cc), its order and its words. The browser
 //! session has the domain too, and no stream.
 
+const std = @import("std");
 const targets = @import("../targets.zig");
 const protocol = @import("../protocol/root.zig");
 const Session = targets.Session;
@@ -16,7 +17,7 @@ pub fn read(session: *Session, params: IO.read.Params) !IO.read.Result {
     const size = params.size orelse default_size;
     const arena = session.arena.?;
     // A stream that is not there is said first.
-    const chunk = try target.context.side.streams.read(arena, target.tab, params.handle, if (params.offset) |at| @intCast(@max(at, 0)) else null, @intCast(@max(size, 0))) orelse return invalid(session);
+    const chunk = try target.context.side.streams.read(arena, target.tab, params.handle, if (params.offset) |at| std.math.lossyCast(u64, at) else null, std.math.lossyCast(usize, size)) orelse return invalid(session);
     if (size <= 0) return session.failWithCode(.invalid_params, "Invalid max read size");
     return .{ .base64Encoded = chunk.base64, .data = chunk.data, .eof = chunk.eof };
 }

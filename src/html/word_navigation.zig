@@ -1,29 +1,41 @@
-//! Shared word movement over borrowed WTF-8 text and UTF-16 offsets.
-//! Segmentation comes from the Unicode/ICU-tailored WordIterator. Movement
-//! keeps Crane's next-word-start platform convention (row129 Q15/Q16).
+//! Where the keys of a word take the caret (Control and an arrow, Backspace or Delete; Option on a Mac), what `Selection.modify` calls a word, and what a double
+//! click takes: in a borrowed text, by offsets in UTF-16 units. Where a word ends the annex of Unicode says (intl/segmenter/word.zig); which of those places are
+//! stops is said here, and no specification does.
+//!
+//! Forwards the caret stops at the end of the next word, and backwards at the beginning of the one before, on every system, as in Chrome 160, Firefox 162 and
+//! Safari 27.3 on Linux and on a Mac (GitHub #1719). Marks between words are passed over, as in Safari; Chrome stops at each of them too, and Firefox behind
+//! them. So Control+Delete leaves the space between two words, and "one two  three, four-five" has its stops at 3, 7, 14, 20 and 25, and at 21, 16, 9, 4 and 0.
 const std = @import("std");
 const infra = @import("infra");
 const word = @import("intl").segmenter.word;
 
 const SegmentKind = enum { word, separator, space, symbols };
 
-/// Q15's next-start convention uses the same stops in both directions.
-/// Q32/Q33 (Chrome/Firefox, 2026-10-27): only the FIRST character decides
-/// whether a whitespace segment's start is a stop. A WB3d group beginning
-/// with ASCII space is skipped even if it contains EM SPACE; never split
-/// it internally. NNBSP stays in a word through the shared iterator.
-fn segmentKind(segment: []const u8) SegmentKind {
+/// What a segment is for the caret, which comes to it from before it (`forward`) or from behind it. Both ways have the same stops: a word, a run of symbols and a
+/// space that no keyboard makes have one at each side.
+fn segmentKind(segment: []const u8, forward: bool) SegmentKind {
     if (word.isWordLike(segment)) return .word;
-    const len = std.unicode.utf8ByteSequenceLength(segment[0]) catch return .symbols;
-    if (len > segment.len) return .symbols;
-    const cp = std.unicode.utf8Decode(segment[0..len]) catch return .symbols;
+    var points = infra.wtf8.codePoints(segment);
+    const cp = points.next() orelse return .symbols;
+    if (word.getWordBreakProperty(cp) == .WSegSpace) return if ((if (forward) lastSpaceOf(segment) else cp) == ' ') .separator else .space;
     // Figure space is Zs but Word_Break=Other because it is Glue. Q32's
     // browser probe makes it a stop, while NBSP is skipped.
-    if ((word.getWordBreakProperty(cp) == .WSegSpace and cp != ' ') or cp == 0x2007) return .space;
+    if (cp == 0x2007) return .space;
     // Keep the existing ASCII punctuation and line-break movement policy.
     if (cp == 0x00A0 or (cp < 0x80 and (std.ascii.isWhitespace(@intCast(cp)) or
         std.mem.indexOfScalar(u8, ".,!?;:\"'()[]{}-/", @intCast(cp)) != null))) return .separator;
     return .symbols;
+}
+
+/// The last space of a segment of spaces: of several the one at the stop says what they are, forwards the last one and backwards the first (Q32/Q33, 62 rows that
+/// Chrome 156 and Firefox 158 have the same; 2026-10-27).
+fn lastSpaceOf(segment: []const u8) u21 {
+    var last: u21 = ' ';
+    var points = infra.wtf8.codePoints(segment);
+    while (points.next()) |cp| if (word.getWordBreakProperty(cp) == .WSegSpace) {
+        last = cp;
+    };
+    return last;
 }
 
 /// What a second press takes when it puts the caret at byte `at` of `text`: from where to where, in
@@ -77,24 +89,24 @@ pub fn move(text: []const u8, offset: u32, forward: bool) u32 {
     const at = infra.wtf8.positionOfCodeUnit(text, offset);
     var iterator = word.WordIterator.init(text);
     if (forward) {
-        // Consume the current word (or contiguous symbol run), then the
-        // separators up to the next word's start. A symbol run can itself
-        // be the next word; e.g. "ab 😀😀 end" from zero advances to three.
-        var phase: enum { initial, symbols, after_word } = .initial;
+        // The end of the first word behind the caret, or of the first run of symbols: the marks and the spaces before it are passed over.
+        var end: ?usize = null;
         while (iterator.next()) |segment| {
-            const end = iterator.pos;
-            const start = end - segment.len;
-            if (end <= at.byte) continue;
-            const kind = segmentKind(segment);
-            if (phase == .initial) {
-                phase = if (kind == .symbols) .symbols else .after_word;
-                continue;
+            if (iterator.pos <= at.byte) continue;
+            switch (segmentKind(segment, true)) {
+                // (One may follow another.)
+                .symbols => {
+                    end = iterator.pos;
+                    continue;
+                },
+                .separator => if (end == null) continue,
+                .word, .space => if (end == null) {
+                    end = iterator.pos;
+                },
             }
-            if (phase == .symbols and kind == .symbols) continue;
-            phase = .after_word;
-            if (kind != .separator) return @as(u32, @intCast(infra.wtf8.codeUnitLength(text[0..start])));
+            break;
         }
-        return @as(u32, @intCast(infra.wtf8.codeUnitLength(text)));
+        return @as(u32, @intCast(infra.wtf8.codeUnitLength(text[0 .. end orelse text.len])));
     }
     var preceding: usize = 0;
     var symbols: ?usize = null;
@@ -104,7 +116,7 @@ pub fn move(text: []const u8, offset: u32, forward: bool) u32 {
         // Include the code point containing the high half before a
         // mid-surrogate offset. Its byte position is at.byte, not past it.
         if (start > at.byte or (start == at.byte and !at.mid_pair)) break;
-        const kind = segmentKind(segment);
+        const kind = segmentKind(segment, false);
         if (kind == .word or kind == .space) {
             preceding = start;
             symbols = null;
@@ -116,4 +128,37 @@ pub fn move(text: []const u8, offset: u32, forward: bool) u32 {
         }
     }
     return @as(u32, @intCast(infra.wtf8.codeUnitLength(text[0..preceding])));
+}
+
+test "a word's keys stop at the end of a word forwards and at its beginning backwards, and pass over the marks (GitHub #1719)" {
+    const Row = struct { []const u8, []const u32, []const u32 };
+    // (Safari 27.3 has the first four forwards, and all of them backwards but for the symbols, which it passes over.)
+    for ([_]Row{
+        .{ "one two  three, four-five", &.{ 3, 7, 14, 20, 25 }, &.{ 21, 16, 9, 4, 0 } },
+        .{ "it's 42.5 a/b (end). Next!", &.{ 4, 9, 11, 13, 18, 25, 26 }, &.{ 21, 15, 12, 10, 5, 0 } },
+        .{ "a\nbc  \n\n de, f", &.{ 1, 4, 11, 14 }, &.{ 13, 9, 2, 0 } },
+        .{ "Hello world. Next", &.{ 5, 11, 17 }, &.{ 13, 6, 0 } },
+        .{ "ab \u{1F600}\u{1F600} end", &.{ 2, 7, 11 }, &.{ 8, 3, 0 } },
+        .{ "ab\u{2003}\u{A0}cd", &.{ 2, 3, 6 }, &.{ 4, 2, 0 } },
+        .{ "~>>>>>p+++", &.{ 6, 7, 10 }, &.{ 7, 6, 0 } },
+        .{ "e\u{301}te\u{301} x", &.{ 5, 7 }, &.{ 6, 0 } },
+        .{ "  x  ", &.{ 3, 5 }, &.{ 2, 0 } },
+        .{ "", &.{}, &.{} },
+    }) |row| {
+        const text, const right, const left = row;
+        errdefer std.debug.print("{s}\n", .{text});
+        const length: u32 = @intCast(infra.wtf8.codeUnitLength(text));
+        for ([_][]const u32{ right, left }, [_]bool{ true, false }, [_]u32{ 0, length }) |stops, forward, from| {
+            var at = from;
+            for (stops) |stop| {
+                at = move(text, at, forward);
+                try std.testing.expectEqual(stop, at);
+            }
+            try std.testing.expectEqual(at, move(text, at, forward));
+        }
+    }
+    // From the middle of a word, and of a character of two units.
+    try std.testing.expectEqual(@as(u32, 3), move("one two", 1, true));
+    try std.testing.expectEqual(@as(u32, 0), move("one two", 1, false));
+    try std.testing.expectEqual(@as(u32, 4), move("\u{1F600}\u{1F600} ab", 1, true));
 }

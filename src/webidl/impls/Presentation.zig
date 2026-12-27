@@ -39,13 +39,13 @@ pub fn deinit(instance: *runtime.Instance) void {
     _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
 }
 
-/// Getter for defaultRequest
+// not yet: #1465
 pub fn get_defaultRequest(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
 }
 
-/// Getter for receiver
+// not yet: #1465
 pub fn get_receiver(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

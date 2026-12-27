@@ -60,7 +60,10 @@ const page_lines = @import("page_lines.zig");
 const page_press = @import("page_press.zig");
 const still_pointer = @import("still_pointer.zig");
 const range_control = @import("forms/range_control.zig");
+const number_arrows = @import("forms/number_arrows.zig");
+const select_keys = @import("forms/select_keys.zig");
 const select_picker = @import("forms/select_picker.zig");
+const list_press = @import("forms/list_press.zig");
 const date_parts = @import("forms/date_parts.zig");
 const undo = @import("execcommand/undo.zig");
 const touch_pan = @import("touch_pan.zig");
@@ -186,8 +189,13 @@ fn liveTarget(weak: ?Weak) ?*Instance {
 
 /// Whether an event of an input sequence may still go to `node` after a
 /// listener ran: it is connected, and its document has not gone.
-fn isReachable(node: *Instance) bool {
-    return isConnected(node) and inFullyActiveDocument(node) != null;
+pub fn isReachable(node: *Instance) bool {
+    return isConnected(node) and isInFullyActiveDocument(node);
+}
+
+/// Whether an event may still be made for `node`, wherever it is now: its document has not gone.
+pub fn isInFullyActiveDocument(node: *Instance) bool {
+    return inFullyActiveDocument(node) != null;
 }
 
 /// The node's parent in the flat tree, near enough: its parent, or a shadow
@@ -224,6 +232,33 @@ fn dispatch(target: *Instance, event: *Instance) bool {
     const generation = runtime.SlabAllocator.generationOf(event);
     defer event.releaseIfUnwrapped(generation);
     return dom.fire_event.dispatchTrusted(target, event) catch true;
+}
+
+/// `dispatch` for the press of a button, its release, the click and the double click that those make: none of the user's comes to a disabled form control or option,
+/// nor to anything above one from what stands in it.
+///
+/// HTML 4.10.19.5 has it of the click alone: "A form control that is disabled must prevent any click events that are queued on the user interaction task source from
+/// being dispatched on the element". Chrome 160, Firefox 162 and Safari 27.3 have it of all four and end the event's path below the control, as whatwg/html#2368 and
+/// #5886 propose and WPT asks (html/semantics/disabled-elements/event-propagate-disabled.tentative.html, 256 of 256 in each): a page that listens for mousedown on a
+/// toolbar does nothing for a button of it that is disabled (GitHub #1721; docs/deviations.md). HTML 4.10.10 has the same words of a disabled option, which hears none
+/// of the four in Chrome and in Safari; in Firefox it hears them all.
+fn dispatchPress(target: *Instance, event: *Instance) bool {
+    const generation = runtime.SlabAllocator.generationOf(event);
+    defer event.releaseIfUnwrapped(generation);
+    if (endsPress(target)) return true;
+    return dom.fire_event.dispatchTrustedUpTo(target, event, &endsPress) catch true;
+}
+
+fn endsPress(at: *Instance) bool {
+    if (!isElement(at)) return false;
+    return form_associated.isDisabledControl(at) or (at.stateAs(interfaces.HTMLOptionElement.State) != null and @import("forms/options.zig").isDisabled(at));
+}
+
+/// Whether `event_type` is one that `dispatchPress` sends.
+fn isOfAPress(comptime event_type: []const u8) bool {
+    return comptime for ([_][]const u8{ "mousedown", "mouseup", "click", "dblclick" }) |each| {
+        if (std.mem.eql(u8, event_type, each)) break true;
+    } else false;
 }
 
 /// Whether a listener may cancel the `event_type` event that `target` is about
@@ -326,7 +361,7 @@ pub fn fireMouseEvent(target: *Instance, comptime event_type: []const u8, modifi
         return true;
     };
     if (comptime isOfAMove(event_type)) dom.event_construction.setWhich(event, dom.event_construction.whichOfDown(pointer.buttons));
-    return dispatch(target, event);
+    return if (comptime isOfAPress(event_type)) dispatchPress(target, event) else dispatch(target, event);
 }
 
 /// Whether `event_type` is one of the three that Pointer Events 4, 3.3.12 adds to
@@ -377,6 +412,7 @@ fn firePointerEventOnly(target: *Instance, comptime event_type: []const u8, poin
         log.debug("{s} not fired: {}", .{ event_type, err });
         return true;
     };
+    if (comptime isOfAPress(event_type)) return dispatchPress(target, event);
     // Popover light dismiss is independent of preventDefault. Keep the
     // event alive through the activity: its target edge keeps target alive
     // when a dispatch listener removes it and collects wrappers.
@@ -716,16 +752,15 @@ pub const Pointer = struct {
     touch_identifier: ?i32 = null,
     /// `Touch.rotationAngle` of a touch, in degrees.
     rotation_angle: f32 = 0,
-    /// The option of a native list box this device last picked without
-    /// Shift: a Shift+click's range starts there (select_picker.mouseDown).
-    listbox_anchor: ?Weak = null,
     /// The slider that the primary button is down on, or this finger (forms/range_control.zig):
     /// the pointer's events are its own until the release, as Blink's slider
     /// thumb takes them (LocalFrame's SetPointerCapture).
     slider: ?range_control.Hold = null,
-    /// What the primary button went down on, while it is down: the text of a field or of the page. The
-    /// selection follows the pointer, whose events go where they go.
-    selecting: ?union(enum) { field: field_press.Hold, page: page_press.Hold } = null,
+    /// ... or the arrow of a number field (forms/number_arrows.zig): the pointer's events go where they go.
+    arrow: ?number_arrows.Hold = null,
+    /// What the primary button went down on, while it is down: the text of a field or of the page, or a
+    /// row of a list box. The selection follows the pointer, whose events go where they go.
+    selecting: ?union(enum) { field: field_press.Hold, page: page_press.Hold, rows: list_press.Hold } = null,
     /// ... and the picker of the select that it went down on, which that press opened.
     opening: ?select_picker.OpeningPress = null,
     /// Where the embedder last put the pointer, and where the primary
@@ -1365,8 +1400,10 @@ fn pointerMoveSteps(pointer: *Pointer, hit: *Instance, modifiers: Modifiers, com
     if (pointer.compatibility_suppressed) return;
     const goes_on = fireMouseEvent(current, "mousemove", modifiers, 0, pointer, 0, null);
     if (pointer.slider) |held| return if (goes_on) held.move(pointer.point);
+    if (pointer.arrow) |held| return held.move(pointer.point);
     // Whatever the page does with the move (Chrome 160).
     if (pointer.selecting) |*held| return switch (held.*) {
+        .rows => |*own| own.move(there.get(), pointer.point),
         inline else => |*own| own.move(pointer.point),
     };
     // The move that begins a drag is heard, and then the drag begins, whether the
@@ -1500,7 +1537,7 @@ fn pointerDownSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     if (!goes_on) return;
     // HTML 6.11.5: a primary press neither pointerdown nor mousedown
     // canceled may begin a drag of what it went down on.
-    if (button == 0 and pointer.pointer_type != .touch and pointer.slider == null) drag_and_drop.pressed(pointer, drag_candidate);
+    if (button == 0 and pointer.pointer_type != .touch and pointer.slider == null and pointer.arrow == null) drag_and_drop.pressed(pointer, drag_candidate);
 }
 
 /// Whether a press of `button` asks for a context menu: of the second button, and on a Mac
@@ -1636,6 +1673,11 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
         if (textControlAncestor(hit)) |control| {
             if (nodeDocument(control)) |document| if (focus.designatedAreaOf(document) == control) {
                 dom.selection.enterControl(control);
+                if (button == 0) if (number_arrows.pressed(control, device.point)) |held| {
+                    // (A tap is over when it comes here.)
+                    if (pointer) |p| p.arrow = held else held.end();
+                    return;
+                };
                 if (button == 2) {
                     field_press.pressedForMenu(control, device.point);
                 } else if (field_press.pressed(control, device.point, device.press_click_count, modifiers.shift, field_caret.isChosenSince(control, selections))) |held| {
@@ -1647,6 +1689,12 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
                         held.ended();
                     }
                 }
+            };
+        } else if (list_press.around(hit)) |list| {
+            const how: list_press.How = .{ .tap = device.pointer_type == .touch, .toggle = if (commandKeyIsMeta()) modifiers.meta else modifiers.ctrl, .range = modifiers.shift };
+            // (No text of it is selected, whatever the button. And a tap has its mouseup still to come.)
+            if (button == 0) if (list_press.pressed(list, hit, how)) |held| {
+                device.selecting = .{ .rows = held };
             };
         } else if (@import("platform").capabilities.layout == .unsupported or device.point == null) {
             if (button == 0) @import("selection_focus.zig").caretAtHit(hit);
@@ -1661,14 +1709,7 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
     // skips select focus; Safari27 focuses it). HTML decides the tie,
     // row61 Q19; the helper must not swallow this click-focus default.
     if (mouseTargetNow(pointer, target)) |current| {
-        const platform = @import("platform").identity.navigator_platform.slice();
-        const pressed = select_picker.mouseDown(current, button, .{
-            .touch = device.pointer_type == .touch,
-            .toggle = isCommandModifier(platform, modifiers),
-            .range = modifiers.shift,
-            .anchor = liveTarget(device.listbox_anchor),
-        });
-        if (pressed.anchor) |option| device.listbox_anchor = Weak.of(option);
+        const pressed = select_picker.mouseDown(current, button);
         // (A tap is over when it comes here.)
         if (pressed.opened) if (pointer) |p| {
             p.opening = .{ .at = p.point };
@@ -1745,24 +1786,6 @@ fn textControlAncestor(node: *Instance) ?*Instance {
     return null;
 }
 
-/// Whether a click at `target` is one a disabled form control swallows: HTML
-/// 4.10.19.5, "A form control that is disabled must prevent any click events
-/// that are queued on the user interaction task source from being
-/// dispatched on the element" - the element, or a button's content.
-fn isInDisabledFormControl(target: *Instance) bool {
-    var current: ?*Instance = target;
-    while (current) |n| : (current = parentOf(n)) {
-        if (!isElement(n)) return false;
-        // HTML option disabledness also suppresses trusted clicks. An
-        // enabled option must still reach a disabled ancestor select.
-        if (n.stateAs(interfaces.HTMLOptionElement.State) != null and @import("forms/options.zig").isDisabled(n)) return true;
-        if (form_associated.isButton(n) or form_associated.isInput(n) or form_associated.isSelect(n) or form_associated.isTextArea(n)) {
-            return form_associated.isDisabled(n);
-        }
-    }
-    return false;
-}
-
 /// The nearest common inclusive ancestor of `a` and `b`, or null (different
 /// trees).
 fn commonAncestor(a: *Instance, b: *Instance) ?*Instance {
@@ -1793,8 +1816,8 @@ pub fn pointerUp(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
 fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     const bit = buttonBit(button);
     if (pointer.buttons & bit == 0) return;
-    // Whatever becomes of the release, the slider is not held after it.
-    defer if (button == 0) letGoOfSlider(pointer);
+    // Whatever becomes of the release, the control is not held after it.
+    defer if (button == 0) letGoOfControl(pointer);
     const selecting = if (button == 0) pointer.selecting else null;
     const opening = if (button == 0) pointer.opening else null;
     if (button == 0) {
@@ -1854,9 +1877,9 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
             inline else => |*own| own.released(),
         };
     }
-    // The user is done with the slider that he held: its change comes before the
-    // click.
-    if (button == 0) letGoOfSlider(pointer);
+    // The user is done with the slider that he held, or with the arrow: its change
+    // comes before the click.
+    if (button == 0) letGoOfControl(pointer);
     // 3.3.12.3 step 3: "If ... userEvent was dispatched while the
     // corresponding pointer was captured, then let target be the target of
     // userEvent", even though lostpointercapture has fired since.
@@ -1869,7 +1892,6 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
         if (!isConnected(pressed) or nodeDocument(pressed) != nodeDocument(click_up)) return;
         break :blk commonAncestor(pressed, click_up) orelse return;
     };
-    if (isInDisabledFormControl(click_target)) return;
     // A press of click count 0 is no click: Blink dispatches click and
     // auxclick only while click_count_ > 0 (third_party/blink/renderer/
     // core/input/mouse_event_manager.cc DispatchMouseClickIfNeeded) - what
@@ -1906,10 +1928,16 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     }
 }
 
-fn letGoOfSlider(pointer: *Pointer) void {
-    const held = pointer.slider orelse return;
-    pointer.slider = null;
-    held.end();
+/// Of the slider or the arrow that the primary button was down on.
+fn letGoOfControl(pointer: *Pointer) void {
+    if (pointer.slider) |held| {
+        pointer.slider = null;
+        held.end();
+    }
+    if (pointer.arrow) |held| {
+        pointer.arrow = null;
+        held.end();
+    }
 }
 
 // ============================================================================
@@ -2112,6 +2140,8 @@ pub fn pointerGone(pointer: *Pointer) void {
     drag_and_drop.abandon(pointer);
     pointer.drag_press = null;
     pointer.slider = null;
+    if (pointer.arrow) |held| held.drop();
+    pointer.arrow = null;
     pointer.selecting = null;
     pointer.opening = null;
     const near = liveTarget(pointer.touch_start) orelse liveTarget(pointer.touch_hit) orelse liveTarget(pointer.hit) orelse return;
@@ -2531,7 +2561,7 @@ fn tap(point: *Pointer, modifiers: Modifiers) void {
     const target = liveTarget(point.touch_start) orelse return;
     if (!isConnected(target)) return;
     if (point.compatibility_suppressed) {
-        if (!isInDisabledFormControl(target)) _ = firePointerEventOnly(target, "click", point, modifiers, 0, 1, null);
+        _ = firePointerEventOnly(target, "click", point, modifiers, 0, 1, null);
         return;
     }
     legacyMouseMoveTo(point, target, modifiers);
@@ -2545,11 +2575,15 @@ fn tap(point: *Pointer, modifiers: Modifiers) void {
     const pressed = fireMouseEvent(target, "mousedown", modifiers, 0, point, 1, null);
     point.buttons = 0;
     if (pressed) mousedownDefaults(null, target, 0, modifiers, point);
+    const selecting = point.selecting;
+    point.selecting = null;
     if (!isReachable(target)) return;
     if (fireMouseEvent(target, "mouseup", modifiers, 0, point, 1, null)) {
         if (isReachable(target)) select_picker.mouseUp(target, 0);
+        // What was chosen in a list box (the rest is over for a tap: `mousedownDefaults`).
+        if (selecting) |held| if (held == .rows) held.rows.released();
     }
-    if (!isReachable(target) or isInDisabledFormControl(target)) return;
+    if (!isReachable(target)) return;
     _ = firePointerEventOnly(target, "click", point, modifiers, 0, 1, null);
 }
 
@@ -2671,9 +2705,8 @@ fn fireKeyboardEvent(target: *Instance, comptime event_type: []const u8, key: Ke
 
 /// The first code point of `text`.
 fn firstCodePoint(text: []const u8) u32 {
-    const len = std.unicode.utf8ByteSequenceLength(text[0]) catch return text[0];
-    if (len > text.len) return text[0];
-    return std.unicode.utf8Decode(text[0..len]) catch text[0];
+    var points = infra.wtf8.codePoints(text);
+    return points.next() orelse 0;
 }
 
 fn isKey(key: Key, comptime name: []const u8) bool {
@@ -2793,6 +2826,7 @@ fn keyDownSteps(keyboard: *Keyboard, document: *Instance, key: Key, modifiers: M
         // Typeahead is a printable-keypress default. Script can cancel it;
         // Ctrl/Alt/Meta shortcuts never enter the select's prefix session.
         if (produces_character and !modifiers.alt) {
+            if (isKey(key, " ") and select_keys.space(focused, false)) return;
             if (select_picker.typeAhead(focused, key.text.?)) return;
         }
     }
@@ -2870,7 +2904,7 @@ fn runInField(keyboard: *Keyboard, target: *Instance, kind: TextControl, command
 /// implicit-submission.optional.html: Chrome 157, Firefox 160 and Safari
 /// 27.2 pass the two submitting cases).
 fn implicitSubmission(target: *Instance, modifiers: Modifiers) bool {
-    if (!blocksImplicitSubmission(target)) return false;
+    if (!submitsByEnter(target)) return false;
     const form = form_associated.formOwner(target) orelse return false;
     var default_button: ?*Instance = null;
     var blocking_fields: usize = 0;
@@ -2883,9 +2917,18 @@ fn implicitSubmission(target: *Instance, modifiers: Modifiers) bool {
         if (!form_associated.isDisabled(button)) fireSyntheticClick(button, modifiers);
         return true;
     }
+    // (No other control submits a form without a button, in any of the three.)
+    if (!blocksImplicitSubmission(target)) return false;
     if (blocking_fields > 1) return true;
     dom.form_submission.submit(form, form, .activation) catch {};
     return true;
+}
+
+/// Whether Enter in `target` submits its form, which HTML 4.10.22.2 leaves to the browser. In all three from a field that is typed in, a checkbox and a radio
+/// button (GitHub #1691); from a slider and a list box in Chrome 160 and WebKit 27.2 (Firefox 162 does nothing there).
+fn submitsByEnter(target: *Instance) bool {
+    if (form_associated.isSelect(target)) return select_picker.isListbox(target) and !select_picker.baseAppearance(target);
+    return blocksImplicitSubmission(target) or isCheckable(target) or range_control.isSlider(target);
 }
 
 /// "A field that blocks implicit submission of a form element is an input
@@ -3051,10 +3094,8 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
             }
             focus.commitUserEdit(target);
         }
-        // HTML 4.10.21.2 implicit submission: Enter in a field that blocks
-        // implicit submission submits its form - the platform convention
-        // every browser follows (the spec leaves the trigger to the user
-        // agent). The form owner is read after the change: a listener may
+        // HTML 4.10.22.2 implicit submission, from the controls that
+        // `submitsByEnter` names. The form owner is read after the change: a listener may
         // have taken the field out of its form (Blink and WebKit: "Form may
         // never have been present, or may have been destroyed by code
         // responding to the change event").
@@ -3079,7 +3120,7 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         .copy => return @import("execcommand/clipboard.zig").byKey(target, .copy),
         .cut => return @import("execcommand/clipboard.zig").byKey(target, .cut),
         .paste => return @import("execcommand/clipboard.zig").byKey(target, .paste),
-        .select_all => if (kind != .none) return selectWholeField(target),
+        .select_all => if (kind != .none) return selectWholeField(target) else if (select_keys.selectAll(target)) return,
     };
     if (kind != .none) {
         // Up and down step a number (HTML 4.10.5.1.12 leaves the control to the user agent), whatever
@@ -3295,11 +3336,7 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         fireSyntheticClick(target, modifiers);
         return;
     }
-    // A drop-down select: the arrow keys change its selection.
-    if (form_associated.isSelect(target)) {
-        if (isKey(key, "ArrowDown")) moveSelection(target, .forward) else if (isKey(key, "ArrowUp")) moveSelection(target, .backward);
-        return;
-    }
+    if (form_associated.isSelect(target)) return select_keys.keyDown(target, key.key, modifiers);
     // Nothing took it: the page scrolls. The keys of an editing host, and of a
     // date or a time, are theirs, those too that move nothing yet.
     if (form_associated.isInput(target) and !isKeyboardActivatable(target)) return;
@@ -3395,8 +3432,17 @@ fn moveInRadioGroup(radio: *Instance, direction: focus.Direction, modifiers: Mod
 
 fn isKeyboardActivatable(element: *Instance) bool {
     if (form_associated.isDisabled(element)) return false;
-    return form_associated.isButtonControl(element) or isCheckable(element) or
+    return form_associated.isButtonControl(element) or isCheckable(element) or opensPicker(element) or
         @import("details.zig").isSummaryForParentDetails(element);
+}
+
+/// Whether `element` is a field that is a button, which asks for a file or a color (HTML 4.10.5.1.17, 4.10.5.1.14: "The input activation behavior for such an
+/// element element is to show the picker, if applicable"; GitHub #1690).
+fn opensPicker(element: *Instance) bool {
+    if (!form_associated.isInput(element)) return false;
+    var buffer: [16]u8 = undefined;
+    const input_type = form_associated.inputType(element, &buffer);
+    return std.mem.eql(u8, input_type, "file") or std.mem.eql(u8, input_type, "color");
 }
 
 // ============================================================================
@@ -3862,7 +3908,20 @@ fn moveTextControlByWord(target: *Instance, forward: bool, extend: bool) void {
     var value = getValue(target) orelse return;
     defer value.deinit(target.ctx.allocator);
     const caret = if (selection.backward) selection.start else selection.end;
-    moveCaretTo(target, selection, .{ .offset = @import("word_navigation.zig").move(value.asSlice(), caret, forward) }, extend);
+    moveCaretTo(target, selection, .{ .offset = wordFrom(target, value.asSlice(), caret, forward) }, extend);
+}
+
+/// Where the key of a word takes the caret of `field` from `offset`. The whole of a password is one word: nobody sees where the spaces are in it, and the caret would
+/// tell who looks on (Chrome 160, Firefox 162 and WebKit 27.2; GitHub #1720).
+fn wordFrom(field: *Instance, value: []const u8, offset: u32, forward: bool) u32 {
+    if (isPassword(field)) return if (forward) form_associated.utf16Length(value) else 0;
+    return @import("word_navigation.zig").move(value, offset, forward);
+}
+
+fn isPassword(field: *Instance) bool {
+    if (!form_associated.isInput(field)) return false;
+    var buffer: [16]u8 = undefined;
+    return std.mem.eql(u8, form_associated.inputType(field, &buffer), "password");
 }
 
 /// setRangeText's optional selectMode argument type, as the interface's own
@@ -4057,18 +4116,25 @@ pub fn writeField(field: *Instance, text: []const u8, selection: dom.form_contro
 /// edits of a field what became of the text, with Chrome's cancel, as every other edit of a
 /// field has it.
 fn stepNumber(target: *Instance, up: bool) void {
-    if (!isMutable(target)) return;
-    var number = (dom.form_controls.steppedValue(target, up) catch return) orelse return;
-    defer number.deinit(target.ctx.allocator);
+    if (stepByUser(target, up) and isReachable(target)) focus.commitUserEdit(target);
+}
+
+/// ... and the change is not told of yet (forms/number_arrows.zig). Whether there was a step to take, and the page let it be.
+pub fn stepByUser(target: *Instance, up: bool) bool {
+    if (!isReachable(target) or !isNumberInput(target) or !isMutable(target)) return false;
+    // (Two events are fired here, whose listeners may end the realm of the field.)
+    const allocator = target.ctx.allocator;
+    var number = (dom.form_controls.steppedValue(target, up) catch return false) orelse return false;
+    defer number.deinit(allocator);
     const text = number.asSlice();
-    if (!fireInputEvent(target, "beforeinput", "insertReplacementText", text)) return;
-    if (!isConnected(target) or !isNumberInput(target)) return;
-    var value = getValue(target) orelse return;
-    defer value.deinit(target.ctx.allocator);
+    if (!fireInputEvent(target, "beforeinput", "insertReplacementText", text)) return false;
+    if (!isReachable(target) or !isNumberInput(target)) return false;
+    var value = getValue(target) orelse return false;
+    defer value.deinit(allocator);
     const current = value.asSlice();
-    if (!editField(target, .value_only, current, .{ 0, form_associated.utf16Length(current) }, text, .apart)) return;
+    if (!editField(target, .value_only, current, .{ 0, form_associated.utf16Length(current) }, text, .apart)) return false;
     _ = fireInputEvent(target, "input", "insertReplacementText", text);
-    if (isConnected(target)) focus.commitUserEdit(target);
+    return true;
 }
 
 /// Whether a text control's beforeinput and input of `input_type` carry the
@@ -4158,7 +4224,7 @@ pub fn forgetPresses(pointer: *Pointer) void {
 pub fn releaseButtons(pointer: *Pointer, buttons: u16) void {
     pointer.buttons &= ~buttons;
     if (pointer.buttons != 0) return;
-    letGoOfSlider(pointer);
+    letGoOfControl(pointer);
     forgetPresses(pointer);
     pointer.drag_press = null;
     pointer.compatibility_suppressed = false;
@@ -4236,7 +4302,7 @@ fn focusedTextControlOf(document: *Instance) ?*Instance {
     return focused;
 }
 
-fn isNumberInput(element: *Instance) bool {
+pub fn isNumberInput(element: *Instance) bool {
     if (!form_associated.isInput(element)) return false;
     var buffer: [16]u8 = undefined;
     return std.mem.eql(u8, form_associated.inputType(element, &buffer), "number");
@@ -4344,28 +4410,19 @@ fn signNotAfterE(text: []const u8) bool {
 
 const DeleteDirection = enum { backward, forward, word_backward, word_forward, cut };
 
-/// The UTF-16 length of what a deletion takes away from the caret at `offset` of
-/// `value`: the code point that ends (backward) or starts (forward) there, or the
-/// word.
-fn deletedUnits(value: []const u8, offset: u32, direction: DeleteDirection) u32 {
+/// The UTF-16 length of the code point that starts (`forward`), or ends, at
+/// `offset` of `value`.
+fn unitsAt(value: []const u8, offset: u32, forward: bool) u32 {
     const byte = form_associated.byteOffsetOfUtf16(value, offset);
-    switch (direction) {
-        .forward => {
-            if (byte >= value.len) return 0;
-            const len = std.unicode.utf8ByteSequenceLength(value[byte]) catch return 1;
-            return if (len == 4) 2 else 1;
-        },
-        .backward => {
-            if (byte == 0) return 0;
-            var start = byte - 1;
-            while (start > 0 and value[start] & 0xC0 == 0x80) start -= 1;
-            return if (byte - start == 4) 2 else 1;
-        },
-        // As far as the word keys take the caret.
-        .word_backward => return offset - @import("word_navigation.zig").move(value, offset, false),
-        .word_forward => return @import("word_navigation.zig").move(value, offset, true) - offset,
-        .cut => return 0,
+    if (forward) {
+        if (byte >= value.len) return 0;
+        const len = std.unicode.utf8ByteSequenceLength(value[byte]) catch return 1;
+        return if (len == 4) 2 else 1;
     }
+    if (byte == 0) return 0;
+    var start = byte - 1;
+    while (start > 0 and value[start] & 0xC0 == 0x80) start -= 1;
+    return if (byte - start == 4) 2 else 1;
 }
 
 /// Backspace (backward) or Delete (forward): the selection, or the code
@@ -4384,10 +4441,15 @@ fn deleteContent(target: *Instance, kind: TextControl, direction: DeleteDirectio
     const length = form_associated.utf16Length(current);
     var range: [2]u32 = selectionOf(target) orelse .{ length, length };
     if (range[0] == range[1]) {
-        if (direction == .cut) return;
-        const units = deletedUnits(current, range[0], direction);
-        if (units == 0) return;
-        if (direction == .backward or direction == .word_backward) range[0] -= units else range[1] += units;
+        switch (direction) {
+            .cut => {},
+            .backward => range[0] -= unitsAt(current, range[0], false),
+            .forward => range[1] += unitsAt(current, range[1], true),
+            // As far as the key of a word takes the caret.
+            .word_backward => range[0] = wordFrom(target, current, range[0], false),
+            .word_forward => range[1] = wordFrom(target, current, range[1], true),
+        }
+        if (range[0] == range[1]) return;
     }
     if (by == .user) {
         if (!fireInputEvent(target, "beforeinput", input_type, null)) return;
@@ -4406,34 +4468,6 @@ fn deleteContent(target: *Instance, kind: TextControl, direction: DeleteDirectio
     range[1] = @min(range[1], live_length);
     if (!editField(target, kind, live_text, range, "", if (direction == .cut) .apart else .deletes)) return;
     _ = fireInputEvent(target, "input", input_type, null);
-}
-
-// ============================================================================
-// Select elements
-// ============================================================================
-
-/// ArrowDown/ArrowUp on a drop-down select (neither multiple nor with a
-/// display size above 1): select the next (previous) enabled option, then
-/// fire input and change - what Blink and Gecko do outside macOS.
-fn moveSelection(select: *Instance, direction: focus.Direction) void {
-    if (interfaces.HTMLSelectElement.get_multiple(select) catch true) return;
-    if ((interfaces.HTMLSelectElement.get_size(select) catch 0) > 1) return;
-    if (form_associated.isDisabled(select)) return;
-    const length = interfaces.HTMLSelectElement.get_length(select) catch return;
-    const current = interfaces.HTMLSelectElement.get_selectedIndex(select) catch return;
-    var index: i64 = current;
-    while (true) {
-        index += if (direction == .forward) 1 else -1;
-        if (index < 0 or index >= length) return;
-        const option = (interfaces.HTMLSelectElement.call_item(select, @intCast(index)) catch return) orelse return;
-        if (interfaces.HTMLOptionElement.get_disabled(option) catch true) continue;
-        break;
-    }
-    interfaces.HTMLSelectElement.set_selectedIndex(select, @intCast(index)) catch return;
-    // HTML select update notifications: mark the committed user change.
-    dom.form_controls.setUserValidity(select, true) catch {};
-    form_associated.fireSimpleEvent(select, "input", .{ .bubbles = true, .composed = true }) catch {};
-    form_associated.fireSimpleEvent(select, "change", .{ .bubbles = true }) catch {};
 }
 
 test "an area's coords parse as a list of numbers" {
@@ -4463,18 +4497,13 @@ test "button bits follow UI Events' buttons" {
 }
 
 test "the code point before or after a caret, in UTF-16 units" {
-    try std.testing.expectEqual(@as(u32, 1), deletedUnits("ab", 2, .backward));
-    try std.testing.expectEqual(@as(u32, 0), deletedUnits("ab", 0, .backward));
-    try std.testing.expectEqual(@as(u32, 1), deletedUnits("ab", 0, .forward));
-    try std.testing.expectEqual(@as(u32, 0), deletedUnits("ab", 2, .forward));
+    try std.testing.expectEqual(@as(u32, 1), unitsAt("ab", 2, false));
+    try std.testing.expectEqual(@as(u32, 0), unitsAt("ab", 0, false));
+    try std.testing.expectEqual(@as(u32, 1), unitsAt("ab", 0, true));
+    try std.testing.expectEqual(@as(u32, 0), unitsAt("ab", 2, true));
     // U+1F600 is two UTF-16 code units.
-    try std.testing.expectEqual(@as(u32, 2), deletedUnits("a\u{1F600}", 3, .backward));
-    try std.testing.expectEqual(@as(u32, 2), deletedUnits("\u{1F600}b", 0, .forward));
-    // By the word: as far as the caret goes.
-    try std.testing.expectEqual(@as(u32, 5), deletedUnits("hello world", 11, .word_backward));
-    try std.testing.expectEqual(@as(u32, 6), deletedUnits("hello world", 0, .word_forward));
-    try std.testing.expectEqual(@as(u32, 0), deletedUnits("hello", 0, .word_backward));
-    try std.testing.expectEqual(@as(u32, 0), deletedUnits("hello", 5, .word_forward));
+    try std.testing.expectEqual(@as(u32, 2), unitsAt("a\u{1F600}", 3, false));
+    try std.testing.expectEqual(@as(u32, 2), unitsAt("\u{1F600}b", 0, true));
 }
 
 test {

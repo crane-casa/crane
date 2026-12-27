@@ -62,6 +62,31 @@ pub const OverrideStore = struct {
     pub fn get(self: *OverrideStore, permission_key: []const u8, descriptor: Descriptor) ?State {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        const names = partsOf(descriptor.name);
+        if (names.len == 1) return self.entryOf(permission_key, descriptor);
+        // Granted where each of them is, and denied where one is.
+        var found: ?State = null;
+        for (names, 0..) |name, index| {
+            const state = self.entryOf(permission_key, .simple(name));
+            if (state == .denied) return .denied;
+            found = if (index == 0 or std.meta.eql(state, found)) state else .prompt;
+        }
+        return found;
+    }
+
+    /// The permissions that `name` stands for: itself, but for the older name of
+    /// the two of Local Network Access (2.6, the note). Chrome 160 keeps a state
+    /// of its own for that one, which a client's grant of the two leaves at
+    /// "denied": here it says what a request will come to (GitHub #1679).
+    pub fn partsOf(name: types.PermissionName) []const types.PermissionName {
+        return switch (name) {
+            .local_network_access => &.{ .local_network, .loopback_network },
+            inline else => |one| &.{one},
+        };
+    }
+
+    /// `get` for a permission with a state of its own. Under the lock.
+    fn entryOf(self: *const OverrideStore, permission_key: []const u8, descriptor: Descriptor) ?State {
         for ([_][]const u8{ permission_key, everywhere }) |key| {
             const states = self.entries.get(.{ .permission_key = key, .name = descriptor.name }) orelse continue;
             if (states[strength(descriptor)]) |state| return state;
@@ -71,7 +96,8 @@ pub const OverrideStore = struct {
 
     /// Permissions 3.2 "set a permission store entry", steps 1-3. Returns
     /// whether any descriptor's value changed. A replacement allocates
-    /// nothing; a failed insertion leaves all entries unchanged.
+    /// nothing; a failed insertion leaves all entries unchanged. `descriptor` is
+    /// of a permission with a state of its own (`partsOf`).
     pub fn set(self: *OverrideStore, permission_key: []const u8, descriptor: Descriptor, state: State) std.mem.Allocator.Error!bool {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
@@ -97,6 +123,7 @@ pub const OverrideStore = struct {
         var made: usize = 0;
         errdefer for (owned[0..made]) |key| self.allocator.free(key);
         for (names) |name| {
+            if (partsOf(name).len != 1) continue;
             if (self.entries.contains(.{ .permission_key = keys.of(name), .name = name })) continue;
             owned[made] = try self.allocator.dupe(u8, keys.of(name));
             made += 1;
@@ -104,6 +131,7 @@ pub const OverrideStore = struct {
         try self.entries.ensureUnusedCapacity(self.allocator, @intCast(made));
         var next: usize = 0;
         for (names) |name| {
+            if (partsOf(name).len != 1) continue;
             if (self.entries.getPtr(.{ .permission_key = keys.of(name), .name = name })) |states| {
                 states.* = @splat(.denied);
                 continue;
@@ -111,7 +139,9 @@ pub const OverrideStore = struct {
             self.entries.putAssumeCapacity(.{ .permission_key = owned[next], .name = name }, @splat(.denied));
             next += 1;
         }
-        for (granted) |descriptor| _ = update(self.entries.getPtr(.{ .permission_key = keys.of(descriptor.name), .name = descriptor.name }).?, descriptor, .granted);
+        for (granted) |descriptor| for (partsOf(descriptor.name)) |name| {
+            _ = update(self.entries.getPtr(.{ .permission_key = keys.of(name), .name = name }).?, .{ .name = name, .extra = descriptor.extra }, .granted);
+        };
     }
 
     /// Every override gone: the store as a new Browser's (the automation's

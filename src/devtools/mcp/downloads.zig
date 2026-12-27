@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const json_value = @import("json_value.zig");
 const str = @import("session.zig").str;
 
 /// Where they are saved and how much of them, a browser context each (`--download-path`,
@@ -97,11 +98,7 @@ pub const Downloads = struct {
     }
 
     fn whole(value: ?std.json.Value) u64 {
-        return switch (value orelse return 0) {
-            .integer => |number| @intCast(@max(number, 0)),
-            .float => |number| @intFromFloat(@max(number, 0)),
-            else => 0,
-        };
+        return @intCast(@max(json_value.integer(value) orelse 0, 0));
     }
 
     /// What a tool's answer says: which downloads began since the last answer and which

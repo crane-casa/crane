@@ -16,7 +16,8 @@
 //!   rules of emulateNetworkConditionsByRule hold in Crane from the command
 //!   on (network.zig `State.rules`, GitHub #1534);
 //! - Network.setUserAgentOverride and Emulation.setUserAgentOverride change
-//!   the worker's requests' User-Agent, not its navigator.userAgent;
+//!   the worker's requests' User-Agent, not its navigator.userAgent, and its
+//!   languages, for its requests and its navigator (Chrome 160, GitHub #1306);
 //! - Emulation.setDeviceMetricsOverride is "Operation is only supported for
 //!   pages, not workers".
 //!
@@ -115,7 +116,31 @@ pub fn sessionEnded(session: *WorkerSession) void {
     if (session.network.resources) |*r| r.deinit();
     session.network.resources = null;
     const overrides = session.relay.overrides orelse return;
+    const was_off_line = overrides.record.network_state_offline;
     overrides.record.clearOwnedBy(overrides.allocator, owner(session));
+    if (overrides.record.network_state_offline != was_off_line) networkChanged(session);
+}
+
+/// The worker's script hears of its network in a task of its own
+/// (html.worker_host `takeNetworkState`).
+fn networkChanged(session: *WorkerSession) void {
+    if (session.relay.link) |link| link.networkChanged();
+}
+
+/// Whether the worker is off line, as its own session says: its
+/// navigator.onLine, and no page's. A page's session says it for the page and
+/// for its workers (html.emulated_network); a service worker, which is of no
+/// page, has it from here.
+fn setOffLine(session: *WorkerSession, off_line: bool) !void {
+    const overrides = session.relay.overrides orelse return session.fail("Not supported");
+    if (overrides.record.setNetworkStateOffline(owner(session), off_line)) networkChanged(session);
+}
+
+/// Blink's InspectorNetworkAgent::overrideNetworkState, which every agent of a
+/// worker has.
+pub fn overrideNetworkState(session: *WorkerSession, params: N.overrideNetworkState.Params) !N.overrideNetworkState.Result {
+    try setOffLine(session, params.offline);
+    return .{};
 }
 
 /// As a page session's (domains/network.zig, Blink's
@@ -123,8 +148,8 @@ pub fn sessionEnded(session: *WorkerSession) void {
 /// limit, then the domain on.
 pub fn enable(session: *WorkerSession, params: N.enable.Params) !N.enable.Result {
     const state = &session.network;
-    const total: u64 = if (params.maxTotalBufferSize) |v| @intCast(@max(v, 0)) else network_resources.default_total_buffer_size;
-    const one: u64 = if (params.maxResourceBufferSize) |v| @intCast(@max(v, 0)) else network_resources.default_resource_buffer_size;
+    const total: u64 = if (params.maxTotalBufferSize) |v| std.math.lossyCast(u64, v) else network_resources.default_total_buffer_size;
+    const one: u64 = if (params.maxResourceBufferSize) |v| std.math.lossyCast(u64, v) else network_resources.default_resource_buffer_size;
     if (state.resources == null) state.resources = network_resources.NetworkResources.init(session.allocator);
     state.resources.?.setLimits(total, one);
     state.max_post_data_size = network_resources.mostPostData(params.maxPostDataSize, one);
@@ -199,25 +224,25 @@ pub fn canEmulateNetworkConditions(_: *WorkerSession, _: N.canEmulateNetworkCond
 }
 
 /// The worker's requests send `userAgent`; its navigator keeps the copy it
-/// was made with (result-chrome-1.txt).
+/// was made with (result-chrome-1.txt). `acceptLanguage` is what both say from
+/// here on (NavigatorLanguage.zig, user_agent_override.zig): a client sends it to
+/// each worker of a page that has a locale, before the worker's script runs.
 pub fn setUserAgentOverride(session: *WorkerSession, params: N.setUserAgentOverride.Params) !N.setUserAgentOverride.Result {
-    try setUserAgent(session, params.userAgent, params.platform);
+    try setUserAgent(session, params.userAgent, params.platform, params.acceptLanguage);
     return .{};
 }
 
-fn setUserAgent(session: *WorkerSession, user_agent: []const u8, platform: ?[]const u8) !void {
+fn setUserAgent(session: *WorkerSession, user_agent: []const u8, platform: ?[]const u8, accept_language: ?[]const u8) !void {
     const overrides = session.relay.overrides orelse return session.fail("Not supported");
     // As a page session's (emulation.zig): each field applies only when
     // non-empty; all empty clears this session's override.
     const no_platform = if (platform) |given| given.len == 0 else true;
-    if (user_agent.len == 0 and no_platform) {
+    const no_language = if (accept_language) |given| given.len == 0 else true;
+    if (user_agent.len == 0 and no_platform and no_language) {
         if (overrides.record.user_agent_owner == owner(session)) try overrides.record.setUserAgent(overrides.allocator, 0, null, null, null);
         return;
     }
-    // The navigator's languages are not a worker request's: no
-    // Accept-Language here (lesson
-    // spec-compliance-a-devtools-override-reaches-only-the-contexts-of-its-own-session).
-    try overrides.record.setUserAgent(overrides.allocator, owner(session), user_agent, platform, null);
+    try overrides.record.setUserAgent(overrides.allocator, owner(session), user_agent, platform, accept_language);
 }
 
 /// As on a page session (network.zig): the rules the worker's own requests
@@ -237,8 +262,8 @@ pub fn emulateNetworkConditionsByRule(session: *WorkerSession, params: N.emulate
     return .{ .ruleIds = try rules_mod.ruleIds(arena, params.matchedNetworkConditions.len) };
 }
 
-/// Chrome's deprecated Network.emulateNetworkConditions: its one rule for
-/// every request of the worker, the by-rule way.
+/// Chrome's deprecated Network.emulateNetworkConditions: overrideNetworkState,
+/// and its one rule for every request of the worker, the by-rule way.
 pub fn emulateNetworkConditions(session: *WorkerSession, params: N.emulateNetworkConditions.Params) !N.emulateNetworkConditions.Result {
     if (session.relay.overrides == null) return session.fail("Not supported");
     if (params.latency < 0) return session.failWithCode(.invalid_params, "Latency cannot be negative");
@@ -251,6 +276,7 @@ pub fn emulateNetworkConditions(session: *WorkerSession, params: N.emulateNetwor
         try state.rules.setNetworkConditions(session.allocator, 0, &one);
     }
     if (state.enabled) try applyRules(session) else dropRules(session);
+    try setOffLine(session, params.offline);
     return .{};
 }
 
@@ -276,7 +302,7 @@ pub const Emulation = struct {
     const E = protocol.Emulation;
 
     pub fn setUserAgentOverride(session: *WorkerSession, params: E.setUserAgentOverride.Params) !E.setUserAgentOverride.Result {
-        try setUserAgent(session, params.userAgent, params.platform);
+        try setUserAgent(session, params.userAgent, params.platform, params.acceptLanguage);
         return .{};
     }
 

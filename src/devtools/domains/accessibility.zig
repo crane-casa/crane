@@ -850,7 +850,7 @@ fn chromeRole(role: ax.Role) A.AXValue {
 /// A CDP number: an integer when the value is one (Chrome's JSON writer
 /// prints 40, not 40.0).
 fn numberJson(n: f64) std.json.Value {
-    if (@floor(n) == n and @abs(n) < 1e15) return .{ .integer = @intFromFloat(n) };
+    if (@floor(n) == n and @abs(n) < 1e15) return .{ .integer = std.math.lossyCast(i64, n) };
     return .{ .float = n };
 }
 

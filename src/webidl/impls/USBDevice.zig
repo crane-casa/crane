@@ -106,25 +106,25 @@ pub fn get_deviceVersionSubminor(instance: *runtime.Instance) anyerror!u8 {
     return error.NotImplemented;
 }
 
-/// Getter for manufacturerName
+// not yet: #1465
 pub fn get_manufacturerName(instance: *runtime.Instance) anyerror!?runtime.DOMString {
     _ = instance;
     return null;
 }
 
-/// Getter for productName
+// not yet: #1465
 pub fn get_productName(instance: *runtime.Instance) anyerror!?runtime.DOMString {
     _ = instance;
     return null;
 }
 
-/// Getter for serialNumber
+// not yet: #1465
 pub fn get_serialNumber(instance: *runtime.Instance) anyerror!?runtime.DOMString {
     _ = instance;
     return null;
 }
 
-/// Getter for configuration
+// not yet: #1465
 pub fn get_configuration(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

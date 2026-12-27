@@ -237,9 +237,8 @@ fn discardBindings(session: *PageSession) void {
 fn dropHistory(session: *PageSession) void {
     const s = &session.states.DOM;
     const history = s.history orelse return;
-    history.deinit();
-    session.allocator.destroy(history);
     s.history = null;
+    history.end();
 }
 
 /// search_results_.clear(): every search's holds let go.
@@ -746,8 +745,8 @@ pub fn getSearchResults(session: *PageSession, params: D.getSearchResults.Params
     const holds = session.states.DOM.searches.get(params.searchId) orelse return session.fail("No search session with given id found");
     const size: i64 = @intCast(holds.len);
     if (params.fromIndex < 0 or params.toIndex > size or params.fromIndex >= params.toIndex) return session.fail("Invalid search result range");
-    const from: usize = @intCast(params.fromIndex);
-    const to: usize = @intCast(params.toIndex);
+    const from = std.math.lossyCast(usize, params.fromIndex);
+    const to = std.math.lossyCast(usize, params.toIndex);
     const out = try session.arena.?.alloc(i64, to - from);
     for (holds[from..to], out) |*hold, *node_id| {
         const node = hold.hold.get() orelse {
@@ -914,8 +913,11 @@ fn sweepCreationStacks(session: *PageSession) void {
 
 /// The agent's editor over its history (made with the agent; an agent not
 /// enabled has no bound nodes to edit).
+/// The caller's to end: `defer editor.history.done()`. The agent may end
+/// before, while the page's script stands in an edit (GitHub #1867).
 pub fn editorOf(session: *PageSession) !dom_editor.Editor {
     const history = session.states.DOM.history orelse return session.fail("DOM agent hasn't been enabled");
+    history.begin();
     return .{ .allocator = session.allocator, .history = history };
 }
 
@@ -952,6 +954,7 @@ fn editableChild(session: *PageSession, parent: *runtime.Instance, node_id: i64)
 pub fn setAttributeValue(session: *PageSession, params: D.setAttributeValue.Params) !D.setAttributeValue.Result {
     const element = try editableElement(session, params.nodeId);
     var editor = try editorOf(session);
+    defer editor.history.done();
     editor.setAttribute(element, params.name, params.value) catch |err| return editFailed(session, &editor, err);
     return .{};
 }
@@ -960,6 +963,7 @@ pub fn setAttributeValue(session: *PageSession, params: D.setAttributeValue.Para
 pub fn removeAttribute(session: *PageSession, params: D.removeAttribute.Params) !D.removeAttribute.Result {
     const element = try editableElement(session, params.nodeId);
     var editor = try editorOf(session);
+    defer editor.history.done();
     editor.removeAttribute(element, params.name) catch |err| return editFailed(session, &editor, err);
     return .{};
 }
@@ -994,6 +998,7 @@ pub fn setAttributesAsText(session: *PageSession, params: D.setAttributesAsText.
     const ignore_case = is_html_document and std.mem.eql(u8, namespace, "http://www.w3.org/1999/xhtml");
     const name: ?[]const u8 = if (params.name) |n| (if (ignore_case) try std.ascii.allocLowerString(arena, n) else n) else null;
     var editor = try editorOf(session);
+    defer editor.history.done();
     const count = dom.element_attributes.count(parsed);
     if (count == 0 and name != null) {
         editor.removeAttribute(element, name.?) catch |err| return editFailed(session, &editor, err);
@@ -1027,6 +1032,7 @@ pub fn setNodeValue(session: *PageSession, params: D.setNodeValue.Params) !D.set
     const node_type = interfaces.Node.get_nodeType(node) catch 0;
     if (node_type != 3 and node_type != 7) return session.fail("Can only set value of text nodes or processing instructions");
     var editor = try editorOf(session);
+    defer editor.history.done();
     editor.setNodeValue(node, params.value) catch |err| return editFailed(session, &editor, err);
     return .{};
 }
@@ -1036,6 +1042,7 @@ pub fn removeNode(session: *PageSession, params: D.removeNode.Params) !D.removeN
     const node = try editableNode(session, params.nodeId);
     const parent = (interfaces.Node.get_parentNode(node) catch null) orelse return session.fail("Cannot remove detached node");
     var editor = try editorOf(session);
+    defer editor.history.done();
     editor.removeChild(parent, node) catch |err| return editFailed(session, &editor, err);
     return .{};
 }
@@ -1048,6 +1055,7 @@ pub fn setNodeName(session: *PageSession, params: D.setNodeName.Params) !D.setNo
     const old_node = try nodeNamed(session, params.nodeId, null, null);
     const document = nodeDocumentOf(old_node) orelse return session.fail("Not an element");
     var editor = try editorOf(session);
+    defer editor.history.done();
     var name = try runtime.DOMString.initDupe(session.allocator, params.name);
     defer name.deinit(session.allocator);
     const new_node = switch (interfaces.Node.get_nodeType(old_node) catch 0) {
@@ -1087,6 +1095,7 @@ pub fn setOuterHTML(session: *PageSession, params: D.setOuterHTML.Params) !D.set
     var arena_state = std.heap.ArenaAllocator.init(session.allocator);
     defer arena_state.deinit();
     var editor = try editorOf(session);
+    defer editor.history.done();
     if (params.nodeId == 0) {
         const document = topDocument(session) orelse return session.fail("Document is not available");
         var patch: dom_patch.Patch = .{ .arena = arena_state.allocator(), .editor = &editor, .document = document };
@@ -1130,6 +1139,7 @@ pub fn moveTo(session: *PageSession, params: D.moveTo.Params) !D.moveTo.Result {
     }
     const point = try insertionPoint(session, params.targetNodeId, params.insertBeforeNodeId);
     var editor = try editorOf(session);
+    defer editor.history.done();
     editor.insertBefore(point.target, node, point.anchor) catch |err| return editFailed(session, &editor, err);
     return .{ .nodeId = try pushNodePath(session, node) };
 }
@@ -1140,6 +1150,7 @@ pub fn copyTo(session: *PageSession, params: D.copyTo.Params) !D.copyTo.Result {
     const point = try insertionPoint(session, params.targetNodeId, params.insertBeforeNodeId);
     const clone = interfaces.Node.call_cloneNode(node, .passed(true)) catch return session.fail("Failed to clone node");
     var editor = try editorOf(session);
+    defer editor.history.done();
     editor.insertBefore(point.target, clone, point.anchor) catch |err| return editFailed(session, &editor, err);
     return .{ .nodeId = try pushNodePath(session, clone) };
 }
@@ -1149,6 +1160,7 @@ pub fn undo(session: *PageSession, params: D.undo.Params) !D.undo.Result {
     _ = params;
     if (!session.states.DOM.enabled) return session.fail("DOM agent is not enabled");
     var editor = try editorOf(session);
+    defer editor.history.done();
     editor.history.undo(&editor) catch |err| return editFailed(session, &editor, err);
     return .{};
 }
@@ -1158,6 +1170,7 @@ pub fn redo(session: *PageSession, params: D.redo.Params) !D.redo.Result {
     _ = params;
     if (!session.states.DOM.enabled) return session.fail("DOM agent is not enabled");
     var editor = try editorOf(session);
+    defer editor.history.done();
     editor.history.redo(&editor) catch |err| return editFailed(session, &editor, err);
     return .{};
 }
@@ -1806,9 +1819,8 @@ fn skipped(session: *const PageSession, node: ?*runtime.Instance) bool {
 /// U+205F, U+3000; wtf/text/ascii_ctype.h, character_names via
 /// u_charDirection).
 fn isBlinkWhitespace(value: []const u8) bool {
-    const view = std.unicode.Wtf8View.init(value) catch return false;
-    var it = view.iterator();
-    while (it.nextCodepoint()) |c| {
+    var it = infra.wtf8.codePoints(value);
+    while (it.next()) |c| {
         const space = switch (c) {
             0x09...0x0D, 0x20, 0x1680, 0x2000...0x200A, 0x2028, 0x205F, 0x3000 => true,
             else => false,
@@ -2257,15 +2269,8 @@ fn truncatedText(arena: Allocator, value: []const u8) Allocator.Error![]const u8
     const max_text_size = 10_000;
     // The limit counts UTF-16 code units in Blink; count code points here,
     // the same for every character in the BMP.
-    const view = std.unicode.Utf8View.init(value) catch return arena.dupe(u8, value);
-    var it = view.iterator();
-    var count: usize = 0;
-    while (it.nextCodepointSlice()) |_| {
-        count += 1;
-        if (count == max_text_size) {
-            return std.mem.concat(arena, u8, &.{ value[0..it.i], "\u{2026}" });
-        }
-    }
+    const kept = infra.wtf8.firstCodePoints(value, max_text_size);
+    if (infra.wtf8.codePointLength(kept) == max_text_size) return std.mem.concat(arena, u8, &.{ kept, "\u{2026}" });
     return arena.dupe(u8, value);
 }
 
@@ -2502,10 +2507,12 @@ fn collectQuads(node: *runtime.Instance, arena: Allocator, out: *std.ArrayList(D
             if (children.items.len != 0) return;
         }
     }
-    if (is_element) if (layout_reads.usedBox(node, .none)) |used| if (!used.inline_box) if (layout_reads.boxSize(node)) |size| {
+    const rects = boxesOf(node, arena) catch return error.OutOfMemory;
+    // (A box in several columns has one for each of its pieces. Where such a box is turned these are the rectangles around them.)
+    if (is_element and rects.len == 1) if (layout_reads.usedBox(node, .none)) |used| if (!used.inline_box) if (layout_reads.boxSize(node)) |size| {
         return out.append(arena, try quadIn(arena, node, .{ .width = size.offset.width, .height = size.offset.height }));
     };
-    for (boxesOf(node, arena) catch return error.OutOfMemory) |rect| try out.append(arena, try quadOf(arena, rect));
+    for (rects) |rect| try out.append(arena, try quadOf(arena, rect));
 }
 
 /// How deep an element's contents are looked for: a box of the layout is in no
@@ -2535,15 +2542,17 @@ pub fn getBoxModel(session: *PageSession, params: D.getBoxModel.Params, reply: R
     // A text's box has none of these: they are its element's.
     const used = if ((interfaces.Node.get_nodeType(node) catch 0) == 1) layout_reads.usedBox(node, .none) else null;
     if (used) |u| if (!u.inline_box) if (layout_reads.boxSize(node)) |size| {
-        const own: platform.Rect = .{ .width = size.offset.width, .height = size.offset.height };
+        // One in several columns has its edges as if it were in one, from where its first piece begins, and the size of the rectangle around them.
+        const whole = if (layout_reads.contentBox(node)) |inside| inside.offset else size.offset;
+        const own: platform.Rect = .{ .width = whole.width, .height = whole.height };
         const inner = expanded(own, inward(u.border));
         return reply.ok(.{ .model = .{
             .content = try quadIn(arena, node, expanded(inner, inward(u.padding))),
             .padding = try quadIn(arena, node, inner),
             .border = try quadIn(arena, node, own),
             .margin = try quadIn(arena, node, expanded(own, u.margin)),
-            .width = std.math.lossyCast(i64, @round(own.width)),
-            .height = std.math.lossyCast(i64, @round(own.height)),
+            .width = std.math.lossyCast(i64, @round(size.offset.width)),
+            .height = std.math.lossyCast(i64, @round(size.offset.height)),
         } });
     };
     if (used) |u| {
@@ -2587,13 +2596,32 @@ pub fn getNodeForLocation(session: *PageSession, params: D.getNodeForLocation.Pa
 
 /// InspectorDOMAgent::scrollIntoViewIfNeeded: the node's rectangle, or `rect` of
 /// it, scrolled into each scrolling box around it, in its frame and in the ones
-/// around that (scroll_into_view_util::ScrollRectToVisible).
+/// around that (scroll_into_view_util::ScrollRectToVisible). An element that has
+/// no box, `display: contents`, is where the first box in it is (GitHub #1687).
 pub fn scrollIntoViewIfNeeded(session: *PageSession, params: D.scrollIntoViewIfNeeded.Params) !D.scrollIntoViewIfNeeded.Result {
     const node = try nodeNamed(session, params.nodeId, params.backendNodeId, params.objectId);
     if (!(interfaces.Node.get_isConnected(node) catch false)) return session.fail("Node is detached from document");
-    const seen = scrolling.reveal(node, .{ .x = .if_needed, .y = .if_needed, .across_origins = true, .part = if (params.rect) |part| .{ .x = part.x, .y = part.y, .width = part.width, .height = part.height } else null });
-    if (seen == .no_box) return session.fail("Node does not have a layout object");
+    const how: scrolling.Reveal = .{ .x = .if_needed, .y = .if_needed, .enough_across = null, .across_origins = true, .part = if (params.rect) |part| .{ .x = part.x, .y = part.y, .width = part.width, .height = part.height } else null };
+    if (scrolling.reveal(node, how) != .no_box) return .{};
+    var arena_state = std.heap.ArenaAllocator.init(session.allocator);
+    defer arena_state.deinit();
+    if (!try revealFirstBox(node, arena_state.allocator(), how, 0)) return session.fail("Node does not have a layout object");
     return .{};
+}
+
+/// `scrolling.reveal` of the first box in `node`, which has none itself: of an
+/// element or a text, in the order of the flat tree, positioned or empty all the
+/// same (Chrome 160: wpt-results/lanes/cmds1/evidence/names/contents-boxes2.txt).
+/// Whether there is one.
+fn revealFirstBox(node: *runtime.Instance, arena: Allocator, how: scrolling.Reveal, depth: usize) Allocator.Error!bool {
+    if (depth == max_quad_depth or !showsContentsAlone(node)) return false;
+    var children: std.ArrayListUnmanaged(*runtime.Instance) = .empty;
+    try @import("dom_snapshot.zig").flatChildren(arena, node, &children);
+    for (children.items) |child| {
+        if (scrolling.reveal(child, how) != .no_box) return true;
+        if ((interfaces.Node.get_nodeType(child) catch 0) == 1 and try revealFirstBox(child, arena, how, depth + 1)) return true;
+    }
+    return false;
 }
 
 // ============================================================================

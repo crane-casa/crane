@@ -2,7 +2,7 @@
 //! and embedded (lane compiletime1, 2026-11-04).
 //!
 //! src/url/public_suffix_data.zig holds the rules as a
-//! `std.StaticStringMap(void).initComptime` of 9,969 entries, which sorts them
+//! `std.StaticStringMap(void).initComptime` of some 10,000 entries, which sorts them
 //! at compile time: 1.3 s of single-threaded Sema in every binary that reached
 //! src/url (lane onebin2's time report). build.zig runs this tool on that file
 //! once instead (Zig caches the output while the file is unchanged) and

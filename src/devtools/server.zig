@@ -44,6 +44,7 @@ const storage_domain = @import("domains/storage.zig");
 const permissions_domain = @import("domains/permissions.zig");
 const downloads_domain = @import("domains/downloads.zig");
 const protocol = @import("protocol/root.zig");
+const params_reader = @import("params.zig");
 const PageSession = @import("page_session.zig").PageSession;
 const fetch_interception = @import("fetch_interception.zig");
 const held_commands = @import("held_commands.zig");
@@ -130,6 +131,9 @@ pub const Options = struct {
     /// Browser.close, or the pipe's end: the embedder ends (the console
     /// exits, WebDriver ends its session). Called on the devtools thread.
     on_close: ?Callback = null,
+    /// How many bytes that a client did not ask for may wait for it (outbound.zig):
+    /// as many as Chrome keeps for a connection.
+    unread_limit: usize = 256 * 1024 * 1024,
 
     pub const Pipe = struct {
         read_fd: i32 = 3,
@@ -164,6 +168,13 @@ pub fn revisionOf(comptime commit: []const u8) []const u8 {
 /// How long the acceptor waits after a failed accept (out of descriptors)
 /// before it tries again.
 const accept_retry_ms: u32 = 200;
+
+/// How long the server's stop waits for its clients to take what is still on its
+/// way to them, a Browser.close's answer mostly. A client that does not read
+/// takes nothing, however long one waits (GitHub #1872: Browser.close and
+/// SIGTERM waited for ever). Chrome 160 waits for none: with 20 MB on their way
+/// it was gone after 0.1 s.
+const stop_linger_ms: i64 = 1000;
 
 /// The Chromium revision of the pinned protocol's Chrome (Chrome for
 /// Testing 157.0.8103.78, tag commit; specs/devtools-protocol/PIN.md): the
@@ -204,13 +215,17 @@ pub const Server = struct {
     devtools_done: std.atomic.Value(u32) = .init(0),
     token_high: u64,
     /// The browser sessions' Fetch.enable, the server's one interception job
-    /// counter and its token source, which a worker's thread also makes its
-    /// target id from (fetch_interception.BrowserFetch; lane cdp2 F3c2c). A
-    /// reference; each context's WorkerDoor holds one too.
+    /// counter, its token source, which a worker's thread also makes its
+    /// target id from (fetch_interception.BrowserFetch; lane cdp2 F3c2c), and
+    /// the icons whose lack its clients know of. A reference; each context's
+    /// WorkerDoor holds one too.
     browser_fetch: *fetch_interception.BrowserFetch,
 
     // The devtools thread's own state.
     connections: std.ArrayList(*Connection) = .empty,
+    /// Those that the stop took off `connections`, whose writers may be at work
+    /// still (`stopThreads`): a reference each.
+    lingering: std.ArrayList(*Connection) = .empty,
     contexts: std.ArrayList(*targets.Context) = .empty,
     target_list: std.ArrayList(*targets.Target) = .empty,
     sessions: std.ArrayList(*targets.Session) = .empty,
@@ -223,10 +238,14 @@ pub const Server = struct {
     cancelled_tabs: std.ArrayList(CancelledTab) = .empty,
     /// The downloads of every context's pages (domains/downloads.zig).
     downloads: downloads_domain.State = .{},
-    /// Page.navigate's waits on its tab's running script (`watchNavigate`).
+    /// The navigations' waits on their tabs' running scripts (`watchNavigate`).
     navigate_watches: std.ArrayList(NavigateWatch) = .empty,
     /// Aborts asked for a tab, renewed while undecided (`watchAbort`).
     abort_watches: std.ArrayList(AbortWatch) = .empty,
+    /// The permissions of features that Crane does not have which a client has
+    /// granted, and which a line of the log has named (domains/permissions.zig
+    /// `sayUnused`).
+    unused_permissions_told: std.EnumSet(protocol.Browser.PermissionType) = .empty,
     /// Security.setIgnoreCertificateErrors' last value on the browser
     /// target, which every renderer started later takes too.
     insecure_certs: ?bool = null,
@@ -303,6 +322,13 @@ pub const Server = struct {
             // The workers its Profile hosts are this context's targets (lane
             // conc1 B6a-1, [ruling conc1-47]): its door on the Profile's
             // scope (WorkerDoor.installOnProfile).
+            default_context.door.installOnProfile(profile.scope) catch |err| log.warn("devtools: the default context's Profile's workers are no targets: {t}", .{err});
+        } else if (options.default_host.config.profile) |profile| {
+            // Its Browser's own: the context keeps the one Browser, and another
+            // is made with it where that one crashes.
+            profile.retain();
+            default_context.profile = profile;
+            default_context.profile_owned = true;
             default_context.door.installOnProfile(profile.scope) catch |err| log.warn("devtools: the default context's Profile's workers are no targets: {t}", .{err});
         }
 
@@ -477,12 +503,22 @@ pub const Server = struct {
         // reader and writer end; every task's reference is let go. Later
         // posts are dropped as they come (TaskSink.post).
         self.inbox.close();
-        // Readers and writers end once their connections are shut down.
+        // Readers and writers end once their connections are shut down: a
+        // writer does it itself when it has written all, and what is not
+        // written by then never will be.
+        const cut_at = platform.monotonicMillis() + stop_linger_ms;
+        var cut = false;
         while (true) {
             const live = self.live_threads.load(.acquire);
             if (live == 0) break;
+            if (!cut and platform.monotonicMillis() >= cut_at) {
+                cut = true;
+                for (self.lingering.items) |connection| connection.shutdown();
+            }
             futexIo().futexWaitTimeout(u32, &self.live_threads.raw, live, .{ .duration = .{ .raw = .fromMilliseconds(50), .clock = .awake } }) catch {};
         }
+        for (self.lingering.items) |connection| connection.release();
+        self.lingering.clearAndFree(self.allocator);
         self.closed.store(1, .release);
         futexIo().futexWake(u32, &self.closed.raw, std.math.maxInt(u32));
     }
@@ -607,8 +643,8 @@ pub const Server = struct {
     /// with too.
     pub const navigate_hang_ms: i64 = host_bridge.navigate_hang_ms;
 
-    /// Devtools thread: Page.navigate on `target`'s tab is on its way. A
-    /// marker goes ahead of it to the Browser's thread; if the marker has
+    /// Devtools thread: a navigation of `target`'s tab (`startsNavigation`)
+    /// is on its way. A marker goes ahead of it to the Browser's thread; if the marker has
     /// not run by `navigate_hang_ms`, the thread is held, and the tab's
     /// running script - if it is the one - is stopped
     /// (host_bridge.abortTabScript).
@@ -880,7 +916,7 @@ pub const Server = struct {
         context.retired = true;
         self.dropNavigateWatches(context);
         // Its listener goes, then the Browser - with no page, at once.
-        browser_side.uninstallAndWaitAborting(context.side, 0);
+        self.uninstallSide(context, 0);
         context.host.end();
     }
 
@@ -970,8 +1006,21 @@ pub const Server = struct {
         while (self.lastTargetOf(context)) |target| self.removeTarget(target, true);
         self.ending_renderer = null;
         self.dropNavigateWatches(context);
-        browser_side.uninstallAndWaitAborting(context.side, stopAbortAfterMs(context));
+        self.uninstallSide(context, stopAbortAfterMs(context));
         if (context.owned) context.host.stop();
+    }
+
+    /// `context`'s Browser is about to go: its side stops listening, and every
+    /// session on it ends (browser_side.uninstallAndWaitAborting). So does the page
+    /// half of the session whose command ends the context (`running`), which is freed
+    /// once that command is answered: not through the side, whose Browser is freed by then.
+    fn uninstallSide(self: *Server, context: *targets.Context, abort_after_ms: u32) void {
+        const kept: ?*PageSession = if (self.running_halves.page) |*half| kept: {
+            if (half.side != context.side) break :kept null;
+            half.side = null;
+            break :kept half.page;
+        } else null;
+        browser_side.uninstallAndWaitAborting(context.side, abort_after_ms, kept);
     }
 
     fn freeContext(self: *Server, context: *targets.Context) void {
@@ -985,7 +1034,7 @@ pub const Server = struct {
         if (!context.disposed) {
             context.disposed = true;
             self.endPagesIfEnding(context);
-            browser_side.uninstallAndWaitAborting(context.side, stopAbortAfterMs(context));
+            self.uninstallSide(context, stopAbortAfterMs(context));
             if (context.owned) context.host.stop();
         }
         // Its Profile's slot lets go of the door first (a context's first
@@ -1726,8 +1775,9 @@ pub const Server = struct {
                     // Browser's thread lets go of the rest.
                     fetch_interception.disablePage(t.context.side, page);
                     fetch_interception.release(t.context.side, page, .blocking);
-                    // The context, and its side, stand until the server
-                    // stops (freeContext): finishRunning may post it.
+                    // The side stands until the server stops (freeContext), and
+                    // finishRunning may post to it, where its Browser stands
+                    // (uninstallSide).
                     if (halves_wait) self.running_halves.page = .{ .page = page, .side = t.context.side } else browser_side.DetachTask.post(t.context.side, page);
                 }
             } else if (halves_wait) {
@@ -1739,8 +1789,8 @@ pub const Server = struct {
 
     /// `running`'s halves, let go after its command's answer.
     const RunningHalves = struct {
-        /// A page half: discarded (`side` null: never attached) or detached
-        /// on its Browser's thread.
+        /// A page half: discarded (`side` null: never attached, or ended with
+        /// its Browser) or detached on its Browser's thread.
         page: ?struct { page: *PageSession, side: ?*BrowserSide } = null,
         worker: ?*worker_session.WorkerSession = null,
 
@@ -1899,14 +1949,9 @@ pub const Server = struct {
     /// Devtools thread: a connection ended. Its sessions detach, and the
     /// contexts it made with disposeOnDetach are disposed.
     fn connectionClosed(self: *Server, connection: *Connection) void {
-        while (self.lastSessionWhere(connection.id, sessionOfConnection)) |s| self.detach(s, false);
-        for (self.contexts.items) |c| {
-            if (c.dispose_with == connection.id) self.disposeContext(c);
-        }
-        connection.implicit_session = null;
+        self.letGoOf(connection);
         connection.outbound.close();
         connection.shutdown();
-        self.updatePopupHolds();
         for (self.connections.items, 0..) |c, at| if (c == connection) {
             _ = self.connections.orderedRemove(at);
             connection.release();
@@ -1915,6 +1960,32 @@ pub const Server = struct {
         // Chrome: the pipe's end ends the browser (DevToolsPipeHandler's
         // read thread reaching EOF shuts it down).
         if (connection.transport == .pipe) self.requestClose();
+    }
+
+    /// What `connection` has of the browser ends: its sessions, and with them
+    /// their breakpoints and the requests they hold, and the contexts that are
+    /// disposed with it. Nothing that comes from it is heard any more
+    /// (`handleMessage`).
+    fn letGoOf(self: *Server, connection: *Connection) void {
+        while (self.lastSessionWhere(connection.id, sessionOfConnection)) |s| self.detach(s, false);
+        for (self.contexts.items) |c| {
+            if (c.dispose_with == connection.id) self.disposeContext(c);
+        }
+        connection.implicit_session = null;
+        self.updatePopupHolds();
+    }
+
+    /// Devtools thread: `connection`'s client has stopped reading, and what
+    /// waited for it is gone (outbound.zig). The browser, its pages and its
+    /// other clients go on without it. The connection itself stays until the
+    /// client ends it or reads again: a WebSocket's is told why then, a pipe's
+    /// finds its end. The browser ends when a pipe's client closes it, as ever.
+    ///
+    /// Chrome 160 keeps every message for a pipe's client, without any end
+    /// (3.4 GB after ten seconds of a page that logs), and drops a WebSocket's.
+    fn connectionOverrun(self: *Server, connection: *Connection) void {
+        log.warn("devtools: a client does not read what it is sent, and over {d} MB wait for it: its connection is over", .{self.options.unread_limit >> 20});
+        self.letGoOf(connection);
     }
 
     // ------------------------------------------------------------------
@@ -2175,11 +2246,12 @@ pub const Server = struct {
             if (session.target) |t| self.watchAbort(t.context, t.tab);
             return dispatch.dispatch(RuntimeDevtoolsHandlers, session, arena, &command);
         }
-        // Page.navigate: a script of the tab's that holds the Browser's
-        // thread past `navigate_hang_ms` is stopped, or the navigation would
-        // wait behind it for good - every tab shares that thread
-        // (`watchNavigate`; GH #130).
-        if (session.kind == .page and std.mem.eql(u8, command.method, protocol.Page.navigate.method)) {
+        // Page.navigate, a reload, a history step: a script of the tab's that
+        // holds the Browser's thread past `navigate_hang_ms` is stopped, or
+        // the navigation would wait behind it for good - every tab shares
+        // that thread (`watchNavigate`; GH #130; GitHub #1897 for the last
+        // two: a page that asks its user without end is never past it).
+        if (session.kind == .page and startsNavigation(command.method)) {
             if (session.target) |t| if (t.pending == null) self.watchNavigate(t);
         }
         // A page session's message: to its Browser's thread - or, its tab
@@ -2200,6 +2272,10 @@ pub const Server = struct {
         // Chrome's browser process answers these without the renderer.
         const posted = if (startsNavigation(command.method))
             browser_side.MessageTask.postUrgent(target.context.side, page, raw)
+        else if (std.mem.eql(u8, command.method, protocol.Page.getNavigationHistory.method))
+            // Chrome's browser process answers this one too (PageHandler::
+            // GetNavigationHistory).
+            browser_side.MessageTask.postBesideDialogs(target.context.side, page, raw)
         else
             browser_side.MessageTask.post(target.context.side, page, raw);
         posted catch {
@@ -2224,7 +2300,7 @@ pub const Server = struct {
     fn answerDialog(self: *Server, session: *targets.Session, arena: Allocator, command: *const json_rpc.Command) void {
         _ = self;
         const P = protocol.Page.handleJavaScriptDialog;
-        const params = std.json.parseFromValueLeaky(P.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+        const params = params_reader.read(P.Params, arena, command.params) catch |err| {
             return dispatch.sendError(session.link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
         };
         // Chrome's PageHandler::HandleJavaScriptDialog answers InvalidParams
@@ -2540,8 +2616,8 @@ pub const Server = struct {
                 empty.ok(link, command.id);
                 return true;
             }
-            const params = std.json.parseFromValueLeaky(Pg.navigateToHistoryEntry.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch return false;
-            for (kept.entries, 0..) |e, i| if (@as(i64, @intCast(e.id)) == params.entryId) {
+            const params = params_reader.read(Pg.navigateToHistoryEntry.Params, arena, command.params) catch return false;
+            for (kept.entries, 0..) |e, i| if (e.id == params.entryId) {
                 // The current entry: Chrome's NavigateToExistingPendingEntry
                 // drops it and answers success, the tab still crashed
                 // (result2-chrome-navcurrent.txt). Another: the revive.
@@ -2556,7 +2632,7 @@ pub const Server = struct {
         const page = session.page orelse return false;
         const carried = page.carried orelse return false;
         if (std.mem.eql(u8, method, E.setDeviceMetricsOverride.method)) {
-            const params = std.json.parseFromValueLeaky(E.setDeviceMetricsOverride.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+            const params = params_reader.read(E.setDeviceMetricsOverride.Params, arena, command.params) catch |err| {
                 dispatch.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
                 return true;
             };
@@ -2573,7 +2649,7 @@ pub const Server = struct {
             return true;
         }
         if (std.mem.eql(u8, method, E.setGeolocationOverride.method) or std.mem.eql(u8, method, E.clearGeolocationOverride.method)) {
-            const params = if (std.mem.eql(u8, method, E.setGeolocationOverride.method)) std.json.parseFromValueLeaky(E.setGeolocationOverride.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+            const params = if (std.mem.eql(u8, method, E.setGeolocationOverride.method)) params_reader.read(E.setGeolocationOverride.Params, arena, command.params) catch |err| {
                 dispatch.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
                 return true;
             } else null;
@@ -2582,7 +2658,7 @@ pub const Server = struct {
             return true;
         }
         if (std.mem.eql(u8, method, protocol.Security.setIgnoreCertificateErrors.method)) {
-            const params = std.json.parseFromValueLeaky(protocol.Security.setIgnoreCertificateErrors.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+            const params = params_reader.read(protocol.Security.setIgnoreCertificateErrors.Params, arena, command.params) catch |err| {
                 dispatch.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
                 return true;
             };
@@ -2593,7 +2669,7 @@ pub const Server = struct {
         if (std.mem.eql(u8, method, protocol.Fetch.enable.method) or std.mem.eql(u8, method, protocol.Fetch.disable.method)) {
             const enabling = std.mem.eql(u8, method, protocol.Fetch.enable.method);
             const patterns: ?[]fetch_domain.Pattern = if (enabling) blk: {
-                const params = std.json.parseFromValueLeaky(protocol.Fetch.enable.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch |err| {
+                const params = params_reader.read(protocol.Fetch.enable.Params, arena, command.params) catch |err| {
                     dispatch.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
                     return true;
                 };
@@ -2612,7 +2688,7 @@ pub const Server = struct {
     }
 
     fn handleAuthOf(arena: Allocator, command: *const json_rpc.Command) bool {
-        const params = std.json.parseFromValueLeaky(protocol.Fetch.enable.Params, arena, command.params, .{ .ignore_unknown_fields = true }) catch return false;
+        const params = params_reader.read(protocol.Fetch.enable.Params, arena, command.params) catch return false;
         return params.handleAuthRequests orelse false;
     }
 
@@ -2998,31 +3074,35 @@ pub const Server = struct {
     /// cdpworker1-16): each of its auto-attaching sessions takes the running
     /// service workers of its new origin - not waiting, as Chrome reports
     /// them - and lets go of those of another.
+    ///
+    /// Those of another go first, and each is found afresh: with a session its
+    /// children go, and one of them may be the page's too, with a session on
+    /// the worker of its own (GitHub #1853). So does Chromium
+    /// (content/browser/devtools/protocol/target_handler.cc
+    /// SetAttachedTargetsOfType: "Detaching a target ... can synchronously
+    /// dispose child sessions").
     fn rematchServiceWorkers(self: *Server, page: *targets.Target) void {
-        const Change = struct { session: *targets.Session, target: *targets.Target, attach: bool, child: ?*targets.Session };
-        var changes: std.ArrayList(Change) = .empty;
-        defer changes.deinit(self.allocator);
-        for (self.sessions.items) |s| {
-            if (s.kind != .page or s.target != page or !s.auto_attach.enabled) continue;
+        while (for (self.sessions.items) |s| {
+            if (sessionOnLeftWorker(s, page)) break s;
+        } else null) |s| self.detach(s, true);
+        // An attach takes no session away.
+        var at: usize = 0;
+        while (at < self.sessions.items.len) : (at += 1) {
+            const s = self.sessions.items[at];
+            if (s.kind != .page or s.target != page) continue;
             for (self.target_list.items) |t| {
-                if (t.type != .service_worker or !t.started) continue;
-                const child = self.childSessionOn(s, t);
-                const matches = autoAttachesWorker(s, t);
-                if (matches and child == null) changes.append(self.allocator, .{ .session = s, .target = t, .attach = true, .child = null }) catch return;
-                if (!matches and child != null) changes.append(self.allocator, .{ .session = s, .target = t, .attach = false, .child = child }) catch return;
+                if (t.type != .service_worker or !t.started or !autoAttachesWorker(s, t) or self.alreadyAttachedBy(s, t)) continue;
+                _ = self.attach(s, t, false) catch continue;
             }
-        }
-        for (changes.items) |c| {
-            if (c.attach) {
-                _ = self.attach(c.session, c.target, false) catch continue;
-            } else if (c.child) |child| self.detach(child, true);
         }
     }
 
-    /// The session `parent` attached to `target`, if any.
-    fn childSessionOn(self: *Server, parent: *targets.Session, target: *targets.Target) ?*targets.Session {
-        for (self.sessions.items) |s| if (s.parent == parent and s.target == target) return s;
-        return null;
+    /// Whether `s` is on a service worker that a session of `page`, its parent, attaches by itself no more.
+    fn sessionOnLeftWorker(s: *targets.Session, page: *targets.Target) bool {
+        const parent = s.parent orelse return false;
+        const target = s.target orelse return false;
+        return parent.kind == .page and parent.target == page and parent.auto_attach.enabled and
+            target.type == .service_worker and target.started and !autoAttachesWorker(parent, target);
     }
 
     pub fn alreadyAttachedBy(self: *Server, parent: *targets.Session, target: *targets.Target) bool {
@@ -3072,7 +3152,7 @@ const StopTask = struct {
             c.door.close();
             if (!c.disposed) {
                 c.disposed = true;
-                browser_side.uninstallAndWaitAborting(c.side, stopAbortAfterMs(c));
+                server.uninstallSide(c, stopAbortAfterMs(c));
                 if (c.owned) c.host.stop();
             }
         }
@@ -3143,6 +3223,20 @@ const MessageTask = struct {
 
     pub fn drop(self: *MessageTask, allocator: Allocator) void {
         allocator.free(self.text);
+        self.connection.release();
+    }
+};
+
+const OverrunTask = struct {
+    connection: *Connection,
+
+    fn run(self: *OverrunTask, server: *Server) void {
+        defer self.connection.release();
+        for (server.connections.items) |c| if (c == self.connection) return server.connectionOverrun(self.connection);
+    }
+
+    pub fn drop(self: *OverrunTask, allocator: Allocator) void {
+        _ = allocator;
         self.connection.release();
     }
 };
@@ -3236,11 +3330,16 @@ fn closeConnectionForStop(server: *Server, connection: *Connection) void {
     while (server.lastSessionWhere(connection.id, Server.sessionOfConnection)) |s| server.detach(s, false);
     connection.implicit_session = null;
     // The writer writes what is queued (a Browser.close reply) and then
-    // shuts the connection, which ends the reader.
-    connection.outbound.finish();
+    // shuts the connection, which ends the reader; `stopThreads` shuts it
+    // where the client does not take it. One that does not read has nothing
+    // to wait for.
+    if (connection.outbound.isOver()) connection.shutdown() else connection.outbound.finish();
     for (server.connections.items, 0..) |c, at| if (c == connection) {
         _ = server.connections.orderedRemove(at);
-        connection.release();
+        server.lingering.append(server.allocator, connection) catch {
+            connection.shutdown();
+            connection.release();
+        };
         break;
     };
 }
@@ -3364,11 +3463,13 @@ pub const Connection = struct {
     /// `shutdown` ran: the connection has ended. The pipe's reader ends when
     /// it sees this - shutdown(2) does nothing to a pipe, so a client that
     /// keeps its end open would otherwise hold the reader, and Server.stop
-    /// with it, for ever; `read_wake` ends its wait.
+    /// with it, for ever; `pipe_wake` ends its wait.
     shut: std.atomic.Value(bool) = .init(false),
-    /// A pipe's: what `shutdown` wakes the reader's wait with (it has no
-    /// timeout). Null for a socket, whose shutdown ends a blocked read.
-    read_wake: ?platform.DevtoolsWake = null,
+    /// A pipe's: what `shutdown` wakes the reader's and the writer's wait with
+    /// (they have no timeout). Null for a socket, whose shutdown ends both.
+    pipe_wake: ?platform.DevtoolsWake = null,
+    /// The writer's: it has closed a pipe's writing end, for the client to find.
+    write_end_closed: bool = false,
     /// The devtools thread's: the connection's own session (no sessionId).
     implicit_session: ?*targets.Session = null,
 
@@ -3386,18 +3487,23 @@ pub const Connection = struct {
     fn create(server: *Server, transport: Transport) !*Connection {
         const self = try server.allocator.create(Connection);
         errdefer server.allocator.destroy(self);
-        const read_wake: ?platform.DevtoolsWake = switch (transport) {
+        const pipe_wake: ?platform.DevtoolsWake = switch (transport) {
             .socket, .local => null,
             .pipe => try platform.devtoolsWakeNew(),
         };
-        errdefer if (read_wake) |w| platform.devtoolsWakeClose(w);
+        errdefer if (pipe_wake) |w| platform.devtoolsWakeClose(w);
         self.* = .{
             .server = server,
             .id = @atomicRmw(u32, &server.next_connection_id, .Add, 1, .monotonic),
             .transport = transport,
             .outbound = try outbound.Outbound.create(server.allocator),
-            .read_wake = read_wake,
+            .pipe_wake = pipe_wake,
         };
+        // The in-process client's queue is emptied by its watcher.
+        if (transport != .local) {
+            self.outbound.limit = server.options.unread_limit;
+            self.outbound.on_overrun = .{ .context = self, .ring = overrun };
+        }
         return self;
     }
 
@@ -3412,26 +3518,31 @@ pub const Connection = struct {
             .socket => |s| platform.devtoolsClose(s),
             .pipe => |p| {
                 platform.devtoolsClose(p.read);
-                platform.devtoolsClose(p.write);
+                if (!self.write_end_closed) platform.devtoolsClose(p.write);
             },
             .local => {},
         }
-        if (self.read_wake) |w| platform.devtoolsWakeClose(w);
+        if (self.pipe_wake) |w| platform.devtoolsWakeClose(w);
         self.outbound.release();
         self.server.allocator.destroy(self);
     }
 
-    /// End both directions: a socket's reader's read returns 0; a pipe's
-    /// reader's wait is woken and it sees `shut`.
+    /// Outbound.on_overrun, on the thread whose message found no room. The writer
+    /// holds the connection: it ends only after `close`,
+    /// which waits for this.
+    fn overrun(context: *anyopaque) void {
+        const self: *Connection = @ptrCast(@alignCast(context));
+        _ = self.server.postTask(OverrunTask, .{ .connection = self.retain() });
+    }
+
+    /// End both directions: a socket's reader's read returns 0 and its writer's
+    /// write fails; a pipe's waits are woken, and its descriptors close with
+    /// the connection.
     fn shutdown(self: *Connection) void {
         self.shut.store(true, .release);
-        if (self.read_wake) |w| platform.devtoolsWake(w);
         switch (self.transport) {
             .socket => |s| platform.devtoolsShutdown(s),
-            .pipe => |p| {
-                platform.devtoolsShutdown(p.read);
-                platform.devtoolsShutdown(p.write);
-            },
+            .pipe => platform.devtoolsWake(self.pipe_wake.?),
             // The client sees the outbound closed (`LocalLink.receive`).
             .local => {},
         }
@@ -3541,6 +3652,7 @@ pub const Connection = struct {
             while (decoder.next() catch return) |event| {
                 switch (event) {
                     .text => |text| {
+                        if (!self.outbound.waitForRoom()) return self.drain();
                         const owned_text = allocator.dupe(u8, text) catch return;
                         if (!self.server.postTask(MessageTask, .{ .connection = self.retain(), .text = owned_text })) return;
                     },
@@ -3591,7 +3703,7 @@ pub const Connection = struct {
     /// its join is a CONTINUE_ON_SHUTDOWN pool task. Crane's reader points
     /// at its server, which Server.stop frees once its readers end, so it
     /// may not be left behind: its wait (no timeout) is woken by `shutdown`
-    /// (`read_wake`) and it checks `shut` - the reader ends at the
+    /// (`pipe_wake`) and it checks `shut` - the reader ends at the
     /// connection's end, whatever the client does with its descriptors.
     fn readPipe(self: *Connection) void {
         const allocator = self.server.allocator;
@@ -3601,12 +3713,18 @@ pub const Connection = struct {
         while (true) {
             if (self.shut.load(.acquire)) return;
             // Null: `shutdown` woke the wait.
-            const n = (platform.devtoolsReadOrWake(self.readStream(), &chunk, self.read_wake.?) catch return) orelse return;
+            const n = (platform.devtoolsReadOrWake(self.readStream(), &chunk, self.pipe_wake.?) catch return) orelse return;
             if (n == 0) return;
             var rest = chunk[0..n];
             while (std.mem.indexOfScalar(u8, rest, 0)) |end| {
                 pending.appendSlice(allocator, rest[0..end]) catch return;
                 const message = pending.toOwnedSlice(allocator) catch return;
+                if (!self.outbound.waitForRoom()) {
+                    // Nothing more is heard of the client but its pipe's end.
+                    allocator.free(message);
+                    while ((platform.devtoolsReadOrWake(self.readStream(), &chunk, self.pipe_wake.?) catch return) orelse return != 0) {}
+                    return;
+                }
                 if (!self.server.postTask(MessageTask, .{ .connection = self.retain(), .text = message })) return;
                 rest = rest[end + 1 ..];
             }
@@ -3625,45 +3743,83 @@ pub const Connection = struct {
             threadEndedOn(server);
         }
         const allocator = self.server.allocator;
-        var items: std.ArrayList(outbound.Item) = .empty;
-        defer items.deinit(allocator);
-        while (true) {
-            self.outbound.wait(null);
-            items.clearRetainingCapacity();
-            const state = self.outbound.takeAll(&items) catch continue;
-            var failed = false;
-            for (items.items) |item| {
+        while (true) switch (self.outbound.next()) {
+            .item => |item| {
                 defer allocator.free(item.bytes);
-                if (failed or state.closed) continue;
-                self.write(item) catch {
-                    failed = true;
-                };
-            }
-            if (failed or state.closed or (state.finishing and items.items.len == 0)) break;
-            if (state.finishing) continue;
-        }
+                self.write(item) catch break;
+            },
+            .ended => break,
+            .overrun => {
+                // The client has read as far as here, so it reads again.
+                self.sayUnread() catch break;
+                if (self.transport != .pipe) break;
+                // Its own end is what it finds. The reader waits for the
+                // client's, with which the browser ends.
+                platform.devtoolsClose(self.transport.pipe.write);
+                self.write_end_closed = true;
+                self.outbound.close();
+                return;
+            },
+        };
         // The writer is done: so is the connection.
         self.outbound.close();
         self.shutdown();
     }
 
+    /// RFC 6455 7.4.1's 1008: the client did what this server does not take.
+    fn sayUnread(self: *Connection) !void {
+        if (self.mode.load(.acquire) != .websocket) return;
+        var buffer: [ws.max_close_reason]u8 = undefined;
+        const reason = std.fmt.bufPrint(&buffer, "This client does not read what it is sent: over {d} MB waited for it", .{self.server.options.unread_limit >> 20}) catch |err| invariant.unexpected(err, @src());
+        const frame = try ws.encodeCloseFor(self.server.allocator, .policy_violation, reason);
+        defer self.server.allocator.free(frame);
+        try self.put(frame);
+    }
+
     fn write(self: *Connection, item: outbound.Item) !void {
-        const stream = self.writeStream();
+        const allocator = self.server.allocator;
         switch (item.kind) {
-            .raw => try platform.devtoolsWrite(stream, .from(item.bytes)),
+            .raw => try self.put(item.bytes),
             .message => switch (self.mode.load(.acquire)) {
-                .websocket => {
-                    const frame = try ws.encodeFrame(self.server.allocator, .text, item.bytes);
-                    defer self.server.allocator.free(frame);
-                    try platform.devtoolsWrite(stream, .from(frame));
+                .websocket => if (item.bytes.len <= piece_bytes) {
+                    const frame = try ws.encodeFrame(allocator, .text, item.bytes);
+                    defer allocator.free(frame);
+                    try self.put(frame);
+                } else {
+                    // Without a second copy of what may be large.
+                    var head: [ws.max_head_bytes]u8 = undefined;
+                    try self.put(ws.encodeHead(&head, .text, item.bytes.len));
+                    try self.put(item.bytes);
                 },
-                .pipe => {
-                    try platform.devtoolsWrite(stream, .from(item.bytes));
-                    try platform.devtoolsWrite(stream, .from("\x00"));
+                .pipe => if (item.bytes.len <= piece_bytes) {
+                    const whole = try std.mem.concat(allocator, u8, &.{ item.bytes, "\x00" });
+                    defer allocator.free(whole);
+                    try self.put(whole);
+                } else {
+                    try self.put(item.bytes);
+                    try self.put("\x00");
                 },
                 // A message before an upgrade completed: nothing to send it on.
                 .http => {},
             },
+        }
+    }
+
+    /// What is written at a time: a stop, and a pipe's end, are seen between two.
+    const piece_bytes = 64 * 1024;
+
+    /// Write all of `bytes`, however long the client takes to read them.
+    /// error.Shut: the connection has ended meanwhile.
+    fn put(self: *Connection, bytes: []const u8) !void {
+        const stream = self.writeStream();
+        var rest = bytes;
+        while (rest.len > 0) {
+            if (self.shut.load(.acquire)) return error.Shut;
+            const piece = rest[0..@min(rest.len, piece_bytes)];
+            if (self.pipe_wake) |wake| {
+                if (!try platform.devtoolsWriteOrWake(stream, .from(piece), wake)) return error.Shut;
+            } else try platform.devtoolsWrite(stream, .from(piece));
+            rest = rest[piece.len..];
         }
     }
 };
@@ -3675,7 +3831,7 @@ const CancelledTab = struct {
     tab: host_bridge.TabId,
 };
 
-/// A Page.navigate's wait on its tab's running script (Server.watchNavigate).
+/// A navigation's wait on its tab's running script (Server.watchNavigate).
 /// An abort asked for `tab`, renewed every `Server.abort_renew_ms` from
 /// `next_ms` while it is pending, `left` times more.
 const AbortWatch = struct {
@@ -3693,7 +3849,7 @@ const NavigateWatch = struct {
     marker: *NavigateMarker,
 };
 
-/// What goes ahead of a Page.navigate to the Browser's thread: run there,
+/// What goes ahead of a navigation to the Browser's thread: run there,
 /// the navigation is not held behind a script. Two references - the
 /// watch's and the posted marker's - the last release frees it, on either
 /// thread.

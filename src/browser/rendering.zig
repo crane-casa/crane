@@ -231,6 +231,8 @@ pub const Frames = struct {
     /// (GitHub #427, `schedule`).
     last_update_start_ns: i64 = 0,
     paced_cost_ns: i64 = 0,
+    /// How many scripts from files of their own have begun since the clock was armed, while a page waits for a frame (`scriptFromFile`).
+    scripts: u8 = 0,
     /// The queued rendering task, until it runs or is dropped: it names
     /// these frames through this record, which the frames' end detaches.
     rendering_task: ?*RenderingTask = null,
@@ -382,6 +384,12 @@ pub const Frames = struct {
     /// The first refresh moment at or after `at_ns`.
     pub fn nextRefreshAtOrAfter(self: *const Frames, at_ns: i64) i64 {
         return update_the_rendering.nextRefreshAtOrAfter(self.origin_ns, self.interval_ns, at_ns);
+    }
+
+    /// The first refresh moment that may have a frame behind the last rendering opportunity: half an interval behind that at least, which is the next one, but where
+    /// the last came among scripts and at no refresh (`scriptFromFile`).
+    pub fn nextRefreshAfterLast(self: *const Frames) i64 {
+        return self.nextRefreshAtOrAfter(self.last_render_opportunity_ns + @divFloor(self.interval_ns, 2));
     }
 
     /// The latest refresh moment at or before `at_ns`.
@@ -578,6 +586,7 @@ pub const loop_hooks: update_the_rendering.Loop = .{
     .request_event_timing_dispatch = requestEventTimingDispatch,
     .animation_registry = animationRegistryOf,
     .latest_refresh = latestRefreshOf,
+    .script_from_file = scriptFromFile,
     .rendering_expected = renderingExpectedOf,
     .clock = clockOf,
 };
@@ -616,10 +625,10 @@ fn animationRegistryOf(realm: runtime.Context) ?*dom_mod.animations.Registry {
     return &frames.animations;
 }
 
-/// The latest refresh moment at or before now on `realm`'s loop's grid.
+/// The latest refresh moment at or before now on `realm`'s loop's grid, or the last rendering opportunity where that came later, among scripts.
 fn latestRefreshOf(realm: runtime.Context) ?i64 {
     const frames = framesOf(realm) orelse return null;
-    return frames.latestRefreshAtOrBefore(frames.nowNs());
+    return @max(frames.latestRefreshAtOrBefore(frames.nowNs()), frames.last_render_opportunity_ns);
 }
 
 /// `document` has work for its event loop's next rendering opportunity.
@@ -800,10 +809,46 @@ fn schedule(frames: *Frames) void {
 }
 
 /// The refresh moment that a frame asked for at `at_ns` has: the first after it and after the last rendering opportunity - at
-/// most one opportunity per refresh - and, after an update that overran its frame while the page loads, no sooner than 3 times
+/// most one opportunity per refresh (`nextRefreshAfterLast`) - and, after an update that overran its frame while the page loads, no sooner than 3 times
 /// its cost after its start (`pacedFrom`).
 fn dueAfter(frames: *const Frames, at_ns: i64) i64 {
-    return frames.nextRefreshAtOrAfter(pacedFrom(@max(at_ns, frames.last_render_opportunity_ns + 1), frames.last_update_start_ns, frames.paced_cost_ns));
+    return frames.nextRefreshAtOrAfter(pacedFrom(@max(at_ns, frames.nextRefreshAfterLast()), frames.last_update_start_ns, frames.paced_cost_ns));
+}
+
+// ============================================================================
+// A frame among scripts (GitHub #1759)
+// ============================================================================
+//
+// A page that shows something once its scripts have all run, and takes away what stands for it two animation frames before, counts on an order that nothing promises: that
+// two frames are over sooner than some dozens of scripts. It holds in every browser. A script from the cache comes from another process there, and Crane has it in its
+// own. On the recorded results page of a search engine 64 such scripts run one behind another, each with the work that a page's scripts have:
+//
+//                                          one of them     how many between two refreshes of 60 Hz
+//     Chrome 160, x86-64 Linux             1.6 to 3 ms     6 to 10
+//     Firefox 162, x86-64 Linux            2 to 2.6 ms     6 to 8
+//     Safari 27.3's WebKit, a Mac          2 to 2.3 ms     7 to 8
+//     Crane, a Mac                         0.5 ms          30
+//
+// and in ten of twelve loads the page was at its last script before its second frame, and its results were hidden for good. (Sixty that only count one up: Chrome 18 to
+// 38, WebKit 24, and Firefox gives both frames behind the first of them. Crane has them all in 3 ms.)
+//
+// "Rendering opportunities are determined based on hardware constraints such as display refresh rates and other factors such as page performance" (HTML 8.1.7.3). There
+// is no display here. So a frame that a page waits for comes with the refresh that a display would have, or once as many scripts have run as the browsers run in that
+// time, whichever is first. How fast the machine is does not matter to that, and a page that asks for no frame, or that runs no dozens of scripts while it waits for
+// one, has what it had.
+
+/// See above: the least of what the three have.
+pub const scripts_to_a_frame: u8 = 8;
+
+/// A script from a file of its own begins to run in `document` (update_the_rendering.scriptFromFile). The clock is armed, and stays so: the end of this turn finds that
+/// its moment has come (`deliverPassedOpportunities`).
+fn scriptFromFile(document: *runtime.Instance) void {
+    const frames = existingFramesOf(document.ctx) orelse return;
+    if (frames.timer_id == null or frames.waitingCallbacks() == 0) return;
+    frames.scripts +|= 1;
+    if (frames.scripts < scripts_to_a_frame) return;
+    const soonest = pacedFrom(@max(frames.nowNs(), frames.last_render_opportunity_ns + update_the_rendering.least_between_ns), frames.last_update_start_ns, frames.paced_cost_ns);
+    frames.timer_due_ns = @min(frames.timer_due_ns, soonest);
 }
 
 /// `schedule` for a frame that is due from `since` on (null: from now).
@@ -823,6 +868,7 @@ fn scheduleFrom(frames: *Frames, since: ?i64) void {
     if (id == 0) return;
     frames.timer_id = id;
     frames.timer_due_ns = due;
+    frames.scripts = 0;
 }
 
 // ============================================================================
@@ -1095,8 +1141,9 @@ fn frameTimerFired(data: ?*anyopaque) void {
     }
     // The in-parallel steps 1-2: the last render opportunity time is the
     // latest refresh moment - the one the timer was armed for, or a later
-    // one when the loop was busy past it.
-    frames.last_render_opportunity_ns = frames.latestRefreshAtOrBefore(now);
+    // one when the loop was busy past it. One that came among scripts
+    // (`scriptFromFile`) is at no refresh, and its moment is its own.
+    frames.last_render_opportunity_ns = @max(frames.latestRefreshAtOrBefore(now), frames.timer_due_ns);
     // Only Event Timing asked ([ruling bindfix2-7]): its one step runs here,
     // in the frame clock's own task, as Chrome reports such entries from the
     // main-thread task its broken swap promise posts

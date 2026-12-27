@@ -138,32 +138,37 @@ fn glyphFor(font: CFTypeRef, code_point: u16) ?u16 {
     return glyph[0];
 }
 
-fn advance(font: CFTypeRef, glyph: u16, orientation: u32) f32 {
+fn advance(font: CFTypeRef, glyph: u16, orientation: u32) error{NoNumber}!f32 {
     var size: [1]CGSize = undefined;
     // CoreText gives a vertical advance as the size's width too (measured:
     // CSSHWOrientationTest.otf's '0', vmtx 1000, reads 1000 by 0).
     _ = CTFontGetAdvancesForGlyphs(font, orientation, &.{glyph}, &size, 1);
-    return units(size[0].width);
+    return try units(size[0].width);
 }
 
 /// A CoreText metric in font units. CoreText's scaling leaves float noise
 /// (Ahem's ascent of 800 reads 800.0031 at 1000 points): rounded to 1/16 of
-/// a unit, below any precision a font stores.
-fn units(value: f64) f32 {
+/// a unit, below any precision a font stores. It is asked for a number of
+/// each thing that it says, and has none for a font that it cannot read.
+fn units(value: f64) error{NoNumber}!f32 {
+    if (!std.math.isFinite(value)) return error.NoNumber;
     return @floatCast(@round(value * 16) / 16);
 }
 
 /// `font`'s metrics in font units: CoreText's, at a size of its units per
-/// em.
-fn metricsOf(font: CFTypeRef, presence: Presence) platform.FontMetrics {
+/// em. `NoNumber` where it does not know them: it opens a variable font whose
+/// `maxp` or `gvar` is damaged, and answers 0 units per em and no number for
+/// the rest.
+fn metricsOf(font: CFTypeRef, presence: Presence) error{NoNumber}!platform.FontMetrics {
     const upem = CTFontGetUnitsPerEm(font);
+    if (upem == 0) return error.NoNumber;
     const sized = CTFontCreateCopyWithAttributes(font, @floatFromInt(upem), null, null) orelse font;
     defer if (sized != font) CFRelease(sized);
     var m: platform.FontMetrics = .{
         .units_per_em = @intCast(@min(upem, std.math.maxInt(u16))),
-        .ascent = units(CTFontGetAscent(sized)),
-        .descent = units(CTFontGetDescent(sized)),
-        .line_gap = units(CTFontGetLeading(sized)),
+        .ascent = try units(CTFontGetAscent(sized)),
+        .descent = try units(CTFontGetDescent(sized)),
+        .line_gap = try units(CTFontGetLeading(sized)),
         .x_height = .{},
         .cap_height = .{},
         .zero_advance = .{},
@@ -171,17 +176,17 @@ fn metricsOf(font: CFTypeRef, presence: Presence) platform.FontMetrics {
         .ideographic_advance = .{},
         .ideographic_vertical_advance = .{},
     };
-    const x_height = units(CTFontGetXHeight(sized));
+    const x_height = try units(CTFontGetXHeight(sized));
     if (x_height > 0 and (presence.x_height or glyphFor(sized, 'x') != null)) m.x_height = .of(x_height);
-    const cap_height = units(CTFontGetCapHeight(sized));
+    const cap_height = try units(CTFontGetCapHeight(sized));
     if (cap_height > 0 and (presence.cap_height or glyphFor(sized, 'H') != null)) m.cap_height = .of(cap_height);
     if (glyphFor(sized, '0')) |glyph| {
-        m.zero_advance = .of(advance(sized, glyph, kCTFontOrientationHorizontal));
-        if (presence.vertical) m.zero_vertical_advance = .of(advance(sized, glyph, kCTFontOrientationVertical));
+        m.zero_advance = .of(try advance(sized, glyph, kCTFontOrientationHorizontal));
+        if (presence.vertical) m.zero_vertical_advance = .of(try advance(sized, glyph, kCTFontOrientationVertical));
     }
     if (glyphFor(sized, 0x6C34)) |glyph| {
-        m.ideographic_advance = .of(advance(sized, glyph, kCTFontOrientationHorizontal));
-        if (presence.vertical) m.ideographic_vertical_advance = .of(advance(sized, glyph, kCTFontOrientationVertical));
+        m.ideographic_advance = .of(try advance(sized, glyph, kCTFontOrientationHorizontal));
+        if (presence.vertical) m.ideographic_vertical_advance = .of(try advance(sized, glyph, kCTFontOrientationVertical));
     }
     return m;
 }
@@ -203,12 +208,15 @@ pub fn decodeFont(allocator: std.mem.Allocator, bytes: platform.Bytes, postscrip
     const ct_font = CTFontCreateWithFontDescriptor(descriptor, 0, null) orelse return error.Corrupt;
     defer CFRelease(ct_font);
     const own = font.metrics;
+    // A page's font may be as damaged as it likes. Where the system does not
+    // know its figures they are those that its tables say, as in Firefox 162;
+    // a line of such a font has no height in Chrome 160 and Safari 27.3.
     font.metrics = metricsOf(ct_font, .{
         .x_height = own.x_height.present,
         .cap_height = own.cap_height.present,
         // kit/sfnt reports a vertical advance only from vhea/vmtx.
         .vertical = own.zero_vertical_advance.present or own.ideographic_vertical_advance.present or hasTable(ct_font, "vhea"),
-    });
+    }) catch own;
     return font;
 }
 
@@ -238,7 +246,8 @@ fn describeInstalled(allocator: std.mem.Allocator, font: CFTypeRef) platform.Fon
         .cap_height = false,
         .vertical = hasTable(font, "vhea"),
     };
-    return sfnt.fromParts(allocator, names[0], names[1], names[2], names[3], traits, metricsOf(font, presence));
+    const metrics = metricsOf(font, presence) catch return error.Corrupt;
+    return sfnt.fromParts(allocator, names[0], names[1], names[2], names[3], traits, metrics);
 }
 
 fn traitsOf(font: CFTypeRef) sfnt.Traits {

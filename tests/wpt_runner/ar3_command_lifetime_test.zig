@@ -421,7 +421,7 @@ test "Element Click on a frame's button leaves no native context once the frame 
 /// whose PermissionDescriptorToPermissionType (Chrome 157.0.8103.78,
 /// content/browser/devtools/protocol/browser_handler.cc) takes clipboard-read
 /// (CLIPBOARD_READ_WRITE) and clipboard-write (CLIPBOARD_SANITIZED_WRITE).
-/// The runner refused both, as permissions.query does, so
+/// The runner refused both, as permissions.query did, so
 /// clipboard-apis/permissions/readText-granted.https.html's
 /// tryGrantReadPermission() left "prompt" in place and its read of an empty
 /// clipboard was refused: the 0.1 gate's one hard blocker. The steps are the
@@ -462,15 +462,16 @@ fn clipboardPermissionIsSettable() !void {
     try setup.settle();
     try page.runScript("if (result !== 'set') throw new Error('set_permission refused clipboard-write: ' + result);");
 
-    // permissions.query keeps refusing the clipboard names (Firefox and
-    // Safari; [ruling clip1-1] R3).
+    // permissions.query answers with what was granted, as in Chrome 160
+    // ([ruling cmds1-41], GitHub #1679; Firefox 162 and Safari 27 refuse the
+    // name).
     try page.runScript(
         \\result = 'pending';
         \\navigator.permissions.query({ name: 'clipboard-read' })
         \\  .then(status => { result = 'fulfilled:' + status.state; }, error => { result = 'rejected:' + error.name; });
     );
     try setup.settle();
-    try page.runScript("if (result !== 'rejected:TypeError') throw new Error('permissions.query answered clipboard-read: ' + result);");
+    try page.runScript("if (result !== 'fulfilled:granted') throw new Error('permissions.query answered clipboard-read: ' + result);");
 }
 
 test "set_permission grants clipboard-read, and readText of an empty clipboard then resolves the empty string" {

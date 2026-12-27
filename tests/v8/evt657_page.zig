@@ -126,6 +126,8 @@ pub const Page = struct {
         global_this: engine.GlobalThis = .new_window_proxy,
         /// The realm this one ends with, as an iframe's ends with its page's.
         parent: ?runtime.Context = null,
+        /// A popup's realm, which `parent` made and does not end.
+        auxiliary: bool = false,
         secure_context: bool = true,
         /// The page's agent and its realms are restored from the snapshot: of a
         /// page that `test_process.startSnapshot` came before.
@@ -167,7 +169,7 @@ pub const Page = struct {
     }
 
     /// `realm`'s Window has an HTML document of its own from here.
-    fn giveDocument(realm: runtime.Context) !struct { *runtime.Instance, *runtime.Instance } {
+    pub fn giveDocument(realm: runtime.Context) !struct { *runtime.Instance, *runtime.Instance } {
         const realm_record = realm.getRealm() orelse return error.NoWindow;
         const window: *runtime.Instance = @ptrCast(@alignCast(realm_record.global_object orelse return error.NoWindow));
         const document = try interfaces.Document.init(testing.allocator, realm);
@@ -187,6 +189,7 @@ pub const Page = struct {
             .origin = "https://evt657.test",
             .browser_scope = browser,
             .parent = options.parent,
+            .auxiliary = options.auxiliary,
             .create_global_object = Host.window,
             .global_this = options.global_this,
             .secure_context = options.secure_context,

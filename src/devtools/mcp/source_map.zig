@@ -15,6 +15,7 @@
 //!     `ParsedURL.isRelativeURL`, `normalizePath`
 
 const std = @import("std");
+const json_value = @import("json_value.zig");
 const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 
@@ -381,7 +382,7 @@ fn parseSources(
     if (ignore_val) |iv| if (iv == .array) {
         for (iv.array.items) |elem| {
             if (jsonInt(elem)) |idx| {
-                if (idx >= 0) try ignore_set.put(tmp, @intCast(idx), {});
+                if (idx >= 0) try ignore_set.put(tmp, std.math.lossyCast(usize, idx), {});
             }
         }
     };
@@ -707,8 +708,11 @@ const TokenIterator = struct {
         return c;
     }
 
+    /// A number of the page's own map. DevTools decodes it with JavaScript's 32-bit shifts. One that has more bits is refused, so that no
+    /// sum of the numbers of a map comes near the end of 64 bits (GitHub #1860).
     fn nextVlq(self: *TokenIterator) Error!i64 {
         const raw = try self.decodeVlq(false);
+        if (raw > std.math.maxInt(u32)) return error.InvalidVlq;
         const negative = (raw & 1) != 0;
         const magnitude: i64 = @intCast(raw >> 1);
         return if (negative) -magnitude else magnitude;
@@ -942,12 +946,7 @@ fn jsonStr(v: ?std.json.Value) ?[]const u8 {
 }
 
 fn jsonInt(v: ?std.json.Value) ?i64 {
-    const val = v orelse return null;
-    return switch (val) {
-        .integer => |i| i,
-        .float => |f| @intFromFloat(f),
-        else => null,
-    };
+    return json_value.integer(v);
 }
 
 // ---------------------------------------------------------------------------

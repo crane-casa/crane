@@ -26,7 +26,8 @@ python tools/encoding/generate_gb18030.py
 Zig and shell tools for URL-related code generation:
 
 - **`generate_idna_tables.zig`** - Generate IDNA Unicode lookup tables
-- **`generate_psl.zig`** - Generate Public Suffix List data
+- **`generate_psl.zig`** - Make `src/url/public_suffix_data.zig` from Mozilla's Public Suffix List (docs/releasing.md,
+  "The list of public suffixes")
 - **`download_unicode_data.sh`** - Download Unicode data files
 - **`tests/`** - Tests for URL tools
   - `test_simple.zig` - Simple tool tests
@@ -40,8 +41,9 @@ bash tools/url/download_unicode_data.sh
 # Generate IDNA tables
 zig run tools/url/generate_idna_tables.zig
 
-# Generate PSL data
-zig run tools/url/generate_psl.zig
+# Make the list of public suffixes anew
+curl -fsSL -o tmp/public_suffix_list.dat https://publicsuffix.org/list/public_suffix_list.dat
+zig run tools/url/generate_psl.zig -- tmp/public_suffix_list.dat src/url/public_suffix_data.zig
 
 # Run tool tests
 zig test tools/url/tests/test_simple.zig

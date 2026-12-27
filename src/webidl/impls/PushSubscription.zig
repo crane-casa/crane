@@ -45,7 +45,7 @@ pub fn get_endpoint(instance: *runtime.Instance) anyerror!runtime.USVString {
     return error.NotImplemented;
 }
 
-/// Getter for expirationTime
+// not yet: #275
 pub fn get_expirationTime(instance: *runtime.Instance) anyerror!?typedefs.EpochTimeStamp {
     _ = instance;
     return null;
@@ -69,7 +69,7 @@ pub fn call_toJSON(instance: *runtime.Instance) anyerror!dictionaries.PushSubscr
     return error.NotImplemented;
 }
 
-/// Operation: getKey
+// not yet: #275
 pub fn call_getKey(instance: *runtime.Instance, name: enums.PushEncryptionKeyName) anyerror!?runtime.JSValue {
     _ = instance;
     _ = name;

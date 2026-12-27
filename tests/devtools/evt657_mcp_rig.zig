@@ -36,6 +36,7 @@ pub const Rig = struct {
     stdio: ?*Stdio = null,
     serving: ?std.Thread = null,
     served: anyerror!void = {},
+    serving_ended: std.atomic.Value(bool) = .init(false),
     to_server: [2]c_int = .{ -1, -1 },
     to_client: [2]c_int = .{ -1, -1 },
     /// The stream on which the server tells an HTTP client of itself, and what of it has not been read.
@@ -67,6 +68,7 @@ pub const Rig = struct {
         self.served = devtools.mcp.server.serveStdio(self.gpa.allocator(), self.server, self.stdio.?, .{ .clock = self.clock.tickClock() });
         // The process would end: its client reads the end of what it says.
         _ = std.c.close(self.to_client[1]);
+        self.serving_ended.store(true, .release);
     }
 
     pub fn stop(self: *Rig) void {
@@ -77,7 +79,8 @@ pub const Rig = struct {
             self.serving.?.join();
             self.served catch |err| std.debug.panic("serveStdio: {t}", .{err});
             stdio.deinit();
-            for ([_]c_int{ self.to_server[0], self.to_client[0] }) |fd| _ = std.c.close(fd);
+            _ = std.c.close(self.to_server[0]);
+            self.closeOutput();
         }
         if (self.http) |http| http.stop();
         self.server.stop();
@@ -92,6 +95,12 @@ pub const Rig = struct {
     pub fn closeInput(self: *Rig) void {
         if (self.to_server[1] >= 0) _ = std.c.close(self.to_server[1]);
         self.to_server[1] = -1;
+    }
+
+    /// The client reads no more, over stdio.
+    pub fn closeOutput(self: *Rig) void {
+        if (self.to_client[0] >= 0) _ = std.c.close(self.to_client[0]);
+        self.to_client[0] = -1;
     }
 
     /// Send a request, and do not wait for its answer.

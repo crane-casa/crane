@@ -57,7 +57,7 @@ pub fn get_maxMessageSize(instance: *runtime.Instance) anyerror!?f64 {
     return error.NotImplemented;
 }
 
-/// Getter for maxChannels
+// not yet: #267
 pub fn get_maxChannels(instance: *runtime.Instance) anyerror!?u16 {
     _ = instance;
     return null;

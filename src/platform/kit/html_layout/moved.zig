@@ -80,7 +80,7 @@ pub const Moves = struct {
         self.stale = false;
     }
 
-    /// The source says that `index`'s are others now.
+    /// The source says that `index`'s are others now, or the box has another size: in the columns that it stands in (columns.zig).
     pub fn forget(self: *Moves, index: Index) void {
         _ = self.kept.swapRemove(index);
     }
@@ -138,8 +138,9 @@ pub const Matrices = struct {
         };
         if (std.mem.eql(f64, matrix, &in_place)) return null;
         const x, const y = self.tree.absolute(index);
+        const first = beginning(self.tree, index);
         const by = self.frame.scrolledBy(self.tree, index);
-        return about(matrix, x - by.x, y - by.y);
+        return about(matrix, x + first.x - by.x, y + first.y - by.y);
     }
 
     /// Whether box `index` shows its back, with `backface-visibility: hidden`
@@ -281,12 +282,53 @@ pub const Matrices = struct {
 /// rendering context" (CSS Overflow 3 3.3) - here onto its parent's, which it may
 /// be in the space of.
 pub noinline fn reachOf(tree: *const Tree, index: Index, x: f64, y: f64, rect: Rect) Rect {
-    var matrix = if (transformsOf(tree, index)) |both| both.own else in_place;
-    const parent = tree.get(index).parent;
-    if (parent != box_tree.none) if (transformsOf(tree, parent)) |both| {
-        matrix = multiply(&about(&both.contents, -x, -y), &matrix);
-    };
+    if (tree.piecesOf(index)) |pieces| return reachOfPieces(tree, index, pieces, x, y, rect);
+    const matrix = onParent(tree, index, x, y, if (transformsOf(tree, index)) |both| both.own else in_place);
     return boundsOf(&matrix, rect);
+}
+
+/// The same of one in several columns, of which each piece is moved by itself: "such effects are applied per fragment: for example, rotation applied to a
+/// fragmented box will calculate a rotation origin for each fragment and independently rotate that fragment around its origin" (CSS Fragmentation 3 5.5). So
+/// Chrome 160 and Firefox 162 have it, and with it most of what WebKit 27.2 says. What sticks out of the box on a side does so of the pieces there.
+noinline fn reachOfPieces(tree: *const Tree, index: Index, pieces: []const Rect, x: f64, y: f64, rect: Rect) Rect {
+    const box = tree.get(index);
+    var bounds: ?Rect = null;
+    for (pieces) |*piece| {
+        const from_x = if (piece.x <= 0) @min(rect.x, piece.x) else piece.x;
+        const from_y = if (piece.y <= 0) @min(rect.y, piece.y) else piece.y;
+        const to_x = if (piece.x + piece.width >= box.width) @max(rect.x + rect.width, piece.x + piece.width) else piece.x + piece.width;
+        const to_y = if (piece.y + piece.height >= box.height) @max(rect.y + rect.height, piece.y + piece.height) else piece.y + piece.height;
+        const matrix = onParent(tree, index, x, y, if (ask(tree, index, .{ .width = piece.width, .height = piece.height })) |both| about(&both.own, piece.x, piece.y) else in_place);
+        const own = boundsOf(&matrix, .{ .x = from_x, .y = from_y, .width = to_x - from_x, .height = to_y - from_y });
+        const all = bounds orelse {
+            bounds = own;
+            continue;
+        };
+        const left = @min(all.x, own.x);
+        const top = @min(all.y, own.y);
+        bounds = .{ .x = left, .y = top, .width = @max(all.x + all.width, own.x + own.width) - left, .height = @max(all.y + all.height, own.y + own.height) - top };
+    }
+    return bounds orelse .{};
+}
+
+/// `own`, which moves box `index`, at `x`, `y` in its parent's: with what that one does to all that is in it.
+fn onParent(tree: *const Tree, index: Index, x: f64, y: f64, own: Matrix) Matrix {
+    const parent = tree.get(index).parent;
+    if (parent == box_tree.none) return own;
+    const both = transformsOf(tree, parent) orelse return own;
+    const outer = beginning(tree, parent);
+    return multiply(&about(&both.contents, outer.x - x, outer.y - y), &own);
+}
+
+/// What a matrix of `index`'s box is about, from the corner of its border box: another point for one in several columns alone, where the first of these has it.
+///
+/// APPROXIMATION (docs/deviations.md): such a box is moved as one, by a matrix that is made of all of it (`Tree.sizeOf`), where the text moves each piece by
+/// itself (`reachOfPieces`). So does Firefox 162, and Chrome 160 where it paints and looks for what is at a point; its client rectangles are as here. Safari
+/// 27.3 moves the box in one column, and parts what comes of that. Whoever asks for what is in the box would have to say in which of its pieces that is, for
+/// each such box around it.
+fn beginning(tree: *const Tree, index: Index) Point {
+    const pieces = tree.piecesOf(index) orelse return .{};
+    return .{ .x = pieces[0].x, .y = pieces[0].y };
 }
 
 /// What the source says of `index`'s box; null for one that is not transformed.
@@ -295,19 +337,28 @@ fn transformsOf(tree: *const Tree, index: Index) ?platform.BoxTransforms {
     if (!box.isTransformed()) return null;
     const moves = tree.moves orelse return null;
     if (moves.kept.get(index)) |known| return known;
-    const src = moves.source orelse return null;
     // Where a drawing has it.
-    if (box.html_role == .foreign_object) return foreignIn(tree, moves, src, index);
-    const ask = src.transform orelse return null;
+    if (box.html_role == .foreign_object) return foreignIn(tree, moves, moves.source orelse return null, index);
+    const out = ask(tree, index, tree.sizeOf(index)) orelse return null;
+    moves.keep(index, out);
+    return out;
+}
+
+/// The same for a border box of `size`: all of `index`'s, or a piece of it.
+fn ask(tree: *const Tree, index: Index, size: platform.Size) ?platform.BoxTransforms {
+    const moves = tree.moves orelse return null;
+    const src = moves.source orelse return null;
+    const transform = src.transform orelse return null;
+    const box = tree.get(index);
     const border = box.border();
     var content = fragments.contentOf(tree, index).content;
     content.x += border[style_mod.left];
     content.y += border[style_mod.top];
+    content.height = @max(0, content.height - (tree.sizeOf(index).height - size.height));
     var out: platform.BoxTransforms = .{};
     const outer = moves.ask();
-    _ = ask(src.context, box.node, &.{ .width = box.width, .height = box.height, .content = content }, &out);
+    _ = transform(src.context, box.node, &.{ .width = size.width, .height = size.height, .content = content }, &out);
     moves.asking = outer;
-    moves.keep(index, out);
     return out;
 }
 

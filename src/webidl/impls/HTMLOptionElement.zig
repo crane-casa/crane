@@ -193,6 +193,9 @@ const collectOptions = @import("html").forms.options.collect;
 /// elements that stop the forward walk so the two agree.
 const ownerSelect = @import("html").forms.select_picker.ownerSelect;
 
+/// A list box shows what is chosen in it.
+const option_view = @import("html").forms.option_view;
+
 // ---------------------------------------------------------------------------
 // Selectedness
 // ---------------------------------------------------------------------------
@@ -264,6 +267,7 @@ fn resetSelect(select: *runtime.Instance) void {
         if (reset.last) |selected| writeSelection(selected, true, false, true) catch return;
     }
     controls.setHasSelectedOption(select, reset.last != null) catch return;
+    option_view.chosen(select, .always);
     // HTML select reset algorithm, step 4.
     selected_content.updateAll(select) catch {};
 }
@@ -287,6 +291,7 @@ fn setSelectedIndex(select: *runtime.Instance, index: ?usize) !void {
         try writeSelection(option, selected, if (selected) true else null, selected and !hasAttr(select, "multiple"));
     }
     try controls.setHasSelectedOption(select, matching != null);
+    if (matching != null) option_view.chosen(select, .always);
     // HTML set selected index and value setters, step 4.
     try selected_content.updateAll(select);
 }
@@ -362,6 +367,7 @@ fn optionAttributeChanged(option: *runtime.Instance, name: Stepped, old: ?[]cons
     defer options.deinit(select.ctx.allocator);
     collectOptions(select, select.ctx.allocator, &options) catch return;
     if (changed and value != null and !hasAttr(select, "multiple")) deselectOthers(options.items, option) catch return;
+    if (changed and value != null) option_view.chosen(select, .always);
     changed = (setSelectednessForList(select, options.items) catch return) or changed;
     if (changed) selected_content.updateAll(select) catch {};
 }
@@ -417,6 +423,8 @@ fn selectAttributeChanged(select: *runtime.Instance, name: controls.SelectAttrib
         }
     }
     const changed = setSelectednessForList(select, options.items) catch return;
+    // It may be a list box from now on.
+    if (controls.hasSelectedOption(select)) option_view.chosen(select, .at_the_start);
     if (changed or multiple_change) selected_content.updateAll(select) catch {};
 }
 
@@ -494,8 +502,10 @@ fn insertedInto(select: *runtime.Instance, option: *runtime.Instance) !bool {
     const selected = ownSelectedness(option);
     if (hasAttr(select, "multiple")) {
         if (selected) try controls.setHasSelectedOption(select, true);
+        if (selected) option_view.chosen(select, .at_the_start);
         return false;
     }
+    if (selected) option_view.chosen(select, .always);
     // Blink HTMLSelectElement::OptionInserted likewise avoids a reset for
     // an ordinary append when a selection already exists (row61 Q14).
     if (!selected and controls.hasSelectedOption(select)) return false;
@@ -801,13 +811,15 @@ pub fn direct_index(option: *const NodeBase) i32 {
 /// Setter for selected
 pub fn set_selected(instance: *runtime.Instance, value: bool) anyerror!void {
     if (ownerSelect(instance)) |select| {
+        if (value and !ownSelectedness(instance)) option_view.chosen(select, .always);
+        if (hasAttr(select, "multiple")) return setAmongMany(select, instance, value);
         var options: std.ArrayListUnmanaged(*runtime.Instance) = .empty;
         defer options.deinit(instance.ctx.allocator);
         try collectOptions(select, instance.ctx.allocator, &options);
-        try writeSelection(instance, value, true, value and !hasAttr(select, "multiple"));
+        try writeSelection(instance, value, true, value);
         // Whenever selectedness becomes true in a single select, deselect
         // every other option before the selectedness-setting algorithm.
-        if (value and !hasAttr(select, "multiple")) try deselectOthers(options.items, instance);
+        if (value) try deselectOthers(options.items, instance);
         _ = try setSelectednessForList(select, options.items);
         try selected_content.updateAll(select);
     } else {
@@ -815,6 +827,16 @@ pub fn set_selected(instance: *runtime.Instance, value: bool) anyerror!void {
         keep(instance, value, true, false);
         if (previous != value) @import("dom").style.dynamicStateChanged(instance);
     }
+}
+
+/// The same in a select with many choices, where it says nothing of the others: the selectedness setting algorithm ends there for it, and none of them is
+/// settled (`selectionInvariant`). So none of them is asked: a key, the mouse and many a script choose or let go of a thousand, one after the other. Whether
+/// one is left that is chosen the select finds out when somebody asks for that.
+fn setAmongMany(select: *runtime.Instance, option: *runtime.Instance, value: bool) !void {
+    const was = ownSelectedness(option);
+    try writeSelection(option, value, true, false);
+    if (value or was) try controls.setHasSelectedOption(select, if (value) true else null);
+    try selected_content.updateAll(select);
 }
 
 /// Setter for text

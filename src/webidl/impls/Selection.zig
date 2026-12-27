@@ -1282,6 +1282,8 @@ fn snapshot(internal: *const InternalState) Snapshot {
 
 fn scheduleSelectionchange(selection: *runtime.Instance) !void {
     const internal = getInternal(selection) orelse return;
+    // What is selected is relevant to the user, and what is no more is not by that (CSS Contain 2 4).
+    if (associatedDocument(internal)) |document| @import("html").relevant_contents.heed(document);
     if (internal.selectionchange_scheduled) return; // Scheduling step 1.
     const document = associatedDocument(internal) orelse return;
     const loop = document.ctx.getOptionalEventLoop() orelse return;

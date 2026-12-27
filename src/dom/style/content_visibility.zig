@@ -41,11 +41,65 @@ fn isInDrawing(element: *runtime.Instance, namespace: []const u8) bool {
     return std.mem.eql(u8, names.namespace orelse "", svg_namespace);
 }
 
-/// CSS Contain 2 §4: whether already-computed style skips these contents.
-/// Shared with rendering, rendered text and font eligibility. This reads
+/// CSS Contain 2 §4: whether already-computed style skips these contents,
+/// `content-visibility: hidden`, so that nobody is to find them. Shared with
+/// font eligibility, the focus and a search of the page: what `auto` skips
+/// is there for these (4.3), and only not drawn (`skipsNow`). This reads
 /// only the supplied style and native element facts; it never cascades.
 pub fn contentsSkipped(element: *runtime.Instance, style: *const ComputedStyle) bool {
     return style.keyword(.content_visibility) == .hidden and applies(element, style.display());
+}
+
+/// Whether what is in `element`, whose style is `style`, has no box now: `contentsSkipped`, or it says `auto` and nobody sees it
+/// (html.relevant_contents), nor has yet.
+pub fn skipsNow(element: *runtime.Instance, style: *const ComputedStyle) bool {
+    return switch (style.keyword(.content_visibility)) {
+        .hidden => applies(element, style.display()),
+        .auto => isIrrelevant(element) and applies(element, style.display()),
+        else => false,
+    };
+}
+
+/// Whether `element`, whose `content-visibility` says `auto`, is not relevant to the user, as far as its document was looked at: one that no layout has read yet is not.
+/// (Chrome 160, Firefox 162 and Safari 27.3 have a layout before they answer for its text. Crane answers as if.)
+pub fn isIrrelevant(element: *runtime.Instance) bool {
+    if (@import("platform").capabilities.layout == .unsupported) return false;
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return false;
+    const sizes = @import("engine.zig").rememberedSizes(document) orelse return true;
+    return sizes.isSkipped(@import("../layout_source.zig").nodeId(element).id);
+}
+
+/// Whether `element` is in the contents of one whose `content-visibility` says `auto` and that is not relevant to the user.
+pub fn isInIrrelevant(element: *runtime.Instance) bool {
+    if (@import("platform").capabilities.layout == .unsupported) return false;
+    const engine = @import("engine.zig");
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return false;
+    // (Without the sizes no rule and no style attribute of the document ever said `auto`: StyleEngine.noteSaid.)
+    const sizes = engine.rememberedSizes(document) orelse return false;
+    var at = engine.flatTreeParentElement(element);
+    while (at) |around| : (at = engine.flatTreeParentElement(around)) {
+        if (!sizes.isSkipped(@import("../layout_source.zig").nodeId(around).id)) continue;
+        // (No layout has read it, or its style may be another one since.)
+        const held = (engine.computedStyle(around, null) catch null) orelse continue;
+        defer held.release();
+        if (skipsNow(around, held.style)) return true;
+    }
+    return false;
+}
+
+/// Whether `element` is in the contents of something that skips them now, a closed details too (HTML 15.5.4), by the styles that were made last: none is made for the question.
+pub fn isInSkipped(element: *runtime.Instance) bool {
+    const engine = @import("engine.zig");
+    const instance_bridge = @import("../instance_bridge.zig");
+    const details_contents = @import("../details_contents.zig");
+    var at = element;
+    while (true) {
+        if (instance_bridge.getNodeBase(at)) |node| if (node.parent_node) |parent| if (details_contents.skips(parent, node)) return true;
+        at = engine.flatTreeParentElement(at) orelse return false;
+        const state = @import("element_style.zig").existingOf(at) orelse continue;
+        const cached = state.cached orelse continue;
+        if (skipsNow(at, cached.style)) return true;
+    }
 }
 
 /// Whether `element` is a replaced one: an atomic box on a line too, so that containment has its effect on it there (CSS Contain 2 2).

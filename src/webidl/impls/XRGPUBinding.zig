@@ -35,6 +35,7 @@ pub const InternalState = struct {};
 /// Constructor implementation
 /// This is called when the interface is constructed from JavaScript
 /// Note: Use ctx.allocator for all allocations to ensure consistency with deinit
+/// not yet: #1465
 pub fn call_constructor(instance: *runtime.Instance, session: *runtime.Instance, device: *runtime.Instance) !void {
     // Create the instance through the generated construction chain.
     _ = instance;
@@ -99,7 +100,7 @@ pub fn call_createQuadLayer(instance: *runtime.Instance, init_data: webidl.Opt(d
     return error.NotImplemented;
 }
 
-/// Operation: getDepthInformation
+// not yet: #1465
 pub fn call_getDepthInformation(instance: *runtime.Instance, view: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     _ = view;

@@ -517,6 +517,9 @@ const Capture = struct {
     /// from the viewport's coordinates to its own.
     window: ?*runtime.Instance = null,
     scrolled: platform.Point = .{},
+    /// The element whose `scrollLeft` and `scrollTop` are the viewport's (CSSOM
+    /// View 4.1, scrollingElement).
+    scroller: ?*runtime.Instance = null,
 
     /// InspectorDOMSnapshotAgent::AddString: the string's index in the
     /// shared table, added on first sight; -1 for the empty string.
@@ -551,6 +554,7 @@ const Capture = struct {
         const styles_scope = styles.open(document);
         defer styles_scope.close();
         self.window = frames.windowOf(inspected.bc);
+        self.scroller = interfaces.Document.get_scrollingElement(document) catch null;
         self.scrolled = if (self.window) |w| .{ .x = interfaces.Window.get_scrollX(w) catch 0, .y = interfaces.Window.get_scrollY(w) catch 0 } else .{};
         var t: Tables = .{};
         const doctype = interfaces.Document.get_doctype(document) catch null;
@@ -738,7 +742,8 @@ const Capture = struct {
                     .bounds = unionOf(rects),
                     .text = if (is_break) try self.addString("\n") else -1,
                     .metrics = metrics,
-                    .scrolled = .{ .x = interfaces.Element.get_scrollLeft(node) catch 0, .y = interfaces.Element.get_scrollTop(node) catch 0 },
+                    // As `scrollLeft` and `scrollTop` say, which would ask for the style again.
+                    .scrolled = if (node == self.scroller) self.scrolled else html.layout_reads.scrollPosition(node),
                 });
                 if (is_break) try self.addTextBoxes(t, row, "\n", &.{.{ .rect = rects[0], .first = 0, .last = 1 }});
             },
@@ -926,6 +931,11 @@ pub fn captureSnapshot(session: *PageSession, params: S.captureSnapshot.Params) 
     for (inspected) |frame| {
         try capture.document_order.put(arena, @intFromPtr(frame.document), @intCast(capture.document_order.count()));
     }
+    // "Update layout and pre-paint before traversal of document so that we
+    // inspect a current and consistent state of all trees" (Blink a6e8c3b5f839,
+    // the same place): an update enters the document's realm, and a walk holds
+    // back the teardowns there (GitHub #1571).
+    for (inspected) |frame| if (interfaces.Document.get_documentElement(frame.document) catch null) |root| dom.style.engine.updateStyleForRead(root);
     for (inspected) |frame| try capture.visitDocument(frame);
     return .{ .documents = capture.documents.items, .strings = capture.strings.items };
 }

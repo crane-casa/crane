@@ -21,6 +21,7 @@ const browser_mod = @import("browser");
 const Browser = browser_mod.Browser;
 const BrowserConfig = browser_mod.BrowserConfig;
 const devtools = @import("devtools");
+pub const orderly_end = @import("orderly_end.zig");
 
 pub const default_cdp_port: u16 = 9222;
 pub const default_mcp_port: u16 = 9223;
@@ -52,6 +53,8 @@ pub const Ending = enum {
 pub const Options = struct {
     /// How the run ends its Browser: no argument says so, but the program that the run is all of.
     ending: Ending = .apart,
+    /// How long that end may take: no argument says so either.
+    end_limit_ms: u32 = orderly_end.default_limit_ms,
     /// The first tab's URL.
     url: []const u8 = "about:blank",
     /// A positional URL was given.
@@ -119,8 +122,9 @@ pub const Options = struct {
     enable_test_utils: bool = false,
     /// Chrome's `--enable-automation` (GitHub #165): every Browser the command
     /// line makes tells its pages that a program runs it, by a true
-    /// `navigator.webdriver` (BrowserConfig.enable_automation). Puppeteer and
-    /// Playwright pass it to the browser that they launch.
+    /// `navigator.webdriver` (BrowserConfig.enable_automation). Puppeteer
+    /// passes it to the browser that it launches; Playwright does not, and
+    /// what it does pass, `--remote-debugging-pipe`, leaves the member false.
     enable_automation: bool = false,
     /// Chrome's `--disable-features=LocalNetworkAccessChecks` (GitHub #1168):
     /// a page of the public web may ask the network around this machine, and
@@ -1736,6 +1740,27 @@ pub fn defaultProfile(allocator: std.mem.Allocator, options: Options) !?*browser
     return try browser_mod.Profile.create(allocator, .{ .profile_dir = profile_dir, .enable_test_utils = options.enable_test_utils });
 }
 
+/// Says why the browser could not start, and answers the exit status. A client that
+/// starts this program, as Playwright and Puppeteer do, shows its user the line.
+pub fn couldNotStart(allocator: std.mem.Allocator, program: []const u8, options: Options, err: anyerror, err_out: *std.Io.Writer) !u8 {
+    const directory = options.user_data_dir orelse "";
+    const way_out = "Give this one a directory of its own: --user-data-dir=<directory>\n";
+    switch (err) {
+        // GitHub #1699.
+        error.ProfileTooNew => {
+            const last = browser_mod.Profile.lastUsedBy(allocator, directory) catch null;
+            defer if (last) |version| allocator.free(version);
+            try err_out.print("{s}: a newer Crane", .{program});
+            if (last) |version| try err_out.print(", {s},", .{version});
+            try err_out.print(" has used the profile directory {s}, and keeps it in a form that this one does not know. Nothing in it was changed. " ++ way_out, .{directory});
+        },
+        error.ProfileInUse => try err_out.print("{s}: another Crane has the profile directory {s} open. " ++ way_out, .{ program, directory }),
+        else => try err_out.print("{s}: the browser could not start: {t}\n", .{ program, err }),
+    }
+    try err_out.flush();
+    return 1;
+}
+
 /// The origins --remote-allow-origins lists (comma-separated), at most 32.
 pub fn allowedOrigins(options: Options, out: *[32][]const u8) []const []const u8 {
     const list = options.remote_allow_origins orelse return out[0..0];
@@ -2017,14 +2042,10 @@ const DumpRun = struct {
 pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Options, out: *std.Io.Writer, err_out: *std.Io.Writer) !u8 {
     var proxy_rules = try chromeProxyRules(allocator, options);
     defer if (proxy_rules) |*rules| rules.deinit();
-    const default_profile = try defaultProfile(allocator, options);
+    const default_profile = defaultProfile(allocator, options) catch |err| return couldNotStart(allocator, program, options, err, err_out);
     defer if (default_profile) |p| options.ending.ofProfile(p);
     const config = browserConfigWith(options, if (proxy_rules) |*rules| rules else null, default_profile);
-    const browser = Browser.init(allocator, config) catch |err| {
-        try err_out.print("{s}: the browser could not start: {t}\n", .{ program, err });
-        try err_out.flush();
-        return 1;
-    };
+    const browser = Browser.init(allocator, config) catch |err| return couldNotStart(allocator, program, options, err, err_out);
     defer switch (options.ending) {
         .apart => browser.deinit(),
         .with_the_process => browser.leave(),
@@ -2416,17 +2437,16 @@ pub fn serveMcpStdio(allocator: std.mem.Allocator, program: []const u8, options:
         try err_out.flush();
         return 2;
     }
+    var end: orderly_end.OrderlyEnd = .{ .limit_ms = options.end_limit_ms };
+    try end.begin();
+    defer end.deinit();
     var proxy_rules = try chromeProxyRules(allocator, options);
     defer if (proxy_rules) |*rules| rules.deinit();
     // Let go after the server and the Browser below have stopped.
-    const default_profile = try defaultProfile(allocator, options);
+    const default_profile = defaultProfile(allocator, options) catch |err| return couldNotStart(allocator, program, options, err, err_out);
     defer if (default_profile) |p| options.ending.ofProfile(p);
     const config = browserConfigWith(options, if (proxy_rules) |*rules| rules else null, default_profile);
-    const host = browser_mod.BrowserHost.start(allocator, config) catch |err| {
-        try err_out.print("{s}: the browser could not start: {t}\n", .{ program, err });
-        try err_out.flush();
-        return 1;
-    };
+    const host = browser_mod.BrowserHost.start(allocator, config) catch |err| return couldNotStart(allocator, program, options, err, err_out);
     defer host.stop();
     crash_handler.setEntry(.mcp);
     countTabsOf(host);
@@ -2469,12 +2489,35 @@ pub fn serveMcpStdio(allocator: std.mem.Allocator, program: []const u8, options:
     };
     defer server.stop();
     // The end, whichever way: as the daemon's (crane.stopServing).
-    defer if (options.ending == .with_the_process) {
-        host.endsWithProcess();
-        server.endsWithProcess();
-        host.endPages();
-        server.endPages();
+    const Pages = struct {
+        ending: Ending,
+        host: *browser_mod.BrowserHost,
+        server: *devtools.Server,
+        stdio: *devtools.mcp.server.Stdio,
+
+        fn endAll(self: *const @This()) void {
+            if (self.ending == .with_the_process) {
+                self.host.endsWithProcess();
+                self.server.endsWithProcess();
+            }
+            self.host.endPages();
+            self.server.endPages();
+        }
+
+        /// A signal asks, on another thread than the one that serves: a call that waits for a page's script is over with the page.
+        fn asked(context: ?*anyopaque) void {
+            const self: *const @This() = @ptrCast(@alignCast(context.?));
+            self.stdio.stop();
+            self.endAll();
+        }
     };
+    var pages: Pages = .{ .ending = options.ending, .host = host, .server = server, .stdio = stdio };
+    defer if (options.ending == .with_the_process) pages.endAll();
+    end.onSignal(.{ .context = &pages, .run = Pages.asked });
+    defer {
+        end.ask();
+        end.forget();
+    }
     devtools.mcp.server.serveStdio(allocator, server, stdio, options.mcpOptions()) catch |err| {
         try err_out.print("{s}: --mcp: {t}\n", .{ program, err });
         try err_out.flush();

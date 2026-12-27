@@ -40,8 +40,7 @@ pub fn deinit(instance: *runtime.Instance) void {
     _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
 }
 
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+// not yet: #41
 pub fn call_constructor(instance: *runtime.Instance, context: *runtime.Instance, options: webidl.Opt(dictionaries.WaveShaperOptions)) !void {
     _ = instance;
     _ = context;
@@ -49,7 +48,7 @@ pub fn call_constructor(instance: *runtime.Instance, context: *runtime.Instance,
     // TODO: Implement constructor logic with parameters
 }
 
-/// Getter for curve
+// not yet: #41
 pub fn get_curve(instance: *runtime.Instance) anyerror!?runtime.JSValue {
     _ = instance;
     return null;

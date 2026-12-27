@@ -1016,8 +1016,12 @@ fn updateImageResource(instance: *runtime.Instance, source: ?[]const u8, force: 
     const copy = if (source) |src| image.allocator.dupe(u8, src) catch return else null;
     if (image.src) |previous| image.allocator.free(previous);
     image.src = copy;
-    const src = copy orelse return;
-    if (src.len == 0) return;
+    const src = copy orelse "";
+    if (src.len == 0) {
+        // It names no picture, and the button has none (dom.style.engine.available_images.Loader.start says why).
+        if (image.loader) |loader| if (loader.forget()) pictureChanged(instance);
+        return;
+    }
     if (image.loader == null)
         image.loader = dom.style.engine.available_images.Loader.create(instance) catch return;
     image.loader.?.start(src, .{ .initiator = .input, .changed = &pictureChanged }) catch {};

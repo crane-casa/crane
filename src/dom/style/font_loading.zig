@@ -69,6 +69,37 @@ pub const OwnerPromise = struct {
     }
 };
 
+/// A font that has been loaded: what it says of itself, and what a text in it is measured with. The faces of one source have one, and what a layout was given of
+/// it holds it too (layout_fonts.zig). All of one agent.
+pub const LoadedFont = struct {
+    allocator: Allocator,
+    refs: usize = 1,
+    metrics: platform.FontMetrics,
+    letters: ?*platform.FontLetters,
+
+    fn make(allocator: Allocator, decoded: *platform.DecodedFont) Allocator.Error!*LoadedFont {
+        const self = try allocator.create(LoadedFont);
+        self.* = .{ .allocator = allocator, .metrics = decoded.metrics, .letters = decoded.takeLetters() };
+        return self;
+    }
+
+    pub fn retain(self: *LoadedFont) *LoadedFont {
+        self.refs += 1;
+        return self;
+    }
+
+    pub fn release(self: *LoadedFont) void {
+        self.refs -= 1;
+        if (self.refs != 0) return;
+        if (self.letters) |letters| letters.deinit();
+        self.allocator.destroy(self);
+    }
+
+    fn share(font: ?*LoadedFont) ?*LoadedFont {
+        return if (font) |its| its.retain() else null;
+    }
+};
+
 /// Shared state reached only through the FontFace owner's hook. Its owner
 /// pointer is a back link; loading owns an explicit pending-activity hold.
 pub const Face = struct {
@@ -87,8 +118,8 @@ pub const Face = struct {
     load: ?*FaceLoad = null,
     binary: bool = false,
     retired: bool = false,
-    /// What the font that it loaded says of itself.
-    metrics: ?platform.FontMetrics = null,
+    /// The font that it loaded.
+    font: ?*LoadedFont = null,
     memberships: std.ArrayList(InstanceLink) = .empty,
 
     pub const Failure = enum { syntax, network };
@@ -108,19 +139,34 @@ pub const Face = struct {
             load.destroy();
         }
         self.loaded.deinit(self.owner, self.ownerLive());
+        if (self.font) |font| font.release();
+        self.font = null;
         self.memberships.deinit(self.allocator);
         self.descriptors.deinit();
     }
 
+    /// The realm that made it ends, or the document that its window had: it loads no more.
     pub fn discard(self: *Face) void {
         const hold = engine.holdTeardowns(self.realm);
         defer hold.release();
         self.retired = true;
         for (self.memberships.items) |link| if (link.isLive()) {
-            if (hooks.fontSetOf(link.instance)) |set| set.forgetDescribed();
+            const set = hooks.fontSetOf(link.instance) orelse continue;
+            set.forgetDescribed();
+            // (A set of the same realm ends with it.)
+            if (!self.isGone() or set.realm == self.realm) continue;
+            set.othersMayBeNeeded(self);
+            set.fontsMoved(self, self.getDescriptor("font-family"), 0);
         };
         if (self.load) |load| load.cancel();
         if (self.ownerLive()) self.loaded.abandon(self.owner);
+    }
+
+    /// No set has more of it than its place: it had no font yet when it was discarded. One that has its font keeps it for as long as a set has the face, in whatever
+    /// frame of the page a script made it (askable of any browser: a text stays in the font when the frame is removed, and when it shows another page, in Chrome 160,
+    /// Firefox 162 and Safari 27.3).
+    fn isGone(self: *const Face) bool {
+        return self.retired and self.font == null;
     }
 
     /// Realm destruction ends the shared transport before any client's
@@ -166,7 +212,12 @@ pub const Face = struct {
             if (try rule.data.font_face.setProperty(.{ .allocator = rule.allocator }, name, parsed, "")) {
                 if (rule.sheet()) |sheet| sheet.changed();
             }
-        } else if (try setCanonicalDescriptor(&self.descriptors.block, name, parsed)) self.descriptorsChanged();
+        } else {
+            // (The family that it is of no more.)
+            const was: ?[]u8 = if (kind == .family) try self.allocator.dupe(u8, self.getDescriptor("font-family")) else null;
+            defer if (was) |family| self.allocator.free(family);
+            if (try setCanonicalDescriptor(&self.descriptors.block, name, parsed)) self.descriptorsChanged(was);
+        }
     }
 
     /// Font Loading 3 §2.3: an active rule creates one corresponding face
@@ -212,7 +263,8 @@ pub const Face = struct {
         }
     }
 
-    fn descriptorsChanged(self: *Face) void {
+    /// `was`: the family that it was of, as its descriptor said it, where that may be another one now.
+    fn descriptorsChanged(self: *Face, was: ?[]const u8) void {
         for (self.memberships.items) |link| if (link.isLive()) {
             if (hooks.fontSetOf(link.instance)) |set| {
                 set.forgetDescribed();
@@ -221,7 +273,7 @@ pub const Face = struct {
                 set.environmentChanged();
             }
         };
-        self.figuresMoved();
+        self.fontsMoved(was);
     }
 
     /// A face keeps its native status until script asks for the promise
@@ -254,15 +306,18 @@ pub const Face = struct {
     pub fn reject(self: *Face, failure: Failure) !void {
         self.status = .failure;
         self.failure = failure;
+        // (Behind the sets, which do not choose it from then on.)
+        defer self.fontsMoved(null);
         defer self.notifySets();
         try self.settleLoaded();
     }
 
-    fn succeed(self: *Face, metrics: ?platform.FontMetrics) !void {
+    /// `font` is the load's.
+    fn succeed(self: *Face, font: ?*LoadedFont) !void {
         self.status = .loaded;
-        self.metrics = metrics;
+        self.font = LoadedFont.share(font);
         defer self.notifySets();
-        defer self.figuresMoved();
+        defer self.fontsMoved(null);
         try self.settleLoaded();
     }
 
@@ -301,11 +356,16 @@ pub const Face = struct {
         load.queue(.start_buffer);
     }
 
-    /// A set has the font, or has it no more, or it says something else of itself: what lengths were made of it are others (font_figures.zig).
-    fn figuresMoved(self: *Face) void {
-        if (self.metrics == null) return;
+    /// The sets have the font, or can have none, or it says something else of itself (`Set.fontsMoved`). `was`: the family that it was of, where that may be another one.
+    fn fontsMoved(self: *Face, was: ?[]const u8) void {
+        const family = self.getDescriptor("font-family");
+        const is_renamed = was != null and !std.mem.eql(u8, was.?, family);
         for (self.memberships.items) |link| if (link.isLive()) {
-            if (hooks.fontSetOf(link.instance)) |set| set.figuresMoved();
+            const set = hooks.fontSetOf(link.instance) orelse continue;
+            set.holdNews();
+            defer set.tellNews();
+            if (is_renamed) set.fontsMoved(self, was.?, -1);
+            set.fontsMoved(self, family, @intFromBool(is_renamed));
         };
     }
 
@@ -335,12 +395,13 @@ const platform = @import("platform");
 const font_limits: platform.FontLimits = .{ .max_bytes = 128 * 1024 * 1024, .max_sfnt_bytes = 128 * 1024 * 1024 };
 
 pub fn validateFontData(allocator: Allocator, bytes: []const u8, fragment: []const u8) Allocator.Error!FontValidation {
-    var metrics: ?platform.FontMetrics = null;
-    return readFontData(allocator, bytes, fragment, &metrics);
+    var font: ?*LoadedFont = null;
+    defer if (font) |its| its.release();
+    return readFontData(allocator, bytes, fragment, &font);
 }
 
-/// The same, and what a valid font says of itself.
-fn readFontData(allocator: Allocator, bytes: []const u8, fragment: []const u8, metrics: *?platform.FontMetrics) Allocator.Error!FontValidation {
+/// The same, and a valid font into `font`, OWNED.
+fn readFontData(allocator: Allocator, bytes: []const u8, fragment: []const u8, font: *?*LoadedFont) Allocator.Error!FontValidation {
     if (platform.capabilities.font_decoding != .unsupported) {
         if (bytes.len > font_limits.max_bytes) return .invalid;
         var decoded = platform.decodeFont(allocator, .from(bytes), .from(fragment), font_limits) catch |err| switch (err) {
@@ -348,7 +409,7 @@ fn readFontData(allocator: Allocator, bytes: []const u8, fragment: []const u8, m
             else => return .invalid,
         };
         defer decoded.deinit(allocator);
-        metrics.* = decoded.metrics;
+        font.* = try LoadedFont.make(allocator, &decoded);
         // Row131 Q21 / protocol.zig decodeFont: a successful face-0
         // fallback validates even when the requested name did not match.
         return .valid;
@@ -366,7 +427,8 @@ pub const ResourceEntry = struct {
     key: resource_loading.RequestKey,
     status: enum { pending, complete, failed } = .pending,
     validation: ?FontValidation = null,
-    metrics: ?platform.FontMetrics = null,
+    /// The font, once it is there.
+    font: ?*LoadedFont = null,
     document: ?*runtime.Instance = null,
     document_generation: u64 = 0,
     /// The realm it is fetched for: the document's, or a worker's.
@@ -382,7 +444,7 @@ pub const ResourceEntry = struct {
     fn attach(self: *ResourceEntry, client: *FaceLoad) Allocator.Error!void {
         std.debug.assert(client.resource == null);
         if (self.status != .pending) {
-            client.metrics = self.metrics;
+            client.takeFont(self.font);
             client.queue(if (self.validation == .valid) .success else .next_source);
             return;
         }
@@ -458,7 +520,7 @@ pub const ResourceEntry = struct {
         // rejection: browsers do not perform the draft's preflight skip.
         var source = @import("api_parser").parseURL(self.allocator, self.key.url, null) catch return self.complete(.invalid);
         defer source.deinit();
-        self.complete(readFontData(self.allocator, body.getBytes(), source.fragment() orelse "", &self.metrics) catch .invalid);
+        self.complete(readFontData(self.allocator, body.getBytes(), source.fragment() orelse "", &self.font) catch .invalid);
     }
 
     fn complete(self: *ResourceEntry, validation: FontValidation) void {
@@ -472,7 +534,7 @@ pub const ResourceEntry = struct {
             client.resource = null;
             // Font Loading 3 §2.2: each face gets its own normal outcome
             // task, including a cache hit; no inline promise settlement.
-            client.metrics = self.metrics;
+            client.takeFont(self.font);
             client.queue(if (validation == .valid) .success else .next_source);
             client.release();
         }
@@ -536,6 +598,7 @@ pub const ResourceEntry = struct {
         self.cancel();
         self.clients.deinit(self.allocator);
         self.key.deinit(self.allocator);
+        if (self.font) |font| font.release();
         self.allocator.destroy(self);
     }
 };
@@ -596,8 +659,8 @@ const FaceLoad = struct {
     sources: ?Sources,
     next_source: usize = 0,
     bytes: ?[]u8,
-    /// What the font says of itself, once it is there.
-    metrics: ?platform.FontMetrics = null,
+    /// The font, once it is there.
+    font: ?*LoadedFont = null,
     resource: ?*ResourceEntry = null,
     /// The fetch of the source under way, in a worker (`ResourceEntry.sole`).
     own: ?*ResourceEntry = null,
@@ -637,6 +700,11 @@ const FaceLoad = struct {
     fn retain(self: *FaceLoad) void {
         self.refs += 1;
     }
+
+    fn takeFont(self: *FaceLoad, font: ?*LoadedFont) void {
+        if (self.font) |old| old.release();
+        self.font = LoadedFont.share(font);
+    }
     fn release(self: *FaceLoad) void {
         self.refs -= 1;
         if (self.refs != 0) return;
@@ -644,6 +712,7 @@ const FaceLoad = struct {
         self.dropOwn();
         if (self.sources) |*sources| sources.deinit();
         if (self.bytes) |bytes| self.allocator.free(bytes);
+        if (self.font) |font| font.release();
         self.allocator.destroy(self);
     }
     fn dropOwn(self: *FaceLoad) void {
@@ -716,13 +785,13 @@ const FaceLoad = struct {
                 face.notifySets();
                 // Loading3 §2.1 step 3: buffer fonts have no URL fragment;
                 // outcome tasks and their existing error names are unchanged.
-                const validation = readFontData(self.allocator, self.bytes orelse &.{}, "", &self.metrics) catch .invalid;
+                const validation = readFontData(self.allocator, self.bytes orelse &.{}, "", &self.font) catch .invalid;
                 self.queue(if (validation == .valid) .success else .failure);
             },
             .next_source => self.tryNext(),
             .success, .failure => {
                 defer self.finishPending();
-                if (self.action == .failure) face.reject(if (face.binary) .syntax else .network) catch {} else face.succeed(self.metrics) catch {};
+                if (self.action == .failure) face.reject(if (face.binary) .syntax else .network) catch {} else face.succeed(self.font) catch {};
             },
         }
     }
@@ -1164,9 +1233,8 @@ pub fn parseUnicodeRanges(allocator: Allocator, text: []const u8) Allocator.Erro
 pub fn textIntersects(ranges: []const UnicodeRange, text: []const u8) bool {
     // FontFaceSet's sample text is CSSOMString (DOMString), represented
     // by WTF-8. An unpaired surrogate must not discard adjacent characters.
-    const view = std.unicode.Wtf8View.init(text) catch return false;
-    var iterator = view.iterator();
-    while (iterator.nextCodepoint()) |codepoint| {
+    var points = @import("infra").wtf8.codePoints(text);
+    while (points.next()) |codepoint| {
         for (ranges) |range| if (range.contains(codepoint)) return true;
     }
     return false;
@@ -1649,10 +1717,13 @@ pub const FontRule = struct {
             self.* = replacement;
             return;
         }
-        const Pending = struct { face: InstanceLink, snapshot: FontRule };
+        const Pending = struct { face: InstanceLink, snapshot: FontRule, family: []const u8 };
         var pending: std.ArrayList(Pending) = .empty;
         defer {
-            for (pending.items) |*item| item.snapshot.deinit();
+            for (pending.items) |*item| {
+                item.snapshot.deinit();
+                self.block.allocator.free(item.family);
+            }
             pending.deinit(self.block.allocator);
         }
         for (self.connections.items) |link| {
@@ -1661,7 +1732,9 @@ pub const FontRule = struct {
             if (face.css_rule == null or &face.css_rule.?.data.font_face != self) continue;
             var snapshot = try replacement.clone(face.allocator);
             errdefer snapshot.deinit();
-            try pending.append(self.block.allocator, .{ .face = link, .snapshot = snapshot });
+            const family = try self.block.allocator.dupe(u8, face.getDescriptor("font-family"));
+            errdefer self.block.allocator.free(family);
+            try pending.append(self.block.allocator, .{ .face = link, .snapshot = snapshot, .family = family });
         }
         const links = self.connections;
         const disconnect = self.disconnect_face;
@@ -1676,7 +1749,7 @@ pub const FontRule = struct {
             face.descriptors.deinit();
             face.descriptors = item.snapshot;
             item.snapshot = .{ .block = Block.init(face.allocator) };
-            face.descriptorsChanged();
+            face.descriptorsChanged(item.family);
         }
     }
 
@@ -1706,15 +1779,50 @@ pub const FontRule = struct {
 
 /// Font-only lifecycle walk. Existing CSSOM parent links keep their own
 /// semantics; no rule is parsed or face created on removal/teardown.
-pub fn disconnectRule(rule: *Rule) void {
-    rule.ref();
-    defer rule.unref();
-    if (rule.data == .font_face) rule.data.font_face.disconnectAll();
-    if (rule.children()) |children| for (children.items) |child| disconnectRule(child);
-    if (rule.data == .import) if (rule.data.import.child) |sheet| {
-        if (sheet.rules) |rules| for (rules.items) |child| disconnectRule(child);
-    };
+/// `rules` leave together: a layout is told of all of their families at once.
+pub fn disconnectRules(rules: []const *Rule) void {
+    var leaving: Leaving = .{};
+    defer leaving.end();
+    for (rules) |rule| leaving.disconnect(rule);
 }
+
+const Leaving = struct {
+    /// The sets that tell their layouts at the end. (A rule's faces are in the set of its document. A third set would tell of each by itself.)
+    sets: [2]InstanceLink = undefined,
+    len: u8 = 0,
+
+    fn disconnect(self: *Leaving, rule: *Rule) void {
+        rule.ref();
+        defer rule.unref();
+        if (rule.data == .font_face) {
+            for (rule.data.font_face.connections.items) |link| self.holdNewsOf(link);
+            rule.data.font_face.disconnectAll();
+        }
+        if (rule.children()) |children| for (children.items) |child| self.disconnect(child);
+        if (rule.data == .import) if (rule.data.import.child) |sheet| {
+            if (sheet.rules) |rules| for (rules.items) |child| self.disconnect(child);
+        };
+    }
+
+    fn holdNewsOf(self: *Leaving, face: InstanceLink) void {
+        const its = (if (face.isLive()) hooks.fontFaceOf(face.instance) else null) orelse return;
+        for (its.memberships.items) |link| {
+            for (self.sets[0..self.len]) |known| {
+                if (known.instance == link.instance and known.generation == link.generation) break;
+            } else {
+                if (self.len == self.sets.len or !link.isLive()) continue;
+                const set = hooks.fontSetOf(link.instance) orelse continue;
+                set.holdNews();
+                self.sets[self.len] = link;
+                self.len += 1;
+            }
+        }
+    }
+
+    fn end(self: *Leaving) void {
+        for (self.sets[0..self.len]) |link| if (link.isLive()) if (hooks.fontSetOf(link.instance)) |set| set.tellNews();
+    }
+};
 
 /// Font Loading 3 §2.3: removing a sheet from its document disconnects
 /// its existing faces immediately, even if it is re-adopted in this task.
@@ -1728,6 +1836,8 @@ pub fn adoptedSheetsChanged(owner: *runtime.Instance, previous: []const *@import
     // with a face (GitHub #659: every set paid it).
     var hold: ?engine.TeardownHold = null;
     defer if (hold) |h| h.release();
+    var leaving: Leaving = .{};
+    defer leaving.end();
     for (previous) |sheet| {
         // This path neither parses a lazy sheet nor creates a FontFace.
         const rules = sheet.rules orelse continue;
@@ -1736,7 +1846,7 @@ pub fn adoptedSheetsChanged(owner: *runtime.Instance, previous: []const *@import
         if (rules.items.len == 0 or !sheet.mayLoad()) continue;
         if (for (now) |some| (if (std.mem.indexOfScalar(*@import("sheet.zig").SheetRecord, some, sheet) != null) break true) else false) continue;
         if (hold == null) hold = engine.holdTeardowns(owner.ctx);
-        for (rules.items) |rule| disconnectRule(rule);
+        for (rules.items) |rule| leaving.disconnect(rule);
     }
 }
 
@@ -1760,10 +1870,10 @@ pub const MatchRange = struct {
     first: f64,
     last: f64,
 
-    fn low(self: MatchRange) f64 {
+    pub fn low(self: MatchRange) f64 {
         return @min(self.first, self.last);
     }
-    fn high(self: MatchRange) f64 {
+    pub fn high(self: MatchRange) f64 {
         return @max(self.first, self.last);
     }
     fn contains(self: MatchRange, value: f64) bool {
@@ -2163,7 +2273,7 @@ const audits = @import("builtin").mode == .debug;
 ///
 /// Every member that is live is in it, one that failed too: Font Loading3 §3.1 step 4 looks among all of them (row131 Q27, Blink and
 /// Gecko), and rendering leaves out what cannot be had (`choose`).
-const Described = struct {
+pub const Described = struct {
     arena: std.heap.ArenaAllocator,
     /// `Set.faces_version` when they were read.
     version: u64,
@@ -2203,7 +2313,7 @@ const Described = struct {
         for (members) |member| {
             if (!member.face.isLive()) continue;
             const face = hooks.fontFaceOf(member.face.instance) orelse continue;
-            if (face.retired) continue;
+            if (face.isGone()) continue;
             if (counted) DescriptorReads.note(set);
             var stream = Stream.init(face.getDescriptor("font-family"));
             const family = try readFamily(arena, &stream) orelse continue;
@@ -2249,6 +2359,10 @@ const Described = struct {
         self.families = families.items;
     }
 
+    pub fn familyNamed(self: *const Described, name: []const u8) ?*const Family {
+        return &self.families[indexIn(self.families, name) orelse return null];
+    }
+
     /// The family that is `name` in some case (§5.1). It is mostly written as its rules write it.
     fn indexIn(families: []const Family, name: []const u8) ?usize {
         for (families, 0..) |*family, i| if (std.mem.eql(u8, family.name, name)) return i;
@@ -2263,11 +2377,11 @@ const Described = struct {
         return true;
     }
 
-    /// The face at `place`, unless it has gone.
-    fn faceAt(self: *const Described, place: usize) ?*Face {
+    /// The face at `place`, unless it is gone.
+    pub fn faceAt(self: *const Described, place: usize) ?*Face {
         const link = self.links[place];
         const face = (if (link.isLive()) hooks.fontFaceOf(link.instance) else null) orelse return null;
-        return if (face.retired) null else face;
+        return if (face.isGone()) null else face;
     }
 
     /// Whether the face at `place` was never asked for, and can be.
@@ -2288,7 +2402,7 @@ const Described = struct {
     /// CSS Fonts 4 §5.2 steps 3 and 4: the faces of `family` that `request` chooses, by their places in the set's order. They
     /// stand until the next search. Step 3: a source that could not be had is not present in the family; one that is still on
     /// its way blocks older composites.
-    fn choose(self: *Described, family: *const Family, request: MatchRequest) []const usize {
+    pub fn choose(self: *Described, family: *const Family, request: MatchRequest) []const usize {
         const variants = family.variants.items;
         const marked = self.marks[0..variants.len];
         @memset(marked, false);
@@ -2640,9 +2754,8 @@ const UsedFonts = struct {
         const selected = chosen.faces;
         const needed = described.marks[0..selected.len];
         @memset(needed, false);
-        const view = std.unicode.Wtf8View.init(text) catch return;
-        var codepoints = view.iterator();
-        while (codepoints.nextCodepoint()) |codepoint| if (!chosen.isQuiet(codepoint)) {
+        var points = @import("infra").wtf8.codePoints(text);
+        while (points.next()) |codepoint| if (!chosen.isQuiet(codepoint)) {
             // Fonts 4 §5.2 step 5: later rules win overlapping composite
             // ranges. A failed selected face is reconsidered next turn.
             var i = selected.len;
@@ -2785,6 +2898,12 @@ pub const Set = struct {
     /// takes it out (`takeDescribed`), so that no change can free it under them.
     described: ?*Described = null,
     faces_version: u64 = 0,
+    /// What the layout got for its styles, and the version of the fonts by which it was made (`fontsMoved`).
+    layout_fonts: @import("layout_fonts.zig").Known = .{},
+    fonts_version: u64 = 0,
+    /// How many hold back what the layout is told of the faces that come and go (`holdNews`), and what it is to be told since.
+    news_held: u32 = 0,
+    news: News = .{},
     named: NamedFamilies = .{},
     /// The active sheets that the CSS-connected members were made from (engine.fontRulesVersion), once `reconcile` has gone over
     /// all of their rules.
@@ -2817,7 +2936,7 @@ pub const Set = struct {
         return false;
     }
 
-    fn takeDescribed(self: *Set) Allocator.Error!*Described {
+    pub fn takeDescribed(self: *Set) Allocator.Error!*Described {
         if (self.described) |kept| if (!kept.stands()) self.forgetDescribed();
         const kept = self.described orelse return Described.of(self, true);
         self.described = null;
@@ -2827,7 +2946,7 @@ pub const Set = struct {
     }
 
     /// Its user is done with `described`: it is kept if it still says what is so.
-    fn giveDescribed(self: *Set, described: *Described) void {
+    pub fn giveDescribed(self: *Set, described: *Described) void {
         if (described.version != self.faces_version or self.described != null) return described.destroy(self.allocator);
         self.described = described;
     }
@@ -2840,28 +2959,113 @@ pub const Set = struct {
         kept.destroy(self.allocator);
     }
 
-    /// What the first face of the family `name` that is there says of itself, for `request`, and how large it is drawn; null where no face of
-    /// that name is loaded that has a space (CSS Fonts 4 5.1, "first available font").
-    pub fn figuresOf(self: *Set, name: []const u8, request: MatchRequest) Allocator.Error!?struct { metrics: platform.FontMetrics, scale: f64 } {
-        if (self.members.items.len == 0) return null;
+    /// What the first face of the family `name` that is there says of itself, for `request`, and how high its lines are; `absent` where no face of that name is
+    /// loaded that has a space (CSS Fonts 4 5.1, "first available font"), and `undeclared` where there is none at all.
+    pub fn figuresOf(self: *Set, name: []const u8, request: MatchRequest) Allocator.Error!union(enum) {
+        font: struct { metrics: platform.FontMetrics, line: @import("layout_fonts.zig").Line },
+        absent,
+        undeclared,
+    } {
+        if (self.members.items.len == 0) return .undeclared;
         const described = try self.takeDescribed();
         defer self.giveDescribed(described);
-        const at = Described.indexIn(described.families, name) orelse return null;
+        const at = Described.indexIn(described.families, name) orelse return .undeclared;
         for (described.choose(&described.families[at], request)) |place| {
             if (!textIntersects(described.faces[place].ranges, " ")) continue;
             const face = described.faceAt(place) orelse continue;
-            // CSS Fonts 5 4.2.
-            var stream = Stream.init(face.getDescriptor("size-adjust"));
-            const drawn = stream.next();
-            return .{ .metrics = face.metrics orelse continue, .scale = if (drawn.token_type == .percentage) (drawn.numeric_value orelse 100) / 100 else 1 };
+            const metrics = (face.font orelse continue).metrics;
+            return .{ .font = .{ .metrics = metrics, .line = .of(face, &metrics) } };
         }
-        return null;
+        return .absent;
     }
 
-    /// One of the fonts is there that was not, or the other way round.
-    fn figuresMoved(self: *Set) void {
+    /// `face`, a member of the family `name`, came (`more` is 1), goes (-1), has loaded its font, could not, or says something else of itself: the layout measures the
+    /// texts again that have other fonts for it (layout_fonts.zig), and what lengths were made of a font's figures are others (font_figures.zig).
+    fn fontsMoved(self: *Set, face: *const Face, name: []const u8, more: i2) void {
         if (self.retired) return;
-        @import("font_figures.zig").moved(self.liveDocument() orelse return);
+        self.holdNews();
+        defer self.tellNews();
+        self.news.add(self.allocator, name, more, face.font != null) catch {
+            self.news.of_all = true;
+        };
+    }
+
+    /// The faces that come and go from here to `tellNews`, one behind the other, are told to the layout together: a sheet's, all of them. (Spotify's start page has
+    /// 172 rules of 27 families. WebKit's CSSFontSelector::fontModified says nothing while buildStarted's build is underway; Blink's StyleEngine::MarkFontsNeedUpdate
+    /// waits for the next update of the styles.)
+    fn holdNews(self: *Set) void {
+        self.news_held += 1;
+    }
+
+    const News = struct {
+        /// By what their faces say as their font-family. `more`: how many came beyond those that went. `now`: how many there are, where that is asked for.
+        families: std.StringArrayHashMapUnmanaged(struct { more: i32 = 0, has_font: bool = false, now: u32 = 0 }) = .empty,
+        /// There was no memory for a name.
+        of_all: bool = false,
+
+        fn add(self: *News, allocator: Allocator, name: []const u8, more: i2, has_font: bool) Allocator.Error!void {
+            const entry = try self.families.getOrPut(allocator, name);
+            if (!entry.found_existing) {
+                errdefer _ = self.families.pop();
+                entry.key_ptr.* = try allocator.dupe(u8, name);
+                entry.value_ptr.* = .{};
+            }
+            entry.value_ptr.more += more;
+            entry.value_ptr.has_font = entry.value_ptr.has_font or has_font;
+        }
+
+        fn deinit(self: *News, allocator: Allocator) void {
+            for (self.families.keys()) |name| allocator.free(name);
+            self.families.deinit(allocator);
+            self.* = .{};
+        }
+    };
+
+    fn tellNews(self: *Set) void {
+        self.news_held -= 1;
+        if (self.news_held != 0 or self.news.families.count() == 0 and !self.news.of_all) return;
+        defer self.news.deinit(self.allocator);
+        if (self.retired) return;
+        const document = self.liveDocument() orelse return;
+        const figures = @import("font_figures.zig");
+        const is_laid_out = @import("../refcount.zig").layoutWatched(document);
+        // Most sheets come before the first layout, which gets what is there then.
+        if (!is_laid_out and !figures.areKept(document)) {
+            self.fonts_version += 1;
+            return;
+        }
+        var room: std.heap.ArenaAllocator = .init(self.allocator);
+        defer room.deinit();
+        const names: ?[]const []const u8 = if (self.news.of_all) null else self.movedNames(document, room.allocator()) catch null;
+        if (names) |its| if (its.len == 0) return;
+        self.fonts_version += 1;
+        figures.moved(document);
+        if (is_laid_out) _ = @import("layout_fonts.zig").moved(self, @import("../instance_bridge.zig").getNodeBase(document) orelse return, names);
+    }
+
+    /// The families of `news` for which a text may have other fonts. Where one of them has a font, a face without one says something too: a text of its weight has it
+    /// instead of the one that is there. Where none has, there is the name alone, which hides an installed font of that name, or no more.
+    fn movedNames(self: *Set, document: *runtime.Instance, room: Allocator) Allocator.Error![]const []const u8 {
+        const families = &self.news.families;
+        const all_have = for (families.values()) |family| {
+            if (!family.has_font) break false;
+        } else true;
+        if (!all_have) for (self.members.items) |member| {
+            const face = (if (member.face.isLive()) hooks.fontFaceOf(member.face.instance) else null) orelse continue;
+            const family = families.getPtr(face.getDescriptor("font-family")) orelse continue;
+            family.now += 1;
+            family.has_font = family.has_font or face.font != null;
+        };
+        var names: std.ArrayList([]const u8) = .empty;
+        for (families.keys(), families.values()) |descriptor, family| {
+            const had = @as(i64, family.now) != family.more;
+            if (!family.has_font and had == (family.now != 0)) continue;
+            // A name that is no list of words is written as a string: "Source Sans 3".
+            var stream = Stream.init(descriptor);
+            const name = (try readFamily(room, &stream) orelse continue).name;
+            if (family.has_font or hooks.knowsFamily(document, name)) try names.append(room, name);
+        }
+        return names.items;
     }
 
     /// The members whose family, axes and ranges the shorthand `font` and `text` ask for, in the order of `matchFontForText`;
@@ -3020,6 +3224,8 @@ pub const Set = struct {
         self.pending_loads.deinit(self.allocator);
         for (self.members.items) |member| self.endMember(member);
         self.forgetDescribed();
+        self.layout_fonts.deinit(self.allocator);
+        self.news.deinit(self.allocator);
         self.named.deinit(self.allocator);
         self.members.deinit(self.allocator);
         self.ready.deinit(self.owner, self.ownerLive());
@@ -3062,7 +3268,7 @@ pub const Set = struct {
         // (One that was asked for, or that a script had the bytes of, no text asks for.)
         if (face.status == .unloaded and !face.binary) self.othersMayBeNeeded(face);
         self.facesChanged();
-        if (face.metrics != null) self.figuresMoved();
+        self.fontsMoved(face, face.getDescriptor("font-family"), 1);
     }
     fn endMember(self: *Set, member: Member) void {
         self.forgetDescribed();
@@ -3072,7 +3278,7 @@ pub const Set = struct {
                 _ = face.memberships.orderedRemove(index);
                 break;
             };
-            if (face.metrics != null) self.figuresMoved();
+            self.fontsMoved(face, face.getDescriptor("font-family"), -1);
         };
         if (self.ownerLive()) {
             var slot_buffer: [64]u8 = undefined;
@@ -3096,6 +3302,8 @@ pub const Set = struct {
         return true;
     }
     pub fn clear(self: *Set) void {
+        self.holdNews();
+        defer self.tellNews();
         var index: usize = self.members.items.len;
         while (index > 0) {
             index -= 1;
@@ -3125,6 +3333,8 @@ pub const Set = struct {
 
         const hold = engine.holdTeardowns(self.realm);
         defer hold.release();
+        self.holdNews();
+        defer self.tellNews();
         var index: usize = 0;
         while (index < self.members.items.len) {
             const member = self.members.items[index];
@@ -3169,6 +3379,8 @@ pub const Set = struct {
                 std.mem.copyBackwards(Member, self.members.items[position + 1 .. found + 1], self.members.items[position..found]);
                 self.members.items[position] = member;
                 self.forgetDescribed();
+                // Of two that say the same of themselves the later one goes first. (One that has just come is told of already.)
+                if (existing != null) if (hooks.fontFaceOf(member.face.instance)) |face| self.fontsMoved(face, face.getDescriptor("font-family"), 0);
             }
         }
         self.reconciled = rules;

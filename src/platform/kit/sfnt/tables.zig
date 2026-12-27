@@ -56,10 +56,26 @@ pub const Os2 = struct {
     cap_height: i16 = 0,
 };
 
-/// A Unicode cmap subtable a lookup reads (format 4 or 12).
-pub const Subtable = struct {
+/// The subtable of `cmap` that says which glyph a character has (format 4 or 12).
+pub const Map = struct {
     format: u16,
     data: []const u8,
+    /// It is a symbol font's (3,0), whose characters from U+F000 to U+F0FF are
+    /// those from U+0000 to U+00FF as well.
+    is_of_symbols: bool = false,
+
+    /// Null where the face does not have the character. (Glyph 0, .notdef, is no
+    /// glyph, and neither is one past the last: a format 4's delta, which OTS does
+    /// not add, can lead to it, and FreeType reads such a character as one without
+    /// a glyph.)
+    pub fn glyphOf(self: *const Map, num_glyphs: u16, code_point: u21) ?u16 {
+        const glyph = switch (self.format) {
+            12 => lookup12(self.data, code_point),
+            else => if (code_point <= 0xFFFF) lookup4(self.data, @intCast(code_point)) else null,
+        } orelse 0;
+        if (glyph != 0 and glyph < num_glyphs) return glyph;
+        return if (self.is_of_symbols and code_point <= 0xFF) self.glyphOf(num_glyphs, 0xF000 + code_point) else null;
+    }
 };
 
 /// A face, checked: what it needs to be described.
@@ -72,9 +88,7 @@ pub const Checked = struct {
     vertical: ?struct { header: MetricsHeader, vmtx: []const u8 } = null,
     os2: Os2,
     name: []const u8,
-    /// The best Unicode subtables, best first (fontTools' getBestCmap
-    /// order): a full-repertoire format 12, then a BMP format 4.
-    cmap: [2]?Subtable = .{ null, null },
+    cmap: ?Map = null,
     loca: ?[]const u8 = null,
     glyf: ?[]const u8 = null,
     outlines: Outlines,
@@ -355,9 +369,12 @@ const Header = struct { platform: u16, encoding: u16, offset: u32, format: u16 =
 /// OTS cmap.cc: version 0, at least one subtable, offsets and lengths in
 /// the table, subtables not overlapping (two may share exactly), and each
 /// subtable OTS reads - (0,0|1|3,4), (3,0|1,4), (0,3|4,12), (3,10,12),
-/// (3,10,13), (0,5,14), (1,0,0) - valid. Returns the subtables a Unicode
-/// lookup uses.
-fn checkCmap(allocator: std.mem.Allocator, data: []const u8, num_glyphs: u16) Error![2]?Subtable {
+/// (3,10,13), (0,5,14), (1,0,0) - valid. Returns the best of them, and that one
+/// alone says what the face has, as in HarfBuzz (`find_best_subtable`): a symbol
+/// font's, a format 12 of all of Unicode, a format 4. (HarfBuzz takes the first of
+/// these before a Unicode one too, as Windows does: its issue 1918. So do Chrome 160
+/// and Firefox 162 with it; Safari 27.3's WebKit goes by the Unicode one.)
+fn checkCmap(allocator: std.mem.Allocator, data: []const u8, num_glyphs: u16) Error!?Map {
     var r = Reader.init(data);
     if (try r.u16_() != 0) return error.Corrupt;
     const count = try r.u16_();
@@ -418,25 +435,22 @@ fn checkCmap(allocator: std.mem.Allocator, data: []const u8, num_glyphs: u16) Er
         if (open > 1) return error.Corrupt;
     }
 
-    var full: ?Subtable = null; // format 12
-    var full_rank: u8 = 0;
-    var bmp: ?Subtable = null; // format 4
-    var bmp_rank: u8 = 0;
+    var best: ?Map = null;
+    var best_rank: u8 = 0;
     seen.clearRetainingCapacity();
     for (headers) |h| {
-        // What OTS reads, and how good it is for a Unicode lookup: (3,0) is a
-        // symbol font's, and no lookup's.
+        // What OTS reads, and how good it is; 0 for one that is no such map.
         const rank: u8 = switch (h.platform) {
             0 => switch (h.format) {
                 4 => if (h.encoding == 3) 2 else if (h.encoding == 0 or h.encoding == 1) 1 else continue,
-                12 => if (h.encoding == 3 or h.encoding == 4) 1 else continue,
+                12 => if (h.encoding == 3 or h.encoding == 4) 4 else continue,
                 14 => if (h.encoding == 5) 0 else continue,
                 else => continue,
             },
             1 => if (h.encoding == 0 and h.format == 0) 0 else continue,
             3 => switch (h.format) {
-                4 => if (h.encoding == 1) 3 else if (h.encoding == 0) 0 else continue,
-                12 => if (h.encoding == 10) 2 else continue,
+                4 => if (h.encoding == 1) 3 else if (h.encoding == 0) 6 else continue,
+                12 => if (h.encoding == 10) 5 else continue,
                 13 => if (h.encoding == 10) 0 else continue,
                 else => continue,
             },
@@ -450,15 +464,12 @@ fn checkCmap(allocator: std.mem.Allocator, data: []const u8, num_glyphs: u16) Er
             13 => try checkFormat13(sub, num_glyphs),
             else => try checkFormat14(sub),
         };
-        if (h.format == 4 and rank > bmp_rank) {
-            bmp = .{ .format = 4, .data = sub };
-            bmp_rank = rank;
-        } else if (h.format == 12 and rank > full_rank) {
-            full = .{ .format = 12, .data = sub };
-            full_rank = rank;
+        if (rank > best_rank) {
+            best = .{ .format = h.format, .data = sub, .is_of_symbols = h.platform == 3 and h.encoding == 0 };
+            best_rank = rank;
         }
     }
-    return .{ full, bmp };
+    return best;
 }
 
 /// OTS ParseFormat4: language 0; segCountX2 and searchRange even and the
@@ -589,7 +600,7 @@ fn checkFormat14(data: []const u8) Error!void {
             if (ranges == 0 or d.remaining() / 4 < ranges) return error.Corrupt;
             var last: u32 = 0;
             for (0..ranges) |j| {
-                const start = try d.u24_();
+                const start: u32 = try d.u24_();
                 const extra = try d.u8_();
                 if (start + extra > 0x10FFFF) return error.Corrupt;
                 if (j > 0 and start <= last) return error.Corrupt;
@@ -612,22 +623,10 @@ fn checkFormat14(data: []const u8) Error!void {
     }
 }
 
-/// The glyph `code_point` maps to through the face's Unicode subtables, or
-/// null (glyph 0, .notdef, is no glyph, and neither is one that the face does
-/// not have: a format 4's delta, which OTS does not add, can lead to it, and
-/// FreeType reads such a character as one without a glyph).
+/// The glyph that the face shows `code_point` with, or null.
 pub fn glyphFor(checked: Checked, code_point: u21) ?u16 {
-    for (checked.cmap) |maybe| {
-        const sub = maybe orelse continue;
-        const glyph = switch (sub.format) {
-            12 => lookup12(sub.data, code_point),
-            else => if (code_point <= 0xFFFF) lookup4(sub.data, @intCast(code_point)) else null,
-        };
-        if (glyph) |g| {
-            if (g != 0 and g < checked.num_glyphs) return g;
-        }
-    }
-    return null;
+    const map = checked.cmap orelse return null;
+    return map.glyphOf(checked.num_glyphs, code_point);
 }
 
 fn lookup4(data: []const u8, code_point: u16) ?u16 {
@@ -733,12 +732,14 @@ fn checkGlyf(allocator: std.mem.Allocator, glyf: []const u8, loca: []const u8, n
     }
 }
 
+/// A simple glyph, sound: how many points it has, and where their flags begin.
+const Outline = struct { points: u32, flags_at: usize };
+
 /// A simple glyph (OTS ParseSimpleGlyph): its contour ends increasing, its
-/// instructions, flags and coordinates within its data. Returns the highest
-/// point's y - the outline top a missing x-height or cap-height is measured
-/// from, as FreeType's control box gives Skia and Gecko (OTS widens a header
-/// bbox that misses a point, so the points are what counts).
-pub fn simpleGlyph(glyph: []const u8) Error!i32 {
+/// instructions, flags and coordinates within its data. Every glyph of a font is
+/// asked, and most of a font's bytes are flags and coordinates: the flags are
+/// read once, and of the coordinates how many there are.
+fn simpleGlyph(glyph: []const u8) Error!Outline {
     var r = Reader.init(glyph);
     const contours: u16 = @intCast(try r.i16_());
     try r.skip(8);
@@ -751,42 +752,72 @@ pub fn simpleGlyph(glyph: []const u8) Error!i32 {
     }
     const instructions = try r.u16_();
     try r.skip(instructions);
-    // The flags (OTS ParseFlagsForSimpleGlyph), read twice rather than
-    // stored: once to check them and size the x coordinates, once to read
-    // the y coordinates after those.
-    const flags_at = r.pos;
-    var coordinates: u32 = 0;
-    var x_bytes: u32 = 0;
+    // The flags (OTS ParseFlagsForSimpleGlyph).
+    const flags = glyph[r.pos..];
+    var at: usize = 0;
+    var coordinates: usize = 0;
     var i: u32 = 0;
     while (i < num_points) : (i += 1) {
-        const flag = try r.u8_();
-        const x_size: u32 = if (flag & 0x02 != 0) 1 else if (flag & 0x10 == 0) 2 else 0;
-        const y_size: u32 = if (flag & 0x04 != 0) 1 else if (flag & 0x20 == 0) 2 else 0;
-        if (flag & 0x40 != 0 and i != 0) return error.Corrupt;
-        var count: u32 = 1;
-        if (flag & 0x08 != 0) {
-            if (i + 1 >= num_points) return error.Corrupt;
-            const repeat = try r.u8_();
-            if (repeat == 0) return error.Corrupt;
-            if (i + repeat >= num_points) return error.Corrupt;
-            count += repeat;
-            i += repeat;
-        }
-        if (flag & 0x80 != 0) return error.Corrupt;
-        x_bytes += x_size * count;
-        coordinates += (x_size + y_size) * count;
-        // OTS compares the running total with the whole glyph's length.
-        if (glyph.len < coordinates) return error.Corrupt;
+        if (at == flags.len) return error.Corrupt;
+        const flag = flags[at];
+        at += 1;
+        const size = sizes_of_point[flag];
+        coordinates += size;
+        // Mostly a flag is of one point.
+        if (flag & (repeats | 0x40 | 0x80) == 0) continue;
+        if (flag & 0x40 != 0 and i != 0 or flag & 0x80 != 0) return error.Corrupt;
+        if (flag & repeats == 0) continue;
+        if (at == flags.len) return error.Corrupt;
+        const repeat = flags[at];
+        at += 1;
+        if (repeat == 0 or i + repeat >= num_points) return error.Corrupt;
+        coordinates += @as(usize, size) * repeat;
+        i += repeat;
     }
+    if (coordinates > flags.len - at) return error.Corrupt;
+    return .{ .points = num_points, .flags_at = r.pos };
+}
+
+/// The flag is for so many points more as the next byte says.
+const repeats = 0x08;
+
+/// How many bytes the two coordinates of a point take, by its flag.
+const sizes_of_point: [256]u8 = sizes: {
+    var all: [256]u8 = undefined;
+    for (&all, 0..) |*size, flag| size.* = coordinateSize(flag, 0x02, 0x10) + coordinateSize(flag, 0x04, 0x20);
+    break :sizes all;
+};
+
+/// One byte where `short` says so, and none where it is the one before (`same`).
+fn coordinateSize(flag: u8, short: u8, same: u8) u8 {
+    return if (flag & short != 0) 1 else if (flag & same == 0) 2 else 0;
+}
+
+/// The highest point's y of a simple glyph - the outline top a missing x-height or
+/// cap-height is measured from, as FreeType's control box gives Skia and Gecko (OTS
+/// widens a header bbox that misses a point, so the points are what counts).
+pub fn topOfSimple(glyph: []const u8) Error!i32 {
+    const outline = try simpleGlyph(glyph);
+    // The y coordinates come behind those of x.
+    var flags = try Reader.at(glyph, outline.flags_at);
+    var x_bytes: usize = 0;
+    var point: u32 = 0;
+    while (point < outline.points) : (point += 1) {
+        const flag = try flags.u8_();
+        const more: u8 = if (flag & repeats != 0) try flags.u8_() else 0;
+        x_bytes += coordinateSize(flag, 0x02, 0x10) * (@as(usize, more) + 1);
+        point += more;
+    }
+    var r = flags;
     try r.skip(x_bytes);
-    var flags = try Reader.at(glyph, flags_at);
+    flags = try .at(glyph, outline.flags_at);
     var y: i32 = 0;
     var top: i32 = std.math.minInt(i32);
-    var point: u32 = 0;
-    while (point < num_points) {
+    point = 0;
+    while (point < outline.points) {
         const flag = try flags.u8_();
         var count: u32 = 1;
-        if (flag & 0x08 != 0) count += try flags.u8_();
+        if (flag & repeats != 0) count += try flags.u8_();
         for (0..count) |_| {
             if (flag & 0x04 != 0) {
                 const dy = try r.u8_();
@@ -949,7 +980,7 @@ pub fn outlineTop(checked: Checked, glyph: u16) Error!?i32 {
     const contours = try bytes.i16At(data, 0);
     if (contours == 0) return null;
     if (contours < 0) return try bytes.i16At(data, 8);
-    return try simpleGlyph(data);
+    return try topOfSimple(data);
 }
 
 // ---------------------------------------------------------------------------
@@ -1123,4 +1154,28 @@ test "head: the magic number and unitsPerEm's range" {
     std.mem.writeInt(u16, head[18..20], 1000, .big);
     std.mem.writeInt(u32, head[12..16], 0, .big);
     try testing.expectError(error.Corrupt, checkHead(&head));
+}
+
+test "an outline that is sound by its flags has all of its coordinates, and one that is cut off has not" {
+    var prng: std.Random.DefaultPrng = .init(testing.random_seed);
+    const random = prng.random();
+    var sound: usize = 0;
+    for (0..20_000) |_| {
+        // One contour of up to nine points, no instructions, and any flags and coordinates.
+        var glyph: [48]u8 = undefined;
+        random.bytes(&glyph);
+        glyph[0..2].* = .{ 0, 1 };
+        glyph[10..14].* = .{ 0, random.uintLessThan(u8, 9), 0, 0 };
+        for (glyph[14..23]) |*flag| flag.* &= if (random.uintLessThan(u32, 40) == 0) 0xFF else 0x3F;
+        const outline = simpleGlyph(&glyph) catch continue;
+        sound += 1;
+        _ = try topOfSimple(&glyph);
+        // The least of it that is sound ends with its last coordinate.
+        var least: usize = glyph.len;
+        while (simpleGlyph(glyph[0 .. least - 1])) |_| least -= 1 else |_| {}
+        _ = try topOfSimple(glyph[0..least]);
+        try testing.expect(least >= outline.flags_at);
+        try testing.expectError(error.Corrupt, topOfSimple(glyph[0 .. least - 1]));
+    }
+    try testing.expect(sound > 2000);
 }

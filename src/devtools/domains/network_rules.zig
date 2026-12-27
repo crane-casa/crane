@@ -189,16 +189,12 @@ pub fn conditionsOf(params: N.emulateNetworkConditions.Params) NetworkConditions
 
 pub fn latencyMs(latency: f64) u32 {
     if (!std.math.isFinite(latency) or latency <= 0) return 0;
-    const rounded = @round(latency);
-    if (rounded >= @as(f64, @floatFromInt(std.math.maxInt(u32)))) return std.math.maxInt(u32);
-    return @intFromFloat(rounded);
+    return std.math.lossyCast(u32, @round(latency));
 }
 
 pub fn throughputBps(throughput: f64) u64 {
     if (!std.math.isFinite(throughput) or throughput <= 0) return 0;
-    const rounded = @round(throughput);
-    if (rounded >= 1e15) return 1_000_000_000_000_000;
-    return @intFromFloat(rounded);
+    return std.math.lossyCast(u64, @min(@round(throughput), 1e15));
 }
 
 /// Network.setExtraHTTPHeaders' headers, as Chrome's NetworkHandler takes

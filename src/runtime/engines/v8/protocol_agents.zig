@@ -462,10 +462,10 @@ pub const AgentRecord = struct {
     /// regExpBuiltinExecCaptures; v8_wrapper.cpp, PatternMatcher): made on
     /// first use, on the agent's thread; deleted by its end.
     pattern_matcher: ?*ffi.PatternMatcher = null,
-    /// [system_time_zone] The zones of the agent's tabs that a client gave one
-    /// (system_time_zone.zig). The agent's own thread only; ended as the
-    /// agent's end begins (forgetAgent).
-    tab_time_zones: @import("system_time_zone.zig").TabZones = .{},
+    /// [system_time_zone, default_locale] What the agent's tabs have that a client
+    /// gave a zone or a locale (tab_region.zig). The agent's own thread only; ended
+    /// as the agent's end begins (forgetAgent).
+    tab_regions: @import("tab_region.zig").TabRegions = .{},
     /// [repl_mode]: the agent's console session (protocol_repl.Session) - an
     /// inspector of this isolate and one session of it, through which
     /// engine.evaluateReplScript evaluates console input. Made on the
@@ -506,6 +506,9 @@ pub const AgentRecord = struct {
     /// frames' own stacks, innermost first. Read and written on the agent's
     /// own thread only, its end included. It was a `threadlocal`.
     ending_window_realms: ?*const protocol_realms.EndingRealm = null,
+    /// A Window realm was given up below a script, and its end is owed
+    /// (protocol_realms.endOwed).
+    realms_owe: bool = false,
     /// The agent's isolated worlds (protocol_worlds.zig): its world realms,
     /// by realm and by main realm, the worlds' options, the WindowProxies a
     /// navigation kept for them, and the host's observer. Read and written on
@@ -1593,6 +1596,8 @@ pub fn endAgent(agent: *Agent) void {
     {
         const entered_for_wrappers = EnteredIsolate.of(agent);
         defer entered_for_wrappers.leave();
+        // (First the realms that were given up below its last script.)
+        protocol_realms.endOwed(isolate);
         @import("node_wrappers.zig").releaseNodeWrappers(isolate);
         if (deferred_teardown) |queue| queue.drainAll();
     }
@@ -1788,7 +1793,9 @@ pub fn performMicrotaskCheckpoint(agent: *Agent) void {
     // told how the agent's DOM memory moved - not inside a DOM algorithm,
     // whose own binding exit tells it (external_memory.zig).
     const in_algorithm = if (deferredTeardownOf(entered.isolate)) |queue| queue.inAlgorithm() else false;
-    if (!in_algorithm) @import("external_memory.zig").reportIfMovedOn(entered.isolate);
+    if (in_algorithm) return;
+    @import("external_memory.zig").reportIfMovedOn(entered.isolate);
+    if (callbackRecordOf(entered.isolate)) |record| if (record.realms_owe) protocol_realms.endOwed(entered.isolate);
 }
 
 /// 24 records to a block: under 4 KB, one block of which an agent that queues
@@ -2787,6 +2794,8 @@ pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
             if (!teardownsHeld(entered.isolate)) {
                 if (deferredTeardownOf(entered.isolate)) |queue| queue.drainAll();
             }
+            // Its lists are written, and their room is the page's no more (node_wrappers.zig `giveRoomBack`).
+            if (@import("node_wrappers.zig").registryOf(entered.isolate)) |registry| registry.giveRoomBack();
         },
         .moderate => ffi.v8_Isolate_MemoryPressureNotification(entered.isolate, .moderate),
     }
@@ -2877,7 +2886,7 @@ pub fn forgetAgent(agent: *Agent) void {
         record.traced_keys.deinit(record.allocator);
         // No realm is asked for its tab's time zone from here on: the realms'
         // entries are freed before the agent's last calls into script.
-        record.tab_time_zones.end(isolate);
+        record.tab_regions.end(isolate);
     }
     // This isolate's tracker alone: the dispatcher is every agent's. Its
     // listener for promise jobs' exceptions too, before the collections of

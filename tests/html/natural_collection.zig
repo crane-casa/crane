@@ -72,12 +72,18 @@ pub const script =
 pub const Probes = struct {
     full: engine.BuiltinFunction = .{ .steps = fullCollections, .data = null },
     minor: engine.BuiltinFunction = .{ .steps = minorCollections, .data = null },
+    by_the_clock: engine.BuiltinFunction = .{ .steps = fullCollectionsByTheClock, .data = null },
 
     /// `fullCollections()` and `minorCollections()` in `realm`: the engine's
-    /// full and young-generation collections so far.
+    /// full and young-generation collections so far. And of the full ones
+    /// `fullCollectionsByTheClock()`: V8 has two of them when a page has
+    /// allocated little for eight seconds, whatever it holds, and a page that a
+    /// thread checker slows down, or a busy host, does so in the middle of its
+    /// work.
     pub fn define(self: *Probes, realm: runtime.Context) !void {
         try engine.defineBuiltinFunction(realm, "fullCollections", 0, &self.full);
         try engine.defineBuiltinFunction(realm, "minorCollections", 0, &self.minor);
+        try engine.defineBuiltinFunction(realm, "fullCollectionsByTheClock", 0, &self.by_the_clock);
     }
 };
 
@@ -97,4 +103,8 @@ fn fullCollections(_: ?*anyopaque, _: []const runtime.JSValue) runtime.EngineErr
 
 fn minorCollections(_: ?*anyopaque, _: []const runtime.JSValue) runtime.EngineError!runtime.JSValue {
     return counterValue("minor_gc_count");
+}
+
+fn fullCollectionsByTheClock(_: ?*anyopaque, _: []const runtime.JSValue) runtime.EngineError!runtime.JSValue {
+    return counterValue("full_gcs_by_the_clock");
 }

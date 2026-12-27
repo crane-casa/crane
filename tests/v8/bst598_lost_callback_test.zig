@@ -32,13 +32,15 @@ test "bst598 lost callback: a custom element's definition has its class, whateve
     );
 }
 
-/// What comes right before each observer, and how many places its constructor has then at the least. It has one after a collection alone, where it makes the first
-/// young object since.
-const befores = [_]struct { says: []const u8, script: []const u8, least: u8 }{
-    .{ .says = "after nothing", .script = "0", .least = 0 },
-    // The generic callback answers the first one where the collection moved the map that the constructor is known by.
-    .{ .says = "after a full collection and an observer", .script = "collectAt(1, true), document.createElement('i'), one()", .least = 0 },
-    .{ .says = "after two observers and a young collection", .script = "one(), one(), collectAt(1, false), document.createElement('i')", .least = 1 },
+/// What comes right before each observer. Its constructor asks V8 for memory where it makes the first young object since a collection: which of these leaves that to it
+/// goes by whether the full collection moved the map that the constructor is known by, and by what else makes one, so that one of the three has to have a place.
+/// (The text that btoa() makes is no such object, and is where the collection comes.)
+const befores = [_]struct { says: []const u8, script: []const u8 }{
+    .{ .says = "after nothing", .script = "0" },
+    // Where the map moved, the generic callback answers the first one, and leaves the young object to the second.
+    .{ .says = "after a full collection and an observer", .script = "collectAt(1, true), btoa(kept.length), one()" },
+    // The map is where it was.
+    .{ .says = "after two observers and a young collection", .script = "one(), one(), collectAt(1, false), btoa(kept.length)" },
 };
 
 test "bst598 lost callback: no collection empties the hold of an observer that is being made" {
@@ -48,7 +50,7 @@ test "bst598 lost callback: no collection empties the hold of an observer that i
     try every_allocation.install(page.realm);
     const isolate: *ffi.Isolate = @ptrCast(@alignCast(page.agent));
     var lost: usize = 0;
-    for (befores) |before| for ([_][]const u8{ "MutationObserver", "IntersectionObserver", "ResizeObserver", "PerformanceObserver", "ReportingObserver" }) |name| {
+    for ([_][]const u8{ "MutationObserver", "IntersectionObserver", "ResizeObserver", "PerformanceObserver", "ReportingObserver" }) |name| for (befores, 0..) |before, i| {
         ffi.v8_Isolate_RequestGarbageCollection(isolate);
         var emptied: u64 = 0;
         ffi.v8_test_TracedHolds_Stats(isolate, null, null, &emptied);
@@ -57,8 +59,11 @@ test "bst598 lost callback: no collection empties the hold of an observer that i
         try fixture.ok(page.realm, try std.fmt.bufPrint(&buffer,
             \\globalThis.kept = globalThis.kept ?? [];
             \\globalThis.one = () => {{ kept.push(new {s}(() => {{}})); return kept.at(-1); }};
-            \\everyPlace({{ make: () => ({s}), call: one, right: (_, got) => got instanceof {s}, least: {d} }})
-        , .{ name, before.script, name, before.least }));
+            \\globalThis.answer = everyPlace({{ make: () => ({s}), call: one, right: (_, got) => got instanceof {s}, least: 0 }});
+            \\globalThis.places = ({d} === 0 ? 0 : places) + everyPlace.came;
+            \\answer
+        , .{ name, before.script, name, i }));
+        if (i == befores.len - 1) try fixture.ok(page.realm, "places > 0 ? 'ok' : 'V8 was asked for nothing in any of them'");
         var now: u64 = 0;
         ffi.v8_test_TracedHolds_Stats(isolate, null, null, &now);
         if (now == emptied) continue;

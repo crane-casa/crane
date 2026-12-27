@@ -221,7 +221,7 @@ pub fn call_getAsFileSystemHandle(instance: *runtime.Instance) anyerror!runtime.
     return error.NotImplemented;
 }
 
-/// Operation: webkitGetAsEntry
+// not yet: #273
 pub fn call_webkitGetAsEntry(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

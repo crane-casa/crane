@@ -39,7 +39,7 @@ pub fn deinit(instance: *runtime.Instance) void {
     _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
 }
 
-/// Getter for mid
+// not yet: #267
 pub fn get_mid(instance: *runtime.Instance) anyerror!?runtime.DOMString {
     _ = instance;
     return null;
@@ -63,7 +63,7 @@ pub fn get_direction(instance: *runtime.Instance) anyerror!enums.RTCRtpTransceiv
     return error.NotImplemented;
 }
 
-/// Getter for currentDirection
+// not yet: #267
 pub fn get_currentDirection(instance: *runtime.Instance) anyerror!?enums.RTCRtpTransceiverDirection {
     _ = instance;
     return null;

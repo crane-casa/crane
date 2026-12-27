@@ -40,6 +40,34 @@ pub const PartsCaret = packed struct(u32) {
     _: u7 = 0,
 };
 
+/// Where a user has come to in a list box, by a key or by a press: the next one goes on from there. HTML 4.10.7 leaves it to the browser. It is the select's own,
+/// whichever keyboard and pointer come to it, as Chrome, Firefox and WebKit have it (Blink's ListBoxSelectType::active_selection_anchor_, Gecko's
+/// HTMLSelectEventListener::mStartSelectionIndex, WebKit's HTMLSelectElement::m_activeSelectionAnchorIndex); html's forms/select_keys.zig reads and writes it.
+pub const Choosing = struct {
+    /// The option that the last one came to, and the one that a range begins at (Shift).
+    end: Row = .{},
+    anchor: Row = .{},
+    /// Which options were selected then, as one number (`select_keys.Rows.selection`): others now, by the page, and the two above count no more.
+    selection: u64 = 0,
+    /// Control went away from what is selected with it: Space alone selects there, and lets go.
+    is_apart: bool = false,
+
+    /// An option, held weakly: it may go at any time.
+    pub const Row = struct {
+        option: ?*runtime.Instance = null,
+        generation: u64 = 0,
+
+        pub fn of(option: *runtime.Instance) Row {
+            return .{ .option = option, .generation = runtime.SlabAllocator.generationOf(option) };
+        }
+
+        pub fn get(self: Row) ?*runtime.Instance {
+            const option = self.option orelse return null;
+            return if (runtime.SlabAllocator.generationOf(option) == self.generation) option else null;
+        }
+    };
+};
+
 /// One element type's reset algorithm.
 pub const Control = struct {
     /// Whether `element` is of this type.
@@ -72,12 +100,14 @@ pub const Control = struct {
     selected_index: ?*const fn (select: *runtime.Instance) anyerror!?usize = null,
     set_selected_index: ?*const fn (select: *runtime.Instance, index: ?usize) anyerror!void = null,
     has_selected_option: ?*const fn (select: *runtime.Instance) bool = null,
-    set_has_selected_option: ?*const fn (select: *runtime.Instance, value: bool) anyerror!void = null,
+    set_has_selected_option: ?*const fn (select: *runtime.Instance, value: ?bool) anyerror!void = null,
     /// Whether this insertion also inserted the option's owning select.
     option_owner_unchanged: ?*const fn (select: *runtime.Instance) bool = null,
     /// Diagnostic seam: native tests call it; production algorithms never do.
     selection_invariant: ?*const fn (select: *runtime.Instance) bool = null,
-    select_typeahead: ?*const fn (select: *runtime.Instance, text: []const u8) anyerror![]const u8 = null,
+    select_typeahead: ?*const fn (select: *runtime.Instance, text: []const u8, begins: bool) anyerror![]const u8 = null,
+    /// For a select, to read and to write.
+    choosing: ?*const fn (select: *runtime.Instance) anyerror!*Choosing = null,
     pick_option: ?*const fn (select: *runtime.Instance, option: *runtime.Instance, toggle: bool) anyerror!void = null,
     /// For an option: set its selectedness alone, its dirtiness left as it
     /// is (HTML 4.10.10, the Option() legacy factory function's step 6).
@@ -432,7 +462,8 @@ pub fn hasSelectedOption(select: *runtime.Instance) bool {
     return false;
 }
 
-pub fn setHasSelectedOption(select: *runtime.Instance, value: bool) !void {
+/// `value`: null where nobody knows it, and the select looks at its options once somebody asks (`hasSelectedOption`).
+pub fn setHasSelectedOption(select: *runtime.Instance, value: ?bool) !void {
     for (controls.read().slice()) |control| {
         if (control.set_has_selected_option) |write| if (control.is(select)) return write(select, value);
     }
@@ -460,11 +491,21 @@ pub fn selectionInvariant(select: *runtime.Instance) bool {
     return found;
 }
 
-/// Borrowed until the next typeahead call for this select; no script runs
-/// while the caller compares it with option labels.
-pub fn selectTypeahead(select: *runtime.Instance, text: []const u8) ![]const u8 {
+/// What has been typed at `select` within a second of each other, `text` now;
+/// where `text` begins nothing and nothing is begun, no letter. Borrowed until
+/// the next typeahead call for this select; no script runs while the caller
+/// compares it with option labels.
+pub fn selectTypeahead(select: *runtime.Instance, text: []const u8, begins: bool) ![]const u8 {
     for (controls.read().slice()) |control| {
-        if (control.select_typeahead) |run| if (control.is(select)) return run(select, text);
+        if (control.select_typeahead) |run| if (control.is(select)) return run(select, text, begins);
+    }
+    return error.NotSupported;
+}
+
+/// Good for as long as `select` is, which a listener may end.
+pub fn choosing(select: *runtime.Instance) !*Choosing {
+    for (controls.read().slice()) |control| {
+        if (control.choosing) |of| if (control.is(select)) return of(select);
     }
     return error.NotSupported;
 }
