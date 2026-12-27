@@ -1386,7 +1386,7 @@ fn breakCurrentRequest(instance: *runtime.Instance, internal: *InternalState, so
     endRequests(instance, internal, .broken);
     internal.current.sourceless = sourceless;
     // It shows its text, or the sign for a picture, from now on (`insteadOfImage`), and showed neither while a source was looked for
-    // (GitHub #1755).
+    // (GitHub #1755). And a script may have asked for the old picture's size since the source is another one (GitHub #1641).
     naturalSizeChanged(instance);
 }
 
