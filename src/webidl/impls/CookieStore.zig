@@ -430,7 +430,7 @@ pub fn call_set(instance: *runtime.Instance, name: runtime.USVString, value: run
         else => cookie_values.rejectedInTaskWithTypeError(realm, "Invalid cookie name or value"),
     };
 
-    return cookie_values.resolvedInTask(realm, runtime.JSValue.jsUndefined);
+    return resolvedBehindChanges(instance, realm);
 }
 
 /// Operation: delete(name)
@@ -462,7 +462,7 @@ pub fn call_delete(instance: *runtime.Instance, name: runtime.USVString) anyerro
         else => cookie_values.rejectedInTaskWithTypeError(realm, "Invalid cookie name"),
     };
 
-    return cookie_values.resolvedInTask(realm, runtime.JSValue.jsUndefined);
+    return resolvedBehindChanges(instance, realm);
 }
 
 // ============================================================================
@@ -617,7 +617,7 @@ pub fn call_set__1(instance: *runtime.Instance, options: dictionaries.CookieInit
         // Step 6.2: failure rejects with a TypeError.
         else => cookie_values.rejectedInTaskWithTypeError(realm, "Invalid cookie"),
     };
-    return cookie_values.resolvedInTask(realm, runtime.JSValue.jsUndefined);
+    return resolvedBehindChanges(instance, realm);
 }
 
 /// Operation: delete(options)
@@ -648,6 +648,13 @@ pub fn call_delete__1(instance: *runtime.Instance, options: dictionaries.CookieS
         error.OutOfMemory => error.OutOfMemory,
         else => cookie_values.rejectedInTaskWithTypeError(realm, "Invalid cookie"),
     };
+    return resolvedBehindChanges(instance, realm);
+}
+
+/// "Resolve p with undefined" from a task, behind the change event of what set() or delete()
+/// has done: by the time that a script's `await` returns, that has been fired.
+fn resolvedBehindChanges(instance: *runtime.Instance, realm: runtime.Context) engine.Error!runtime.JSValue {
+    if (CookieChangeListeners.existingOf(instance.ctx)) |listeners| listeners.catchUp();
     return cookie_values.resolvedInTask(realm, runtime.JSValue.jsUndefined);
 }
 

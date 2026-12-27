@@ -151,6 +151,8 @@ pub const RemoteEnd = struct {
     /// The cookies, where `browser` has none itself: it is a page's process's, which may not know
     /// of all of them (BrowserConfig.away, GitHub #691). BORROWED.
     cookies: ?*cookiestore.CookieJar = null,
+    /// And the permissions, where a client sets them: a page's process grants itself none.
+    permissions: ?*@import("permissions").BrowserStore = null,
     /// The current top-level browsing context, the current browsing context
     /// and its parent (11): browsing context ids, which are window handles.
     top: ?u64 = null,
