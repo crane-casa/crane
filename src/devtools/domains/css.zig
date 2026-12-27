@@ -1278,6 +1278,7 @@ pub fn setStyleSheetText(session: *PageSession, params: C.setStyleSheetText.Para
 fn setInlineStyleText(session: *PageSession, element: *runtime.Instance, text: []const u8) !void {
     // SetElementStyleAction: an action of the DOM agent's history.
     var editor = try dom_domain.editorOf(session);
+    defer editor.history.done();
     editor.setAttribute(element, "style", text) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return session.fail("Could not set the style attribute"),
