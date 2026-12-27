@@ -82,7 +82,7 @@ pub fn imageEncodingMimeTypeSupported(essence: platform.Str) bool {
 pub fn encodeImage(allocator: std.mem.Allocator, mime: platform.Str, source: platform.EncodeSource, quality: f64) platform.ImageEncodeError!platform.Bytes {
     for (encoders) |encoder| {
         if (!std.mem.eql(u8, mime.slice(), encoder.essence)) continue;
-        const rows: Rows = .{ .whole = source.pixels.slice(), .made = source.rows };
+        const rows: Rows = .{ .whole = source.pixels.slice(), .made = if (source.rows) |own| .{ .context = own, .from = &rowsFrom, .is_opaque = own.is_opaque } else null };
         const bytes = encoder.encode(allocator, source.width, source.height, &rows, quality) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             error.TooLarge => error.TooLarge,
@@ -91,6 +91,11 @@ pub fn encodeImage(allocator: std.mem.Allocator, mime: platform.Str, source: pla
         return platform.Bytes.from(bytes);
     }
     return error.UnsupportedFormat;
+}
+
+fn rowsFrom(context: *const anyopaque, y: u32) []const u8 {
+    const own: *const platform.RowSource = @ptrCast(@alignCast(context));
+    return own.rowsFrom(own.context, y).slice();
 }
 
 test {

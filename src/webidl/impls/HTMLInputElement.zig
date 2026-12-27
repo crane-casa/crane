@@ -2460,8 +2460,8 @@ fn imageDimension(instance: *runtime.Instance, comptime side: enum { width, heig
     // 2. Its attribute, parsed "using the rules for parsing non-negative integers".
     if (borrowedAttribute(instance, @tagName(side))) |text| if (reflection.parseNonNegativeInteger(text)) |parsed| return @intCast(@min(parsed, std.math.maxInt(u32)));
     // 3 and 4. Its natural size, and 0 with no image.
-    const picture = pictureSize(instance) orelse return 0;
-    return @intFromFloat(@field(picture, @tagName(side)));
+    const picture = pictureOf(instance) orelse return 0;
+    return @field(picture, @tagName(side));
 }
 
 /// Getter for list
