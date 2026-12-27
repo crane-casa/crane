@@ -45,6 +45,7 @@ const grid = @import("grid.zig");
 const text_metrics = @import("text_metrics.zig");
 const columns = @import("columns.zig");
 const list_box = @import("list_box.zig");
+const scratch_arena = @import("scratch_arena.zig");
 
 const Box = box_tree.Box;
 const Index = box_tree.Index;
@@ -165,7 +166,7 @@ pub const Fresh = struct {
 /// depth's arrival never moves a shallower one's.
 pub const Scratch = struct {
     allocator: Allocator,
-    levels: std.ArrayList(*std.heap.ArenaAllocator) = .empty,
+    levels: std.ArrayList(*scratch_arena.Arena) = .empty,
     depth: usize = 0,
 
     /// What an arena keeps for its depth's next context when one is done.
@@ -196,7 +197,7 @@ pub const Scratch = struct {
     /// nest).
     pub fn enter(self: *Scratch) Allocator.Error!Level {
         if (self.depth == self.levels.items.len) {
-            const arena = try self.allocator.create(std.heap.ArenaAllocator);
+            const arena = try self.allocator.create(scratch_arena.Arena);
             errdefer self.allocator.destroy(arena);
             arena.* = .init(self.allocator);
             try self.levels.append(self.allocator, arena);
@@ -208,7 +209,7 @@ pub const Scratch = struct {
 
     pub const Level = struct {
         scratch: *Scratch,
-        arena: *std.heap.ArenaAllocator,
+        arena: *scratch_arena.Arena,
 
         pub fn allocator(self: Level) Allocator {
             return self.arena.allocator();
@@ -1618,13 +1619,16 @@ pub const Midway = struct {
         };
         // (Its own height, where what is in it says how high it is at the least: that is asked here.)
         const largest = level.usedHeight(ctx, index, offered, std.math.inf(f64));
-        const most = if (largest < std.math.inf(f64)) largest else level.specified_height;
+        // (One whose ratio makes its height is as high as that says, as if nothing were in it: what has no room goes on to the side, so its contents take no
+        // more. The three browsers.)
+        const by_ratio = if (level.specified_height == null and level.ratio_height != null) level.usedHeight(ctx, index, offered, 0) else null;
+        const most = by_ratio orelse if (largest < std.math.inf(f64)) largest else level.specified_height;
         const scratch = try ctx.scratch.enter();
         defer scratch.leave();
         const out = try columns.layOut(ctx, scratch.allocator(), index, .{
             .height = contents,
             .limit = most,
-            .definite = level.specified_height != null,
+            .definite = level.specified_height != null or by_ratio != null,
             .asked = level.child_available.baseline,
         });
         const box = tree.get(index);

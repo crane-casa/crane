@@ -999,6 +999,7 @@ const Pass = struct {
         self.paint_order_stale = true;
         const last = tree.get(p).last_child;
         var builder = self.builder;
+        defer self.builder.unreached = builder.unreached;
         builder.begin(p);
         builder.offered = null;
         try builder.childOf(p, child, tree.nodeStyle(p));
@@ -2124,6 +2125,8 @@ const Pass = struct {
         for (dropped.items) |child| tree.freeSubtree(allocator, child);
         // The new level.
         var builder = self.builder;
+        // (What it left out is asked for again: `readDrawings`.)
+        defer self.builder.unreached = builder.unreached;
         builder.begin(index);
         builder.offered = if (can_reuse) &offered else null;
         // (Its ::marker says it again, if it has one.)
