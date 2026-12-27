@@ -3,9 +3,11 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const dom = @import("dom");
 const html = @import("html");
 const interfaces = @import("interfaces");
 const platform = @import("platform");
+const runtime = @import("runtime");
 const Browser = @import("Browser.zig").Browser;
 
 const Allocator = std.mem.Allocator;
@@ -22,6 +24,38 @@ pub const Request = struct {
     quality: f64 = -1,
 };
 
+/// A picture of a page that has just opened waits for what still moves and ends within so many milliseconds: a button that takes its colour, a menu that unfolds. What goes on
+/// for longer is seen as it stands.
+const soon_ms = 1000;
+
+/// Turns the event loop until nothing moves in traversable `id` that ends soon, or for half a second longer than that, whatever a page begins meanwhile. From outside of any task.
+///
+/// For `crane --screenshot`, where nobody can wait as long as he likes. Chrome 160's own is taken 80 to 240 ms after the load event, so that a transition of 120 ms is over in
+/// it most often, and Firefox 162's at the load event, with every transition at its beginning (wpt-results/lanes/cmds1/evidence/hunt/shotwhen.txt); Safari has no such command.
+pub fn settle(browser: *Browser, id: u64) !void {
+    const Rest = struct {
+        browser: *Browser,
+        id: u64,
+
+        fn met(context: *anyopaque) bool {
+            const self: *@This() = @ptrCast(@alignCast(context));
+            const navigables = dom.browser_state.existingNavigablesIn(self.browser.scope) orelse return true;
+            for (navigables.contexts()) |bc| {
+                var top = bc;
+                while (top.parent) |parent| top = parent;
+                if (top.id != self.id) continue;
+                const document: *runtime.Instance = @ptrCast(@alignCast(bc.getActiveDocument() orelse continue));
+                // Its styles are computed for it: with them its transitions begin.
+                _ = html.page_picture.isShown(document);
+                if (dom.animations.registry.restWithin(document, soon_ms) > 0) return false;
+            }
+            return true;
+        }
+    };
+    var rest: Rest = .{ .browser = browser, .id = id };
+    _ = try browser.spinEventLoopUntil(.{ .context = &rest, .met = Rest.met }, soon_ms + 500);
+}
+
 /// What traversable `id` shows as a picture's file, OWNED by `allocator`. error.NoDocument where it shows none, or nothing draws it; error.TooLarge for more pixels than a
 /// picture may have (html.page_picture.most_pixels).
 pub fn ofTraversable(browser: *Browser, id: u64, allocator: Allocator, request: Request) anyerror![]const u8 {
@@ -31,13 +65,9 @@ pub fn ofTraversable(browser: *Browser, id: u64, allocator: Allocator, request: 
     const area: platform.Rect = request.area orelse .{ .width = @floatFromInt(try interfaces.Window.get_innerWidth(window)), .height = @floatFromInt(try interfaces.Window.get_innerHeight(window)) };
     var picture = (try html.page_picture.of(document, area, allocator)) orelse return error.NoDocument;
     defer picture.deinit();
-    const pixels = try html.page_picture.pixels(&picture, area, request.scale, request.background, allocator);
-    defer allocator.free(pixels);
-    const file = try platform.encodeImage(allocator, .from(request.mime_type), .{
-        .width = html.page_picture.widthOf(area.width, request.scale),
-        .height = html.page_picture.widthOf(area.height, request.scale),
-        .pixels = .from(pixels),
-    }, request.quality);
+    var rows: html.page_picture.Rows = try .init(&picture, area, request.scale, request.background, allocator);
+    defer rows.deinit();
+    const file = try platform.encodeImage(allocator, .from(request.mime_type), .{ .width = rows.width, .height = rows.height, .rows = &rows.source() }, request.quality);
     return file.slice();
 }
 

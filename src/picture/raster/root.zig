@@ -1,7 +1,7 @@
 //! A display list as pixels, quickly (GitHub #717): what `src/picture/plain` says slowly.
 //!
 //! What the others count on:
-//! - `draw` makes the picture of a part of a list, for a screenshot and for the judge.
+//! - `draw` makes the picture of a part of a list, for a screenshot and for the judge; `Bands` makes it some rows at a time, for a long page.
 //! - `Canvas` draws on a bitmap that is there - shapes, lines, pictures, letters, under a matrix, a clip and a mode - for a 2D context, and `draw` is made of the same.
 //!
 //! | File | What |
@@ -58,45 +58,91 @@ const most_of_masks = 4 << 20;
 
 /// `area.width * area.height * 4` bytes: red, green, blue and alpha, not multiplied with it, rows top down. The caller owns them.
 pub fn draw(allocator: Allocator, list: *const dl.List, area: Area) Allocator.Error![]u8 {
-    // What a backdrop filter brings in may be outside of the picture: then a larger one is drawn, and its middle taken.
-    const margin = try marginOf(allocator, list, area.scale);
-    const width = @as(usize, area.width) + 2 * margin;
-    const height = @as(usize, area.height) + 2 * margin;
-    const bytes = try allocator.alloc(u8, width * height * 4);
-    errdefer allocator.free(bytes);
-    const own = std.mem.bytesAsSlice(Pixel, bytes);
-    const under: pixels.Solid = if (area.background) |color| .of(color, 1) else .of(.withAlpha(.black, 0), 1);
-    pixels.set(own, under.pixel());
-    {
-        var on: Canvas = try .init(allocator, .{ .pixels = own, .width = @intCast(width), .height = @intCast(height) });
-        defer on.deinit();
-        on.margin = @intCast(margin);
-        const more: f64 = @floatFromInt(margin);
-        on.setMatrix(&.{ .m = .{ area.scale, 0, more - area.x * area.scale, 0, area.scale, more - area.y * area.scale, 0, 0, 1 } });
-        var masks: glyphs.Masks = .init(allocator, most_of_masks);
-        defer masks.deinit();
-        var player: Player = try .init(allocator, list, &on, area.masks orelse &masks);
-        defer player.deinit();
-        try player.play(list.main);
-    }
-    if (margin == 0) {
-        pixels.divide(own);
-        return bytes;
-    }
-    const middle = try allocator.alloc(u8, @as(usize, area.width) * area.height * 4);
-    for (0..area.height) |y| @memcpy(middle[y * area.width * 4 ..][0 .. area.width * 4], bytes[((y + margin) * width + margin) * 4 ..][0 .. area.width * 4]);
-    allocator.free(bytes);
-    pixels.divide(std.mem.bytesAsSlice(Pixel, middle));
-    return middle;
+    var bands: Bands = try .init(allocator, list, area, area.height);
+    defer bands.deinit();
+    const all = try bands.next();
+    if (all.len != bands.bytes.len) return allocator.dupe(u8, all);
+    bands.bytes = &.{};
+    return all;
 }
 
-/// How far around the picture its backdrop filters look, in pixels: nowhere with most lists.
-fn marginOf(allocator: Allocator, list: *const dl.List, scale: f64) Allocator.Error!usize {
+/// The picture of `area` some rows at a time, from the top, so that a long page's is never there whole. The same pixels as `draw`'s: the grid is the whole picture's.
+pub const Bands = struct {
+    allocator: Allocator,
+    list: *const dl.List,
+    area: Area,
+    /// What a backdrop filter brings in may be outside of the picture: then a larger one is drawn, and its middle taken. So much larger on each side.
+    margin: usize,
+    /// How many rows are made at a time, and how many are made already.
+    rows: u32,
+    made: u32 = 0,
+    /// Those that `next` gave last.
+    bytes: []u8,
+    /// What one band has of the letters and the fonts the next has too.
+    masks: glyphs.Masks,
+    player: ?Player = null,
+
+    /// `rows` at a time, or all at once where a sheet of the list has a filter that looks around itself (a blur): each band would draw as much around it again, and
+    /// round its sums another way.
+    pub fn init(allocator: Allocator, list: *const dl.List, area: Area, rows: u32) Allocator.Error!Bands {
+        const reach = try reachOf(allocator, list, area.scale);
+        const at_once = if (reach.behind != 0 or reach.own != 0) area.height else @min(rows, area.height);
+        const bytes = try allocator.alloc(u8, (area.width + 2 * reach.behind) * (at_once + 2 * reach.behind) * 4);
+        return .{ .allocator = allocator, .list = list, .area = area, .margin = reach.behind, .rows = at_once, .bytes = bytes, .masks = .init(allocator, most_of_masks) };
+    }
+
+    pub fn deinit(self: *Bands) void {
+        if (self.player) |*player| player.deinit();
+        self.masks.deinit();
+        self.allocator.free(self.bytes);
+        self.* = undefined;
+    }
+
+    /// The next rows, until the next call; none after the last.
+    pub fn next(self: *Bands) Allocator.Error![]u8 {
+        const area = &self.area;
+        const rows = @min(self.rows, area.height - self.made);
+        if (rows == 0) return &.{};
+        const width = area.width + 2 * self.margin;
+        const height = rows + 2 * self.margin;
+        const own = std.mem.bytesAsSlice(Pixel, self.bytes[0 .. width * height * 4]);
+        const under: pixels.Solid = if (area.background) |color| .of(color, 1) else .of(.withAlpha(.black, 0), 1);
+        pixels.set(own, under.pixel());
+        {
+            var on: Canvas = try .init(self.allocator, .{ .pixels = own, .width = @intCast(width), .height = @intCast(height) });
+            defer on.deinit();
+            on.margin = @intCast(self.margin);
+            const more: f64 = @floatFromInt(self.margin);
+            const above: f64 = @floatFromInt(self.made);
+            on.setMatrix(&.{ .m = .{ area.scale, 0, more - area.x * area.scale, 0, area.scale, more - area.y * area.scale - above, 0, 0, 1 } });
+            if (self.player == null) self.player = try .init(self.allocator, self.list, &on, area.masks orelse &self.masks);
+            const player = &self.player.?;
+            player.canvas = &on;
+            try player.play(self.list.main);
+        }
+        self.made += rows;
+        const stride = area.width * 4;
+        const middle = self.bytes[0 .. @as(usize, rows) * stride];
+        if (self.margin != 0) for (0..rows) |y| @memmove(middle[y * stride ..][0..stride], self.bytes[((y + self.margin) * width + self.margin) * 4 ..][0..stride]);
+        pixels.divide(std.mem.bytesAsSlice(Pixel, middle));
+        return middle;
+    }
+};
+
+/// How many pixels around one of theirs `filters` look at.
+fn around(filters: []const dl.Filter, matrix: *const Matrix) i32 {
+    const needed = sheets.neededFor(filters, matrix, .{ .right = 1, .bottom = 1 });
+    return @max(-needed.left, -needed.top, needed.right - 1, needed.bottom - 1);
+}
+
+/// How far around the picture its backdrop filters look, and around itself the filters of a sheet, in pixels: nowhere with most lists.
+fn reachOf(allocator: Allocator, list: *const dl.List, scale: f64) Allocator.Error!struct { behind: usize = 0, own: usize = 0 } {
     const t = &list.tables;
     for (t.layer) |*layer| {
-        if (layer.backdrop_filters.len != 0) break;
-    } else return 0;
-    var most: i32 = 0;
+        if (layer.backdrop_filters.len != 0 or layer.filters.len != 0) break;
+    } else return .{};
+    var behind: i32 = 0;
+    var its_own: i32 = 0;
     var outer: std.ArrayList(Matrix) = .empty;
     defer outer.deinit(allocator);
     var now: Matrix = .{ .m = .{ scale, 0, 0, 0, scale, 0, 0, 0, 1 } };
@@ -106,14 +152,14 @@ fn marginOf(allocator: Allocator, list: *const dl.List, scale: f64) Allocator.Er
             .transform => |m| now = now.multiply(&.of(m.*)),
             .projection => |p| now = now.multiply(&.projection(p)),
             .layer => |layer| {
-                const needed = sheets.neededFor(dl.some(t.filters, layer.backdrop_filters), &now, .{ .right = 1, .bottom = 1 });
-                most = @max(most, -needed.left, -needed.top, needed.right, needed.bottom);
+                behind = @max(behind, around(dl.some(t.filters, layer.backdrop_filters), &now));
+                its_own = @max(its_own, around(dl.some(t.filters, layer.filters), &now));
             },
             .pop => now = outer.pop().?,
             else => {},
         }
     }
-    return @intCast(@min(most, 512));
+    return .{ .behind = @intCast(@min(behind, 512)), .own = @intCast(its_own) };
 }
 
 test {

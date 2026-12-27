@@ -71,8 +71,26 @@ pub const Asked = struct {
 /// A part of the page, in its own coordinates.
 const Box = struct { x: f64, y: f64, width: f64, height: f64 };
 
+/// Waits for what still moves in the page and ends within a second. An agent's picture comes right after its click, a few milliseconds later: a menu would be at the beginning of its
+/// way, and the agent would see that nothing has changed. (chrome-devtools-mcp's calls take the time that this waits.) What goes on for longer is seen as it stands.
+fn settle(ctx: *Context, page: *Page) !void {
+    const source =
+        \\(() => {
+        \\  const rest = (a) => (a.playbackRate > 0 ? a.effect?.getComputedTiming().endTime - a.currentTime : a.currentTime) / Math.abs(a.playbackRate);
+        \\  const soon = document.getAnimations().filter((a) => a.playState === 'running' && rest(a) <= 1000);
+        \\  return Promise.race([Promise.allSettled(soon.map((a) => a.finished)), new Promise((done) => setTimeout(done, 1500))]).then(() => 0);
+        \\})()
+    ;
+    // In a world of the client's own: the page's may have other functions there.
+    const world = (try @import("snapshot.zig").utilityContext(ctx, page, page.mainFrameId())) orelse return;
+    const params = try std.fmt.allocPrint(ctx.arena, "{{\"expression\":{f},\"contextId\":{d},\"awaitPromise\":true}}", .{ std.json.fmt(source, .{}), world });
+    var r = try ctx.session.client.call("Runtime.evaluate", params, page.session_id, session_mod.command_timeout_ms);
+    r.deinit();
+}
+
 /// The picture's file, in base64.
 fn asText(ctx: *Context, page: *Page, asked: Asked) ![]const u8 {
+    try settle(ctx, page);
     // Where the box is needed: an element's, or to know how much smaller.
     const bounded = ctx.session.screenshot_max_width != null or ctx.session.screenshot_max_height != null;
     const box: ?Box = if (asked.uid) |uid| try elementBox(ctx, page, uid) else if (bounded) try pageBox(ctx, page, asked.full_page) else null;

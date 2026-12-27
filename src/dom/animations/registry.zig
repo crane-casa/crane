@@ -383,6 +383,21 @@ pub fn needsFrames(document: *runtime.Instance) bool {
     return false;
 }
 
+/// How long those of `document`'s animations still go on that come to their end within `most` milliseconds, the longest of them; 0 where none does.
+pub fn restWithin(document: *runtime.Instance, most: f64) f64 {
+    const registry = of(document.ctx) orelse return 0;
+    var rest: f64 = 0;
+    for (registry.animations.items) |link| {
+        const animation = hooks.animationOf(link.get() orelse continue) orelse continue;
+        if (animation.documentForTiming() != document or animation.playState() != .running) continue;
+        const rate = animation.effectivePlaybackRate();
+        const now = animation.currentTime() orelse 0;
+        const left = if (rate > 0) (animation.effectEnd() - now) / rate else if (rate < 0) now / -rate else continue;
+        if (left <= most) rest = @max(rest, left);
+    }
+    return rest;
+}
+
 /// Something in `document` that was skipped may be seen from now on, or has left it: a frame tells what
 /// its animations have to say, where some wait for that.
 pub fn mayBeSeen(document: *runtime.Instance) void {

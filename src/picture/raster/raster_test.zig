@@ -29,6 +29,51 @@ test "the lists made by hand have the pixels that they are said to have" {
     try testing.expectEqual(@as(usize, 0), wrong);
 }
 
+/// The picture of `list` made `rows` at a time is that made at once: each byte, multiplied with its alpha, within so many of 255.
+fn expectSameInBands(list: *const dl.List, area: raster.Area, rows: u32, within: u8) !void {
+    const whole = try raster.draw(testing.allocator, list, area);
+    defer testing.allocator.free(whole);
+    var bands: raster.Bands = try .init(testing.allocator, list, area, rows);
+    defer bands.deinit();
+    const stride = area.width * 4;
+    var y: usize = 0;
+    while (true) {
+        const some = try bands.next();
+        if (some.len == 0) break;
+        const its = whole[y * stride ..][0..some.len];
+        if (within != 0) {
+            multiply(its);
+            multiply(some);
+        }
+        for (its, some, 0..) |w, g, at| {
+            if (@max(w, g) - @min(w, g) <= within) continue;
+            std.debug.print("rows {d} at scale {d}: at {d}, {d} (row {d} of its band) {any}, not {any}\n", .{ rows, area.scale, at % stride / 4, y + at / stride, at / stride, some[at / 4 * 4 ..][0..4], its[at / 4 * 4 ..][0..4] });
+            return error.AnotherPicture;
+        }
+        y += some.len / stride;
+    }
+    try testing.expectEqual(area.height, y);
+}
+
+test "a picture made in bands is the picture made at once" {
+    for (dl.samples.all) |sample| {
+        errdefer std.debug.print("{s}\n", .{sample.name});
+        var owned = try sample.make(testing.allocator);
+        defer owned.deinit();
+        for ([_]f64{ 1, 2, 1.5, 0.7 }) |scale| {
+            const area: raster.Area = .{ .x = 3.3, .y = -7.8, .width = @intFromFloat(sample.size.x * scale), .height = @intFromFloat(sample.size.y * scale), .scale = scale };
+            for ([_]u32{ 1, 13, 64 }) |rows| try expectSameInBands(&owned.list, area, rows, 0);
+        }
+    }
+    // A shadow's bell ends at three standard deviations, so what is right outside of a band's reach gives nothing: 4 of 255 at most in 3,000 lists.
+    for (0..400) |seed| {
+        errdefer std.debug.print("seed {d}\n", .{seed});
+        var owned = try random_lists.make(testing.allocator, seed);
+        defer owned.deinit();
+        try expectSameInBands(&owned.list, .{ .width = random_lists.size, .height = random_lists.size, .background = null }, @intCast(3 + seed % 40), 8);
+    }
+}
+
 /// How far the raster's picture of a list may be from the plain one's.
 const Allowed = struct {
     /// Where the plain one's pixel is as those around it are, and where not.
