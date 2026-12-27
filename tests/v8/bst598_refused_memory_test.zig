@@ -7,6 +7,7 @@
 //!
 //! - Each kind of memory outside the heap, refused twenty times: twenty RangeErrors, and nobody is killed.
 //! - A heap that really is full is as before: right after a refusal, by small arrays or by one piece, and while another agent has nothing but refusals.
+//! - For a piece that may be one of the heap's an agent has room past its limit, 1 GiB: until the script goes on, and in one long call no more than once.
 //!
 //! What the pieces take is addresses: nobody writes into them.
 
@@ -15,6 +16,7 @@ const test_process = @import("test_process.zig");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
+const ffi = @import("v8").ffi;
 
 const mb = 1024 * 1024;
 
@@ -181,6 +183,66 @@ test "a piece of the heap that is more than its limit ends the agent right after
             try agent.init(memory_limit);
             defer agent.deinit();
             try agent.expectKilledBy(refused_once ++ "const text = '\\u0100'.repeat((1 << 29) - 24); text.charCodeAt(3); for (;;) ;");
+        }
+    }.check);
+}
+
+/// What V8 says of an agent's heap: how much it holds, and the most that it may come to.
+const Heap = struct {
+    limit: usize = 0,
+    used: usize = 0,
+
+    fn of(agent: *engine.Agent) Heap {
+        var heap: Heap = .{};
+        ffi.v8_Isolate_HeapSizeLimit(@ptrCast(@alignCast(agent)), &heap.limit, &heap.used);
+        return heap;
+    }
+};
+
+/// `look()`: the heap's limit, each time that the script calls it.
+const Look = struct {
+    agent: *engine.Agent,
+    limits: [3]usize = @splat(0),
+    count: usize = 0,
+
+    fn steps(data: ?*anyopaque, _: []const runtime.JSValue) runtime.EngineError!runtime.JSValue {
+        const self: *Look = @ptrCast(@alignCast(data.?));
+        self.limits[self.count] = Heap.of(self.agent).limit;
+        self.count += 1;
+        return .undefined;
+    }
+};
+
+test "the room for a piece is one piece's, and it ends as the script goes on" {
+    try onThread(struct {
+        fn check() !void {
+            var agent: Agent = undefined;
+            try agent.init(memory_limit);
+            defer agent.deinit();
+            var look: Look = .{ .agent = agent.agent };
+            const function: runtime.BuiltinFunction = .{ .steps = Look.steps, .data = &look };
+            try engine.defineBuiltinFunction(agent.realm, "look", 0, &function);
+            // Nothing between the refusal and the second look asks for interrupts, and the loop does.
+            try agent.expect("3", "globalThis.kept = []; look(); try { for (;;) kept.push(new ArrayBuffer(2 ** 30)); } catch { look(); } for (let i = 0; i < 3; i++) ; look(); String(3)");
+            const before, const refused, const after = look.limits;
+            try std.testing.expect(refused > before and refused - before <= 1024 * mb);
+            try std.testing.expectEqual(before, after);
+        }
+    }.check);
+}
+
+test "one long call that takes more than the heap may have ends the agent when it comes back, right after a refusal too" {
+    // JSON.parse() looks for no interrupt. Six million arrays are 96 MB, and what lists them 24.
+    const parse = "JSON.parse('[' + '[],'.repeat(6e6) + '[]]'); for (let i = 0; i < 1000; i++) ; 'the script went on'";
+    try onThread(struct {
+        fn check() !void {
+            inline for (.{ parse, "globalThis.kept = []; try { for (;;) kept.push(new ArrayBuffer(2 ** 30)); } catch { " ++ parse ++ " }" }) |source| {
+                var agent: Agent = undefined;
+                try agent.init(memory_limit);
+                defer agent.deinit();
+                try agent.expectKilledBy(source);
+                try std.testing.expect(Heap.of(agent.agent).used <= memory_limit + 1024 * mb);
+            }
         }
     }.check);
 }

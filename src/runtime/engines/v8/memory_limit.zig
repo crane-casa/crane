@@ -475,6 +475,10 @@ pub fn Callback(comptime agentOf: fn (*anyopaque) Agent) type {
             // of the agent still allocates. Its raises come out of the
             // budget's headroom, never a grant.
             kill(agent, current_heap_limit, initial_heap_limit);
+            // One long call that had the room for a piece, and has not come
+            // back to its script since, has had the first raise with it.
+            if (state.unknown_piece) state.raises += 1;
+            state.unknown_piece = false;
             if (state.raises >= max_raises) return current_heap_limit;
             state.raises += 1;
             return current_heap_limit +| (raise_step + piece_room);
