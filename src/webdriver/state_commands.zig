@@ -10,6 +10,7 @@
 //! remote-end-reads-the-browsing-context-not-script-getters).
 
 const std = @import("std");
+const engine = @import("engine");
 const runtime = @import("runtime");
 const dom = @import("dom");
 const interfaces = @import("interfaces");
@@ -17,6 +18,7 @@ const html = @import("html");
 const cookiestore = @import("cookiestore");
 const permissions = @import("permissions");
 const credentials = @import("credentials");
+const browser_mod = @import("browser");
 const remote_end = @import("remote_end.zig");
 
 const Instance = runtime.Instance;
@@ -41,15 +43,20 @@ pub const WindowCommand = enum { get_rect, set_rect, minimize };
 /// Get Window Rect, Set Window Rect and Minimize Window (11.8.1, 11.8.2,
 /// 11.8.4), on the current top-level browsing context. Crane has no window
 /// manager: Minimize Window "iconifies" it (its system visibility becomes
-/// hidden) and Set Window Rect "restores" it (visible), and both answer its
-/// window rect - the outer position and size its Window reports - which
-/// stays what it is.
-pub fn window(remote: *RemoteEnd, command: WindowCommand, completion: Completion) void {
+/// hidden) and Set Window Rect "restores" it (visible), has it where and as
+/// large as the parameters say, and both answer its window rect - the outer
+/// position and size its Window reports. (A headless window is its viewport:
+/// browser.viewport `setWindowBounds`, CDP's too.)
+pub fn window(remote: *RemoteEnd, command: WindowCommand, parameters: std.json.Value, completion: Completion) void {
     const top = remote.openContextById(remote.top orelse return remote_end.failWith(completion, no_such_window)) orelse
         return remote_end.failWith(completion, no_such_window);
     switch (command) {
         .get_rect => {},
-        .set_rect => setSystemVisibility(remote.allocator, top, .visible) catch return remote_end.failWith(completion, out_of_memory),
+        .set_rect => {
+            const change = windowChange(parameters) orelse return remote_end.failWith(completion, invalid("x, y, width and height are whole numbers or null, the last two not below 0"));
+            setSystemVisibility(remote.allocator, top, .visible) catch return remote_end.failWith(completion, out_of_memory);
+            browser_mod.viewport.setWindowBounds(remote.browser.scope, top.id, change) catch return remote_end.failWith(completion, no_such_window);
+        },
         .minimize => setSystemVisibility(remote.allocator, top, .hidden) catch return remote_end.failWith(completion, out_of_memory),
     }
     const window_instance: *Instance = @ptrCast(@alignCast(top.getActiveWindow() orelse return remote_end.failWith(completion, no_such_window)));
@@ -61,6 +68,63 @@ pub fn window(remote: *RemoteEnd, command: WindowCommand, completion: Completion
         interfaces.Window.get_outerHeight(window_instance) catch 0,
     }) catch return remote_end.failWith(completion, out_of_memory);
     remote_end.succeedWith(completion, json);
+}
+
+/// 11.8.2 steps 1 to 10: null for parameters that are no such numbers.
+fn windowChange(parameters: std.json.Value) ?browser_mod.viewport.WindowChange {
+    var change: browser_mod.viewport.WindowChange = .{ .state = .normal };
+    const given = switch (parameters) {
+        .object => |object| object,
+        .null => return change,
+        else => return null,
+    };
+    inline for (.{ "width", "height", "x", "y" }, 0..) |name, i| if (given.get(name)) |value| {
+        const number: f64 = switch (value) {
+            .integer => |n| @floatFromInt(n),
+            .float => |n| n,
+            .null => continue,
+            else => return null,
+        };
+        const least: f64 = if (i < 2) 0 else -(1 << 31);
+        if (!(number >= least and number <= (1 << 31) - 1)) return null;
+        @field(change, name) = std.math.lossyCast(i32, number);
+    };
+    return change;
+}
+
+// ============================================================================
+// 17: screen capture
+// ============================================================================
+
+/// Take Screenshot (17.1) of what the window shows, and Take Element Screenshot (17.2) of what is in the box of `element`: a PNG file in base64.
+pub fn screenshot(remote: *RemoteEnd, element: ?*Instance, completion: Completion) void {
+    // Step 1: the current top-level browsing context no longer open: no such window.
+    const top = remote.openContextById(remote.top orelse return remote_end.failWith(completion, no_such_window)) orelse
+        return remote_end.failWith(completion, no_such_window);
+    const allocator = remote.allocator;
+    var request: browser_mod.page_picture.Request = .{};
+    if (element) |node| {
+        // 17.2 step 5: "Scroll into view the element."
+        if (interfaces.Element.call_scrollIntoView(node, .notPassed())) |result| {
+            (engine.Owned{ .value = result }).release();
+        } else |_| {}
+        // Steps 6 and 7: "element rect", as much of it as the window shows.
+        const rects = html.layout_reads.clientRects(node, allocator) catch return remote_end.failWith(completion, out_of_memory);
+        defer allocator.free(rects);
+        const rect = dom.client_rects.boundingRect(rects);
+        if (rects.len == 0 or !(rect.width > 0 and rect.height > 0)) return remote_end.failWith(completion, .{ .code = .unable_to_capture_screen, .message = "the element has no box" });
+        request.area = .{ .x = rect.x, .y = rect.y, .width = rect.width, .height = rect.height };
+    }
+    const file = browser_mod.page_picture.ofTraversable(remote.browser, top.id, allocator, request) catch |err|
+        return remote_end.failWith(completion, if (err == error.OutOfMemory) out_of_memory else .{ .code = .unable_to_capture_screen, .message = "the page cannot be drawn" });
+    defer allocator.free(file);
+    const encoder = std.base64.standard.Encoder;
+    const text = allocator.alloc(u8, encoder.calcSize(file.len) + 2) catch return remote_end.failWith(completion, out_of_memory);
+    defer allocator.free(text);
+    text[0] = '"';
+    text[text.len - 1] = '"';
+    _ = encoder.encode(text[1 .. text.len - 1], file);
+    remote_end.succeedWith(completion, text);
 }
 
 const visibility = dom.visibility_state;
