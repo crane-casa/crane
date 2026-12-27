@@ -248,7 +248,7 @@ fn supportedTokens(element: *runtime.Instance, local_name: []const u8) ?[]const 
     // Safari 27.2 passes). Other supported rel tokens are a separate
     // link-type feature, not implied by token syntax.
     if (std.mem.eql(u8, local_name, "rel") and element.stateAs(interfaces.HTMLLinkElement.State) != null)
-        return &.{ "stylesheet", "preload", "modulepreload", "prefetch", "expect" };
+        return &.{ "stylesheet", "preload", "modulepreload", "prefetch", "preconnect", "dns-prefetch", "expect" };
     // HTML 4.6.1 and 4.10.3, SVG 2 16.4.1: of the link types allowed on
     // these, those that change how the hyperlink is followed or the form
     // submitted (HTMLIFrameElement's followHyperlink, html.forms.targetPolicy).

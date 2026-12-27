@@ -47,6 +47,7 @@ const dom = @import("dom");
 const fetch = @import("fetch");
 const csp = @import("csp");
 const speculative_parser = @import("speculative_parser.zig");
+const link_hints = @import("link_hints.zig");
 const script_request = @import("script_request.zig");
 const script_execution = @import("script_execution.zig");
 const script_encodings = @import("html_core").parser.encoding_sniffing;
@@ -197,6 +198,11 @@ pub const Speculation = struct {
         const url = (try self.resolve(found)) orelse return;
         defer allocator.free(url);
         if (!std.ascii.startsWithIgnoreCase(url, "http:") and !std.ascii.startsWithIgnoreCase(url, "https:")) return;
+        switch (found.kind) {
+            .preconnect => return link_hints.follow(document, .preconnect, url, found.cors, self.policies.items),
+            .dns_prefetch => return link_hints.follow(document, .dns_prefetch, url, found.cors, self.policies.items),
+            else => {},
+        }
 
         const request = try fetch.internal.InternalRequest.init(allocator, url);
         var request_owned = true;
@@ -320,6 +326,8 @@ fn buildRequest(request: *fetch.internal.InternalRequest, found: *const Found) !
             script_request.createPotentialCorsRequest(request, .style, .no_cors);
             request.render_blocking = found.render_blocking;
         },
+        // No request (`fetchFound`).
+        .preconnect, .dns_prefetch => {},
     }
 }
 

@@ -211,6 +211,7 @@ pub fn observerFor(side: *BrowserSide) observer.Observer {
         .bypass_cache = bypassCache,
         .bypass_service_worker = bypassServiceWorker,
         .refuses_request = refusesRequest,
+        .decides_requests = fetch_interception.decidesRequests,
         .web_socket = webSocket,
     };
 }

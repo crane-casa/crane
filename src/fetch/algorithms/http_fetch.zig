@@ -2290,7 +2290,7 @@ fn connectionTimingInfo(request: *const InternalRequest, network_response: *cons
 /// Build a NetworkRequest from an InternalRequest, with `added` after its own
 /// headers - their values owned, and the NetworkRequest's once this returns
 /// (on error, still the caller's).
-fn buildNetworkRequest(allocator: Allocator, request: *InternalRequest, added: []const NetworkRequest.Header) !NetworkRequest {
+pub fn buildNetworkRequest(allocator: Allocator, request: *InternalRequest, added: []const NetworkRequest.Header) !NetworkRequest {
     // URL credentials belong to Fetch's Authorization step, never curl.
     const stripped_url = try withoutUserinfo(allocator, request.currentUrl());
     errdefer if (stripped_url) |url| allocator.free(url);

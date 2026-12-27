@@ -1,0 +1,223 @@
+//! A connection that is made before anybody asks for something there (HTML's link type "preconnect"), and an address that is looked up ("dns-prefetch"), as a
+//! Browser's network keeps them: NetworkScheduler.startEarly. What a page's links do with them is tests/html/sites2_preconnect_test.zig's.
+
+const std = @import("std");
+const testing = std.testing;
+const clock = @import("clock");
+const give_up = @import("give_up");
+const platform = @import("platform");
+const network = @import("fetch").network;
+const NetworkScheduler = network.NetworkScheduler;
+const NetworkRequest = network.NetworkRequest;
+const NetworkResponse = network.NetworkResponse;
+const NetworkError = network.NetworkError;
+const kit = @import("kit_curl_share");
+const http2 = @import("platform_options").http2;
+const h2 = @import("net2_h2_server.zig");
+const KeepAliveServer = @import("keep_alive_server.zig").KeepAliveServer;
+
+const Agent = struct {
+    context: network.NetworkContext,
+    scheduler: NetworkScheduler,
+
+    fn start(self: *Agent) !void {
+        try network.globalInit();
+        errdefer network.globalCleanup();
+        self.context = network.NetworkContext.init(testing.allocator);
+        errdefer self.context.deinit();
+        try self.context.configure(.{ .ca_bundle_path = h2.root_pem });
+        self.scheduler = NetworkScheduler.init(testing.allocator);
+    }
+
+    fn stop(self: *Agent) void {
+        self.scheduler.deinit();
+        self.context.deinit();
+        network.globalCleanup();
+    }
+
+    fn requestFor(self: *Agent, url: []const u8, early: NetworkRequest.Early) NetworkRequest {
+        return .{ .url = url, .method = "GET", .headers = &.{}, .body = null, .http_version = .http_2, .network = &self.context, .cert_options = self.context.certOptions(), .early = early };
+    }
+
+    fn startEarly(self: *Agent, url: []const u8, early: NetworkRequest.Early) !void {
+        const request = self.requestFor(url, early);
+        try self.scheduler.startEarly(&request);
+    }
+
+    /// `count` GETs of `url` at a time, each answered with 200.
+    fn get(self: *Agent, url: []const u8, comptime count: usize) !void {
+        const request = self.requestFor(url, .no);
+        var answered: Answered = .{};
+        for (0..count) |_| _ = try self.scheduler.start(testing.allocator, &request, Answered.one, &answered);
+        const waiting: give_up.Deadline = .default();
+        while (answered.all < count) {
+            if (!waiting.on("the answers")) return error.NoAnswer;
+            _ = self.scheduler.pump();
+            clock.sleep(std.time.ns_per_ms);
+        }
+        try testing.expectEqual(count, answered.ok);
+    }
+
+    const Answered = struct {
+        all: usize = 0,
+        ok: usize = 0,
+
+        fn one(context: ?*anyopaque, result: NetworkError!NetworkResponse) void {
+            const self: *Answered = @ptrCast(@alignCast(context.?));
+            self.all += 1;
+            var response = result catch |err| return std.debug.print("a request failed: {t}\n", .{err});
+            defer response.deinit();
+            if (response.status == 200) self.ok += 1;
+        }
+    };
+};
+
+fn untilIs(what: []const u8, value: *const std.atomic.Value(u32), wanted: u32) !void {
+    const waiting: give_up.Deadline = .default();
+    while (value.load(.acquire) != wanted) {
+        if (!waiting.on(what)) return error.TestUnexpectedResult;
+        clock.sleep(std.time.ns_per_ms);
+    }
+}
+
+fn untilShaken(server: *const h2.Server, wanted: u32) !void {
+    const waiting: give_up.Deadline = .default();
+    while (server.counts().handshakes != wanted) {
+        if (!waiting.on("the handshake")) return error.TestUnexpectedResult;
+        clock.sleep(std.time.ns_per_ms);
+    }
+}
+
+test "the kit's numbers for a connection and a lookup ahead are curl.h's" {
+    if (!kit.trust.enabled) return error.SkipZigTest;
+    const c = network.curl_ffi.c;
+    try testing.expectEqual(@as(c_uint, @intCast(c.CURLOPT_CONNECT_ONLY)), kit.options.CURLOPT_CONNECT_ONLY);
+    try testing.expectEqual(@as(c_long, c.CURL_CONNECT_ONLY_POOL), kit.options.CURL_CONNECT_ONLY_POOL);
+    try testing.expectEqual(@as(c_uint, @intCast(c.CURLOPT_OPENSOCKETFUNCTION)), kit.options.CURLOPT_OPENSOCKETFUNCTION);
+    try testing.expectEqual(@as(c_int, c.CURL_SOCKET_BAD), kit.options.CURL_SOCKET_BAD);
+}
+
+test "a connection made ahead carries the first request, and nothing is sent on it before" {
+    if (!kit.trust.enabled) return error.SkipZigTest;
+    const server = try KeepAliveServer.start(testing.allocator, 1);
+    defer server.stop();
+    var agent: Agent = undefined;
+    try agent.start();
+    defer agent.stop();
+    var buffer: [64]u8 = undefined;
+    const url = try server.url(&buffer, "/");
+    try agent.startEarly(url, .connection);
+    try untilIs("the connection", &server.accepted, 1);
+    try testing.expectEqual(@as(u32, 0), server.asked.load(.acquire));
+    try testing.expectEqual(@as(usize, 0), agent.scheduler.inFlight());
+    try agent.get(url, 1);
+    // One more is not needed: there is one that nobody uses.
+    try agent.startEarly(url, .connection);
+    try agent.get(url, 1);
+    try testing.expectEqual(@as(u32, 1), server.accepted.load(.acquire));
+    try testing.expectEqual(@as(u32, 2), server.asked.load(.acquire));
+}
+
+test "over TLS the handshake is done ahead, whichever version of HTTP it chooses, and a burst of HTTP/2 goes out on the one connection" {
+    if (!http2 or !kit.trust.enabled) return error.SkipZigTest;
+    for ([_]h2.Protocols{ .h2, .http1_only }) |protocols| {
+        errdefer std.debug.print("{t}\n", .{protocols});
+        const server = try h2.Server.start(testing.allocator, .{ .protocols = protocols });
+        defer server.deinit();
+        var agent: Agent = undefined;
+        try agent.start();
+        defer agent.stop();
+        var buffer: [64]u8 = undefined;
+        const url = try server.url(&buffer, "/");
+        try agent.startEarly(url, .connection);
+        try untilShaken(server, 1);
+        try testing.expectEqual(@as(u32, 0), server.counts().requests);
+        if (protocols == .h2) try agent.get(url, 12) else try agent.get(url, 1);
+        const counts = server.counts();
+        try testing.expectEqual(@as(u32, 1), counts.accepted);
+        try testing.expectEqual(@as(u32, 1), counts.used);
+    }
+}
+
+test "a request that comes while the connection is being made waits for it and makes none" {
+    if (!http2 or !kit.trust.enabled) return error.SkipZigTest;
+    for ([_]h2.Protocols{ .h2, .http1_only }) |protocols| {
+        errdefer std.debug.print("{t}\n", .{protocols});
+        const server = try h2.Server.start(testing.allocator, .{ .protocols = protocols, .first_handshake_delay_ms = 100 });
+        defer server.deinit();
+        var agent: Agent = undefined;
+        try agent.start();
+        defer agent.stop();
+        // For as long as it takes, on any machine.
+        agent.context.keeping.early_wait_ns = std.time.ns_per_hour;
+        var buffer: [64]u8 = undefined;
+        const url = try server.url(&buffer, "/");
+        try agent.startEarly(url, .connection);
+        // One for a site that is being connected to is one too many.
+        try agent.startEarly(url, .connection);
+        try agent.get(url, 1);
+        try testing.expectEqual(@as(u32, 1), server.counts().accepted);
+    }
+}
+
+test "a connection ahead that cannot be made holds nobody up, and one is not another site's nor another credentials mode's" {
+    if (!kit.trust.enabled) return error.SkipZigTest;
+    const server = try KeepAliveServer.start(testing.allocator, 1);
+    defer server.stop();
+    var agent: Agent = undefined;
+    try agent.start();
+    defer agent.stop();
+    agent.context.keeping.early_wait_ns = std.time.ns_per_hour;
+    // Nobody listens there.
+    try agent.startEarly("http://127.0.0.1:1/", .connection);
+    const refused = agent.requestFor("http://127.0.0.1:1/", .no);
+    var answered: Agent.Answered = .{};
+    _ = try agent.scheduler.start(testing.allocator, &refused, struct {
+        fn over(context: ?*anyopaque, result: NetworkError!NetworkResponse) void {
+            const it: *Agent.Answered = @ptrCast(@alignCast(context.?));
+            it.all += 1;
+            var response = result catch return;
+            response.deinit();
+            it.ok += 1;
+        }
+    }.over, &answered);
+    const waiting: give_up.Deadline = .default();
+    while (answered.all == 0 and waiting.on("the refusal")) {
+        _ = agent.scheduler.pump();
+        clock.sleep(std.time.ns_per_ms);
+    }
+    try testing.expectEqual(Agent.Answered{ .all = 1, .ok = 0 }, answered);
+
+    var buffer: [64]u8 = undefined;
+    const url = try server.url(&buffer, "/");
+    var with_credentials = agent.requestFor(url, .connection);
+    with_credentials.connection_key = .{ .partition = "http://a.test", .credentials = true };
+    try agent.scheduler.startEarly(&with_credentials);
+    try untilIs("the connection", &server.accepted, 1);
+    try agent.get(url, 1);
+    try testing.expectEqual(@as(u32, 2), server.accepted.load(.acquire));
+}
+
+test "an address is looked up ahead, and no connection made" {
+    if (!kit.trust.enabled or comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    var agent: Agent = undefined;
+    try agent.start();
+    defer agent.stop();
+    // (The testing platform counts the names under .test, and knows no host of one.)
+    const before = platform.adapter.testNameLookups().asked;
+    try agent.startEarly("http://early.sites2.test/", .lookup);
+    const waiting: give_up.Deadline = .default();
+    while (platform.adapter.testNameLookups().asked == before) {
+        if (!waiting.on("the lookup")) return error.TestUnexpectedResult;
+        clock.sleep(std.time.ns_per_ms);
+    }
+    // An address needs none, and a server there hears nothing of it.
+    const server = try KeepAliveServer.start(testing.allocator, 1);
+    defer server.stop();
+    var buffer: [64]u8 = undefined;
+    const url = try server.url(&buffer, "/");
+    try agent.startEarly(url, .lookup);
+    try agent.get(url, 1);
+    try testing.expectEqual(@as(u32, 1), server.accepted.load(.acquire));
+    try testing.expectEqual(before + 1, platform.adapter.testNameLookups().asked);
+}
