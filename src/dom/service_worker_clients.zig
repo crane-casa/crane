@@ -47,6 +47,15 @@ pub const ClientInit = struct {
     creator: ?runtime.Context = null,
 };
 
+/// How a navigation is over that made its navigable no new document.
+pub const WithoutDocument = enum {
+    /// It stayed within the one that is there: to a fragment, or intercepted by the navigation API.
+    same_document,
+    /// It came to nothing: an address of another program, a 204 or a 205, a download, a refusal,
+    /// `window.stop()`, its navigable gone.
+    none,
+};
+
 /// What the service worker owner supplies.
 pub const Implementation = struct {
     /// "Create navigation params by fetching" (a navigation's reserved
@@ -66,6 +75,10 @@ pub const Implementation = struct {
     /// `realm` is a service worker client from now on, before any of its
     /// script runs. Takes `init.reserved`.
     created: *const fn (realm: runtime.Context, init: ClientInit) void,
+    /// A navigation of the browsing context `navigable`, whose Window's realm is
+    /// `realm`, is over and gives it no new client (GitHub #1970). Not told of
+    /// one that a later navigation replaced.
+    navigation_over: *const fn (realm: runtime.Context, navigable: *const anyopaque, how: WithoutDocument) void,
     /// A handle never handed to `created`: its reserved environment, if
     /// Handle Fetch made one, is discarded (HTML "environment discarding
     /// steps").
@@ -149,6 +162,13 @@ pub fn routeOfReserved(reserved: ?*anyopaque) ?fetch.internal.ServiceWorkerRoute
 pub fn created(realm: runtime.Context, init: ClientInit) void {
     const impl = implementation.get() orelse return;
     impl.created(realm, init);
+}
+
+/// A navigation of the browsing context `navigable`, which shows `window`, is
+/// over without a new document (`Implementation.navigation_over`).
+pub fn navigationOver(window: *runtime.Instance, navigable: *const anyopaque, how: WithoutDocument) void {
+    const impl = implementation.get() orelse return;
+    impl.navigation_over(window.ctx, navigable, how);
 }
 
 /// The worker whose realm is `realm` parked for its suspension, or was

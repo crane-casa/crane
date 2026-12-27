@@ -52,7 +52,7 @@ pub const Question = union(enum) {
     /// `IDBServer.start`.
     start: struct { entry: Id, requested: ?u64, is_deletion: bool },
     are_acknowledged: Id,
-    has_connections: Id,
+    is_blocked: Id,
     are_closed: Id,
     /// `IDBServer.openConnection`, for the request at the head of the queue.
     open: struct { database: Id, connection: Id, environment: u64, version: u64 },
@@ -418,8 +418,8 @@ pub const DatabaseChannel = struct {
         return self.askWhether(.{ .are_acknowledged = entry }, true);
     }
 
-    pub fn hasConnections(self: *DatabaseChannel, database: *UniqueIDBDatabase) bool {
-        return self.askWhether(.{ .has_connections = database.number }, false);
+    pub fn isBlocked(self: *DatabaseChannel, entry: Id) bool {
+        return self.askWhether(.{ .is_blocked = entry }, false);
     }
 
     pub fn areClosed(self: *DatabaseChannel, entry: Id) bool {

@@ -54,6 +54,7 @@ pub fn installHooks() void {
         .reserve_for = &service_worker.realm.reserveFor,
         .route_of_reserved = &service_worker.realm.routeOfReserved,
         .created = &service_worker.realm.clientCreated,
+        .navigation_over = &service_worker.realm.navigationOver,
         .release = &service_worker.realm.releaseReserved,
         .route_for_global = &service_worker.realm.routeForGlobal,
         .registration_count = &service_worker.realm.registrationCount,

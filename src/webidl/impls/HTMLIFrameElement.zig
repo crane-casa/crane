@@ -1322,7 +1322,7 @@ const Navigation = struct {
         // A navigation the observer saw start, ending with no document
         // committed: aborted - and, with no other navigation of the navigable
         // in flight, done loading.
-        if (self.started_reported and !self.committed_reported) self.reportAborted();
+        if (!self.committed_reported) self.reportUncommitted();
         // The traversal waiting for this population hears that it ended,
         // after the record is gone (lane nav2 C1).
         const wait = self.traversal_wait;
@@ -1373,8 +1373,9 @@ const Navigation = struct {
         self.allocator.destroy(self);
     }
 
-    /// html_core.navigation.observer: this navigation ended uncommitted.
-    fn reportAborted(self: *Navigation) void {
+    /// This navigation ended uncommitted: who waits for its document hears so
+    /// (dom.service_worker_clients), and html_core.navigation.observer does.
+    fn reportUncommitted(self: *Navigation) void {
         const integration = self.integration;
         const bc = integration.browsing_context orelse return;
         const reason: observer.AbortReason = self.abort_reason orelse
@@ -1383,6 +1384,8 @@ const Navigation = struct {
                 .traversal => .superseded,
                 .none => .stopped,
             };
+        if (reason != .superseded) if (bc.getActiveWindow()) |window| dom_module.service_worker_clients.navigationOver(@ptrCast(@alignCast(window)), bc, .none);
+        if (!self.started_reported) return;
         observer.notify(self.navigables, .{ .navigable_id = bc.id, .navigation_id = self.id, .event = .{ .aborted = .{ .reason = reason } } });
         // Nothing else of the navigable loading: it stopped loading.
         if (reason != .superseded and reason != .navigable_gone and integration.ongoing_navigation == .none) {
@@ -7562,6 +7565,7 @@ fn navigateToFragment(integration: *IFrameIntegration, url: []const u8, old_url:
     // given navigation, historyEntry, and historyHandling."
     if (integration.browsing_context) |bc| {
         if (bc.getActiveWindow()) |window| {
+            dom_module.service_worker_clients.navigationOver(@ptrCast(@alignCast(window)), bc, .same_document);
             dom_module.navigation_api.sameDocumentNavigation(@ptrCast(@alignCast(window)), switch (handling) {
                 .push => .push,
                 .replace => .replace,

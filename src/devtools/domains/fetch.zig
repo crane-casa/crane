@@ -187,10 +187,8 @@ const Holder = union(enum) {
             .page => |p| fetch_interception.decide(p.side, p.page, id, decision, intercept_response),
             .worker => |w| worker_fetch_observer.decide(w, id, decision, intercept_response),
             .browser => |b| {
-                const server = serverOf(b);
-                const doors = server.contextDoors(b.arena.?) catch return fetch_interception.fail(.internal_error, "Out of memory");
-                const sides = server.contextSides(b.arena.?) catch return fetch_interception.fail(.internal_error, "Out of memory");
-                return fetch_interception.decideBrowser(server.browser_fetch, doors, sides, b, id, decision, intercept_response);
+                const holds = holdsOf(b) catch return fetch_interception.fail(.internal_error, "Out of memory");
+                return fetch_interception.decideBrowser(holds.list, holds.doors, holds.sides, holds.session, id, decision, intercept_response);
             },
         };
     }
@@ -200,10 +198,8 @@ const Holder = union(enum) {
             .page => |p| fetch_interception.getResponseBody(p.side, p.page, id, reply),
             .worker => |w| worker_fetch_observer.getResponseBody(w, id, reply),
             .browser => |b| {
-                const server = serverOf(b);
-                const doors = server.contextDoors(b.arena.?) catch return reply.fail(.internal_error, "Out of memory");
-                const sides = server.contextSides(b.arena.?) catch return reply.fail(.internal_error, "Out of memory");
-                fetch_interception.browserResponseBody(server.browser_fetch, doors, sides, b, id, reply);
+                const holds = holdsOf(b) catch return reply.fail(.internal_error, "Out of memory");
+                fetch_interception.browserResponseBody(holds.list, holds.doors, holds.sides, holds.session, id, reply);
             },
         }
     }
@@ -211,6 +207,14 @@ const Holder = union(enum) {
 
 fn serverOf(session: *targets.Session) *Server {
     return @ptrCast(@alignCast(session.server));
+}
+
+/// Where the requests are that `session`, the browser target's, holds: with every context, or, in a page's
+/// process, with its own.
+fn holdsOf(session: *targets.Session) std.mem.Allocator.Error!fetch_interception.BrowserHolds {
+    if (session.holds) |its| return its.*;
+    const server = serverOf(session);
+    return .{ .list = server.browser_fetch, .doors = try server.contextDoors(session.arena.?), .sides = try server.contextSides(session.arena.?), .session = session };
 }
 
 /// The commands the devtools thread answers, on the target's session: a
@@ -449,6 +453,7 @@ pub const BrowserHandlers = struct {
             const patterns = try parsePatterns(server.allocator, params.patterns);
             // Taken whatever happens.
             fetch_interception.enableBrowser(server.browser_fetch, session, session.link, server.allocator, patterns, params.handleAuthRequests orelse false);
+            server.tellHolds(session);
             return .{};
         }
 
@@ -461,6 +466,7 @@ pub const BrowserHandlers = struct {
             const doors = try server.contextDoors(session.arena.?);
             const sides = try server.contextSides(session.arena.?);
             fetch_interception.disableBrowser(server.browser_fetch, doors, sides, session);
+            server.tellHolds(session);
             return .{};
         }
 
@@ -509,7 +515,8 @@ test "a header's name is a token and its value has no CR, LF or NUL" {
 
 /// FetchHandler's state, the browser's: Fetch enabled with its patterns and
 /// handleAuthRequests (a copy of the door's: fetch_interception.
-/// pageFetchCopy), enabled again on the tab's next page.
+/// pageFetchCopy), enabled again on the tab's next page. And what a session of the browser's own target
+/// holds, as a page's process hears it (renderer_messages.ToPage.hold_for).
 pub const Kept = struct {
     /// Null: Fetch is not enabled.
     patterns: ?[]const Pattern = null,
@@ -532,7 +539,7 @@ pub fn restore(session: *PageSession, kept: *const Kept) void {
     fetch_interception.remakeFactories(side, session.tab);
 }
 
-fn copyPatterns(allocator: std.mem.Allocator, given: []const Pattern) std.mem.Allocator.Error![]Pattern {
+pub fn copyPatterns(allocator: std.mem.Allocator, given: []const Pattern) std.mem.Allocator.Error![]Pattern {
     const copy = try allocator.alloc(Pattern, given.len);
     var made: usize = 0;
     errdefer freePatterns(allocator, copy[0..made]);

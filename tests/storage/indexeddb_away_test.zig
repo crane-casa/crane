@@ -329,7 +329,7 @@ test "a page's process that is killed leaves nothing of its transaction, and the
     const next = try theirs.transaction(&.{"s"}, .readwrite, .{});
     defer next.releaseHeapOwnership();
     // (What is said behind it has been heard, and nothing came of it.)
-    try testing.expect(other.server.hasConnections(theirs.server_database.?));
+    try testing.expectEqual(1, other.server.currentVersion(theirs.server_database.?));
     _ = agent.drain();
     try testing.expect(!next.canStart());
     // Behind both an upgrade, of a third request, from the browser's own process.
@@ -545,4 +545,86 @@ test "databases that are cleared are gone for every page, whose connections clos
     try testing.expectEqual(0, opened.old_version);
     closed(opened.connection);
     request.done();
+}
+
+/// What an agent hears, in order.
+const Order = struct {
+    heard: [4][]const u8 = undefined,
+    count: usize = 0,
+
+    const Of = struct {
+        order: *Order,
+        name: []const u8,
+
+        fn note(context: *anyopaque) void {
+            const self: *Of = @ptrCast(@alignCast(context));
+            self.order.heard[self.order.count] = self.name;
+            self.order.count += 1;
+        }
+    };
+};
+
+test "a page hears that its transaction is written before the next one of the same store starts" {
+    var home = idb.IDBServer.init(testing.allocator);
+    defer home.deinit();
+    var one: Page = undefined;
+    try one.start(&home);
+    defer one.end();
+    var agent = FakeAgent.init(testing.allocator);
+    defer agent.deinit();
+    const connection = try openWithStores(&one.server, &agent, "d");
+    defer closed(connection);
+    var order: Order = .{};
+    var begins: Order.Of = .{ .order = &order, .name = "the first starts" };
+    var written: Order.Of = .{ .order = &order, .name = "the first is written" };
+    var starts: Order.Of = .{ .order = &order, .name = "the second starts" };
+    const first = try connection.transaction(&.{"s"}, .readwrite, .{});
+    defer first.releaseHeapOwnership();
+    first.wake_hook = .{ .context = &begins, .call = Order.Of.note };
+    while (order.count < 1) if (agent.drain() == 0) std.Thread.yield() catch {};
+    const second = try connection.transaction(&.{"s"}, .readwrite, .{});
+    defer second.releaseHeapOwnership();
+    try put(try first.objectStore("s"), "value", idb.IDBKey.number(1));
+    first.wake_hook = .{ .context = &written, .call = Order.Of.note };
+    second.wake_hook = .{ .context = &starts, .call = Order.Of.note };
+    first.writeCommit(agent.endpoint());
+    while (order.count < 3) if (agent.drain() == 0) std.Thread.yield() catch {};
+    // (HTML's database tasks run in the order that they were queued: ED 5.4 step 5, then 2.7.2.)
+    for ([_][]const u8{ "the first starts", "the first is written", "the second starts" }, order.heard[0..3]) |expected, heard| try testing.expectEqualStrings(expected, heard);
+    try testing.expectEqual(idb.IDBTransaction.CommitProgress.done, try first.startCommit(null));
+    try second.abort();
+}
+
+test "a request is blocked by a connection that closes once it has heard versionchange, however soon" {
+    var home = idb.IDBServer.init(testing.allocator);
+    defer home.deinit();
+    var one: Page = undefined;
+    try one.start(&home);
+    defer one.end();
+    var agent = FakeAgent.init(testing.allocator);
+    defer agent.deinit();
+    // The browser's own, of another thread than the relay's, and a page's.
+    for ([_]*idb.IDBServer{ &one.server, &home }) |server| {
+        const connection = try openWithStores(&one.server, &agent, "d");
+        defer closed(connection);
+        var heard = std.atomic.Value(bool).init(false);
+        connection.version_change_hook = .{ .context = &heard, .call = struct {
+            fn call(context: *anyopaque, _: u64, _: ?u64, _: bool) void {
+                @as(*std.atomic.Value(bool), @ptrCast(@alignCast(context))).store(true, .release);
+            }
+        }.call };
+        var deletion: Request = undefined;
+        try deletion.begin(server, &agent, "d");
+        defer deletion.done();
+        const proceed = (try server.start(deletion.database, deletion.id, null, true, testing.allocator)).proceed;
+        testing.allocator.free(proceed.local);
+        agent.runUntil(&heard);
+        // The page's next task, a timer's: before the request has asked.
+        connection.closePending();
+        try testing.expectEqual(1, one.server.currentVersion(connection.server_database.?));
+        if (!server.awaitAcknowledgements(deletion.database, deletion.id)) deletion.advance();
+        try testing.expect(server.isBlocked(deletion.database, deletion.id));
+        if (!server.awaitCloses(deletion.database, deletion.id)) deletion.advance();
+        try testing.expectEqual(1, server.deleteDatabase(deletion.database, null).old_version);
+    }
 }

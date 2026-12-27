@@ -261,3 +261,75 @@ fn hiddenAndShadowed() !void {
 test "counters go by the flat tree, and what is not shown counts nothing outside of it" {
     try helpers.onFreshThread(hiddenAndShadowed);
 }
+
+fn amongTexts() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(numbers);
+    // The layout is told of a child list until it says that it reads the whole of it again, and of no change after that one: here two texts go
+    // before the item does.
+    try check(page,
+        \\document.body.innerHTML = '<ol id=list>a<!-- -->b<li><b>x</b></li><li><b>x</b></li><li id=last><b>x</b></li></ol>'; const list = document.getElementById('list'), last = document.getElementById('last');
+        \\if (valueOf(last) !== 3) return 'first ' + valueOf(last); list.firstChild.remove(); list.firstChild.remove(); list.firstChild.remove(); list.firstChild.remove(); if (valueOf(last) !== 2) return 'less ' + valueOf(last);
+        \\list.prepend('c'); list.prepend('d'); list.lastChild.previousSibling.remove(); if (valueOf(last) !== 1) return 'and less ' + valueOf(last);
+    );
+    // Texts, comments and items that come and go in any order, some of them in an element that counts nothing itself.
+    try page.run(
+        \\globalThis.shuffle = (seed) => {
+        \\  let state = seed; const random = (n) => { state = (state + 0x6D2B79F5) | 0; let t = Math.imul(state ^ state >>> 15, 1 | state); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) % n; };
+        \\  document.body.innerHTML = '<ol id=list><div>a</div><div>b</div></ol><p>c</p>'; const list = document.getElementById('list'), items = () => [...list.querySelectorAll('li')];
+        \\  const makes = [() => document.createTextNode('t'), () => document.createComment('c'), () => document.createElement('i'), () => { const li = document.createElement('li'); li.innerHTML = '<b>x</b>'; return li; }];
+        \\  for (let step = 0; step < 40; step++) {
+        \\    const is = items().map(valueOf).join(' '), want = items().map((_, i) => i + 1).join(' '); if (is !== want) return 'seed ' + seed + ', step ' + step + ': ' + is + ' for ' + want;
+        \\    for (let n = random(6); n >= 0; n--) { const parent = [list, list.querySelector('div'), list.querySelector('div:last-of-type')][random(3)], at = parent.childNodes[random(parent.childNodes.length + 1)] ?? null;
+        \\      if (random(2)) parent.insertBefore(makes[random(4)](), at); else if (at && at.nodeName !== 'DIV') at.remove(); }
+        \\  }
+        \\  return '';
+        \\};
+    );
+    var seed: usize = 1;
+    while (seed <= 20) : (seed += 1) {
+        const source = try std.fmt.allocPrint(testing.allocator, "const first = shuffle({d}); if (first) return first;", .{seed});
+        defer testing.allocator.free(source);
+        try check(page, source);
+    }
+}
+
+fn skippedAndBehind() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(numbers);
+    // What is skipped counts for itself while the layout asks what is in it, and what comes behind goes on where it was: whether the element has a box or
+    // not, and its own ::after too, which is none of its contents. Asked before and after the numbers behind it are.
+    try check(page,
+        \\document.head.firstChild.append('.c { counter-increment: c } .c::before, .end::after { content: counter(c, ones) } .end::after { counter-increment: c } body { counter-reset: c } summary { list-style: none; display: block } .end { width: max-content }'); const off = [];
+        \\const c = (more = '') => '<p class=c ' + more + '><b>x</b></p>', q = '<p class=q><b>x</b></p>';
+        \\for (const display of ['block', 'contents']) for (const contain of ['none', 'style']) for (const first of [false, true]) {
+        \\  document.body.innerHTML = c() + '<details class=end style="display: ' + display + '; contain: ' + contain + '"><summary><b>x</b></summary>' + c('id=inner') + c() + '</details>' + c('id=behind') + c('id=last');
+        \\  if (first) valueOf(inner); const its = contain == 'style' && display == 'block' ? 0 : 1, is = [valueOf(behind), valueOf(last), valueOf(inner), valueOf(behind), valueOf(last)].join(' '), want = [2 + its, 3 + its, 1, 2 + its, 3 + its].join(' ');
+        \\  if (is !== want) off.push(display + ', ' + contain + (first ? ', its contents first: ' : ': ') + is + ' for ' + want);
+        \\}
+        \\if (off.length) return off.join('\n');
+    );
+    // (A quotation that is open in there is open there alone.)
+    try check(page,
+        \\document.head.firstChild.append('.q::before { content: open-quote } body { quotes: "a" "b" "bbbb" "c" }'); const q = '<p class=q><b>x</b></p>';
+        \\document.body.innerHTML = '<details style="display: contents"><summary><b>x</b></summary>' + q + '</details>' + q; const [inner, behind] = document.querySelectorAll('.q'); if (valueOf(inner) !== 1) return 'in it ' + valueOf(inner); if (valueOf(behind) !== 1) return 'behind ' + valueOf(behind);
+    );
+    // In an open one what counts from now on is found, one after another, and what counts no more.
+    try check(page,
+        \\document.body.innerHTML = '<details open><summary>x</summary><p><i>x</i></p><p><i>x</i></p><p><i>x</i></p></details>' + '<p class=c id=last><b>x</b></p>'; const all = document.querySelectorAll('details > p'), last = document.getElementById('last'); if (valueOf(last) !== 1) return 'first ' + valueOf(last);
+        \\let n = 1; for (const e of all) { e.className = 'c'; if (valueOf(last) !== ++n) return 'with ' + n + ' ' + valueOf(last); } for (const e of all) { e.className = ''; if (valueOf(last) !== --n) return 'and with ' + n + ' ' + valueOf(last); }
+        \\for (const e of all) { e.firstChild.className = 'c'; if (valueOf(last) !== ++n) return 'in one of ' + n + ' ' + valueOf(last); e.firstChild.className = ''; if (valueOf(last) !== --n) return 'and in none ' + valueOf(last); }
+    );
+}
+
+test "what is skipped counts for itself, and what is behind it goes on where it was" {
+    try helpers.onFreshThread(skippedAndBehind);
+}
+
+test "an item that comes or goes after a text did changes the numbers of the others" {
+    try helpers.onFreshThread(amongTexts);
+}

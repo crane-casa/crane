@@ -19,9 +19,11 @@ const fetch = @import("fetch");
 const NetworkContext = fetch.network.NetworkContext;
 
 pub const TabId = host_bridge.TabId;
+const TargetEvent = @import("browser_side.zig").TargetEvent;
 const WorkerDoor = @import("worker_relay.zig").WorkerDoor;
 const WorkerKind = @import("html").worker_inspection.Kind;
 const page_domains = @import("domains/page_domains.zig");
+const fetch_domain = @import("domains/fetch.zig");
 const held_tab = @import("held_tab.zig");
 const joint_history = @import("html").navigation.joint_history;
 const Download = @import("html").navigation.download_events.Change;
@@ -179,6 +181,13 @@ pub const ToPage = union(enum) {
     /// `at_once`: a request that the session held is decided, on the thread that reads.
     worker_message: struct { line: Line, at_once: bool, raw: []const u8 },
     detach_worker: Line,
+
+    /// What a session of the browser's own target holds of the requests of every page (Fetch.enable
+    /// there); of none, it holds nothing any more, and says so (`ToBrowser.holds_none`).
+    hold_for: struct { line: Line, session_id: []const u8, is_local: bool, held: fetch_domain.Kept },
+    /// That session's word about a request that it held here (`raw`, as it came), answered on the thread that reads.
+    decide_for: struct { line: Line, raw: []const u8 },
+
     /// No client keeps the worker from its script any more.
     release_worker: u64,
     /// A client ended it (Target.closeTarget).
@@ -239,6 +248,12 @@ pub const ToBrowser = union(enum) {
     /// Network.getCookies, `line`'s command `command`, is for these URLs, of a page of that
     /// one: the browser answers it.
     cookies_of: struct { line: Line, command: i64, urls: []const []const u8, top_level_url: ?[]const u8 },
+    /// `line` holds nothing here any more, and all that it asked is answered.
+    holds_none: Line,
+    /// `line`'s tab shows another page from here on, and what this says of it waits until the devtools thread has
+    /// heard of that (`navigated`, which follows): it ends the session's own on the workers of the last page first.
+    /// Not `holds`: `navigated` does not follow.
+    commits: struct { line: Line, holds: bool },
     /// `line`'s Network domain is enabled, or no more: the browser says the two events of what goes over
     /// the network, whose headers the page's process has not whole.
     hears_network: struct { line: Line, hears: bool },
@@ -252,7 +267,7 @@ pub const ToBrowser = union(enum) {
 
     tab_created: struct { tab: TabId, opened_by: ?host_bridge.OpenedBy, has_opener: bool, held: bool },
     tab_destroyed: TabId,
-    navigated: struct { navigable: u64, url: []const u8, cross_document: bool, group: ?u16 },
+    navigated: struct { navigable: u64, url: []const u8, cross_document: bool, page: @FieldType(@FieldType(TargetEvent, "navigated"), "page") },
     title_changed: struct { tab: TabId, title: []const u8 },
     run_if_waiting: struct { tab: TabId, session_id: [32]u8 },
     dialog_opening: TabId,

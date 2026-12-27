@@ -120,6 +120,8 @@ const RendererProcess = struct {
     /// The connection that a session's link here has: nothing is ever written to it
     /// (SessionLink.away).
     nobody: *outbound.Outbound,
+    /// The first of the ids that are this process's to give (`messages.firstIdOf`).
+    first_id: u64 = 0,
     host: ?*host_bridge.BrowserHost = null,
     side: ?*BrowserSide = null,
     /// Where the page's requests that a session holds are counted, and its workers' relays
@@ -130,6 +132,9 @@ const RendererProcess = struct {
     sessions: std.AutoArrayHashMapUnmanaged(Line, *PageSession) = .empty,
     /// The same of its workers' sessions, each a reference.
     worker_sessions: std.AutoArrayHashMapUnmanaged(Line, *WorkerSession) = .empty,
+    /// The links of the sessions of the browser's own target that hold the page's requests: `fetches` knows each
+    /// by its link.
+    holders: std.AutoArrayHashMapUnmanaged(Line, *outbound.SessionLink) = .empty,
     /// The workers that the browser knows of, by the number that it has for each
     /// (WorkerRelay.id), each a reference. Any thread, under `workers_lock`.
     workers: std.AutoArrayHashMapUnmanaged(u64, *WorkerRelay) = .empty,
@@ -148,6 +153,8 @@ const RendererProcess = struct {
         self.sessions.deinit(self.allocator);
         for (self.worker_sessions.values()) |half| half.release();
         self.worker_sessions.deinit(self.allocator);
+        for (self.holders.values()) |link| link.release();
+        self.holders.deinit(self.allocator);
         if (self.door) |door| {
             door.close();
             door.release();
@@ -192,6 +199,7 @@ const RendererProcess = struct {
     }
 
     fn prepare(self: *RendererProcess, first_id: u64, settings: *const messages.Settings) !void {
+        self.first_id = first_id;
         @import("html").window.browsing_context.startContextIdsAt(first_id);
         var config = settings.config();
         config.away = self.away;
@@ -204,6 +212,8 @@ const RendererProcess = struct {
         side.own_token = start.own_token;
         self.side = side;
         self.fetches = try .create(self.allocator, start.token);
+        // The browser's session holds the requests of pages in several processes.
+        self.fetches.?.next_job.store(self.first_id, .monotonic);
         self.door = try .create(self.allocator, .{ .context = self, .post = postWorkerEvent }, start.token, self.fetches.?);
         side.worker_door = self.door.?.retain();
         try host.openWorkerDoor(self.door.?.htmlDoor());
@@ -281,6 +291,14 @@ const RendererProcess = struct {
                 worker_fetch_observer.disable(half.value);
                 worker_session.DetachTask.post(half.value);
             },
+            .hold_for => |h| try self.holdFor(side, h.line, h.session_id, h.is_local, &h.held),
+            .decide_for => |d| if (self.holders.get(d.line)) |link| {
+                const arena = arena_state.allocator();
+                const command = try commandOf(d.raw, arena) orelse return;
+                const holds: fetch_interception.BrowserHolds = .{ .list = self.fetches.?, .doors = &.{self.door.?}, .sides = &.{side}, .session = link };
+                var one: targets.Session = .{ .id = .{ .text = link.id_buffer }, .implicit = link.sessionId().len == 0, .kind = .browser, .connection_id = 0, .link = link, .holds = &holds, .server = self };
+                dispatch.dispatch(AtOnce, &one, arena, &command);
+            },
             .release_worker => |worker| if (self.workerOf(worker)) |relay| {
                 defer relay.release();
                 relay.releaseHold();
@@ -307,7 +325,7 @@ const RendererProcess = struct {
     /// its number there. OWNED.
     fn linkOf(self: *RendererProcess, line: Line, session_id: []const u8, is_local: bool) Allocator.Error!*outbound.SessionLink {
         const link: *outbound.SessionLink = try .create(self.allocator, self.nobody, session_id);
-        link.away = .{ .context = self, .line = line, .say = say, .say_paused = sayPaused, .cookies_of = askCookies, .hears_network = hearNetwork };
+        link.away = .{ .context = self, .line = line, .say = say, .say_paused = sayPaused, .cookies_of = askCookies, .hears_network = hearNetwork, .hold = sayCommits };
         link.is_local = is_local;
         return link;
     }
@@ -338,6 +356,24 @@ const RendererProcess = struct {
         var target: targets.Target = .{ .id = session.target_id, .type = .page, .context = &context, .tab = session.tab, .url = &.{}, .title = &.{}, .window_id = 0 };
         var half: targets.Session = .{ .id = .{ .text = session.link.id_buffer }, .implicit = false, .kind = .page, .connection_id = 0, .link = session.link, .target = &target, .page = session, .server = self };
         dispatch.dispatch(AtOnce, &half, arena, &command);
+    }
+
+    /// The session of the browser's own target that is `line` holds what `held` says of the page's requests.
+    fn holdFor(self: *RendererProcess, side: *BrowserSide, line: Line, session_id: []const u8, is_local: bool, held: *const @import("domains/fetch.zig").Kept) ipc.wire.Error!void {
+        if (session_id.len > 32) return error.Malformed;
+        const given = held.patterns orelse {
+            const link = (self.holders.fetchSwapRemove(line) orelse return error.Malformed).value;
+            defer link.release();
+            fetch_interception.disableBrowser(self.fetches.?, &.{self.door.?}, &.{side}, link);
+            return self.tell(.{ .holds_none = line });
+        };
+        const link = self.holders.get(line) orelse new: {
+            try self.holders.ensureUnusedCapacity(self.allocator, 1);
+            const link = try self.linkOf(line, session_id, is_local);
+            self.holders.putAssumeCapacity(line, link);
+            break :new link;
+        };
+        fetch_interception.enableBrowser(self.fetches.?, link, link, self.allocator, try @import("domains/fetch.zig").copyPatterns(self.allocator, given), held.handle_auth);
     }
 
     /// Null: it is none, which the browser's process has seen already.
@@ -495,6 +531,12 @@ const RendererProcess = struct {
         self.tell(.{ .paused = .{ .line = line, .message = message, .url = waiting.url, .cookies = waiting.cookies.? } });
     }
 
+    /// SessionLink.Away.hold.
+    fn sayCommits(context: *anyopaque, line: Line, holds: bool) void {
+        const self: *RendererProcess = @ptrCast(@alignCast(context));
+        self.tell(.{ .commits = .{ .line = line, .holds = holds } });
+    }
+
     /// SessionLink.away's.
     fn hearNetwork(context: *anyopaque, line: Line, hears: bool) void {
         const self: *RendererProcess = @ptrCast(@alignCast(context));
@@ -533,9 +575,14 @@ const RendererProcess = struct {
             },
             .navigated => |e| {
                 defer side.allocator.free(e.url);
+                // What they wait for (`sayCommits`) is over as the browser's devtools thread has heard this.
+                defer {
+                    for (e.held) |link| link.release();
+                    side.allocator.free(e.held);
+                }
                 // Its script may run on for good in this very turn.
                 if (side.browser) |b| tellTabs(self, b);
-                self.tell(.{ .navigated = .{ .navigable = e.navigable, .url = e.url, .cross_document = e.cross_document, .group = e.group } });
+                self.tell(.{ .navigated = .{ .navigable = e.navigable, .url = e.url, .cross_document = e.cross_document, .page = e.page } });
             },
             .title_changed => |e| {
                 defer side.allocator.free(e.title);
