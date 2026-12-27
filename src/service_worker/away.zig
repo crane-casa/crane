@@ -1,0 +1,871 @@
+//! Service workers where each page has a process of its own (GitHub #691, docs/research/a-process-for-each-page.md). The browser's process has the
+//! one Manager of the browser context: the registrations, the jobs, the clients, which worker runs. It has no engine. The realms are in the pages'
+//! processes, and the workers in one more for each site (html.worker_processes; away_host.zig is the Manager's `Host` that asks for them there). Here
+//! are the two ends between them, one pair for each process:
+//!
+//! - `ServiceWorkerChannel` stands in the process for the Manager's own steps (`Manager.away`). What a realm does is said and not waited for. What the
+//!   registry hands to a realm is heard, and is a task of the realm's loop, as in one process.
+//! - `ServiceWorkerRelay`, in the browser's, does the process's part with the Manager: a realm there is an environment here, whose `Endpoint` says each
+//!   `Delivery` over the channel.
+//!
+//! A process numbers its environments itself, and gives a new client its id, so that a document is made without a word from the browser. Which service
+//! worker controls the client as it begins the process knows as well - from the answer to its navigation's fetch, or from its creator - and says so; the
+//! browser hands the realm another one if it is another by then.
+//!
+//! What a script stands still for, in a service worker alone, is asked and waited for: its registration as its script has run, importScripts().
+//!
+//! A process that goes takes its clients with it (Handle Service Worker Client Unload), and nothing else: registrations are the browser's.
+//!
+//! Chrome's ServiceWorkerContextCore is in the browser process, which has a ServiceWorkerClient for each client, whose id it gives itself, and tells the
+//! renderer's container its controller (content/browser/service_worker/, third_party/blink/public/mojom/service_worker/service_worker_container.mojom);
+//! Firefox's ServiceWorkerManager is in the parent process, each client an actor (dom/serviceworkers/, dom/clients/manager/ClientManagerService.cpp). In
+//! WebKit the SWServer is in the networking process, and a web process registers its clients there under identifiers that it made (Source/WebCore/
+//! workers/service/server/SWServer.cpp registerServiceWorkerClient; Source/WebKit/WebProcess/Storage/WebSWClientConnection.cpp): the way taken here,
+//! for it costs a new document no turn to the browser and back.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const ipc = @import("ipc");
+const platform = @import("platform");
+const runtime = @import("runtime");
+const dom = @import("dom");
+const html = @import("html");
+const fetch = @import("fetch");
+const cookiestore = @import("cookiestore");
+const messages = @import("away_messages.zig");
+const manager_mod = @import("manager.zig");
+const registry_mod = @import("registry.zig");
+const run_mod = @import("run.zig");
+const ServiceWorkerProcesses = @import("away_host.zig").ServiceWorkerProcesses;
+const PortLink = dom.port_links.PortLink;
+const SharedWorkerRelay = html.shared_workers_away.SharedWorkerRelay;
+const Manager = manager_mod.Manager;
+const Endpoint = manager_mod.Endpoint;
+const Delivery = manager_mod.Delivery;
+const DeliveryTask = manager_mod.DeliveryTask;
+const WorkerInfo = manager_mod.WorkerInfo;
+const RegistrationInfo = manager_mod.RegistrationInfo;
+const WindowData = manager_mod.WindowData;
+const ReservedClient = manager_mod.ReservedClient;
+const Registry = registry_mod.Registry;
+const Number = messages.Number;
+const ClientId = messages.ClientId;
+const Controller = messages.Controller;
+const FromProcess = messages.FromProcess;
+const ToProcess = messages.ToProcess;
+const Question = messages.Question;
+const Answer = messages.Answer;
+
+const log = std.log.scoped(.service_worker);
+
+fn lock(mutex: *std.Io.Mutex) void {
+    std.Io.Threaded.mutexLockUncancelable(mutex);
+}
+
+fn unlock(mutex: *std.Io.Mutex) void {
+    std.Io.Threaded.mutexUnlock(mutex);
+}
+
+// ============================================================================
+// The process's end
+// ============================================================================
+
+/// The end of a page's process, or of a home: for its Manager, on whatever thread that is asked.
+pub const ServiceWorkerChannel = struct {
+    /// Thread-safe, and the memory of all that is handed on: the Manager's.
+    allocator: Allocator,
+    /// BORROWED: the process's, both.
+    channel: *ipc.Channel,
+    ports: *PortLink,
+    /// The Browser's, once it has one (`serve`). BORROWED: it is there as long as the channel runs.
+    manager: std.atomic.Value(?*Manager) = .init(null),
+    /// Whether any page could have a service worker: with no registration in the browser context no fetch is asked about.
+    has_registrations: std.atomic.Value(bool) = .init(false),
+    mutex: std.Io.Mutex = .init,
+    // -- Under `mutex` ---------------------------------------------------------
+    environments: std.AutoArrayHashMapUnmanaged(Number, *Here) = .empty,
+    last: Number = 0,
+
+    /// One of its environments.
+    const Here = struct {
+        client_id: ClientId,
+        /// BORROWED, until it is removed.
+        endpoint: *Endpoint,
+        /// OWNED, both. What controls it is as the browser last said it: its realm hears so in a task of its own.
+        storage_key: []u8,
+        controller: ?Controller = null,
+
+        fn destroy(self: *Here, allocator: Allocator) void {
+            allocator.free(self.storage_key);
+            if (self.controller) |*its| its.deinit(allocator);
+            allocator.destroy(self);
+        }
+    };
+
+    /// Before `channel` runs.
+    pub fn create(allocator: Allocator, ports: *PortLink, channel: *ipc.Channel) Allocator.Error!*ServiceWorkerChannel {
+        const self = try allocator.create(ServiceWorkerChannel);
+        self.* = .{ .allocator = allocator, .channel = channel, .ports = ports };
+        channel.listen(.service_workers, .{ .context = self, .heard = heard });
+        return self;
+    }
+
+    /// `channel` runs no more, and the Browser has ended.
+    pub fn destroy(self: *ServiceWorkerChannel) void {
+        for (self.environments.values()) |here| here.destroy(self.allocator);
+        self.environments.deinit(self.allocator);
+        self.allocator.destroy(self);
+    }
+
+    /// `manager`, the Browser's of this process, asks here from now on. Before there is a realm. (Its workers, in a home, have the Browser's cookies.)
+    pub fn serve(self: *ServiceWorkerChannel, manager: *Manager, scope: *runtime.BrowserScope) Allocator.Error!void {
+        manager.away = self;
+        manager.scope = scope;
+        manager.cookie_jar = try scope.of(cookiestore.CookieJar);
+        self.manager.store(manager, .release);
+    }
+
+    fn tell(self: *ServiceWorkerChannel, said: FromProcess) void {
+        // (Nobody hears it: the browser has gone, and this process ends.)
+        _ = self.channel.tell(.service_workers, FromProcess, said);
+    }
+
+    // ------------------------------------------------------------------
+    // The Manager's steps
+    // ------------------------------------------------------------------
+
+    fn newNumber(self: *ServiceWorkerChannel) Number {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        self.last += 1;
+        return self.last;
+    }
+
+    /// `Manager.addEnvironment`.
+    pub fn addEnvironment(self: *ServiceWorkerChannel, values: Registry.EnvironmentInit) Allocator.Error!u64 {
+        const storage_key = values.storage_key orelse values.origin;
+        const number = self.newNumber();
+        const here = try self.add(number, newClientId(), @ptrCast(@alignCast(values.endpoint.?)), storage_key, null);
+        self.tell(.{ .environment = .{
+            .number = number,
+            .client_id = here,
+            .kind = values.kind,
+            .origin = values.origin,
+            .storage_key = storage_key,
+            .creation_url = values.creation_url,
+            .secure_context = values.secure_context,
+            .frame_type = values.frame_type,
+            .service_worker = values.service_worker_id,
+            .created = null,
+        } });
+        return number;
+    }
+
+    /// It is there for what the browser says of it, before that hears of it. `controller` is taken where this succeeds. Its client id.
+    fn add(self: *ServiceWorkerChannel, number: Number, client_id: ClientId, endpoint: *Endpoint, storage_key: []const u8, controller: ?Controller) Allocator.Error!ClientId {
+        const here = try self.allocator.create(Here);
+        errdefer self.allocator.destroy(here);
+        here.* = .{ .client_id = client_id, .endpoint = endpoint, .storage_key = try self.allocator.dupe(u8, storage_key), .controller = controller };
+        errdefer self.allocator.free(here.storage_key);
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        try self.environments.putNoClobber(self.allocator, number, here);
+        return client_id;
+    }
+
+    fn newClientId() ClientId {
+        var bytes: [16]u8 = undefined;
+        platform.fillRandom(&bytes);
+        return registry_mod.uuidOf(bytes);
+    }
+
+    /// `Manager.removeEnvironment`.
+    pub fn removeEnvironment(self: *ServiceWorkerChannel, number: Number) void {
+        const here = here: {
+            lock(&self.mutex);
+            defer unlock(&self.mutex);
+            break :here (self.environments.fetchSwapRemove(number) orelse return).value;
+        };
+        here.destroy(self.allocator);
+        self.tell(.{ .left = number });
+    }
+
+    pub fn environmentCached(self: *ServiceWorkerChannel, number: Number, cached: bool) void {
+        self.tell(.{ .cached = .{ .environment = number, .cached = cached } });
+    }
+
+    pub fn environmentMadeContainer(self: *ServiceWorkerChannel, number: Number) void {
+        self.tell(.{ .made_container = number });
+    }
+
+    pub fn environmentFocused(self: *ServiceWorkerChannel, number: Number, at_ns: u64) void {
+        self.tell(.{ .focused = .{ .environment = number, .at_ns = at_ns } });
+    }
+
+    /// `Manager.endpointOfId`.
+    pub fn endpointOf(self: *ServiceWorkerChannel, number: Number) ?*Endpoint {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        const here = self.environments.get(number) orelse return null;
+        return here.endpoint;
+    }
+
+    /// `Manager.endpointOf`.
+    pub fn endpointOfRealm(self: *ServiceWorkerChannel, realm: *const anyopaque) ?*Endpoint {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        for (self.environments.values()) |here| if (here.endpoint.realm == realm) return here.endpoint;
+        return null;
+    }
+
+    pub fn clientIdOf(self: *ServiceWorkerChannel, number: Number) ?ClientId {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        const here = self.environments.get(number) orelse return null;
+        return here.client_id;
+    }
+
+    /// `Manager.deliverLater`: what this process found itself. Taken.
+    pub fn deliverLater(self: *ServiceWorkerChannel, manager: *Manager, number: Number, delivery: Delivery) void {
+        var owned = delivery;
+        const sink = sink: {
+            lock(&self.mutex);
+            defer unlock(&self.mutex);
+            const here = self.environments.get(number) orelse break :sink null;
+            break :sink here.endpoint.sink.?.retain();
+        } orelse return owned.deinit(self.allocator);
+        defer sink.release();
+        DeliveryTask.post(manager, number, sink, owned, .dom_manipulation, 0);
+    }
+
+    // -- Clients at their creation
+
+    /// `Manager.reserveClient`. The caller has set what it was given.
+    pub fn reserve(self: *ServiceWorkerChannel, reserved: *ReservedClient) void {
+        reserved.number = self.newNumber();
+        self.tell(.{ .reserve = .{
+            .number = reserved.number,
+            .kind = reserved.kind,
+            .creator = reserved.creator,
+            .inherited_worker = reserved.inherited_worker,
+            .nested_key = reserved.storage_key,
+            .top_level_key = reserved.top_level_storage_key,
+        } });
+    }
+
+    /// `Manager.releaseReserved`.
+    pub fn releaseReserved(self: *ServiceWorkerChannel, reserved: *const ReservedClient) void {
+        self.tell(.{ .unreserve = reserved.number });
+    }
+
+    /// `Manager.createClientControlled`: the client is there, controlled as this process has heard it, and the browser hears of it.
+    pub fn createClient(self: *ServiceWorkerChannel, values: Manager.ClientValues) Allocator.Error!Manager.CreatedClient {
+        const storage_key = values.storage_key orelse values.origin;
+        const number = self.newNumber();
+        const begins: ?Controller = try self.controllerAtCreation(&values, storage_key);
+        const shown: ?WorkerInfo = if (begins) |*its| shown: {
+            errdefer {
+                var unused = its.*;
+                unused.deinit(self.allocator);
+            }
+            break :shown (try its.clone(self.allocator)).worker;
+        } else null;
+        errdefer if (shown) |its| {
+            var unused = its;
+            unused.deinit(self.allocator);
+        };
+        const client_id = client_id: {
+            errdefer if (begins) |its| {
+                var unused = its;
+                unused.deinit(self.allocator);
+            };
+            break :client_id try self.add(number, newClientId(), values.endpoint, storage_key, begins);
+        };
+        self.tell(.{ .environment = .{
+            .number = number,
+            .client_id = client_id,
+            .kind = values.kind,
+            .origin = values.origin,
+            .storage_key = storage_key,
+            .creation_url = values.creation_url,
+            .secure_context = values.secure_context,
+            .frame_type = values.frame_type,
+            .service_worker = 0,
+            .created = .{
+                .reserved = if (values.reserved) |reserved| reserved.number else 0,
+                .creator = values.creator,
+                .navigable = values.navigable,
+                .controller = if (shown) |its| its.id else 0,
+            },
+        } });
+        return .{ .id = number, .controller = shown };
+    }
+
+    /// What `Manager.createClientControlled` finds for a client that no fetch went through HTTP for: its creator's, or the worker's owner's. OWNED.
+    fn controllerAtCreation(self: *ServiceWorkerChannel, values: *const Manager.ClientValues, storage_key: []const u8) Allocator.Error!?Controller {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        const from: Number, const worker: u64 = if (values.reserved) |reserved| .{ reserved.creator, reserved.inherited_worker } else .{ values.creator, 0 };
+        if (values.reserved != null and worker == 0) return null;
+        const creator = self.environments.get(from) orelse return null;
+        const controller = &(creator.controller orelse return null);
+        if (values.reserved == null and !std.mem.eql(u8, creator.storage_key, storage_key)) return null;
+        if (worker != 0 and controller.worker.id != worker) return null;
+        return try controller.clone(self.allocator);
+    }
+
+    /// `Manager.controllerOfSameOrigin`.
+    pub fn controllerOfSameOrigin(self: *ServiceWorkerChannel, number: Number, origin: []const u8) u64 {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        const here = self.environments.get(number) orelse return 0;
+        if (!std.mem.eql(u8, registry_mod.storageKeyOrigin(here.storage_key), origin)) return 0;
+        return if (here.controller) |*its| its.worker.id else 0;
+    }
+
+    /// `Manager.navigatedToOpaque`.
+    pub fn navigatedToOpaque(self: *ServiceWorkerChannel, navigable: usize) void {
+        self.tell(.{ .opaque_document = navigable });
+    }
+
+    // -- What members ask
+
+    /// `Manager.schedule`: a register or an unregister job. Its fetch client is taken.
+    pub fn schedule(self: *ServiceWorkerChannel, values: Registry.JobInit) Allocator.Error!void {
+        const client = values.client.?;
+        try self.sayJob(client.environment, client.promise, client.fetch_client, values.referrer, switch (values.job_type) {
+            .register => .{ .register = .{ .scope_url = values.scope_url, .script_url = values.script_url, .worker_type = values.worker_type, .update_via_cache = values.update_via_cache } },
+            .unregister => .{ .unregister = .{ .scope_url = values.scope_url } },
+            // (`update`; a soft update has no client.)
+            .update => @import("invariant").fail(@src(), "an update names its registration"),
+        });
+    }
+
+    /// `Manager.update`.
+    pub fn update(self: *ServiceWorkerChannel, number: Number, registration: u64, promise: u64, fetch_client: ?*anyopaque, referrer: []const u8) Allocator.Error!void {
+        try self.sayJob(number, promise, fetch_client, referrer, .{ .update = registration });
+    }
+
+    fn sayJob(self: *ServiceWorkerChannel, number: Number, promise: u64, fetch_client: ?*anyopaque, referrer: ?[]const u8, what: @FieldType(messages.NewJob, "what")) Allocator.Error!void {
+        const client: ?*run_mod.FetchClient = if (fetch_client) |its| @ptrCast(@alignCast(its)) else null;
+        defer if (client) |its| its.destroy();
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        self.tell(.{ .job = .{
+            .environment = number,
+            .promise = promise,
+            .what = what,
+            .client = if (client) |its| try .of(arena.allocator(), its) else null,
+            .referrer = referrer,
+        } });
+    }
+
+    pub fn getRegistration(self: *ServiceWorkerChannel, number: Number, url: []const u8, promise: u64) void {
+        self.tell(.{ .get_registration = .{ .environment = number, .promise = promise, .url = url } });
+    }
+
+    pub fn getRegistrations(self: *ServiceWorkerChannel, number: Number, promise: u64) void {
+        self.tell(.{ .get_registrations = .{ .environment = number, .promise = promise } });
+    }
+
+    pub fn getReady(self: *ServiceWorkerChannel, number: Number) void {
+        self.tell(.{ .get_ready = number });
+    }
+
+    pub fn navigationPreload(self: *ServiceWorkerChannel, number: Number, registration: u64, op: Manager.PreloadOp, promise: u64) void {
+        self.tell(.{ .navigation_preload = .{ .environment = number, .promise = promise, .registration = registration, .op = op } });
+    }
+
+    /// `Manager.windowDataFound`. Taken.
+    pub fn windowDataFound(self: *ServiceWorkerChannel, query: u64, slot: usize, data: ?WindowData) void {
+        self.tell(.{ .window_data = .{ .query = query, .slot = slot, .data = data } });
+        var said = data;
+        if (said) |*its| its.deinit(self.allocator);
+    }
+
+    pub fn navigateEnded(self: *ServiceWorkerChannel, id: u64) void {
+        self.tell(.{ .navigate_ended = id });
+    }
+
+    // -- A service worker's thread, in a home
+
+    /// `Manager.report`. Taken.
+    pub fn report(self: *ServiceWorkerChannel, from: Manager.Report) void {
+        var owned = from;
+        if (ipc.wire.partOf(messages.Reported, owned)) |said| return self.tell(.{ .report = said });
+        switch (owned) {
+            .skip_waiting => |its| self.tell(.{ .skip_waiting = .{ .environment = its.environment, .promise = its.promise } }),
+            .claim => |its| self.tell(.{ .claim = .{ .environment = its.environment, .promise = its.promise } }),
+            .window_data_missing => |its| self.windowDataFound(its.query, its.slot, null),
+            else => {
+                log.warn("a {s} is not said to the browser's process", .{@tagName(owned)});
+                owned.deinit();
+            },
+        }
+    }
+
+    pub fn workerEnded(self: *ServiceWorkerChannel, worker: u64) void {
+        self.tell(.{ .ended = worker });
+    }
+
+    /// `Manager.addImportedScript` and `addModuleScript`. Taken.
+    pub fn addScript(self: *ServiceWorkerChannel, worker: u64, resource: registry_mod.Resource, imported: ?struct { checked_network: bool }) void {
+        self.tell(if (imported) |its|
+            .{ .imported = .{ .worker = worker, .resource = resource, .checked_network = its.checked_network } }
+        else
+            .{ .module_script = .{ .worker = worker, .resource = resource } });
+        var said = resource;
+        said.deinit(self.allocator);
+    }
+
+    pub fn setDevToolsAttached(self: *ServiceWorkerChannel, worker: u64, attached: bool) void {
+        self.tell(.{ .devtools_attached = .{ .worker = worker, .attached = attached } });
+    }
+
+    // -- Asked, and waited for
+
+    /// Null: the browser has gone, and this process ends.
+    fn ask(self: *ServiceWorkerChannel, question: Question) Allocator.Error!?Answer {
+        var writer: ipc.wire.Writer = .init(self.allocator);
+        defer writer.deinit();
+        try writer.put(Question, question);
+        const bytes = self.channel.call(.service_workers, writer.bytes.items, self.allocator) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.Gone, error.Refused => null,
+        };
+        defer self.allocator.free(bytes);
+        return ipc.wire.decodeOwned(bytes, self.allocator, Answer) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.Malformed => null,
+        };
+    }
+
+    /// `Manager.workerInfo`. OWNED (`allocator`).
+    pub fn workerInfo(self: *ServiceWorkerChannel, worker: u64) Allocator.Error!?WorkerInfo {
+        return if (try self.ask(.{ .worker = worker })) |answer| answer.worker else null;
+    }
+
+    /// `Manager.registrationOfWorker`. OWNED (`allocator`).
+    pub fn registrationOfWorker(self: *ServiceWorkerChannel, worker: u64) Allocator.Error!?RegistrationInfo {
+        return if (try self.ask(.{ .registration_of_worker = worker })) |answer| answer.registration else null;
+    }
+
+    pub fn workerHandlesFetch(self: *ServiceWorkerChannel, worker: u64) bool {
+        const answer = self.ask(.{ .handles_fetch = worker }) catch null;
+        return if (answer) |its| its.yes else false;
+    }
+
+    pub fn importStep(self: *ServiceWorkerChannel, worker: u64, url: []const u8) Allocator.Error!Registry.ImportStep {
+        return if (try self.ask(.{ .import = .{ .worker = worker, .url = url } })) |answer| answer.import else .network_error;
+    }
+
+    pub fn registrationCount(self: *ServiceWorkerChannel) usize {
+        const answer = self.ask(.registrations) catch null;
+        return if (answer) |its| its.count else 0;
+    }
+
+    // ------------------------------------------------------------------
+    // Hearing: the channel's thread
+    // ------------------------------------------------------------------
+
+    fn heard(context: *anyopaque, _: *ipc.Channel, message: ipc.Message) ipc.wire.Error!void {
+        const self: *ServiceWorkerChannel = @ptrCast(@alignCast(context));
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        const said = try ipc.wire.decode(message.bytes, arena.allocator(), ToProcess);
+        if (said == .has_registrations) return self.has_registrations.store(said.has_registrations, .release);
+        // (Nothing else comes before there is a page, or a worker is asked for: the Browser is there.)
+        const manager = self.manager.load(.acquire) orelse return error.Malformed;
+        switch (said) {
+            .has_registrations => {},
+            .hand => |its| {
+                const what = try ipc.wire.cloneOwned(self.allocator, messages.Handed, its.what);
+                self.hear(manager, its.environment, ipc.wire.wholeOf(Delivery, what));
+            },
+            .controller => |its| {
+                const known: ?Controller = if (its.controller) |*controller| try controller.clone(self.allocator) else null;
+                self.controlled(manager, its.environment, known);
+            },
+            .window_data => |its| {
+                const sink = sink: {
+                    lock(&self.mutex);
+                    defer unlock(&self.mutex);
+                    const here = self.environments.get(its.environment) orelse break :sink null;
+                    break :sink here.endpoint.sink.?.retain();
+                } orelse return self.windowDataFound(its.query, its.slot, null);
+                defer sink.release();
+                try manager_mod.WindowDataTask.post(manager, its.environment, sink, its.query, its.slot);
+            },
+            .start => |*start| try manager.startHere(start),
+            .terminate => |worker| manager.terminateHere(worker),
+            .lifecycle => |its| manager.dispatchHere(its.worker, its.event, its.op),
+        }
+    }
+
+    /// `delivery`, taken, is a task of the environment's realm.
+    fn hear(self: *ServiceWorkerChannel, manager: *Manager, number: Number, delivery: Delivery) void {
+        var owned = delivery;
+        lock(&self.mutex);
+        const here = self.environments.get(number) orelse {
+            unlock(&self.mutex);
+            return owned.deinit(self.allocator);
+        };
+        if (owned == .worker_state) if (here.controller) |*its| {
+            if (its.worker.id == owned.worker_state.worker) its.worker.state = owned.worker_state.state;
+        };
+        const sink = here.endpoint.sink.?.retain();
+        unlock(&self.mutex);
+        defer sink.release();
+        DeliveryTask.post(manager, number, sink, owned, owned.taskSource(), owned.heldBytes());
+    }
+
+    /// `controller`, taken, controls the client from now on; null: none does.
+    fn controlled(self: *ServiceWorkerChannel, manager: *Manager, number: Number, controller: ?Controller) void {
+        var now = controller;
+        const shown: ?WorkerInfo = if (now) |*its| (its.clone(self.allocator) catch {
+            its.deinit(self.allocator);
+            return self.channel.close();
+        }).worker else null;
+        var was: ?Controller = null;
+        {
+            lock(&self.mutex);
+            defer unlock(&self.mutex);
+            if (self.environments.get(number)) |here| {
+                was = here.controller;
+                here.controller = now;
+                now = null;
+            }
+        }
+        if (was) |*its| its.deinit(self.allocator);
+        if (now) |*its| its.deinit(self.allocator);
+        self.hear(manager, number, .{ .controller_change = shown });
+    }
+};
+
+// ============================================================================
+// The browser's end
+// ============================================================================
+
+/// The browser's end for one process: on the thread that reads its channel, but where it says so.
+pub const ServiceWorkerRelay = struct {
+    /// Thread-safe.
+    allocator: Allocator,
+    /// BORROWED: the browser context's, both, there after every relay.
+    manager: *Manager,
+    processes: *ServiceWorkerProcesses,
+    /// The process's. BORROWED: there as long as its channel runs, and this.
+    shared: *SharedWorkerRelay,
+    ports: *PortLink,
+    channel: *ipc.Channel,
+    /// The process's environments, by its own numbers for them. (Its realms and its reserved clients have their numbers from one count.)
+    environments: std.AutoArrayHashMapUnmanaged(Number, *There) = .empty,
+    reserved: std.AutoArrayHashMapUnmanaged(Number, *ReservedClient) = .empty,
+
+    /// An environment whose realm is in the process: what the registry's has for its endpoint.
+    const There = struct {
+        endpoint: Endpoint,
+        relay: *ServiceWorkerRelay,
+        number: Number,
+        /// The registry's.
+        id: u64 = 0,
+        /// OWNED, both.
+        origin: []u8,
+        storage_key: []u8,
+
+        fn destroy(self: *There, allocator: Allocator) void {
+            allocator.free(self.origin);
+            allocator.free(self.storage_key);
+            allocator.destroy(self);
+        }
+
+        /// (`Endpoint.Elsewhere`: any thread, the Manager's lock held.)
+        fn deliver(context: *anyopaque, delivery: *Delivery) void {
+            const self: *There = @ptrCast(@alignCast(context));
+            if (ipc.wire.partOf(messages.Handed, delivery.*)) |what| return self.relay.tell(.{ .hand = .{ .environment = self.number, .what = what } });
+            switch (delivery.*) {
+                .controller_change => |info| self.relay.tell(.{ .controller = .{ .environment = self.number, .controller = if (info) |its| self.relay.manager.controllerFacts(its) else null } }),
+                else => log.warn("a {s} is not said to a page's process", .{@tagName(delivery.*)}),
+            }
+        }
+
+        fn askWindowData(context: *anyopaque, query: u64, slot: usize) void {
+            const self: *There = @ptrCast(@alignCast(context));
+            self.relay.tell(.{ .window_data = .{ .environment = self.number, .query = query, .slot = slot } });
+        }
+    };
+
+    /// Before `channel` runs.
+    pub fn create(allocator: Allocator, manager: *Manager, processes: *ServiceWorkerProcesses, shared: *SharedWorkerRelay, ports: *PortLink, channel: *ipc.Channel) Allocator.Error!*ServiceWorkerRelay {
+        const self = try allocator.create(ServiceWorkerRelay);
+        errdefer allocator.destroy(self);
+        self.* = .{ .allocator = allocator, .manager = manager, .processes = processes, .shared = shared, .ports = ports, .channel = channel };
+        channel.listen(.service_workers, .{ .context = self, .heard = heard });
+        try processes.add(manager, self);
+        return self;
+    }
+
+    /// Its process has gone: its clients with it.
+    pub fn destroy(self: *ServiceWorkerRelay) void {
+        self.processes.remove(self);
+        for (self.environments.values()) |there| {
+            self.manager.removeEnvironment(there.id);
+            self.manager.windowDataLost(there.id);
+            there.destroy(self.allocator);
+        }
+        self.environments.deinit(self.allocator);
+        for (self.reserved.values()) |reserved| self.manager.releaseReserved(reserved);
+        self.reserved.deinit(self.allocator);
+        self.allocator.destroy(self);
+    }
+
+    /// The process's number among those of the browser context.
+    pub fn processNumber(self: *const ServiceWorkerRelay) u64 {
+        return self.shared.number;
+    }
+
+    /// Any thread.
+    pub fn tell(self: *ServiceWorkerRelay, said: ToProcess) void {
+        _ = self.channel.tell(.service_workers, ToProcess, said);
+    }
+
+    fn strange(what: []const u8) error{Malformed} {
+        log.warn("a page's process speaks of {s}", .{what});
+        return error.Malformed;
+    }
+
+    fn there_(self: *ServiceWorkerRelay, number: Number) error{Malformed}!*There {
+        return self.environments.get(number) orelse strange("an environment that it has not");
+    }
+
+    /// `worker` runs in this process, which is its home.
+    fn checkRunsHere(self: *ServiceWorkerRelay, worker: u64) error{Malformed}!void {
+        if (!self.processes.runsIn(worker, self.processNumber())) return strange("a service worker that it does not run");
+    }
+
+    /// The service worker whose global the environment is.
+    fn workerOf(self: *ServiceWorkerRelay, number: Number) error{Malformed}!struct { there: *There, worker: u64 } {
+        const there = try self.there_(number);
+        const worker = self.manager.workerOfEnvironment(there.id) orelse return strange("a service worker that an environment is not");
+        return .{ .there = there, .worker = worker };
+    }
+
+    fn heard(context: *anyopaque, channel: *ipc.Channel, message: ipc.Message) ipc.wire.Error!void {
+        const self: *ServiceWorkerRelay = @ptrCast(@alignCast(context));
+        var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        if (message.call) |call| return self.answer(channel, call, try ipc.wire.decode(message.bytes, arena, Question));
+        const manager = self.manager;
+        switch (try ipc.wire.decode(message.bytes, arena, FromProcess)) {
+            .environment => |*its| try self.addEnvironment(its),
+            .left => |number| {
+                const there = (self.environments.fetchSwapRemove(number) orelse return strange("an environment that it has not")).value;
+                manager.removeEnvironment(there.id);
+                there.destroy(self.allocator);
+            },
+            .cached => |its| manager.environmentCached((try self.there_(its.environment)).id, its.cached),
+            .made_container => |number| manager.environmentMadeContainer((try self.there_(number)).id),
+            .focused => |its| manager.environmentFocused((try self.there_(its.environment)).id, its.at_ns),
+            .reserve => |*its| try self.reserve(its),
+            .unreserve => |number| manager.releaseReserved((self.reserved.fetchSwapRemove(number) orelse return strange("a reserved client that it has not")).value),
+            .opaque_document => |navigable| manager.navigatedToOpaque(self.navigableOf(navigable)),
+
+            .job => |*its| try self.job(its),
+            .get_registration => |its| try manager.getRegistration((try self.there_(its.environment)).id, its.url, its.promise),
+            .get_registrations => |its| try manager.getRegistrations((try self.there_(its.environment)).id, its.promise),
+            .get_ready => |number| try manager.getReady((try self.there_(number)).id),
+            .navigation_preload => |its| manager.navigationPreload((try self.there_(its.environment)).id, its.registration, its.op, its.promise),
+
+            .window_data => |its| {
+                const data: ?WindowData = if (its.data) |*data| try data.clone(manager.allocator) else null;
+                manager.windowDataFound(its.query, its.slot, data);
+            },
+            .navigate_ended => |id| manager.navigateEnded(id),
+
+            .report => |said| {
+                try self.checkReport(said);
+                manager.report(ipc.wire.wholeOf(Manager.Report, said));
+            },
+            .ended => |worker| {
+                try self.checkRunsHere(worker);
+                manager.report(.{ .ended = worker });
+            },
+            .skip_waiting => |its| {
+                const by = try self.workerOf(its.environment);
+                manager.report(.{ .skip_waiting = .{ .worker = by.worker, .environment = by.there.id, .promise = its.promise } });
+            },
+            .claim => |its| {
+                const by = try self.workerOf(its.environment);
+                manager.report(.{ .claim = .{ .worker = by.worker, .environment = by.there.id, .promise = its.promise } });
+            },
+            .imported => |*its| {
+                try self.checkRunsHere(its.worker);
+                try manager.addImportedScript(its.worker, try its.resource.clone(manager.allocator), its.checked_network);
+            },
+            .module_script => |*its| {
+                try self.checkRunsHere(its.worker);
+                try manager.addModuleScript(its.worker, try its.resource.clone(manager.allocator));
+            },
+            .devtools_attached => |its| {
+                try self.checkRunsHere(its.worker);
+                manager.setDevToolsAttached(its.worker, its.attached);
+            },
+        }
+    }
+
+    fn checkReport(self: *ServiceWorkerRelay, said: messages.Reported) error{Malformed}!void {
+        switch (said) {
+            .evaluated => |its| try self.checkRunsHere(its.worker),
+            .extended_events => |its| try self.checkRunsHere(its.worker),
+            .lifecycle_done => |its| try self.checkRunsHere(self.manager.workerOfOp(its.op) orelse return),
+            // (Of a run that is over, perhaps: the generation says so.)
+            .message_done, .fetch_done, .functional_done, .soft_update => {},
+        }
+    }
+
+    /// A browsing context of the process, which are this many bits apart from another's.
+    fn navigableOf(self: *const ServiceWorkerRelay, navigable: usize) registry_mod.Navigable {
+        return if (navigable == 0) .none else .{ .process = self.processNumber(), .place = navigable };
+    }
+
+    fn addEnvironment(self: *ServiceWorkerRelay, new: *const messages.NewEnvironment) ipc.wire.Error!void {
+        const allocator = self.allocator;
+        const manager = self.manager;
+        if (new.number == 0 or self.environments.contains(new.number)) return strange("an environment twice");
+        if ((new.kind == .service_worker) != (new.service_worker != 0)) return strange("a service worker's environment that is none");
+        if (new.service_worker != 0) try self.checkRunsHere(new.service_worker);
+        try self.environments.ensureUnusedCapacity(allocator, 1);
+        const origin = try allocator.dupe(u8, new.origin);
+        errdefer allocator.free(origin);
+        const storage_key = try allocator.dupe(u8, new.storage_key);
+        errdefer allocator.free(storage_key);
+        const there = try allocator.create(There);
+        errdefer allocator.destroy(there);
+        there.* = .{ .endpoint = undefined, .relay = self, .number = new.number, .origin = origin, .storage_key = storage_key };
+        there.endpoint = .ofElsewhere(.{ .context = there, .deliver = There.deliver, .ask_window_data = There.askWindowData });
+        const created = new.created orelse {
+            there.id = try manager.addEnvironment(.{
+                .kind = new.kind,
+                .origin = origin,
+                .storage_key = storage_key,
+                .creation_url = new.creation_url,
+                .secure_context = new.secure_context,
+                .frame_type = new.frame_type,
+                .service_worker_id = new.service_worker,
+                .client_id = new.client_id,
+                .endpoint = &there.endpoint,
+            });
+            self.environments.putAssumeCapacityNoClobber(new.number, there);
+            return;
+        };
+        if (!new.kind.isClient()) return strange("a service worker that is a client");
+        const reserved: ?*ReservedClient = if (created.reserved == 0) null else (self.reserved.fetchSwapRemove(created.reserved) orelse return strange("a reserved client that it has not")).value;
+        const creator: u64 = if (created.creator == 0) 0 else if (self.environments.get(created.creator)) |its| its.id else 0;
+        var client = try manager.createClientControlled(.{
+            .kind = new.kind,
+            .origin = origin,
+            .storage_key = storage_key,
+            .creation_url = new.creation_url,
+            .secure_context = new.secure_context,
+            .frame_type = new.frame_type,
+            .endpoint = &there.endpoint,
+            .reserved = reserved,
+            .creator = creator,
+            .navigable = self.navigableOf(created.navigable),
+            .elsewhere = .{ .client_id = new.client_id, .controller = created.controller },
+        });
+        if (client.controller) |*its| its.deinit(manager.allocator);
+        there.id = client.id;
+        self.environments.putAssumeCapacityNoClobber(new.number, there);
+    }
+
+    fn reserve(self: *ServiceWorkerRelay, new: *const messages.NewReserved) ipc.wire.Error!void {
+        if (new.number == 0 or self.reserved.contains(new.number)) return strange("a reserved client twice");
+        if (!new.kind.isClient()) return strange("a reserved client that is a service worker");
+        try self.reserved.ensureUnusedCapacity(self.allocator, 1);
+        const creator: u64 = if (new.creator == 0) 0 else if (self.environments.get(new.creator)) |its| its.id else 0;
+        const reserved = self.manager.reserveClient(new.kind, creator, new.inherited_worker, .{ .nested = new.nested_key, .top_level = new.top_level_key }) orelse return error.OutOfMemory;
+        self.reserved.putAssumeCapacityNoClobber(new.number, reserved);
+    }
+
+    fn job(self: *ServiceWorkerRelay, new: *const messages.NewJob) ipc.wire.Error!void {
+        const there = try self.there_(new.environment);
+        const manager = self.manager;
+        const client: ?*anyopaque = if (new.client) |*its| try self.fetchClient(its) else null;
+        const its: Registry.JobInit = switch (new.what) {
+            .register => |what| .{
+                .job_type = .register,
+                .storage_key = there.storage_key,
+                .scope_url = what.scope_url,
+                .script_url = what.script_url,
+                .worker_type = what.worker_type,
+                .update_via_cache = what.update_via_cache,
+                .client = .{ .environment = there.id, .promise = new.promise, .fetch_client = client },
+                .referrer = new.referrer,
+                .origin = there.origin,
+            },
+            .unregister => |what| .{
+                .job_type = .unregister,
+                .storage_key = there.storage_key,
+                .scope_url = what.scope_url,
+                .client = .{ .environment = there.id, .promise = new.promise, .fetch_client = client },
+                .referrer = new.referrer,
+            },
+            .update => |registration| {
+                if (try manager.update(there.id, registration, new.promise, client, new.referrer orelse "")) |why| {
+                    manager.deliverLater(there.id, .{ .reject = .{ .promise = new.promise, .why = why } });
+                }
+                return;
+            },
+        };
+        try manager.schedule(its);
+    }
+
+    /// OWNED by the job. Its cookies and its network are the browser context's.
+    fn fetchClient(self: *ServiceWorkerRelay, said: *const messages.FetchClient) Allocator.Error!*run_mod.FetchClient {
+        const scope = self.manager.scope.?;
+        var policies: ?fetch.internal.PolicyContainer = if (said.policies) |*its| try its.make(self.allocator) else null;
+        defer if (policies) |*its| its.deinit();
+        const client: fetch.internal.RequestClient = .{
+            .origin = said.origin,
+            .policy_container = if (policies) |*its| its else null,
+            .cookie_jar = try scope.of(cookiestore.CookieJar),
+            .network = try scope.of(fetch.network.NetworkContext),
+            .has_cross_site_ancestor = said.has_cross_site_ancestor,
+            .reach = .{ .local = said.reach.local, .loopback = said.reach.loopback, .named = said.reach.named },
+        };
+        return run_mod.FetchClient.create(self.manager.allocator, &client);
+    }
+
+    fn answer(self: *ServiceWorkerRelay, channel: *ipc.Channel, call: ipc.CallId, question: Question) ipc.wire.Error!void {
+        const manager = self.manager;
+        const allocator = manager.allocator;
+        switch (question) {
+            .worker => |worker| {
+                try self.checkRunsHere(worker);
+                var info = try manager.workerInfo(allocator, worker);
+                defer if (info) |*its| its.deinit(allocator);
+                channel.answerWith(.service_workers, call, Answer, .{ .worker = info });
+            },
+            .registration_of_worker => |worker| {
+                try self.checkRunsHere(worker);
+                var info = try manager.registrationOfWorker(allocator, worker);
+                defer if (info) |*its| its.deinit(allocator);
+                channel.answerWith(.service_workers, call, Answer, .{ .registration = info });
+            },
+            .handles_fetch => |worker| {
+                try self.checkRunsHere(worker);
+                channel.answerWith(.service_workers, call, Answer, .{ .yes = manager.workerHandlesFetch(worker) });
+            },
+            .import => |its| {
+                try self.checkRunsHere(its.worker);
+                var step = try manager.importStep(its.worker, its.url);
+                defer if (step == .stored) step.stored.deinit(allocator);
+                // (A script that no message has room for.)
+                if (step == .stored and step.stored.body.len > ipc.max_frame / 2) return channel.answerWith(.service_workers, call, Answer, .{ .import = .network_error });
+                channel.answerWith(.service_workers, call, Answer, .{ .import = step });
+            },
+            .registrations => channel.answerWith(.service_workers, call, Answer, .{ .count = manager.registrationCount() }),
+        }
+    }
+};

@@ -1,0 +1,222 @@
+//! What the process of a page, or of a site's workers, and the browser's say to each other of service workers (GitHub #691), as plain data. away.zig
+//! says how it goes.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const ipc = @import("ipc");
+const fetch = @import("fetch");
+const registry_mod = @import("registry.zig");
+const manager_mod = @import("manager.zig");
+const run_mod = @import("run.zig");
+const Manager = manager_mod.Manager;
+const Delivery = manager_mod.Delivery;
+const WorkerInfo = manager_mod.WorkerInfo;
+const RegistrationInfo = manager_mod.RegistrationInfo;
+const WindowData = manager_mod.WindowData;
+const WirePolicyContainer = fetch.internal.WirePolicyContainer;
+const AddressReach = fetch.network.address_space.Reach;
+
+/// A process's own number for one of its environments, or of its reserved clients: never the same twice, and never 0.
+pub const Number = u64;
+
+/// A client's id (a UUID).
+pub const ClientId = [36]u8;
+
+/// The service worker that controls a client, with what the client's process decides a fetch by (Handle Fetch steps 10 to 12).
+pub const Controller = struct {
+    worker: WorkerInfo,
+    /// It has a listener for fetch events.
+    handles_fetch: bool,
+    /// When its registration is stale, in ms since the epoch; null: it was never looked at.
+    stale_at_ms: ?i64,
+
+    pub fn clone(self: *const Controller, allocator: Allocator) Allocator.Error!Controller {
+        var copy = self.*;
+        copy.worker.script_url = try allocator.dupe(u8, self.worker.script_url);
+        return copy;
+    }
+
+    pub fn deinit(self: *Controller, allocator: Allocator) void {
+        self.worker.deinit(allocator);
+    }
+};
+
+/// What is handed to a realm, but for what has a message of its own: a client's new controller, a service worker's message.
+pub const Handed = ipc.wire.Part(Delivery, &.{ "controller_change", "client_message", "run_held" });
+
+/// What a service worker's thread reports, but for what has a message of its own.
+pub const Reported = ipc.wire.Part(Manager.Report, &.{ "skip_waiting", "claim", "post_message", "window_data_missing", "fetch", "add_routes", "cookie_change", "cookie_subscriptions", "ended" });
+
+/// A realm that is an environment from now on (`Manager.addEnvironment`).
+pub const NewEnvironment = struct {
+    number: Number,
+    client_id: ClientId,
+    kind: registry_mod.EnvironmentKind,
+    origin: []const u8,
+    storage_key: []const u8,
+    creation_url: []const u8,
+    secure_context: bool,
+    frame_type: registry_mod.FrameType,
+    /// The service worker whose global it is; 0: none.
+    service_worker: u64,
+    /// It is a client from its creation (`Manager.createClientControlled`).
+    created: ?struct {
+        /// The client that was reserved for the fetch of its document or script; 0: none.
+        reserved: Number,
+        /// A window's creator; 0: none.
+        creator: Number,
+        navigable: usize,
+        /// The service worker that it began with; 0: none.
+        controller: u64,
+    },
+};
+
+/// A client reserved for the fetch of its document or script (`Manager.reserveClient`).
+pub const NewReserved = struct {
+    number: Number,
+    kind: registry_mod.EnvironmentKind,
+    creator: Number,
+    inherited_worker: u64,
+    nested_key: ?[]const u8,
+    top_level_key: ?[]const u8,
+};
+
+/// What a job's fetch reads of the client that asks for it (run.zig FetchClient); its cookies and its network are the browser's process's own.
+pub const FetchClient = struct {
+    origin: ?[]const u8,
+    policies: ?WirePolicyContainer,
+    has_cross_site_ancestor: bool,
+    reach: struct { local: bool, loopback: bool, named: @FieldType(AddressReach, "named") },
+
+    /// The arena's, and borrowed of `client`.
+    pub fn of(arena: Allocator, client: *const run_mod.FetchClient) Allocator.Error!FetchClient {
+        return .{
+            .origin = client.origin,
+            .policies = if (client.policy_container) |*container| try .of(arena, container) else null,
+            .has_cross_site_ancestor = client.has_cross_site_ancestor,
+            .reach = .{ .local = client.reach.local, .loopback = client.reach.loopback, .named = client.reach.named },
+        };
+    }
+};
+
+/// Create Job, for a client that waits for `promise` (`Manager.schedule`, `Manager.update`).
+pub const NewJob = struct {
+    environment: Number,
+    promise: u64,
+    what: union(enum) {
+        register: struct { scope_url: []const u8, script_url: []const u8, worker_type: registry_mod.WorkerType, update_via_cache: registry_mod.UpdateViaCache },
+        /// The registration.
+        update: u64,
+        unregister: struct { scope_url: []const u8 },
+    },
+    client: ?FetchClient,
+    referrer: ?[]const u8,
+};
+
+/// What a home starts a service worker with (manager.zig WorkerStart).
+pub const Start = struct {
+    worker: u64,
+    registration: u64,
+    script_url: []const u8,
+    scope_url: []const u8,
+    storage_key: []const u8,
+    worker_type: registry_mod.WorkerType,
+    source: []const u8,
+    source_type: []const u8,
+    script_is_new: bool,
+    policy: ?WirePolicyContainer,
+    force_bypass_cache: bool,
+
+    /// The arena's, and borrowed of `values`.
+    pub fn of(arena: Allocator, values: *const manager_mod.WorkerStart) Allocator.Error!Start {
+        const policy: ?*run_mod.PolicyBox = if (values.policy) |its| @ptrCast(@alignCast(its)) else null;
+        return .{
+            .worker = values.worker_id,
+            .registration = values.registration_id,
+            .script_url = values.script_url,
+            .scope_url = values.scope_url,
+            .storage_key = values.storage_key,
+            .worker_type = values.worker_type,
+            .source = values.source,
+            .source_type = values.source_type,
+            .script_is_new = values.script_is_new,
+            .policy = if (policy) |box| try .of(arena, &box.container) else null,
+            .force_bypass_cache = values.force_bypass_cache,
+        };
+    }
+};
+
+/// What a process says.
+pub const FromProcess = union(enum) {
+    environment: NewEnvironment,
+    /// It has ended.
+    left: Number,
+    /// Its page is in the back/forward cache, or is shown again.
+    cached: struct { environment: Number, cached: bool },
+    made_container: Number,
+    focused: struct { environment: Number, at_ns: u64 },
+    reserve: NewReserved,
+    /// No realm takes the reserved client.
+    unreserve: Number,
+    /// A browsing context has a new document whose opaque origin makes no client of it.
+    opaque_document: usize,
+
+    job: NewJob,
+    get_registration: struct { environment: Number, promise: u64, url: []const u8 },
+    get_registrations: struct { environment: Number, promise: u64 },
+    get_ready: Number,
+    navigation_preload: struct { environment: Number, promise: u64, registration: u64, op: Manager.PreloadOp },
+
+    /// The answer to `ToProcess.window_data`; null: the client is not enumerable.
+    window_data: struct { query: u64, slot: usize, data: ?WindowData },
+    /// (`Manager.navigateEnded`.)
+    navigate_ended: u64,
+
+    // -- A home's -------------------------------------------------------------
+    report: Reported,
+    /// The service worker's thread has ended.
+    ended: u64,
+    /// skipWaiting() and clients.claim() in the service worker whose global `environment` is.
+    skip_waiting: struct { environment: Number, promise: u64 },
+    claim: struct { environment: Number, promise: u64 },
+    imported: struct { worker: u64, resource: registry_mod.Resource, checked_network: bool },
+    module_script: struct { worker: u64, resource: registry_mod.Resource },
+    devtools_attached: struct { worker: u64, attached: bool },
+};
+
+/// What the browser says.
+pub const ToProcess = union(enum) {
+    /// Whether the browser context has any registration. (Which sites have one is no page's to know.)
+    has_registrations: bool,
+    /// Hand it to the realm.
+    hand: struct { environment: Number, what: Handed },
+    /// The client's active service worker is this one now, and its realm hears so.
+    controller: struct { environment: Number, controller: ?Controller },
+    /// A window client's data are wanted.
+    window_data: struct { environment: Number, query: u64, slot: usize },
+
+    // -- To a home ------------------------------------------------------------
+    start: Start,
+    terminate: u64,
+    /// Fire the install or the activate event.
+    lifecycle: struct { worker: u64, event: registry_mod.LifecycleEvent, op: u64 },
+};
+
+/// What a script stands still for.
+pub const Question = union(enum) {
+    worker: u64,
+    registration_of_worker: u64,
+    handles_fetch: u64,
+    /// importScripts() (`Manager.importStep`).
+    import: struct { worker: u64, url: []const u8 },
+    /// How many registrations there are (the web platform tests' runner asks).
+    registrations,
+};
+
+pub const Answer = union(enum) {
+    worker: ?WorkerInfo,
+    registration: ?RegistrationInfo,
+    yes: bool,
+    import: registry_mod.Registry.ImportStep,
+    count: usize,
+};

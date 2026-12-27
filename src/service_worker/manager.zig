@@ -59,6 +59,10 @@ const Call = service_worker_fetch.Call;
 const cookiestore = @import("cookiestore");
 const CookieChangeListeners = @import("dom").cookie_change_listeners.CookieChangeListeners;
 const functional_event = @import("functional_event.zig");
+const ServiceWorkerChannel = @import("away.zig").ServiceWorkerChannel;
+const away_messages = @import("away_messages.zig");
+const away_host = @import("away_host.zig");
+const ipc = @import("ipc");
 const FunctionalEvent = functional_event.FunctionalEvent;
 const CookieChangeLists = functional_event.CookieChangeLists;
 
@@ -538,8 +542,10 @@ pub const ReservedClient = struct {
     /// the new document is a client (HTMLIFrameElement runCommit), so the
     /// browsing context's focus time crosses on the reservation to the next
     /// client of the same navigable (`createClientControlled`).
-    creator_navigable: usize = 0,
+    creator_navigable: registry_mod.Navigable = 0,
     creator_focus_ns: u64 = 0,
+    /// In a page's process: its number there (away.zig).
+    number: u64 = 0,
 
     /// The key for a fetch whose destination is `destination`.
     fn storageKeyFor(self: *const ReservedClient, destination: fetch.internal.Destination) ?[]const u8 {
@@ -870,6 +876,14 @@ pub const Manager = struct {
     /// outlives the manager. Null for a manager a test makes.
     scope: ?*runtime.BrowserScope = null,
     host: *const Host = &@import("run.zig").host,
+    /// Where each page has a process of its own (GitHub #691) the registry is
+    /// the browser's process's: in a page's process, or in one of a site's
+    /// workers, a realm's steps here are said to that one (away.zig), and the
+    /// registry is empty. Set before there is a realm. BORROWED.
+    away: ?*ServiceWorkerChannel = null,
+    /// And in the browser's: whose workers run in processes, and whose
+    /// environments are theirs. Under the lock. BORROWED (`useProcesses`).
+    processes: ?*away_host.ServiceWorkerProcesses = null,
     /// How long a running worker with no event to handle lives on (2.1.1):
     /// Chromium's idle timeout.
     idle_timeout_ms: u64 = 30_000,
@@ -968,7 +982,7 @@ pub const Manager = struct {
     const PendingNavigate = struct {
         id: u64,
         /// The navigated client's browsing context (identity).
-        navigable: usize,
+        navigable: registry_mod.Navigable,
         /// The service worker's environment, whose promise it settles, and
         /// its origin (step 7.9.1). OWNED.
         environment: u64,
@@ -1107,7 +1121,26 @@ pub const Manager = struct {
 
     fn unlock(self: *Manager) void {
         self.refreshCookieInterest();
+        if (self.processes) |processes| processes.noteRegistrations(self.registry.registrations.items.len != 0);
         std.Io.Threaded.mutexUnlock(&self.mutex);
+    }
+
+    /// Where each page has a process of its own: the one of `relay` is one more
+    /// of them from now on. The workers run in the homes of their sites.
+    pub fn useProcesses(self: *Manager, processes: *away_host.ServiceWorkerProcesses, relay: *@import("away.zig").ServiceWorkerRelay) Allocator.Error!void {
+        self.lock();
+        defer self.unlock();
+        try processes.add(self, relay);
+        if (self.processes != null) return;
+        self.processes = processes;
+        if (self.running.items.len == 0) self.host = &away_host.host;
+    }
+
+    /// `processes` goes; every process has.
+    pub fn forgetProcesses(self: *Manager) void {
+        self.lock();
+        defer self.unlock();
+        self.processes = null;
     }
 
     /// `cookie_interest` follows the registry's count of subscribed
@@ -1149,6 +1182,7 @@ pub const Manager = struct {
     /// A realm reached the service worker API: it is an environment the
     /// registry tells of its registrations and workers. Its id.
     pub fn addEnvironment(self: *Manager, values: Registry.EnvironmentInit) Allocator.Error!u64 {
+        if (self.away) |away| return away.addEnvironment(values);
         self.lock();
         defer self.unlock();
         const environment = try self.registry.addEnvironment(values);
@@ -1159,6 +1193,7 @@ pub const Manager = struct {
     /// Handle Service Worker Client Unload, and it hears nothing more. Its
     /// endpoint is the caller's again.
     pub fn removeEnvironment(self: *Manager, id: u64) void {
+        if (self.away) |away| return away.removeEnvironment(id);
         self.lock();
         defer self.unlock();
         const environment = self.registry.findEnvironment(id) orelse return;
@@ -1169,6 +1204,7 @@ pub const Manager = struct {
     /// shown again (`Registry.setEnvironmentCached`): from its page's thread,
     /// at the cache's store and restore steps (realm.zig).
     pub fn environmentCached(self: *Manager, id: u64, cached: bool) void {
+        if (self.away) |away| return away.environmentCached(id, cached);
         self.lock();
         defer self.unlock();
         const environment = self.registry.findEnvironment(id) orelse return;
@@ -1241,6 +1277,7 @@ pub const Manager = struct {
     /// The endpoint of the environment `id`, while it is there: it ends only
     /// on its realm's thread.
     fn endpointOfId(self: *Manager, id: u64) ?*Endpoint {
+        if (self.away) |away| return away.endpointOf(id);
         self.lock();
         defer self.unlock();
         const environment = self.registry.findEnvironment(id) orelse return null;
@@ -1249,6 +1286,7 @@ pub const Manager = struct {
 
     /// The endpoint of the environment whose realm is `realm`, if it is one.
     pub fn endpointOf(self: *Manager, realm: *const anyopaque) ?*Endpoint {
+        if (self.away) |away| return away.endpointOfRealm(realm);
         self.lock();
         defer self.unlock();
         for (self.registry.environments.items) |environment| {
@@ -1263,6 +1301,7 @@ pub const Manager = struct {
     /// getRegistration(), getRegistrations() and ready steps. Dropped when
     /// the environment has gone.
     pub fn deliverLater(self: *Manager, id: u64, delivery: Delivery) void {
+        if (self.away) |away| return away.deliverLater(self, id, delivery);
         var owned = delivery;
         self.lock();
         defer self.unlock();
@@ -1287,6 +1326,7 @@ pub const Manager = struct {
     /// (realm.zig containerMade): it may hold service worker objects from
     /// now on (Registry `broadcastConcerns`). Any thread.
     pub fn environmentMadeContainer(self: *Manager, id: u64) void {
+        if (self.away) |away| return away.environmentMadeContainer(id);
         self.lock();
         defer self.unlock();
         const environment = self.registry.findEnvironment(id) orelse return;
@@ -1294,8 +1334,10 @@ pub const Manager = struct {
     }
 
     /// Whether the service worker `id` is its registration's active worker
-    /// (claim() step 1).
+    /// (claim() step 1). The browser's process looks when it hears of the call
+    /// (`Report.claim`), and nobody waits for that here.
     pub fn isActiveWorker(self: *Manager, id: u64) bool {
+        if (self.away != null) return true;
         self.lock();
         defer self.unlock();
         const worker = self.registry.findWorker(id) orelse return false;
@@ -1304,6 +1346,7 @@ pub const Manager = struct {
 
     /// The environment `id`'s client id (a UUID), or null.
     pub fn clientIdOf(self: *Manager, id: u64) ?[36]u8 {
+        if (self.away) |away| return away.clientIdOf(id);
         self.lock();
         defer self.unlock();
         const environment = self.registry.findEnvironment(id) orelse return null;
@@ -1313,6 +1356,7 @@ pub const Manager = struct {
     /// Create Job and Schedule Job. Takes `values.client.fetch_client`
     /// whatever happens.
     pub fn schedule(self: *Manager, values: Registry.JobInit) Allocator.Error!void {
+        if (self.away) |away| return away.schedule(values);
         self.lock();
         defer self.unlock();
         return self.scheduleNow(values);
@@ -1364,6 +1408,7 @@ pub const Manager = struct {
     /// getRegistration() step 8 for the environment `id`: the registration that
     /// matches `url` settles its promise `promise` in a later task.
     pub fn getRegistration(self: *Manager, id: u64, url: []const u8, promise: u64) Allocator.Error!void {
+        if (self.away) |away| return away.getRegistration(id, url, promise);
         self.lock();
         defer self.unlock();
         const environment = self.registry.findEnvironment(id) orelse return;
@@ -1376,6 +1421,7 @@ pub const Manager = struct {
 
     /// getRegistrations() step 4 for the environment `id`, as `getRegistration`.
     pub fn getRegistrations(self: *Manager, id: u64, promise: u64) Allocator.Error!void {
+        if (self.away) |away| return away.getRegistrations(id, promise);
         self.lock();
         defer self.unlock();
         const environment = self.registry.findEnvironment(id) orelse return;
@@ -1389,6 +1435,7 @@ pub const Manager = struct {
     /// promise is pending: the registration that matches its creation URL,
     /// if its active worker is not null, resolves it in a later task.
     pub fn getReady(self: *Manager, id: u64) Allocator.Error!void {
+        if (self.away) |away| return away.getReady(id);
         self.lock();
         defer self.unlock();
         const environment = self.registry.findEnvironment(id) orelse return;
@@ -1410,6 +1457,10 @@ pub const Manager = struct {
     /// The service worker `id`, as a realm makes its object from it. OWNED;
     /// null when it has gone.
     pub fn workerInfo(self: *Manager, allocator: Allocator, id: u64) Allocator.Error!?WorkerInfo {
+        if (self.away) |away| {
+            invariant.assert(allocator.ptr == self.allocator.ptr, @src());
+            return away.workerInfo(id);
+        }
         self.lock();
         defer self.unlock();
         const worker = self.registry.findWorker(id) orelse return null;
@@ -1419,6 +1470,10 @@ pub const Manager = struct {
     /// The registration that contains the service worker `id`. OWNED; null
     /// when the worker has gone.
     pub fn registrationOfWorker(self: *Manager, allocator: Allocator, worker_id: u64) Allocator.Error!?RegistrationInfo {
+        if (self.away) |away| {
+            invariant.assert(allocator.ptr == self.allocator.ptr, @src());
+            return away.registrationOfWorker(worker_id);
+        }
         self.lock();
         defer self.unlock();
         const worker = self.registry.findWorker(worker_id) orelse return null;
@@ -1455,6 +1510,7 @@ pub const Manager = struct {
     /// "queue a task on promise's relevant settings object's responsible
     /// event loop, using the DOM manipulation task source").
     pub fn navigationPreload(self: *Manager, environment_id: u64, registration_id: u64, op: PreloadOp, promise: u64) void {
+        if (self.away) |away| return away.navigationPreload(environment_id, registration_id, op, promise);
         const delivery = self.navigationPreloadSteps(registration_id, op, promise) catch
             Delivery{ .reject = .{ .promise = promise, .why = .no_memory } };
         self.deliverLater(environment_id, delivery);
@@ -1506,6 +1562,11 @@ pub const Manager = struct {
     /// why the method rejects that. `fetch_client` is taken, whatever happens
     /// (Job.Client.fetch_client); `referrer` is BORROWED.
     pub fn update(self: *Manager, id: u64, registration_id: u64, promise: u64, fetch_client: ?*anyopaque, referrer: []const u8) Allocator.Error!?registry_mod.Refusal {
+        // (Rejected over there, it is so in a later task.)
+        if (self.away) |away| {
+            try away.update(id, registration_id, promise, fetch_client, referrer);
+            return null;
+        }
         self.lock();
         defer self.unlock();
         var client: ?*anyopaque = fetch_client;
@@ -1601,8 +1662,11 @@ pub const Manager = struct {
         /// Fire Functional Event step 8 Soft-Updates `registration` if
         /// stale.
         functional_done: struct { worker: u64, generation: u64, registration: u64 },
+        /// The service worker's thread, in a process of its site's workers, has
+        /// ended, or that process has (`reportEnded`).
+        ended: u64,
 
-        fn deinit(self: *Report) void {
+        pub fn deinit(self: *Report) void {
             switch (self.*) {
                 .post_message => |r| r.message.destroy(),
                 .fetch => |dispatch| dispatch.fail(),
@@ -1617,6 +1681,7 @@ pub const Manager = struct {
     /// Post `report` (taken) to the job thread. Any thread; a manager whose
     /// job thread has ended drops it.
     pub fn report(self: *Manager, from: Report) void {
+        if (self.away) |away| return away.report(from);
         var owned = from;
         const task = self.allocator.create(ReportTask) catch {
             log.debug("out of memory posting a service worker's report; dropped", .{});
@@ -1691,6 +1756,10 @@ pub const Manager = struct {
                 // Fire Functional Event step 8.
                 self.softUpdateIfStale(r.registration);
             },
+            .ended => |worker| {
+                self.forgetRunning(worker);
+                try self.registry.workerEnded(worker);
+            },
         }
     }
 
@@ -1705,7 +1774,7 @@ pub const Manager = struct {
     pub fn reserveClient(self: *Manager, kind: registry_mod.EnvironmentKind, creator: u64, inherited_worker: u64, keys: ReservedKeys) ?*ReservedClient {
         const handle = self.allocator.create(ReservedClient) catch return null;
         handle.* = .{ .manager = self, .kind = kind, .creator = creator, .inherited_worker = inherited_worker };
-        if (creator != 0) {
+        if (creator != 0 and self.away == null) {
             self.lock();
             defer self.unlock();
             if (self.registry.findEnvironment(creator)) |environment| if (environment.kind == .window) {
@@ -1721,6 +1790,7 @@ pub const Manager = struct {
             self.destroyReserved(handle);
             return null;
         };
+        if (self.away) |away| away.reserve(handle);
         return handle;
     }
 
@@ -1733,6 +1803,7 @@ pub const Manager = struct {
     /// The active service worker of the environment `id` when its origin
     /// is `origin` (0: none, or another origin).
     pub fn controllerOfSameOrigin(self: *Manager, id: u64, origin: []const u8) u64 {
+        if (self.away) |away| return away.controllerOfSameOrigin(id, origin);
         self.lock();
         defer self.unlock();
         const environment = self.registry.findEnvironment(id) orelse return 0;
@@ -1759,7 +1830,11 @@ pub const Manager = struct {
         /// A window's creator's environment (0: none).
         creator: u64 = 0,
         /// A window client's browsing context, as an identity (0: none).
-        navigable: usize = 0,
+        navigable: registry_mod.Navigable = 0,
+        /// Its realm is in another process, which gave it its id and began it
+        /// with a controller, the service worker `controller` (0: none): it
+        /// hears of another one, should it have that by now (away.zig).
+        elsewhere: ?struct { client_id: [36]u8, controller: u64 } = null,
     };
 
     /// A realm is a service worker client from now on (Service Workers 2.5;
@@ -1793,6 +1868,7 @@ pub const Manager = struct {
         var requests: std.ArrayListUnmanaged(WindowDataRequest) = .empty;
         defer requests.deinit(self.allocator);
         defer if (values.reserved) |reserved| self.destroyReserved(reserved);
+        if (self.away) |away| return away.createClient(values);
         const storage_key = values.storage_key orelse values.origin;
         const created: CreatedClient = blk: {
             self.lock();
@@ -1812,7 +1888,7 @@ pub const Manager = struct {
                         self.keepWithOwner(environment, reserved);
                         self.registry.inheritFocusTime(environment);
                         self.inheritReservedFocusTime(environment, reserved);
-                        const controller = try self.controllerAtCreation(environment);
+                        const controller = try self.controllerAtCreation(environment, &values);
                         // The messages a service worker sent it meanwhile.
                         self.deliverReservedMessages(environment);
                         self.navigated(&requests, values.navigable, environment) catch {};
@@ -1829,6 +1905,7 @@ pub const Manager = struct {
                 .secure_context = values.secure_context,
                 .frame_type = values.frame_type,
                 .navigable = values.navigable,
+                .client_id = if (values.elsewhere) |its| its.client_id else null,
                 .endpoint = values.endpoint,
             });
             const inherited: ?*registry_mod.Worker = if (values.reserved) |reserved|
@@ -1846,7 +1923,7 @@ pub const Manager = struct {
                 self.keepWithOwner(environment, reserved);
                 self.inheritReservedFocusTime(environment, reserved);
             }
-            const controller = try self.controllerAtCreation(environment);
+            const controller = try self.controllerAtCreation(environment, &values);
             self.navigated(&requests, values.navigable, environment) catch {};
             break :blk .{ .id = environment.id, .controller = controller };
         };
@@ -1882,6 +1959,7 @@ pub const Manager = struct {
     /// ancestors it refreshes tie): matchAll()'s "most recently focused"
     /// order. Any thread.
     pub fn environmentFocused(self: *Manager, id: u64, at_ns: u64) void {
+        if (self.away) |away| return away.environmentFocused(id, at_ns);
         self.lock();
         defer self.unlock();
         self.registry.setFocusTime(id, at_ns);
@@ -1891,7 +1969,11 @@ pub const Manager = struct {
     /// realm's controller starts (the lock held). A copy that cannot be made
     /// leaves no client behind: the realm that would have answered for it is
     /// discarded by the caller.
-    fn controllerAtCreation(self: *Manager, environment: *registry_mod.Environment) Allocator.Error!?WorkerInfo {
+    fn controllerAtCreation(self: *Manager, environment: *registry_mod.Environment, values: *const ClientValues) Allocator.Error!?WorkerInfo {
+        if (values.elsewhere) |its| {
+            const now = if (environment.active_worker) |worker| worker.id else 0;
+            if (its.controller != now) self.registry.notifyControllerChange(environment);
+        }
         const worker = environment.active_worker orelse return null;
         return WorkerInfo.of(self.allocator, Registry.snapshotWorker(worker)) catch |err| {
             self.registry.removeEnvironment(environment);
@@ -1904,7 +1986,7 @@ pub const Manager = struct {
     /// environment discarding steps (SW 2.4: its discarded flag): a get() of
     /// it is undefined from now on, and the messages waiting for it go.
     pub fn releaseReserved(self: *Manager, reserved: *ReservedClient) void {
-        {
+        if (self.away) |away| away.releaseReserved(reserved) else {
             self.lock();
             defer self.unlock();
             if (reserved.environment != 0) {
@@ -1957,6 +2039,7 @@ pub const Manager = struct {
     /// start (the document is not fully active, or navigating threw) - a
     /// TypeError.
     pub fn navigateEnded(self: *Manager, id: u64) void {
+        if (self.away) |away| return away.navigateEnded(id);
         self.lock();
         defer self.unlock();
         for (self.navigates.items, 0..) |pending, i| {
@@ -1972,7 +2055,7 @@ pub const Manager = struct {
     /// navigate() waiting for it resolves - with null for another origin
     /// than the service worker's (7.9.1), with the client otherwise (7.9.2:
     /// Create Window Client, its window data from its loop). Locked.
-    fn navigated(self: *Manager, requests: *std.ArrayListUnmanaged(WindowDataRequest), navigable: usize, environment: ?*registry_mod.Environment) Allocator.Error!void {
+    fn navigated(self: *Manager, requests: *std.ArrayListUnmanaged(WindowDataRequest), navigable: registry_mod.Navigable, environment: ?*registry_mod.Environment) Allocator.Error!void {
         if (navigable == 0) return;
         var index: usize = 0;
         while (index < self.navigates.items.len) {
@@ -1998,7 +2081,8 @@ pub const Manager = struct {
     /// The browsing context `navigable` has a new document of an opaque
     /// origin, which is no client: a navigate() waiting for it resolves with
     /// null.
-    pub fn navigatedToOpaque(self: *Manager, navigable: usize) void {
+    pub fn navigatedToOpaque(self: *Manager, navigable: registry_mod.Navigable) void {
+        if (self.away) |away| return away.navigatedToOpaque(@intCast(navigable));
         var requests: std.ArrayListUnmanaged(WindowDataRequest) = .empty;
         defer requests.deinit(self.allocator);
         {
@@ -2025,6 +2109,7 @@ pub const Manager = struct {
 
     /// How many registrations the registration map holds.
     pub fn registrationCount(self: *Manager) usize {
+        if (self.away) |away| return away.registrationCount();
         self.lock();
         defer self.unlock();
         return self.registry.registrations.items.len;
@@ -2053,6 +2138,7 @@ pub const Manager = struct {
     /// still starting is timed again from now (RestartTick(&start_time_)),
     /// and an idle one is ended after another idle timeout. Any thread.
     pub fn setDevToolsAttached(self: *Manager, worker_id: u64, attached: bool) void {
+        if (self.away) |away| return away.setDevToolsAttached(worker_id, attached);
         self.lock();
         defer self.unlock();
         const entry = self.findRunning(worker_id) orelse return;
@@ -2447,6 +2533,7 @@ pub const Manager = struct {
     /// Whether the service worker `id`'s set of event types to handle
     /// contains fetch (InstallEvent.addRoutes() step 3.2).
     pub fn workerHandlesFetch(self: *Manager, id: u64) bool {
+        if (self.away) |away| return away.workerHandlesFetch(id);
         self.lock();
         defer self.unlock();
         const worker = self.registry.findWorker(id) orelse return false;
@@ -3131,6 +3218,7 @@ pub const Manager = struct {
     /// The window data of the client asked for `slot` of the client query
     /// `query`, taken; null: it is not enumerable. Any thread.
     pub fn windowDataFound(self: *Manager, query_id: u64, slot: usize, data: ?WindowData) void {
+        if (self.away) |away| return away.windowDataFound(query_id, slot, data);
         self.lock();
         defer self.unlock();
         const query = self.findQuery(query_id) orelse {
@@ -3139,6 +3227,25 @@ pub const Manager = struct {
             return;
         };
         self.queryAnswered(query, slot, data);
+    }
+
+    /// The client `id` was in a process that has gone: nobody answers what that
+    /// was asked of it.
+    pub fn windowDataLost(self: *Manager, id: u64) void {
+        self.lock();
+        defer self.unlock();
+        var index: usize = 0;
+        next_query: while (index < self.client_queries.items.len) {
+            const query = self.client_queries.items[index];
+            for (query.slots, 0..) |slot, slot_index| {
+                if (slot.answered or slot.environment != id) continue;
+                const before = self.client_queries.items.len;
+                self.queryAnswered(query, slot_index, null);
+                // (As in `answerFromSnapshots`.)
+                if (self.client_queries.items.len != before) continue :next_query;
+            }
+            index += 1;
+        }
     }
 
     /// Requests that were never posted: their query has gone with the error.
@@ -3264,6 +3371,7 @@ pub const Manager = struct {
     /// importScripts() in the service worker `worker_id` (6.3.2), steps 1-8:
     /// on its own thread, under the lock.
     pub fn importStep(self: *Manager, worker_id: u64, url: []const u8) Allocator.Error!Registry.ImportStep {
+        if (self.away) |away| return away.importStep(worker_id, url);
         self.lock();
         defer self.unlock();
         return self.registry.importStep(worker_id, url);
@@ -3271,6 +3379,7 @@ pub const Manager = struct {
 
     /// importScripts()' fetch hook steps 10-14. Takes `resource`.
     pub fn addImportedScript(self: *Manager, worker_id: u64, resource: registry_mod.Resource, checked_network: bool) Allocator.Error!void {
+        if (self.away) |away| return away.addScript(worker_id, resource, .{ .checked_network = checked_network });
         self.lock();
         defer self.unlock();
         return self.registry.addImportedScript(worker_id, resource, checked_network);
@@ -3279,6 +3388,7 @@ pub const Manager = struct {
     /// A module service worker's graph fetched `resource` (taken) beyond its
     /// root: Registry.addModuleScript.
     pub fn addModuleScript(self: *Manager, worker_id: u64, resource: registry_mod.Resource) Allocator.Error!void {
+        if (self.away) |away| return away.addScript(worker_id, resource, null);
         self.lock();
         defer self.unlock();
         return self.registry.addModuleScript(worker_id, resource);
@@ -3287,6 +3397,7 @@ pub const Manager = struct {
     /// The service worker `worker_id`'s thread has ended, and its owner (the
     /// job thread) has joined it: it is not running. Job thread.
     pub fn reportEnded(self: *Manager, worker_id: u64) void {
+        defer if (self.away) |away| away.workerEnded(worker_id);
         self.lock();
         defer self.unlock();
         self.forgetRunning(worker_id);
@@ -3300,6 +3411,122 @@ pub const Manager = struct {
             _ = self.running.swapRemove(i);
             return;
         }
+    }
+
+    // ------------------------------------------------------------------
+    // The browser's process looks (away.zig)
+    // ------------------------------------------------------------------
+
+    /// The service worker whose global the environment `id` is.
+    pub fn workerOfEnvironment(self: *Manager, id: u64) ?u64 {
+        self.lock();
+        defer self.unlock();
+        const environment = self.registry.findEnvironment(id) orelse return null;
+        return if (environment.kind == .service_worker) environment.service_worker_id else null;
+    }
+
+    /// The service worker of the install or activate event `op`, while it is
+    /// under way.
+    pub fn workerOfOp(self: *Manager, op: u64) ?u64 {
+        self.lock();
+        defer self.unlock();
+        const worker = self.registry.opWorker(op) orelse return null;
+        return worker.id;
+    }
+
+    /// `controller` as a client's process has it. BORROWED of it. Locked.
+    pub fn controllerFacts(self: *Manager, controller: WorkerInfo) away_messages.Controller {
+        const worker = self.registry.findWorker(controller.id);
+        return .{
+            .worker = controller,
+            .handles_fetch = if (worker) |its| its.handles_fetch else false,
+            .stale_at_ms = if (worker) |its| its.registration.staleAt() else null,
+        };
+    }
+
+    // ------------------------------------------------------------------
+    // A home of a site's workers: what the browser's process has it do
+    // ------------------------------------------------------------------
+
+    /// Run a service worker here (`Host.start`), on the job thread; what is said
+    /// to it before that has is kept.
+    pub fn startHere(self: *Manager, start: *const away_messages.Start) Allocator.Error!void {
+        const task = try self.allocator.create(HomeStart);
+        errdefer self.allocator.destroy(task);
+        task.* = .{ .manager = self, .worker_id = start.worker, .bytes = try ipc.wire.encode(self.allocator, away_messages.Start, start.*) };
+        errdefer self.allocator.free(task.bytes);
+        {
+            self.lock();
+            defer self.unlock();
+            try self.running.append(self.allocator, .{ .worker_id = start.worker });
+        }
+        self.postToJobThread(.{ .run = HomeStart.run, .drop = HomeStart.drop, .data = task, .source = .internal });
+    }
+
+    const HomeStart = struct {
+        manager: *Manager,
+        worker_id: u64,
+        /// An away_messages.Start. OWNED.
+        bytes: []u8,
+
+        fn run(data: ?*anyopaque) void {
+            const self: *HomeStart = @ptrCast(@alignCast(data.?));
+            const manager = self.manager;
+            defer drop(self);
+            const started = self.start() catch |err| {
+                log.debug("a service worker's thread did not start: {s}", .{@errorName(err)});
+                return manager.reportEnded(self.worker_id);
+            };
+            manager.lock();
+            defer manager.unlock();
+            _ = manager.keepStarted(self.worker_id, started);
+        }
+
+        fn start(self: *HomeStart) !Started {
+            const manager = self.manager;
+            var arena: std.heap.ArenaAllocator = .init(manager.allocator);
+            defer arena.deinit();
+            const said = try ipc.wire.decode(self.bytes, arena.allocator(), away_messages.Start);
+            const run_zig = @import("run.zig");
+            var policy: ?run_zig.PolicyBox = if (said.policy) |*its| .{ .allocator = manager.allocator, .container = try its.make(manager.allocator) } else null;
+            defer if (policy) |*its| its.container.deinit();
+            return manager.host.start(manager, &.{
+                .worker_id = said.worker,
+                .registration_id = said.registration,
+                .script_url = said.script_url,
+                .scope_url = said.scope_url,
+                .storage_key = said.storage_key,
+                .worker_type = said.worker_type,
+                .source = said.source,
+                .source_type = said.source_type,
+                .script_is_new = said.script_is_new,
+                .policy = if (policy) |*its| its else null,
+                .force_bypass_cache = said.force_bypass_cache,
+            });
+        }
+
+        fn drop(data: ?*anyopaque) void {
+            const self: *HomeStart = @ptrCast(@alignCast(data.?));
+            const allocator = self.manager.allocator;
+            allocator.free(self.bytes);
+            allocator.destroy(self);
+        }
+    };
+
+    /// `Host.terminate`, here.
+    pub fn terminateHere(self: *Manager, worker_id: u64) void {
+        self.lock();
+        defer self.unlock();
+        if (self.findRunning(worker_id)) |entry| self.terminateEntry(entry);
+    }
+
+    /// `Host.dispatch`, here.
+    pub fn dispatchHere(self: *Manager, worker_id: u64, event: LifecycleEvent, op: u64) void {
+        self.lock();
+        defer self.unlock();
+        const started = if (self.findRunning(worker_id)) |entry| entry.started else null;
+        if (started) |its| return self.host.dispatch(self, its, event, op);
+        self.report(.{ .lifecycle_done = .{ .op = op, .failed = true } });
     }
 
     fn findRunning(self: *Manager, worker_id: u64) ?*Running {
@@ -3462,13 +3689,7 @@ pub const Manager = struct {
         };
         self.lock();
         defer self.unlock();
-        const entry = self.findRunning(worker_id) orelse {
-            // Never recorded (no memory): its end finds nothing to forget.
-            self.host.terminate(self, started);
-            return self.host.let_go(self, started);
-        };
-        entry.started = started;
-        if (entry.terminate_requested) self.host.terminate(self, started);
+        const entry = self.keepStarted(worker_id, started) orelse return;
         // The start's timeout: an evaluation that never ends is aborted.
         const check = self.allocator.create(StartTimeout) catch return;
         check.* = .{ .manager = self, .worker_id = worker_id, .epoch = entry.epoch };
@@ -3476,6 +3697,20 @@ pub const Manager = struct {
         if (loop.timerInterface().setTimeoutOwned(self.start_timeout_ms, StartTimeout.fire, check, StartTimeout.drop) == 0) {
             self.allocator.destroy(check);
         }
+    }
+
+    /// The service worker `worker_id` runs on `started`'s thread, or is
+    /// terminated there if that was asked for meanwhile. Locked.
+    fn keepStarted(self: *Manager, worker_id: u64, started: Started) ?*Running {
+        const entry = self.findRunning(worker_id) orelse {
+            // Never recorded (no memory): its end finds nothing to forget.
+            self.host.terminate(self, started);
+            self.host.let_go(self, started);
+            return null;
+        };
+        entry.started = started;
+        if (entry.terminate_requested) self.host.terminate(self, started);
+        return entry;
     }
 
     /// A service worker's start that has not answered in `start_timeout_ms`.
@@ -3937,11 +4172,18 @@ pub const DeliveryTask = struct {
 /// A window client's window data, gathered by a task of its realm's loop
 /// (matchAll() step 2.5.1.6, Resolve Get Client Promise step 4.5) for one
 /// slot of a client query.
-const WindowDataTask = struct {
+pub const WindowDataTask = struct {
     manager: *Manager,
     query: u64,
     slot: usize,
     environment: u64,
+
+    /// To `sink`, the loop of the client's realm.
+    pub fn post(manager: *Manager, environment: u64, sink: *TaskSink, query: u64, slot: usize) Allocator.Error!void {
+        const self = try manager.allocator.create(WindowDataTask);
+        self.* = .{ .manager = manager, .query = query, .slot = slot, .environment = environment };
+        _ = sink.post(.{ .run = run, .drop = drop, .data = self, .source = .user_interaction });
+    }
 
     /// On the client's thread.
     fn run(data: ?*anyopaque) void {

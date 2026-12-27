@@ -65,6 +65,11 @@ pub const EnvironmentKind = enum {
     }
 };
 
+/// A window client's browsing context, as an identity only (0: none): its place
+/// in the memory of its process, and above that the number of this, 0 for our
+/// own (away.zig).
+pub const Navigable = u128;
+
 /// Client's frame type (4.2).
 pub const FrameType = enum { auxiliary, @"top-level", nested, none };
 
@@ -286,8 +291,12 @@ pub const Registration = struct {
 
     /// "Stale": its last update check time is more than 86400 seconds ago.
     pub fn isStale(self: *const Registration, now_ms: i64) bool {
-        const last = self.last_update_check_time orelse return false;
-        return now_ms - last > 86_400_000;
+        return now_ms > self.staleAt() orelse return false;
+    }
+
+    /// Until when it is not stale; null: it was never looked at.
+    pub fn staleAt(self: *const Registration) ?i64 {
+        return (self.last_update_check_time orelse return null) + 86_400_000;
     }
 };
 
@@ -339,10 +348,9 @@ pub const Environment = struct {
     focused: bool = false,
     /// For a service worker's own global: which worker it runs.
     service_worker_id: u64 = 0,
-    /// A window client's browsing context, as an identity only (0: none):
-    /// the next window client of the same one is what a navigation of this
-    /// one made (WindowClient.navigate()).
-    navigable: usize = 0,
+    /// A window client's browsing context: the next window client of the same
+    /// one is what a navigation of this one made (WindowClient.navigate()).
+    navigable: Navigable = 0,
     /// When its browsing context was last focused, on the platform's
     /// monotonic clock in nanoseconds; 0: never. matchAll()'s "most recently
     /// focused" order (4.3.4 step 2.6.4) reads it; `setFocusTime` sets it,
@@ -782,9 +790,11 @@ pub const Registry = struct {
         secure_context: bool = true,
         frame_type: FrameType = .none,
         service_worker_id: u64 = 0,
-        navigable: usize = 0,
+        navigable: Navigable = 0,
         /// A dedicated worker's owner (`Environment.owner`).
         owner: u64 = 0,
+        /// Its id, where it has one already; null: a new one.
+        client_id: ?[36]u8 = null,
         endpoint: ?*anyopaque,
     };
 
@@ -812,7 +822,7 @@ pub const Registry = struct {
             .owner = init_values.owner,
             .endpoint = init_values.endpoint,
         };
-        self.makeUuid(&environment.client_id);
+        if (init_values.client_id) |id| environment.client_id = id else self.makeUuid(&environment.client_id);
         self.inheritFocusTime(environment);
         try self.environments.append(self.allocator, environment);
         return environment;
@@ -932,19 +942,7 @@ pub const Registry = struct {
     fn makeUuid(self: *Registry, out: *[36]u8) void {
         var bytes: [16]u8 = undefined;
         self.prng.random().bytes(&bytes);
-        bytes[6] = (bytes[6] & 0x0f) | 0x40;
-        bytes[8] = (bytes[8] & 0x3f) | 0x80;
-        const hex = "0123456789abcdef";
-        var o: usize = 0;
-        for (bytes, 0..) |b, i| {
-            if (i == 4 or i == 6 or i == 8 or i == 10) {
-                out[o] = '-';
-                o += 1;
-            }
-            out[o] = hex[b >> 4];
-            out[o + 1] = hex[b & 0x0f];
-            o += 2;
-        }
+        out.* = uuidOf(bytes);
     }
 
     /// Whether some client other than `except` is using `registration`. A
@@ -2615,7 +2613,7 @@ pub const Registry = struct {
     /// "activating" in the event, as Chromium's SetController hands the
     /// container its controller with the state of that moment
     /// (ServiceWorkerContainerHost::SendSetControllerServiceWorker).
-    fn notifyControllerChange(self: *Registry, environment: *Environment) void {
+    pub fn notifyControllerChange(self: *Registry, environment: *Environment) void {
         const controller: ?WorkerSnapshot = if (environment.active_worker) |w| snapshotWorker(w) else null;
         self.notifyEnvironment(environment, .{ .controller_change = controller });
     }
@@ -2914,4 +2912,24 @@ fn isTrustworthyUrl(allocator: Allocator, url: []const u8) Allocator.Error!bool 
     const origin = try scope_mod.originOf(allocator, url);
     defer allocator.free(origin);
     return @import("fetch").mixed_content.isOriginAuthenticated(allocator, origin);
+}
+
+/// The UUID (RFC 9562, version 4) of sixteen random bytes.
+pub fn uuidOf(random: [16]u8) [36]u8 {
+    var bytes = random;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = "0123456789abcdef";
+    var out: [36]u8 = undefined;
+    var o: usize = 0;
+    for (bytes, 0..) |b, i| {
+        if (i == 4 or i == 6 or i == 8 or i == 10) {
+            out[o] = '-';
+            o += 1;
+        }
+        out[o] = hex[b >> 4];
+        out[o + 1] = hex[b & 0x0f];
+        o += 2;
+    }
+    return out;
 }
