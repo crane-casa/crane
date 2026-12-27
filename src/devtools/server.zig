@@ -304,6 +304,13 @@ pub const Server = struct {
             // conc1 B6a-1, [ruling conc1-47]): its door on the Profile's
             // scope (WorkerDoor.installOnProfile).
             default_context.door.installOnProfile(profile.scope) catch |err| log.warn("devtools: the default context's Profile's workers are no targets: {t}", .{err});
+        } else if (options.default_host.config.profile) |profile| {
+            // Its Browser's own: the context keeps the one Browser, and another
+            // is made with it where that one crashes.
+            profile.retain();
+            default_context.profile = profile;
+            default_context.profile_owned = true;
+            default_context.door.installOnProfile(profile.scope) catch |err| log.warn("devtools: the default context's Profile's workers are no targets: {t}", .{err});
         }
 
         if (options.port) |port| {
