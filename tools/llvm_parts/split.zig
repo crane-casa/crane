@@ -430,6 +430,9 @@ pub const Splitter = struct {
     names: ?naming.Names = null,
     /// Which entry of each table is in the parts for each: the first that says the same.
     alike: check.Alike = .{},
+    /// Of each constant that the compiler gave a number, the function or variable that it was
+    /// made for (names.zig, `findOwners`); any other value has none.
+    owners: []const u32 = &.{},
     bodies: std.ArrayList(Body) = .empty,
     /// A constant that is, or is made of, the address of a block of a function: that
     /// function's number. Such a constant is right only where the function's body is.
@@ -864,8 +867,9 @@ pub const Splitter = struct {
     }
 
     /// Which part each function, variable and alias belongs to: a function by the name of what
-    /// it is in, so that those which call each other are often together, and a variable by its
-    /// own. Nothing else of the program has a say in it.
+    /// it is in, so that those which call each other are often together, a variable by its own,
+    /// and a constant without one goes with what it was made for. Nothing else of the program
+    /// has a say in it.
     fn deal(self: *Splitter) Error!void {
         const named = self.named.items;
         const firsts = self.alike.values;
@@ -885,7 +889,13 @@ pub const Splitter = struct {
             } else if (n.name.len == 0) {
                 // A constant, and nobody asks whether two of them are one.
                 if (!n.constant) return error.CopyWouldDiffer;
-            } else n.part = self.partOf(self.nameOf(value));
+            } else if (self.owners[value] >= named.len) {
+                n.part = self.partOf(self.nameOf(value));
+            }
+        };
+        for (named, self.owners) |*n, owner| if (owner < named.len and n.part == everywhere and n.name.len > 0) {
+            n.part = named[firsts[owner]].part;
+            if (n.part >= self.parts) return error.Malformed;
         };
         // An alias is where what it names is; it may name one that follows it.
         for (named) |*n| if (n.kind == .alias) {

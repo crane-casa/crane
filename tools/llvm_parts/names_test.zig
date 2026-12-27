@@ -19,6 +19,8 @@ const Function = struct {
     calls: ?usize = null,
     /// Whose address it gives away.
     gives: ?usize = null,
+    /// The line where it says that it is, as `@src()` does.
+    line: ?i32 = null,
     type: enum { int, long } = .int,
 };
 
@@ -27,6 +29,8 @@ const Function = struct {
 fn programOf(arena: Allocator, functions: []const Function, first_constant: usize) ![]const u8 {
     var b: Builder = try .init(.{ .allocator = arena, .name = "program", .target = &builtin.target });
     const length = try b.addFunction(try b.fnType(.i32, &.{.ptr}, .normal), try b.strtabString("length"), .default);
+    const place = try b.opaqueType(try b.string("lang.SourceLocation"));
+    b.namedTypeSetBody(place, try b.structType(.normal, &.{ .ptr, .i32, .i32 }));
     const made = try arena.alloc(Builder.Function.Index, functions.len);
     for (functions, made) |f, *index| {
         const of: Builder.Type = if (f.type == .int) .i32 else .i64;
@@ -43,6 +47,15 @@ fn programOf(arena: Allocator, functions: []const Function, first_constant: usiz
         if (f.says) |text| {
             const constant = try b.addVariable(try b.strtabStringFmt("__anon_{d}", .{first_constant + i}), try b.arrayType(text.len + 1, .i8), .default);
             try constant.setInitializer(try b.stringConst(try b.fmt("{s}\x00", .{text})), &b);
+            constant.setMutability(.constant, &b);
+            constant.ptrConst(&b).global.setLinkage(.internal, &b);
+            constant.ptrConst(&b).global.setUnnamedAddr(.unnamed_addr, &b);
+            const back = try wip.call(.normal, .default, .none, length.typeOf(&b), length.toValue(&b), &.{constant.toValue(&b)}, "");
+            value = try wip.bin(.xor, value, try wip.conv(.unsigned, back, .unneeded, of, ""), "");
+        }
+        if (f.line) |line| {
+            const constant = try b.addVariable(try b.strtabStringFmt("__anon_{d}", .{first_constant + functions.len + i}), place, .default);
+            try constant.setInitializer(try b.structConst(place, &.{ try b.nullConst(.ptr), try b.intConst(.i32, line), try b.intConst(.i32, 5) }), &b);
             constant.setMutability(.constant, &b);
             constant.ptrConst(&b).global.setLinkage(.internal, &b);
             constant.ptrConst(&b).global.setUnnamedAddr(.unnamed_addr, &b);
@@ -304,5 +317,50 @@ test "one function more changes the parts that have it and its text, and no othe
     const other: Made = try .of(arena, after, 5000, parts);
     var changed: usize = 0;
     for (one.parts, other.parts) |a, b| changed += @intFromBool(!std.mem.eql(u8, a.text, b.text));
-    try testing.expect(changed >= 1 and changed <= 2);
+    // The text goes with the function.
+    try testing.expectEqual(1, changed);
+}
+
+test "a function that says another text changes its own part, and no other" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const before = try arena.alloc(Function, 120);
+    for (before, 0..) |*f, i| f.* = .{
+        .name = try std.fmt.allocPrint(arena, "module{d}.f{d}", .{ i / 4, i }),
+        .adds = @intCast(i),
+        // One for each function, and one that several say: the first of them has it.
+        .says = if (i % 10 == 9) "said by many" else try std.fmt.allocPrint(arena, "text {d}", .{i}),
+    };
+    const after = try arena.dupe(Function, before);
+    // All of one module, as where a line more stands above them.
+    for (after[40..44]) |*f| f.says = try std.fmt.allocPrint(arena, "{s}, a line further on", .{f.says.?});
+    const parts = 16;
+    const one: Made = try .of(arena, before, 1000, parts);
+    const other: Made = try .of(arena, after, 1000, parts);
+    var changed: usize = 0;
+    for (one.parts, other.parts) |a, b| changed += @intFromBool(!std.mem.eql(u8, a.text, b.text));
+    try testing.expectEqual(1, changed);
+}
+
+test "one line more in a file changes the parts of what stands below it, and not of those that call it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const before = try arena.alloc(Function, 120);
+    for (before, 0..) |*f, i| f.* = .{
+        // Copies of generic functions, each called from other modules.
+        .name = try std.fmt.allocPrint(arena, "module{d}.f{d}__func_{d}", .{ i / 4, i % 2, 1000 + i }),
+        .adds = @intCast(i),
+        .calls = (i + 61) % before.len,
+        .line = @intCast(10 * i),
+    };
+    const after = try arena.dupe(Function, before);
+    for (after[42..44]) |*f| f.line = f.line.? + 1;
+    const parts = 16;
+    const one: Made = try .of(arena, before, 1000, parts);
+    const other: Made = try .of(arena, after, 1000, parts);
+    var changed: usize = 0;
+    for (one.parts, other.parts) |a, b| changed += @intFromBool(!std.mem.eql(u8, a.text, b.text));
+    try testing.expectEqual(1, changed);
 }
