@@ -120,6 +120,8 @@ const RendererProcess = struct {
     /// The connection that a session's link here has: nothing is ever written to it
     /// (SessionLink.away).
     nobody: *outbound.Outbound,
+    /// The first of the ids that are this process's to give (`messages.firstIdOf`).
+    first_id: u64 = 0,
     host: ?*host_bridge.BrowserHost = null,
     side: ?*BrowserSide = null,
     /// Where the page's requests that a session holds are counted, and its workers' relays
@@ -192,6 +194,7 @@ const RendererProcess = struct {
     }
 
     fn prepare(self: *RendererProcess, first_id: u64, settings: *const messages.Settings) !void {
+        self.first_id = first_id;
         @import("html").window.browsing_context.startContextIdsAt(first_id);
         var config = settings.config();
         config.away = self.away;
@@ -204,6 +207,8 @@ const RendererProcess = struct {
         side.own_token = start.own_token;
         self.side = side;
         self.fetches = try .create(self.allocator, start.token);
+        // The browser's session holds the requests of pages in several processes.
+        self.fetches.?.next_job.store(self.first_id, .monotonic);
         self.door = try .create(self.allocator, .{ .context = self, .post = postWorkerEvent }, start.token, self.fetches.?);
         side.worker_door = self.door.?.retain();
         try browser_side.InstallTask.post(side);

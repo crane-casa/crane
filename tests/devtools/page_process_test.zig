@@ -460,6 +460,36 @@ test "a client's word for a permission is every page's, in whichever process, an
     try tabs[1].expect(fixture.client, "new Promise((r) => { const look = () => Notification.permission === 'denied' ? r('denied') : setTimeout(look, 1); look(); })", "denied");
 }
 
+test "a client that holds the requests of pages in two processes knows them apart by their names" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{ .{ "/one", "one", "" }, .{ "/two", "two", "" } });
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    const one = try Tab.open(client, allocator);
+    defer one.deinit();
+    const two = try Tab.open(client, allocator);
+    defer two.deinit();
+    (try send(client, "Fetch.enable", "{}", "")).deinit();
+    var buffer: [256]u8 = undefined;
+    for ([_]Tab{ one, two }, [_][]const u8{ "/one", "/two" }, 9001..) |tab, path, id| {
+        var params: [80]u8 = undefined;
+        try client.sendText(try tab.commandText(&buffer, @intCast(id), "Page.navigate", try std.fmt.bufPrint(&params, "{{\"url\":\"http://127.0.0.1:{d}{s}\"}}", .{ site.listener.port(), path })));
+    }
+    const first = try client.waitEvent("Fetch.requestPaused");
+    defer first.deinit();
+    const second = try client.waitEvent("Fetch.requestPaused");
+    defer second.deinit();
+    for ([_]Parsed{ first, second }, [_]Parsed{ second, first }) |held, other| {
+        const name = cdp.stringAt(held.value, "params.requestId").?;
+        try testing.expect(!std.mem.eql(u8, name, cdp.stringAt(other.value, "params.requestId").?));
+        (try send(client, "Fetch.continueRequest", try std.fmt.bufPrint(&buffer, "{{\"requestId\":\"{s}\"}}", .{name}), "")).deinit();
+    }
+    for ([_]Tab{ one, two }, [_][]const u8{ "one", "two" }) |tab, text| try tab.expect(client, loaded ++ "document.body.textContent)", text);
+}
+
 test "a page in a process of its own is told where it is, by a client's grant that it never asked about" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const allocator = testing.allocator;
