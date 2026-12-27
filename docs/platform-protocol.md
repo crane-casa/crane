@@ -671,6 +671,15 @@ until the next read of the source, whichever that is, so a renderer that goes on
 freed by the renderer. In Blink a LayoutText keeps the transformed text and an OffsetMapping back to the DOM, in WebKit a
 RenderText keeps both texts (`originalText`), and Gecko's nsTransformedTextRun maps while the text is shaped.
 
+**How letters are shown** (GitHub #717, #1431). Three fields of a style say what no letter of a text is changed by. `letters`
+has how they stand on lines that go down (`text-orientation`): along these, or upright, each or those of the scripts that are
+written so; what is on such a line is aligned by its middle. `combines` says that a text is one upright letter there
+(`text-combine-upright`). `capitals` says which letters are small capitals (`font-variant-caps`): a face of the page's own
+that has them says so (`LayoutFace.has_small_capitals`), its advances are of them, and for any other font a renderer takes the
+capital of the letter in a smaller size, where `font-synthesis-small-caps` lets it, which is why the source leaves the field at
+`as_written` where that is `none`. `without_kerning` is `font-kerning: none` for the installed fonts, whose pairs the renderer
+has itself. A renderer that reads none of them shows upright and small letters as any others, which are as wide as they are.
+
 **A page's own fonts** (GitHub #514). `LayoutStyle.fonts` has the faces that the page loaded (`@font-face`, `FontFace`) and that
 the style's list of families names, in the order in which a character looks for one that has it. Crane does CSS's part: which
 rule's face a style gets by its weight, width and slant (CSS Fonts 4 5.2), that a family of the page's hides an installed one
