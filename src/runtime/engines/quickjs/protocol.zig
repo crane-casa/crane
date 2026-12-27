@@ -199,6 +199,7 @@ pub fn detachWindowRealm(_: Context) void {}
 /// Nothing to point: this adapter keeps no Window attribute's value on the
 /// global (lane docfast1; the V8 adapter's cached accessors).
 pub fn windowDocumentChanged(_: *engine.Instance) Error!void {}
+pub fn windowEmulationChanged(_: *engine.Instance, _: engine.Emulates) Error!void {}
 /// Nothing to keep: this adapter holds no named property as an own property
 /// of a document's wrapper (lane docfast1; the V8 adapter's named shadows).
 pub fn documentNamedPropertyChanged(_: *engine.Instance, _: []const u8) Error!void {}
