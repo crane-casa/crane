@@ -55,6 +55,7 @@ const element_style = @import("style/element_style.zig");
 const held_style = @import("style/held_style.zig");
 const script_timing = @import("script_timing.zig");
 const scroll_events = @import("scroll_events.zig");
+const motion_path = @import("motion_path.zig");
 const refcount = @import("refcount.zig");
 const selector_matching = @import("selector_matching.zig");
 const browser_state = @import("browser_state.zig");
@@ -1579,7 +1580,11 @@ fn boxTransforms(context: ?*anyopaque, id: LayoutNode, box: *const platform.Tran
         .content_box, .fill_box => .{ .x = box.content.x, .y = box.content.y, .width = box.content.width, .height = box.content.height },
         else => .{ .width = box.width, .height = box.height },
     };
-    const own = css.used_transform.matrixOf(source.allocator, held.style, reference) catch {
+    const offset = if (held.style.get(.offset_path) == .motion_path) motionOf(source, resolved, held.style, reference, box) catch {
+        noteOutOfMemory(source);
+        return false;
+    } else null;
+    const own = css.used_transform.matrixOf(source.allocator, held.style, reference, offset) catch {
         noteOutOfMemory(source);
         return false;
     };
@@ -1593,6 +1598,25 @@ fn boxTransforms(context: ?*anyopaque, id: LayoutNode, box: *const platform.Tran
 }
 
 /// The round corners of `id`'s box (LayoutSource.corners).
+/// Where the `offset-path` of a box has it (motion_path.zig).
+noinline fn motionOf(source: *Source, resolved: Resolved, style_values: *const ComputedStyle, reference: css.used_transform.Reference, box: *const platform.TransformBox) std.mem.Allocator.Error!?css.used_transform.Offset {
+    const node = bridge.getNodeBase(resolved.node) orelse return null;
+    const rect = struct {
+        fn rect(of: platform.Rect) svg_geometry.Rect {
+            return .{ .x = of.x, .y = of.y, .width = of.width, .height = of.height };
+        }
+    }.rect;
+    var around: motion_path.Around = .{ .border = rect(box.holder_border), .padding = rect(box.holder_padding), .content = rect(box.holder_content) };
+    if (style_values.get(.offset_path).motion_path.data == .box) if (source.resolveRead(box.holder)) |holder| if (holder.pseudo == .none) {
+        const held = source.heldStyleOf(box.holder, holder.node) catch return error.OutOfMemory;
+        if (held) |its| {
+            defer its.release();
+            around.corners = try css.used_corners.of(source.allocator, its.style, box.holder_border.width, box.holder_border.height);
+        }
+    };
+    return motion_path.offsetOf(source.allocator, node, style_values, reference, &around) catch return error.OutOfMemory;
+}
+
 fn boxCorners(context: ?*anyopaque, id: LayoutNode, width: f64, height: f64, out: *platform.BoxCorners) callconv(.c) bool {
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return false;
@@ -2490,7 +2514,7 @@ pub const effect_longhands = [_]Longhand{
 };
 
 /// The longhands that `transform` makes its matrices of.
-pub const transform_longhands = [_]Longhand{ .transform, .translate, .rotate, .scale, .transform_origin, .transform_box, .perspective, .perspective_origin };
+pub const transform_longhands = [_]Longhand{ .transform, .translate, .rotate, .scale, .transform_origin, .transform_box, .perspective, .perspective_origin, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
 
 /// What a layout hears of `effect_longhands`, as flags of LayoutStyle: what they make of an element's box, whatever is laid out. (dom.
 /// containing_block asks the same.)

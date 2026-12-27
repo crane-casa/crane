@@ -53,6 +53,8 @@ pub const Moves = struct {
     kept: std.AutoArrayHashMapUnmanaged(Index, platform.BoxTransforms) = .empty,
     /// The source is asked something about one of the boxes right now (`ask`).
     asking: bool = false,
+    /// How large the viewport is that the boxes were laid out in.
+    viewport: platform.Size = .{},
     /// It said then that a transform is another one, or of an element with no box
     /// of its own: nothing here and no extent stands, and the next read begins
     /// anew (Layout.frameOf).
@@ -355,11 +357,35 @@ fn ask(tree: *const Tree, index: Index, size: platform.Size) ?platform.BoxTransf
     content.x += border[style_mod.left];
     content.y += border[style_mod.top];
     content.height = @max(0, content.height - (tree.sizeOf(index).height - size.height));
+    var asked: platform.TransformBox = .{ .width = size.width, .height = size.height, .content = content };
+    // What a path of its own is in (Motion Path 1).
+    var holder = tree.containingBlock(index);
+    while (holder != box_tree.none and tree.get(holder).kind == .anonymous_block) holder = tree.containingBlock(holder);
+    const x, const y = tree.absolute(index);
+    if (holder == box_tree.none) {
+        const view: platform.Rect = .{ .x = -x, .y = -y, .width = moves.viewport.width, .height = moves.viewport.height };
+        asked.holder_border = view;
+        asked.holder_padding = view;
+        asked.holder_content = view;
+    } else {
+        const its = tree.get(holder);
+        const all = tree.sizeOf(holder);
+        const own_x, const own_y = tree.absolute(holder);
+        const edges = its.border();
+        asked.holder = its.node;
+        asked.holder_border = .{ .x = own_x - x, .y = own_y - y, .width = all.width, .height = all.height };
+        asked.holder_padding = inside(asked.holder_border, edges);
+        asked.holder_content = inside(asked.holder_padding, its.padding);
+    }
     var out: platform.BoxTransforms = .{};
     const outer = moves.ask();
-    _ = transform(src.context, box.node, &.{ .width = size.width, .height = size.height, .content = content }, &out);
+    _ = transform(src.context, box.node, &asked, &out);
     moves.asking = outer;
     return out;
+}
+
+fn inside(rect: platform.Rect, by: [4]f64) platform.Rect {
+    return .{ .x = rect.x + by[style_mod.left], .y = rect.y + by[style_mod.top], .width = @max(0, rect.width - by[style_mod.left] - by[style_mod.right]), .height = @max(0, rect.height - by[style_mod.top] - by[style_mod.bottom]) };
 }
 
 /// What moves the box of foreignObject `index`, and with it those of the others in

@@ -21,6 +21,11 @@ pub const Box = struct { x: f64, y: f64, width: f64, height: f64 };
 /// The outline of `shape`, a computed one, about `box`, into `path`, and its fill rule. Of one that names a box and nothing more it is that box, with no
 /// round corners.
 pub fn outline(allocator: Allocator, shape: *const Shape, box: Box, path: *canvas_path.Path) Allocator.Error!canvas_path.FillRule {
+    return outlineFrom(allocator, shape, box, null, path);
+}
+
+/// `outline`, where a round one that says no place of its own is about `middle`, from the corner of the box.
+pub fn outlineFrom(allocator: Allocator, shape: *const Shape, box: Box, middle: ?Point, path: *canvas_path.Path) Allocator.Error!canvas_path.FillRule {
     const lengths: Lengths = .{ .allocator = allocator, .whole = .{ box.width, box.height } };
     const build: Builder = .{ .allocator = allocator, .path = path, .transform = canvas_path.Transform.identity.translate(box.x, box.y) };
     switch (shape.data) {
@@ -44,7 +49,7 @@ pub fn outline(allocator: Allocator, shape: *const Shape, box: Box, path: *canva
             try build.roundRect(inset[3], inset[0], width, height, &radii);
         },
         .round => |r| {
-            const at = if (r.position) |position| lengths.position(position) else Point{ .x = box.width / 2, .y = box.height / 2 };
+            const at = if (r.position) |position| lengths.position(position) else middle orelse Point{ .x = box.width / 2, .y = box.height / 2 };
             const far: [4]f64 = .{ @abs(at.x), @abs(box.width - at.x), @abs(at.y), @abs(box.height - at.y) };
             var radii: [2]f64 = undefined;
             for (&radii, r.radii, 0..) |*radius, given, i| radius.* = switch (given) {

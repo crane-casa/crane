@@ -3221,7 +3221,17 @@ pub const BoxCorners = extern struct {
 /// The box that a transform is about and has its percentages of
 /// (LayoutSource.transform): its border box, and its content box from the corner of
 /// that.
-pub const TransformBox = extern struct { width: f64, height: f64, content: Rect };
+///
+/// `holder` is what it is in, its containing block, whose boxes are from the corner of this one's border box: of one that the viewport holds the viewport, and no node.
+pub const TransformBox = extern struct {
+    width: f64,
+    height: f64,
+    content: Rect,
+    holder: LayoutNode = .none,
+    holder_border: Rect = .{},
+    holder_padding: Rect = .{},
+    holder_content: Rect = .{},
+};
 
 /// What moves a box and what is in it (LayoutSource.transform). Column by column:
 /// the number of column c and row r is at c * 4 + r.

@@ -1367,7 +1367,7 @@ pub const Drawing = struct {
             if (displayed(computed, kind) == .stripped) return matrix;
             if (css.used_transform.transforms(computed)) {
                 const box = try self.referenceBox(node, computed);
-                if (try css.used_transform.matrixOf(self.allocator, computed, box)) |m| {
+                if (try css.used_transform.matrixOf(self.allocator, computed, box, try self.offsetOf(node, computed, box))) |m| {
                     matrix = matrix.multiply(.{ .a = m[0], .b = m[1], .c = m[4], .d = m[5], .e = m[12], .f = m[13] });
                 }
             }
@@ -1376,6 +1376,13 @@ pub const Drawing = struct {
         const at = try self.placeIn(node);
         const size = try self.sizeOf(node);
         return matrix.translate(at.x, at.y).multiply(self.viewBoxOf(node, size[0], size[1]));
+    }
+
+    /// Where the `offset-path` of `node` has it (Motion Path 1): in the view box of the drawing, whichever box it names.
+    fn offsetOf(self: *Drawing, node: *NodeBase, style: *const ComputedStyle, box: css.used_transform.Reference) Error!?css.used_transform.Offset {
+        if (style.get(.offset_path) != .motion_path) return null;
+        const size = try self.viewportAround(node);
+        return @import("motion_path.zig").offsetOf(self.allocator, node, style, box, &.of(.{ .width = size[0], .height = size[1] }));
     }
 
     /// What the `animateMotion` elements that move `node` make of its place now: "a supplemental transformation matrix [...] applied on top of
@@ -2327,7 +2334,7 @@ pub const Drawing = struct {
     pub fn withOwnTransform(self: *Drawing, clip: *NodeBase, matrix: Matrix, size: [2]f64) Error!Matrix {
         const held = (try self.styleOf(clip)) orelse return matrix;
         defer held.release();
-        const m = (try css.used_transform.matrixOf(self.allocator, held.style, .{ .width = size[0], .height = size[1] })) orelse return matrix;
+        const m = (try css.used_transform.matrixOf(self.allocator, held.style, .{ .width = size[0], .height = size[1] }, null)) orelse return matrix;
         return matrix.multiply(.{ .a = m[0], .b = m[1], .c = m[4], .d = m[5], .e = m[12], .f = m[13] });
     }
 

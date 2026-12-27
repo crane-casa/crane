@@ -1483,6 +1483,7 @@ fn layOut(doc: *DocumentLayout, allocator: Allocator, src: platform.LayoutSource
     const viewport = reader.viewportSize(document);
     const quirks = reader.quirksMode(document);
     doc.frame = .{ .viewport = viewport, .quirks = quirks };
+    doc.moves.viewport = viewport;
     var read: box_tree.ReadStyles = .{ .verify = verify_numbers };
     defer read.deinit(&doc.tree, allocator);
     var builder: box_tree.Builder = .{ .allocator = allocator, .reader = reader, .tree = &doc.tree, .quirks = quirks, .read = &read };
