@@ -1282,6 +1282,10 @@ const Navigation = struct {
     /// `aborted` (html_core.navigation.observer).
     started_reported: bool = false,
     committed_reported: bool = false,
+    /// A host has its ID (`NavigateOptions.outcome`), and hears of its end
+    /// though it never started: what a tab that its client holds waits with
+    /// may be replaced as the tab is let go (GitHub #1850).
+    host_waits: bool = false,
     /// Why it ended, when a step that ends it says (else `destroy` reads it
     /// from the navigable's state).
     abort_reason: ?observer.AbortReason = null,
@@ -1385,8 +1389,9 @@ const Navigation = struct {
                 .none => .stopped,
             };
         if (reason != .superseded) if (bc.getActiveWindow()) |window| dom_module.service_worker_clients.navigationOver(@ptrCast(@alignCast(window)), bc, .none);
-        if (!self.started_reported) return;
+        if (!self.started_reported and !self.host_waits) return;
         observer.notify(self.navigables, .{ .navigable_id = bc.id, .navigation_id = self.id, .event = .{ .aborted = .{ .reason = reason } } });
+        if (!self.started_reported) return;
         // Nothing else of the navigable loading: it stopped loading.
         if (reason != .superseded and reason != .navigable_gone and integration.ongoing_navigation == .none) {
             observer.notify(self.navigables, .{ .navigable_id = bc.id, .event = .stopped_loading });
@@ -2734,7 +2739,12 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
         record.destroy();
         return;
     };
-    if (options.outcome) |out| out.* = .{ .started = id };
+    // (A javascript: URL's script may make a document, or none, or go elsewhere: a host
+    // has nothing to wait for. GitHub #1849.)
+    if (options.outcome) |out| if (!navigate_steps.isJavascript(url)) {
+        out.* = .{ .started = id };
+        record.host_waits = true;
+    };
     // A tab that a page opened and a host holds: its first page waits here,
     // with nothing of its navigation begun (observer.Hold). (Its document is the
     // initial about:blank, at which step 21 fires nothing.)

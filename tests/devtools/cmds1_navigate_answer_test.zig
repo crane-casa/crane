@@ -62,10 +62,12 @@ test "Page.navigate of a popup that waits for its client is answered though the 
         const opens = try page.tell("Runtime.evaluate", .{ .expression = try page.format("w = window.open('/plain'); {s}; 'gone on'", .{script}), .userGesture = true });
         const told = fx.rec.at(try Tab.browser(&fx).hears("Target.attachedToTarget", from, &.{.{ .path = "params.waitingForDebugger", .equals = "true" }}));
         const popup: Tab = .{ .fx = &fx, .target = cdp.stringAt(told, "params.targetInfo.targetId").?, .session = cdp.stringAt(told, "params.sessionId").? };
+        const reloads = try popup.tell("Page.reload", .{});
         const navigates = try popup.tell("Page.navigate", .{ .url = try page.format("{s}/client", .{fx.origin}) });
         _ = try popup.tell("Runtime.runIfWaitingForDebugger", .{});
         try testing.expectEqualStrings("gone on", cdp.stringAt(fx.rec.at(try page.answerAt(opens)), "result.result.value").?);
         const answer = fx.rec.at(try popup.answerAt(navigates));
+        _ = try popup.answerAt(reloads);
         // (A popup that has closed takes its session with it.)
         if (cdp.at(answer, "error") == null) try expectAborted(answer);
     }
