@@ -487,7 +487,10 @@ test "a client that holds the requests of pages in two processes knows them apar
         try testing.expect(!std.mem.eql(u8, name, cdp.stringAt(other.value, "params.requestId").?));
         (try send(client, "Fetch.continueRequest", try std.fmt.bufPrint(&buffer, "{{\"requestId\":\"{s}\"}}", .{name}), "")).deinit();
     }
-    for ([_]Tab{ one, two }, [_][]const u8{ "one", "two" }) |tab, text| try tab.expect(client, loaded ++ "document.body.textContent)", text);
+    for ([_]Tab{ one, two }, [_][]const u8{ "one", "two" }, 9001..) |tab, text, id| {
+        (try client.answerTo(@intCast(id))).deinit();
+        try tab.expect(client, loaded ++ "document.body.textContent)", text);
+    }
 
     // A page that comes later, in a process that did not run yet, is held too, and has the client's answer.
     const three = try Tab.open(client, allocator);
@@ -499,6 +502,7 @@ test "a client that holds the requests of pages in two processes knows them apar
     const third = try client.waitEvent("Fetch.requestPaused");
     defer third.deinit();
     (try send(client, "Fetch.fulfillRequest", try std.fmt.bufPrint(&buffer, "{{\"requestId\":\"{s}\",\"responseCode\":200,\"responseHeaders\":[{{\"name\":\"Content-Type\",\"value\":\"text/html\"}}],\"body\":\"bWFkZQ==\"}}", .{cdp.stringAt(third.value, "params.requestId").?}), "")).deinit();
+    (try client.answerTo(9003)).deinit();
     try three.expect(client, loaded ++ "document.body.textContent)", "made");
 
     // One whose page has gone with its process is no request any more, and who asks for it hears that.
