@@ -261,3 +261,41 @@ fn hiddenAndShadowed() !void {
 test "counters go by the flat tree, and what is not shown counts nothing outside of it" {
     try helpers.onFreshThread(hiddenAndShadowed);
 }
+
+fn amongTexts() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(numbers);
+    // The layout is told of a child list until it says that it reads the whole of it again, and of no change after that one: here two texts go
+    // before the item does.
+    try check(page,
+        \\document.body.innerHTML = '<ol id=list>a<!-- -->b<li><b>x</b></li><li><b>x</b></li><li id=last><b>x</b></li></ol>'; const list = document.getElementById('list'), last = document.getElementById('last');
+        \\if (valueOf(last) !== 3) return 'first ' + valueOf(last); list.firstChild.remove(); list.firstChild.remove(); list.firstChild.remove(); list.firstChild.remove(); if (valueOf(last) !== 2) return 'less ' + valueOf(last);
+        \\list.prepend('c'); list.prepend('d'); list.lastChild.previousSibling.remove(); if (valueOf(last) !== 1) return 'and less ' + valueOf(last);
+    );
+    // Texts, comments and items that come and go in any order, some of them in an element that counts nothing itself.
+    try page.run(
+        \\globalThis.shuffle = (seed) => {
+        \\  let state = seed; const random = (n) => { state = (state + 0x6D2B79F5) | 0; let t = Math.imul(state ^ state >>> 15, 1 | state); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) % n; };
+        \\  document.body.innerHTML = '<ol id=list><div>a</div><div>b</div></ol><p>c</p>'; const list = document.getElementById('list'), items = () => [...list.querySelectorAll('li')];
+        \\  const makes = [() => document.createTextNode('t'), () => document.createComment('c'), () => document.createElement('i'), () => { const li = document.createElement('li'); li.innerHTML = '<b>x</b>'; return li; }];
+        \\  for (let step = 0; step < 40; step++) {
+        \\    const is = items().map(valueOf).join(' '), want = items().map((_, i) => i + 1).join(' '); if (is !== want) return 'seed ' + seed + ', step ' + step + ': ' + is + ' for ' + want;
+        \\    for (let n = random(6); n >= 0; n--) { const parent = [list, list.querySelector('div'), list.querySelector('div:last-of-type')][random(3)], at = parent.childNodes[random(parent.childNodes.length + 1)] ?? null;
+        \\      if (random(2)) parent.insertBefore(makes[random(4)](), at); else if (at && at.nodeName !== 'DIV') at.remove(); }
+        \\  }
+        \\  return '';
+        \\};
+    );
+    var seed: usize = 1;
+    while (seed <= 20) : (seed += 1) {
+        const source = try std.fmt.allocPrint(testing.allocator, "const first = shuffle({d}); if (first) return first;", .{seed});
+        defer testing.allocator.free(source);
+        try check(page, source);
+    }
+}
+
+test "an item that comes or goes after a text did changes the numbers of the others" {
+    try helpers.onFreshThread(amongTexts);
+}
