@@ -2613,10 +2613,14 @@ pub const Origin = struct {
     pub fn edges(self: Origin, own: Edges) Edges {
         const seen: Edges = .{ .left = self.x + own.left, .top = self.y + own.top, .right = self.x + own.right, .bottom = self.y + own.bottom };
         if (self.turn.isNone()) return seen;
-        var out: Edges = if (self.turn.crosses) .{ .left = seen.top, .top = seen.left, .right = seen.bottom, .bottom = seen.right } else seen;
-        if (self.turn.from_right) out = .{ .left = -out.right, .top = out.top, .right = -out.left, .bottom = out.bottom };
-        if (self.turn.from_below) out = .{ .left = out.left, .top = -out.bottom, .right = out.right, .bottom = -out.top };
-        return out;
+        const across: Edges = if (self.turn.crosses) .{ .left = seen.top, .top = seen.left, .right = seen.bottom, .bottom = seen.right } else seen;
+        // (Each side from what it was: a literal that is given to what it reads is written field by field.)
+        return .{
+            .left = if (self.turn.from_right) -across.right else across.left,
+            .top = if (self.turn.from_below) -across.bottom else across.top,
+            .right = if (self.turn.from_right) -across.left else across.right,
+            .bottom = if (self.turn.from_below) -across.top else across.bottom,
+        };
     }
 
     /// Where the positions are from that are from the point `x` and `y` of these.
