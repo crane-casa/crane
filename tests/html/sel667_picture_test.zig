@@ -258,6 +258,13 @@ test "a drawing that is a file has the letters of the font that it brings with i
     try helpers.onFreshThread(broughtFonts);
 }
 
+/// How far the two pictures are from each other where they are the furthest, in levels of 255.
+fn furthest(a: []const u8, b: []const u8) u8 {
+    var most: u8 = 0;
+    for (a, b) |one, other| most = @max(most, @max(one, other) - @min(one, other));
+    return most;
+}
+
 fn joinedLetters() !void {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     if (comptime platform.capabilities.font_decoding == .unsupported) return error.SkipZigTest;
@@ -297,9 +304,10 @@ fn joinedLetters() !void {
     }
     try testing.expect(!std.mem.allEqual(u8, seen[0], 0xFF));
     try testing.expectEqualStrings(wide[0], wide[1]);
-    try testing.expectEqualSlices(u8, seen[0], seen[1]);
+    // (Each element starts at a 64th of a pixel, which is four levels of grey at an edge that goes up.)
+    try testing.expect(furthest(seen[0], seen[1]) <= 12);
     // One that has a margin is not joined over it.
-    try testing.expect(!std.mem.eql(u8, seen[0], seen[2]));
+    try testing.expect(furthest(seen[0], seen[2]) > 100);
 }
 
 test "letters that are joined are so through the elements that they are in, as wide and as they look (CSS Text 3 7.3)" {
