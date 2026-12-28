@@ -146,11 +146,11 @@ const Fixture = struct {
     }
 
     /// Open the holder tab and take the origin's six connection slots with
-    /// requests the server keeps until `release`.
+    /// requests the server keeps until `release`. (No-store: for one address the HTTP cache has five of the six wait for the first one's answer, 20 s at most (http_cache.zig in_flight_wait_ms).)
     fn holdSlots(self: *Fixture) !void {
         self.holder = try self.browser.createTab(.{ .url = holder_url, .background = true });
         try self.turnUntil("the holder tab loaded", holderLoaded);
-        const answer = try evaluateIn(try self.realmOf(self.holder.?), "for (let k = 0; k < 6; k++) fetch('/held'); 'ok'");
+        const answer = try evaluateIn(try self.realmOf(self.holder.?), "for (let k = 0; k < 6; k++) fetch('/held', { cache: 'no-store' }); 'ok'");
         defer testing.allocator.free(answer);
         try testing.expectEqualStrings("ok", answer);
         try self.awaitRequests("/held", 6);

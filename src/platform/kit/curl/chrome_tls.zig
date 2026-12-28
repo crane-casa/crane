@@ -33,10 +33,10 @@ const std = @import("std");
 const trust = @import("trust.zig");
 const c = trust.boringssl;
 
-/// Whether a Brotli decoder is linked for certificate decompression
+/// Whether certificates may come compressed with Brotli
 /// (kit_build.zig, `cert_compression`).
 const cert_compression = @import("kit_curl_options").cert_compression;
-const brotli = if (cert_compression) @import("brotli_decode_c") else struct {};
+const brotli = if (cert_compression) @import("kit_brotli_decode") else struct {};
 
 /// SSLContextConfig::GetSupportedGroups with post-quantum key agreement
 /// enabled (net/ssl/ssl_config_service.cc): X25519MLKEM768, X25519, P-256,
@@ -127,8 +127,8 @@ fn decompressBrotliCert(_: ?*c.SSL, out: [*c]?*c.CRYPTO_BUFFER, uncompressed_len
     if (comptime !cert_compression) return 0;
     var data: [*c]u8 = null;
     const buffer = c.CRYPTO_BUFFER_alloc(&data, uncompressed_len) orelse return 0;
-    var output_size: usize = uncompressed_len;
-    if (brotli.BrotliDecoderDecompress(in_len, in, &output_size, data) != brotli.BROTLI_DECODER_RESULT_SUCCESS or output_size != uncompressed_len) {
+    // (BoringSSL's callback names no heap: the C library's, as Google's decoder took by itself.)
+    if (!brotli.whole(std.heap.c_allocator, in[0..in_len], data[0..uncompressed_len])) {
         c.CRYPTO_BUFFER_free(buffer);
         return 0;
     }

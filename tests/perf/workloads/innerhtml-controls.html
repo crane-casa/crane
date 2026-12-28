@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>innerHTML with controls</title>
+<!-- The list of innerhtml.html with what the rows of a page that is used have in them: a checkbox, a label, a button and a field.
+     Each is an element of a form, so a parser that is quick with texts and links may have another way for these
+     (GitHub #1972: one control in the markup had cost five times the parse). A page of its own, so that the rows of innerhtml.html
+     stay beside their earlier figures. -->
+<script src="../harness.js"></script>
+<body>
+<ul id="host"></ul>
+<script>
+let rows = '';
+for (let i = 0; i < 100; i++) {
+  rows += '<li' + (i % 3 ? '' : ' class="completed"') + ' data-id="' + i + '"><div class="view"><input class="toggle" type="checkbox"' +
+    (i % 3 ? '' : ' checked') + '><label>Item ' + i + '</label><button class="destroy"></button></div><input class="edit" value="Item ' + i + '"></li>';
+}
+perf.add('dom.inner-html-controls', {
+  ops: 300,
+  setup() {
+    this.box = document.getElementById('host');
+    this.box.innerHTML = rows;
+    if (this.box.querySelectorAll('li > div > input:checked + label + button').length !== 34) throw new Error('the rows are not what the markup says');
+  },
+  run(n) { for (let i = 0; i < n; i++) this.box.innerHTML = rows; },
+  teardown() { this.box.textContent = ''; },
+});
+</script>

@@ -17,7 +17,7 @@ On start it prints the CDP WebSocket URL, the MCP endpoint and its bearer token 
 - the exceptions and promise rejections nothing handled (`[exception] Uncaught ...`, `[rejection] Uncaught (in promise) ...`, with the script's URL and line);
 - each marked with where it came from when that is not the one tab's own document (`[tab 2]`, `[frame <url>]`, `[worker <url>]`).
 
-Ctrl-C (SIGINT), SIGTERM and SIGHUP stop it, `crane --mcp` too, and what its pages kept is in the profile then: exit status 0. The same signal once more ends it at once, and so does an end that takes longer than 30 seconds, which says so. The exit status is the signal's then, and what the pages kept last may be lost.
+Ctrl-C (SIGINT), SIGTERM and SIGHUP stop it, `crane --mcp` too, and what its pages kept is in the profile then: exit status 0. No page holds that end up: a script that never returns is stopped, and a tool's call that waits for one is over with an error. The same signal once more ends it at once, and so does an end that takes longer than 30 seconds, which says so. The exit status is the signal's then, and what the pages kept last may be lost.
 
 ## Switches
 

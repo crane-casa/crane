@@ -24,7 +24,8 @@ pub const HistoryHandling = enum { push, replace };
 
 /// What came of a navigation that a host asked for, as its call returns.
 pub const Outcome = union(enum) {
-    /// Nothing: it was refused, or ignored.
+    /// Nothing that a host could wait for: it was refused, or ignored, or it is a javascript:
+    /// URL's, whose script runs in a task of its own.
     none,
     /// It stayed in the document, and is over.
     same_document,

@@ -117,7 +117,8 @@ test "a link's ping is sent although the navigation it accompanies aborts the fr
 
     // Six fetches of the host page - a document the click does not abort -
     // take the origin's six connection slots and stay at the server.
-    const started = try evaluateIn(try fixture.realm(), "for (let k = 0; k < 6; k++) fetch('/held'); 'started'");
+    // (No-store: for one address the HTTP cache has five of the six wait for the first one's answer, 20 s at most (http_cache.zig in_flight_wait_ms).)
+    const started = try evaluateIn(try fixture.realm(), "for (let k = 0; k < 6; k++) fetch('/held', { cache: 'no-store' }); 'started'");
     defer testing.allocator.free(started);
     try testing.expectEqualStrings("started", started);
     try fixture.awaitRequests("/held", 6);

@@ -146,8 +146,10 @@ test "conformance: the bound platform matches every operation" {
     // about go back; GitHub #1529); 292 since gridTracks (6.9: how large the
     // tracks of a grid container are; GitHub #512); 293 since devtoolsWriteOrWake
     // (6.12: a write to a pipe that a stop can end; GitHub #1872); 294 since
-    // compactStore (6.6: a store gives back the room of its log; GitHub #1902).
-    try testing.expectEqual(@as(usize, 294), count);
+    // compactStore (6.6: a store gives back the room of its log; GitHub #1902);
+    // 295 since readTrustAnchorsAhead (6.7: macOS's roots before a handshake
+    // needs them; GitHub #1985).
+    try testing.expectEqual(@as(usize, 295), count);
 }
 
 test "conformance: every operation of the bound platform compiles, whether or not anything calls it" {
