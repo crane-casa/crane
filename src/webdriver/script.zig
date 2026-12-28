@@ -312,7 +312,7 @@ const quiet: engine.Reporter = .{ .report = struct {
     fn report(_: ?*anyopaque, _: *const engine.ErrorInfo) void {}
 }.report };
 
-fn cloneFailure(err: Clone.Error) Failure {
+pub fn cloneFailure(err: Clone.Error) Failure {
     return switch (err) {
         error.StaleElementReference => .{ .code = .stale_element_reference, .message = "the result holds an element that is stale" },
         error.DetachedShadowRoot => .{ .code = .detached_shadow_root, .message = "the result holds a detached shadow root" },

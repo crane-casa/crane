@@ -17,6 +17,8 @@ const Allocator = std.mem.Allocator;
 const browser_mod = @import("browser");
 const devtools = @import("devtools");
 const platform = @import("platform");
+const capabilities = @import("capabilities.zig");
+const Wanted = capabilities.Wanted;
 const protocol = @import("webdriver_remote").protocol;
 const remote_end = @import("webdriver_remote").remote_end;
 const state_commands = @import("webdriver_remote").state_commands;
@@ -85,14 +87,20 @@ pub const Session = struct {
     alert_text: ?[]u8 = null,
     /// There was no memory for something that a page said.
     is_deaf: bool = false,
+    /// The message of the prompt that a command was refused for last (`refusedFor`). OWNED.
+    refused_text: ?[]u8 = null,
+    /// The session as its client wanted it (7), but for the timeouts, which it may change.
+    wanted: Wanted,
+    /// Where the strings of `wanted` are.
+    memory: std.heap.ArenaAllocator.State,
 
     listener: Listener,
 
     pub const Options = struct {
         /// The testing APIs (BrowserConfig.enable_test_utils, GitHub #601).
         enable_test_utils: bool = false,
-        /// The capability "acceptInsecureCerts" (7.1): a certificate that nobody trusts is no error.
-        accept_insecure_certs: bool = false,
+        /// What the client asks for (7), BORROWED.
+        wanted: Wanted = .{},
         /// Every window has a process of its own, started as this says. Null: all of them are
         /// threads of this process.
         page_processes: ?devtools.remote_renderer.Program = null,
@@ -162,10 +170,17 @@ pub const Session = struct {
         errdefer allocator.destroy(self);
         const id = try protocol.generateSessionId(allocator);
         errdefer allocator.free(id);
+        var memory: std.heap.ArenaAllocator = .init(allocator);
+        errdefer memory.deinit();
+        var wanted = options.wanted;
+        if (wanted.proxy == .manual) inline for (.{ "http", "https", "no_proxy" }) |name| {
+            if (@field(wanted.proxy.manual, name)) |text| @field(wanted.proxy.manual, name) = try memory.allocator().dupe(u8, text);
+        };
         const config: browser_mod.BrowserConfig = .{
             .snapshot_path = "", // Disable snapshot for faster startup in tests
             .enable_test_utils = options.enable_test_utils,
-            .accept_insecure_certs = options.accept_insecure_certs,
+            .accept_insecure_certs = options.wanted.accept_insecure_certs,
+            .proxy = wanted.proxy,
             // The webdriver-active flag (8.1 step 14), from the first page on.
             .enable_automation = true,
         };
@@ -187,11 +202,9 @@ pub const Session = struct {
         self.* = .{
             .allocator = allocator,
             .id = id,
-            .timeouts = .{
-                .script = protocol.Timeouts.default_script,
-                .pageLoad = protocol.Timeouts.default_page_load,
-                .implicit = protocol.Timeouts.default_implicit,
-            },
+            .timeouts = wanted.timeouts,
+            .wanted = wanted,
+            .memory = memory.state,
             .pages = pages,
             .server = server,
             .link = link,
@@ -225,6 +238,7 @@ pub const Session = struct {
         self.pages.end();
         self.forget();
         self.allocator.free(self.id);
+        self.memory.promote(self.allocator).deinit();
         self.allocator.destroy(self);
     }
 
@@ -234,6 +248,7 @@ pub const Session = struct {
         for (self.windows.items) |window| window.destroy(self.allocator);
         self.windows.deinit(self.allocator);
         self.dropPrompt();
+        if (self.refused_text) |text| self.allocator.free(text);
     }
 
     /// The commands of a session come one after the other, whatever threads its clients' requests are on.
@@ -370,7 +385,7 @@ pub const Session = struct {
                     if (window.coming) |coming| if (std.mem.eql(u8, &coming, &loader)) {
                         window.coming = null;
                     };
-                } else if (std.mem.eql(u8, name, "load") and std.mem.eql(u8, &loader, &window.loader)) window.is_loaded = true;
+                } else if (std.mem.eql(u8, name, self.loadedAt()) and std.mem.eql(u8, &loader, &window.loader)) window.is_loaded = true;
             },
             .@"Page.frameStoppedLoading" => if (is_top) {
                 // What was on its way never comes: a download, a 204, a page that was stopped.
@@ -378,10 +393,13 @@ pub const Session = struct {
                 window.coming = null;
             },
             .@"Page.javascriptDialogOpening" => {
-                // 16: the handler of a "beforeUnload" prompt accepts it, whatever the capabilities say.
-                if (std.mem.eql(u8, textOf(params, "type"), "beforeunload")) return self.client.post("Page.handleJavaScriptDialog", "{\"accept\":true}", window.session) catch |err| switch (err) {
-                    error.OutOfMemory => error.OutOfMemory,
-                    else => {},
+                // 16.1: a "beforeUnload" prompt is accepted, unless the capabilities say more of it.
+                if (std.mem.eql(u8, textOf(params, "type"), "beforeunload")) switch (self.wanted.prompts.of(.beforeUnload).handler) {
+                    .ignore => {},
+                    .accept, .dismiss => |handler| return self.client.post("Page.handleJavaScriptDialog", if (handler == .accept) "{\"accept\":true}" else "{\"accept\":false}", window.session) catch |err| switch (err) {
+                        error.OutOfMemory => error.OutOfMemory,
+                        else => {},
+                    },
                 };
                 self.was_prompted = true;
                 self.dropPrompt();
@@ -519,7 +537,7 @@ pub const Session = struct {
         const params = try std.fmt.allocPrint(self.allocator, "{{\"url\":{f}}}", .{std.json.fmt(url, .{})});
         defer self.allocator.free(params);
         var wait: Wait = .begin(self, window);
-        var answer = try self.unlessPrompted(window.session, "Page.navigate", params, wait.deadline.leftMs()) orelse return;
+        var answer = try self.unlessPrompted(window.session, "Page.navigate", params, wait.leftMs()) orelse return;
         defer answer.deinit();
         const result = answer.result() orelse return error.InvalidUrl;
         // It stayed in its document, or no document comes: a download, a 204, a javascript: address.
@@ -533,7 +551,7 @@ pub const Session = struct {
         defer self.release();
         const window = try self.currentWindow();
         var wait: Wait = .begin(self, window);
-        var answer = try self.unlessPrompted(window.session, "Page.reload", "{}", wait.deadline.leftMs()) orelse return;
+        var answer = try self.unlessPrompted(window.session, "Page.reload", "{}", wait.leftMs()) orelse return;
         defer answer.deinit();
         return wait.finish();
     }
@@ -544,7 +562,7 @@ pub const Session = struct {
         defer self.release();
         const window = try self.currentWindow();
         var wait: Wait = .begin(self, window);
-        var history = try self.unlessPrompted(window.session, "Page.getNavigationHistory", "{}", wait.deadline.leftMs()) orelse return;
+        var history = try self.unlessPrompted(window.session, "Page.getNavigationHistory", "{}", wait.leftMs()) orelse return;
         defer history.deinit();
         const result = history.result() orelse return error.BrowserGone;
         const entries = member(result, "entries") orelse return error.BrowserGone;
@@ -556,7 +574,7 @@ pub const Session = struct {
         if (entry != .integer) return error.BrowserGone;
         var buffer: [48]u8 = undefined;
         const params = std.fmt.bufPrint(&buffer, "{{\"entryId\":{d}}}", .{entry.integer}) catch return error.BrowserGone;
-        var answer = try self.unlessPrompted((try self.currentWindow()).session, "Page.navigateToHistoryEntry", params, wait.deadline.leftMs()) orelse return;
+        var answer = try self.unlessPrompted((try self.currentWindow()).session, "Page.navigateToHistoryEntry", params, wait.leftMs()) orelse return;
         defer answer.deinit();
         return wait.finish();
     }
@@ -566,7 +584,8 @@ pub const Session = struct {
         session: *Session,
         window: u64,
         before: [32]u8,
-        deadline: Deadline,
+        /// Null: the page load timeout is none.
+        deadline: ?Deadline,
 
         /// Before the navigation is asked for.
         fn begin(session: *Session, window: *Window) Wait {
@@ -577,17 +596,23 @@ pub const Session = struct {
                 .session = session,
                 .window = window.id,
                 .before = window.loader,
-                .deadline = .after(std.math.lossyCast(u32, session.timeouts.pageLoad orelse protocol.Timeouts.default_page_load)),
+                .deadline = if (session.timeouts.pageLoad) |ms| .after(std.math.lossyCast(u32, ms)) else null,
             };
+        }
+
+        fn leftMs(self: *const Wait) u32 {
+            return if (self.deadline) |deadline| deadline.leftMs() else std.math.maxInt(u32);
         }
 
         /// The navigation is done, or a prompt has opened, which the next command finds.
         fn finish(self: *const Wait) Error!void {
+            // The page load strategy "none" (10.1, "wait for navigation to complete", step 1).
+            if (self.session.wanted.page_load_strategy == .none) return;
             while (true) {
                 const window = self.session.windowById(self.window) orelse return error.NoSuchWindow;
                 if (window.has_crashed) return error.TabCrashed;
                 if (self.session.was_prompted or window.isThere(&self.before)) return;
-                const left = self.deadline.leftNs() orelse return error.Timeout;
+                const left = if (self.deadline) |deadline| deadline.leftNs() orelse return error.Timeout else std.time.ns_per_s;
                 _ = self.session.client.pumpNext(@min(left, std.time.ns_per_s)) catch |err| return errorOf(err);
                 if (self.session.link.closed) return error.BrowserGone;
             }
@@ -693,6 +718,7 @@ pub const Session = struct {
     pub fn newWindow(self: *Session, allocator: Allocator) Error![]u8 {
         self.acquire();
         defer self.release();
+        _ = try self.currentWindow();
         var answer = self.client.call("Target.createTarget", "{\"url\":\"about:blank\",\"background\":true}", "", command_ms) catch |err| return errorOf(err);
         defer answer.deinit();
         const made = devtools.ids.parseFrameId(textOf(answer.result() orelse return error.BrowserGone, "targetId")) orelse return error.BrowserGone;
@@ -728,9 +754,15 @@ pub const Session = struct {
         if (trimmed.len != 0 and !try std.json.validate(self.allocator, trimmed)) return error.InvalidJson;
         // What the browser's process has for a page that has a process of its own.
         if (self.pages == .profile) switch (name) {
-            .get_all_cookies => return self.cookies(allocator, .get_all, ""),
-            .get_named_cookie => return self.cookies(allocator, .get_named, id),
-            .delete_all_cookies => return self.cookies(allocator, .delete_all, ""),
+            .get_all_cookies => return self.cookies(allocator, .get_all),
+            .get_named_cookie => return self.cookies(allocator, .{ .get_named = id }),
+            .delete_cookie => return self.cookies(allocator, .{ .delete_named = id }),
+            .delete_all_cookies => return self.cookies(allocator, .delete_all),
+            .add_cookie => {
+                const parameters = std.json.parseFromSlice(Value, self.allocator, trimmed, .{}) catch return error.InvalidJson;
+                defer parameters.deinit();
+                return self.cookies(allocator, .{ .add = parameters.value });
+            },
             .set_permission => return self.setPermission(allocator, trimmed),
             else => {},
         };
@@ -738,7 +770,7 @@ pub const Session = struct {
     }
 
     /// The cookie commands (14): the page says which document it is, and the browser has its cookies.
-    fn cookies(self: *Session, allocator: Allocator, which: state_commands.CookieCommand, name: []const u8) Error!RemoteAnswer {
+    fn cookies(self: *Session, allocator: Allocator, which: state_commands.CookieCommand) Error!RemoteAnswer {
         const answer = try self.ask(allocator, .cookie_scope, "", "", "");
         if (answer == .failure) return answer;
         defer answer.deinit(allocator);
@@ -747,9 +779,9 @@ pub const Session = struct {
         const arena = arena_state.allocator();
         const scope = std.json.parseFromSliceLeaky(state_commands.CookieScope, arena, answer.success, .{}) catch |err| return errorOf(err);
         const jar = try self.pages.profile.scope.of(cookiestore.CookieJar);
-        const its = try state_commands.cookiesIn(arena, jar, which, name, &scope);
+        const its = try state_commands.cookiesIn(arena, jar, which, &scope);
         // The page has heard of it before the client goes on.
-        if (which == .delete_all) if (self.ask(allocator, .cookie_scope, "", "", "")) |scoped| scoped.deinit(allocator) else |_| {};
+        if (which.changes()) if (self.ask(allocator, .cookie_scope, "", "", "")) |scoped| scoped.deinit(allocator) else |_| {};
         return switch (its) {
             .success => |json| .{ .success = try allocator.dupe(u8, json) },
             .failure => |failure| .{ .failure = .{ .code = failure.code, .message = try allocator.dupe(u8, failure.message) } },
@@ -784,21 +816,27 @@ pub const Session = struct {
         var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena_state.deinit();
         const arena = arena_state.allocator();
-        const implicit = self.timeouts.implicit orelse protocol.Timeouts.default_implicit;
-        const params = try paramsOf(arena, name, id, id2, self.timeouts.script, implicit, window.starts_at_top, body);
+        // (None is no end to the wait: twenty-four days are one that no client waits for.)
+        const implicit = self.timeouts.implicit orelse std.math.maxInt(i32);
+        const params = try paramsOf(arena, name, id, id2, self.timeouts.script, implicit, window.starts_at_top, self.wanted.strict_file_interactability, body);
         window.starts_at_top = false;
         // The remote end keeps the command's own timeouts (the script timeout, the implicit wait);
         // this bounds only a page that never answers. No script timeout is no bound at all.
         const bound: u32 = if (self.timeouts.script) |script| std.math.lossyCast(u32, script +| implicit +| 60_000) else std.math.maxInt(u32);
         self.was_prompted = false;
-        var answer = self.client.callTextOrAbort(commands_in_pages.method, params, window.session, bound, &self.was_prompted) catch |err| {
+        var answer = while (true) break self.client.callTextOrAbort(commands_in_pages.method, params, window.session, bound, &self.was_prompted) catch |err| {
             if (err != error.Aborted) return errorOf(err);
             // A prompt opened, and the page stands in it. What acts on a page is done (13.2: "if
             // the prompt was opened by the script, return null"), and the next command finds the
             // prompt; what asks something of it cannot be answered.
             switch (name) {
                 .execute_script, .execute_async_script, .element_click, .element_send_keys, .perform_actions, .release_actions => return .{ .success = try allocator.dupe(u8, "null") },
-                else => return self.refuseForPrompt(),
+                else => {
+                    // Where the handler has it gone and says nothing of it, the page is asked again.
+                    try self.handlePrompt();
+                    self.was_prompted = false;
+                    continue;
+                },
             }
         };
         defer answer.deinit();
@@ -811,7 +849,7 @@ pub const Session = struct {
 
     /// The command as its domain takes it (devtools crane_webdriver.zig), without what is as it is
     /// there where nothing says otherwise.
-    fn paramsOf(arena: Allocator, name: remote_end.Command, id: []const u8, id2: []const u8, script: ?u64, implicit: u64, top: bool, body: []const u8) Allocator.Error![]u8 {
+    fn paramsOf(arena: Allocator, name: remote_end.Command, id: []const u8, id2: []const u8, script: ?u64, implicit: u64, top: bool, strict: bool, body: []const u8) Allocator.Error![]u8 {
         var text: std.ArrayList(u8) = try .initCapacity(arena, 256 + body.len);
         try text.appendSlice(arena, "{\"command\":\"");
         try text.appendSlice(arena, @tagName(name));
@@ -820,6 +858,7 @@ pub const Session = struct {
         if (script) |ms| try text.print(arena, ",\"script\":{d}", .{ms});
         if (implicit != 0) try text.print(arena, ",\"implicit\":{d}", .{implicit});
         if (top) try text.appendSlice(arena, ",\"top\":true");
+        if (strict and name == .element_send_keys) try text.appendSlice(arena, ",\"strict\":true");
         if (body.len != 0) {
             try text.appendSlice(arena, ",\"parameters\":");
             try text.appendSlice(arena, body);
@@ -839,12 +878,38 @@ pub const Session = struct {
         self.acquire();
         defer self.release();
         _ = self.client.pump(0) catch |err| return errorOf(err);
-        if (self.prompt != null) return self.refuseForPrompt();
+        return self.handlePrompt();
     }
 
-    fn refuseForPrompt(self: *Session) Error {
-        self.answerPrompt(false, "");
+    fn handlePrompt(self: *Session) Error!void {
+        // Steps 1 to 4.
+        const prompt = if (self.prompt) |*its| its else return;
+        const kind = std.meta.stringToEnum(capabilities.PromptHandlers.Type, if (std.mem.eql(u8, prompt.kind, "beforeunload")) "beforeUnload" else prompt.kind) orelse .default;
+        const how = self.wanted.prompts.of(kind);
+        // Step 6 has the prompt's message, which step 5 may take away.
+        const text = if (how.notify) try self.allocator.dupe(u8, prompt.message) else null;
+        // Step 5.
+        switch (how.handler) {
+            .accept => self.answerPrompt(true, if (kind == .prompt) prompt.default_text else ""),
+            .dismiss => self.answerPrompt(false, ""),
+            .ignore => {},
+        }
+        // Steps 6 and 7.
+        const message = text orelse return;
+        if (self.refused_text) |old| self.allocator.free(old);
+        self.refused_text = message;
         return error.UnexpectedAlertOpen;
+    }
+
+    /// The message of the prompt that the last command of `error.UnexpectedAlertOpen` met. BORROWED
+    /// until the next one.
+    pub fn refusedFor(self: *const Session) []const u8 {
+        return self.refused_text orelse "";
+    }
+
+    /// The lifecycle event at which a page has loaded for this session (10, "page load strategy").
+    fn loadedAt(self: *const Session) []const u8 {
+        return if (self.wanted.page_load_strategy == .normal) "load" else "DOMContentLoaded";
     }
 
     /// The prompt goes. `text`: of a prompt()'s answer.
@@ -864,6 +929,7 @@ pub const Session = struct {
 
     fn openPrompt(self: *Session) Error!*const Prompt {
         try self.catchUp();
+        _ = try self.currentWindow();
         return if (self.prompt) |*prompt| prompt else error.NoSuchAlert;
     }
 
@@ -946,10 +1012,10 @@ pub const SessionManager = struct {
     }
 
     /// `wanted`: what a client asks for.
-    pub fn createSessionWith(self: *SessionManager, wanted: struct { accept_insecure_certs: bool = false }) !*Session {
+    pub fn createSessionWith(self: *SessionManager, wanted: Wanted) !*Session {
         const session = try Session.init(self.allocator, .{
             .enable_test_utils = self.enable_test_utils,
-            .accept_insecure_certs = wanted.accept_insecure_certs,
+            .wanted = wanted,
             .page_processes = self.page_processes,
         });
         errdefer session.deinit();

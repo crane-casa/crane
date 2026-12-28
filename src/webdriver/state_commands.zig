@@ -36,21 +36,38 @@ fn invalid(message: []const u8) Failure {
 // 11.8: the window commands
 // ============================================================================
 
-pub const WindowCommand = enum { get_rect, set_rect, minimize };
+pub const WindowCommand = enum { get_rect, set_rect, maximize, minimize, fullscreen };
 
-/// Get Window Rect, Set Window Rect and Minimize Window (11.8.1, 11.8.2,
-/// 11.8.4), on the current top-level browsing context. Crane has no window
-/// manager: Minimize Window "iconifies" it (its system visibility becomes
-/// hidden) and Set Window Rect "restores" it (visible), and both answer its
-/// window rect - the outer position and size its Window reports - which
-/// stays what it is.
-pub fn window(remote: *RemoteEnd, command: WindowCommand, completion: Completion) void {
+/// The window commands (11.8), on the current top-level browsing context, whose window is the one that a DevTools client moves too
+/// (browser.viewport): it has no frame, so its rect is its viewport, and there is no other window it could be behind. Minimize Window
+/// "iconifies" it: its system visibility becomes hidden, and every other command "restores" it.
+pub fn window(remote: *RemoteEnd, command: WindowCommand, parameters: std.json.Value, completion: Completion) void {
+    // 11.8.2 steps 1 to 6.
+    var change: viewport.WindowChange = switch (if (command == .set_rect) wantedRect(parameters) else Wanted{ .change = .{} }) {
+        .change => |its| its,
+        .failure => |failure| return remote_end.failWith(completion, failure),
+    };
     const top = remote.openContextById(remote.top orelse return remote_end.failWith(completion, no_such_window)) orelse
         return remote_end.failWith(completion, no_such_window);
-    switch (command) {
-        .get_rect => {},
-        .set_rect => setSystemVisibility(remote.allocator, top, .visible) catch return remote_end.failWith(completion, out_of_memory),
-        .minimize => setSystemVisibility(remote.allocator, top, .hidden) catch return remote_end.failWith(completion, out_of_memory),
+    if (command != .get_rect) {
+        // Each of them leaves fullscreen first, and restores or iconifies the window.
+        const document: *Instance = @ptrCast(@alignCast(top.getActiveDocument() orelse return remote_end.failWith(completion, no_such_window)));
+        html.fullscreen.exitFromOutside(document);
+        setSystemVisibility(remote.allocator, top, if (command == .minimize) .hidden else .visible) catch return remote_end.failWith(completion, out_of_memory);
+        const scope = remote.browser.scope;
+        change.state = .normal;
+        viewport.setWindowBounds(scope, top.id, change) catch return remote_end.failWith(completion, no_such_window);
+        const state: ?viewport.WindowState = switch (command) {
+            .get_rect, .set_rect => null,
+            .maximize => .maximized,
+            .minimize => .minimized,
+            .fullscreen => .fullscreen,
+        };
+        if (state) |its| viewport.setWindowBounds(scope, top.id, .{ .state = its }) catch return remote_end.failWith(completion, no_such_window);
+        if (command == .fullscreen) {
+            const root = interfaces.Document.get_documentElement(document) catch null;
+            html.fullscreen.fullscreenFromOutside(root orelse return remote_end.failWith(completion, .{ .code = .unsupported_operation, .message = "the document has no element" })) catch return remote_end.failWith(completion, out_of_memory);
+        }
     }
     const window_instance: *Instance = @ptrCast(@alignCast(top.getActiveWindow() orelse return remote_end.failWith(completion, no_such_window)));
     var buffer: [160]u8 = undefined;
@@ -61,6 +78,30 @@ pub fn window(remote: *RemoteEnd, command: WindowCommand, completion: Completion
         interfaces.Window.get_outerHeight(window_instance) catch 0,
     }) catch return remote_end.failWith(completion, out_of_memory);
     remote_end.succeedWith(completion, json);
+}
+
+const viewport = @import("browser").viewport;
+
+const Wanted = union(enum) { change: viewport.WindowChange, failure: Failure };
+
+/// Set Window Rect's parameters (11.8.2 steps 1 to 6): each edge a number in its range, or null, or not there, for one that stays.
+fn wantedRect(parameters: std.json.Value) Wanted {
+    if (parameters != .object) return .{ .failure = invalid("the parameters are no object") };
+    var change: viewport.WindowChange = .{};
+    inline for (.{ "x", "y", "width", "height" }) |name| {
+        const least: f64 = if (name.len == 1) std.math.minInt(i32) else 0;
+        const number: ?f64 = switch (parameters.object.get(name) orelse .null) {
+            .null => null,
+            .integer => |n| @floatFromInt(n),
+            .float => |n| n,
+            else => return .{ .failure = invalid(name ++ " is neither a number nor null") },
+        };
+        if (number) |n| {
+            if (!(n >= least and n <= std.math.maxInt(i32))) return .{ .failure = invalid(name ++ " is out of its range") };
+            @field(change, name) = @intFromFloat(n);
+        }
+    }
+    return .{ .change = change };
 }
 
 const visibility = dom.visibility_state;
@@ -86,7 +127,23 @@ fn setSystemVisibility(allocator: std.mem.Allocator, top: *BrowsingContext, stat
 // context shares)
 // ============================================================================
 
-pub const CookieCommand = enum { get_all, get_named, delete_all };
+pub const CookieCommand = union(enum) {
+    get_all,
+    /// Its name, as in `delete_named`.
+    get_named: []const u8,
+    delete_all,
+    delete_named: []const u8,
+    /// The parameters of the request.
+    add: std.json.Value,
+
+    /// Whether the store may be another one behind it.
+    pub fn changes(self: CookieCommand) bool {
+        return switch (self) {
+            .get_all, .get_named => false,
+            .delete_all, .delete_named, .add => true,
+        };
+    }
+};
 
 /// The document that a cookie command is about: its URL, and its own partition of the store. A
 /// partitioned cookie of the page is one of the page's, as in Chrome and Firefox (WPT
@@ -119,9 +176,8 @@ fn scopeOf(remote: *RemoteEnd, arena: std.mem.Allocator) union(enum) { scope: st
     return .{ .scope = .{ scope, context } };
 }
 
-/// Get All Cookies, Get Named Cookie and Delete All Cookies (14.1, 14.2,
-/// 14.5).
-pub fn cookies(remote: *RemoteEnd, command: CookieCommand, name: []const u8, completion: Completion) void {
+/// The commands of 14.
+pub fn cookies(remote: *RemoteEnd, command: CookieCommand, completion: Completion) void {
     var arena_state: std.heap.ArenaAllocator = .init(remote.allocator);
     defer arena_state.deinit();
     const scope, const context = switch (scopeOf(remote, arena_state.allocator())) {
@@ -137,25 +193,34 @@ pub fn cookies(remote: *RemoteEnd, command: CookieCommand, name: []const u8, com
     // is the browser's own jar.)
     const away = if (its_jar != null and remote.cookies != null) its_jar.?.away else null;
     if (away) |its| its.catchUp();
-    const answer = cookiesIn(arena_state.allocator(), jar, command, name, &scope) catch return remote_end.failWith(completion, out_of_memory);
-    if (command == .delete_all) if (away) |its| its.catchUp();
+    const answer = cookiesIn(arena_state.allocator(), jar, command, &scope) catch return remote_end.failWith(completion, out_of_memory);
+    if (command.changes()) if (away) |its| its.catchUp();
     completion.done(completion.context, answer);
 }
 
 /// `cookies` in the store `jar`, for a document of `scope`. The answer stands in `arena`.
-pub fn cookiesIn(arena: std.mem.Allocator, in: ?*cookiestore.CookieJar, command: CookieCommand, name: []const u8, scope: *const CookieScope) std.mem.Allocator.Error!remote_end.Answer {
+pub fn cookiesIn(arena: std.mem.Allocator, in: ?*cookiestore.CookieJar, command: CookieCommand, scope: *const CookieScope) std.mem.Allocator.Error!remote_end.Answer {
     const none: remote_end.Answer = .{ .failure = .{ .code = .no_such_cookie, .message = "no cookie has that name" } };
     const jar = in orelse return switch (command) {
         .get_all => .{ .success = "[]" },
         .get_named => none,
-        .delete_all => .{ .success = "null" },
+        .delete_all, .delete_named => .{ .success = "null" },
+        .add => |parameters| switch (NewCookie.of(parameters)) {
+            .cookie => .{ .failure = no_cookies_here },
+            .failure => |failure| .{ .failure = failure },
+        },
     };
-    // 14.5 step 3: delete cookies, no filter.
-    if (command == .delete_all) {
-        _ = cookiestore.webdriverDeleteCookies(jar, scope.url, null, scope.key());
+    const name: ?[]const u8 = switch (command) {
+        .get_all, .delete_all => null,
+        .get_named, .delete_named => |its| its,
+        .add => |parameters| return addCookie(arena, jar, parameters, scope),
+    };
+    // 14.4 and 14.5 step 3: delete cookies, of that name alone where there is one.
+    if (command == .delete_all or command == .delete_named) {
+        _ = cookiestore.webdriverDeleteCookies(jar, scope.url, name, scope.key());
         return .{ .success = "null" };
     }
-    var found = cookiestore.webdriverAssociatedCookies(jar, scope.url, if (command == .get_named) name else null, scope.key()) catch return error.OutOfMemory;
+    var found = cookiestore.webdriverAssociatedCookies(jar, scope.url, name, scope.key()) catch return error.OutOfMemory;
     defer {
         for (found.items) |*c| c.deinit();
         found.deinit(jar.allocator);
@@ -165,6 +230,113 @@ pub fn cookiesIn(arena: std.mem.Allocator, in: ?*cookiestore.CookieJar, command:
     var out: std.Io.Writer.Allocating = .init(arena);
     writeCookies(&out.writer, found.items, command == .get_named) catch return error.OutOfMemory;
     return .{ .success = out.written() };
+}
+
+const no_cookies_here: Failure = .{ .code = .invalid_cookie_domain, .message = "the document has no cookies" };
+
+/// The cookie that Add Cookie's parameters describe (14.3 steps 1, 2 and 5).
+const NewCookie = struct {
+    name: []const u8,
+    value: []const u8,
+    path: []const u8 = "/",
+    domain: ?[]const u8 = null,
+    secure: bool = false,
+    http_only: bool = false,
+    /// In seconds since the epoch.
+    expiry: ?i64 = null,
+    same_site: ?[]const u8 = null,
+
+    const max_safe_integer = (1 << 53) - 1;
+
+    fn of(parameters: std.json.Value) union(enum) { cookie: NewCookie, failure: Failure } {
+        const its = (if (parameters == .object) parameters.object.get("cookie") else null) orelse return .{ .failure = invalid("cookie is missing") };
+        if (its != .object) return .{ .failure = invalid("cookie is not an object") };
+        const data = its.object;
+        var made: NewCookie = .{
+            .name = (textOf(data, "name") catch null) orelse return .{ .failure = invalid("the cookie's name is not a string") },
+            .value = (textOf(data, "value") catch null) orelse return .{ .failure = invalid("the cookie's value is not a string") },
+        };
+        if (textOf(data, "path") catch return .{ .failure = invalid("the cookie's path is not a string") }) |path| made.path = path;
+        made.domain = textOf(data, "domain") catch return .{ .failure = invalid("the cookie's domain is not a string") };
+        made.same_site = textOf(data, "sameSite") catch return .{ .failure = invalid("the cookie's sameSite is not a string") };
+        if (made.same_site) |same_site| for ([_][]const u8{ "None", "Lax", "Strict" }) |one| {
+            if (std.mem.eql(u8, one, same_site)) break;
+        } else return .{ .failure = invalid("the cookie's sameSite is none of None, Lax and Strict") };
+        for ([_]struct { []const u8, *bool }{ .{ "secure", &made.secure }, .{ "httpOnly", &made.http_only } }) |flag| {
+            const value = present(data, flag[0]) orelse continue;
+            if (value != .bool) return .{ .failure = invalid("the cookie's secure and httpOnly are true or false") };
+            flag[1].* = value.bool;
+        }
+        if (present(data, "expiry")) |value| {
+            // (Another end's JSON may write a whole number as 1e9.)
+            made.expiry = switch (value) {
+                .integer => |n| n,
+                .float => |n| if (n == @floor(n)) std.math.lossyCast(i64, n) else -1,
+                else => -1,
+            };
+            if (made.expiry.? < 0 or made.expiry.? > max_safe_integer) return .{ .failure = invalid("the cookie's expiry is no whole number of seconds since 1970") };
+        }
+        return .{ .cookie = made };
+    }
+
+    /// A member that is null is not there: Selenium writes those that it has no value for.
+    fn present(data: std.json.ObjectMap, name: []const u8) ?std.json.Value {
+        const value = data.get(name) orelse return null;
+        return if (value == .null) null else value;
+    }
+
+    fn textOf(data: std.json.ObjectMap, name: []const u8) error{NotText}!?[]const u8 {
+        const value = present(data, name) orelse return null;
+        return if (value == .string) value.string else error.NotText;
+    }
+
+    /// As a server writes it (RFC 6265 4.1.1), which "create a cookie" reads. Null: something in it
+    /// would be read as something else.
+    fn header(self: *const NewCookie, arena: std.mem.Allocator) std.mem.Allocator.Error!?[]const u8 {
+        for ([_][]const u8{ self.name, self.value, self.path, self.domain orelse "" }) |text| for (text) |byte| {
+            if (byte == ';' or byte < 0x20 or byte == 0x7F) return null;
+        };
+        if (std.mem.indexOfScalar(u8, self.name, '=') != null) return null;
+        var out: std.ArrayList(u8) = .empty;
+        try out.print(arena, "{s}={s}; Path={s}", .{ self.name, self.value, self.path });
+        if (self.domain) |domain| try out.print(arena, "; Domain={s}", .{domain});
+        if (self.secure) try out.appendSlice(arena, "; Secure");
+        if (self.http_only) try out.appendSlice(arena, "; HttpOnly");
+        if (self.same_site) |same_site| try out.print(arena, "; SameSite={s}", .{same_site});
+        return out.items;
+    }
+};
+
+/// Add Cookie (14.3), on a document of `scope`. A secure cookie is one on an insecure page too, as a
+/// client sets it and no server.
+fn addCookie(arena: std.mem.Allocator, jar: *cookiestore.CookieJar, parameters: std.json.Value, scope: *const CookieScope) std.mem.Allocator.Error!remote_end.Answer {
+    const cookie = switch (NewCookie.of(parameters)) {
+        .cookie => |its| its,
+        .failure => |failure| return .{ .failure = failure },
+    };
+    // Step 6: a document that has no cookies, or whose domain is not in the cookie's.
+    const document = cookiestore.RequestUrl.of(scope.url) orelse return .{ .failure = no_cookies_here };
+    if (cookie.domain) |named| {
+        const domain = std.mem.trimStart(u8, named, ".");
+        const host = document.host;
+        const is_its = domain.len != 0 and std.ascii.endsWithIgnoreCase(host, domain) and (host.len == domain.len or host[host.len - domain.len - 1] == '.');
+        if (!is_its) return .{ .failure = .{ .code = .invalid_cookie_domain, .message = "the document is not of the cookie's domain" } };
+    }
+    // Step 7.
+    const refused: remote_end.Answer = .{ .failure = .{ .code = .unable_to_set_cookie, .message = "the cookie store does not take the cookie" } };
+    const text = try cookie.header(arena) orelse return refused;
+    var parsed = (cookiestore.http_integration.parseCookie(jar.allocator, text, document.path) catch return error.OutOfMemory) orelse return refused;
+    defer parsed.deinit();
+    if (cookie.expiry) |seconds| parsed.cookie.expiry_time = @min(seconds * std.time.ms_per_s, @import("clock").wallMillis() +| cookiestore.http_integration.cookie_age_limit_ms);
+    jar.lock();
+    defer jar.unlock();
+    const result = cookiestore.storeCookie(arena, jar, &parsed, .{
+        .is_secure = true,
+        .host = document.host,
+        .http_only_allowed = true,
+        .same_site_strict_or_lax_allowed = true,
+    }) catch return error.OutOfMemory;
+    return if (result == .ignored) refused else .{ .success = "null" };
 }
 
 /// What `cookiesIn` needs of a page that has a process of its own: the browser's process has the

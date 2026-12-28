@@ -81,6 +81,15 @@ fn fullscreenAnElement(element: *Instance, document: *Instance) !void {
     _ = try state.addFullscreen(element);
 }
 
+/// "Fullscreen an element", asked for by who drives the browser and not by a script of the page's:
+/// `element` of a top-level document, as WebDriver's Fullscreen Window has it (11.8.5 step 7).
+pub fn fullscreenFromOutside(element: *Instance) !void {
+    const document = nodeDocumentOf(element) orelse return;
+    if (fullscreenElementOf(document) == element) return;
+    try fullscreenAnElement(element, document);
+    appendEvent(document, .fullscreenchange, element);
+}
+
 /// "Unfullscreen an element": unset its fullscreen, iframe fullscreen and
 /// keyboard lock flags, and remove it from the top layer immediately.
 fn unfullscreenElement(element: *Instance) void {
@@ -98,16 +107,27 @@ fn unfullscreenDocument(document: *Instance) void {
 /// "Fully exit fullscreen" a document.
 pub fn fullyExitFullscreen(document: *Instance) void {
     // 1. "If document's fullscreen element is null, terminate these steps."
-    const state = (layer.ofDocument(document, false) catch null) orelse return;
-    const fullscreen_element = state.fullscreenElement() orelse return;
-    // 2. "Unfullscreen elements whose fullscreen flag is set, within
-    // document's top layer, except for document's fullscreen element."
-    while (true) {
-        const other = otherFullscreenElement(state, fullscreen_element) orelse break;
-        _ = state.removeFullscreen(other);
-    }
+    if (fullscreenElementOf(document) == null) return;
+    // 2.
+    unfullscreenOthers(document);
     // 3. "Exit fullscreen document."
     _ = exitFullscreenSteps(document, null);
+}
+
+/// The same for a top-level document, asked for by who drives the browser and not by a script of the page's (WebDriver's window commands, 11.8).
+/// What "exit fullscreen" does in parallel is done when this returns: the client's next command finds the page so.
+pub fn exitFromOutside(document: *Instance) void {
+    if (fullscreenElementOf(document) == null) return;
+    unfullscreenOthers(document);
+    // (Its window goes back to its size.)
+    exitInParallel(document, true);
+}
+
+/// "Unfullscreen elements whose fullscreen flag is set, within document's top layer, except for document's fullscreen element."
+fn unfullscreenOthers(document: *Instance) void {
+    const state = (layer.ofDocument(document, false) catch null) orelse return;
+    const fullscreen_element = state.fullscreenElement() orelse return;
+    while (otherFullscreenElement(state, fullscreen_element)) |other| _ = state.removeFullscreen(other);
 }
 
 /// A fullscreen-flagged element of `state` other than `except`.

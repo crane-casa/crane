@@ -7,7 +7,7 @@
 //!
 //! Params: `command` (remote_end.Command, by name), `id` and `id2` (the variables of its URL), `parameters` (the body of its request), `script`
 //! and `implicit` (the timeouts of the session in ms; `script` null: none), and `top`: the current browsing context is the tab's top-level one
-//! from this command on, as after a navigation and Switch To Window. Result: what WebDriver answers, `{"value": <data>}`, or
+//! from this command on, as after a navigation and Switch To Window; `strict`: the session has "strict file interactability". Result: what WebDriver answers, `{"value": <data>}`, or
 //! `{"error": <code>, "message": <text>}`.
 //!
 //! One remote end for each session on a page, from its first command to the session's end.
@@ -33,12 +33,14 @@ pub const Params = struct {
     script: ?u64 = null,
     implicit: u64 = 0,
     top: bool = false,
+    strict: bool = false,
 
     /// `said` as this; null where it is not. (No client but Crane's own says it, and its timeouts are
     /// of 53 bits, not of the protocol's 32: src/devtools/params.zig.)
     fn read(said: json.Value) ?Params {
         const its = if (said == .object) said.object else return null;
         const top = its.get("top") orelse json.Value{ .bool = false };
+        const strict = its.get("strict") orelse json.Value{ .bool = false };
         return .{
             .command = std.meta.stringToEnum(remote_end.Command, textOf(its, "command") orelse return null) orelse return null,
             .id = textOf(its, "id") orelse return null,
@@ -47,6 +49,7 @@ pub const Params = struct {
             .script = if (its.get("script")) |script| if (script == .null) null else timeOf(script) orelse return null else null,
             .implicit = if (its.get("implicit")) |implicit| timeOf(implicit) orelse return null else 0,
             .top = if (top == .bool) top.bool else return null,
+            .strict = if (strict == .bool) strict.bool else return null,
         };
     }
 
@@ -80,6 +83,7 @@ pub fn command(session: *PageSession, id: i64, said: json.Value) !void {
         .id2 = its.id2,
         .parameters = its.parameters,
         .timeouts = .{ .script = its.script, .implicit = its.implicit },
+        .strict_file_interactability = its.strict,
     }, .{ .context = answer, .done = Answer.done });
 }
 

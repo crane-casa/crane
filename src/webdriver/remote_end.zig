@@ -29,6 +29,7 @@ const retrieval = @import("retrieval.zig");
 const script = @import("script.zig");
 const input = @import("input.zig");
 const interaction = @import("interaction.zig");
+const element_state = @import("element_state.zig");
 const state_commands = @import("state_commands.zig");
 const bidi = @import("bidi.zig");
 const bidi_log = @import("bidi_log.zig");
@@ -63,16 +64,31 @@ pub const Command = enum {
     // 11.8
     get_window_rect,
     set_window_rect,
+    maximize_window,
     minimize_window,
-    // 12.4.9-12.4.10
+    fullscreen_window,
+    // 12.4
+    is_element_selected,
+    get_element_attribute,
+    get_element_property,
+    get_element_css_value,
+    get_element_text,
+    get_element_tag_name,
+    get_element_rect,
+    is_element_enabled,
     get_computed_role,
     get_computed_label,
     // 12.5
     element_click,
+    element_clear,
     element_send_keys,
+    // 13.1
+    get_page_source,
     // 14
     get_all_cookies,
     get_named_cookie,
+    add_cookie,
+    delete_cookie,
     delete_all_cookies,
     // 15.7-15.8
     perform_actions,
@@ -114,6 +130,9 @@ pub const Request = struct {
     /// The parameters: the request body's JSON. BORROWED for `run`.
     parameters: std.json.Value = .null,
     timeouts: Timeouts = .{},
+    /// The session's strict file interactability (7): Element Send Keys to a file input asks whether a
+    /// user could reach it.
+    strict_file_interactability: bool = false,
 };
 
 pub const Failure = struct {
@@ -328,25 +347,42 @@ pub const RemoteEnd = struct {
             .get_element_shadow_root => self.getElementShadowRoot(request, completion),
             .execute_script => script.execute(self, request, completion, false),
             .execute_async_script => script.execute(self, request, completion, true),
-            .get_window_rect => state_commands.window(self, .get_rect, completion),
-            .set_window_rect => state_commands.window(self, .set_rect, completion),
-            .minimize_window => state_commands.window(self, .minimize, completion),
+            .get_window_rect => state_commands.window(self, .get_rect, .null, completion),
+            .set_window_rect => state_commands.window(self, .set_rect, request.parameters, completion),
+            .maximize_window => state_commands.window(self, .maximize, .null, completion),
+            .minimize_window => state_commands.window(self, .minimize, .null, completion),
+            .fullscreen_window => state_commands.window(self, .fullscreen, .null, completion),
             .get_computed_role => state_commands.computedAccessibility(self, true, request.id, completion),
             .get_computed_label => state_commands.computedAccessibility(self, false, request.id, completion),
-            .element_click, .element_send_keys => {
+            .is_element_selected => element_state.state(self, .selected, request, completion),
+            .get_element_attribute => element_state.state(self, .attribute, request, completion),
+            .get_element_property => element_state.state(self, .property, request, completion),
+            .get_element_css_value => element_state.state(self, .css, request, completion),
+            .get_element_text => element_state.state(self, .text, request, completion),
+            .get_element_tag_name => element_state.state(self, .name, request, completion),
+            .get_element_rect => element_state.state(self, .rect, request, completion),
+            .is_element_enabled => element_state.state(self, .enabled, request, completion),
+            .get_page_source => element_state.source(self, completion),
+            .element_click, .element_clear, .element_send_keys => {
                 // Step 1-3 of each: open, and a known element.
                 _ = self.currentBrowsingContext() orelse return failWith(completion, no_such_window);
                 const element = switch (self.knownElement(request.id)) {
                     .node => |node| node,
                     .failure => |f| return failWith(completion, f),
                 };
-                interaction.ActionsRun.start(self, if (request.command == .element_click) .click else .send_keys, element, request.parameters, completion);
+                interaction.ActionsRun.start(self, switch (request.command) {
+                    .element_click => .click,
+                    .element_clear => .clear,
+                    else => .send_keys,
+                }, element, request, completion);
             },
-            .get_all_cookies => state_commands.cookies(self, .get_all, "", completion),
-            .get_named_cookie => state_commands.cookies(self, .get_named, request.id, completion),
-            .delete_all_cookies => state_commands.cookies(self, .delete_all, "", completion),
-            .perform_actions => interaction.ActionsRun.start(self, .perform, null, request.parameters, completion),
-            .release_actions => interaction.ActionsRun.start(self, .release, null, request.parameters, completion),
+            .get_all_cookies => state_commands.cookies(self, .get_all, completion),
+            .get_named_cookie => state_commands.cookies(self, .{ .get_named = request.id }, completion),
+            .add_cookie => state_commands.cookies(self, .{ .add = request.parameters }, completion),
+            .delete_cookie => state_commands.cookies(self, .{ .delete_named = request.id }, completion),
+            .delete_all_cookies => state_commands.cookies(self, .delete_all, completion),
+            .perform_actions => interaction.ActionsRun.start(self, .perform, null, request, completion),
+            .release_actions => interaction.ActionsRun.start(self, .release, null, request, completion),
             .set_permission => state_commands.setPermission(self, request.parameters, completion),
             .cookie_scope => state_commands.cookieScope(self, completion),
             .permission_key => state_commands.permissionKey(self, request.parameters, completion),
