@@ -162,6 +162,11 @@ pub const longhands = [_]css.properties.Longhand{
 };
 
 /// The fonts of the document that `node` is in or is.
+/// Whether the document of `node` has a font of its own at all.
+pub fn areThere(node: *NodeBase) bool {
+    return (setOf(node) orelse return false).members.items.len != 0;
+}
+
 pub fn setOf(node: *NodeBase) ?*Set {
     const document_base = if (node.node_type == NodeBase.DOCUMENT_NODE) node else node.getNodeDocument() orelse return null;
     const engine = hooks.engineOf(document_base.registeredInstance() orelse return null) orelse return null;
