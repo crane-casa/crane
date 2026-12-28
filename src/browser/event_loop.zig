@@ -1613,6 +1613,8 @@ pub const EventLoop = struct {
                 .gone => self.runOrDrop(task, after),
             }
         }
+        // And at the boundary after the last one, before the batch goes.
+        _ = self.agentKilled();
         return true;
     }
 
@@ -1660,8 +1662,21 @@ pub const EventLoop = struct {
 
     /// Whether the loop's agent is killed - its script reached its memory
     /// limit, or its host ended it (`agent_killed`): one load, at every task
-    /// boundary.
+    /// boundary. With the agent killed it is settled here whose the loop is
+    /// (`owner`), before the queues are touched. Not with a script beneath, as
+    /// where a command asks for turns in a pause: that one may never end, and
+    /// such a turn is refused (`in_run_once`).
     pub inline fn agentKilled(self: *const Self) bool {
+        if (self.isKilled()) {
+            @branchHint(.unlikely);
+            if (self.owner) |owner| if (!engine.hasRunningScript(self.agent)) owner.ask(owner.context);
+            return true;
+        }
+        return false;
+    }
+
+    /// `agentKilled` inside a task.
+    inline fn isKilled(self: *const Self) bool {
         const flag = self.agent_killed orelse return false;
         return flag.load(.acquire);
     }
@@ -2823,6 +2838,13 @@ pub const EventLoop = struct {
         // "Update the rendering" is queued by `queueRenderingTask`, which
         // places it at its refresh moment.
         invariant.assert(task.source != .rendering, @src());
+        // Nothing runs behind the kill, and the queues may be another thread's by now (`owner`): what a task
+        // queues on its way out goes at once.
+        if (self.isKilled()) {
+            @branchHint(.unlikely);
+            if (task.drop) |drop| drop(task.context);
+            return;
+        }
         // An input event from outside the page: its own queue (stated at
         // TaskSource.user_input).
         if (task.source == .user_input) {
@@ -2867,6 +2889,12 @@ pub const EventLoop = struct {
     pub fn queueRenderingTask(self: *Self, task: Task, due_ns: i64) void {
         invariant.assert(task.source == .rendering, @src());
         invariant.assert(task.document == null, @src());
+        // As in `queueTask`.
+        if (self.isKilled()) {
+            @branchHint(.unlikely);
+            if (task.drop) |drop| drop(task.context);
+            return;
+        }
         const at = blk: {
             // A drain walks the queue by index: never insert under it.
             if (self.draining) break :blk self.tasks.items.len;
