@@ -417,6 +417,7 @@ pub const Realm = struct {
         switch (promised) {
             .promise => |promise| return self.reactKeeping(promise, object, on_fulfilled, on_rejected),
             .internal => |promise| return promise.react(&(try WaitingSteps(on_fulfilled, on_rejected).make(self, object)).reaction),
+            .lazy => |promise| return promise.react(&(try WaitingSteps(on_fulfilled, on_rejected).make(self, object)).reaction),
             .resolved => {},
         }
         const Steps = struct {
@@ -457,10 +458,12 @@ pub const Promised = union(enum) {
     /// A promise script can never reach (BORROWED from the object whose slot
     /// it is): reacted to before anything else runs.
     internal: *runtime.InternalPromise,
+    /// The same of one that script may have been given, or that has settled.
+    lazy: *LazyPromise,
 
     pub fn deinit(self: Promised) void {
         switch (self) {
-            .resolved, .internal => {},
+            .resolved, .internal, .lazy => {},
             .promise => |promise| dispose(promise),
         }
     }
@@ -626,8 +629,8 @@ pub const slot = struct {
     /// A pipe's reader and writer, each the other's (Blink's PipeToEngine
     /// traces both): with their streams' edges, whatever can still move one end
     /// of the pipe keeps the other.
-    pub const pipe_reader: engine.TracedSlot = .{ .name = "streams:pipeReader" };
-    pub const pipe_writer: engine.TracedSlot = .{ .name = "streams:pipeWriter" };
+    pub const pipe_reader: engine.TracedSlot = .{ .name = "streams:pipeReader", .field = 1 };
+    pub const pipe_writer: engine.TracedSlot = .{ .name = "streams:pipeWriter", .field = 1 };
     /// The Request or Response whose body the reader of a read of all of it is
     /// for (webidl/impls/fetch_body.zig `FullRead`): what the read's last steps
     /// ask, kept by what can still give the stream a chunk.
@@ -680,7 +683,6 @@ pub const slot = struct {
     /// reason its abort or cancel steps carry to the reaction that settles
     /// it (Blink keeps the reason in that reaction's callable, a traced
     /// member).
-    pub const finish_promise: engine.TracedSlot = .{ .name = "streams:finishPromise" };
     pub const finish_reason: engine.TracedSlot = .{ .name = "streams:finishReason" };
     /// ReadableStreamPipeTo's shutdown error, kept by the pipe's reader - a
     /// reader the pipe acquired for itself (Blink: PipeToEngine::Trace
@@ -1223,6 +1225,11 @@ pub fn allocateBufferIn(realm: Realm, byte_length: usize) ?Value {
     return adopt(realm.ctx, buffer);
 }
 
+/// The same with a copy of `bytes` in it, which no zeros were written for before.
+pub fn bufferOf(realm: Realm, bytes: []const u8) ?Value {
+    return adopt(realm.ctx, engine.createArrayBuffer(realm.ctx, bytes) catch return null);
+}
+
 /// What a start algorithm returned: its completion, or - a TransformStream's,
 /// "an algorithm that returns startPromise" - a promise script never reaches,
 /// BORROWED from its stream.
@@ -1347,6 +1354,11 @@ pub const LazyPromise = struct {
     pub fn renew(self: *LazyPromise) void {
         self.internal.renew();
         self.release();
+    }
+
+    /// Whether its owner's end has nothing to do for it: no steps wait, script never had it, and it keeps no reason.
+    pub fn holdsNothing(self: *const LazyPromise) bool {
+        return self.internal.holdsNothing() and self.reason == null and self.made == .none;
     }
 
     fn release(self: *LazyPromise) void {

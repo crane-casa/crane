@@ -450,13 +450,7 @@ pub fn get_responseText(instance: *runtime.Instance) anyerror!runtime.USVString 
     // 5. Return the result of running decode on xhr's received bytes using
     //    charset - a BOM overrides it. OWNED, as UTF-8: the interface layer
     //    frees what a USVString getter returns.
-    const code_units = encoding.hooks.decode(allocator, xhr_state.received_bytes.items, charset) catch return error.OutOfMemory;
-    defer allocator.free(code_units);
-    // A decoder's output is scalar values: no surrogate is unpaired.
-    return std.unicode.utf16LeToUtf8Alloc(allocator, code_units) catch |err| switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        else => unreachable,
-    };
+    return (try encoding.text.of(allocator, xhr_state.received_bytes.items, charset)).toOwned(allocator);
 }
 
 /// Getter for responseXML

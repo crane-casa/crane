@@ -94,13 +94,14 @@ test "a stream's edges are fields of its wrapper, which stays as its template ma
     const expected = [_]Fields{
         .{ .owner = "rs", .children = &.{ "rc", "reader" } },
         .{ .owner = "rc", .children = &.{ "rs", null } },
-        .{ .owner = "reader", .children = &.{"rs"} },
+        // (The second one of a reader's and a writer's is a pipe's, to each other.)
+        .{ .owner = "reader", .children = &.{ "rs", null } },
         .{ .owner = "bytes", .children = &.{ "bc", "byob" } },
         .{ .owner = "bc", .children = &.{ "bytes", null, "request" } },
-        .{ .owner = "byob", .children = &.{"bytes"} },
+        .{ .owner = "byob", .children = &.{ "bytes", null } },
         .{ .owner = "request", .children = &.{"bc"}, .keeps_value = true },
         .{ .owner = "ws", .children = &.{ "wc", "writer" } },
-        .{ .owner = "writer", .children = &.{"ws"} },
+        .{ .owner = "writer", .children = &.{ "ws", null } },
         .{ .owner = "ts", .children = &.{ "tc", "ts.readable", "ts.writable" } },
         .{ .owner = "tc", .children = &.{"ts"} },
     };
