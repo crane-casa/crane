@@ -61,7 +61,7 @@ pub fn neededFor(list: *const dl.List, filter: *const dl.Filter, matrix: *const 
 fn areaOf(filter: *const dl.Filter, matrix: *const Matrix, reach: i32, out: Box) Box {
     const n = &filter.numbers;
     const all = onPixels(&.{ .x = n[0], .y = n[1], .width = n[2], .height = n[3] }, matrix);
-    return if (reach < 0) all else all.within(out.wider(reach, reach));
+    return (if (reach < 0) all else all.within(out.wider(reach, reach))).near(out);
 }
 
 /// A rectangle of the list on whole pixels.
@@ -80,13 +80,17 @@ fn onPixels(rect: *const dl.Rect, matrix: *const Matrix) Box {
     return if (out.isEmpty()) .{} else out;
 }
 
-/// What the last of the steps of `filter` has in `out`, of what `source` is. Everything is `arena`'s.
-pub fn run(arena: Allocator, list: *const dl.List, filter: *const dl.Filter, matrix: *const Matrix, source: *const Plane, out: Box, drawer: ?sheets.Drawer) Allocator.Error!Plane {
+/// What the last of the steps of `filter` has in `out`, of what `source` is: the caller's.
+///
+/// There is a plane for each step that a later one looks at, and for as long as one does: a filter of a hundred steps takes no more memory than one of three.
+pub fn run(allocator: Allocator, list: *const dl.List, filter: *const dl.Filter, matrix: *const Matrix, source: *const Plane, out: Box, drawer: ?sheets.Drawer) Allocator.Error!Plane {
     const steps = dl.some(list.tables.steps, filter.steps);
     const box = areaOf(filter, matrix, reachOf(steps, matrix), out);
     if (box.isEmpty()) return .{ .box = .{}, .data = &.{} };
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
     var it: Running = .{
-        .arena = arena,
+        .arena = arena.allocator(),
         .list = list,
         .matrix = matrix,
         .back = matrix.inverse() orelse return .{ .box = .{}, .data = &.{} },
@@ -94,22 +98,45 @@ pub fn run(arena: Allocator, list: *const dl.List, filter: *const dl.Filter, mat
         .box = box,
         .width = box.width(),
         .height = box.height(),
-        .made = try arena.alloc([]Exact, steps.len),
-        .source = undefined,
+        .made = try allocator.alloc([]Exact, steps.len),
+        .source = &.{},
         .drawer = drawer,
     };
-    it.source = try it.empty();
+    @memset(it.made, &.{});
+    defer {
+        for (it.made) |plane| allocator.free(plane);
+        allocator.free(it.made);
+        allocator.free(it.source);
+    }
+    it.source = try it.empty(allocator);
     const there = box.within(source.box);
     var y = there.top;
     while (y < there.bottom) : (y += 1) {
         const from = source.data[@as(usize, @intCast(y - source.box.top)) * source.box.width() + @as(usize, @intCast(there.left - source.box.left)) ..][0..there.width()];
         @memcpy(it.source[@as(usize, @intCast(y - box.top)) * it.width + @as(usize, @intCast(there.left - box.left)) ..][0..from.len], from);
     }
-    for (steps, 0..) |*step, i| it.made[i] = try it.one(step);
+    // The last step that looks at each.
+    const last = try allocator.alloc(usize, steps.len);
+    defer allocator.free(last);
+    @memset(last, 0);
+    for (steps, 0..) |*step, i| for ([_]i32{ step.in, step.in2 }) |in| if (in >= 0) {
+        last[@intCast(in)] = i;
+    };
+    for (steps, 0..) |*step, i| {
+        it.made[i] = try it.empty(allocator);
+        try it.one(step, it.made[i]);
+        _ = arena.reset(.free_all);
+        if (i + 1 != steps.len) for (it.made[0 .. i + 1], last[0 .. i + 1]) |*plane, until| if (until <= i) {
+            allocator.free(plane.*);
+            plane.* = &.{};
+        };
+    }
+    defer it.made[steps.len - 1] = &.{};
     return .{ .box = box, .data = it.made[steps.len - 1] };
 }
 
 const Running = struct {
+    /// For as long as one step takes.
     arena: Allocator,
     list: *const dl.List,
     matrix: *const Matrix,
@@ -123,8 +150,8 @@ const Running = struct {
     source: []Exact,
     drawer: ?sheets.Drawer = null,
 
-    fn empty(self: *const Running) Allocator.Error![]Exact {
-        const out = try self.arena.alloc(Exact, self.width * self.height);
+    fn empty(self: *const Running, allocator: Allocator) Allocator.Error![]Exact {
+        const out = try allocator.alloc(Exact, self.width * self.height);
         @memset(out, none);
         return out;
     }
@@ -134,11 +161,11 @@ const Running = struct {
         const its: []const Exact = switch (in) {
             Step.from_source => self.source,
             Step.from_alpha => dark: {
-                const out = try self.empty();
+                const out = try self.empty(self.arena);
                 for (out, self.source) |*to, color| to.* = .{ 0, 0, 0, color[3] };
                 break :dark out;
             },
-            Step.from_nothing => return self.empty(),
+            Step.from_nothing => return self.empty(self.arena),
             else => self.made[@intCast(in)],
         };
         if (step.light != .linear or in == Step.from_alpha) return its;
@@ -147,9 +174,9 @@ const Running = struct {
         return out;
     }
 
-    fn one(self: *const Running, step: *const Step) Allocator.Error![]Exact {
+    /// What `step` makes, in `out`, which is empty.
+    fn one(self: *const Running, step: *const Step, out: []Exact) Allocator.Error!void {
         const n = &step.numbers;
-        const out = try self.empty();
         const width = self.width;
         switch (step.op) {
             .blur => {
@@ -204,7 +231,7 @@ const Running = struct {
             .tile => {
                 const rect: dl.Rect = .{ .x = n[0], .y = n[1], .width = n[2], .height = n[3] };
                 const tile = onPixels(&rect, self.matrix);
-                if (tile.isEmpty()) return out;
+                if (tile.isEmpty()) return;
                 const in = try self.input(step.in, step);
                 const wide: i64 = @intCast(tile.width());
                 const high: i64 = @intCast(tile.height());
@@ -246,7 +273,7 @@ const Running = struct {
                 return self.cut(out, step);
             },
             .pattern => {
-                const drawer = self.drawer orelse return out;
+                const drawer = self.drawer orelse return;
                 const own = try drawer.draw(drawer.context, @intFromFloat(n[0]), self.matrix, self.box);
                 defer drawer.allocator.free(own);
                 for (out, own) |*to, pixel| to.* = pixels.exact(pixel);
@@ -259,12 +286,9 @@ const Running = struct {
     }
 
     /// Nothing of `out` outside of the step's rectangle.
-    fn cut(self: *const Running, out: []Exact, step: *const Step) []Exact {
+    fn cut(self: *const Running, out: []Exact, step: *const Step) void {
         const seen = onPixels(&step.region, self.matrix).within(self.box);
-        if (seen.isEmpty()) {
-            @memset(out, none);
-            return out;
-        }
+        if (seen.isEmpty()) return @memset(out, none);
         for (0..self.height) |y| {
             const row = out[y * self.width ..][0..self.width];
             const from_top = self.box.top + @as(i32, @intCast(y));
@@ -275,7 +299,6 @@ const Running = struct {
             @memset(row[0..@intCast(seen.left - self.box.left)], none);
             @memset(row[@intCast(seen.right - self.box.left)..], none);
         }
-        return out;
     }
 
     fn xOf(self: *const Running, i: usize) i64 {

@@ -394,6 +394,67 @@ const Small = struct {
     }
 };
 
+/// The picture of `list` drawn with no more memory at any moment than `most` bytes.
+fn expectWithin(most: usize, list: *const dl.List, area: raster.Area) !void {
+    var limited: std.heap.DebugAllocator(.{ .enable_memory_limit = true }) = .{ .requested_memory_limit = most };
+    defer testing.expect(limited.deinit() == .ok) catch @panic("something of it is left");
+    limited.allocator().free(try raster.draw(limited.allocator(), list, area));
+}
+
+test "a filter takes no more memory the more steps it has, or the farther it looks" {
+    const wide = 1000;
+    const high = 500;
+    const plane = wide * high * 16;
+    var b: dl.Builder = .init(testing.allocator);
+    defer b.deinit();
+    var steps: [40]dl.FilterStep = undefined;
+    for (&steps, 0..) |*step, i| step.* = .{ .op = .offset, .in = @as(i32, @intCast(i)) - 1, .region = .of(0, 0, wide, high), .numbers = @as([2]f32, .{ 1, 0 }) ++ @as([18]f32, @splat(0)) };
+    const box: dl.Rect = .of(0, 0, wide, high);
+    const all: [20]f32 = @as([4]f32, .{ 0, 0, wide, high }) ++ @as([16]f32, @splat(0));
+    try b.add(.layer, .{ .bounds = box, .filters = try b.filtersOf(&.{.{ .kind = .steps, .numbers = all, .steps = try b.stepsOf(&steps) }}) });
+    try b.add(.fill_rect, .{ .rect = .of(10, 10, 100, 100), .paint = .of(.black) });
+    try b.pop();
+    // Forty filters, one after the other.
+    var many: [40]dl.Filter = @splat(.{ .kind = .color_matrix, .numbers = .{ 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0 } });
+    for (0..20) |i| many[2 * i] = .{ .kind = .blur, .numbers = @as([2]f32, .{ 1, 1 }) ++ @as([18]f32, @splat(0)) };
+    try b.add(.layer, .{ .bounds = box, .filters = try b.filtersOf(&many) });
+    try b.add(.fill_rect, .{ .rect = .of(10, 200, 100, 100), .paint = .of(.black) });
+    try b.pop();
+    // A tile asks for all of a rectangle that is larger than any page.
+    const far = 1e6;
+    const tile: dl.FilterStep = .{ .op = .tile, .region = .of(0, 0, far, far), .numbers = @as([4]f32, .{ 0, 0, 50, 50 }) ++ @as([16]f32, @splat(0)) };
+    try b.add(.layer, .{ .bounds = .of(0, 0, far, far), .filters = try b.filtersOf(&.{.{ .kind = .steps, .numbers = @as([4]f32, .{ 0, 0, far, far }) ++ @as([16]f32, @splat(0)), .steps = try b.stepsOf(&.{tile}) }}) });
+    try b.add(.fill_rect, .{ .rect = .of(0, 0, 20, 20), .paint = .of(.black) });
+    try b.pop();
+    var owned = try b.finish(.{ .x = wide, .y = high });
+    defer owned.deinit();
+    // (Some five planes of the most that there is of one, 8 million pixels.)
+    try expectWithin(6 * 16 << 23, &owned.list, .{ .width = wide, .height = high });
+    owned.list.main.len -= 3;
+    try expectWithin(8 * plane, &owned.list, .{ .width = wide, .height = high });
+}
+
+test "a picture with a filter in it that is larger than most windows is made in bands" {
+    var b: dl.Builder = .init(testing.allocator);
+    defer b.deinit();
+    const high = 40_000;
+    try b.add(.layer, .{ .bounds = .of(0, 0, 500, high), .filters = try b.filtersOf(&.{.{ .kind = .blur, .numbers = @as([2]f32, .{ 5, 5 }) ++ @as([18]f32, @splat(0)) }}) });
+    try b.add(.fill_rect, .{ .rect = .of(100, 100, 300, high - 200), .paint = .of(.black) });
+    try b.pop();
+    var owned = try b.finish(.{ .x = 500, .y = high });
+    defer owned.deinit();
+    // The picture itself has 80 million bytes, and a plane of all of it would have 320.
+    try expectWithin(500 << 20, &owned.list, .{ .width = 500, .height = high });
+    const whole = try raster.draw(testing.allocator, &owned.list, .{ .width = 500, .height = high });
+    defer testing.allocator.free(whole);
+    // From one band to the next nothing is seen: each column is one colour between its ends.
+    for ([_]usize{ 90, 100, 110, 250, 395 }) |x| {
+        const middle = whole[(20_000 * 500 + x) * 4 ..][0..4];
+        var y: usize = 200;
+        while (y < high - 200) : (y += 1) for (whole[(y * 500 + x) * 4 ..][0..4], middle) |g, w| if (@max(g, w) - @min(g, w) > 1) return error.AnotherColour;
+    }
+}
+
 test "a canvas on a bitmap that is there: clips within clips, and what ends with a restore" {
     var small: Small = .{};
     try small.begin();
