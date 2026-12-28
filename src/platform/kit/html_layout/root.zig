@@ -166,6 +166,8 @@ pub const DocumentLayout = struct {
     /// A layout pass of this document is running (`ensure`): one never
     /// starts inside another of the same document.
     in_pass: bool = false,
+    /// It is being painted: nothing lays it out meanwhile.
+    is_painted: bool = false,
     /// What the tree, its boxes and the viewport were made at, or a box was
     /// moved by its transform since (`Layout.boxMoved`): a number of the
     /// Browser's (`Layout.numbers`). No two layouts have one number, a document's
@@ -645,7 +647,8 @@ pub const Layout = struct {
             return doc;
         }
         // One of its boxes is being read, and the source reads the layout to say something about it: that has it as it stands (moved.zig `Moves.ask`).
-        if (doc.moves.asking) {
+        // Or it is painted, and a frame in it asks how large it is while its own page is: the boxes and their order are being walked (`paintInto`).
+        if (doc.moves.asking or doc.is_painted) {
             @branchHint(.cold);
             return doc;
         }
@@ -1186,6 +1189,10 @@ pub const Layout = struct {
 
     fn paintInto(self: *Layout, document: LayoutNode, doc: *DocumentLayout, canvas: platform.Rect, to: *platform.display_list.Builder) platform.Error!void {
         const src = self.sourceNow().?;
+        // (Painted by who is in it, it would be painted without an end.)
+        if (doc.is_painted) return;
+        doc.is_painted = true;
+        defer doc.is_painted = false;
         self.bringOrder(document, &doc.tree) catch return error.OutOfMemory;
         // (What it takes is let go of with the picture: a page's fonts are open in it.)
         var arena: std.heap.ArenaAllocator = .init(self.allocator);

@@ -387,3 +387,31 @@ test "the text of a control goes along its own lines, from where the first of th
         return error.TestUnexpectedResult;
     };
 }
+
+/// A frame in the page is painted, whose own page is as large as the frame is: that is asked of the page around it, which something has been reported of since.
+fn asksAround(context: ?*anyopaque, node: LayoutNode, what: *const platform.BoxToPaint, to: *platform.display_list.Builder) callconv(.c) i32 {
+    const p: *Painted = @alignCast(@fieldParentPtr("tree", @as(*TestTree, @ptrCast(@alignCast(context)))));
+    p.tree.touch();
+    _ = p.layout.invalidate(TestTree.document, TestTree.document, .tree, .none);
+    if (p.layout.boxSize(TestTree.document, node) == null) return -1;
+    return Painted.paint(context, node, what, to);
+}
+
+test "a page is laid out by nobody while it is painted" {
+    var p: Painted = try .init();
+    defer p.deinit();
+    const tree = &p.tree;
+    _, const body = try test_tree.page(tree);
+    for (0..3) |_| _ = try tree.element(body, "div", sized(test_tree.block(), 10, 10));
+    var source = tree.source();
+    source.paint = asksAround;
+    p.layout.setSource(source);
+    for (0..2) |_| {
+        var builder: platform.display_list.Builder = .init(testing.allocator);
+        defer builder.deinit();
+        try testing.expect(try p.layout.displayList(TestTree.document, .{ .width = 800, .height = 600 }, &builder));
+        var list = try builder.finish(.{ .x = 800, .y = 600 });
+        defer list.deinit();
+        try testing.expectEqual(5, list.list.commandsOf(list.list.main).len);
+    }
+}
