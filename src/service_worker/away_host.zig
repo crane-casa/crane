@@ -48,7 +48,7 @@ pub const host: manager_mod.Host = .{
 
 /// A service worker that the Manager has started, until that lets go of it (`Started.handle`).
 const Run = struct {
-    /// Null: the browser context goes.
+    /// Null: the browser context goes (`ServiceWorkerProcesses.leave`). The Manager's lock's.
     processes: ?*ServiceWorkerProcesses,
     allocator: Allocator,
     worker: u64,
@@ -85,6 +85,8 @@ pub const ServiceWorkerProcesses = struct {
     fetches: std.AutoArrayHashMapUnmanaged(u64, Between) = .empty,
     /// The same, by who asks and what that calls them.
     asked: std.AutoArrayHashMapUnmanaged(Asked, u64) = .empty,
+    /// And who hears of those that no worker is told of any more.
+    failing: std.AutoArrayHashMapUnmanaged(u64, *Failing) = .empty,
     last_fetch: u64 = 0,
     /// The Manager's lock's: what the processes were told.
     has_registrations: bool = false,
@@ -138,21 +140,27 @@ pub const ServiceWorkerProcesses = struct {
         return .{ .allocator = allocator };
     }
 
-    /// Every process of the context has gone. (The Manager, which is older, ends after this.)
+    /// Every process of the context has gone. (The Manager, which is older, ends after this, and its thread goes on until then: a worker may be
+    /// on its way to a home that never comes, and a fetch wait for it.)
     pub fn deinit(self: *ServiceWorkerProcesses) void {
         invariant.assert(self.relays.count() == 0, @src());
         if (self.manager) |manager| manager.forgetProcesses();
-        if (self.homes) |homes| {
-            homes.lock();
-            defer homes.unlock();
-            homes.others = null;
-            for (self.runs.values()) |run| run.processes = null;
-        }
+        self.failing.deinit(self.allocator);
         self.runs.deinit(self.allocator);
         self.relays.deinit(self.allocator);
         for (self.fetches.values()) |*between| between.dropMessage();
         self.fetches.deinit(self.allocator);
         self.asked.deinit(self.allocator);
+    }
+
+    /// The Manager's lock held: nothing of its, nor of the list of homes, leads here from now on.
+    pub fn leave(self: *ServiceWorkerProcesses) void {
+        const homes = self.homes.?;
+        homes.lock();
+        defer homes.unlock();
+        homes.others = null;
+        for (self.runs.values()) |run| run.processes = null;
+        for (self.failing.values()) |its| its.processes = null;
     }
 
     /// The Manager's lock held: `relay`'s process is one of them.
@@ -241,7 +249,7 @@ pub const ServiceWorkerProcesses = struct {
         const bytes = run.start orelse return;
         const relay = self.relayOf(run) orelse return;
         _ = relay.channel.send(.service_workers, bytes);
-        self.allocator.free(bytes);
+        run.allocator.free(bytes);
         run.start = null;
     }
 
@@ -278,6 +286,11 @@ pub const ServiceWorkerProcesses = struct {
     /// The Manager's lock not held: `relay`'s process asks for a fetch that the service worker of `facts` answers. `message`: what it said, `new`, whose
     /// `request` (taken) the Manager has looked at. `reserved`: the registry's environment for its client; 0: none is reserved.
     pub fn beginFetch(self: *ServiceWorkerProcesses, manager: *Manager, relay: *ServiceWorkerRelay, new: *const messages.NewFetch, message: []const u8, request: *?*fetch.internal.InternalRequest, facts: *Manager.FetchEventFacts, reserved: u64) ipc.wire.Error!void {
+        const dispatch = try self.listFetch(manager, relay, new, message, request, facts, reserved);
+        manager.report(.{ .fetch = dispatch });
+    }
+
+    fn listFetch(self: *ServiceWorkerProcesses, manager: *Manager, relay: *ServiceWorkerRelay, new: *const messages.NewFetch, message: []const u8, request: *?*fetch.internal.InternalRequest, facts: *Manager.FetchEventFacts, reserved: u64) ipc.wire.Error!*FetchDispatch {
         const allocator = self.allocator;
         const homes = self.homes.?;
         homes.lock();
@@ -286,10 +299,11 @@ pub const ServiceWorkerProcesses = struct {
         if (self.asked.contains(asked)) return error.Malformed;
         try self.asked.ensureUnusedCapacity(allocator, 1);
         try self.fetches.ensureUnusedCapacity(allocator, 1);
+        try self.failing.ensureUnusedCapacity(allocator, 1);
         const kept = try allocator.dupe(u8, message);
         errdefer allocator.free(kept);
-        const failing = try allocator.create(Failing);
-        errdefer allocator.destroy(failing);
+        const failing = try manager.allocator.create(Failing);
+        errdefer manager.allocator.destroy(failing);
         const call = try Call.create(manager.allocator);
         errdefer manager.allocator.destroy(call);
         const dispatch = try FetchDispatch.create(manager.allocator, call, request.*.?, facts, new.replaces_client_id, new.timing_start);
@@ -305,29 +319,33 @@ pub const ServiceWorkerProcesses = struct {
             .message = kept,
             .has_request_body = new.request.body == .parts or new.request.body == .stream,
         });
-        failing.* = .{ .processes = self, .number = number };
+        failing.* = .{ .allocator = manager.allocator, .processes = self, .number = number };
+        self.failing.putAssumeCapacityNoClobber(number, failing);
         call.asker_elsewhere = .{ .context = failing, .answered = Failing.answered, .drop = Failing.drop };
         // (The fetching side's reference: `self.fetches` stands for it.)
         call.release();
         dispatch.elsewhere = number;
         if (facts.race) relay.tell(.{ .fetch_races = new.number });
-        manager.report(.{ .fetch = dispatch });
+        return dispatch;
     }
 
     /// A fetch whose worker is never told of it (`FetchDispatch.fail`).
     const Failing = struct {
-        processes: *ServiceWorkerProcesses,
+        allocator: Allocator,
+        /// Null: the browser context goes, and nobody hears of it. (Whoever has the dispatch has the Manager's lock, or comes after `leave`.)
+        processes: ?*ServiceWorkerProcesses,
         number: u64,
 
         fn answered(context: *anyopaque, value: Call.Answer) void {
             const self: *Failing = @ptrCast(@alignCast(context));
-            const processes = self.processes;
-            const number = self.number;
-            processes.allocator.destroy(self);
             fetch.internal.service_worker_fetch.freeAnswer(value);
+            defer self.allocator.destroy(self);
+            const number = self.number;
+            const processes = self.processes orelse return;
             const homes = processes.homes.?;
             homes.lock();
             defer homes.unlock();
+            _ = processes.failing.swapRemove(number);
             const between = processes.fetches.get(number) orelse return;
             if (processes.relays.get(between.asker)) |asker| {
                 asker.tell(.{ .fetch_answer = .{ .number = between.asked_as, .reserved = null, .answer = .network_error } });
@@ -338,7 +356,12 @@ pub const ServiceWorkerProcesses = struct {
 
         fn drop(context: *anyopaque) void {
             const self: *Failing = @ptrCast(@alignCast(context));
-            self.processes.allocator.destroy(self);
+            defer self.allocator.destroy(self);
+            const processes = self.processes orelse return;
+            const homes = processes.homes.?;
+            homes.lock();
+            defer homes.unlock();
+            _ = processes.failing.swapRemove(self.number);
         }
     };
 
@@ -463,9 +486,7 @@ pub const ServiceWorkerProcesses = struct {
 
 /// Run Service Worker steps 7 to 9: its start status comes back as `Report.evaluated`.
 fn start(manager: *Manager, values: *const manager_mod.WorkerStart) anyerror!Started {
-    const self = manager.processes orelse return error.NoProcesses;
-    const allocator = self.allocator;
-    const homes = self.homes.?;
+    const allocator = manager.allocator;
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -475,9 +496,14 @@ fn start(manager: *Manager, values: *const manager_mod.WorkerStart) anyerror!Sta
     if (bytes.len > ipc.max_frame) return error.TooLong;
     const run = try allocator.create(Run);
     errdefer allocator.destroy(run);
+    // (As for each of the other steps: the browser context's processes may go at any time.)
+    manager.lock();
+    defer manager.unlock();
+    const self = manager.processes orelse return error.NoProcesses;
+    const homes = self.homes.?;
     homes.lock();
     defer homes.unlock();
-    try self.runs.ensureUnusedCapacity(allocator, 1);
+    try self.runs.ensureUnusedCapacity(self.allocator, 1);
     const home = try homes.homeOf(site) orelse return error.NoHome;
     run.* = .{ .processes = self, .allocator = allocator, .worker = values.worker_id, .home = home.number, .start = bytes };
     home.service_workers += 1;
@@ -544,7 +570,7 @@ fn terminate(_: *Manager, started: Started) void {
     if (self.relayOf(run)) |relay| return relay.tell(.{ .terminate = run.worker });
     // Its home has no process yet, and it never runs; or no more, and the Manager hears of that.
     const bytes = run.start orelse return;
-    self.allocator.free(bytes);
+    run.allocator.free(bytes);
     run.start = null;
     self.sayEnded(run);
 }

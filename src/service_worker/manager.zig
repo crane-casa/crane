@@ -1172,12 +1172,13 @@ pub const Manager = struct {
         return scope.existing(Manager);
     }
 
-    fn lock(self: *Manager) void {
+    /// (Public for `Host.start` alone, which is called without it: away_host.zig.)
+    pub fn lock(self: *Manager) void {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         self.bindEffects();
     }
 
-    fn unlock(self: *Manager) void {
+    pub fn unlock(self: *Manager) void {
         self.refreshCookieInterest();
         if (self.processes) |processes| processes.noteRegistrations(self.registry.registrations.items.len != 0);
         std.Io.Threaded.mutexUnlock(&self.mutex);
@@ -1198,6 +1199,7 @@ pub const Manager = struct {
     pub fn forgetProcesses(self: *Manager) void {
         self.lock();
         defer self.unlock();
+        if (self.processes) |its| its.leave();
         self.processes = null;
     }
 
