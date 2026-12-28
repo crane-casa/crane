@@ -70,6 +70,14 @@ pub fn main(init: std.process.Init) !u8 {
         try say(channel, args[0]);
         return 0;
     }
+    if (std.mem.eql(u8, what, "surroundings")) {
+        // Two settings that it finds: one of every program's, and one of a page's process on macOS.
+        for ([_][*:0]const u8{ "PATH", "MallocSpaceEfficient" }) |name| {
+            try say(channel, if (c.getenv(name)) |value| std.mem.span(value) else "none");
+            try say(channel, "\n");
+        }
+        return 0;
+    }
     if (std.mem.eql(u8, what, "again")) {
         // Told to, it starts one of its own program, and says what that one answers.
         try say(channel, "up");

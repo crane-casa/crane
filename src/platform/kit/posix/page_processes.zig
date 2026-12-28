@@ -228,9 +228,28 @@ pub fn startPageProcess(options: *const platform.PageProcessOptions) Error!platf
     if (posix_spawnattr_setflags(&attributes, spawn_set_sigmask | spawn_cloexec_default) != 0) return error.Io;
 
     var pid: c.pid_t = 0;
-    const failed = posix_spawn(&pid, program.ptr, &actions, &attributes, @ptrCast(&argv), @ptrCast(c.environ));
+    var surroundings: [1024]?[*:0]const u8 = undefined;
+    const failed = posix_spawn(&pid, program.ptr, &actions, &attributes, @ptrCast(&argv), environmentOf(&surroundings));
     if (failed != 0) return mapError(@fromBackingInt(@intCast(failed)));
     return .{ .id = pid, .channel = pair[0], .copier = copier[0] };
+}
+
+/// macOS: one pool of blocks for all processors, in place of one for each, and no pools beside it. A page's process has
+/// three threads and little to share out: 0.9 MB of its 9.7 were pages that a pool had begun and not filled. Apple's
+/// allocator has the setting for its own small programs, and one that does not know the name goes on without it. (Chrome
+/// sets another one of its settings for its processes in the same way: MallocNanoZone in chrome/app/app-Info.plist.)
+const one_pool = "MallocSpaceEfficient=1";
+
+/// The environment that a page's process has: this one's, whose own word goes first, and what is for such a process alone.
+fn environmentOf(buffer: *[1024]?[*:0]const u8) [*:null]const ?[*:0]const u8 {
+    const own: [*:null]const ?[*:0]const u8 = @ptrCast(c.environ);
+    if (!is_darwin) return own;
+    const entries = std.mem.span(own);
+    if (entries.len + 2 > buffer.len) return own;
+    @memcpy(buffer[0..entries.len], entries);
+    buffer[entries.len] = one_pool;
+    buffer[entries.len + 1] = null;
+    return buffer[0 .. entries.len + 1 :null].ptr;
 }
 
 // ---------------------------------------------------------------------------

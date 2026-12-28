@@ -148,6 +148,17 @@ test "a page's process has its program's name in the system's lists, and that it
     try testing.expectEqualStrings("page_proce-page\n" ++ fixture, try readAll(process.channel, &buffer));
 }
 
+test "a page's process has the browser's surroundings, and on macOS one pool of blocks for all processors" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const process = try start("surroundings");
+    defer platform.pageChannelClose(process.channel);
+    defer _ = platform.waitPageProcess(process.id);
+    var buffer: [16 * 1024]u8 = undefined;
+    var said = std.mem.splitScalar(u8, try readAll(process.channel, &buffer), '\n');
+    try testing.expectEqualStrings(if (std.c.getenv("PATH")) |path| std.mem.span(path) else "none", said.first());
+    try testing.expectEqualStrings(if (builtin.os.tag.isDarwin()) "1" else "none", said.next().?);
+}
+
 test "a browser that was updated while it runs starts its pages from the program that it is" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});
