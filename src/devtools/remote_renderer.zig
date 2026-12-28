@@ -1198,8 +1198,12 @@ pub const RemoteRenderer = struct {
     fn answerCookies(self: *RemoteRenderer, arena: Allocator, asked: anytype) ipc.wire.Error!void {
         const session = self.sessionOf(asked.line) orelse return;
         const link = session.link;
+        const is_page = session.whose == .tab or session.whose == .worker;
         // (As any answer: `pass`.)
-        if (session.whose == .command or !link.answered(asked.command)) return link.release();
+        if (!is_page or !link.answered(asked.command)) {
+            link.release();
+            return if (!is_page) error.Malformed;
+        }
         const reply: dispatch.Reply(N.getCookies) = .{ .link = link, .id = asked.command };
         const jar = self.profile.scope.existing(cookiestore.CookieJar) orelse return reply.fail(.internal_error, "Internal error");
         const found = cookies.forUrls(arena, jar, asked.urls, asked.top_level_url) catch return reply.fail(.internal_error, "Out of memory");
