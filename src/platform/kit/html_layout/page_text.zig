@@ -1266,7 +1266,10 @@ pub const Drawn = struct {
                 const own = self.shown[0..at];
                 self.shown = self.shown[at..];
                 const font: Font = .of(self.styleOn(line));
-                const width = font.width(own);
+                // (The spacing of a letter is behind all of it.)
+                var behind: usize = 0;
+                const goes_on = font.letter_spacing != 0 and self.shown.len != 0 and text_metrics.isSpacingMark(text_metrics.decoded(self.shown, &behind));
+                const width = font.width(own) - if (goes_on) font.letter_spacing else 0;
                 const x = self.x;
                 self.x += width;
                 if (isSpace(own[0]) and !(self.shows_spaces and own[0] == ' ') or text_metrics.isZeroWidth(character) and !isMark(character)) continue;

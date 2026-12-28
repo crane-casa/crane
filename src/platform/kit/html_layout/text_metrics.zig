@@ -36,6 +36,7 @@ const font_advances = @import("font_advances.zig");
 const font_ink = @import("font_ink.zig");
 const font_kerning = @import("font_kerning.zig");
 const capitals = @import("capitals.zig");
+const line_break_classes = @import("line_break_classes.zig");
 const line_breaks = @import("line_breaks.zig");
 const machine_fonts = @import("machine_fonts.zig");
 const joining = @import("glyphs").joining;
@@ -574,7 +575,8 @@ pub const Reading = struct {
         self.units += @as(i64, own) + face.kerning.between(self.before, cp);
         if (self.autospace.any()) self.gaps += @intFromBool(self.autospace.isBetween(self.before, cp));
         // (None that may be joined: CSS Text 3 7.2.1, who "cannot expand text from a cursive script without breaking its cursive connections" applies no spacing "between any pair" of its letters. Chrome 160 and Firefox 162 the same; Safari 27 parts them.)
-        if (joining.isJoining(cp)) self.join(face, cp) else self.letters += 1;
+        // (Nor does one that is a part of the letter before it: a vowel of Khmer or Thai has the spacing behind it that is that letter's, 8.2.)
+        if (joining.isJoining(cp)) self.join(face, cp) else self.letters += @intFromBool(!isSpacingMark(cp));
         self.spaces += @intFromBool(cp == ' ' or cp == 0xA0);
         self.before = cp;
     }
@@ -730,6 +732,16 @@ pub fn lastLetter(text: []const u8) u21 {
     return 0;
 }
 
+/// Whether `cp` has room of its own and is a part of the letter before it for a reader all the same (UAX #29, SpacingMark): vowels and signs of the scripts of India and
+/// of those that come from them, among them the two that are letters where a line may end.
+pub inline fn isSpacingMark(cp: u21) bool {
+    if (cp < 0x903 or cp >= 0x1D000) return false;
+    return switch (cp) {
+        0x903...0x1CFF, 0xA800...0xABFF, 0x11000...0x11FFF => cp == 0xE33 or cp == 0xEB3 or (line_break_classes.of(cp).class == .cm and !isZeroWidth(cp)),
+        else => false,
+    };
+}
+
 /// The first letter of `text`, which has one, in bytes: what is one character for a reader (UAX #29's clusters), a code point with the marks that
 /// stand on it, a syllable of Korean letters, a flag, an emoji of several people. There is no place for a caret or a line break in it.
 pub fn letterLength(text: []const u8) usize {
@@ -741,7 +753,7 @@ pub fn letterLength(text: []const u8) usize {
         const cp = decoded(text, &next);
         const may_end = before.takes(.{ .strictness = .anywhere }, cp, text[next..]) and !isZeroWidth(cp);
         // (Thai's and Lao's sara am, a letter for a line's end and a part of the one before it for a reader: UAX #29, SpacingMark.)
-        if (may_end and cp != 0xE33 and cp != 0xEB3) break;
+        if (may_end and !isSpacingMark(cp)) break;
         at = next;
     }
     return at;
@@ -1605,6 +1617,8 @@ test "a run's width sums its advances, then letter- and word-spacing" {
     try testing.expectEqual(@as(f64, 1139 + 569 + 1139), font.width("a a"));
     const spaced: Font = .{ .face = &liberation_sans, .size = 2048, .letter_spacing = 1, .word_spacing = 10 };
     try testing.expectEqual(@as(f64, 1139 + 569 + 1139 + 3 + 10), spaced.width("a a"));
+    // A vowel that has room of its own, in Thai and in Khmer, is a part of its letter: one spacing behind the two.
+    for ([_][]const u8{ "\u{E19}\u{E33}", "\u{179F}\u{17B6}" }) |syllable| try testing.expectEqual(font.width(syllable) + 1, spaced.width(syllable));
     // CJK is 1 em; a combining mark advances nothing.
     try testing.expectEqual(@as(f64, 2048), font.width("\u{4E2D}"));
     try testing.expectEqual(@as(f64, 1139), font.width("a\u{0301}"));
