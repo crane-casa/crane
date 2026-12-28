@@ -105,8 +105,8 @@ pub const EventLoop = struct {
     /// While a drain walks `tasks` (`drainTasks`): the slots it already took
     /// a task out of and has not compacted - `[drain_kept, drain_read)`,
     /// stale copies of tasks that ran or were dropped - which
-    /// `discardDocumentTasks` must not read. Both 0, and `draining` false,
-    /// between drains.
+    /// `discardDocumentTasks` and `leave` must not read. Both 0, and
+    /// `draining` false, between drains.
     drain_kept: usize = 0,
     drain_read: usize = 0,
     draining: bool = false,
@@ -255,6 +255,12 @@ pub const EventLoop = struct {
     input_tasks: std.ArrayListUnmanaged(Task) = .empty,
     /// While a drain walks `input_tasks`: the ones it took out.
     input_read: usize = 0,
+
+    /// While `runPosted` runs what other threads posted: the batch, and how
+    /// many of it are taken. Whoever leaves the loop meanwhile finds the rest
+    /// here (`leave`).
+    batch: std.ArrayListUnmanaged(runtime.CrossThreadTask) = .empty,
+    batch_read: usize = 0,
 
     /// What runs BETWEEN tasks, ahead of the page's queued ones, in the
     /// order it came (`runBetweenTasks`; GH #220, [ruling busynav1-1]):
@@ -555,19 +561,31 @@ pub const EventLoop = struct {
     /// come to, as in the turn that the agent was killed in. Who posted it may
     /// wait for it: a host's command (BrowserHost.call), whose caller hears
     /// that the Browser is gone. The page's own tasks stand as they are.
+    ///
+    /// The loop's thread may stand in a task that nothing ends, and another
+    /// thread be here (BrowserHost.leaveBehindIfStuck, GitHub #2053). That task,
+    /// and what ran before it in the same drain or batch, is taken: its entry
+    /// is a stale copy, and what it carried is its own to free.
     pub fn leave(self: *Self) void {
         self.sink.close();
-        dropPosted(&self.tasks);
-        dropPosted(&self.input_tasks);
-        dropPosted(&self.between_tasks);
-        for (0..self.suspended.items.len) |at| dropPosted(&self.suspended.items[at].tasks);
+        while (self.batch_read < self.batch.items.len) {
+            const item = self.batch.items[self.batch_read];
+            self.batch_read += 1;
+            item.drop(item.data);
+        }
+        dropPosted(&self.tasks, 0, self.drain_kept);
+        dropPosted(&self.tasks, self.drain_read, null);
+        dropPosted(&self.input_tasks, self.input_read, null);
+        dropPosted(&self.between_tasks, 0, null);
+        for (0..self.suspended.items.len) |at| dropPosted(&self.suspended.items[at].tasks, 0, null);
     }
 
-    /// Each once: a build that looks for leaks ends the loop behind `leave`.
-    fn dropPosted(tasks: *std.ArrayListUnmanaged(Task)) void {
-        var at: usize = 0;
+    /// Those of `tasks` from `first` on, up to `end` or the last. Each once: a
+    /// build that looks for leaks ends the loop behind `leave`.
+    fn dropPosted(tasks: *std.ArrayListUnmanaged(Task), first: usize, end: ?usize) void {
+        var at = first;
         // (By their places: what one frees may queue another.)
-        while (at < tasks.items.len) : (at += 1) {
+        while (at < end orelse tasks.items.len) : (at += 1) {
             const task = tasks.items[at];
             if (!task.posted) continue;
             tasks.items[at].posted = false;
@@ -1547,22 +1565,25 @@ pub const EventLoop = struct {
     /// Once a task's script reaches the agent's memory limit, the rest of
     /// the batch never runs (`agentKilled`; GH #418).
     fn runPostedWith(self: *Self, classify: Classify, after: AfterTask) bool {
-        var posted: std.ArrayListUnmanaged(runtime.CrossThreadTask) = .empty;
-        defer posted.deinit(self.allocator);
-        self.sink.takeAll(&posted, self.allocator) catch return false;
-        if (posted.items.len == 0) return false;
+        invariant.assert(self.batch.items.len == 0, @src());
+        self.sink.takeAll(&self.batch, self.allocator) catch return false;
+        if (self.batch.items.len == 0) return false;
+        defer {
+            self.batch.clearAndFree(self.allocator);
+            self.batch_read = 0;
+        }
         // As in a drain: a test's documents are no real ones.
         const real = self.documents_are_real;
         self.documents_are_real = classify == classifyTask;
         defer self.documents_are_real = real;
-        for (posted.items, 0..) |item, i| {
+        while (self.batch_read < self.batch.items.len) {
             // What the page's scheduler raised meanwhile goes first; the turn
             // may be over with it, and the next one's drain has the rest.
             if (self.scheduled.any(.raised)) {
                 @branchHint(.unlikely);
                 self.runRaised(classify, after);
                 if (self.turn_over) {
-                    for (posted.items[i..]) |rest| queueTask(self, taskOfPosted(rest));
+                    for (self.batch.items[self.batch_read..]) |rest| queueTask(self, taskOfPosted(rest));
                     break;
                 }
             }
@@ -1572,10 +1593,11 @@ pub const EventLoop = struct {
             // sink, they are no longer the sink's to drop.
             if (self.agentKilled()) {
                 @branchHint(.unlikely);
-                for (posted.items[i..]) |rest| rest.drop(rest.data);
+                for (self.batch.items[self.batch_read..]) |rest| rest.drop(rest.data);
                 break;
             }
-            const task = taskOfPosted(item);
+            const task = taskOfPosted(self.batch.items[self.batch_read]);
+            self.batch_read += 1;
             if (task.document == null) {
                 self.runTask(task, after);
                 continue;
@@ -1929,8 +1951,8 @@ pub const EventLoop = struct {
         // The tasks queued before the drain began: `drain_read` walks them.
         // Those left waiting are `self.tasks.items[0..drain_kept]`; while a
         // task runs, `[drain_kept, drain_read)` holds none - stale copies
-        // (nothing reads the queue's tasks during a drain but the drain and
-        // `discardDocumentTasks`, which skips that range; nothing but a
+        // (nothing reads the queue's tasks during a drain but the drain,
+        // `discardDocumentTasks` and `leave`, which skip that range; nothing but a
         // drain and `deinit` removes from it, and queueing appends past
         // `end`, where the walk never goes).
         const end = self.tasks.items.len;
