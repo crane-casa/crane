@@ -19,6 +19,7 @@ const Allocator = std.mem.Allocator;
 const joint_history = @import("html").navigation.joint_history;
 const viewport = @import("browser").viewport;
 const wire = @import("ipc").wire;
+const sorting = @import("sorting");
 const host_bridge = @import("host_bridge.zig");
 
 const JointHistory = joint_history.JointHistory;
@@ -81,14 +82,15 @@ pub const Teller = struct {
         const version = history.entries.version;
         if (self.version == version) return null;
         const described = try history.describe(arena);
+        const whole = try nearest(arena, &described, self.most_kept);
         const order = try arena.alloc(u64, described.entries.len);
         var entries: std.ArrayListUnmanaged(HistoryChange.Entry) = .empty;
         var said: std.AutoArrayHashMapUnmanaged(u64, u64) = .empty;
         errdefer said.deinit(allocator);
         try said.ensureTotalCapacity(allocator, described.entries.len);
-        for (described.entries, order) |entry, *id| {
+        for (described.entries, order, 0..) |entry, *id, i| {
             id.* = entry.id;
-            const bytes = try wire.encode(arena, joint_history.Described, entry);
+            const bytes = try wire.encode(arena, joint_history.Described, if (whole == null or whole.?[i]) entry else bare(entry));
             const hash = std.hash.Wyhash.hash(0, bytes);
             if (self.said.get(entry.id) != hash) try entries.append(arena, .{ .id = entry.id, .bytes = bytes });
             said.putAssumeCapacity(entry.id, hash);
@@ -99,6 +101,79 @@ pub const Teller = struct {
         return .{ .top = described.top, .current_step = described.current_step, .listed_step = described.listed_step, .next_id = described.next_id, .order = order, .entries = entries.items, .nested = described.nested };
     }
 };
+
+/// How many bytes of `entry` are what its page keeps in it.
+fn keptIn(entry: *const joint_history.Described) usize {
+    return lengthOf(entry.state) + lengthOf(entry.api_state) + if (entry.persisted_user_state) |bytes| bytes.len else 0;
+}
+
+fn lengthOf(state: joint_history.Described.State) usize {
+    return switch (state) {
+        .string, .bytes => |bytes| bytes.len,
+        else => 0,
+    };
+}
+
+/// `entry` without that: as it is where a page never gave it anything.
+fn bare(entry: joint_history.Described) joint_history.Described {
+    var made = entry;
+    made.state = .null;
+    made.api_state = .undefined;
+    made.persisted_user_state = null;
+    return made;
+}
+
+/// Which entries of `history` are told with what pages keep in them: the nearest to the step that it is at, as long as `most` bytes have room for theirs.
+/// Null: all are. Of two that are as near, the one behind comes first.
+fn nearest(arena: Allocator, history: *const Description, most: usize) Allocator.Error!?[]const bool {
+    var bytes: usize = 0;
+    for (history.entries) |*entry| bytes += keptIn(entry);
+    if (bytes <= most) return null;
+
+    const Far = struct {
+        /// How many steps away the page is that it is of, or a frame of which it is of; then how many it is itself.
+        page: u32,
+        own: u32,
+        index: usize,
+
+        fn isNearer(_: void, a: @This(), b: @This()) bool {
+            return if (a.page != b.page) a.page < b.page else a.own < b.own;
+        }
+    };
+    const far = try arena.alloc(Far, history.entries.len);
+    // By its document state: the navigable that a page is in, and how far its nearest entry is.
+    var pages: std.AutoHashMapUnmanaged(u64, struct { navigable: u64, distance: u32 }) = .empty;
+    // An entry is shown until its navigable has the next.
+    var next: std.AutoHashMapUnmanaged(u64, u32) = .empty;
+    var i = history.entries.len;
+    while (i > 0) {
+        i -= 1;
+        const entry = &history.entries[i];
+        const last = entry.until orelse if (next.get(entry.navigable)) |step| step -| 1 else std.math.maxInt(u32);
+        if (entry.until == null) try next.put(arena, entry.navigable, entry.step);
+        const own = if (entry.step > history.current_step) entry.step - history.current_step else history.current_step -| last;
+        far[i] = .{ .page = own, .own = own, .index = i };
+        const page = try pages.getOrPut(arena, entry.document_state);
+        page.value_ptr.* = .{ .navigable = entry.navigable, .distance = if (page.found_existing) @min(page.value_ptr.distance, own) else own };
+    }
+    var containers: std.AutoHashMapUnmanaged(u64, u64) = .empty;
+    for (history.nested) |frame| try containers.put(arena, frame.navigable, frame.document_state);
+    for (history.entries, far) |*entry, *of| {
+        var page = pages.get(entry.document_state).?;
+        for (0..containers.count()) |_| page = pages.get(containers.get(page.navigable) orelse break) orelse break;
+        of.page = page.distance;
+    }
+    sorting.stable(Far, far, {}, Far.isNearer);
+
+    const whole = try arena.alloc(bool, far.len);
+    var room = most;
+    for (far) |of| {
+        const own = keptIn(&history.entries[of.index]);
+        whole[of.index] = own <= room;
+        if (own <= room) room -= own;
+    }
+    return whole;
+}
 
 /// In the browser's process: what is held of one tab.
 pub const Held = struct {
