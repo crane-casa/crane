@@ -499,6 +499,60 @@ test "a fetch that its worker does not answer, that nobody waits for any more, a
     try all.browser.expectNoFetch();
 }
 
+test "a request, or an answer, with more headers than a message has room for is a network error, and the next one is none" {
+    var all: All = undefined;
+    try all.start();
+    defer all.stop();
+    _ = try controlled(&all.browser, &all.page, &all.home);
+    const long: [5000]u8 = @splat('a');
+    const body = try allocator.alloc(u8, sw.away_fetch.piece + 1);
+    defer allocator.free(body);
+    @memset(body, 'b');
+    for ([_]*Process{ &all.page, &all.home }) |process| process.away.fetches.longest = 4096;
+    {
+        const request = try post("/asked", body);
+        defer request.deinit();
+        try request.header_list.append("x", &long);
+        const call = try ask(&all.page, request);
+        defer call.release();
+        try testing.expect(try answerTo(call) == .network_error);
+    }
+    for ([_][]const u8{ &long, "short" }) |value| {
+        const request = try get("/asked");
+        defer request.deinit();
+        const call = try ask(&all.page, request);
+        defer call.release();
+        const kept = try all.home.nextFetch();
+        const its = try response(200);
+        try its.header_list.append("x", value);
+        const relay = try BodyRelay.create(allocator);
+        defer relay.release();
+        kept.dispatch.call.answer(.{ .response = .{ .response = its, .body = relay } });
+        all.home.done(kept);
+        // (Whoever writes the body hears that nobody reads it.)
+        try testing.expectEqual(value.len != long.len, relay.write("its body"));
+        relay.close();
+        const answer = switch (try answerTo(call)) {
+            .response => |answer| answer,
+            else => |other| {
+                try testing.expect(other == .network_error);
+                try testing.expectEqual(long.len, value.len);
+                continue;
+            },
+        };
+        defer answer.response.deinit();
+        defer answer.body.?.release();
+        const read = try answer.body.?.collect(allocator, std.math.maxInt(u32), null);
+        defer allocator.free(read);
+        try testing.expectEqualStrings("its body", read);
+        const x = (try answer.response.header_list.get(allocator, "x")).?;
+        defer allocator.free(x);
+        try testing.expectEqualStrings("short", x);
+    }
+    for ([_]*Process{ &all.page, &all.home }) |process| try process.expectNoFetch();
+    try all.browser.expectNoFetch();
+}
+
 test "a home that goes fails the fetches that it was to answer, and a page that goes takes its own back" {
     var all: All = undefined;
     try all.start();
@@ -615,4 +669,36 @@ test "a process that speaks of what is not its own is no page's" {
     kept.dispatch.call.answer(.fallback);
     all.home.done(kept);
     try testing.expect(try answerTo(call) == .fallback);
+}
+
+test "a process that calls two fetches alike, or says more of a body than anybody has read, is no page's" {
+    for ([_]bool{ false, true }) |says_too_much| {
+        var all: All = undefined;
+        try all.start();
+        defer all.stop();
+        _ = try controlled(&all.browser, &all.page, &all.home);
+        // A body waits in the browser's process until its worker is there: this one never comes.
+        if (says_too_much) all.home.end();
+        defer if (says_too_much) all.home.init(&all.browser) catch @panic("no process");
+        const request = try post("/asked", "x");
+        defer request.deinit();
+        var arena: std.heap.ArenaAllocator = .init(allocator);
+        defer arena.deinit();
+        const its: messages.NewFetch = .{
+            .number = 77,
+            .from = .{ .client = all.page.manager.routeForRealm(&all.page.realm).?.client },
+            .request = try .of(arena.allocator(), request, .{ .parts = std.math.maxInt(u32) }),
+            .replaces_client_id = "",
+            .timing_start = 0,
+        };
+        all.page.away.tell(.{ .fetch = its });
+        const piece = try arena.allocator().alloc(u8, sw.away_fetch.piece);
+        @memset(piece, 'b');
+        for (0..sw.away_fetch.window / piece.len + 1) |_| all.page.away.tell(.{ .body = .{ .of = .{ .asks = true, .number = 77 }, .bytes = piece, .end = .open } });
+        try all.page.settle();
+        try testing.expectEqual(ipc.End.open, all.page.channels[0].ended.load(.acquire));
+        all.page.away.tell(if (says_too_much) .{ .body = .{ .of = .{ .asks = true, .number = 77 }, .bytes = "b", .end = .open } } else .{ .fetch = its });
+        try testing.expectError(error.Gone, all.page.channels[1].call(.web_locks, "", allocator));
+        try testing.expectEqual(ipc.End.malformed, all.page.channels[0].ended.load(.acquire));
+    }
 }

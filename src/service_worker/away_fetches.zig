@@ -30,6 +30,8 @@ pub const Fetches = struct {
     allocator: Allocator,
     /// The process's end, whose part this is.
     channel: *ServiceWorkerChannel,
+    /// What says a fetch or its answer, with headers of whatever length a script gave them, is no longer than this: else it is a network error.
+    longest: usize = ipc.most_said,
     mutex: std.Io.Mutex = .init,
     // -- Under `mutex` ---------------------------------------------------------
     last: u64 = 0,
