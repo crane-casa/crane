@@ -1,7 +1,7 @@
 //! A picture is a stranger's file. With any of its bytes changed it is a picture or it is none, its header and its pixels say the same of it, and whoever asked
 //! goes on: a sum that does not fit, a cast that has no meaning and a write behind a block all end the browser that ships, with every page in it (GitHub #1584).
 //!
-//! As many turns as a test run bears, others each time. tools/damaged_pictures.zig goes on where this stops: millions of them, over thousands of real pictures,
+//! As many turns as a test run bears, most of them others each time. tools/damaged_pictures.zig goes on where this stops: millions of them, over thousands of real pictures,
 //! in the modes of the program that ships (docs/releasing.md).
 
 const std = @import("std");
@@ -10,6 +10,9 @@ const damage = @import("picture_damage.zig");
 const testing = std.testing;
 
 const turns = 1_000;
+/// So many more are of one seed, the same files in each run, and what becomes of these is counted: how many of the others are pictures still is chance (GitHub #2063).
+const counted = 400;
+const counted_seed = 2063;
 
 const wpt = "tests/wpt/";
 const own = "tests/platform/fixtures/";
@@ -46,15 +49,16 @@ fn expectPicturesOrNone(format: damage.Format) !void {
     var damager: damage.Damager = .{ .gpa = testing.allocator, .format = format, .files = sound[0..read] };
     defer damager.deinit();
     var became: std.EnumArray(damage.Became, usize) = .initFill(0);
-    for (0..turns) |turn| {
-        errdefer std.debug.print("turn {d} of the seed {d}, at its {t}\n", .{ turn, testing.random_seed, stage });
-        const result = try damage.twice(testing.allocator, format, try damager.make(testing.random_seed, turn), limits, &stage, null);
-        became.getPtr(result.became).* += 1;
+    for (0..counted + turns) |turn| {
+        const seed: u64 = if (turn < counted) counted_seed else testing.random_seed;
+        errdefer std.debug.print("turn {d} of the seed {d}, at its {t}\n", .{ turn, seed, stage });
+        const result = try damage.twice(testing.allocator, format, try damager.make(seed, turn), limits, &stage, null);
+        if (turn < counted) became.getPtr(result.became).* += 1;
     }
     // Changes that no file bears, or that none sees, are no test.
-    const least = turns / 100;
+    const least = counted / 100;
     if (became.get(.whole) + became.get(.damaged) >= 10 * least and became.get(.damaged) >= least and became.get(.refused) >= 10 * least) return;
-    std.debug.print("of {d} turns {d} were whole, {d} damaged and {d} no picture\n", .{ turns, became.get(.whole), became.get(.damaged), became.get(.refused) });
+    std.debug.print("of {d} turns {d} were whole, {d} damaged and {d} no picture\n", .{ counted, became.get(.whole), became.get(.damaged), became.get(.refused) });
     return error.TestUnexpectedResult;
 }
 
