@@ -136,6 +136,8 @@ pub const Collector = struct {
     /// and a text-transformed copy while it is segmented.
     allocator: Allocator,
     pieces: std.ArrayList(Piece) = .empty,
+    /// One of them is a tab, or a space of another width than U+0020 (`spansOf`).
+    has_tabs: bool = false,
     /// The last piece emitted was a collapsible space (or nothing yet):
     /// the next collapsible space is removed (CSS Text 3 4.1.1 phase I).
     after_space: bool = true,
@@ -435,7 +437,7 @@ pub const Collector = struct {
         space: ?f64 = null,
 
         fn spaceWidth(self: *Passage) f64 {
-            if (self.space == null) self.space = self.font.width(" ");
+            if (self.space == null) self.space = self.font.spaceWidth();
             return self.space.?;
         }
     };
@@ -449,7 +451,7 @@ pub const Collector = struct {
         // reads it again before the text is segmented).
         const read = box_tree.shownOf(self.ctx.tree, self.ctx.reader, index);
         const data = read.shown;
-        const font = Font.of(style);
+        const font = self.ctx.tree.fontOf(index);
         const face = font.face;
         const collapse = style.white_space_collapse == .collapse or style.white_space_collapse == .preserve_breaks;
         // (A line break in a ruby is as white space: CSS Ruby 1 2.2.)
@@ -497,6 +499,7 @@ pub const Collector = struct {
                     if (it.start != null) try self.wordEnds(&it, data, i, wrap and rules.strictness == .anywhere and spaces_as_letters, 0);
                     if (!collapse) {
                         const tab = first == '\t';
+                        if (tab) self.has_tabs = true;
                         if (!tab) self.joins(&it, ' ');
                         // Under break-spaces one takes up room as a letter does,
                         // with a break after it (CSS Text 3 3, `break-spaces`).
@@ -542,6 +545,7 @@ pub const Collector = struct {
             if (cp >= 0x1680 and !spaces_as_letters and isOtherSeparator(cp)) {
                 if (it.start != null) try self.wordEnds(&it, data, i, false, 0) else if (may_end and !space_before) self.meets(false) else if (goes_on) self.goesOn();
                 self.joins(&it, cp);
+                self.has_tabs = true;
                 try self.append(.{ .kind = .space, .box = index, .width = font.width(data[i..next]), .hangs = wrap or collapse, .separator = true, .hangs_always = collapse, .trims = collapse and cp == 0x1680, .from = @intCast(i), .len = @intCast(next - i) });
                 self.stood(&it, cp);
                 self.after_space = false;
@@ -958,6 +962,7 @@ noinline fn layoutWithFirst(ctx: *block.Context, scratch: Allocator, first: *fir
         try pieces.appendSlice(scratch, tail);
         there.pieces = pieces;
         there.has_block = there.has_block or rest.has_block;
+        there.has_tabs = there.has_tabs or rest.has_tabs;
         there.paragraphs = .empty;
         there.turns = there.turns or rest.turns;
         // (What is on the first line has one level each, and keeps it.)
@@ -1046,7 +1051,7 @@ fn keepLines(text: *const text_metrics.Text, pieces: []const Piece, lines: []con
     }
 }
 
-const Metrics = struct { above: f64, below: f64, ascent: f64, descent: f64 };
+pub const Metrics = struct { above: f64, below: f64, ascent: f64, descent: f64 };
 
 /// An inline box's (or the strut's) extent above and below the baseline:
 /// its font's ascent and descent, and the leading around them (CSS 2 10.8.1;
@@ -1128,7 +1133,7 @@ pub fn alignOf(tree: *const box_tree.Tree, index: Index, above: f64, below: f64)
         if (parent.kind != .inline_box) return out;
         at = b.parent;
         if (parent.style.vertical_align.kind == .baseline and parent.style.vertical_align.baseline == .auto) continue;
-        const m = metricsOf(parent.style, Font.of(parent.style));
+        const m = tree.metricsOf(at);
         over = m.above;
         under = m.below;
     }
@@ -1275,7 +1280,8 @@ const Breaker = struct {
     marker: ?box_tree.Marker = null,
     /// There is a block between its lines.
     has_block: bool = false,
-    tabs: text_metrics.Tabs = .{ .each = 0, .least = 0 },
+    /// Where its tabs stand, once there is one (`tabWidth`).
+    tabs: ?text_metrics.Tabs = null,
     /// Which of its first and its last line are trimmed.
     trims: text_trim.Sides = .{},
     /// The inline boxes open at the end of the lines so far.
@@ -1329,14 +1335,13 @@ const Breaker = struct {
             .allocator = collector.allocator,
             .available = collector.available,
             .width = collector.container_width,
-            .line_estimate = style_mod.lineHeight(style, Font.of(style)),
-            .strut = metricsOf(style, Font.of(style)),
+            .line_estimate = style_mod.lineHeight(style, tree.fontOf(index)),
+            .strut = tree.metricsOf(index),
             .wraps = style.text_wrap_mode == .wrap,
             .from_right = style.direction == .rtl,
             .marked = block.hasMarker(style) and !collector.has_block and !columns.asksFor(style),
             .marker = tree.markerOn(index),
             .has_block = collector.has_block,
-            .tabs = Font.of(style).tabsOf(style),
             .trims = if (tree.has_trims) tree.trims.get(index) orelse .{} else .{},
             .indents = .of(tree, index, collector.container_width),
             .stack = .{ .at_top = !top_separated },
@@ -1351,13 +1356,22 @@ const Breaker = struct {
     /// The first line is full, and those behind it have the block's own style. (What is `collector`'s now has the pieces of all of them.)
     noinline fn goOn(self: *Breaker, collector: *const Collector) void {
         const style = self.ctx.tree.get(self.index).style;
-        self.line_estimate = style_mod.lineHeight(style, Font.of(style));
-        self.strut = metricsOf(style, Font.of(style));
-        self.tabs = Font.of(style).tabsOf(style);
+        self.line_estimate = style_mod.lineHeight(style, self.ctx.tree.fontOf(self.index));
+        self.strut = self.ctx.tree.metricsOf(self.index);
+        self.tabs = null;
         self.has_block = collector.has_block;
         self.has_frames = collector.has_frames;
         self.mixes_fonts = self.mixes_fonts or collector.mixes_fonts;
         self.paragraphs = collector.paragraphs.items;
+    }
+
+    /// How wide tab `p` is that begins at `x`.
+    noinline fn tabWidth(self: *Breaker, p: *const Piece, x: f64) f64 {
+        if (self.tabs == null) {
+            const style = self.ctx.tree.get(self.index).style;
+            self.tabs = Font.of(style).tabsOf(style);
+        }
+        return tabsIn(self.ctx.tree, self.index, p.box, self.tabs.?).widthAt(x);
     }
 
     /// The styles are those of line `at`.
@@ -1412,7 +1426,7 @@ const Breaker = struct {
             if (self.first) |first| first.set(self.ctx.tree, false);
             // The text of a control is asked for its lines, and for nothing else.
             if (self.ctx.lines_of_text) |out| try keepLines(&self.ctx.tree.given_text.?, pieces, lines, out) else {
-                const spans = try spansOf(tree, self.allocator, pieces, lines, self.has_frames);
+                const spans = try spansOf(tree, self.allocator, pieces, lines, self.has_frames, collector.has_tabs);
                 if (tree.has_rubies) fillColumn(tree, self.index, spans, lines);
                 try keepFragments(self.ctx, self.allocator, spans, lines, cut, self.first);
             }
@@ -1461,14 +1475,15 @@ const Breaker = struct {
     /// The band of a line whose top is `y` below the container's content
     /// box's top: its left edge and right edge, from that content box.
     fn band(self: *const Breaker, y: f64, height: f64) struct { f64, f64 } {
-        return bandAt(self.available, self.width, height, y, self.from_right);
+        return bandAt(&self.available, self.width, height, y, self.from_right);
     }
 
     /// Whether a line at `y` that has `on_line` on it, between `band_left` and `band_right`, is higher than the `height` that it had room beside the floats for, and has less beside
     /// all of itself: that height. The line is made again then with that room, as in the three browsers (Blink's InlineLayoutAlgorithm, which looks at the next
     /// layout opportunity; Gecko's nsBlockFrame::PlaceLine).
     noinline fn grows(self: *Breaker, on_line: []const Piece, y: f64, height: f64, band_left: f64, band_right: f64) Allocator.Error!?f64 {
-        const extent, const visible = try self.extentOf(on_line, self.lines.items.len == 0);
+        var extent: Extent = undefined;
+        const visible = try self.extentOf(false, on_line, self.lines.items.len == 0, &extent);
         const own = extent.above + extent.below;
         if (!visible or own <= height + 0.001) return null;
         const own_left, const own_right = self.band(y, own);
@@ -1883,7 +1898,7 @@ const Breaker = struct {
                             break;
                         },
                         .space => {
-                            if (p.tab) p.width = tabsIn(self.ctx.tree, self.index, p.box, self.tabs).widthAt(x);
+                            if (p.tab) p.width = self.tabWidth(p, x);
                             if (p.collapsible and !has_content) {
                                 p.skipped = true;
                                 p.x = x;
@@ -1951,7 +1966,7 @@ const Breaker = struct {
                             floats_wait = true;
                         },
                         .word, .atomic => {
-                            if (p.tab) p.width = tabsIn(self.ctx.tree, self.index, p.box, self.tabs).widthAt(x);
+                            if (p.tab) p.width = self.tabWidth(p, x);
                             // CSS 2 9.5: "If a shortened line box is too small
                             // to contain any content, then the line box is
                             // shifted downward (and its width recomputed) until
@@ -2056,7 +2071,7 @@ const Breaker = struct {
             y = line.top;
             // One that nothing is on has no height, so that what is beside it is at its top alone: it may have been put where a whole line has room.
             if (!line.visible) if (self.available.floats) |floats| if (floats.count != 0) {
-                const own_left, const own_right = bandAt(self.available, self.width, 0, y, self.from_right);
+                const own_left, const own_right = bandAt(&self.available, self.width, 0, y, self.from_right);
                 line.left = own_left;
                 line.room = own_right - own_left;
                 line.width = measure(on_line, own_left + from);
@@ -2465,8 +2480,7 @@ const Breaker = struct {
     /// What inline box `index`, with its line height, adds to a line.
     fn countBox(self: *const Breaker, extent: *Extent, index: Index) Allocator.Error!void {
         const tree = self.ctx.tree;
-        const style = tree.get(index).style;
-        const m = metricsOf(style, Font.of(style));
+        const m = tree.metricsOf(index);
         try extent.add(self.allocator, tree, index, alignOf(tree, index, m.above, m.below), m.above, m.below);
     }
 
@@ -2474,15 +2488,8 @@ const Breaker = struct {
     /// which inline boxes go on to the next one.
     fn stand(self: *Breaker, line: *Line, on_line: []const Piece) Allocator.Error!void {
         const tree = self.ctx.tree;
-        const extent, const visible = try self.extentOf(on_line, self.lines.items.len == 0 and !line.emptied);
-        for (on_line) |*p| switch (p.kind) {
-            .open => try self.open.append(self.allocator, p.box),
-            .close => if (std.mem.lastIndexOfScalar(Index, self.open.items, p.box)) |at| {
-                _ = self.open.orderedRemove(at);
-            },
-            else => {},
-        };
-        if (!visible) return;
+        var extent: Extent = undefined;
+        if (!try self.extentOf(true, on_line, self.lines.items.len == 0 and !line.emptied, &extent)) return;
         const cut_off = try self.meetsEnd();
         line.visible = true;
         line.height = @max(0, extent.above + extent.below);
@@ -2499,15 +2506,15 @@ const Breaker = struct {
         if (self.result.baseline == null or self.available.baseline != .first) self.result.baseline = if (overIsLast(tree, self.index)) line.fromFirst(line.top + line.baseline, 0) else line.top + line.baseline;
     }
 
-    /// How far what is on a line goes above its baseline and below it, and whether any of that is seen, so that there is a line.
-    fn extentOf(self: *Breaker, on_line: []const Piece, is_first: bool) Allocator.Error!struct { Extent, bool } {
+    /// How far what is on a line goes above its baseline and below it, and whether any of that is seen, so that there is a line. `stands`: it is one now, and the inline boxes that are open at its end go on
+    /// to the next one.
+    fn extentOf(self: *Breaker, comptime stands: bool, on_line: []const Piece, is_first: bool, extent: *Extent) Allocator.Error!bool {
         const tree = self.ctx.tree;
         const quirky = self.ctx.quirks != .no_quirks;
-        var extent: Extent = undefined;
-        if (quirky) extent = try self.countQuirky(on_line) else {
-            extent = .{ .above = self.strut.above, .below = self.strut.below };
+        if (quirky) extent.* = try self.countQuirky(on_line) else {
+            extent.* = .{ .above = self.strut.above, .below = self.strut.below };
             // Inline boxes still open from earlier lines are on this one too.
-            for (self.open.items) |b| try self.countBox(&extent, b);
+            for (self.open.items) |b| try self.countBox(extent, b);
         }
         var visible = self.marked and is_first;
         if (is_first) if (self.marker) |marker| {
@@ -2516,10 +2523,17 @@ const Breaker = struct {
             visible = true;
         };
         for (on_line) |*p| {
+            if (stands) switch (p.kind) {
+                .open => try self.open.append(self.allocator, p.box),
+                .close => if (std.mem.lastIndexOfScalar(Index, self.open.items, p.box)) |at| {
+                    _ = self.open.orderedRemove(at);
+                },
+                else => {},
+            };
             if (p.skipped) continue;
             if (!visible) visible = shows(tree, p);
             switch (p.kind) {
-                .open => if (!quirky) try self.countBox(&extent, p.box),
+                .open => if (!quirky) try self.countBox(extent, p.box),
                 .atomic => {
                     const a = tree.get(p.box);
                     const outer_height = a.height + a.margin[top] + a.margin[bottom];
@@ -2528,19 +2542,19 @@ const Breaker = struct {
                 },
                 .word, .space => {
                     // (In a document that has an element with `display: contents` alone.)
-                    if (tree.contents.count() != 0 and !quirky) try self.countAlone(&extent, p.box);
-                    if (self.mixes_fonts and p.kind == .word) try self.countFonts(&extent, p);
+                    if (tree.contents.count() != 0 and !quirky) try self.countAlone(extent, p.box);
+                    if (self.mixes_fonts and p.kind == .word) try self.countFonts(extent, p);
                 },
                 .forced_break, .close, .out_of_flow, .block, .word_break => {},
             }
         }
-        if (!visible) return .{ extent, false };
+        if (!visible) return false;
         if (extent.above == Extent.nothing.above) extent.above, extent.below = .{ 0, 0 };
         // CSS 2 10.8: a top- or bottom-aligned subtree taller than the
         // rest of the line grows it from the other edge.
         if (extent.tall_top > extent.above + extent.below) extent.below = extent.tall_top - extent.above;
         if (extent.tall_bottom > extent.above + extent.below) extent.above = extent.tall_bottom - extent.below;
-        return .{ extent, true };
+        return true;
     }
 };
 
@@ -2572,7 +2586,7 @@ fn shows(tree: *const Tree, p: *const Piece) bool {
 /// The room beside the floats for a line `height` high at `y` in a container
 /// `width` wide, from its content box: left and right edge.
 /// `from_right`: its lines begin at the right side. Where floats leave no room, that is the side of the band which stays where it is.
-fn bandAt(available: block.Available, width: f64, height: f64, y: f64, from_right: bool) struct { f64, f64 } {
+fn bandAt(available: *const block.Available, width: f64, height: f64, y: f64, from_right: bool) struct { f64, f64 } {
     const floats = available.floats orelse return .{ 0, width };
     if (floats.count == 0) return .{ 0, width };
     const x0 = available.bfc_x;
@@ -2588,7 +2602,7 @@ fn bandAt(available: block.Available, width: f64, height: f64, y: f64, from_righ
 /// left edge, or its right one in a right-to-left container.
 pub fn aloneOnLine(tree: *const Tree, container: Index, child: Index, available: block.Available, y: f64) f64 {
     const style = tree.get(container).style;
-    const band_left, const band_right = bandAt(available, available.width, style_mod.lineHeight(style, Font.of(style)), y, style.direction == .rtl);
+    const band_left, const band_right = bandAt(&available, available.width, style_mod.lineHeight(style, Font.of(style)), y, style.direction == .rtl);
     var indent = style_mod.resolveOr(style, style.text_indent, available.width, 0);
     if (indent != 0 and tree.isFirstInFlow(child) == style.indent_hangs) indent = 0;
     const at = band_left + aligned(style, style.direction == .rtl, band_right - band_left - indent, true);
@@ -2765,7 +2779,7 @@ pub const Span = struct {
 /// An inline box goes from where the line has come to as it begins, or where the line begins, to where the line has come to as it ends: over the
 /// margins, borders and paddings of the boxes in it, of which a negative one takes back what is before it (Gecko's nsLineLayout::EndSpan, Blink's
 /// InlineLayoutStateStack::ComputeInlinePositions).
-fn spansOf(tree: *const Tree, scratch: Allocator, pieces: []const Piece, lines: []const Line, has_frames: bool) Allocator.Error![]Span {
+fn spansOf(tree: *const Tree, scratch: Allocator, pieces: []const Piece, lines: []const Line, has_frames: bool, has_tabs: bool) Allocator.Error![]Span {
     // Per line, a span per box: [first x, last x] - and which boxes were
     // open at its start.
     var spans: std.ArrayList(Span) = .empty;
@@ -2775,13 +2789,11 @@ fn spansOf(tree: *const Tree, scratch: Allocator, pieces: []const Piece, lines: 
     try open.ensureTotalCapacity(scratch, 8);
     try open_boxes.ensureTotalCapacity(scratch, 8);
     // (Which letters are on a line of a text can be told from how wide they are, but not where its spaces are wider.)
-    const keeps_runs = for (lines) |*line| {
+    // (And how wide a tab is, or a space of another width that hangs at the end of a line.)
+    const keeps_runs = has_tabs or for (lines) |*line| {
         if (line.spread != 0 or line.apart) break true;
-    } else for (pieces) |*p| {
-        // (And how wide a tab is, or a space of another width that hangs at the end of a line.)
-        if (p.tab or p.separator) break true;
     } else false;
-    for (lines, 0..) |line, li| {
+    for (lines, 0..) |*line, li| {
         // Boxes open from before continue on this line.
         open.clearRetainingCapacity();
         for (open_boxes.items) |b| {
@@ -2825,7 +2837,7 @@ fn spansOf(tree: *const Tree, scratch: Allocator, pieces: []const Piece, lines: 
             }
         };
         var text_span: ?usize = null;
-        for (pieces[line.start..line.end], line.start..) |p, i| {
+        for (pieces[line.start..line.end], line.start..) |*p, i| {
             switch (p.kind) {
                 .open => {
                     const b = tree.get(p.box);
@@ -2937,13 +2949,13 @@ fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: 
         var on_block_line = false;
         var shown: ?usize = null;
         var on_first: usize = 0;
-        for (own) |sp| {
+        for (own) |*sp| {
             if (first_of_block) |kept| kept.setFor(tree, sp.line);
             defer if (first_of_block) |kept| if (sp.line <= kept.line) {
                 on_first = rects.items.len;
             };
             if (sp.line >= cut and shown == null) shown = rects.items.len;
-            const line = lines[sp.line];
+            const line = &lines[sp.line];
             if (!line.visible and b.kind == .text) continue;
             if (b.kind == .inline_box and (line.block or !line.visible)) {
                 if (line.emptied and own.len > 1 and !isSeenEmpty(tree, box_index)) continue;
@@ -2962,19 +2974,19 @@ fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: 
                 if (line.block) on_block_line = true;
                 continue;
             }
-            const font = Font.of(b.style);
-            var ascent = font.ascent();
-            var descent = font.descent();
+            const letters = tree.metricsOf(box_index);
+            var ascent = letters.ascent;
+            var descent = letters.descent;
             if (b.kind == .inline_box and (b.style.text_box.trims_start or b.style.text_box.trims_end)) {
-                const edges = text_trim.edgesOf(b.style, font);
+                const edges = text_trim.edgesOf(b.style, tree.fontOf(box_index));
                 if (if (is_last) b.style.text_box.trims_end else b.style.text_box.trims_start) ascent = edges[0];
                 if (if (is_last) b.style.text_box.trims_start else b.style.text_box.trims_end) descent = edges[1];
             }
             // A text stands where the inline box around it does.
             const on = if (b.kind == .inline_box) box_index else b.parent;
             const baseline = if (on != box_tree.none and tree.get(on).kind == .inline_box) inline_baseline: {
-                const m = metricsOf(tree.get(on).style, Font.of(tree.get(on).style));
-                break :inline_baseline baselineOn(&line, alignOf(tree, on, m.above, m.below));
+                const m = tree.metricsOf(on);
+                break :inline_baseline baselineOn(line, alignOf(tree, on, m.above, m.below));
             } else line.top + line.baseline;
             const x0 = if (std.math.isInf(sp.x0)) 0 else sp.x0;
             const x1 = if (std.math.isInf(sp.x1)) x0 else sp.x1;
