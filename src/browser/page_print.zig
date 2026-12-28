@@ -24,6 +24,8 @@ pub const Request = struct {
     margins: [4]f64 = @splat(1.0 / 2.54),
     /// How large a px of the page is on it, to a 96th of an inch.
     scale: f64 = 1,
+    /// Whether the sheets are as large as the page says (`@page`).
+    is_of_page: bool = false,
     /// Whether backgrounds are printed that the page does not insist on.
     has_backgrounds: bool = false,
     /// Whether a page that is wider than the paper is made smaller, to the half of it, and cut off at the right behind that. So one that is laid out for a window of 1,280 px is on a Letter sheet
@@ -44,16 +46,9 @@ pub const Request = struct {
         }
     };
 
-    /// What is printed on of a sheet, in px of the page; null where nothing is left of it.
-    pub fn sheet(self: *const Request) ?platform.PrintSheet {
-        const by = px / self.scale;
-        const out: platform.PrintSheet = .{
-            .width = (self.width - self.margins[1] - self.margins[3]) * by,
-            .height = (self.height - self.margins[0] - self.margins[2]) * by,
-            .gap = (self.margins[0] + self.margins[2]) * by,
-            .most = if (self.shrinks) 2 else 1,
-        };
-        return if (out.width >= 1 and out.height >= 1 and out.width <= platform.max_layout_length and out.height <= platform.max_layout_length) out else null;
+    /// Whether something is left of a sheet between its margins.
+    pub fn hasRoom(self: *const Request) bool {
+        return (self.width - self.margins[1] - self.margins[3]) * px / self.scale >= 1 and (self.height - self.margins[0] - self.margins[2]) * px / self.scale >= 1;
     }
 
     fn wants(self: *const Request, n: u32) bool {
@@ -103,39 +98,38 @@ pub fn settle(browser: *Browser, id: u64) !void {
     }
 }
 
-/// The page of traversable `id` as a file, OWNED by `allocator`. error.NoDocument where it shows none, or nothing lays it out; error.NoSheet where the paper has no room, or none of the sheets is
-/// wanted that there are.
+/// The page of traversable `id` as a file, OWNED by `allocator`. error.NoDocument where it shows none, or nothing lays it out; error.NoRoom where nothing is left of the paper, and error.NoSheet where
+/// none of the sheets is wanted that there are.
 pub fn ofTraversable(browser: *Browser, id: u64, allocator: Allocator, request: Request) anyerror![]const u8 {
     const window = browser.traversableWindow(id) orelse return error.NoDocument;
     const document = try interfaces.Window.get_document(window);
-    const asked = request.sheet() orelse return error.NoSheet;
-    var printed = (try html.page_print.of(document, asked, request.has_backgrounds, allocator)) orelse return error.NoDocument;
+    var paper: html.page_print.Paper = .{ .width = request.width * px, .height = request.height * px, .margins = request.margins, .scale = request.scale, .most = if (request.shrinks) 2 else 1, .is_of_page = request.is_of_page, .has_backgrounds = request.has_backgrounds };
+    for (&paper.margins) |*margin| margin.* *= px;
+    var printed = (try html.page_print.of(document, paper, allocator)) orelse return error.NoDocument;
     defer printed.deinit();
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    const its = printed.sheet;
-    const step = its.height + its.gap;
-    // How many px of the list a px of the paper has.
-    const by = its.width / ((request.width - request.margins[1] - request.margins[3]) * px);
-    const width = request.width * px;
-    const height = request.height * px;
+    const step = printed.sheet.height + printed.sheet.gap;
+    const by = printed.times;
+    const width, const height = printed.size;
+    const left, const top = printed.corner;
     var pages: std.ArrayList(pdf.Page) = .empty;
-    const places = try arena.alloc(?u32, printed.sheets.count);
+    const places = try arena.alloc(?u32, printed.count);
     for (places, 0..) |*place, n| {
         place.* = null;
         if (!request.wants(@intCast(n))) continue;
         place.* = @intCast(pages.items.len);
+        // All of the paper, for what sticks out of what is printed on; but nothing of the sheet above, or of the one below.
+        const above = @min(top * by, printed.sheet.gap / 2);
+        const below = @min((height - top) * by - printed.sheet.height, printed.sheet.gap / 2);
+        const from = @as(f64, @floatFromInt(n)) * step;
         const part = try arena.create([1]pdf.Part);
         part[0] = .{
             .list = &printed.picture.list.list,
-            .area = .of(
-                @floatCast(-request.margins[3] * px * by),
-                @floatCast(@as(f64, @floatFromInt(n)) * step - request.margins[0] * px * by),
-                @floatCast(width * by),
-                @floatCast(height * by),
-            ),
+            .area = .of(@floatCast(-left * by), @floatCast(from - above), @floatCast(width * by), @floatCast(above + printed.sheet.height + @max(0, below))),
+            .y = @floatCast(top - above / by),
             .scale = @floatCast(1 / by),
         };
         try pages.append(arena, .{ .width = @floatCast(width), .height = @floatCast(height), .parts = part });
@@ -146,7 +140,7 @@ pub fn ofTraversable(browser: *Browser, id: u64, allocator: Allocator, request: 
     if (request.has_outline) for (printed.marks.headings.items) |*heading| {
         const n = std.math.clamp(@floor(heading.at.y / step), 0, @as(f64, @floatFromInt(places.len - 1)));
         const page = places[@intFromFloat(n)] orelse continue;
-        try headings.append(arena, .{ .text = heading.text, .level = heading.level, .page = page, .y = @floatCast((heading.at.y - n * step) / by + request.margins[0] * px) });
+        try headings.append(arena, .{ .text = heading.text, .level = heading.level, .page = page, .y = @floatCast((heading.at.y - n * step) / by + top) });
     };
     var title = interfaces.Document.get_title(document) catch return error.OutOfMemory;
     defer title.deinit(document.ctx.allocator);

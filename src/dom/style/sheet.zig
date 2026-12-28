@@ -1061,6 +1061,8 @@ pub const Contents = struct {
     /// CSS Font Loading 3 §4.2: font faces in stylesheet order. Empty
     /// until a font rule is compiled; ordinary sheets allocate nothing.
     font_rules: std.ArrayList(FontRuleData) = .empty,
+    /// Its @page rules (page_rules.zig).
+    page_rules: std.ArrayList(FontRuleData) = .empty,
     /// Its @font-feature-values rules (font_features.zig).
     feature_rules: std.ArrayList(FontRuleData) = .empty,
     /// Properties and Values §2.1: registration order ignores layer rank.
@@ -1375,6 +1377,7 @@ pub const Contents = struct {
         const a = self.allocator;
         self.style_rules.deinit(a);
         self.font_rules.deinit(a);
+        self.page_rules.deinit(a);
         self.feature_rules.deinit(a);
         self.property_rules.deinit(a);
         self.keyframes_rules.deinit(a);
@@ -2005,7 +2008,12 @@ const Compiler = struct {
             .property => try self.contents.property_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition }),
             // Fonts 4 §6.9: feature maps contribute no element selector.
             // Fonts4 §9.2: palette descriptors contribute no selector.
-            .page, .margin, .font_palette_values => self.contents.other_global_rules = true,
+            .margin, .font_palette_values => self.contents.other_global_rules = true,
+            // What it says is asked when the page is printed alone.
+            .page => {
+                self.contents.other_global_rules = true;
+                try self.contents.page_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition });
+            },
             .font_feature_values => {
                 self.contents.other_global_rules = true;
                 try self.contents.feature_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition });

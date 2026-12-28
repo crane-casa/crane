@@ -63,6 +63,7 @@ pub const isBeingRendered = engine.isBeingRendered;
 pub const documentHasBoxes = engine.documentHasBoxes;
 pub const documentIsShown = engine.documentIsShown;
 pub const reportMediaQueryChanges = engine.reportMediaQueryChanges;
+pub const page_rules = @import("page_rules.zig");
 pub const scopeSheets = engine.scopeSheets;
 pub const slotAssignmentChanged = engine.slotAssignmentChanged;
 pub const SlotChange = engine.SlotChange;

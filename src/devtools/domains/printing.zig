@@ -99,6 +99,7 @@ fn answer(session: *PageSession, request: page_print.Request, as_stream: bool, r
     const file = page_print.ofTraversable(session.browser.?, session.tab, allocator, request) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.NoSheet => return session.fail("Page range exceeds page count"),
+        error.NoRoom => return session.failWithCode(.invalid_params, "invalid print parameters: content area is empty"),
         else => {
             log.warn("not printed: {t}", .{err});
             return session.fail("Printing failed");
@@ -119,7 +120,7 @@ fn answer(session: *PageSession, request: page_print.Request, as_stream: bool, r
 
 /// What `params` ask for; its ranges are the session's arena's.
 fn read(session: *PageSession, params: P.printToPDF.Params) !page_print.Request {
-    var request: page_print.Request = .{ .has_backgrounds = params.printBackground orelse false, .has_outline = params.generateDocumentOutline orelse false };
+    var request: page_print.Request = .{ .has_backgrounds = params.printBackground orelse false, .has_outline = params.generateDocumentOutline orelse false, .is_of_page = params.preferCSSPageSize orelse false };
     if (params.scale) |scale| {
         if (!(scale >= 0.1 and scale <= 2)) return session.failWithCode(.invalid_params, "scale is outside of [0.1 - 2] range");
         request.scale = scale;
@@ -141,7 +142,7 @@ fn read(session: *PageSession, params: P.printToPDF.Params) !page_print.Request 
     // (PDF's own limit, at 72 units to the inch: ISO 32000-2, Annex C.)
     const most = 200;
     if (request.width > most or request.height > most) return session.fail("Printing failed");
-    if (request.sheet() == null) return session.failWithCode(.invalid_params, "invalid print parameters: content area is empty");
+    if (!request.hasRoom()) return session.failWithCode(.invalid_params, "invalid print parameters: content area is empty");
     request.ranges = try ranges(session, session.arena orelse return error.OutOfMemory, params.pageRanges orelse "");
     return request;
 }
