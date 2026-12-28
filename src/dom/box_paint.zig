@@ -1419,6 +1419,8 @@ fn endsLines(style: *const ComputedStyle) bool {
     const position = style.keyword(.position);
     if (position == .absolute or position == .fixed or style.keyword(.float) != .none) return true;
     const display = style.display();
+    // "Propagated to a ruby container, the decorations are propagated only to the ruby base."
+    if (display.box == .internal) return display.internal == .ruby_text or display.internal == .ruby_text_container;
     return display.box == .normal and display.outer == .inline_ and display.inner != .flow and display.inner != .ruby;
 }
 

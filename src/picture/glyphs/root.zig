@@ -7,6 +7,7 @@
 //! | characters.zig | `cmap` |
 //! | glyf.zig | outlines of TrueType |
 //! | cff.zig | those of PostScript |
+//! | compositions.zig | a letter and its mark as one character |
 //! | coloured.zig | letters in colours: small pictures, and layers of others |
 //! | painted.zig | letters that are drawings of others, with gradients, turns and blend modes |
 //! | ligatures.zig | one letter for several |
@@ -23,6 +24,7 @@ pub const coloured = @import("coloured.zig");
 pub const painted = @import("painted.zig");
 pub const facts = @import("facts.zig");
 pub const joining = @import("joining.zig");
+pub const compositions = @import("compositions.zig");
 pub const marks = @import("marks.zig");
 pub const Look = @import("outline.zig").Look;
 pub const Outline = @import("outline.zig").Outline;
@@ -45,6 +47,7 @@ test {
     _ = @import("painted.zig");
     _ = @import("facts.zig");
     _ = @import("joining.zig");
+    _ = @import("compositions.zig");
     _ = @import("marks.zig");
     _ = @import("morx.zig");
     _ = @import("coverage.zig");

@@ -116,6 +116,8 @@ const more_pages = [_]struct { []const u8, []const u8, []const Pixel }{
     .{ "<div style='width: 60px; height: 60px; background: #ff0000; filter: invert(1)'></div>", "", &.{ .{ 30, 30, 0x00FFFF }, .{ 70, 30, 0xFFFFFF } } },
     .{ "<div style='width: 60px; height: 60px; background: #ff0000; filter: drop-shadow(70px 0 0 #00ff00)'></div>", "", &.{ .{ 30, 30, 0xFF0000 }, .{ 65, 30, 0xFFFFFF }, .{ 100, 30, 0x00FF00 } } },
     .{ "<svg width=0 height=0 style='position: absolute'><filter id=f x=0 y=0 width=3 height=1><feOffset dx=70 /></filter></svg><div style='width: 60px; height: 60px; background: #ff0000; filter: url(#f)'></div>", "", &.{ .{ 30, 30, 0xFFFFFF }, .{ 100, 30, 0xFF0000 } } },
+    // A filter that has the primitives of another one, which its href names.
+    .{ "<svg width=0 height=0 style='position: absolute'><filter id=f><feOffset dx=70 /></filter><filter id=g x=0 y=0 width=3 height=1 href='#f'></filter></svg><div style='width: 60px; height: 60px; background: #ff0000; filter: url(#g)'></div>", "", &.{ .{ 30, 30, 0xFFFFFF }, .{ 100, 30, 0xFF0000 } } },
     // A picture that its file says is on its side, and as the file has it.
     .{ "<img style='display: block; width: 40px' src='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAGmVYSWZJSSoACAAAAAEAEgEDAAEAAAAGAAAAAAAAALdIESkAAAANSURBVHjaY/jPAAT/AQcAAf89fYxJAAAAAElFTkSuQmCC'>", "", &.{ .{ 20, 5, 0xFF0000 }, .{ 20, 75, 0x0000FF }, .{ 45, 20, 0xFFFFFF } } },
     .{ "<img style='display: block; width: 40px; image-orientation: none' src='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAGmVYSWZJSSoACAAAAAEAEgEDAAEAAAAGAAAAAAAAALdIESkAAAANSURBVHjaY/jPAAT/AQcAAf89fYxJAAAAAElFTkSuQmCC'>", "", &.{ .{ 4, 10, 0xFF0000 }, .{ 36, 10, 0x0000FF }, .{ 20, 60, 0xFFFFFF } } },
@@ -142,6 +144,8 @@ const more_pages = [_]struct { []const u8, []const u8, []const Pixel }{
     .{ "<div style='writing-mode: vertical-rl; text-orientation: upright; position: absolute; left: 0; top: 0; font: 40px/80px monospace; color: transparent; text-emphasis: \"\u{2588}\" #ff0000'>A</div>", "", &.{ .{ 75, 23, 0xFF0000 }, .{ 40, 23, 0xFFFFFF }, .{ 20, 23, 0xFFFFFF } } },
     // A gradient that is all of the content of a pseudo-element.
     .{ "<style>div::before { content: linear-gradient(#ff0000, #ff0000); display: block; width: 60px; height: 40px; padding: 10px; background: #0000ff }</style><div></div>", "", &.{ .{ 5, 30, 0x0000FF }, .{ 40, 30, 0xFF0000 }, .{ 75, 30, 0x0000FF } } },
+    // The line under a text is under none of the small text over it.
+    .{ "<div style='font: 40px/80px monospace; color: transparent; text-decoration: underline #ff0000 6px; text-decoration-skip-ink: none'><ruby>AA<rt style='font-size: 20px; line-height: 20px'>AAAA</rt></ruby></div>", "", &.{ .{ 20, 25, 0xFFFFFF }, .{ 20, 65, 0xFF0000 } } },
     // The back of a box, and which of two is nearer.
     .{ "<div style='width: 60px; height: 60px; background: #ff0000; transform: rotateY(180deg); backface-visibility: hidden'></div>", "", &.{.{ 30, 30, 0xFFFFFF }} },
     .{ "<div style='width: 60px; height: 60px; transform-style: preserve-3d'><div style='position: absolute; width: 60px; height: 60px; background: #ff0000; transform: translateZ(10px)'></div><div style='position: absolute; width: 60px; height: 60px; background: #0000ff'></div></div>", "", &.{.{ 30, 30, 0xFF0000 }} },
@@ -223,6 +227,33 @@ fn letters() !void {
 
 test "a page's picture has its text as letters of a font" {
     try helpers.onFreshThread(letters);
+}
+
+fn letterAndMark() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    const area: platform.Rect = .{ .width = width, .height = height };
+    // Two marks over one another: the first is of the letter, and the second over both.
+    for ([_][2][]const u8{ .{ "e\u{301}", "\u{E9}" }, .{ "\u{399}\u{308}\u{301}", "\u{3AA}\u{301}" }, .{ "\u{110}\u{1EB9}\u{302}", "\u{110}\u{1EC7}" } }) |pair| {
+        var seen: [2][]u8 = @splat(&.{});
+        defer for (seen) |one| testing.allocator.free(one);
+        for (&seen, pair) |*out, text| {
+            const write = try std.fmt.allocPrint(testing.allocator, "document.body.innerHTML = '<p style=\"margin: 0; font: 40px/80px serif\">{s}</p>'", .{text});
+            defer testing.allocator.free(write);
+            try page.run(write);
+            try page.settle();
+            var picture = (try html.page_picture.of(try documentOf(page), area, testing.allocator)) orelse return error.NoPicture;
+            defer picture.deinit();
+            out.* = try html.page_picture.pixels(&picture, area, 1, .white, testing.allocator);
+        }
+        try testing.expect(!std.mem.allEqual(u8, seen[0], 0xFF));
+        try testing.expectEqualSlices(u8, seen[1], seen[0]);
+    }
+}
+
+test "a letter that is written with its mark behind it looks as the one letter that is both" {
+    try helpers.onFreshThread(letterAndMark);
 }
 
 fn broughtFonts() !void {

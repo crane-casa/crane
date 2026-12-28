@@ -63,28 +63,66 @@ pub const Filtered = struct {
     }
 };
 
+/// A filter and those that its `href` names, one after the other: what it does not say itself it has from the next one, and its primitives where it has none (SVG 1.1 15.4). Filter Effects 1 has no
+/// `href`; Chrome 160 and Safari 27.3 go by it still, and Firefox 162 does not: WPT svg/linking/reftests/href-filter-element.html.
+const Templates = struct {
+    all: [8]*NodeBase,
+    count: usize = 0,
+
+    fn of(scratch: Allocator, filter: *NodeBase) Error!Templates {
+        var out: Templates = .{ .all = undefined };
+        var at: ?*NodeBase = filter;
+        while (at) |one| {
+            const data = element_data.ofNode(one) orelse break;
+            if (out.count == out.all.len or !data.name.is(.svg, "filter") or std.mem.indexOfScalar(*NodeBase, out.all[0..out.count], one) != null) break;
+            out.all[out.count] = one;
+            out.count += 1;
+            at = try svg_use_shadow.targetInDocument(scratch, one.instance());
+        }
+        return out;
+    }
+
+    /// Who says `name`, or the first.
+    fn saying(self: *const Templates, name: []const u8) *NodeBase {
+        for (self.all[0..self.count]) |one| if (reflection.text(one.instance(), name, .animated) != null) return one;
+        return self.all[0];
+    }
+
+    fn withPrimitives(self: *const Templates) *NodeBase {
+        for (self.all[0..self.count]) |one| {
+            var child = one.firstChild();
+            while (child) |own| : (child = own.next_sibling) if (primitiveOf(own) != null) return one;
+        }
+        return self.all[0];
+    }
+};
+
+fn primitiveOf(node: *NodeBase) ?Primitive {
+    const name = (element_data.ofNode(node) orelse return null).name;
+    return if (name.namespace == .svg) primitives.get(name.local_name) else null;
+}
+
 /// What `of` is seen through where its style names `filter`.
 pub fn make(of: *const Filtered, filter: *NodeBase) Error!dl.Filter {
+    const all: Templates = try .of(of.scratch, filter);
     var maker: Maker = .{
         .of = of,
         .region = undefined,
-        .by_box = enumerations.valueOf(&enumerations.primitive_units, reflection.text(filter.instance(), "primitiveUnits", .animated)) == by_the_box,
+        .by_box = enumerations.valueOf(&enumerations.primitive_units, reflection.text(all.saying("primitiveUnits").instance(), "primitiveUnits", .animated)) == by_the_box,
     };
-    const filter_by_box = enumerations.valueOf(&enumerations.filter_units, reflection.text(filter.instance(), "filterUnits", .animated)) == by_the_box;
+    const filter_by_box = enumerations.valueOf(&enumerations.filter_units, reflection.text(all.saying("filterUnits").instance(), "filterUnits", .animated)) == by_the_box;
     const own = reflection.lengths_of;
     maker.region = maker.placed(.{
-        maker.lengthOf(filter, &own.region_x, filter_by_box),
-        maker.lengthOf(filter, &own.region_y, filter_by_box),
-        maker.lengthOf(filter, &own.region_width, filter_by_box),
-        maker.lengthOf(filter, &own.region_height, filter_by_box),
+        maker.lengthOf(all.saying("x"), &own.region_x, filter_by_box),
+        maker.lengthOf(all.saying("y"), &own.region_y, filter_by_box),
+        maker.lengthOf(all.saying("width"), &own.region_width, filter_by_box),
+        maker.lengthOf(all.saying("height"), &own.region_height, filter_by_box),
     }, filter_by_box);
     // 8.1: "A negative or zero value disables the effect of the given filter": nothing is seen of what it is of.
     if (maker.region.width > 0 and maker.region.height > 0) {
-        var child = filter.firstChild();
+        var child = all.withPrimitives().firstChild();
         while (child) |one| : (child = one.next_sibling) {
-            const name = (element_data.ofNode(one) orelse continue).name;
-            if (name.namespace != .svg) continue;
-            const primitive = primitives.get(name.local_name) orelse continue;
+            const primitive = primitiveOf(one) orelse continue;
             if (maker.steps.items.len >= most_steps) break;
             try maker.add(one, primitive);
         }

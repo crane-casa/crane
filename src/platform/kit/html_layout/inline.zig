@@ -708,11 +708,22 @@ pub const Collector = struct {
 
     /// The letter `cp` begins a piece: what the face has between the one before and it is in the width of the piece before.
     inline fn joins(self: *Collector, it: *Passage, cp: u21) void {
-        const units = it.font.face.kerning.between(it.word.before, cp) +| it.font.face.joined(it.word.is_joined, it.word.before, cp);
+        const units = it.font.face.kerning.between(it.word.before, cp) +| if (cp >= 0x600 and joining.isJoining(cp)) self.widerAt(it, cp) else 0;
         if (units != 0) self.pieces.items[it.ended].width += @as(f64, @floatFromInt(units)) * it.font.size / text_metrics.units_per_em;
         if (it.word.autospace.any()) self.spaces(it, cp);
         if (cp >= 0x600 and joining.isJoining(cp)) it.word.begins_joined = joining.joins(it.word.before, cp);
         it.word.before = 0;
+    }
+
+    /// How much wider the piece before `cp` is where that is joined to its last letter. Over the edge of an element each of the two has its own shape in its own box, and no one letter stands for both
+    /// (text_writer.zig `shapeOf`): the word that begins with `cp` has the rest.
+    noinline fn widerAt(self: *const Collector, it: *Passage, cp: u21) i16 {
+        const face = it.font.face;
+        const before = it.word.before;
+        if (before == 0 or !joining.joins(before, cp)) return 0;
+        if (self.pieces.items[it.ended].box == it.index) return face.joined(it.word.is_joined, before, cp);
+        it.word.units += face.widerBy(false, joining.joiner, cp);
+        return face.widerBy(it.word.is_joined, before, joining.joiner);
     }
 
     /// `joins`, of the room between an ideograph and a letter or a digit: an eighth of the size that the one before has.
@@ -1226,6 +1237,7 @@ pub fn alignOf(tree: *const box_tree.Tree, index: Index, above: f64, below: f64)
 /// How far down box `box` of `style` in one of `outer` is, whose own baseline is `over` below its upper edge and `under` above its lower one, so that the baseline that it is aligned by is on the same
 /// one of that (CSS Inline 3 4.2.2: "which baseline of the box is aligned to the corresponding baseline of its alignment context"; "the baseline keyword uses the dominant baseline choice of the
 /// parent").
+// inline: asked of each box on a line, and two that are of the same alphabetic baseline, nearly all, are done with its first comparison.
 inline fn besideBaseline(style: *const LayoutStyle, outer: *const LayoutStyle, box: *const Box, over: f64, under: f64) f64 {
     // inline: nearly every box says nothing of it, and a line asks this of each
     if (style.vertical_align.baseline == .auto and outer.dominant_baseline == .auto and (outer.fonts == null or outer.fonts.?.faces[0].alphabetic == 0)) return 0;
