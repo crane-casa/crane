@@ -2025,7 +2025,7 @@ fn isLineOfMarker(tree: *const Tree, index: Index) bool {
 }
 
 /// How far a line of box `index` goes above and below its baseline that nothing is on: its strut, and the pictures of the marker beside it.
-fn loneLine(tree: *const Tree, index: Index) box_tree.Marker {
+pub fn loneLine(tree: *const Tree, index: Index) box_tree.Marker {
     const style = tree.get(index).style;
     const font: text_metrics.Font = .of(style);
     const height = style_mod.lineHeight(style, font);

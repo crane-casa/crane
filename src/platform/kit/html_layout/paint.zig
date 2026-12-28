@@ -1163,7 +1163,7 @@ pub const Painter = struct {
         // "The marker box is outside the principal block box" (CSS 2 12.5.1): beside its border, in the three browsers.
         const start = if (is_turned) place.x + place.width else place.x;
         const font: text_metrics.Font = .of(style);
-        const baseline = try self.firstBaseline(index) orelse place.y + border[0] + padding[0] + style_mod.leadingAbove(style_mod.lineHeight(style, font) - font.ascent() - font.descent()) + font.ascent();
+        const baseline = try self.firstBaseline(index) orelse place.y + border[0] + padding[0] + @import("block.zig").loneLine(self.tree, index).above;
         const text = try self.scratch().dupe(u8, if (style.text_transform == .none) reader.text(node) else reader.shownText(node, .none).shown);
         if (text.len == 0) {
             const at: Rect = .{ .x = start, .y = baseline - font.ascent(), .height = font.ascent() + font.descent() };
