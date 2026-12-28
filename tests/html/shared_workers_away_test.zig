@@ -15,9 +15,11 @@ const WorkerProcesses = html.worker_processes.WorkerProcesses;
 
 const allocator = testing.allocator;
 
-/// Who starts processes: which homes it was asked to start and to end, in the order asked. (Under the list's lock, as its calls are.)
+/// Who starts processes: which homes it was asked to start and to end, in the order asked.
 const Maker = struct {
     said: std.ArrayList(u8) = .empty,
+    /// (`Process.say` waits for what is said here, but by way of a socket, which the thread checker does not see through.)
+    mutex: std.Io.Mutex = .init,
 
     fn of(self: *Maker) WorkerProcesses.Maker {
         return .{ .context = self, .start = start, .end = end };
@@ -25,7 +27,16 @@ const Maker = struct {
 
     fn note(context: *anyopaque, sign: u8, home: u64) void {
         const self: *Maker = @ptrCast(@alignCast(context));
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
         self.said.print(allocator, "{c}{d} ", .{ sign, home }) catch @panic("no memory");
+    }
+
+    /// It was asked `expected` by now.
+    fn expect(self: *Maker, expected: []const u8) !void {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        try testing.expectEqualStrings(expected, self.said.items);
     }
 
     fn start(context: *anyopaque, _: *WorkerProcesses, home: u64) void {
@@ -139,7 +150,7 @@ test "a site has one home, however many pages ask; each answer reaches the page 
     // (They have the numbers 1, 2 and 3, and the home 4.) Both ask before its process is there.
     try one.say(asks(7, 2));
     try other.say(asks(8, 2));
-    try testing.expectEqualStrings("+4 ", maker.said.items);
+    try maker.expect("+4 ");
     try testing.expect(processes.began(4, home.relay));
     try home.expect("1 asks as 7 for https://a.test/w.js, 2 asks as 8 for https://a.test/w.js, ");
 
@@ -149,16 +160,16 @@ test "a site has one home, however many pages ask; each answer reaches the page 
     try home.expect("owner 1 of 2 is stored, ");
     // One of the two is still on its way as far as the home knows: it goes on.
     try home.say(.{ .idle = 1 });
-    try testing.expectEqualStrings("+4 ", maker.said.items);
+    try maker.expect("+4 ");
     // The first page's process goes.
     one.end();
     try home.expect("1 has gone, ");
     try home.say(.{ .idle = 2 });
-    try testing.expectEqualStrings("+4 -4 ", maker.said.items);
+    try maker.expect("+4 -4 ");
 
     // The next that is asked for is in a new one, which nobody can start.
     try other.say(asks(9, 4));
-    try testing.expectEqualStrings("+4 -4 +5 ", maker.said.items);
+    try maker.expect("+4 -4 +5 ");
     processes.failed(5);
     try other.expect("9 start_failed, ");
     // Nor is there one where nobody starts any.
