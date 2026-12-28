@@ -168,6 +168,8 @@ pub const Picturing = struct {
         fn read(context: ?*anyopaque) void {
             const self: *DrawingFile = @ptrCast(@alignCast(context.?));
             _ = svg_resources.parseDocument(self.owner.ctx.allocator, self.owner, self.owner.ctx, self.file.?.bytes, self.file.?.mime, self.url, &self.document) catch {};
+            // (No task of this document ever runs.)
+            if (self.document.get()) |document| @import("svg_use_shadow.zig").buildNow(document);
         }
     };
 
@@ -656,18 +658,17 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
     if (data.name.is(.html, "input")) return filePicture(asked, style, image_sources.buttonPicture(asked.node) orelse return missing(asked, style, image_sources.buttonInstead(asked.node)), attributeOf(data, "src"));
     const is_image = data.name.is(.html, "img");
     if (is_image) if (image_sources.imageFile(asked.node)) |shown| if (shown.is_drawing or shown.encoded.isSeenOtherwise(asked.picturing.as_stored)) {
+        var it = asked.styled(style);
+        // (A drawing without a size has none for `object-fit` either, though the element is 300 by 150 px by it.)
+        if (shown.is_drawing) return show(asked, &it, .{ .picture = Picturing.drawn(try asked.picturing.drawingFile(shown.encoded, shown.url, documentOf(asked.node) orelse return) orelse return) orelse return });
         const said = (image_sources.imageSize(asked.node) orelse return).natural();
         const natural = asked.picturing.naturalOf(said);
         const width, const height = asked.picturing.standing(shown.size, said.is_sideways);
-        var it = asked.styled(style);
         return show(asked, &it, .{ .picture = .{
             .width = natural.width,
             .height = natural.height,
             .ratio = natural.ratio,
-            .what = if (shown.is_drawing)
-                .{ .drawing = try asked.picturing.drawingFile(shown.encoded, shown.url, documentOf(asked.node) orelse return) orelse return }
-            else
-                .{ .pixels = .{ .image = try asked.picturing.decoded(shown.encoded, asked.to) orelse return, .width = width, .height = height } },
+            .what = .{ .pixels = .{ .image = try asked.picturing.decoded(shown.encoded, asked.to) orelse return, .width = width, .height = height } },
         } });
     };
     const usability: image_sources.Usability = if (is_image) image_sources.imageUsability(asked.node, .srgb, .now) else if (data.name.is(.html, "canvas")) image_sources.canvasUsability(asked.node) else return;
@@ -697,17 +698,15 @@ fn attributeOf(data: anytype, name: []const u8) []const u8 {
 /// A picture that is kept as its file alone: the poster of a video, and what an image button shows. `url` is what the element calls it.
 fn filePicture(asked: *const Asked, style: *const ComputedStyle, image: *const available_images.Image, url: []const u8) Error!void {
     const encoded = image.encoded orelse return;
+    var it = asked.styled(style);
+    if (image.vector) return show(asked, &it, .{ .picture = Picturing.drawn(try asked.picturing.drawingFile(encoded, url, documentOf(asked.node) orelse return) orelse return) orelse return });
     const natural = asked.picturing.naturalOf(image_sources.Picture.of(image).natural());
     const width, const height = asked.picturing.standing(.{ image.width, image.height }, image.is_sideways);
-    var it = asked.styled(style);
     return show(asked, &it, .{ .picture = .{
         .width = natural.width,
         .height = natural.height,
         .ratio = natural.ratio,
-        .what = if (image.vector)
-            .{ .drawing = try asked.picturing.drawingFile(encoded, url, documentOf(asked.node) orelse return) orelse return }
-        else
-            .{ .pixels = .{ .image = try asked.picturing.decoded(encoded, asked.to) orelse return, .width = width, .height = height } },
+        .what = .{ .pixels = .{ .image = try asked.picturing.decoded(encoded, asked.to) orelse return, .width = width, .height = height } },
     } });
 }
 
