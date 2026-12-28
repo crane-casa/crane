@@ -1646,6 +1646,10 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     if (out.emphasis != .none) if (resolved.nodeBase()) |node| {
         if (emphasisIsUnder(held.style, node)) out.emphasis = .under;
     };
+    if (resolved.pseudo == .none and isFileControl(resolved)) fileButton(source, resolved, zoom_of_it, out) catch {
+        noteOutOfMemory(source);
+        return false;
+    };
     turnLogical(context, id, held.style, out) catch {
         noteOutOfMemory(source);
         return false;
@@ -1756,7 +1760,11 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     out.preserves_3d = effects.preserves_3d and out.overflow_x == .visible and out.overflow_y == .visible and !out.paint_containment;
     out.hides_back = effects.hides_back;
     out.clip_path = effects.clips;
-    if (out.content_visibility_hidden and resolved.pseudo == .none and !content_visibility.applies(resolved.node, held.style.display())) skipsNothing(out);
+    if (out.content_visibility_hidden) {
+        const display = held.style.display();
+        // (Of a pseudo-element it is in its display alone whether size containment can apply to it, CSS Containment 2 4.)
+        if (!(if (resolved.pseudo == .none) content_visibility.applies(resolved.node, display) else display.canSizeContain(false))) skipsNothing(out);
+    }
     if (resolved.pseudo != .none) return true;
     switch (ownDisplay(resolved.node)) {
         .its_styles => {},
@@ -2033,6 +2041,36 @@ fn markerOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) LayoutNode {
     const own = (source.readStyleOf(resolved.node, pseudoName(marker)) catch return .none) orelse return .none;
     defer own.release();
     return if (isNone(own.style.get(.content))) .none else idOf(resolved.node, marker);
+}
+
+fn isFileControl(resolved: Resolved) bool {
+    const data = element_data.ofNode(resolved.nodeBase() orelse return false) orelse return false;
+    if (!data.name.is(.html, "input")) return false;
+    const its_type = data.findAttribute(null, "type") orelse return false;
+    return std.ascii.eqlIgnoreCase(its_type.value, "file");
+}
+
+/// What the button of a file's control has around its letters, for how high the control's line is (LayoutStyle.file_button).
+fn fileButton(source: *Source, resolved: Resolved, zoom: f64, out: *LayoutStyle) style_engine.Error!void {
+    const held = (try source.readStyleOf(resolved.node, "file-selector-button")) orelse return;
+    defer held.release();
+    const read: Read = .{ .style = held.style };
+    if (held.style.display().box == .none) {
+        out.file_button = .{ 0, 0, 0 };
+        return;
+    }
+    var edges: [4]f64 = @splat(0);
+    inline for (.{ .{ .margin_top, .border_top_width, .padding_top }, .{ .margin_right, .border_right_width, .padding_right }, .{ .margin_bottom, .border_bottom_width, .padding_bottom }, .{ .margin_left, .border_left_width, .padding_left } }, 0..) |side, i| {
+        inline for (side) |part| edges[i] += px(read.get(part));
+    }
+    // (By the sides of its lines: what is above them is at the right of lines that run down.)
+    const above: usize, const below: usize = switch (out.writing_mode) {
+        .horizontal_tb, .horizontal_bt, .mirrored_tb, .mirrored_bt => .{ 0, 2 },
+        .sideways_lr => .{ 3, 1 },
+        else => .{ 1, 3 },
+    };
+    const size = px(read.get(.font_size)) * zoom;
+    out.file_button = .{ @floatCast(edges[above] * zoom), @floatCast(edges[below] * zoom), if (size == out.font_size) 0 else @floatCast(size) };
 }
 
 /// The file of a page's font (LayoutSource.fontFile): layout_fonts.zig has the font's address in its faces.

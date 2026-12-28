@@ -505,6 +505,21 @@ input[type=checkbox i] { margin: 3px 3px 3px 4px; }
 input[type=radio i] { margin: 3px 3px 0 5px; }
 input[type=range i] { margin: 2px; }
 input[type=file i] { color: inherit; white-space: pre; }
+/* CSS Pseudo-Elements 4 5.1 leaves its look to the browser: as that of any button, with a little room before the file's name. */
+input[type=file i]::file-selector-button {
+ appearance: auto;
+ display: inline-block;
+ box-sizing: border-box;
+ margin-inline-end: 4px;
+ border: 2px outset ButtonBorder;
+ padding-block: 1px;
+ padding-inline: 6px;
+ background-color: ButtonFace;
+ color: ButtonText;
+ text-align: center;
+ white-space: pre;
+ cursor: default;
+}
 input[type=image i] { cursor: pointer; }
 select {
  font: -internal-auto-base(13.3333px Arial, inherit);
@@ -554,6 +569,11 @@ select:-internal-list-box > button:first-child { display: none; }
  cursor: default;
 }
 :is(button, textarea, input:not([type=checkbox i], [type=radio i], [type=range i], [type=file i], [type=image i], [type=hidden i])):disabled {
+ background-color: light-dark(rgba(239, 239, 239, 0.3), rgba(59, 59, 59, 0.3));
+}
+input[type=file i]:disabled::file-selector-button {
+ color: GrayText;
+ border-color: light-dark(rgba(118, 118, 118, 0.3), rgba(133, 133, 133, 0.3));
  background-color: light-dark(rgba(239, 239, 239, 0.3), rgba(59, 59, 59, 0.3));
 }
 select:-internal-list-box option:disabled { color: GrayText; }
