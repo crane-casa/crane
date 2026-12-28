@@ -182,8 +182,11 @@ test "a site has one home, however many pages ask; each answer reaches the page 
     try maker.expect("+4 -4 +5 ");
     processes.failed(5);
     try other.expect("9 start_failed, ");
-    // Nor is there one where nobody starts any.
-    processes.setMaker(null);
+    // Nor is there one where nobody starts any: who did so has gone. (Another one's end is not his.)
+    var stranger: Maker = .{};
+    processes.forgetMaker(&stranger);
+    try testing.expect(processes.maker != null);
+    processes.forgetMaker(&maker);
     try other.say(asks(10, 6));
     try other.expect("10 start_failed, ");
     home.end();
