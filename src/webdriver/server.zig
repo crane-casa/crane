@@ -313,7 +313,7 @@ fn writeResponse(out: *std.Io.Writer, status_code: u16, body: []const u8) std.Io
         500 => "Internal Server Error",
         else => "Unknown",
     };
-    try out.print("HTTP/1.1 {d} {s}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{ status_code, status_text, body.len });
+    try out.print("HTTP/1.1 {d} {s}\r\nContent-Type: application/json; charset=utf-8\r\nCache-Control: no-cache\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{ status_code, status_text, body.len });
     try out.writeAll(body);
 }
 
