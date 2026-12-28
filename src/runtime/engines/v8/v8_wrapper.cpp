@@ -16631,11 +16631,9 @@ struct PropertyFacts {
     bool isField() const { return (bits & (1u << 0 | 1u << 5)) == 0; }
     /// Whether a `for` over the object meets it.
     bool isEnumerable() const { return (bits & (1u << 3)) == 0; }
-    /// Whether it may be written, and whether it may be taken away too (READ_ONLY and DONT_DELETE, the first and the third of the three), and whether its field has a
-    /// box of its object's own, which a write writes into (RepresentationField, bits 6 to 8: kDouble). `readsCloneFacts` asks V8.
+    /// Whether it may be written, and whether it may be taken away too (READ_ONLY and DONT_DELETE, the first and the third of the three). `readsCloneFacts` asks V8.
     bool isWritable() const { return (bits & (1u << 2)) == 0; }
     bool isFree() const { return (bits & (1u << 2 | 1u << 4)) == 0; }
-    bool isDouble() const { return ((bits >> 6) & 7) == 2; }
     /// Where the field is, of a property that is one.
     FieldPlace place() const {
         const uint16_t word = static_cast<uint16_t>((bits >> 9) & 0x7FF);
@@ -16813,7 +16811,10 @@ static bool readsMapFacts(Isolate* isolate, Local<Context> context, IsolateData*
     const auto second = [&] { return OwnProperty::at(mapOf(taggedAddress(three)), 1); };
     right = right && second().name == taggedAddress(b) && second().isPlain() && fieldOf(taggedAddress(three), second().place()) == taggedAddress(b);
     if (!three->DefineOwnProperty(context, b, b, DontEnum).FromMaybe(false)) return false;
-    right = right && factsOf(three).ownNames() == 3 && !factsOf(three).inDictionary() && second().name == taggedAddress(b) && !second().isPlain();
+    // (Where a page has made more shapes than V8 keeps, the object has a dictionary from here. That says nothing of enumerable, and the answer
+    // is no: an object is asked member by member.)
+    const bool told = !factsOf(three).inDictionary();
+    right = right && (!told || (factsOf(three).ownNames() == 3 && second().name == taggedAddress(b) && !second().isPlain()));
     Local<Value> two[] = {a, Integer::New(isolate, -7)};
     Local<Array> packed = Array::New(isolate, two, 2);
     const auto smiAt = [](Local<Value> array, uint32_t i) { return internal::Internals::SmiValue(elementAt(taggedAddress(array), i)); };
@@ -16825,7 +16826,7 @@ static bool readsMapFacts(Isolate* isolate, Local<Context> context, IsolateData*
             elementsKindOf(taggedAddress(smis)) == kPackedSmis && smiAt(smis, 0) == 5 && smiAt(smis, 1) == 6 && elementsKindOf(taggedAddress(hole)) == kHoley &&
             internal::Internals::HasHeapObjectTag(nothing) && !lookAt(&nothing)->IsArray() && internal::Internals::GetInstanceType(nothing) >= internal::Internals::kFirstNonstringType;
     right = right && store_read && prototypeOf(mapOf(taggedAddress(three))) == taggedAddress(three->GetPrototype()) && prototypeOf(mapOf(taggedAddress(slow))) == taggedAddress(slow->GetPrototype());
-    record->map_facts = right ? Answer::kRead : Answer::kElsewhere;
+    record->map_facts = right && told ? Answer::kRead : Answer::kElsewhere;
     record->no_elements = no_elements;
     // Elsewhere, an object is asked member by member, which is right too.
 #if CRANE_FOR_TESTS
@@ -16834,7 +16835,7 @@ static bool readsMapFacts(Isolate* isolate, Local<Context> context, IsolateData*
         abort();
     }
 #endif
-    return right;
+    return right && told;
 }
 
 /// The members of `dictionary` that `object` has properties of its own for: a bit
@@ -17732,6 +17733,14 @@ private:
         return static_cast<uint32_t>(value) == record_->hole || lookAt(&value)->IsNumber() || lookAt(&value)->IsBigInt();
     }
 
+    /// Whether what a field has is a number with a box: it may be its object's own, which a write writes into (V8 says so of the field, but
+    /// what it says there is every object's that begins alike).
+    bool isBoxed(internal::Address value) const {
+        if (!internal::Internals::HasHeapObjectTag(value)) return false;
+        const int type = internal::Internals::GetInstanceType(value);
+        return type >= internal::Internals::kFirstNonstringType && type != internal::Internals::kJSObjectType && type != internal::Internals::kOddballType && lookAt(&value)->IsNumber();
+    }
+
     /// Look at what a place has. False: the value has no clone this way. `*object`: it is an object.
     bool lookIn(internal::Address value, int depth, bool* object) {
         if (isValue(value)) return true;
@@ -17759,8 +17768,10 @@ private:
             for (uint32_t i = 0; i < count; i++) {
                 const OwnProperty property = OwnProperty::at(map, i);
                 if (!property.isPlain() || internal::Internals::GetInstanceType(property.name) >= internal::Internals::kFirstNonstringType) return false;
-                if (property.facts.isDouble() || !property.facts.isFree()) how = kByMember;
-                if (!property.facts.isDouble() && !lookIn(fieldOf(object, property.place()), depth + 1, &objects)) return false;
+                const internal::Address field = fieldOf(object, property.place());
+                const bool boxed = isBoxed(field);
+                if (boxed || !property.facts.isFree()) how = kByMember;
+                if (!boxed && !lookIn(field, depth + 1, &objects)) return false;
             }
         } else if (type >= internal::Internals::kFirstJSApiObjectType && type <= internal::Internals::kLastJSApiObjectType) {
             how = kPlatform;
@@ -17828,12 +17839,12 @@ private:
         for (uint32_t i = 0; i < count; i++) {
             const OwnProperty property = OwnProperty::at(mapOf(taggedAddress(object)), i);
             const internal::Address field = fieldOf(taggedAddress(object), property.place());
-            const bool is_double = property.facts.isDouble();
-            const bool is_value = is_double || isValue(field);
+            const bool is_boxed = isBoxed(field);
+            const bool is_value = is_boxed || isValue(field);
             if (is_value && how == kWithMap) continue;
             Local<Name> name = (Local<Value>::New)(isolate_, lookAt(&property.name)).As<Name>();
             Local<Value> theirs;
-            if (is_double) {
+            if (is_boxed) {
                 theirs = Number::New(isolate_, lookAt(&field).As<Number>()->Value());
             } else {
                 theirs = (Local<Value>::New)(isolate_, lookAt(&field));
@@ -17860,8 +17871,11 @@ private:
 }
 
 /// Whether MapFacts and PropertyFacts say of this V8's objects what a clone asks them,
-/// tried once an isolate on objects whose facts are known: one with a number that has a
-/// fraction, that one frozen, one that is a prototype, and arrays.
+/// tried once an isolate on objects whose facts are known: one, that one frozen, one that
+/// is a prototype, and arrays.
+///
+/// Nothing is asked here that a page has a say in. All objects that begin alike share their
+/// maps, the page's too: so what V8 says of the values in a field is no question.
 static bool readsCloneFacts(Isolate* isolate, Local<Context> context, IsolateData* record) {
     using Answer = IsolateData::MapFacts;
     if (record->clone_facts != Answer::kNotAsked) [[likely]] return record->clone_facts == Answer::kRead;
@@ -17872,13 +17886,12 @@ static bool readsCloneFacts(Isolate* isolate, Local<Context> context, IsolateDat
     };
     const auto mapFactsOf = [](Local<Value> object) { return MapFacts::of(mapOf(taggedAddress(object))); };
     const auto property = [](Local<Value> object, uint32_t i) { return OwnProperty::at(mapOf(taggedAddress(object)), i).facts; };
-    const Local<Value> object = parsed("{\"a\":1.5,\"b\":{},\"c\":\"d\"}"), above = parsed("{\"a\":1}"), doubles = parsed("[1.5,2.5]"), frozen = parsed("[\"a\"]"), stuck = parsed("[\"a\"]");
+    const Local<Value> object = parsed("{\"a\":1,\"b\":{},\"c\":\"d\"}"), above = parsed("{\"a\":1}"), doubles = parsed("[1.5,2.5]"), frozen = parsed("[\"a\"]"), stuck = parsed("[\"a\"]");
     if (object.IsEmpty() || above.IsEmpty() || doubles.IsEmpty() || frozen.IsEmpty() || stuck.IsEmpty()) return false;
     // A bit each, so that a report says which.
     uint32_t wrong = 0;
     auto ask = [&wrong, at = 0](bool holds) mutable { wrong |= (holds ? 0u : 1u) << at++; };
     ask(mapFactsOf(object).isForClones() && mapFactsOf(above).isForClones() && mapFactsOf(frozen).isForClones());
-    ask(property(object, 0).isDouble() && !property(object, 1).isDouble() && !property(object, 2).isDouble());
     ask(property(object, 0).isFree() && property(object, 2).isFree() && property(stuck, 0).isWritable());
     ask(elementsKindOf(taggedAddress(doubles)) == kPackedDoubles);
     PropertyDescriptor length(Integer::New(isolate, 1), false);
