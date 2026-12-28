@@ -35007,7 +35007,7 @@ struct CraneInspectorHooks {
 /// BSD-3 - reproduced, not copied).
 class CraneInspector final : public v8_inspector::V8InspectorClient {
 public:
-    explicit CraneInspector(Isolate* isolate) : isolate_(isolate) {
+    CraneInspector(Isolate* isolate, int64_t names) : isolate_(isolate), unique_id_(names) {
         inspector_ = v8_inspector::V8Inspector::create(isolate, this);
     }
 
@@ -35114,10 +35114,11 @@ public:
 
     // ---- V8InspectorClient ----
 
-    /// The inspector's ids (each context's unique id, the isolate's) from a
-    /// counter of the agent's own: by default it draws them from the
-    /// isolate's random number generator, which a seeded agent's Math.random
-    /// is seeded from (engine.capabilities.seeded_random).
+    /// The inspector's ids (each context's unique id, the isolate's, which
+    /// every object's begins with) from a counter of the agent's own, which
+    /// begins where nobody else's does (v8_Inspector_New): by default it draws
+    /// them from the isolate's random number generator, which a seeded agent's
+    /// Math.random is seeded from (engine.capabilities.seeded_random).
     int64_t generateUniqueId() override { return ++unique_id_; }
 
     /// The wall clock the agent's Date reads (CranePlatform answers the
@@ -35246,7 +35247,7 @@ private:
     Isolate* isolate_;
     std::unique_ptr<v8_inspector::V8Inspector> inspector_;
     CraneInspectorHooks hooks_{};
-    int64_t unique_id_ = 0x63726e65;
+    int64_t unique_id_;
     /// The contexts made known, by execution context id: weak handles.
     std::unordered_map<int, Known> contexts_;
 };
@@ -35562,11 +35563,11 @@ private:
 
 extern "C" {
 
-/// The agent's inspector for `isolate` (entered): null when V8 could not make
-/// one.
-CraneInspector* v8_Inspector_New(Isolate* isolate) {
+/// The agent's inspector for `isolate` (entered), whose ids count up from
+/// `names`: null when V8 could not make one.
+CraneInspector* v8_Inspector_New(Isolate* isolate, int64_t names) {
     if (!isolate) return nullptr;
-    auto* inspector = new CraneInspector(isolate);
+    auto* inspector = new CraneInspector(isolate, names);
     if (!inspector->ok()) {
         delete inspector;
         return nullptr;
