@@ -2368,6 +2368,19 @@ fn markForUpdate(node: *NodeBase, state: *element_style.ElementStyle, above: ?*N
     return true;
 }
 
+/// An effect moves the `display` of `element`, an element of the document that `engine` is of: the next update goes to it, and to all that
+/// is in it where it has a box from there on, or has none.
+pub fn boxMayGo(element: *runtime.Instance, engine: *engine_mod.StyleEngine) void {
+    const rare = engine.rare orelse return;
+    const node = instance_bridge.getNodeBase(element) orelse return;
+    // One with no style yet hides nothing, and shows nothing that was hidden.
+    const state = styleOf(node) orelse return;
+    if (state.cached == null) return;
+    if (!markForUpdate(node, state, null)) rare.animations.updated = null;
+    rare.invalidation.pending = true;
+    rare.invalidation.reached = true;
+}
+
 /// The content box of `container`, a size query container in `document`, is another
 /// one (container_sizes.zig): each style in it that asked how large a container is
 /// is stale, and the layout reads it again. Its own pseudo-elements are in it.

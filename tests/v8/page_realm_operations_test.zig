@@ -4178,17 +4178,33 @@ const TestModuleScript = struct { url: []const u8 };
 /// The test's host for import() and import.meta.
 const ImportHost = struct {
     loads: usize = 0,
-    referrer: ?protocol.ImportReferrer = null,
+    referrer: enum { none, script, realm } = .none,
+    referrer_buffer: [64]u8 = undefined,
+    referrer_len: usize = 0,
     realm: ?runtime.Context = null,
     specifier_buffer: [64]u8 = undefined,
     specifier_len: usize = 0,
     type_attribute_was_null: bool = true,
     request: ?*protocol.ImportRequest = null,
+    /// The partition of the realms' scripts.
+    partition: ?[]const u8 = null,
+
+    fn partitionOf(host: ?*anyopaque, _: runtime.Context) ?[]const u8 {
+        const self: *const ImportHost = @ptrCast(@alignCast(host.?));
+        return self.partition;
+    }
 
     fn load(host: ?*anyopaque, r: runtime.Context, referrer: protocol.ImportReferrer, specifier: []const u8, type_attribute: ?[]const u8, request: *protocol.ImportRequest) void {
         const self: *ImportHost = @ptrCast(@alignCast(host.?));
         self.loads += 1;
-        self.referrer = referrer;
+        switch (referrer) {
+            .script => |host_defined| {
+                self.referrer = .script;
+                self.referrer_len = @min(host_defined.len, self.referrer_buffer.len);
+                @memcpy(self.referrer_buffer[0..self.referrer_len], host_defined[0..self.referrer_len]);
+            },
+            .realm => self.referrer = .realm,
+        }
         self.realm = r;
         self.specifier_len = @min(specifier.len, self.specifier_buffer.len);
         @memcpy(self.specifier_buffer[0..self.specifier_len], specifier[0..self.specifier_len]);
@@ -4199,6 +4215,12 @@ const ImportHost = struct {
     fn metaUrl(_: ?*anyopaque, module_host_defined: *anyopaque) []const u8 {
         const script: *const TestModuleScript = @ptrCast(@alignCast(module_host_defined));
         return script.url;
+    }
+
+    /// What the host defined of the script that the last import() was in.
+    fn referrerText(self: *const ImportHost) ![]const u8 {
+        if (self.referrer != .script) return error.NoScript;
+        return self.referrer_buffer[0..self.referrer_len];
     }
 
     fn specifierText(self: *const ImportHost) []const u8 {
@@ -4227,19 +4249,18 @@ test "protocol: import() reaches the agent's host with its referrer, and finishe
     const r = in_agent.realm;
     var reports: ProtocolReports = .{};
 
-    // From a classic script: the referrer is the host's script.
-    var classic_script: u8 = 0;
-    try protocol.runClassicScript(r, .{ .utf8 = "globalThis.done = 0; import('./m.js').then((ns) => { globalThis.done = ns.value; }, () => { globalThis.done = -1; });" }, "https://example.test/s.js", &classic_script, reports.reporter());
+    // From a classic script: the referrer is what the host defined of it, byte for byte.
+    const classic_script = "a\x00\xff\xe9 script";
+    try protocol.runClassicScript(r, .{ .utf8 = "globalThis.done = 0; import('./m.js').then((ns) => { globalThis.done = ns.value; }, () => { globalThis.done = -1; });" }, "https://example.test/s.js", classic_script, reports.reporter());
     try std.testing.expectEqual(@as(usize, 1), host.loads);
     try std.testing.expectEqual(r, host.realm.?);
     try std.testing.expectEqualStrings("./m.js", host.specifierText());
     try std.testing.expect(host.type_attribute_was_null);
-    try std.testing.expect(host.referrer.? == .script);
-    try std.testing.expectEqual(@as(*anyopaque, &classic_script), host.referrer.?.script);
+    try std.testing.expectEqualStrings(classic_script, try host.referrerText());
 
     // The host loads the module, and the engine links, evaluates and settles.
     var module_script: TestModuleScript = .{ .url = "https://example.test/m.js" };
-    const m = try parsed(try protocol.parseModule(r, "export const value = 7; globalThis.metaUrl = import.meta.url; import('./n.js');", .{}, module_script.url, &module_script));
+    const m = try parsed(try protocol.parseModule(r, "export const value = 7; globalThis.metaUrl = import.meta.url; import('./n.js');", .{}, module_script.url, .{ .module = &module_script, .referrer = "the module" }));
     defer protocol.releaseModuleRecord(m);
     protocol.finishDynamicImport(try host.takeRequest(), .{ .module = m });
     try protocol.performMicrotaskCheckpoint(r.agent.?);
@@ -4247,15 +4268,14 @@ test "protocol: import() reaches the agent's host with its referrer, and finishe
     try expectEval(r, "globalThis.done", "7");
     // HostGetImportMetaProperties: the host's module script's URL.
     try expectEval(r, "globalThis.metaUrl", "https://example.test/m.js");
-    // From a module: the referrer is the host's module script.
+    // From a module: what the host defined of it for its imports.
     try std.testing.expectEqual(@as(usize, 2), host.loads);
     try std.testing.expectEqualStrings("./n.js", host.specifierText());
-    try std.testing.expect(host.referrer.? == .module);
-    try std.testing.expectEqual(@as(*anyopaque, &module_script), host.referrer.?.module);
+    try std.testing.expectEqualStrings("the module", try host.referrerText());
     protocol.finishDynamicImport(try host.takeRequest(), .{ .failure = .{ .number = 1 } });
 
     // A failure rejects the import() with the host's reason.
-    try protocol.runClassicScript(r, .{ .utf8 = "import('./x.js', { with: { type: 'json' } }).catch((e) => { globalThis.failed = e; });" }, "https://example.test/s.js", &classic_script, reports.reporter());
+    try protocol.runClassicScript(r, .{ .utf8 = "import('./x.js', { with: { type: 'json' } }).catch((e) => { globalThis.failed = e; });" }, "https://example.test/s.js", classic_script, reports.reporter());
     try std.testing.expect(!host.type_attribute_was_null);
     protocol.finishDynamicImport(try host.takeRequest(), .{ .failure = .{ .number = 5 } });
     try protocol.performMicrotaskCheckpoint(r.agent.?);
@@ -4280,7 +4300,7 @@ test "protocol: import() reaches the agent's host with its referrer, and finishe
     defer global.release();
     try protocol.setProperty(r, global.value, "handler", handler.value);
     try protocol.runClassicScript(r, .{ .utf8 = "handler().catch(() => {});" }, "", null, reports.reporter());
-    try std.testing.expect(host.referrer.? == .realm);
+    try std.testing.expect(host.referrer == .realm);
     protocol.finishDynamicImport(try host.takeRequest(), .{ .failure = .{ .number = 2 } });
     try protocol.performMicrotaskCheckpoint(r.agent.?);
     try std.testing.expectEqual(@as(usize, 0), reports.count);
@@ -4299,22 +4319,108 @@ test "protocol: what two scripts make of one text imports as the script that mad
     var reports: ProtocolReports = .{};
     // V8 keeps what a text compiled to, for the next Function or eval of the same text. Until 16.0 it went by the text alone, so the
     // second script's import() had the first one's referrer (GitHub #1391).
-    var scripts: [3]u8 = undefined;
+    const scripts = [_][]const u8{ "one", "two", "three" };
     for ([_][]const u8{
         "new Function(\"import('./m.js').catch(() => {})\")();",
         "(0, eval)(\"import('./m.js').catch(() => {})\");",
         "eval(\"import('./m.js').catch(() => {})\");",
         "Reflect.construct(Function, [\"import('./m.js').catch(() => {})\"])();",
         "(() => {}).constructor(\"import('./m.js').catch(() => {})\")();",
-    }) |text| for (&scripts, 0..) |*script, i| {
+    }) |text| for (scripts, 0..) |script, i| {
         errdefer std.debug.print("script {d} of {s}: {s}\n", .{ i, text, reports.message() });
         try protocol.runClassicScript(r, .{ .utf8 = text }, "https://example.test/s.js", script, reports.reporter());
-        try std.testing.expect(host.referrer.? == .script);
-        try std.testing.expectEqual(@as(*anyopaque, script), host.referrer.?.script);
+        try std.testing.expectEqualStrings(script, try host.referrerText());
         protocol.finishDynamicImport(try host.takeRequest(), .{ .failure = .{ .number = 1 } });
         try protocol.performMicrotaskCheckpoint(r.agent.?);
     };
     try std.testing.expectEqual(@as(usize, 0), reports.count);
+}
+
+test "protocol: a script's text is compiled once for the realms of an agent in one partition, for each URL, place and referrer it has (GitHub #1973)" {
+    defer test_agent.close();
+    _ = try realm();
+    var host: ImportHost = .{};
+    const hooks: protocol.HostHooks = .{ .loadImportedModule = ImportHost.load, .importMetaUrl = ImportHost.metaUrl, .scriptPartition = ImportHost.partitionOf };
+    const agent = try protocol.createAgent(.{ .can_block = true, .from_snapshot = false, .hooks = &hooks, .host = &host, .allocator = std.heap.c_allocator });
+    defer protocol.destroyAgent(agent);
+    var reports: ProtocolReports = .{};
+    const text = "globalThis.ran = (globalThis.ran ?? 0) + 1; import('./m.js').catch(() => {});";
+    // What each realm runs, and how many of the compiles found the text compiled.
+    const Case = struct { url: []const u8 = "https://example.test/s.js", line: u32 = 1, referrer: ?[]const u8 = "one", module: bool = false, partition: ?[]const u8 = "https://a.test", found: bool };
+    var module_scripts: [32]TestModuleScript = @splat(.{ .url = "https://example.test/s.js" });
+    for ([_]Case{
+        .{ .found = false },
+        // Another document's: the host made what it defines of the script anew, and it says the same.
+        .{ .found = true },
+        .{ .found = true },
+        .{ .referrer = "two", .found = false },
+        .{ .referrer = null, .found = false },
+        .{ .url = "https://example.test/t.js", .found = false },
+        .{ .line = 7, .found = false },
+        .{ .found = true },
+        // A module has no text in common with a script, and as much with another module.
+        .{ .module = true, .found = false },
+        .{ .module = true, .found = true },
+        .{ .module = true, .referrer = "two", .found = false },
+        // The realms of another partition have their own, and find that one.
+        .{ .partition = "https://b.test", .found = false },
+        .{ .partition = "https://b.test", .found = true },
+        .{ .partition = "https://b.test", .module = true, .found = false },
+        // A realm of no partition that the host can name shares with nobody: not with another such realm, nor with one that
+        // names none.
+        .{ .partition = null, .found = false },
+        .{ .partition = null, .found = false },
+        .{ .partition = null, .referrer = null, .found = false },
+        .{ .partition = "", .found = false },
+        .{ .partition = "", .found = false },
+        .{ .found = true },
+    }, 0..) |case, i| {
+        errdefer std.debug.print("case {d}: {s}\n", .{ i, reports.message() });
+        const in_agent = try AgentRealm.make(agent);
+        defer in_agent.end();
+        const r = in_agent.realm;
+        host.partition = case.partition;
+        var referrer_storage: [8]u8 = undefined;
+        const referrer: ?[]const u8 = if (case.referrer) |given| copied: {
+            @memcpy(referrer_storage[0..given.len], given);
+            break :copied referrer_storage[0..given.len];
+        } else null;
+        // (Counted before the test's own questions, which are the same in each realm too.)
+        const before = try compiledBefore(r);
+        var found: i64 = 0;
+        if (case.module) {
+            const record = try parsed(try protocol.parseModule(r, text, .{ .line = case.line, .column = 1 }, case.url, .{ .module = &module_scripts[i], .referrer = referrer orelse "" }));
+            found = try compiledBefore(r) - before;
+            defer protocol.releaseModuleRecord(record);
+        } else {
+            try protocol.runClassicScript(r, .{ .embedded = .{ .utf8 = text, .start = .{ .line = case.line, .column = 1 } } }, case.url, referrer, reports.reporter());
+            found = try compiledBefore(r) - before;
+            try expectEval(r, "globalThis.ran", "1");
+            if (case.referrer) |given| try std.testing.expectEqualStrings(given, try host.referrerText()) else try std.testing.expect(host.referrer == .realm);
+            protocol.finishDynamicImport(try host.takeRequest(), .{ .failure = .{ .number = 1 } });
+            try protocol.performMicrotaskCheckpoint(r.agent.?);
+        }
+        try std.testing.expectEqual(@as(i64, @intFromBool(case.found)), found);
+    }
+    try std.testing.expectEqual(@as(usize, 0), reports.count);
+}
+
+/// How many scripts and modules of `r`'s agent had a text that V8 had compiled before.
+fn compiledBefore(r: runtime.Context) !i64 {
+    const Read = struct {
+        value: ?i64 = null,
+        fn steps(data: ?*anyopaque) void {
+            const read: *@This() = @ptrCast(@alignCast(data.?));
+            const counters = protocol.diagnosticCounters(std.testing.allocator) catch return;
+            defer std.testing.allocator.free(counters);
+            for (counters) |counter| if (std.mem.eql(u8, counter.name, "scripts_compiled_before")) {
+                read.value = counter.value;
+            };
+        }
+    };
+    var read: Read = .{};
+    try protocol.runInRealm(r, Read.steps, &read);
+    return read.value orelse error.NoSuchCounter;
 }
 
 /// The test's host for import.meta.resolve: what it was asked, and its
@@ -4351,7 +4457,7 @@ test "protocol: import.meta.resolve is a builtin that asks the host with the mod
     // A module whose import.meta the engine initializes on first use; its
     // resolve is kept on the global, to be called from a classic script.
     var module_script: TestModuleScript = .{ .url = "https://example.test/m.js" };
-    const m = try parsed(try protocol.parseModule(r, "globalThis.resolve = import.meta.resolve; globalThis.meta = import.meta;", .{}, module_script.url, &module_script));
+    const m = try parsed(try protocol.parseModule(r, "globalThis.resolve = import.meta.resolve; globalThis.meta = import.meta;", .{}, module_script.url, .{ .module = &module_script, .referrer = "the module" }));
     defer protocol.releaseModuleRecord(m);
     try std.testing.expect(try protocol.linkModule(r, m, Graph.none, null) == null);
     const scope = try protocol.prepareToRunScript(r);

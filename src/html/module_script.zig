@@ -181,7 +181,7 @@ pub const ModuleScript = struct {
 
     /// Its place in its agent's module scripts (`AgentHost.module_scripts`),
     /// while it exists: the engine hands it back as a record's
-    /// [[HostDefined]] (import.meta, an import()'s referrer), and only a
+    /// [[HostDefined]] (import.meta), and only a
     /// script still in its agent's list is read.
     live: ScriptRecords.Link = .{},
 
@@ -218,7 +218,12 @@ pub const ModuleScript = struct {
     /// integrity metadata "", parser metadata "not-parser-inserted".
     /// Borrowed from the script.
     pub fn descendantFetchOptions(self: *const ModuleScript) FetchOptions {
-        return .{ .nonce = self.nonce, .referrer_policy = self.referrer_policy, .credentials_mode = self.credentials_mode, .render_blocking = self.render_blocking };
+        return self.referencing().descendantFetchOptions();
+    }
+
+    /// The script as an import() in it names it. Borrowed from the script.
+    fn referencing(self: *const ModuleScript) ReferencingScript {
+        return .{ .base_url = self.base_url, .nonce = self.nonce, .referrer_policy = self.referrer_policy, .credentials_mode = self.credentials_mode, .render_blocking = self.render_blocking };
     }
 
     /// Release the script, its record and values, and its edge list.
@@ -395,10 +400,13 @@ fn createJavaScriptModuleScriptFrom(env: *const Environment, source: []const u8,
     const script = try ModuleScript.create(env.allocator, env.realm(), base_url, env.fetch_options);
     errdefer script.destroy();
 
+    const referrer = try script.referencing().toHostDefined(env.allocator);
+    defer env.allocator.free(referrer);
+    const defined: engine.ModuleHostDefined = .{ .module = script, .referrer = referrer };
     const result = if (parse) |its|
-        try engine.parseStreamedModule(env.realm(), source, its.stream, base_url, script)
+        try engine.parseStreamedModule(env.realm(), source, its.stream, base_url, defined)
     else
-        try engine.parseModule(env.realm(), source, start, base_url, script);
+        try engine.parseModule(env.realm(), source, start, base_url, defined);
     switch (result) {
         .record => |record| script.record = record,
         .parse_error => |parse_error| script.parse_error = parse_error,
@@ -437,7 +445,7 @@ fn scriptsOfHost(host: ?*anyopaque) ?*ScriptRecords {
 /// realms run its modules' code, so only they can hand one of its records
 /// back: the list is linked, unlinked and walked on the agent's thread
 /// alone. It was one process-wide list under a mutex, every Browser's and
-/// every worker's scripts in it, walked on every import.meta and import().
+/// every worker's scripts in it, walked on every import.meta.
 fn scriptIn(scripts: ?*ScriptRecords, host_defined: *anyopaque) ?*ModuleScript {
     const list = scripts orelse return null;
     var it = list.first();
@@ -448,44 +456,60 @@ fn scriptIn(scripts: ?*ScriptRecords, host_defined: *anyopaque) ?*ModuleScript {
     return null;
 }
 
-/// The module script a [[HostDefined]] handed back in `realm` names, while
-/// it exists (`scriptIn`, among the module scripts of `realm`'s agent).
-pub fn scriptOf(realm: runtime.Context, host_defined: *anyopaque) ?*ModuleScript {
-    return scriptIn(scriptsOfRealm(realm), host_defined);
-}
-
-/// A classic script's [[HostDefined]]: what the host hands runClassicScript
-/// (and evaluateClassicScript*) as `host_defined` - HTML's classic script, as
-/// far as import() needs it: its base URL, which an import() from it resolves
-/// against (HostLoadImportedModule step 6). It must live as long as the
-/// script's realm: a function the script defined can call import() at any
-/// time.
-pub const ClassicScript = struct {
+/// A classic or module script as HostLoadImportedModule reads one that an import() is in (steps 5-6): its base URL, which the
+/// specifier resolves against and which is the request's referrer, and its fetch options, as far as "new descendant script
+/// fetch options" takes them. It is what the host defines of the script for the engine (`toHostDefined`), which keeps it with
+/// the script for as long as a function of the script can call import(), and hands it back (`of`): so it outlives the script's
+/// document, and a script of the same text in another document says the same and is compiled once for both (GitHub #1973).
+///
+/// It was a record of the document's module map, or the module script, by its address: gone with the document - an import()
+/// from a function that outlived it went by another base URL - and different in each.
+pub const ReferencingScript = struct {
     base_url: []const u8,
-    /// Its fetch options, as far as an import() from it reads them (HTML
-    /// "new descendant script fetch options"): nonce, referrer policy,
-    /// credentials and render-blocking. Owned by whoever owns the script.
     nonce: []const u8 = "",
     referrer_policy: fetch.internal.ReferrerPolicy = .empty,
     credentials_mode: fetch.internal.CredentialsMode = .same_origin,
     render_blocking: bool = false,
 
     /// HTML "new descendant script fetch options" for this script's.
-    pub fn descendantFetchOptions(self: *const ClassicScript) FetchOptions {
+    pub fn descendantFetchOptions(self: *const ReferencingScript) FetchOptions {
         return .{ .nonce = self.nonce, .referrer_policy = self.referrer_policy, .credentials_mode = self.credentials_mode, .render_blocking = self.render_blocking };
     }
+
+    /// The bytes before the nonce and the base URL.
+    const Head = extern struct {
+        referrer_policy: u8,
+        credentials_mode: u8,
+        render_blocking: u8,
+        _: u8 = 0,
+        nonce_len: u32 align(1),
+    };
+
+    /// The script's `engine.ScriptHostDefined`: the caller's, allocated with `allocator`.
+    pub fn toHostDefined(self: *const ReferencingScript, allocator: std.mem.Allocator) error{OutOfMemory}![]u8 {
+        const head: Head = .{
+            .referrer_policy = @backingInt(self.referrer_policy),
+            .credentials_mode = @backingInt(self.credentials_mode),
+            .render_blocking = @intFromBool(self.render_blocking),
+            .nonce_len = std.math.cast(u32, self.nonce.len) orelse return error.OutOfMemory,
+        };
+        return std.mem.concat(allocator, u8, &.{ std.mem.asBytes(&head), self.nonce, self.base_url });
+    }
+
+    /// The script that `toHostDefined` made `bytes` of, which it borrows from.
+    pub fn of(bytes: engine.ScriptHostDefined) ReferencingScript {
+        invariant.assert(bytes.len >= @sizeOf(Head), @src());
+        const head = std.mem.bytesToValue(Head, bytes[0..@sizeOf(Head)]);
+        const rest = bytes[@sizeOf(Head)..];
+        return .{
+            .base_url = rest[head.nonce_len..],
+            .nonce = rest[0..head.nonce_len],
+            .referrer_policy = @fromBackingInt(@intCast(head.referrer_policy)),
+            .credentials_mode = @fromBackingInt(@intCast(head.credentials_mode)),
+            .render_blocking = head.render_blocking != 0,
+        };
+    }
 };
-
-/// The classic script a Script Record's [[HostDefined]] is (a worker's: its
-/// host makes every one it runs).
-pub fn classicScriptOf(host_defined: *anyopaque) *const ClassicScript {
-    return @ptrCast(@alignCast(host_defined));
-}
-
-/// The base URL of the classic script a Script Record's [[HostDefined]] is.
-pub fn classicScriptBaseUrl(host_defined: *anyopaque) []const u8 {
-    return classicScriptOf(host_defined).base_url;
-}
 
 /// HTML HostGetImportMetaProperties(moduleRecord), steps 1-3 - the engine's
 /// `HostHooks.importMetaUrl`: import.meta.url is the module script's base URL

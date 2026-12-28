@@ -1399,6 +1399,8 @@ fn selectResourcesIn(state: *State, selection: *ResourceSelection, root: *NodeBa
             walk.passOver(node);
             continue;
         };
+        // Nobody asks for a picture in what has no box (`Shown`), wherever it is below it: the shadow tree of a host is, and what a
+        // slot shows stands beside that. Its styles would be made for this alone (GitHub #1975).
         if (!try selectElementResources(state, selection, node)) walk.passOver(node);
     }
 }
@@ -1413,7 +1415,8 @@ pub fn isElementIn(node: *NodeBase, document: *runtime.Instance) bool {
 }
 
 /// The images that the styles of the element `node` and of its pseudo-elements use, and the documents that their SVG
-/// references name. False where the element is not displayed, or in no flat tree: nothing in it is either.
+/// references name. False where the element has no box and no picture can be asked for below it: it is not displayed, or in
+/// no flat tree (it has no style then), or something that it is in is so (`Shown`).
 fn selectElementResources(state: *State, selection: *ResourceSelection, node: *NodeBase) Allocator.Error!bool {
     const element: *runtime.Instance = @ptrCast(@alignCast(instance_bridge.getInstance(node) orelse return false));
     var shown: Shown = .{ .selection = selection, .element = element };
