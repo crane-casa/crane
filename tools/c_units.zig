@@ -77,7 +77,7 @@ pub fn asks(source: []const u8) ?[]const u8 {
     return null;
 }
 
-test asks {
+test "what a file asks of the system's headers, by a macro in front of the first one" {
     // crypto/bio/file.cc and net_sockets.c, as they begin.
     try testing.expectEqualStrings("_FILE_OFFSET_BITS", asks(
         \\// Copyright
