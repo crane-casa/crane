@@ -38,8 +38,8 @@ pub const Report = struct {
     constants: u64 = 0,
 };
 
-/// The pages that the kernel links: 16 KB, on every Mac with an Apple processor. (An Intel one's kernel links 4 KB at a
-/// time, and there is no Crane for it.)
+/// The pages that the kernel links: 16 KB, on every Mac with an Apple processor. (An Intel one's links 4 KB at a time. The
+/// program for those keeps the list of its linker: platform_build.finished.)
 const page: u64 = 0x4000;
 
 /// Where in an image a pointer is, and what it points to.
