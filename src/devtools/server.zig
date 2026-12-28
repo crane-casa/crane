@@ -2281,6 +2281,7 @@ pub const Server = struct {
     fn releaseSession(self: *Server, session: *targets.Session) void {
         permissions_domain.sessionEnded(self, session);
         downloads_domain.sessionEnded(self, session);
+        if (session.kind == .page) if (session.target) |t| if (networkOf(t.context)) |network| network_domain.letTheBrowserGo(network, @intFromPtr(session));
         // A browser session's Fetch goes with it (F3c2c): its entry first,
         // then what it holds in every context's workers goes on as it was
         // (Chrome's interceptor Detach).
@@ -2778,6 +2779,10 @@ pub const Server = struct {
         if (session.kind == .page) if (session.target) |t| if (cookiesOf(t.context)) |jar| {
             if (network_domain.isOfCookies(&command) and network_domain.answerWithJar(session.link, jar, command.method, raw, t.url, self.allocator)) return;
         };
+        // And the addresses that the page is kept away from, for what is fetched for no page.
+        if (session.kind == .page and std.mem.eql(u8, domain, "Network")) if (session.target) |t| if (t.context.side.remote != null) if (networkOf(t.context)) |network| {
+            network_domain.holdTheBrowserTo(network, @intFromPtr(session), arena, &command);
+        };
         // A crashed tab (GH #418, #420): its renderer is gone, and its
         // commands are answered as Chrome's browser answers them with no
         // renderer, or wait for the tab's reload (`handleCrashed`).
@@ -2904,6 +2909,12 @@ pub const Server = struct {
         if (context.side.remote == null) return null;
         const profile = context.group().profile orelse return null;
         return profile.scope.existing(@import("cookiestore").CookieJar);
+    }
+
+    /// The network of `context`'s browser context, by which its pages' processes and the service workers' scripts go.
+    fn networkOf(context: *targets.Context) ?*@import("fetch").network.NetworkContext {
+        const profile = context.group().profile orelse return null;
+        return profile.scope.existing(@import("fetch").network.NetworkContext);
     }
 
     /// Whether `method` starts a navigation that Chrome's browser process

@@ -222,6 +222,10 @@ pub const NetworkRequest = struct {
     /// It is emulated to have no network (CDP): the HTTP cache of the browser's process
     /// may still answer it. In one process no such request is made.
     offline: bool = false,
+    /// No page and no worker says that it is theirs, and the process that sends it to the
+    /// browser's knows its own clients' rules alone: the browser's holds it to all that are in
+    /// force (rules_in_force.zig). In one process that is done already.
+    nobodys: bool = false,
     /// What the HTTP cache of the browser's process is asked for it, where the page's has
     /// none. Null: in one process, whose Fetch asks its own before there is any such
     /// request; and for one without a cache. BORROWED.
