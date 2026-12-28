@@ -1897,6 +1897,11 @@ const Pass = struct {
     /// or made from its), and it lays out again - its block children too, which
     /// read their parent's direction and display.
     fn restyle(self: *Pass, index: Index, new: *const LayoutStyle) Error!void {
+        // (A change that is met with the level that it is in, and not by a report of its own.)
+        if (self.tree.hasArranged() and self.tree.isInArranged(index)) {
+            self.tree.styles.release(self.allocator, new);
+            return error.Whole;
+        }
         const tree = self.tree;
         // (Which borders a cell and its table have where those collapse is found again.)
         if (tree.node_styles.count() != 0) tree.useNodeStyle(self.allocator, index);
