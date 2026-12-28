@@ -261,7 +261,8 @@ pub const Formatting = struct {
 /// for `input`, given `crop` (the sx, sy, sw, sh arguments, when given) and
 /// `formatting`: a new bitmap. error.TooLarge for an output past
 /// canvas_2d's pixel limit (the browsers reject such a bitmap: it cannot be
-/// allocated). colorSpaceConversion has nothing to do here: a bitmap says of
+/// allocated). colorSpaceConversion has nothing to do here (who decodes the
+/// image does it: `decodeBlob`, image_sources.ImageSource.file): a bitmap says of
 /// which space its colors are, and who draws it converts them.
 pub fn cropWithFormatting(allocator: Allocator, input: image_sources.ImageSource, crop: ?Crop, formatting: Formatting) error{ OutOfMemory, TooLarge }!*Bitmap {
     // 1-2. sourceRectangle: the crop's corners - a negative sw or sh puts
@@ -424,7 +425,7 @@ const Region = struct {
 /// through the platform - its bitmap data, straight alpha, as an image
 /// source OWNED by `allocator` (`pixels`); null when it is not in a
 /// supported format or its dimensions cannot be obtained.
-pub fn decodeBlob(allocator: Allocator, bytes: []const u8, blob_type: []const u8) ?DecodedBlob {
+pub fn decodeBlob(allocator: Allocator, bytes: []const u8, blob_type: []const u8, colors: platform.ImageLimits.Colors) ?DecodedBlob {
     if (comptime platform.capabilities.image_decoding == .unsupported) return null;
     var supplied = mimesniff.parseMimeType(allocator, blob_type) catch return null;
     defer if (supplied) |*mime| mime.deinit();
@@ -437,7 +438,7 @@ pub fn decodeBlob(allocator: Allocator, bytes: []const u8, blob_type: []const u8
     const decoded = platform.decodeImage(allocator, platform.Str.from(mime), platform.Bytes.from(bytes), .{
         .max_dimension = std.math.maxInt(u16),
         .max_pixels = canvas_max_pixels,
-        .colors = .srgb_or_p3,
+        .colors = colors,
     }) catch return null;
     return .{ .allocator = allocator, .width = decoded.width, .height = decoded.height, .pixels = @constCast(decoded.pixels.slice()), .space = if (decoded.space == .display_p3) .display_p3 else .srgb };
 }

@@ -116,8 +116,8 @@ pub fn metadata(bytes: []const u8, limits: platform.ImageLimits) ImageError!plat
 }
 
 /// What the file says of its colours: a profile, or H.273's numbers for the primaries and the curve. (Those of the AV1 data alone are not looked at.)
-pub fn said(arena: Allocator, file: []const u8) union(enum) { nothing, icc: []const u8, cicp: struct { primaries: u16, transfer: u16 } } {
-    const picture = avif_file.read(arena, file) catch return .nothing;
+pub fn said(arena: Allocator, file: []const u8) error{OutOfMemory}!union(enum) { nothing, icc: []const u8, cicp: struct { primaries: u16, transfer: u16 } } {
+    const picture = avif_file.read(arena, file) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else .nothing;
     if (picture.profile) |profile| return .{ .icc = profile };
     const colors = picture.colors orelse return .nothing;
     return .{ .cicp = .{ .primaries = colors.primaries, .transfer = colors.transfer } };

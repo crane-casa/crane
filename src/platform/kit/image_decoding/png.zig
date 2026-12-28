@@ -136,7 +136,7 @@ pub fn metadata(bytes: []const u8, limits: platform.ImageLimits) ImageError!plat
 
 /// What the file says of its colours (4.3): cICP before iCCP, and that before what says that they are sRGB's. The chunks stand before the image data (5.6); of one with a
 /// bad CRC nothing is read.
-pub fn said(arena: std.mem.Allocator, file: []const u8) image_colors.Said {
+pub fn said(arena: std.mem.Allocator, file: []const u8) error{OutOfMemory}!image_colors.Said {
     var profile: ?[]const u8 = null;
     var at: usize = signature.len;
     while (at + 12 <= file.len) {
@@ -156,7 +156,7 @@ pub fn said(arena: std.mem.Allocator, file: []const u8) image_colors.Said {
     const packed_ = profile orelse return .nothing;
     const name = std.mem.indexOfScalar(u8, packed_[0..@min(packed_.len, 80)], 0) orelse return .nothing;
     if (packed_.len < name + 2 or packed_[name + 1] != 0) return .nothing;
-    const room = arena.alloc(u8, most_of_profile) catch return .nothing;
+    const room = try arena.alloc(u8, most_of_profile);
     const read = inflate.zlib(room, packed_[name + 2 ..]);
     return if (read.end == .invalid) .nothing else .{ .icc = room[0..read.len] };
 }

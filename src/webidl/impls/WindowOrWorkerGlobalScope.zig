@@ -240,6 +240,9 @@ fn createImageBitmap(global: *runtime.Instance, image: typedefs.ImageBitmapSourc
             ._high_ => .high,
         },
     };
+    // colorSpaceConversion "none": "the image decoding algorithm must ignore color
+    // profile metadata embedded in the source data".
+    const colors: @import("platform").ImageLimits.Colors = if (options.colorSpaceConversion == ._none_) .as_in_file else .srgb_or_p3;
     const allocator = global.ctx.allocator;
     // 3, 6: the bitmap data, cropped to the source rectangle with
     //    formatting, by kind of image; an InvalidStateError when no bitmap
@@ -258,6 +261,17 @@ fn createImageBitmap(global: *runtime.Instance, image: typedefs.ImageBitmapSourc
             // 6, img / canvas / ImageBitmap / OffscreenCanvas: "a copy of
             //    image's media data (bitmap data), cropped to the source
             //    rectangle with formatting", origin-clean as image is.
+            if (colors == .as_in_file) if (good.file) |file| {
+                const image_as_in_file = file.decode(allocator, colors) catch |err| return switch (err) {
+                    error.OutOfMemory => error.OutOfMemory,
+                    else => error.InvalidStateError,
+                };
+                defer image_as_in_file.free(allocator);
+                var own = good;
+                own.pixels = image_as_in_file.pixels.slice();
+                own.space = .srgb;
+                break :blk try formatted(allocator, own, crop, formatting);
+            };
             break :blk try formatted(allocator, good, crop, formatting);
         },
         .image_data => |image_data| blk: {
@@ -303,7 +317,7 @@ fn createImageBitmap(global: *runtime.Instance, image: typedefs.ImageBitmapSourc
             defer materialized.deinit();
             var blob_type = try interfaces.Blob.get_type(blob);
             defer blob_type.deinit(allocator);
-            var decoded = dom.image_bitmaps.decodeBlob(allocator, materialized.slice, blob_type.asSlice()) orelse
+            var decoded = dom.image_bitmaps.decodeBlob(allocator, materialized.slice, blob_type.asSlice(), colors) orelse
                 return settleInTask(global, null);
             defer decoded.deinit();
             // 4. "Set imageBitmap's bitmap data to imageData, cropped to the

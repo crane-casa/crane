@@ -244,6 +244,8 @@ pub const Image = struct {
     /// How the decode ended, once `decoded`.
     status: platform.ImageDecodeStatus = .complete,
     empty: bool = false,
+    /// Its numbers are not those of its file, which means other colours by them (platform.DecodedImage).
+    converted: bool = false,
     /// Whether it has been decoded - or a decode failed (`failed`): what is
     /// said of the decode stays known when the pixels go.
     decoded: bool,
@@ -383,6 +385,7 @@ pub const Image = struct {
                 self.space = image.space;
                 self.status = image.status;
                 self.empty = image.empty;
+                self.converted = image.converted;
             } else {
                 // decodeImageMetadata's contract is that the header's size
                 // is the decode's, and pixels of another size would be read

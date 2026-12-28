@@ -21,6 +21,9 @@ pub const Said = union(enum) {
     icc: []const u8,
     /// H.273's codes for the primaries and the curve.
     cicp: struct { primaries: u8, transfer: u8 },
+
+    /// Who finds it in a file of one format. What has to be put together for it is `arena`'s.
+    pub const Finder = *const fn (arena: std.mem.Allocator, file: []const u8) error{OutOfMemory}!Said;
 };
 
 const Matrix = [3][3]f64;
@@ -344,7 +347,7 @@ fn textOf(comptime text: []const u8) []const u8 {
 // Who finds what a file says.
 
 /// The profile in a JPEG's APP2 markers (ICC.1 B.4), whose parts are put together in `arena`: none, where one of them is missing.
-pub fn ofJpeg(arena: std.mem.Allocator, file: []const u8) Said {
+pub fn ofJpeg(arena: std.mem.Allocator, file: []const u8) error{OutOfMemory}!Said {
     const name = "ICC_PROFILE\x00";
     // Each part in its place: they may stand in any order, and mostly there is one.
     var parts: [256][]const u8 = @splat("");
@@ -372,7 +375,7 @@ pub fn ofJpeg(arena: std.mem.Allocator, file: []const u8) Said {
     }
     if (count == 0) return .nothing;
     if (count == 1) return if (parts[1].len != 0) .{ .icc = parts[1] } else .nothing;
-    const all = arena.alloc(u8, len) catch return .nothing;
+    const all = try arena.alloc(u8, len);
     var end: usize = 0;
     for (parts[1 .. count + 1]) |part| {
         if (part.len == 0) return .nothing;
@@ -383,7 +386,7 @@ pub fn ofJpeg(arena: std.mem.Allocator, file: []const u8) Said {
 }
 
 /// The profile in a WebP's `ICCP` (RFC 9649 2.7.1.4), which stands right behind its `VP8X`.
-pub fn ofWebp(_: std.mem.Allocator, file: []const u8) Said {
+pub fn ofWebp(_: std.mem.Allocator, file: []const u8) error{OutOfMemory}!Said {
     if (file.len < 30 or !std.mem.eql(u8, file[0..4], "RIFF") or !std.mem.eql(u8, file[8..16], "WEBPVP8X")) return .nothing;
     // (Bit 5 of the flags: there is one.)
     if (file[20] & 0x20 == 0) return .nothing;
@@ -534,18 +537,18 @@ test "a JPEG's profile is put together of its parts, wherever they stand" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const memory = arena.allocator();
-    try testing.expectEqualStrings("abcdef", ofJpeg(memory, head ++ second ++ first ++ "\xff\xda\x00\x02").icc);
+    try testing.expectEqualStrings("abcdef", (try ofJpeg(memory, head ++ second ++ first ++ "\xff\xda\x00\x02")).icc);
     try testing.expectEqual(Said.nothing, ofJpeg(memory, head ++ second ++ "\xff\xda\x00\x02" ++ first));
-    try testing.expectEqual(Said.nothing, ofJpeg(testing.failing_allocator, head ++ first ++ second));
+    try testing.expectError(error.OutOfMemory, ofJpeg(testing.failing_allocator, head ++ first ++ second));
     const alone = "\xff\xe2\x00\x13ICC_PROFILE\x00\x01\x01abc";
-    try testing.expectEqualStrings("abc", ofJpeg(memory, head ++ alone).icc);
-    for (0..head.len + alone.len) |len| _ = ofJpeg(memory, (head ++ alone)[0..len]);
+    try testing.expectEqualStrings("abc", (try ofJpeg(memory, head ++ alone)).icc);
+    for (0..head.len + alone.len) |len| _ = try ofJpeg(memory, (head ++ alone)[0..len]);
 }
 
 test "a WebP's profile stands behind its header" {
     const file = "RIFF\x30\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x20\x00\x00\x00\x00\x00\x00\x00\x00\x00ICCP\x03\x00\x00\x00abc\x00VP8 ";
-    try testing.expectEqualStrings("abc", ofWebp(testing.allocator, file).icc);
-    for (0..file.len) |len| _ = ofWebp(testing.allocator, file[0..len]);
+    try testing.expectEqualStrings("abc", (try ofWebp(testing.allocator, file)).icc);
+    for (0..file.len) |len| _ = try ofWebp(testing.allocator, file[0..len]);
     var other = file.*;
     other[20] = 0;
     try testing.expectEqual(Said.nothing, ofWebp(testing.allocator, &other));

@@ -4278,6 +4278,9 @@ pub const ImageLimits = extern struct {
         /// Display P3's, of a picture that has some that sRGB has no numbers for;
         /// `DecodedImage.space` says so.
         srgb_or_p3 = 1,
+        /// None: the numbers as the file has them, whatever it says they are
+        /// (HTML 8.11.2, colorSpaceConversion "none").
+        as_in_file = 2,
     };
 };
 
@@ -4324,6 +4327,8 @@ pub const DecodedImage = extern struct {
     empty: bool,
     /// What its numbers are, of those that `ImageLimits.colors` lets it have.
     space: ImageSpace = .srgb,
+    /// They are others than the file's: who wants those asks for `.as_in_file`.
+    converted: bool = false,
 
     /// Memory for `len` bytes of pixels, with nothing written to it: a
     /// photograph's is megabytes, which `Allocator.alloc` and `free` each fill

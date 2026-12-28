@@ -37,8 +37,8 @@ const Decoder = struct {
     decode: *const fn (std.mem.Allocator, []const u8, platform.ImageLimits) platform.ImageError!platform.DecodedImage,
     /// The same decoder's header walk (decodeImageMetadata).
     metadata: *const fn ([]const u8, platform.ImageLimits) platform.ImageError!platform.ImageMetadata,
-    /// What the file says of its colours, for one that can. What had to be put together for it is `arena`'s.
-    said: ?*const fn (arena: std.mem.Allocator, file: []const u8) image_colors.Said = null,
+    /// What the file says of its colours, for one that can.
+    said: ?image_colors.Said.Finder = null,
 };
 
 // One table answers selection, decoding and the header, so they cannot drift.
@@ -70,23 +70,25 @@ pub fn decodeImage(allocator: std.mem.Allocator, mime: platform.Str, bytes: plat
     for (decoders) |decoder| {
         if (!std.ascii.eqlIgnoreCase(essence, decoder.essence)) continue;
         var image = try decoder.decode(allocator, bytes.slice(), limits);
-        if (decoder.said) |said| convert(allocator, &image, said, bytes.slice(), limits.colors);
+        errdefer image.free(allocator);
+        if (limits.colors != .as_in_file) if (decoder.said) |said| try convert(allocator, &image, said, bytes.slice(), limits.colors);
         return image;
     }
     return error.UnsupportedFormat;
 }
 
-/// The colours that the file means, in the numbers of a space that the caller takes (kit/image_colors). Without memory to find them out they stay as they stand in the file.
-fn convert(allocator: std.mem.Allocator, image: *platform.DecodedImage, said: *const fn (std.mem.Allocator, []const u8) image_colors.Said, file: []const u8, takes: platform.ImageLimits.Colors) void {
+/// The colours that the file means, in the numbers of a space that the caller takes (kit/image_colors).
+fn convert(allocator: std.mem.Allocator, image: *platform.DecodedImage, said: image_colors.Said.Finder, file: []const u8, takes: platform.ImageLimits.Colors) error{OutOfMemory}!void {
     var arena: std.heap.ArenaAllocator = .init(allocator);
     defer arena.deinit();
-    var plan = image_colors.planOf(said(arena.allocator(), file), takes == .srgb_or_p3);
+    var plan = image_colors.planOf(try said(arena.allocator(), file), takes == .srgb_or_p3);
     image.space = plan.space;
+    image.converted = plan.change != null;
     if (plan.change) |*change| change.apply(@ptrCast(@constCast(image.pixels.slice())));
 }
 
-fn avifSaid(arena: std.mem.Allocator, file: []const u8) image_colors.Said {
-    return switch (image_codecs.avif.said(arena, file)) {
+fn avifSaid(arena: std.mem.Allocator, file: []const u8) error{OutOfMemory}!image_colors.Said {
+    return switch (try image_codecs.avif.said(arena, file)) {
         .nothing => .nothing,
         .icc => |profile| .{ .icc = profile },
         .cicp => |codes| .{ .cicp = .{ .primaries = std.math.cast(u8, codes.primaries) orelse return .nothing, .transfer = std.math.cast(u8, codes.transfer) orelse return .nothing } },

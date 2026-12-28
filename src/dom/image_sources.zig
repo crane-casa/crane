@@ -48,6 +48,9 @@ pub const ImageSource = struct {
     /// img whose image data is CORS-cross-origin, and for a canvas whose
     /// bitmap's origin-clean flag is false.
     origin_clean: bool,
+    /// The file that a decoded image is of, where its numbers mean something else than
+    /// sRGB there: they were made sRGB's, or `space` says what they are (GitHub #2011).
+    file: ?*const available_images.Encoded = null,
 };
 
 /// When somebody wants the pixels of a picture: a drawing that nobody looks at yet needs none of them.
@@ -77,7 +80,7 @@ pub const Later = struct {
     fn sourceOf(self: Later) ?ImageSource {
         const image = self.image;
         if (!image.decodeNow(self.scope) or image.pixels.len == 0) return null;
-        return .{ .width = image.width, .height = image.height, .pixels = image.pixels, .alpha = .straight, .space = if (image.space == .display_p3) .display_p3 else .srgb, .origin_clean = image.cors_same_origin };
+        return .{ .width = image.width, .height = image.height, .pixels = image.pixels, .alpha = .straight, .space = if (image.space == .display_p3) .display_p3 else .srgb, .origin_clean = image.cors_same_origin, .file = if (image.converted or image.space != .srgb) image.encoded else null };
     }
 };
 
