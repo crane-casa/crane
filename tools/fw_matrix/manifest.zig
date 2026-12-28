@@ -121,8 +121,8 @@ pub const Npm = struct {
 /// harness's static server (jQuery: jquery-test-runner's `jtr serve -m
 /// test/middleware-mockserver.cjs`, its `npm run test:server`).
 pub const ExternalServer = struct {
-    /// What it is, for the journal and the report ("jquery-test-runner
-    /// 0.3.0").
+    /// What it is with its version, for the journal and the report
+    /// ("jquery-test-runner" and a number).
     name: []const u8,
     /// The command, run in the tree. Its first argument is a path below the
     /// tree (the project's own installed command: "node_modules/.bin/jtr"),
