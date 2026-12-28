@@ -918,7 +918,7 @@ test "a text on one line of its own: what says which way it goes is no part of t
     const style: LayoutStyle = .{};
     // Overridden digits stand from right to left (UAX #9, RLO and PDF), Hebrew letters too, and a mark on a letter goes with it.
     const cases = [_]struct { []const u8, []const []const u8 }{
-        .{ "abc \u{202E}123\u{202C} def", &.{ "abc ", "\u{202E}123", "\u{202C} def" } },
+        .{ "abc \u{202E}123\u{202C} def", &.{ "abc \u{202E}", "123\u{202C}", " def" } },
         .{ "abc \u{5D0}\u{5D1}\u{5D2} def", &.{ "abc ", "\u{5D0}\u{5D1}\u{5D2}", " def" } },
         .{ "\u{5D0}\u{5B0}\u{5D1} a", &.{ "\u{5D0}\u{5B0}\u{5D1}", " a" } },
     };
