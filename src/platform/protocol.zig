@@ -2491,6 +2491,8 @@ pub const LayoutStyle = extern struct {
     break_before: ColumnBreak = .auto,
     break_after: ColumnBreak = .auto,
     avoids_break: bool = false,
+    /// The same of a break between two sheets of paper.
+    avoids_page_break: bool = false,
     /// `box-decoration-break: clone`: each piece of the box, on a line or in a column, has its margin, its border and its padding on all sides (CSS Fragmentation 3 5.4).
     frames_each_piece: bool = false,
     orphans: u16 = 2,
@@ -2636,7 +2638,8 @@ pub const LayoutStyle = extern struct {
 
     pub const Emphasis = enum(u8) { none, over, under };
 
-    pub const ColumnBreak = enum(u8) { auto = 0, avoid = 1, always = 2 };
+    /// `avoid` and `always` are of columns and of sheets of paper, `left` and `right` of the side that a sheet of a bound book is on.
+    pub const ColumnBreak = enum(u8) { auto = 0, avoid = 1, always = 2, avoid_column = 3, column = 4, avoid_page = 5, page = 6, left = 7, right = 8 };
 
     pub const Position = enum(u8) { static = 0, relative = 1, absolute = 2, fixed = 3, sticky = 4 };
     pub const Holds = enum(u8) {
@@ -3232,6 +3235,23 @@ pub const LayoutSource = extern struct {
     fontFile: ?*const fn (context: ?*anyopaque, font: *const anyopaque, out: *FontFile) callconv(.c) bool = null,
 };
 
+/// What is printed on of a sheet of paper, in px, and how far apart that of two is in a list (`printList`).
+pub const PrintSheet = extern struct {
+    width: f64,
+    height: f64,
+    gap: f64,
+    /// How much larger the sheets may be than they are for a page that is wider: all of it is printed so much smaller then.
+    most: f64 = 1,
+
+    /// `times` as large.
+    pub fn larger(self: PrintSheet, times: f64) PrintSheet {
+        return .{ .width = self.width * times, .height = self.height * times, .gap = self.gap * times };
+    }
+};
+
+/// How many sheets there are, 0 where nothing is written, and how much larger they are than was asked (`PrintSheet.most`).
+pub const PrintedSheets = extern struct { count: u32 = 0, times: f64 = 1 };
+
 /// A box, or one piece of it, that is to be seen (LayoutSource.paint). Everything in it is where the display list has it: in the viewport's coordinates, without what a transform does.
 pub const BoxToPaint = extern struct {
     part: Part,
@@ -3295,6 +3315,8 @@ pub const BoxToPaint = extern struct {
         look = 10,
         /// The mask of one piece of a box that is in several, on the sheet that its `group_end` has left open (CSS Masking 1 7.7: a mask is placed as a background is, `box-decoration-break` and all).
         mask = 11,
+        /// Of an element's box on paper (`printList`), with that of each block and picture on the lines of an inline box: where it leads to, and what its place is called. Nothing is seen of that.
+        link = 12,
 
         pub const background: i32 = 1;
         pub const hides: i32 = 2;
@@ -3830,6 +3852,15 @@ pub inline fn textBoxes(browser: *BrowserPlatform, document: LayoutNode, node: L
 pub inline fn displayList(browser: *BrowserPlatform, document: LayoutNode, canvas: Rect, to: *display_list.Builder) Error!bool {
     comptime gate(.layout, "displayList");
     return impl.displayList(browser, document, canvas, to);
+}
+
+/// What there is to be seen of `document` on sheets of paper, written into `to` (`displayList`): how many of them. What is printed on of sheet `n` is
+/// `sheet.width` wide and `sheet.height` high, and begins at 0 across and at `n * (sheet.height + sheet.gap)` down, or all of that as many times larger as the answer says; a box that sticks out of that is in the gap, and what is seen on every sheet is in
+/// the list as often. The document is laid out for that alone, in a window as large as what is printed on, with the styles and the pictures that its source has now: who asks says before
+/// that its media are those of paper.
+pub inline fn printList(browser: *BrowserPlatform, document: LayoutNode, sheet: PrintSheet, to: *display_list.Builder) Error!PrintedSheets {
+    comptime gate(.layout, "printList");
+    return impl.printList(browser, document, sheet, to);
 }
 
 /// The metrics of the font that the renderer measures the text of a family

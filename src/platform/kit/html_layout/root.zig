@@ -56,6 +56,7 @@ pub const style = @import("style.zig");
 pub const incremental = @import("incremental.zig");
 pub const control_text = @import("control_text.zig");
 pub const moved = @import("moved.zig");
+const sheets = @import("sheets.zig");
 const sticky = @import("sticky.zig");
 const columns = @import("columns.zig");
 const letters = @import("letters.zig");
@@ -784,7 +785,8 @@ pub const Layout = struct {
         // read, or read again, once the source knows how large it is.
         var rounds: usize = 0;
         while (true) : (rounds += 1) {
-            if (whole) {
+            // (Nothing is changed in a layout for paper: it is made once, and again where its size containers have another size.)
+            if (whole or doc.tree.sheets != null) {
                 self.full_passes += 1;
                 made_whole = true;
                 layOut(doc, self.allocator, src, document, self.verify_incremental) catch return self.failed(doc);
@@ -1179,6 +1181,12 @@ pub const Layout = struct {
         if (src.paint == null) return false;
         // (A document whose element is gone, or not displayed, shows its white canvas.)
         if (doc.tree.root == box_tree.none) return true;
+        try self.paintInto(document, doc, canvas, to);
+        return true;
+    }
+
+    fn paintInto(self: *Layout, document: LayoutNode, doc: *DocumentLayout, canvas: platform.Rect, to: *platform.display_list.Builder) platform.Error!void {
+        const src = self.sourceNow().?;
         self.bringOrder(document, &doc.tree) catch return error.OutOfMemory;
         // (What it takes is let go of with the picture: a page's fonts are open in it.)
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
@@ -1198,7 +1206,50 @@ pub const Layout = struct {
             .corners = .{ .tree = &doc.tree, .allocator = arena.allocator() },
         };
         painter.page(doc.tree.paint_order.?) catch return error.OutOfMemory;
-        return true;
+    }
+
+    /// Protocol 6.9 printList (sheets.zig).
+    ///
+    /// The layout is one of its own, with styles as the source has them now, and the one that scripts ask of stays as it is.
+    pub fn printList(self: *Layout, document: LayoutNode, sheet: platform.PrintSheet, to: *platform.display_list.Builder) platform.Error!platform.PrintedSheets {
+        const src = self.sourceNow() orelse return .{};
+        if (document.id == 0 or src.paint == null) return .{};
+        const seen = self.layoutOf(document) orelse return error.OutOfMemory;
+        if (seen.in_pass) return .{};
+        const allocator = self.allocator;
+        var its: sheets.Sheets = .{ .width = sheet.width, .height = sheet.height, .gap = sheet.gap, .allocator = allocator };
+        defer its.deinit();
+        const doc = try allocator.create(DocumentLayout);
+        defer allocator.destroy(doc);
+        doc.* = .init(allocator);
+        defer doc.deinit(allocator);
+        doc.tree.sheets = &its;
+        // (Nobody is to lay out the same document meanwhile: `ensure`.)
+        seen.in_pass = true;
+        defer seen.in_pass = false;
+        // The source was told how large the size containers are on paper: that is what it knows now, and it is told what they are in the window by the next layout of that.
+        try seen.containers.ensureTotalCapacity(allocator, 64);
+        defer if (doc.containers.count() != 0) {
+            for (doc.containers.keys(), doc.containers.values()) |node, size| seen.containers.put(allocator, node, size) catch break;
+            seen.clean = false;
+            seen.revision = null;
+        };
+        var out: platform.PrintedSheets = .{ .count = 1 };
+        while (true) {
+            _ = self.pass(doc, src, document, source.revision(src, document));
+            if (doc.revision == null) return error.OutOfMemory;
+            if (doc.tree.root == box_tree.none) return out;
+            // A page that is wider than the paper is laid out once more, on larger sheets.
+            const width = its.reach(&doc.tree) / sheet.width;
+            if (out.times != 1 or !(sheet.most > 1) or width <= 1 + 1e-6) break;
+            out.times = @min(width, sheet.most);
+            its.width, its.height, its.gap = .{ sheet.width * out.times, sheet.height * out.times, sheet.gap * out.times };
+            doc.revision = null;
+        }
+        seen.in_pass = false;
+        try self.paintInto(document, doc, .{ .width = its.width, .height = its.height }, to);
+        out.count = its.count;
+        return out;
     }
 
     /// Protocol 6.9 boxSize: `layoutBox`'s sizes alone (fragments.sizes):
@@ -1488,12 +1539,13 @@ fn clampScroll(doc: *DocumentLayout, point: platform.Point) platform.Point {
 /// Build `doc`'s box tree from the source and lay it all out. `allocator`
 /// is the Browser's general allocator; `verify_numbers`: ReadStyles.verify.
 fn layOut(doc: *DocumentLayout, allocator: Allocator, src: *const platform.LayoutSource, document: LayoutNode, verify_numbers: bool) Allocator.Error!void {
+    if (doc.tree.sheets) |its| its.begin();
     doc.tree.clear(allocator);
     doc.moves.source = src.*;
     doc.moves.allocator = allocator;
     doc.tree.moves = &doc.moves;
     const reader: source.Reader = .{ .source = src, .scratch = doc.scratch.allocator() };
-    const viewport = reader.viewportSize(document);
+    const viewport: platform.Size = if (doc.tree.sheets) |its| .{ .width = its.width, .height = its.height } else reader.viewportSize(document);
     const quirks = reader.quirksMode(document);
     doc.frame = .{ .viewport = viewport, .quirks = quirks };
     doc.moves.viewport = viewport;
@@ -1570,6 +1622,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
 
         pub fn displayList(browser: *BrowserPlatform, document: LayoutNode, canvas: platform.Rect, to: *platform.display_list.Builder) platform.Error!bool {
             return layoutOf(browser).displayList(document, canvas, to);
+        }
+
+        pub fn printList(browser: *BrowserPlatform, document: LayoutNode, sheet: platform.PrintSheet, to: *platform.display_list.Builder) platform.Error!platform.PrintedSheets {
+            return layoutOf(browser).printList(document, sheet, to);
         }
 
         pub fn textMetrics(browser: *BrowserPlatform, family: platform.Str, generic: platform.LayoutGenericFamily, request: platform.FontRequest) ?platform.FontMetrics {
@@ -1663,6 +1719,7 @@ test {
     _ = @import("table_test.zig");
     _ = @import("grid_test.zig");
     _ = @import("columns_test.zig");
+    _ = @import("sheets_test.zig");
     _ = @import("list_box_test.zig");
     _ = @import("scratch_arena_test.zig");
     _ = @import("frames.zig");

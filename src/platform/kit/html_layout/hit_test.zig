@@ -237,7 +237,7 @@ pub fn isInOnePlace(tree: *const Tree, index: Index) bool {
 /// Whether `box` is one: painted as an inline-block is, and by its `z-index` though it
 /// is not positioned (CSS Flexbox 1 5.4, CSS Grid 1 17). (An absolutely positioned one
 /// is none.)
-fn isItem(tree: *const Tree, box: *const Box) bool {
+pub fn isItem(tree: *const Tree, box: *const Box) bool {
     return box.parent != box_tree.none and box.out_of_flow == .no and holdsItems(tree.get(box.parent));
 }
 

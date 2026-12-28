@@ -1,0 +1,358 @@
+//! Layers, as groups (ISO 32000-2, 11.4); masks, as what lets some of a group through (11.5); and what PDF has no way to say, as a picture: a blur and other filters, and a projection.
+//! Under such a picture its texts are there unseen, and its links are: they are found, copied and followed as if they were drawn.
+//!
+//! PDF puts a group on what is under it, by a mode (11.3.5), and never changes that where the group is empty. A list does so with the modes that a mask is made of: then all that is there
+//! so far is made a group too, and the two are put together through one another's masks. For the ones that change both (`source_atop`, `xor`, `destination_atop`) that is right wherever
+//! either is wholly there or not at all, and a little too light where both are there in part.
+//!
+//! What lies behind something and is filtered (`backdrop-filter`) is a picture of all that is there so far, as large as that is seen, over what it is made of. Within another sheet it is
+//! left as it is: what is behind that one is not known there.
+
+const std = @import("std");
+const dl = @import("display_list");
+const root = @import("root.zig");
+const files = @import("file.zig");
+const shapes = @import("shapes.zig");
+const documents = @import("document.zig");
+const pictures = @import("pictures.zig");
+const Content = @import("content.zig").Content;
+const Player = @import("player.zig").Player;
+const Allocator = std.mem.Allocator;
+const Blend = documents.Blend;
+const Matrix = shapes.Matrix;
+const Box = shapes.Box;
+const Text = files.Text;
+const Error = files.Error;
+
+/// PDF's mode for one of the list's; null for one that PDF has not got.
+pub fn blendOf(mode: dl.Mode) ?Blend {
+    return switch (mode) {
+        .normal => .Normal,
+        .multiply => .Multiply,
+        .screen => .Screen,
+        .overlay => .Overlay,
+        .darken => .Darken,
+        .lighten => .Lighten,
+        .color_dodge => .ColorDodge,
+        .color_burn => .ColorBurn,
+        .hard_light => .HardLight,
+        .soft_light => .SoftLight,
+        .difference => .Difference,
+        .exclusion => .Exclusion,
+        .hue => .Hue,
+        .saturation => .Saturation,
+        .color => .Color,
+        .luminosity => .Luminosity,
+        else => null,
+    };
+}
+
+/// A layer that is open: a stream of its own.
+pub const Sheet = struct {
+    content: Content,
+    outer: *Content,
+    opacity: f32,
+    mode: dl.Mode,
+    /// Nothing of it is outside.
+    box: Box,
+
+    pub fn destroy(self: *Sheet) void {
+        const allocator = self.content.allocator;
+        self.content.deinit();
+        allocator.destroy(self);
+    }
+
+    /// Puts it on what is under it.
+    pub fn close(self: *Sheet, player: *Player) Error!void {
+        player.content = self.outer;
+        const doc = player.doc;
+        const content = self.outer;
+        const own: ?files.Ref = if (self.content.isEmpty()) null else try doc.form(&self.content, self.box, .sheet);
+        if (blendOf(self.mode)) |blend| {
+            const ref = own orelse return;
+            try doc.setState(content, self.opacity, blend, null);
+            return use(content, ref);
+        }
+        try self.together(player, own);
+    }
+
+    /// The modes that change what is there already.
+    fn together(self: *const Sheet, player: *Player, own: ?files.Ref) Error!void {
+        const doc = player.doc;
+        const content = self.outer;
+        const alpha = self.opacity;
+        var so_far = try content.takeSoFar();
+        defer so_far.deinit();
+        const under: ?files.Ref = if (so_far.content.isEmpty()) null else try doc.form(&so_far.content, doc.paper, .sheet);
+        // Outside of the clips it stays as it was: outside of the first, outside of the second within the first, and so on.
+        if (under) |ref| for (so_far.clips, 0..) |clip, i| {
+            try content.save();
+            for (so_far.clips[0..i]) |outer| try content.text.add(outer);
+            try doc.paper.write(&content.text);
+            try content.text.add(pathOf(clip));
+            try content.text.add("W* n\n");
+            try doc.setState(content, 1, .Normal, null);
+            try use(content, ref);
+            try content.restore();
+        };
+        try content.reopen(so_far.clips);
+        const Step = struct { what: ?files.Ref, alpha: f32 = 1, by: ?documents.Mask.By = null, mask: ?files.Ref = null, blend: Blend = .Normal };
+        const steps: [2]Step = switch (self.mode) {
+            // The two together may be as light as they are both.
+            .plus_lighter => .{ .{ .what = under }, .{ .what = own, .alpha = alpha, .blend = .Screen } },
+            .source_atop => .{ .{ .what = under }, .{ .what = own, .alpha = alpha, .by = .alpha, .mask = under } },
+            .destination_over => .{ .{ .what = own, .alpha = alpha }, .{ .what = under } },
+            .xor => .{ .{ .what = under, .by = .not_alpha, .mask = own }, .{ .what = own, .alpha = alpha, .by = .not_alpha, .mask = under } },
+            .clear => .{ .{ .what = null }, .{ .what = null } },
+            .copy => .{ .{ .what = own, .alpha = alpha }, .{ .what = null } },
+            .source_in => .{ .{ .what = own, .alpha = alpha, .by = .alpha, .mask = under }, .{ .what = null } },
+            .source_out => .{ .{ .what = own, .alpha = alpha, .by = .not_alpha, .mask = under }, .{ .what = null } },
+            .destination_in => .{ .{ .what = under, .by = .alpha, .mask = own }, .{ .what = null } },
+            .destination_out => .{ .{ .what = under, .by = .not_alpha, .mask = own }, .{ .what = null } },
+            .destination_atop => .{ .{ .what = own, .alpha = alpha }, .{ .what = under, .by = .alpha, .mask = own } },
+            else => .{ .{ .what = under }, .{ .what = own, .alpha = alpha } },
+        };
+        for (steps) |step| {
+            const ref = step.what orelse continue;
+            const mask: ?documents.Mask = if (step.by) |by| made: {
+                // A mask with nothing on it lets all through, or nothing.
+                const form = step.mask orelse if (by == .not_alpha) break :made null else continue;
+                // (How see-through the sheet is counts in its mask as well.)
+                break :made try doc.sheetMask(if (form == own and alpha < 1) try faded(player, form, alpha, doc.paper) else form, doc.paper, by);
+            } else null;
+            try doc.setState(content, step.alpha, step.blend, mask);
+            try use(content, ref);
+        }
+    }
+};
+
+/// `ref` as a sheet of which so much is there.
+fn faded(player: *Player, ref: files.Ref, alpha: f32, box: Box) Error!files.Ref {
+    var content: Content = .init(player.doc.allocator);
+    defer content.deinit();
+    try player.doc.setState(&content, alpha, .Normal, null);
+    try use(&content, ref);
+    return player.doc.form(&content, box, .sheet);
+}
+
+fn use(content: *Content, ref: files.Ref) Allocator.Error!void {
+    try content.name(.object, ref);
+    try content.text.add("Do\n");
+}
+
+/// A clip as it was written, without what makes one of it.
+fn pathOf(clip: []const u8) []const u8 {
+    const end = std.mem.findScalarLast(u8, clip, 'W') orelse return clip;
+    return clip[0..end];
+}
+
+/// Whether the layers in `inner` look at what is under them: then `inner` is a sheet of its own.
+fn looksUnder(list: *const dl.List, inner: dl.Range) bool {
+    for (list.commandsOf(inner)) |command| if (command.op == .layer and list.tables.layer[command.index].mode != .normal) return true;
+    return false;
+}
+
+/// Opens `layer`, which has `inner` in it.
+pub fn open(self: *Player, layer: *const dl.Layer, inner: dl.Range) Error!void {
+    const before = self.now;
+    const box = Box.around(before.matrix, layer.bounds).with(before.clip);
+    if (self.is_unseen or (layer.opacity >= 1 and layer.mode == .normal and !looksUnder(self.list, inner))) {
+        return self.levels.appendAssumeCapacity(.{ .before = before, .opened = .nothing });
+    }
+    const sheet = try self.doc.allocator.create(Sheet);
+    // (A mask with nothing on it is one too, so it is opened wherever it is.)
+    self.now.clip = box;
+    sheet.* = .{ .content = .init(self.doc.allocator), .outer = self.content, .opacity = std.math.clamp(layer.opacity, 0, 1), .mode = layer.mode, .box = box };
+    self.content = &sheet.content;
+    self.levels.appendAssumeCapacity(.{ .before = before, .opened = .{ .sheet = sheet } });
+}
+
+/// Draws `layer` as a picture where PDF cannot say it. False: it can.
+pub fn drawn(self: *Player, layer: *const dl.Layer, inner: dl.Range) Error!bool {
+    if (self.is_unseen) return false;
+    if (layer.backdrop_filters.len != 0 and try withBehind(self, layer, inner)) return true;
+    if (layer.filters.len == 0) return false;
+    const blend = blendOf(layer.mode) orelse .Normal;
+    const list = self.list;
+    var region = layer.bounds;
+    for (dl.some(list.tables.filters, layer.filters)) |*filter| region = reached(region, filter);
+    const box = Box.around(self.now.matrix, region).with(self.now.clip);
+    if (box.isEmpty()) return true;
+    var arena_state: std.heap.ArenaAllocator = .init(self.doc.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // The layer itself, put on nothing.
+    var own = layer.*;
+    own.mode = .normal;
+    own.backdrop_filters = .{};
+    var alone: Alone = try .init(arena, self, &self.now.matrix, true);
+    const layers = try std.mem.concat(arena, dl.Layer, &.{ list.tables.layer, &.{own} });
+    alone.list.tables.layer = layers;
+    try alone.add(.{ .op = .layer, .index = @intCast(layers.len - 1) });
+    try alone.commands.appendSlice(arena, list.commandsOf(inner));
+    try alone.add(.{ .op = .pop });
+    if (!try alone.draw(self, box, blend, 1)) return false;
+    try unseen(self, inner);
+    return true;
+}
+
+/// `layer` on what is behind it, with all of that. False: nobody makes pixels, or it is within another sheet.
+fn withBehind(self: *Player, layer: *const dl.Layer, inner: dl.Range) Error!bool {
+    for (self.levels.items) |level| if (level.opened == .sheet) return false;
+    var box = Box.around(self.now.matrix, layer.behind.rect);
+    box.takeBox(.around(self.now.matrix, layer.bounds));
+    box = box.with(self.now.clip);
+    if (box.isEmpty()) return true;
+    var arena_state: std.heap.ArenaAllocator = .init(self.doc.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var alone: Alone = try .init(arena, self, &self.base, true);
+    // All commands up to the layer's last, and the ends of those that are open around it.
+    try alone.commands.appendSlice(arena, self.list.tables.commands[self.first .. inner.start + inner.len + 1]);
+    for (self.levels.items) |_| try alone.add(.{ .op = .pop });
+    if (!try alone.draw(self, box, .Normal, 1)) return false;
+    try unseen(self, inner);
+    return true;
+}
+
+/// How far from `is` a filter puts something.
+fn reached(is: dl.Rect, filter: *const dl.Filter) dl.Rect {
+    const n = &filter.numbers;
+    const more: [4]f32 = switch (filter.kind) {
+        .blur => .{ 3 * n[0], 3 * n[1], 3 * n[0], 3 * n[1] },
+        .drop_shadow => .{ @max(0, 3 * n[2] - n[0]), @max(0, 3 * n[2] - n[1]), @max(0, 3 * n[2] + n[0]), @max(0, 3 * n[2] + n[1]) },
+        .steps => return .of(n[0], n[1], n[2], n[3]),
+        else => @splat(0),
+    };
+    return .of(is.x - more[0], is.y - more[1], is.width + more[0] + more[2], is.height + more[1] + more[3]);
+}
+
+/// What is seen through a matrix with a depth: `range` begins with that and ends with its `pop`.
+pub fn projected(self: *Player, _: *const dl.Projection, range: dl.Range) Error!void {
+    if (!self.is_unseen) {
+        var arena_state: std.heap.ArenaAllocator = .init(self.doc.allocator);
+        defer arena_state.deinit();
+        var alone: Alone = try .init(arena_state.allocator(), self, &self.now.matrix, true);
+        try alone.commands.appendSlice(alone.arena, self.list.commandsOf(range));
+        _ = try alone.draw(self, self.now.clip, .Normal, 1);
+    }
+    // (Where its texts are nobody who reads them can be told: they stand as if it lay flat.)
+    try unseen(self, .{ .start = range.start + 1, .len = range.len - 2 });
+}
+
+/// The texts and the links of `inner`, and nothing that is seen.
+fn unseen(self: *Player, inner: dl.Range) Error!void {
+    var other: Player = .init(self.doc, self.list, self.content, self.now.matrix, self.now.clip);
+    defer other.deinit();
+    other.links = self.links;
+    other.places = self.places;
+    other.depth = self.depth;
+    other.is_unseen = true;
+    try other.play(inner);
+}
+
+/// The shadow of a box: PDF has no blur, so one that has some is a picture.
+pub fn shadow(self: *Player, of: *const dl.Shadow) Error!void {
+    if (self.is_unseen or of.color.alpha <= 0) return;
+    const m = self.now.matrix;
+    const reach: f32 = 3 * @max(0, of.sigma);
+    const inside = if (of.inset == .yes) of.box.rect else of.shape.rect;
+    const more = if (of.inset == .yes) 0 else reach;
+    const box = Box.around(m, .of(inside.x - more, inside.y - more, inside.width + 2 * more, inside.height + 2 * more)).with(self.now.clip);
+    if (box.isEmpty()) return;
+    const grid = self.doc.grid();
+    if (of.sigma > 0) {
+        var arena_state: std.heap.ArenaAllocator = .init(self.doc.allocator);
+        defer arena_state.deinit();
+        var alone: Alone = try .init(arena_state.allocator(), self, &self.now.matrix, false);
+        const shadows = try alone.arena.dupe(dl.Shadow, &.{of.*});
+        alone.list.tables.shadow = shadows;
+        try alone.add(.{ .op = .shadow });
+        // (What is so soft needs no pixels between which nobody sees a difference.)
+        const seen = @as(f64, of.sigma) * @sqrt(@abs(m.determinant()));
+        if (try alone.draw(self, box, .Normal, std.math.clamp(3 / seen, 0.1, 1))) return;
+    }
+    const content = self.content;
+    if (of.inset == .yes) {
+        // In the box, and not in the light.
+        self.path.clear();
+        const is = try shapes.shape(&self.path, grid, m, &of.box, .snapped);
+        if (is.isEmpty()) return;
+        try content.clip(self.path.bytes.items, .nonzero);
+        self.path.clear();
+        // (Wider than the box, so that no line is between the two.)
+        try is.larger(1).write(&self.path);
+        _ = try shapes.shape(&self.path, grid, m, &of.shape, .snapped);
+        try self.fillPath(is, .evenodd, &.of(of.color));
+        return content.unclip();
+    }
+    // Beside the box.
+    self.path.clear();
+    try box.larger(1).write(&self.path);
+    _ = try shapes.shape(&self.path, grid, m, &of.box, .snapped);
+    try content.clip(self.path.bytes.items, .evenodd);
+    self.path.clear();
+    const is = try shapes.shape(&self.path, grid, m, &of.shape, .snapped);
+    try self.fillPath(is, .nonzero, &.of(of.color));
+    try content.unclip();
+}
+
+/// Some commands of a list as one of their own, through the matrix that they are seen through, for who draws them as pixels.
+const Alone = struct {
+    arena: Allocator,
+    list: dl.List,
+    /// Those of the list, which its patterns name by their places, and then its own.
+    commands: std.ArrayList(dl.Command),
+    first: usize,
+
+    /// `has_patterns`: some of what comes may be filled with one.
+    fn init(arena: Allocator, player: *const Player, m: *const Matrix, has_patterns: bool) Allocator.Error!Alone {
+        const list = player.list;
+        const others = if (has_patterns) list.tables.commands else &.{};
+        var self: Alone = .{ .arena = arena, .list = list.*, .commands = .empty, .first = others.len };
+        try self.commands.appendSlice(arena, others);
+        if (!has_patterns) self.list.tables.patterns = &.{};
+        const own: dl.Matrix = .{ .a = @floatCast(m.a), .b = @floatCast(m.b), .c = @floatCast(m.c), .d = @floatCast(m.d), .e = @floatCast(m.e), .f = @floatCast(m.f) };
+        self.list.tables.transform = try std.mem.concat(arena, dl.Matrix, &.{ list.tables.transform, &.{own} });
+        try self.add(.{ .op = .transform, .index = @intCast(self.list.tables.transform.len - 1) });
+        return self;
+    }
+
+    fn add(self: *Alone, command: dl.Command) Allocator.Error!void {
+        try self.commands.append(self.arena, command);
+    }
+
+    /// Draws them within `box`, on the paper, by `by`; `finer` times as many pixels as a picture has. False: nobody makes pixels.
+    fn draw(self: *Alone, player: *Player, box: Box, by: Blend, finer: f64) Error!bool {
+        const doc = player.doc;
+        const make = doc.options.draw orelse return false;
+        try self.add(.{ .op = .pop });
+        self.list.tables.commands = self.commands.items;
+        self.list.main = .{ .start = @intCast(self.first), .len = @intCast(self.commands.items.len - self.first) };
+        self.list.size = .{ .x = @floatCast(@max(1, box.right)), .y = @floatCast(@max(1, box.bottom)) };
+        // A very large one has fewer pixels, not more memory than anybody has.
+        const most = 32 << 20;
+        const wanted = @max(0.05, @as(f64, doc.options.density) * finer);
+        const scale = @min(wanted, @sqrt(most / @max(1, box.width() * box.height())));
+        const width: u32 = @intFromFloat(@ceil(box.width() * scale));
+        const height: u32 = @intFromFloat(@ceil(box.height() * scale));
+        const pixels = try make(doc.allocator, &self.list, .{ .x = box.left, .y = box.top, .width = width, .height = height, .scale = scale });
+        defer doc.allocator.free(pixels);
+        // What is empty at its edges goes.
+        const four = std.mem.bytesAsSlice([4]u8, pixels);
+        var used: struct { left: u32, top: u32, right: u32 = 0, bottom: u32 = 0 } = .{ .left = width, .top = height };
+        for (0..height) |y| for (four[y * width ..][0..width], 0..) |p, x| if (p[3] != 0) {
+            used = .{ .left = @min(used.left, @as(u32, @intCast(x))), .top = @min(used.top, @as(u32, @intCast(y))), .right = @max(used.right, @as(u32, @intCast(x + 1))), .bottom = @intCast(y + 1) };
+        };
+        if (used.right == 0) return true;
+        const own_width = used.right - used.left;
+        const own_height = used.bottom - used.top;
+        for (0..own_height) |y| std.mem.copyForwards([4]u8, four[y * own_width ..][0..own_width], four[(y + used.top) * width + used.left ..][0..own_width]);
+        const ref = try pictures.addPixels(doc, pixels[0 .. @as(usize, own_width) * own_height * 4], own_width, own_height, true);
+        try doc.setState(player.content, 1, by, null);
+        const left = box.left + @as(f64, @floatFromInt(used.left)) / scale;
+        const bottom = box.top + @as(f64, @floatFromInt(used.bottom)) / scale;
+        try pictures.Pictures.put(player, ref, .{ .a = @as(f64, @floatFromInt(own_width)) / scale, .d = -@as(f64, @floatFromInt(own_height)) / scale, .e = left, .f = bottom });
+        return true;
+    }
+};

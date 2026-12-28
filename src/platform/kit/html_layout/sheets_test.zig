@@ -1,0 +1,225 @@
+//! A page on sheets of paper (sheets.zig): where what is on it stands, and what of it is seen on which sheet. 100 px of a sheet are printed on, down, and 200 across; the next one is 20 px further
+//! down. Chrome 160, Firefox 162 and Safari 27.3 say in no number where a box stands on paper; what is here in their name was seen in what they print.
+
+const std = @import("std");
+const platform = @import("platform");
+const test_page = @import("test_page.zig");
+const TestTree = @import("test_tree.zig").TestTree;
+const testing = std.testing;
+
+const sheet: platform.PrintSheet = .{ .width = 200, .height = 100, .gap = 20 };
+
+/// A page whose source writes a rectangle for each box that has a name, in the colour of its place among them.
+const Printed = struct {
+    page: test_page.Page,
+    asks_links: bool = false,
+    begun: usize = 0,
+    /// The gaps between columns are written in the place of boxes, of a named container.
+    asks_gaps: bool = false,
+
+    fn init(html: []const u8, around: []const u8) !Printed {
+        var out: Printed = .{ .page = try .init(html, around) };
+        // (The page's own element is as wide as the sheet.)
+        out.page.tree.at(out.page.host).style.width = .{};
+        out.page.tree.at(out.page.host).style.position = .static;
+        return out;
+    }
+
+    fn deinit(self: *Printed) void {
+        self.page.deinit();
+    }
+
+    fn paint(context: ?*anyopaque, node: platform.LayoutNode, what: *const platform.BoxToPaint, to: *platform.display_list.Builder) callconv(.c) i32 {
+        const its_page: *test_page.Page = @alignCast(@fieldParentPtr("tree", @as(*TestTree, @ptrCast(@alignCast(context)))));
+        const self: *Printed = @alignCast(@fieldParentPtr("page", its_page));
+        if (self.asks_gaps) {
+            const gaps = what.gaps orelse return 0;
+            for (self.page.names.items, 0..) |*one, n| if (one.node == node.id) for (gaps.lines[0..gaps.count]) |*line| for (gaps.parts[line.first_part..][0..line.part_count]) |*part| {
+                to.add(.fill_rect, .{ .rect = .of(@floatCast(line.across[0]), @floatCast(part.from), @floatCast(line.across[1] - line.across[0]), @floatCast(part.to - part.from)), .paint = .of(.hex(@intCast(n))) }) catch return -1;
+            };
+            return 0;
+        }
+        // (Of a link its boxes are written in the same way, where a test asks for them, and nothing else is.)
+        if (if (self.asks_links) what.part != .link else what.part != .box and what.part != .contents) return 0;
+        if (self.asks_links and what.begins) self.begun += 1;
+        for (self.page.names.items, 0..) |*one, n| if (one.node == node.id) {
+            to.add(.fill_rect, .{
+                .rect = .of(@floatCast(what.box.x), @floatCast(what.box.y), @floatCast(what.box.width), @floatCast(what.box.height)),
+                .paint = .of(.hex(@intCast(n))),
+            }) catch return -1;
+        };
+        return 0;
+    }
+
+    /// What is seen of each box with a name, in the order of painting: `name=sheet:x,y,width,height`, and how many sheets there are at the end.
+    fn say(self: *Printed, out: *std.Io.Writer, on: platform.PrintSheet) !void {
+        const page = &self.page;
+        var source = page.tree.source();
+        source.paint = paint;
+        page.layout.setSource(source);
+        var builder: platform.display_list.Builder = .init(testing.allocator);
+        defer builder.deinit();
+        const made = try page.layout.printList(TestTree.document, on, &builder);
+        var list = try builder.finish(.{ .x = 200, .y = @floatFromInt(120 * made.count) });
+        defer list.deinit();
+        try platform.display_list.check(&list.list);
+        var walk: Walk = .{ .list = &list.list, .out = out, .names = page.names.items };
+        try walk.all();
+        try out.print("{d}", .{made.count});
+        if (made.times != 1) try out.print(" x{d}", .{made.times});
+    }
+
+    const Walk = struct {
+        list: *const platform.display_list.List,
+        out: *std.Io.Writer,
+        names: []const test_page.Page.Named,
+
+        fn all(self: *Walk) !void {
+            const dl = platform.display_list;
+            var by: [16]dl.Point = undefined;
+            var clips: [16]dl.Rect = undefined;
+            var deep: usize = 0;
+            by[0] = .{};
+            clips[0] = .of(-1e6, -1e6, 2e6, 2e6);
+            for (self.list.commandsOf(self.list.main)) |command| switch (self.list.item(command)) {
+                .transform => |m| {
+                    deep += 1;
+                    by[deep] = .{ .x = by[deep - 1].x + m.e, .y = by[deep - 1].y + m.f };
+                    clips[deep] = clips[deep - 1];
+                },
+                .clip_rect => |clip| {
+                    const rect = clip.shape.rect;
+                    deep += 1;
+                    by[deep] = by[deep - 1];
+                    clips[deep] = inBoth(clips[deep - 1], moved(rect, by[deep]));
+                },
+                .projection, .clip_path, .layer => {
+                    deep += 1;
+                    by[deep], clips[deep] = .{ by[deep - 1], clips[deep - 1] };
+                },
+                .pop => deep -= 1,
+                .fill_rect => |own| {
+                    const seen = inBoth(clips[deep], moved(own.rect, by[deep]));
+                    if (seen.width <= 0 or seen.height <= 0) continue;
+                    const n: usize = @intFromFloat(@round(own.paint.color.blue * 255));
+                    const on = @floor(seen.y / 120);
+                    try self.out.print("{s}={d}:{d},{d},{d},{d} ", .{ self.names[n].name, on, seen.x, seen.y - 120 * on, seen.width, seen.height });
+                },
+                else => {},
+            };
+        }
+
+        fn moved(rect: platform.display_list.Rect, by: platform.display_list.Point) platform.display_list.Rect {
+            return .of(rect.x + by.x, rect.y + by.y, rect.width, rect.height);
+        }
+
+        fn inBoth(a: platform.display_list.Rect, b: platform.display_list.Rect) platform.display_list.Rect {
+            const x = @max(a.x, b.x);
+            const y = @max(a.y, b.y);
+            return .of(x, y, @min(a.x + a.width, b.x + b.width) - x, @min(a.y + a.height, b.y + b.height) - y);
+        }
+    };
+};
+
+fn expect(html: []const u8, wanted: []const u8) !void {
+    return expectOn(sheet, html, wanted);
+}
+
+fn expectOn(on: platform.PrintSheet, html: []const u8, wanted: []const u8) !void {
+    var printed: Printed = try .init(html, "");
+    defer printed.deinit();
+    var buffer: [4096]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buffer);
+    try printed.say(&out, on);
+    testing.expectEqualStrings(wanted, out.buffered()) catch |err| {
+        std.debug.print("{s}\n", .{html});
+        return err;
+    };
+}
+
+test "what has no room on a sheet goes on on the next one" {
+    try expect("<div t=a style=\"height:30px\"></div><div t=b style=\"height:250px\"></div><div t=c style=\"height:10px\"></div>", "a=0:0,0,200,30 b=0:0,30,200,70 b=1:0,0,200,100 b=2:0,0,200,80 c=2:0,80,200,10 3");
+    // One sheet, and one of nothing.
+    try expect("<div t=a style=\"height:30px\"></div>", "a=0:0,0,200,30 1");
+    try expect("", "1");
+}
+
+test "a break of pages is asked for on paper, and one of columns is not" {
+    try expect("<div t=a style=\"height:10px\"></div><div t=b style=\"height:10px;break-before:page\"></div><div t=c style=\"height:10px;break-before:column\"></div><div t=d style=\"height:10px;break-before:always\"></div>", "a=0:0,0,200,10 b=1:0,0,200,10 c=1:0,10,200,10 d=2:0,0,200,10 3");
+    try expect("<div t=a style=\"height:60px\"></div><div t=b style=\"height:60px;break-inside:avoid-page\"></div><div t=c style=\"height:60px;break-inside:avoid-column\"></div>", "a=0:0,0,200,60 b=1:0,0,200,60 c=1:0,60,200,40 c=2:0,0,200,20 3");
+}
+
+test "what the page holds is on the sheet that it comes to, and from below on the first one" {
+    try expect("<div t=a style=\"position:absolute;top:250px;height:10px;width:10px\"></div><div t=b style=\"position:absolute;bottom:0;height:10px;width:10px\"></div><div t=c style=\"position:absolute;top:90px;height:30px;width:10px\"></div>", "a=2:0,50,10,10 b=0:0,90,10,10 c=0:0,90,10,10 c=1:0,0,10,20 3");
+}
+
+test "a fixed box is on every sheet, and what is higher than one goes on from one to the next" {
+    try expect("<div t=f style=\"position:fixed;top:5px;width:10px;height:10px\"><div t=g style=\"height:5px\"></div></div><div t=a style=\"height:150px\"></div>", "a=0:0,0,200,100 a=1:0,0,200,50 f=0:0,5,10,10 g=0:0,5,10,5 f=1:0,5,10,10 g=1:0,5,10,5 2");
+    // Nothing is above it on its first one, and what is behind it stands below its end.
+    try expect("<div t=a style=\"height:10px\"></div><div t=b style=\"display:inline-block;width:10px;height:250px;vertical-align:top\"></div><div t=c style=\"height:10px\"></div>", "a=0:0,0,200,10 c=3:0,50,200,10 b=1:0,0,10,100 b=2:0,0,10,100 b=3:0,0,10,50 4");
+}
+
+test "the header of a table is on each sheet that the table goes on on" {
+    const style = "style=\"padding:0;height:30px\"";
+    const table = "<table t=t style=\"border-spacing:0;width:100px\"><thead t=h><tr><td style=\"padding:0;height:20px\"></td></tr></thead><tbody>" ++
+        "<tr style=\"break-inside:avoid\"><td t=a " ++ style ++ "></td></tr><tr style=\"break-inside:avoid\"><td t=b " ++ style ++ "></td></tr><tr style=\"break-inside:avoid\"><td t=c " ++ style ++ "></td></tr></tbody></table><div t=d style=\"height:10px\"></div>";
+    try expect(table, "t=0:0,0,100,100 t=1:0,0,100,50 h=0:0,0,100,20 h=1:0,0,100,20 a=0:0,20,100,30 b=0:0,50,100,30 c=1:0,20,100,30 d=1:0,50,200,10 2");
+    // It is at the top there, wherever it was on the first one.
+    try expect("<div t=e style=\"height:8px\"></div>" ++ table, "e=0:0,0,200,8 t=0:0,8,100,92 t=1:0,0,100,50 h=0:0,8,100,20 h=1:0,0,100,20 a=0:0,28,100,30 b=0:0,58,100,30 c=1:0,20,100,30 d=1:0,50,200,10 2");
+    // None is alone at the end of a sheet.
+    try expect("<div t=e style=\"height:75px\"></div>" ++ table, "e=0:0,0,200,75 t=1:0,0,100,100 t=2:0,0,100,50 h=1:0,0,100,20 h=2:0,0,100,20 a=1:0,20,100,30 b=1:0,50,100,30 c=2:0,20,100,30 d=2:0,50,200,10 3");
+    // And a footer is below the rows of each sheet.
+    const footer = "<table t=t style=\"border-spacing:0;width:100px\"><tbody><tr style=\"break-inside:avoid\"><td t=a " ++ style ++ "></td></tr><tr style=\"break-inside:avoid\"><td t=b " ++ style ++ "></td></tr><tr style=\"break-inside:avoid\"><td t=c " ++ style ++ "></td></tr></tbody>" ++
+        "<tfoot t=f><tr><td style=\"padding:0;height:20px\"></td></tr></tfoot></table><div t=d style=\"height:10px\"></div>";
+    try expect(footer, "t=0:0,0,100,100 t=1:0,0,100,50 a=0:0,0,100,30 b=0:0,30,100,30 c=1:0,0,100,30 f=1:0,30,100,20 f=0:0,60,100,20 d=1:0,50,200,10 2");
+    // Who reads it reads it there, though the page has it before the rows.
+    try expect("<table style=\"border-spacing:0;width:100px\"><tfoot t=f><tr><td t=g style=\"padding:0;height:20px\"></td></tr></tfoot><tbody t=b><tr><td t=a style=\"padding:0;height:20px\"></td></tr></tbody></table>", "b=0:0,0,100,20 a=0:0,0,100,20 f=0:0,20,100,20 g=0:0,20,100,20 1");
+    // One that takes more than a quarter of the sheet is there once.
+    try expect("<table style=\"border-spacing:0;width:100px\"><thead t=h><tr><td style=\"padding:0;height:30px\"></td></tr></thead><tbody><tr><td t=a style=\"padding:0;height:50px\"></td></tr><tr style=\"break-inside:avoid\"><td t=b style=\"padding:0;height:50px\"></td></tr></tbody></table>", "h=0:0,0,100,30 a=0:0,30,100,50 b=1:0,0,100,50 2");
+}
+
+test "a link is all of its boxes, with what stands on its lines, and its place is the first of them" {
+    // The one is high beside its letters, and the other is parted.
+    var printed: Printed = try .init("<span t=a>X<div t=b style=\"display:inline-block;width:10px;height:30px\"></div></span><div t=c style=\"height:100px\"></div>", "");
+    defer printed.deinit();
+    printed.asks_links = true;
+    var buffer: [1024]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buffer);
+    try printed.say(&out, sheet);
+    try testing.expectEqualStrings("c=0:0,32,200,68 c=1:0,0,200,32 a=0:0,22,20,10 a=0:0,22,10,10 b=0:10,0,10,30 a=0:10,0,10,30 2", out.buffered());
+    // (The three, and the page's own three around them.)
+    try testing.expectEqual(6, printed.begun);
+}
+
+test "a page that is wider than the paper is on larger sheets, if it may be" {
+    const page = "<div t=a style=\"width:300px;height:10px\"></div><div t=b style=\"height:120px\"></div>";
+    try expect(page, "a=0:0,0,300,10 b=0:0,10,200,90 b=1:0,0,200,30 2");
+    // (The walk of this file knows the first sheet alone then.)
+    var on = sheet;
+    on.most = 2;
+    try expectOn(on, page, "a=0:0,0,300,10 b=0:0,10,300,120 1 x1.5");
+}
+
+test "a scroll container is parted" {
+    try expect("<div t=a style=\"overflow:hidden\"><div t=b style=\"height:150px\"></div></div>", "a=0:0,0,200,100 a=1:0,0,200,50 b=0:0,0,200,100 b=1:0,0,200,50 2");
+}
+
+test "the gaps between columns are on each sheet as high as the columns there" {
+    var printed: Printed = try .init("<div style=\"height:40px\"></div><div t=c style=\"column-count:2;column-gap:20px\"><div style=\"height:50px\"></div><div style=\"height:200px\"></div><div style=\"height:50px\"></div></div>", "");
+    defer printed.deinit();
+    printed.asks_gaps = true;
+    var buffer: [1024]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buffer);
+    try printed.say(&out, sheet);
+    try testing.expectEqualStrings("c=0:90,40,20,60 c=1:90,0,20,90 2", out.buffered());
+}
+
+test "a sheet ends where it does before a box that clips what is below a float" {
+    // (That is cut off by a path, which the walk of this file does not know: `b` is not seen.)
+    try expect("<div t=p><div t=f style=\"float:left;width:10px;height:250px\"></div><div t=a style=\"height:100px\"></div><div t=o style=\"overflow-y:clip;height:0\"><div t=b style=\"clear:left;height:5px\"></div></div></div>", "p=0:0,0,200,100 a=0:0,0,200,100 b=2:0,50,200,5 f=0:0,0,10,100 f=1:0,0,10,100 f=2:0,0,10,50 3");
+}
+
+test "an inline box that is higher than its line stays on it, beside a block that has the next one" {
+    // The middle of its first piece is where the block is, which goes on on the next sheet, and that does not. (The letters are black, which is `a`'s colour here.)
+    try expect("<div style=\"height:20px\"></div><span t=a style=\"padding-bottom:20px\">X<div t=b style=\"height:150px\"></div>X</span>", "b=0:0,30,200,70 b=1:0,0,200,80 a=0:0,20,10,30 a=0:0,20,10,10 a=1:0,80,10,30 a=1:0,80,10,10 2");
+}

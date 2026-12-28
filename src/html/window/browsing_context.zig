@@ -706,6 +706,8 @@ pub const BrowsingContext = struct {
     /// WebDriver BiDi emulation). A top-level traversable's; read through
     /// `getTop()`. Owned: freed by `deinit`.
     host_overrides: @import("host_overrides.zig").HostOverrides = .{},
+    /// A top-level traversable's while its page is printed (page_print.zig): how large what is printed on of a sheet of paper is, which is the window that the page is laid out in then.
+    printing: ?@import("platform").Size = null,
 
     /// HTML's one permitted sandboxed navigator: the browsing context that
     /// opened this one from a document with the sandboxed navigation browsing

@@ -93,6 +93,7 @@ pub const viewport = @import("viewport.zig");
 /// A tab's document dumped by the HTML engine (GitHub #465): html, markdown.
 pub const page_dump = @import("page_dump.zig");
 pub const page_picture = @import("page_picture.zig");
+pub const page_print = @import("page_print.zig");
 
 pub const Context = @import("Context.zig").Context;
 pub const back_forward_cache = @import("back_forward_cache.zig");

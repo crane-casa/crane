@@ -383,6 +383,7 @@ pub const protocol = struct {
     pub const textRects = layout_ops.textRects;
     pub const textBoxes = layout_ops.textBoxes;
     pub const displayList = layout_ops.displayList;
+    pub const printList = layout_ops.printList;
     pub const textMetrics = layout_ops.textMetrics;
     pub const measureText = layout_ops.measureText;
     pub const textInk = layout_ops.textInk;

@@ -176,48 +176,29 @@ pub const Kept = struct {
     /// How many others it is in, by which one in its own columns is parted there or not (`column_units.List.isNear`).
     around: u32 = 0,
 
-    /// Of one in the columns of another: its rows as they go on there (`Filling.keepInner`), for who draws lines between its own columns (gaps.zig).
-    folded: []Row = &.{},
-
     pub fn deinit(self: *Kept, allocator: Allocator) void {
-        free(allocator, &self.rows);
-        free(allocator, &self.folded);
+        self.dropRows(allocator);
         self.dropMoves();
     }
 
-    fn free(allocator: Allocator, rows: *[]Row) void {
-        for (rows.*) |*row| {
+    fn dropRows(self: *Kept, allocator: Allocator) void {
+        for (self.rows) |*row| {
             allocator.free(row.folds);
             allocator.free(row.tops);
         }
-        allocator.free(rows.*);
-        rows.* = &.{};
-    }
-
-    /// `rows`, with their lists, `allocator`'s.
-    fn dupe(allocator: Allocator, rows: []const Row) Allocator.Error![]Row {
-        const out = try allocator.alloc(Row, rows.len);
-        var done: usize = 0;
-        errdefer {
-            for (out[0..done]) |*row| {
-                allocator.free(row.folds);
-                allocator.free(row.tops);
-            }
-            allocator.free(out);
-        }
-        for (out, rows) |*row, *own| {
-            row.* = own.*;
-            row.folds = try allocator.dupe(f64, own.folds);
-            errdefer allocator.free(row.folds);
-            row.tops = try allocator.dupe(Row.Top, own.tops);
-            done += 1;
-        }
-        return out;
+        allocator.free(self.rows);
+        self.rows = &.{};
     }
 
     fn dropMoves(self: *Kept) void {
         if (self.moves) |*moves| moves.deinit();
         self.moves = null;
+    }
+
+    /// The rows as they are on the page: `rows` has those of the container's own layout, which are parted anew in the columns of another one.
+    pub fn rowsNow(self: *const Kept) []const Row {
+        if (self.is_shared) if (self.moves.?.rows) |rows| return rows;
+        return self.rows;
     }
 
     /// The gap before column `n` of a row, from the left of the content box.
@@ -272,6 +253,8 @@ pub const LineBox = struct { top: f64, bottom: f64, baseline: f64, block: Index 
 pub const Pieces = struct {
     /// Its border box in each column, from the corner of the smallest rectangle around them. None: it is in one, and something in it is in another one.
     rects: []Rect,
+    /// Of an inline box, which of the blocks in it each of them is around, from 1 on; 0 for one that is on a line (`Tree.block_rows`).
+    blocks: []const u32 = &.{},
     /// How high it is, its pieces one below the other, and how wide.
     height: f64,
     width: f64,
@@ -310,6 +293,8 @@ pub const Moves = struct {
     /// The containers in its columns, whose contents were moved with those of this one; and whether it is in none itself.
     inner: []const Index = &.{},
     is_alone: bool = true,
+    /// Of a container in the columns of another: its rows as they are there (`Kept.rowsNow`).
+    rows: ?[]const Row = null,
     /// Where the farthest column ends that something stands in, from the left of the container's content box: its left edge, if they go from right to left.
     farthest: f64 = 0,
 
@@ -818,11 +803,16 @@ pub const Filling = struct {
         // (The lines of a grid go where what is between them does.)
         if (self.isInArea(index, holder)) return self.placeIn(around, y);
         if (around != column_units.no_unit and units[around].box == holder) {
-            if (inset[top].kind != .auto) return self.runner.places[around].down(y - units[around].top);
+            if (inset[top].kind != .auto or self.isOfPage(holder)) return self.runner.places[around].down(y - units[around].top);
             return self.runner.ends[units[around].link].down(y - units[around].top - self.tree.get(holder).height);
         }
         const from = self.cornerOfPlaced(holder, holder).y;
         return self.placeIn(around, from).down(y - from);
+    }
+
+    /// Whether `holder` stands for the initial containing block, which is one sheet of paper high whatever is in it.
+    fn isOfPage(self: *const Filling, holder: Index) bool {
+        return self.list.is_paper and holder == self.tree.sheets.?.page;
     }
 
     /// Whether `holder` is a grid that says in which area of it positioned box `index` is placed.
@@ -949,6 +939,7 @@ pub const Filling = struct {
     /// begins.
     fn foldAt(self: *const Filling, place: Place) struct { u32, u32, f64 } {
         if (place.row == column_units.across) return .{ place.column, 0, 0 };
+        if (self.list.is_paper) return .{ 0, 0, @as(f64, @floatFromInt(place.column)) * self.tree.sheets.?.step() };
         if (place.row >= self.rows.items.len) return .{ self.at_fold, place.column, self.height };
         const row = &self.rows.items[place.row];
         if (row.folds.len == 0) return .{ row.fold, place.column, row.y };
@@ -1276,24 +1267,28 @@ pub const Filling = struct {
     /// The rows are what its container keeps.
     fn commit(self: *Filling, general: Allocator, contents: *const Contents) Allocator.Error!void {
         const kept = self.tree.columns.getPtr(self.index).?;
-        const rows = try Kept.dupe(general, self.rows.items);
-        Kept.free(general, &kept.rows);
+        const rows = try general.alloc(Row, self.rows.items.len);
+        var done: usize = 0;
+        errdefer {
+            for (rows[0..done]) |*row| {
+                general.free(row.folds);
+                general.free(row.tops);
+            }
+            general.free(rows);
+        }
+        for (rows, self.rows.items) |*row, *own| {
+            row.* = own.*;
+            row.folds = try general.dupe(f64, own.folds);
+            errdefer general.free(row.folds);
+            row.tops = try general.dupe(Row.Top, own.tops);
+            done += 1;
+        }
+        kept.dropRows(general);
         kept.rows = rows;
         kept.contents = contents.*;
         kept.holds_placed = null;
         kept.is_plain = self.inner.len == 0 and (rows.len == 0 or (rows.len == 1 and rows[0].used == 1 and rows[0].folds.len == 0 and !kept.shape.from_right and rows[0].height >= contents.height - column_units.tiny));
         kept.dropMoves();
-    }
-
-    /// The rows of the containers in its columns, as they are now.
-    fn keepInner(self: *const Filling, general: Allocator) Allocator.Error!void {
-        for (self.inner) |*own| {
-            try own.keepInner(general);
-            const kept = self.tree.columns.getPtr(own.index).?;
-            const rows = try Kept.dupe(general, own.rows.items);
-            Kept.free(general, &kept.folded);
-            kept.folded = rows;
-        }
     }
 };
 
@@ -1410,7 +1405,7 @@ pub fn spannedBy(tree: *const Tree, box: *const Box) Index {
     var at = box.parent;
     while (at != box_tree.none) : (at = tree.get(at).parent) {
         const around = tree.get(at);
-        if (isContainer(around)) return at;
+        if (isContainer(around)) return if (tree.sheets != null and tree.sheets.?.container == at) box_tree.none else at;
         if (around.kind != .block and around.kind != .anonymous_block) return box_tree.none;
         // (One that stands across has a formatting context of its own; and where such a one does
         // not, there is no container around it, nor around this one.)
@@ -1470,6 +1465,7 @@ const Moving = struct {
     fn leftOf(self: *Moving, place: Place) f64 {
         const shape = &self.filling.shape;
         const out = self.filling.leftOf(place);
+        if (self.filling.list.is_paper) self.tree.sheets.?.uses(self.filling.inRow(place).column);
         if (place.row != column_units.across) self.farthest = if (shape.from_right) @min(self.farthest, out) else @max(self.farthest, out + shape.width);
         return out;
     }
@@ -1505,7 +1501,10 @@ const Moving = struct {
                     if (self.tree.get(unit.box).part() == .table) try self.tracks(own.breaks.items, i);
                     if (unit.count != 0) try self.lines(&list.blocks.items[unit.count - 1]);
                 },
-                .solid => try self.keep(unit.box, self.shiftOf(place, unit.top)),
+                .solid => {
+                    try self.keep(unit.box, self.shiftOf(place, unit.top));
+                    if (list.is_paper) try self.keepTall(unit.box, place, runner.ends[i]);
+                },
                 // (From the left of the container's content box, whatever it is in there.)
                 .across => {
                     const x = self.tree.get(unit.box).margin[left] - unit.x;
@@ -1539,12 +1538,13 @@ const Moving = struct {
             if (one.unit <= i) continue;
             if (one.unit > unit.link) break;
             const more = runner.repeated(i);
-            const piece = @min(remains, (if (self.endsAbove(i, one.unit)) one.stops else one.bottom - more[1] - framesIn(runner, unit.parent, here.column)[1]) - here.y);
+            const piece = @min(remains, (if (self.endsAbove(i, one.unit)) one.stops else one.bottom - more[1] - framesIn(runner, unit.parent, here.column)[1] - self.filling.list.footroom(i)) - here.y);
             remains -= @max(0, piece);
             if (box.style.frames_each_piece) remains += unit.size() + units[unit.link].size();
             try rects.append(self.scratch, self.pieceAt(here, unit.x, box.width, piece));
             try places.append(self.scratch, here);
-            here = one.to.down(more[0] + framesIn(runner, unit.parent, one.to.column)[0]);
+            // (What the box is in may have a header above that on paper, and the box itself one in it.)
+            here = one.to.down(more[0] + framesIn(runner, unit.parent, one.to.column)[0] + self.filling.list.headroom(i));
         }
         try rects.append(self.scratch, self.pieceAt(here, unit.x, box.width, @min(remains, runner.ends[unit.link].y - here.y)));
         try places.append(self.scratch, here);
@@ -1554,6 +1554,7 @@ const Moving = struct {
             try rects.append(self.scratch, self.pieceAt(here, unit.x, box.width, 0));
             try places.append(self.scratch, here);
         }
+        for (self.filling.list.paper_repeats.items) |*one| if (one.table == i) try self.repeatRows(all, one);
         try self.keepPieces(unit.box, rects.items, places.items, .{ .x = unit.x, .y = unit.top });
     }
 
@@ -1588,6 +1589,29 @@ const Moving = struct {
                 try out.append(self.scratch, .{ .box = units[unit].box, .by = by });
             }
         }
+    }
+
+    /// The header of a table is on each sheet that begins with some of what is behind it in the table, and its footer on each that ends with some of what is before it, right below that.
+    noinline fn repeatRows(self: *Moving, all: []const column_units.Break, one: *const column_units.List.Repeat) Allocator.Error!void {
+        const filling = self.filling;
+        const table = &filling.list.units.items[one.table];
+        try filling.learn();
+        for ([_]Index{ one.header, one.footer }, 0..) |box, which| if (box != box_tree.none) {
+            const its = filling.absolute(filling.runner.places[filling.begun.get(box) orelse continue]);
+            var here = filling.runner.places[one.table];
+            for (all) |*own| {
+                if (own.unit <= one.table or own.unit > table.link) continue;
+                defer here = own.to;
+                if (which == 0) {
+                    if (own.unit <= one.last) continue;
+                    const top_of: Place = .{ .row = own.to.row, .column = own.to.column, .y = filling.list.headroom(one.table) };
+                    try self.tree.sheets.?.repeat(box, filling.absolute(top_of) - its);
+                } else {
+                    if (own.unit >= one.first) continue;
+                    try self.tree.sheets.?.repeat(box, filling.absolute(.{ .row = here.row, .column = here.column, .y = own.stops }) - its);
+                }
+            }
+        };
     }
 
     /// Whether the box that begins with unit `i` does not go on to the end of a column that ends above unit `next`: a group of rows between two of them, and
@@ -1705,11 +1729,13 @@ const Moving = struct {
                     // (What is in the box begins on the line that this one does, and what is behind it on that where it ends.)
                     var next = from.*;
                     var last = next;
+                    const rows: []const bool = if (c.flags.block_line) tree.block_rows.get(child).? else &.{};
                     for (tree.fragmentsOf(c), 0..) |rect, k| {
-                        last = lineOf(list, rect.y + rect.height / 2, next);
+                        const is_block = k < rows.len and rows[k];
+                        last = lineOf(list, rect.y + rect.height / 2, next, is_block);
                         if (k == 0) from.* = last;
                         // (One with no height is before the block's line, or behind it.)
-                        try self.fragments.append(self.scratch, .{ .by = by[last], .place = self.filling.runner.places[own.units[last]], .line = if (rect.height > 0) list[last].block else box_tree.none });
+                        try self.fragments.append(self.scratch, .{ .by = by[last], .place = self.filling.runner.places[own.units[last]], .line = if (rect.height > 0 and is_block) list[last].block else box_tree.none });
                         // (On a line that a block has to itself the box has one, and so it has on one with nothing on it.)
                         next = if (list[last].block != box_tree.none or isBare(&list[last])) @min(last + 1, list.len - 1) else last;
                     }
@@ -1717,17 +1743,46 @@ const Moving = struct {
                     if (c.kind == .inline_box) try self.onLines(child, own, by, from);
                     from.* = @max(from.*, last);
                 },
-                .atomic_inline => if (c.inFlow()) try self.keep(child, by[lineAt(list, c.y + c.height / 2)]),
+                .atomic_inline => if (c.inFlow()) {
+                    const middle = c.y + c.height / 2;
+                    const n = ofKind(list, lineAt(list, middle), 0, middle, false);
+                    try self.keep(child, by[n]);
+                    const runner = &self.filling.runner;
+                    if (self.filling.list.is_paper) try self.keepTall(child, runner.places[own.units[n]], runner.ends[own.units[n]]);
+                },
                 .block, .anonymous_block => {},
             }
         }
     }
 
-    /// The line that is at `y`, of those from `first` on: one with nothing on it may be right there, and others below it.
-    fn lineOf(list: []const LineBox, y: f64, first: usize) usize {
-        var n = @max(first, lineAt(list, y));
+    /// Box `index`, which is not parted, is on more sheets of paper than one if it does not end where it begins.
+    noinline fn keepTall(self: *Moving, index: Index, begins: Place, ends: Place) Allocator.Error!void {
+        const first = self.filling.inRow(begins).column;
+        const last = self.filling.inRow(ends).column;
+        if (first != last) try self.tree.sheets.?.keepTall(index, first, last);
+    }
+
+    /// The line that is at `y`, of those from `first` on that a block has to itself, or of the others: one with nothing on it may be right there, and others below it.
+    fn lineOf(list: []const LineBox, y: f64, first: usize, of_block: bool) usize {
+        var n = ofKind(list, @max(first, lineAt(list, y)), first, y, of_block);
         while (n > first and isBare(&list[n - 1]) and @abs(list[n - 1].top - y) <= column_units.tiny) n -= 1;
         return n;
+    }
+
+    /// Line `n`, or the nearest one to `y` that is of this kind: letters are higher than a line of `line-height: 0`, and their middle may be where a block is that comes next.
+    fn ofKind(list: []const LineBox, n: usize, first: usize, y: f64, of_block: bool) usize {
+        if ((list[n].block != box_tree.none) == of_block) return n;
+        var before = n;
+        const above: ?usize = while (before > first) {
+            before -= 1;
+            if ((list[before].block != box_tree.none) == of_block) break before;
+        } else null;
+        const below: ?usize = for (list[n..], n..) |*line, at| {
+            if ((line.block != box_tree.none) == of_block) break at;
+        } else null;
+        const one = above orelse return below orelse n;
+        const other = below orelse return one;
+        return if (y - list[one].bottom <= list[other].top - y) one else other;
     }
 
     fn isBare(line: *const LineBox) bool {
@@ -1852,7 +1907,7 @@ const Moving = struct {
         const id = filling.flowOfPlaced(index) orelse try filling.list.putPositioned(index, corner);
         try filling.takeIn(null);
         // (Its insets are of its holder as high as all of that comes to. But an area of a grid is none higher for a break in another.)
-        const more = if (inset[bottom].kind == .auto or filling.isInArea(index, holder)) 0 else self.grownBy(holder);
+        const more = if (inset[bottom].kind == .auto or filling.isInArea(index, holder) or filling.isOfPage(holder)) 0 else self.grownBy(holder);
         if (self.tree.get(index).style.height.kind == .auto and inset[top].kind != .auto) filling.list.grow(id, more);
         const runner = &filling.runner;
         const endless = runner.endless;
@@ -1941,12 +1996,13 @@ const Moving = struct {
     }
 
     /// Where an inline box is that has a line which is a block's, in more than one column: its fragments, and one for each piece of that block where
-    /// that stood, in the order of the columns. `own`: the fragments as they were, which go to `to`, and `from` is how far the container of the lines went.
+    /// that stood, in the order of the columns. `own`: the fragments of box `index` as they were, which go to `to`, and `from` is how far the container of the lines went.
     /// Null where each such block is in one column.
-    fn aroundBlocks(self: *const Moving, general: Allocator, own: []const Rect, to: []const Moves.Shift, goes: anytype, from: Point) Allocator.Error!?[]Rect {
+    fn aroundBlocks(self: *const Moving, general: Allocator, index: Index, own: []const Rect, to: []const Moves.Shift, goes: anytype, from: Point) Allocator.Error!?struct { rects: []Rect, blocks: []const u32 } {
         const Piece = struct {
             rect: Rect,
             place: Place,
+            block: u32,
 
             fn isBefore(_: void, one: @This(), other: @This()) bool {
                 return if (one.place.row != other.place.row) one.place.row < other.place.row else one.place.column < other.place.column;
@@ -1954,10 +2010,12 @@ const Moving = struct {
         };
         var all: std.ArrayList(Piece) = .empty;
         var is_parted = false;
-        for (own, to, goes) |*rect, *shift, *line| {
+        var count: u32 = 0;
+        for (own, to, goes, self.tree.block_rows.get(index).?) |*rect, *shift, *line, is_block| {
+            count += @intFromBool(is_block);
             const move = if (line.line == box_tree.none) null else self.boxes.getPtr(line.line);
             if (move == null or move.?.pieces.len == 0) {
-                try all.append(self.scratch, .{ .rect = .{ .x = shift.to.x, .y = shift.to.y, .width = rect.width, .height = rect.height }, .place = line.place });
+                try all.append(self.scratch, .{ .rect = .{ .x = shift.to.x, .y = shift.to.y, .width = rect.width, .height = rect.height }, .place = line.place, .block = if (is_block) count else 0 });
                 continue;
             }
             is_parted = true;
@@ -1969,14 +2027,15 @@ const Moving = struct {
             for (pieces, move.?.places, 0..) |*piece, place, n| {
                 const above = if (n == 0) block_box.y - rect.y else 0;
                 const below = if (n == pieces.len - 1) rect.y + rect.height - block_box.y - block_box.height else 0;
-                try all.append(self.scratch, .{ .rect = .{ .x = x + piece.x, .y = y + piece.y - above, .width = rect.width, .height = above + piece.height + below }, .place = place });
+                try all.append(self.scratch, .{ .rect = .{ .x = x + piece.x, .y = y + piece.y - above, .width = rect.width, .height = above + piece.height + below }, .place = place, .block = count });
             }
         }
         if (!is_parted) return null;
         sorting.stable(Piece, all.items, {}, Piece.isBefore);
         const out = try general.alloc(Rect, all.items.len);
-        for (out, all.items) |*rect, *piece| rect.* = piece.rect;
-        return out;
+        const blocks = try general.alloc(u32, all.items.len);
+        for (out, blocks, all.items) |*rect, *nth, *piece| rect.*, nth.* = .{ piece.rect, piece.block };
+        return .{ .rects = out, .blocks = blocks };
     }
 
     /// Box `index` stands in another column than what is around it, as a menu may below the last item of one, or in several: how far a box around it can be
@@ -2045,13 +2104,14 @@ const Moving = struct {
                 const moved: Rect = .{ .x = shift.to.x, .y = shift.to.y, .width = one.width, .height = one.height };
                 out.to = if (i == 0) moved else boundsOf(&.{ out.to, moved });
             }
-            if (box.flags.block_line) if (try self.aroundBlocks(general, own, fragments[at..][0..own.len], goes, from)) |rects| {
+            if (box.flags.block_line) if (try self.aroundBlocks(general, run.box, own, fragments[at..][0..own.len], goes, from)) |around_blocks| {
+                const rects = around_blocks.rects;
                 out.to = boundsOf(rects);
                 for (rects) |*piece| {
                     piece.x -= out.to.x;
                     piece.y -= out.to.y;
                 }
-                try pieces.append(scratch, .{ .box = run.box, .own = .{ .rects = rects, .width = rect.width, .height = rect.height } });
+                try pieces.append(scratch, .{ .box = run.box, .own = .{ .rects = rects, .blocks = around_blocks.blocks, .width = rect.width, .height = rect.height } });
             };
             at += own.len;
             // (Without the lines that the blocks in it have to themselves, which are as wide as the
@@ -2144,7 +2204,6 @@ fn shareIn(tree: *Tree, general: Allocator, arena: *Arena, index: Index) Allocat
     var filling: Filling = undefined;
     try filling.init(tree, scratch, index, .{}, null);
     _ = try filling.all(&kept.contents, kept.rows);
-    try filling.keepInner(general);
     try moveIn(tree, general, scratch, &filling, true);
 }
 
@@ -2153,6 +2212,15 @@ fn moveIn(tree: *Tree, general: Allocator, scratch: Allocator, filling: *Filling
     const kept = tree.columns.getPtr(filling.index).?;
     var own = try movesOf(tree, general, scratch, filling);
     own.is_alone = is_alone;
+    if (!is_alone) {
+        errdefer own.deinit();
+        const rows = try own.arena.allocator().dupe(Row, filling.rows.items);
+        for (rows) |*row| {
+            row.folds = try own.arena.allocator().dupe(f64, row.folds);
+            row.tops = try own.arena.allocator().dupe(Row.Top, row.tops);
+        }
+        own.rows = rows;
+    }
     kept.dropMoves();
     kept.moves = own;
     try doMoves(tree, general, filling.index);

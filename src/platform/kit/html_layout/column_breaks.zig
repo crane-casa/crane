@@ -309,11 +309,14 @@ pub const Runner = struct {
     /// How far down a column begins for unit `i` behind a break, and how much of its end is not the unit's: what the boxes around it take that have their borders and paddings in each column
     /// (`List.frames`). Of the top of such a box its own at the end is too; that is what the unit at its bottom is.
     pub fn framesAround(self: *const Runner, i: u32, column: u32) [2]f64 {
-        if (!self.list.has_frames) return .{ 0, 0 };
+        const has_paper_repeats = self.list.paper_repeats.items.len != 0;
+        if (!self.list.has_frames and !has_paper_repeats) return .{ 0, 0 };
         const units = self.list.units.items;
         const unit = &units[i];
         const more = self.repeated(i);
-        return .{ more[0] + self.framesIn(unit.parent, column)[0], more[1] + self.framesIn(if (unit.kind == .begin) i else if (unit.kind == .end) units[unit.link].parent else unit.parent, column)[1] };
+        const around = [2]f64{ more[0] + self.framesIn(unit.parent, column)[0], more[1] + self.framesIn(if (unit.kind == .begin) i else if (unit.kind == .end) units[unit.link].parent else unit.parent, column)[1] };
+        // (On paper what is said there once more: `List.paper_repeats`.)
+        return if (has_paper_repeats) .{ around[0] + self.list.headroom(i), around[1] + self.list.footroom(i) } else around;
     }
 
     /// What is no further down than this has nothing of the column above it but what is there in each.
@@ -581,7 +584,7 @@ pub const Runner = struct {
     /// What is in the box that unit `begin` begins goes on to `end`: a box that is not to be parted is as high as that.
     fn holdsWhole(self: *Runner, begin: u32, end: Place) void {
         const units = self.list.units.items;
-        var at = if (self.list.tree.get(units[begin].box).style.avoids_break) begin else units[begin].avoid;
+        var at = if (self.list.avoidsBreak(self.list.tree.get(units[begin].box))) begin else units[begin].avoid;
         while (at != no_unit) : (at = units[at].avoid) if (self.places[at].isIn(end)) {
             self.tallest = @max(self.tallest, end.y - self.places[at].y);
         };
@@ -613,7 +616,7 @@ pub const Runner = struct {
     /// FinishFragmentation, where a box with something in it leaves these out).
     fn frameBelow(self: *const Runner, i: u32) f64 {
         const units = self.list.units.items;
-        return if (units[i].parent + 1 == i) units[i + 1].size() else 0;
+        return if (units[i].kind == .rest and units[i].parent + 1 == i) units[i + 1].size() else 0;
     }
 
     /// What a column lacks whose end float `unit` is moved behind, for its margin: the first thing in it that no break is in, or its own height.
@@ -698,7 +701,7 @@ pub const Runner = struct {
     fn isBelowRows(self: *const Runner, unit: *const Unit) bool {
         const box = self.list.tree.get(unit.box);
         // (One that is not to be parted is as high as it is.)
-        if (box.part() != .table or box.style.avoids_break) return false;
+        if (box.part() != .table or self.list.avoidsBreak(box)) return false;
         return unit.kind == .end or (unit.kind == .frame and unit.appeal == .last_resort);
     }
 
@@ -707,7 +710,7 @@ pub const Runner = struct {
     /// fragmentainer extent"). The text of a float is csswg-drafts issue 9191. (Firefox 162 the same, Safari 27.3 but for a picture; Chrome 160 moves each.)
     fn pastEnd(self: *const Runner, unit: *const Unit, here: Place, height: f64) bool {
         const box = self.list.tree.get(unit.box);
-        if (!box.style.avoids_break and box.replaced == .no) return false;
+        if (!self.list.avoidsBreak(box) and box.replaced == .no) return false;
         const ends = here.y + box.margin[top] + box.height;
         return here.y > tiny and box.margin[bottom] > 0 and ends <= height + tiny and ends + box.margin[bottom] > height + tiny;
     }
@@ -1005,7 +1008,8 @@ const Walk = struct {
     /// The column ends in the distance above `unit`.
     fn leaveColumn(self: *Walk, unit: *const Unit, height: f64) Allocator.Error!void {
         self.y = @min(unit.top, self.y + height - self.at.y);
-        try self.runner.endColumn(self.id, self.i, self.at, self.runner.heightAt(self.at), self.y);
+        const whole = self.runner.heightAt(self.at);
+        try self.runner.endColumn(self.id, self.i, self.at, if (whole == inf) self.at.y + self.runner.framesAround(self.i, self.at.column)[1] else whole, self.y);
         self.out.breaks(self.at, self.start, .perfect, inf);
         self.at = self.runner.behind(self.at, self.i);
         self.fresh = self.i;
@@ -1154,7 +1158,7 @@ const Walk = struct {
             const frames = runner.framesAround(self.i, here.column);
             runner.tallest = @max(runner.tallest, runner.unparted(self.id, unit) + frames[0] + frames[1]);
             // (One that a box across has parted is parted. And what is in it may go on below its own height.)
-            if (unit.kind == .end and box.style.avoids_break and runner.places[unit.link].row == here.row) {
+            if (unit.kind == .end and runner.list.avoidsBreak(box) and runner.places[unit.link].row == here.row) {
                 const begins = runner.places[unit.link];
                 runner.tallest = @max(runner.tallest, runner.highestPiece(begins, end));
                 if (runner.isHigh(unit.link) and runner.ends[unit.link + 1].isIn(begins)) runner.tallest = @max(runner.tallest, runner.ends[unit.link + 1].y - begins.y);
@@ -1177,6 +1181,8 @@ const Walk = struct {
                 const goes_on = unit.kind == .end and runner.goesOn(unit.link, here);
                 const choice: ?Choice = if (goes_on) .{ .unit = self.i, .appeal = .perfect } else self.choose(here, height);
                 if (choice) |own| return self.endColumn(.{ .here = here, .choice = own, .lack = runner.lackOf(self.i, here, height) });
+                // What is higher than a sheet of paper goes on in the next one all the same, as Chrome 160, Firefox 162 and Safari 27.3 print it.
+                if (runner.list.is_paper and (unit.kind == .solid or unit.kind == .line)) end = try runner.part(self.id, self.i, here, size, false);
             }
         }
         // (The column ends with a line that has room for its letters alone.)

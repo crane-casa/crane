@@ -28,6 +28,18 @@ pub const Picture = struct {
 
 /// What is seen of `document` in `area`, a part of its page in the coordinates of its viewport; null where no window shows it, or no renderer draws it.
 pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator) (Allocator.Error || platform.Error)!?Picture {
+    const made = try make(document, .{ .area = area }, allocator) orelse return null;
+    return made[0];
+}
+
+/// What a list is of: a part of the page, or all of it on sheets of paper (page_print.zig), of which more is said than what is seen.
+pub const Asked = union(enum) {
+    area: platform.Rect,
+    paper: struct { sheet: platform.PrintSheet, has_backgrounds: bool },
+};
+
+/// The list, and of paper how many sheets it has and what else is said of them, which the picture keeps.
+pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Allocator.Error || platform.Error)!?struct { Picture, platform.PrintedSheets, dom.print_marks.Marks } {
     if (platform.capabilities.layout == .unsupported) return null;
     if (!isShown(document)) return null;
     const browser = layout_reads.shownDocument(document, .place) orelse return null;
@@ -38,11 +50,17 @@ pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator
     var keep: std.heap.ArenaAllocator = .init(allocator);
     errdefer keep.deinit();
     var picturing: dom.box_paint.Picturing = .{ .keep = keep.allocator(), .drawing_host = &layout_reads.drawing_host, .documentIn = &focus.contentDocumentOf };
+    var marks: dom.print_marks.Marks = .{ .keep = keep.allocator(), .has_backgrounds = false };
+    if (asked == .paper) {
+        marks.has_backgrounds = asked.paper.has_backgrounds;
+        picturing.marks = &marks;
+    }
     source.picturing = &picturing;
     defer source.picturing = null;
     defer picturing.deinit();
     var to: platform.display_list.Builder = .init(allocator);
     defer to.deinit();
+    var printed: platform.PrintedSheets = .{};
     var sizes_known = dom.style.engine.asksForContainers(document);
     while (true) {
         {
@@ -50,7 +68,13 @@ pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator
             defer reader.deinit();
             const scope: ?dom.style.engine.ReadScope = if (platform.currentLayout(browser, id) != 0) reader.open(document) else null;
             defer if (scope) |open| open.close();
-            if (!try platform.displayList(browser, id, area, &to)) return null;
+            switch (asked) {
+                .area => |area| if (!try platform.displayList(browser, id, area, &to)) return null,
+                .paper => |paper| {
+                    printed = try platform.printList(browser, id, paper.sheet, &to);
+                    if (printed.count == 0) return null;
+                },
+            }
         }
         // (The pictures that are drawings are read when the page is known to show them, and then it is written once more. So it is where a style that only a picture asks for, a highlight's, is the first
         // one that asks how large a container is, for the layout says that.)
@@ -61,9 +85,14 @@ pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator
         sizes_known = sizes_known or asks;
         to.deinit();
         to = .init(allocator);
+        marks.headings = .empty;
     }
-    const list = to.finish(.{ .x = @floatCast(area.width), .y = @floatCast(area.height) }) catch return error.OutOfMemory;
-    return .{ .list = list, .keep = keep };
+    const size: platform.Size = switch (asked) {
+        .area => |area| .{ .width = area.width, .height = area.height },
+        .paper => |paper| .{ .width = paper.sheet.width * printed.times, .height = (paper.sheet.height + paper.sheet.gap) * printed.times * @as(f64, @floatFromInt(printed.count)) },
+    };
+    const list = to.finish(.{ .x = @floatCast(size.width), .y = @floatCast(size.height) }) catch return error.OutOfMemory;
+    return .{ .{ .list = list, .keep = keep }, printed, marks };
 }
 
 /// Whether a window shows `document` and a renderer lays it out, which it has done then, with the styles of all its boxes: they have a reader of their own, and those of a picture

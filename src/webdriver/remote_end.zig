@@ -29,6 +29,7 @@ const script = @import("script.zig");
 const input = @import("input.zig");
 const interaction = @import("interaction.zig");
 const state_commands = @import("state_commands.zig");
+const printing = @import("printing.zig");
 const bidi = @import("bidi.zig");
 const bidi_log = @import("bidi_log.zig");
 
@@ -63,6 +64,7 @@ pub const Command = enum {
     minimize_window,
     // 17.1-17.2
     take_screenshot,
+    print_page,
     take_element_screenshot,
     // 12.4.9-12.4.10
     get_computed_role,
@@ -319,6 +321,7 @@ pub const RemoteEnd = struct {
             .set_window_rect => state_commands.window(self, .set_rect, request.parameters, completion),
             .minimize_window => state_commands.window(self, .minimize, .null, completion),
             .take_screenshot => state_commands.screenshot(self, null, completion),
+            .print_page => printing.print(self, request.parameters, completion),
             .take_element_screenshot => {
                 _ = self.currentBrowsingContext() orelse return failWith(completion, no_such_window);
                 state_commands.screenshot(self, switch (self.knownElement(request.id)) {

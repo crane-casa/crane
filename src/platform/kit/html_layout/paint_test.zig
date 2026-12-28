@@ -34,7 +34,7 @@ const Painted = struct {
 
     fn mark(node: LayoutNode, what: *const platform.BoxToPaint, to: *platform.display_list.Builder) !void {
         // (The canvas, a group and an outline are asked for of every box: here they would be a line too many for each.)
-        if (what.part != .box and what.part != .contents) return;
+        if (what.part != .box and what.part != .contents and what.part != .marker) return;
         try to.add(.fill_rect, .{
             .rect = .of(@floatCast(what.box.x), @floatCast(what.box.y), @floatCast(what.box.width), @floatCast(what.box.height)),
             .paint = .of(.hex(@as(u24, @as(u8, @truncate(node.id))) << 16 | @as(u24, if (what.part == .contents) 1 else 0))),
@@ -45,10 +45,17 @@ const Painted = struct {
         });
     }
 
+    fn markerOf(context: ?*anyopaque, node: LayoutNode) callconv(.c) LayoutNode {
+        const tree: *TestTree = @ptrCast(@alignCast(context));
+        for (tree.nodes.items[node.id - 1].children.items) |child| if (tree.nodes.items[child - 1].kind == .marker) return .{ .id = child };
+        return .{ .id = 0 };
+    }
+
     /// The list of the page as it is now, in lines.
     fn lines(self: *Painted) ![]const u8 {
         var source = self.tree.source();
         source.paint = paint;
+        source.markerOf = markerOf;
         self.layout.setSource(source);
         var builder: platform.display_list.Builder = .init(testing.allocator);
         defer builder.deinit();
@@ -128,6 +135,56 @@ test "boxes are painted in the order of CSS 2 Appendix E" {
     const block = try tree.element(body, "div", sized(test_tree.block(), 10, 10));
     const line = try tree.element(body, "span", sized(test_tree.inlineBlock(), 10, 10));
     try p.expectOrder(&.{ under, body, block, float, line, auto, over });
+}
+
+test "nothing is seen of an inline box around a block in it, however high the line of that is (CSS 2 9.2.1.1)" {
+    var p: Painted = try .init();
+    defer p.deinit();
+    const tree = &p.tree;
+    _, const body = try test_tree.page(tree);
+    const span = try tree.element(body, "span", test_tree.inlineBox());
+    _ = try tree.text(span, "X");
+    // Its line is as high as the margins have it: 30 and 10, and less than nothing.
+    for ([_][2]f64{ .{ 20, 10 }, .{ 10, -30 } }) |own| {
+        var style = sized(test_tree.block(), 20, own[0]);
+        style.margin[0] = .fixed(own[1]);
+        _ = try tree.element(span, "div", style);
+        _ = try tree.text(span, "X");
+    }
+    const said = try p.lines();
+    defer testing.allocator.free(said);
+    var buffer: [16]u8 = undefined;
+    try testing.expectEqual(3, std.mem.count(u8, said, try std.fmt.bufPrint(&buffer, "#{x:0>2}0000", .{span})));
+}
+
+test "a marker is painted with the texts, right before those of its item" {
+    var p: Painted = try .init();
+    defer p.deinit();
+    const tree = &p.tree;
+    _, const body = try test_tree.page(tree);
+    var item = test_tree.block();
+    item.display.list_item = true;
+    var beside = sized(item, 20, 20);
+    beside.float = .left;
+    // One in a float first, whose flow is painted between the blocks around it and their lines; the last one has nothing on a line.
+    const Item = struct {
+        box: u64,
+        marker: u64,
+        line: u64 = 0,
+
+        fn of(to: *TestTree, parent: u64, style: LayoutStyle, has_line: bool) !@This() {
+            const box = try to.element(parent, "li", style);
+            const marker = try to.pseudo(box, .marker, "", test_tree.block());
+            return .{ .box = box, .marker = marker, .line = if (has_line) try to.element(box, "span", sized(test_tree.inlineBlock(), 10, 10)) else 0 };
+        }
+    };
+    const first: Item = try .of(tree, body, item, true);
+    const float: Item = try .of(tree, first.box, beside, true);
+    const second: Item = try .of(tree, body, item, true);
+    const last: Item = try .of(tree, body, sized(item, 10, 10), false);
+    const behind = try tree.element(body, "div", sized(test_tree.block(), 10, 10));
+    const over = try tree.element(body, "div", placed(sized(test_tree.block(), 10, 10), 1));
+    try p.expectOrder(&.{ first.box, second.box, last.box, behind, float.box, float.marker, float.line, first.marker, first.line, second.marker, second.line, last.marker, over });
 }
 
 test "a stacking context is a sheet of its own where something in it is mixed with what is under it" {

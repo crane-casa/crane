@@ -64,6 +64,7 @@ const platform = @import("platform");
 const source_mod = @import("source.zig");
 const replaced_mod = @import("replaced.zig");
 const text_metrics = @import("text_metrics.zig");
+const block_layout = @import("block.zig");
 const inline_layout = @import("inline.zig");
 const gaps_mod = @import("gaps.zig");
 const ruby = @import("ruby.zig");
@@ -72,6 +73,8 @@ const first_line = @import("first_line.zig");
 const grid_mod = @import("grid.zig");
 const subgrid_mod = @import("subgrid.zig");
 const columns_mod = @import("columns.zig");
+const sheets_mod = @import("sheets.zig");
+const Sheets = sheets_mod.Sheets;
 const Few = @import("few.zig").Few;
 const date_fields = replaced_mod.date_fields;
 const style_mod = @import("style.zig");
@@ -1090,6 +1093,8 @@ pub const Tree = struct {
     /// there it has no box of its own (CSS 2 9.2.1.1), though its rectangle and
     /// its fragments are as wide as the line.
     line_areas: std.AutoArrayHashMapUnmanaged(Index, platform.Rect) = .empty,
+    /// Which of the fragments of the same box are those lines: nothing of it is seen there, though a script is told of them.
+    block_rows: std.AutoArrayHashMapUnmanaged(Index, []const bool) = .empty,
     /// What a line-clamp container cuts off ("visually suppressed", CSS Overflow 4
     /// 5.3.1): how many of its fragments a text or an inline box still shows, and 0
     /// of any other box, of which nothing is there, nor of what is in it. Each has
@@ -1150,6 +1155,8 @@ pub const Tree = struct {
     said: ?*const std.AutoHashMapUnmanaged(u64, void) = null,
     /// The root element's box; `none` when the document has no box at all.
     root: Index = none,
+    /// Of a layout for paper (sheets.zig): then the root's box is in two of nobody's.
+    sheets: ?*Sheets = null,
     /// The body whose overflow is the viewport's, if one's was when the document was laid
     /// out last (fragments.bodyOfViewport).
     viewport_body: Index = none,
@@ -1245,6 +1252,8 @@ pub const Tree = struct {
         self.rooms.deinit(allocator);
         self.trimmed.deinit(allocator);
         self.line_areas.deinit(allocator);
+        for (self.block_rows.values()) |rows| allocator.free(rows);
+        self.block_rows.deinit(allocator);
         self.suppressed.deinit(allocator);
         self.lefts.deinit(allocator);
         self.tops.deinit(allocator);
@@ -1319,6 +1328,8 @@ pub const Tree = struct {
         self.rooms.clearRetainingCapacity();
         self.trimmed.clearRetainingCapacity();
         self.line_areas.clearRetainingCapacity();
+        for (self.block_rows.values()) |rows| allocator.free(rows);
+        self.block_rows.clearRetainingCapacity();
         self.suppressed.clearRetainingCapacity();
         self.lefts.clearRetainingCapacity();
         self.tops.clearRetainingCapacity();
@@ -1753,7 +1764,7 @@ pub const Tree = struct {
         if (box.replaced == .select or is_list) self.selects -= 1;
         if (is_list) self.list_boxes -= 1;
         if (box.flags.offset) _ = self.offsets.swapRemove(index);
-        if (box.flags.block_line) _ = self.line_areas.swapRemove(index);
+        if (box.flags.block_line) self.dropLineArea(allocator, index);
         if (box.more.contents_shifted) _ = self.content_shifts.swapRemove(index);
         if (box.html_role == .fieldset or box.html_role == .turned) _ = self.legend_rooms.swapRemove(index);
         if (box.kind == .text and self.text_cuts.count() != 0) _ = self.text_cuts.swapRemove(index);
@@ -2242,11 +2253,13 @@ pub const Tree = struct {
         const box = self.get(index);
         switch (box.out_of_flow) {
             .no, .float_left, .float_right, .legend => return box.parent,
-            .fixed, .page => return none,
+            .fixed => return none,
+            // (On paper what the initial containing block holds is on the sheet that it comes to.)
+            .page => return if (self.sheets) |sheets| sheets.page else none,
             .absolute => {
                 var at = box.parent;
                 while (at != none and !self.get(at).holdsPositioned()) at = self.get(at).parent;
-                return at;
+                return if (at != none) at else if (self.sheets) |sheets| sheets.page else none;
             },
             .fixed_held => return self.holderOfFixed(box.parent),
         }
@@ -2473,14 +2486,25 @@ pub const Tree = struct {
         return if (self.get(index).more.contents_shifted) self.content_shifts.get(index) orelse 0 else 0;
     }
 
-    /// `line_areas` of inline box `index`: `area`, or null when it has no
-    /// block's line.
-    pub fn setLineArea(self: *Tree, allocator: Allocator, index: Index, area: ?platform.Rect) Allocator.Error!void {
+    /// `line_areas` and `block_rows` of inline box `index`, which has a block's line.
+    pub fn setLineArea(self: *Tree, allocator: Allocator, index: Index, area: platform.Rect, rows: []const bool) Allocator.Error!void {
+        const own = try allocator.dupe(bool, rows);
+        errdefer allocator.free(own);
+        try self.line_areas.ensureUnusedCapacity(allocator, 1);
+        const entry = try self.block_rows.getOrPut(allocator, index);
+        if (entry.found_existing) allocator.free(entry.value_ptr.*);
+        entry.value_ptr.* = own;
+        self.line_areas.putAssumeCapacity(index, area);
+        self.get(index).flags.block_line = true;
+    }
+
+    /// It has none.
+    pub fn dropLineArea(self: *Tree, allocator: Allocator, index: Index) void {
         const box = self.get(index);
-        if (area) |own| {
-            try self.line_areas.put(allocator, index, own);
-        } else if (box.flags.block_line) _ = self.line_areas.swapRemove(index);
-        box.flags.block_line = area != null;
+        if (!box.flags.block_line) return;
+        box.flags.block_line = false;
+        _ = self.line_areas.swapRemove(index);
+        if (self.block_rows.fetchSwapRemove(index)) |entry| allocator.free(entry.value);
     }
 
     /// `suppressed` of `index`, which is laid out again: nothing of it is, until its
@@ -2781,13 +2805,29 @@ pub const StyleStore = struct {
         /// The font of what is written in it, and how far a box of it goes from its baseline: a line asks for both of each box that is on it. (Not where a font is the page's own: `Tree.fontOf`.)
         font: text_metrics.Font,
         metrics: inline_layout.Metrics,
+        /// What few styles say, and every layout of a block asks.
+        rare: Rare,
+
+        pub const Rare = packed struct(u8) {
+            /// Something in it makes a block a formatting context of its own (block.zig `isApart`).
+            is_apart: bool,
+            /// One of its sizes is `stretch`, or its width is by what is in the box (block.zig `isHeldByContents`).
+            stretches: bool,
+            held_by_contents: bool,
+            _: u5 = 0,
+        };
 
         pub fn of(style: *const LayoutStyle) Shared {
             const font: text_metrics.Font = .of(style);
-            return .{ .style = style.*, .font = font, .metrics = inline_layout.metricsOf(style, font) };
+            return .{
+                .style = style.*,
+                .font = font,
+                .metrics = inline_layout.metricsOf(style, font),
+                .rare = .{ .is_apart = block_layout.isApart(style), .stretches = style_mod.stretches(style), .held_by_contents = block_layout.isHeldByContents(style) },
+            };
         }
 
-        fn around(style: *const LayoutStyle) callconv(hot) *const Shared {
+        pub fn around(style: *const LayoutStyle) callconv(hot) *const Shared {
             return @alignCast(@fieldParentPtr("style", style));
         }
     };
@@ -3288,8 +3328,10 @@ pub const Builder = struct {
             self.tree.root = try self.element(none, child, .element, style);
             break;
         }
-        if (self.tree.root != none) try self.fixup(self.tree.root);
-        if (self.tree.root != none and self.tree.has_first_lines) try first_line.arrange(self);
+        if (self.tree.root == none) return;
+        try self.fixup(self.tree.root);
+        if (self.tree.has_first_lines) try first_line.arrange(self);
+        if (self.tree.sheets != null) try sheets_mod.put(self);
     }
 
     /// `Tree.principal` before there is a box, and what that is by.

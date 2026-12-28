@@ -148,10 +148,12 @@ test "conformance: the bound platform matches every operation" {
     // (6.12: a write to a pipe that a stop can end; GitHub #1872); 294 since
     // compactStore (6.6: a store gives back the room of its log; GitHub #1902);
     // 295 since readTrustAnchorsAhead (6.7: macOS's roots before a handshake
-    // needs them; GitHub #1985); 297 since displayList (6.9: what there is to be
-    // seen of a page; GitHub #717); 298 since textGlyphs (6.9: the letters of a
-    // canvas's text; GitHub #717).
-    try testing.expectEqual(@as(usize, 298), count);
+    // needs them; GitHub #1985); 296 since displayList (6.9: what there is to be
+    // seen of a page; GitHub #717); 297 since textGlyphs (6.9: the letters of a
+    // canvas's text; GitHub #717); 298 since printList (6.9: a page on sheets of
+    // paper; GitHub #717); 300 since openTypeFont and fallbackFont (the letters of
+    // a page's font and of the machine's; GitHub #717).
+    try testing.expectEqual(@as(usize, 300), count);
 }
 
 test "conformance: every operation of the bound platform compiles, whether or not anything calls it" {

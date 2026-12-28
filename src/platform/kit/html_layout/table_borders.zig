@@ -110,7 +110,8 @@ fn addColumns(tree: *const Tree, index: Index, edges: *Edges, tracks: *const Tra
 /// A border between two cells as it is drawn (paint.zig): side `side` of box `box`, `thick`, along the middle of `rect`'s place.
 pub const Strip = struct { box: Index, side: u8, rect: platform.Rect };
 
-/// The borders of table `index`, whose borders collapse, each once: from `places`, the border boxes of its cells, which meet in the middle of them. In `scratch`.
+/// The borders of table `index`, whose borders collapse, each once: from `places`, the border boxes of its cells, which meet in the middle of them, and of a table in several columns or on several
+/// sheets of paper the pieces of its rows, each of which is closed where it ends. In `scratch`.
 ///
 /// Whose a border is: the widest one's, of two that are as wide the one's whose style is the first of "double, solid, dashed, dotted, ridge, outset, groove, inset" (`places.ranksOf`), and of two of
 /// one style the one's that comes first of a cell, a row, a group of them, a column, a group of these and the table (3.7.1.2).
@@ -156,33 +157,76 @@ pub fn strips(tree: *Tree, allocator: Allocator, scratch: Allocator, index: Inde
     try edges.of(index, places);
     edges.add(.{ .row = 0, .column = 0, .rows = grid.rows.len, .columns = across }, tree.nodeStyle(index));
 
+    if (tree.piecesOf(index) != null) return inPieces(scratch, &grid, &edges, &tracks, xs, places);
     var out: std.ArrayList(Strip) = .empty;
     for (0..grid.rows.len) |row| for (0..across + 1) |column| {
         const wide = Edges.seen(edges.before(row, column).*);
         const owner = edges.owners.?[1][row * (across + 1) + column];
-        if (wide <= 0 or owner.box == box_tree.none or std.math.isNan(xs[column]) or std.math.isNan(ys[row]) or std.math.isNan(ys[row + 1])) continue;
+        // (A row that is moved may be above the one before it: nothing is between the two.)
+        if (wide <= 0 or owner.box == box_tree.none or std.math.isNan(xs[column]) or !(ys[row + 1] > ys[row])) continue;
         try out.append(scratch, .{ .box = owner.box, .side = owner.side, .rect = .{ .x = xs[column] - wide / 2, .y = ys[row], .width = wide, .height = ys[row + 1] - ys[row] } });
     };
     for (0..grid.rows.len + 1) |row| for (0..across) |column| {
         const high = Edges.seen(edges.above(row, column).*);
         const owner = edges.owners.?[0][row * across + column];
         if (high <= 0 or owner.box == box_tree.none or std.math.isNan(ys[row]) or std.math.isNan(xs[column])) continue;
-        // (Columns that no cell begins behind are one here. APPROXIMATION: what a `col` among them says of its own is not seen.)
-        var next = column + 1;
-        while (next < across and std.math.isNan(xs[next])) next += 1;
-        if (std.math.isNan(xs[next])) continue;
-        // Up to the outer edge of the borders that it meets, so that no corner is left out.
-        var ends: [2]f64 = undefined;
-        for (&ends, [2]usize{ column, next }) |*end, at| {
-            var most: f64 = 0;
-            if (row != 0) most = @max(most, Edges.seen(edges.before(row - 1, at).*));
-            if (row != grid.rows.len) most = @max(most, Edges.seen(edges.before(row, at).*));
-            end.* = most / 2;
-        }
-        const from = @min(xs[column], xs[next]) - if (edges.rtl) ends[1] else ends[0];
-        const until = @max(xs[column], xs[next]) + if (edges.rtl) ends[0] else ends[1];
+        const from, const until = reach(&edges, xs, row, column, grid.rows.len) orelse continue;
         try out.append(scratch, .{ .box = owner.box, .side = owner.side, .rect = .{ .x = from, .y = ys[row] - high / 2, .width = until - from, .height = high } });
     };
+    return out.items;
+}
+
+/// From where to where the border goes that is above row `row` in `column`: up to the outer edge of those that it meets, so that no corner is left out. Null: the grid ends there.
+fn reach(edges: *const Edges, xs: []const f64, row: usize, column: usize, rows: usize) ?[2]f64 {
+    // (Columns that no cell begins behind are one here. APPROXIMATION: what a `col` among them says of its own is not seen.)
+    var next = column + 1;
+    while (next < xs.len - 1 and std.math.isNan(xs[next])) next += 1;
+    if (std.math.isNan(xs[next])) return null;
+    var ends: [2]f64 = undefined;
+    for (&ends, [2]usize{ column, next }) |*end, at| {
+        var most: f64 = 0;
+        if (row != 0) most = @max(most, Edges.seen(edges.before(row - 1, at).*));
+        if (row != rows) most = @max(most, Edges.seen(edges.before(row, at).*));
+        end.* = most / 2;
+    }
+    return .{ @min(xs[column], xs[next]) - if (edges.rtl) ends[1] else ends[0], @max(xs[column], xs[next]) + if (edges.rtl) ends[0] else ends[1] };
+}
+
+/// `strips` of a table in pieces. A border between two rows that are not one below the other is there twice, at the end of the one and above the other.
+noinline fn inPieces(scratch: Allocator, grid: *const table.Grid, edges: *const Edges, tracks: *const Tracks, xs: []f64, places: anytype) Allocator.Error![]const Strip {
+    var out: std.ArrayList(Strip) = .empty;
+    const rows = try scratch.alloc([]const platform.Rect, grid.rows.len);
+    for (rows, grid.rows) |*own, *row| own.* = if (row.box == box_tree.none) &.{} else try places.pieces(row.box);
+    const across = tracks.count;
+    // From the left of the row, which may be in another column than the one above it.
+    @memset(xs, std.math.nan(f64));
+    for (grid.rows, rows, 0..) |*row, own, at| if (own.len != 0) for (grid.cells[row.first..][0..row.count]) |*cell| {
+        const area = tracks.under(cell, at);
+        const all = try places.pieces(cell.box);
+        if (all.len == 0) continue;
+        const from = all[0].x - own[0].x;
+        const begins, const ends = if (edges.rtl) .{ from + all[0].width, from } else .{ from, from + all[0].width };
+        xs[area.column] = begins;
+        xs[@min(across, area.column + area.columns)] = ends;
+    };
+    for (rows, 0..) |own, row| for (own) |*piece| for (0..across + 1) |column| {
+        const wide = Edges.seen(edges.before(row, column).*);
+        const owner = edges.owners.?[1][row * (across + 1) + column];
+        if (wide <= 0 or owner.box == box_tree.none or std.math.isNan(xs[column])) continue;
+        try out.append(scratch, .{ .box = owner.box, .side = owner.side, .rect = .{ .x = piece.x + xs[column] - wide / 2, .y = piece.y, .width = wide, .height = piece.height } });
+    };
+    for (0..rows.len + 1) |row| {
+        const above: ?platform.Rect = if (row == 0 or rows[row - 1].len == 0) null else rows[row - 1][rows[row - 1].len - 1];
+        const below: ?platform.Rect = if (row == rows.len or rows[row].len == 0) null else rows[row][0];
+        const is_one = if (above) |one| if (below) |other| @abs(one.x - other.x) < 0.01 and @abs(one.y + one.height - other.y) < 0.01 else false else false;
+        for ([_]?platform.Rect{ if (is_one) null else above, below }, 0..) |found, side| if (found) |piece| for (0..across) |column| {
+            const high = Edges.seen(edges.above(row, column).*);
+            const owner = edges.owners.?[0][row * across + column];
+            if (high <= 0 or owner.box == box_tree.none or std.math.isNan(xs[column])) continue;
+            const from, const until = reach(edges, xs, row, column, rows.len) orelse continue;
+            try out.append(scratch, .{ .box = owner.box, .side = owner.side, .rect = .{ .x = piece.x + from, .y = piece.y + (if (side == 0) piece.height else 0) - high / 2, .width = until - from, .height = high } });
+        };
+    }
     return out.items;
 }
 

@@ -165,6 +165,12 @@ pub fn displayList(browser: *BrowserPlatform, document: LayoutNode, canvas: plat
     _ = to;
     return false;
 }
+
+pub fn printList(browser: *BrowserPlatform, document: LayoutNode, sheet: platform.PrintSheet, to: *platform.display_list.Builder) Error!platform.PrintedSheets {
+    _ = .{ browser, document, sheet, to };
+    return .{};
+}
+
 pub fn textBoxes(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: std.mem.Allocator) Error![]platform.TextBox {
     _ = .{ browser, document, node };
     return allocator.alloc(platform.TextBox, 0);

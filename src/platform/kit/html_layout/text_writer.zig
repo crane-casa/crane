@@ -46,6 +46,8 @@ pub const Writer = struct {
     /// Of one line that goes on under some letters, and of one letter.
     gaps: std.ArrayList([2]f64) = .empty,
     outline: glyphs.Outline = .{},
+    /// How many spaces were in the text that was written last, which had nothing else, and on which baseline (`placeLetters`).
+    between: struct { u16, f64 } = .{ 0, 0 },
     /// Of the page's fonts that have letters on lines that go down: those that stand there in the place of others.
     standing: std.AutoArrayHashMapUnmanaged(*const Font, glyphs.Substitutes) = .empty,
     /// How the lines lie on the page whose letters are written now, for who turns the list with them (paint.zig `alongLines`): from left to right, or down or up it.
@@ -162,6 +164,7 @@ pub const Writer = struct {
                 here.line = letter.line;
                 // (It is no character of the text.)
                 here.shown = "";
+                here.spaces, here.spaces_behind = .{ 0, 0 };
                 try run.addPlaced(&here, .{ .x = letter.along + (own - wide) / 2, .y = letter.level + down });
             }
         }
@@ -204,6 +207,9 @@ pub const Writer = struct {
         is_upright: bool = false,
         /// Which colours it has, where its font has palettes; null: those of the first one.
         palette: ?*const platform.LayoutPalette = null,
+        /// How many spaces are before it in the text, and behind the last one: nobody draws those, but who copies the text wants them.
+        spaces: u16 = 0,
+        spaces_behind: u16 = 0,
     };
 
     /// What `look` says of the colours of a font of the page's.
@@ -262,12 +268,21 @@ pub const Writer = struct {
         while (true) {
             const letter = text.next();
             if (letter == null or letter.?.begins_line) {
+                const count = all.items.len;
                 try self.placeRow(row.items, line, font, style, look, &all);
+                if (all.items.len != count) all.items[all.items.len - 1].spaces_behind = text.last_spaces;
                 row.clearRetainingCapacity();
                 line = text.line;
             }
-            try row.append(self.scratch, letter orelse return all.items);
+            try row.append(self.scratch, letter orelse break);
         }
+        // A text may be spaces and nothing else, between two boxes on a line: they are before what stands there next.
+        const between, const down = self.between;
+        self.between[0] = 0;
+        if (all.items.len == 0) {
+            if (text.last_spaces != 0) self.between = .{ text.last_spaces, text.lines[text.lines.len - 1].top + text.lines[text.lines.len - 1].baseline };
+        } else if (between != 0 and @abs(all.items[0].level - down) < 0.5) all.items[0].spaces +|= between;
+        return all.items;
     }
 
     /// The letter that `font` has in the place of `glyph` on a line that goes down.
@@ -288,6 +303,8 @@ pub const Writer = struct {
         // That letter among `all`.
         var under: ?usize = null;
         const middle: ?Middle = .of(font, style);
+        // Of other spaces than U+0020, which no font has a letter for.
+        var blanks: u16 = 0;
         // Where the last letter ends, where it is joined to the next one.
         var joined_at: ?f64 = null;
         var i: usize = 0;
@@ -304,7 +321,7 @@ pub const Writer = struct {
                 size *= capitals.scale;
             };
             if (owner == .installed and owner.installed.square) {
-                try all.append(self.scratch, .{ .font = null, .size = font.size, .x = first.x, .y = first.y, .character = first.character, .shown = first.shown, .line = line, .along = first.x, .level = first.y });
+                try all.append(self.scratch, .{ .font = null, .size = font.size, .x = first.x, .y = first.y, .character = first.character, .shown = first.shown, .line = line, .along = first.x, .level = first.y, .spaces = first.spaces });
                 if (middle) |own| own.turn(&all.items[all.items.len - 1]);
                 continue;
             }
@@ -321,7 +338,10 @@ pub const Writer = struct {
                 joined_at = null;
                 continue;
             };
-            const its, var glyph = try self.glyphOf(owner, style, look, character) orelse continue;
+            const its, var glyph = try self.glyphOf(owner, style, look, character) orelse {
+                if (character == 0xA0 or character >= 0x2000 and character <= 0x200A or character == 0x3000) blanks +|= first.spaces +| 1;
+                continue;
+            };
             var x = first.x;
             var shown = first.shown;
             if (glyphs.joining.isJoining(character) and !glyphs.joining.isTransparent(character) and font.face.how != .upright) if (try self.shapeOf(its.font, row, i - 1, glyph)) |shape| {
@@ -354,8 +374,9 @@ pub const Writer = struct {
                 i += joined.count - 1;
             };
             const scale: f64 = if (owner == .page) owner.page.scale else 1;
-            var placed: Placed = .{ .font = its.font, .drawing = its.drawing, .id = glyph, .size = size * scale, .x = x, .y = first.y, .character = first.character, .shown = shown, .line = line, .along = x, .level = first.y };
+            var placed: Placed = .{ .font = its.font, .drawing = its.drawing, .id = glyph, .size = size * scale, .x = x, .y = first.y, .character = first.character, .shown = shown, .line = line, .along = x, .level = first.y, .spaces = first.spaces +| blanks };
             if (owner == .page and its.font.file.has_colours) placed.palette = paletteOf(look, owner.page);
+            blanks = 0;
             if (middle) |own| if (is_upright) own.stand(&placed, its.font.file.advanceOf(glyph) * placed.size, font.advance(first.character)) else own.turn(&placed);
             const is_mark = stands != .no or page_text.Drawn.isMark(first.character);
             const follows = is_mark and all.items.len != 0 and i > 1 and row[i - 2].shown.ptr + row[i - 2].shown.len == first.shown.ptr;
@@ -1209,9 +1230,11 @@ pub const Writer = struct {
             self.line = letter.line;
             self.is_upright = letter.is_upright;
             var own = glyph;
+            try self.text.appendNTimes(self.writer.scratch, ' ', letter.spaces);
             own.text = @intCast(self.text.items.len);
             try self.letters.append(self.writer.scratch, own);
             try self.text.appendSlice(self.writer.scratch, letter.shown);
+            try self.text.appendNTimes(self.writer.scratch, ' ', letter.spaces_behind);
         }
 
         fn end(self: *Run) Error!void {
@@ -1303,7 +1326,7 @@ test "the letters of a canvas's text stand where its measure has them, filled or
     const places = dl.some(made.list.tables.glyph_places, runs[0].glyphs);
     for ([_]f32{ 0, 1366 - 152 + 10, 2 * 1366 - 152 + 20 + 2 * (569 + 110) }, places) |x, place| try std.testing.expectEqual(dl.Point{ .x = x }, place);
     try std.testing.expectEqual(@import("letters.zig").ink(&style, "AV  g").width, places[2].x + 1139 + 10);
-    try std.testing.expectEqualStrings("AVg", made.list.textOf(runs[0].text));
+    try std.testing.expectEqualStrings("AV  g", made.list.textOf(runs[0].text));
     try std.testing.expectEqual([2]f32{ 0, 3 }, [2]f32{ runs[0].outline, runs[1].outline });
     for (runs) |*run| try std.testing.expectEqual(red, run.paint);
 }

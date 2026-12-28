@@ -4063,8 +4063,8 @@ const Fuzz = struct {
             // is in a page is seldom so.)
             if (r.boolean()) s.line_clamp = 0;
         }
-        if (r.uintLessThan(u8, 8) == 0) s.break_before = r.enumValue(LayoutStyle.ColumnBreak);
-        if (r.uintLessThan(u8, 8) == 0) s.break_after = r.enumValue(LayoutStyle.ColumnBreak);
+        if (r.uintLessThan(u8, 8) == 0) s.break_before = columnBreak(r);
+        if (r.uintLessThan(u8, 8) == 0) s.break_after = columnBreak(r);
         s.avoids_break = r.uintLessThan(u8, 6) == 0;
         s.column_span = r.uintLessThan(u8, 8) == 0;
         if (r.uintLessThan(u8, 3) == 0) s.orphans = 1 + r.uintLessThan(u16, 4);
@@ -4089,8 +4089,8 @@ const Fuzz = struct {
             2 => s.column_gap = self.amount(20),
             3 => s.column_fill_auto = !s.column_fill_auto,
             4, 5 => s.column_span = !s.column_span,
-            6 => s.break_before = r.enumValue(LayoutStyle.ColumnBreak),
-            7 => s.break_after = r.enumValue(LayoutStyle.ColumnBreak),
+            6 => s.break_before = columnBreak(r),
+            7 => s.break_after = columnBreak(r),
             8 => s.avoids_break = !s.avoids_break,
             9 => if (r.boolean()) {
                 s.orphans = 1 + r.uintLessThan(u16, 4);
@@ -4849,6 +4849,78 @@ const Fuzz = struct {
     }
 };
 
+/// (Those that there were before the breaks of pages: the pages of the rounds that once differed are made by these.)
+fn columnBreak(r: std.Random) LayoutStyle.ColumnBreak {
+    return switch (r.enumValue(enum { auto, avoid, always })) {
+        inline else => |own| @field(LayoutStyle.ColumnBreak, @tagName(own)),
+    };
+}
+
+/// What is seen of a random page, as it is and on paper: the list is a good one each time, whatever its source leaves open, and nothing of a layout for paper is left in the page's own, which
+/// `Fixture.expectWhole` compares next.
+const Painting = struct {
+    fn paint(_: ?*anyopaque, node: platform.LayoutNode, what: *const platform.BoxToPaint, to: *platform.display_list.Builder) callconv(.c) i32 {
+        return write(node, what, to) catch -1;
+    }
+
+    fn write(node: platform.LayoutNode, what: *const platform.BoxToPaint, to: *platform.display_list.Builder) !i32 {
+        // A layout's numbers are any that a page can say, but no box is nowhere.
+        for ([_]platform.Rect{ what.box, what.whole }) |rect| for ([_]f64{ rect.x, rect.y, rect.width, rect.height }) |n| if (!std.math.isFinite(n)) return isWrong(node, what);
+        // (What adding up lengths may be off by is less than nothing too.)
+        if (what.box.width < -0.001 or what.box.height < -0.001) return isWrong(node, what);
+        const box: platform.display_list.Rect = .of(number(what.box.x), number(what.box.y), @max(0, number(what.box.width)), @max(0, number(what.box.height)));
+        switch (what.part) {
+            .group => {
+                const opened: i32 = @intCast(node.id % 3);
+                for (0..@intCast(opened)) |_| try to.add(.layer, .{ .bounds = box, .opacity = 0.5 });
+                return opened;
+            },
+            .group_end => {},
+            .has_outline => return @intFromBool(node.id % 5 == 0),
+            .link => try to.add(.link, .{ .rect = box, .target = try to.textOf("#x") }),
+            else => try to.add(.fill_rect, .{ .rect = box, .paint = .of(.black) }),
+        }
+        return 0;
+    }
+
+    fn isWrong(node: platform.LayoutNode, what: *const platform.BoxToPaint) error{WrongBox} {
+        std.debug.print("node {d} has a box {t} that is none: {any} of {any}\n", .{ node.id, what.part, what.box, what.whole });
+        return error.WrongBox;
+    }
+
+    fn number(n: f64) f32 {
+        return @floatCast(std.math.clamp(n, -1e9, 1e9));
+    }
+
+    fn check(f: *Fixture, r: std.Random) !void {
+        f.layout.source.?.paint = paint;
+        {
+            var to: platform.display_list.Builder = .init(testing.allocator);
+            defer to.deinit();
+            try testing.expect(try f.layout.displayList(TestTree.document, .{ .width = 800, .height = 600 }, &to));
+            var list = try to.finish(.{ .x = 800, .y = 600 });
+            defer list.deinit();
+            try platform.display_list.check(&list.list);
+        }
+        var to: platform.display_list.Builder = .init(testing.allocator);
+        defer to.deinit();
+        const sheet: platform.PrintSheet = .{ .width = @floatFromInt(1 + r.uintLessThan(u32, 900)), .height = @floatFromInt(1 + r.uintLessThan(u32, if (r.boolean()) 1200 else 60)), .gap = @floatFromInt(r.uintLessThan(u32, 60)), .most = if (r.boolean()) 2 else 1 };
+        errdefer std.debug.print("on sheets of {d} by {d}, {d} apart\n", .{ sheet.width, sheet.height, sheet.gap });
+        const made = try f.layout.printList(TestTree.document, sheet, &to);
+        try testing.expect(made.count != 0 and made.times >= 1 and made.times <= sheet.most);
+        var list = try to.finish(.{ .x = 1, .y = 1 });
+        defer list.deinit();
+        try platform.display_list.check(&list.list);
+    }
+};
+
+test "fuzz: random pages of each kind are painted, on a screen and on paper (GitHub #717)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x717);
+    for ([_]u8{ 4, 9, 12, 13, 17, 18, 19, 23, 24, 25, 29, 31, 33, 34, 37, 44, 45, 47, 50, 51, 52, 53 }) |version| {
+        for (0..3) |n| try fuzzRoundWith(prng.random().int(u64), version, .{ .paints = true, .marks = n % 2 == 0, .changes = 3 });
+    }
+}
+
 /// One fuzz round from `seed`: a random tree, then 30 times one to three
 /// random reported mutations and a read, each compared with a whole layout.
 fn fuzzRound(seed: u64, version: u8) !void {
@@ -4874,6 +4946,8 @@ const Model = struct {
     lines: bool = false,
     /// Where the round adds what its layout was told of.
     held_back: ?*usize = null,
+    /// It is painted after each read (`Painting`).
+    paints: bool = false,
 };
 
 fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
@@ -4919,6 +4993,11 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
         }
         f.expectWhole() catch |err| {
             std.debug.print("fuzz round seed 0x{x}, version {d}{s}{s}{s}{s}, at most {d} changes between two reads\n", .{ seed, version, if (inserted_style and version < 4) " (an inserted element restyled)" else "", if (model.marks) ", told as Crane tells" else "", if (model.subgrids) ", with subgrids" else "", if (model.lines) ", with lines beside floats" else "", model.changes });
+            return err;
+        };
+        if (model.paints) Painting.check(&f, rand) catch |err| {
+            f.dump(1, 0);
+            std.debug.print("painted in fuzz round seed 0x{x}, version {d}\n", .{ seed, version });
             return err;
         };
     }

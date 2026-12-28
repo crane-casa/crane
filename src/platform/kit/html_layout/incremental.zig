@@ -2445,6 +2445,8 @@ const Pass = struct {
     /// around (block.establishesBfc).
     fn markBodies(self: *Pass) Error!void {
         const tree = self.tree;
+        // (The page was laid out with nothing in it in the round before: its root element has no box.)
+        if (tree.root == none) return;
         // How the lines of the page run may be by another body now.
         const first = firstBody(tree, tree.root);
         const node = if (first == none) 0 else tree.get(first).node.id;

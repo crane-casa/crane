@@ -13122,6 +13122,15 @@ pub fn visitFeatureValues(document: *runtime.Instance, context: *anyopaque, visi
     };
 }
 
+/// `visit(context, rule)` for each @page rule of the document's sheets that holds, in their order. (APPROXIMATION: none of a shadow tree.)
+pub fn visitPageRules(document: *runtime.Instance, context: anytype, comptime visit: fn (context: @TypeOf(context), rule: *style_rules.Rule) Error!void) Error!void {
+    const engine = hooks.engineOf(document) orelse return;
+    const active = try engine.ensureActive(document);
+    for (active.sheets.items) |sheet| for (sheet.contents.page_rules.items) |entry| {
+        if (sheet.contents.conditionHolds(entry.condition, &active.media)) try visit(context, entry.rule);
+    };
+}
+
 /// What `visitFontRules` visits is the same for as long as this is: every build of the active sheets, which are built here if
 /// they are not, moves it after which they may be others (`StyleEngine.faceRulesEpoch`).
 pub fn fontRulesVersion(document: *runtime.Instance) Error!u64 {
