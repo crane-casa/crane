@@ -243,7 +243,6 @@ const Pass = struct {
             },
             .text, .tree, .attribute, .adopted => self.is_another = true,
         }
-        if (self.leavesNone()) if (self.tree.of(report.node)) |boxed| if (!try self.stands(boxed)) return;
         if (self.tree.hasArranged()) {
             // (What has no box may be a part of a ruby all the same: one that is hidden, or a container whose parts stand in columns.)
             var node = report.node;
@@ -252,6 +251,7 @@ const Pass = struct {
                 break;
             };
         }
+        if (self.leavesNone()) if (self.tree.of(report.node)) |boxed| if (!try self.stands(boxed)) return;
         switch (report.reason) {
             .text => try self.textChanged(report.node),
             .tree => try self.childrenChanged(report.node),
