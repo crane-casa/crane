@@ -146,6 +146,10 @@ pub const Face = struct {
         out.base = base;
         out.how = how;
         out.kerning = &.{};
+        // (Small capitals that the font has itself stand as it has them beside one another.)
+        if (how.capitals() != .as_written) if (base.page) |page| if (page.hasSmallCapitals('a')) {
+            out.kerning = base.kerning;
+        };
         for (&out.advances, 0x20..) |*own, character| own.* = unitsShown(base, how, @intCast(character));
         for (&out.letters, 0..) |*own, byte| if (own.* != 0) {
             own.* = out.advances[byte - 0x20];

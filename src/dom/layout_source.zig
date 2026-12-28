@@ -2544,6 +2544,7 @@ fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Natur
         break :shown naturalSizeOf(resolved);
     };
     const zoom = if (resolved.pseudo == .none) @import("zoom.zig").used(resolved.node) else 1;
+    if (zoom != 1 and !size.has_width) size = sizeOfCanvas(resolved.node) orelse size;
     size.width *= @floatCast(zoom);
     size.height *= @floatCast(zoom);
     return size;
@@ -2557,16 +2558,21 @@ fn numberOf(allocator: std.mem.Allocator, comptime longhand: Longhand, value: cs
     return @truncate(std.hash.Wyhash.hash(0, said.items) | 1);
 }
 
+/// How large the bitmap of a canvas is, which is left to its attributes where nothing makes another size of that; null for any other element.
+fn sizeOfCanvas(element: *Instance) ?platform.NaturalSize {
+    if (!(element_data.of(element) orelse return null).name.is(.html, "canvas")) return null;
+    return switch (image_sources.canvasUsability(element)) {
+        .good => |bitmap| .{ .has_width = true, .has_height = true, .width = @floatFromInt(bitmap.width), .height = @floatFromInt(bitmap.height) },
+        else => null,
+    };
+}
+
 /// CSS Images 5 3.1, `object-view-box`: "For all purposes, the element is now treated as having natural sizes equal to the view box's width and height", if it has both of its own.
 fn partSeen(element: *Instance, computed: *const ComputedStyle, size: platform.NaturalSize) platform.NaturalSize {
     comptime checkRead(.object_view_box);
     if (computed.get(.object_view_box) != .shape) return size;
     var whole = size;
-    // (The size of a canvas is left to its attributes where they say it.)
-    if (!whole.has_width) if (element_data.of(element)) |data| if (data.name.is(.html, "canvas")) switch (image_sources.canvasUsability(element)) {
-        .good => |bitmap| whole = .{ .has_width = true, .has_height = true, .width = @floatFromInt(bitmap.width), .height = @floatFromInt(bitmap.height) },
-        else => {},
-    };
+    if (!whole.has_width) whole = sizeOfCanvas(element) orelse return size;
     if (!whole.has_width or !whole.has_height) return size;
     const part = viewOf(element, computed, whole.width, whole.height) orelse return size;
     return .{ .has_width = true, .has_height = true, .width = part.width, .height = part.height, .ratio = part.width / part.height };
