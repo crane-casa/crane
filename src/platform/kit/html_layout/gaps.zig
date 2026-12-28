@@ -184,9 +184,9 @@ pub const Finder = struct {
                 if (from.y >= self.heightOf(from.piece) and from.piece + 1 < self.pieces.len) from = .{ .piece = from.piece + 1, .y = 0 };
                 var end: Spot = .{ .piece = from.piece, .y = from.y + row[1] - row[0] };
                 while (end.piece + 1 < self.pieces.len and end.y > self.heightOf(end.piece)) {
-            end.y -= self.heightOf(end.piece);
-            end.piece += 1;
-        }
+                    end.y -= self.heightOf(end.piece);
+                    end.piece += 1;
+                }
                 break :unknown .{ .from = from, .to = end };
             };
         }

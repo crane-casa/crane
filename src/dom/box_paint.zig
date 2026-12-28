@@ -364,7 +364,7 @@ pub const Asked = struct {
 ///
 /// A box that is zoomed is painted as if it were not, under a scale; what stays open is under the one that takes that back, for what comes in it is in px of the page.
 pub fn paint(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
-    if (asked.zoom == 1 or asked.what.part == .has_outline) return paintBox(asked, style);
+    if (asked.zoom == 1 or asked.what.part == .has_outline or asked.what.part == .look) return paintBox(asked, style);
     const by = 1 / asked.zoom;
     var what = asked.what.*;
     for ([_]*platform.Rect{ &what.box, &what.whole, &what.viewport, &what.scrolled, &what.gap }) |rect| rect.* = .{ .x = rect.x * by, .y = rect.y * by, .width = rect.width * by, .height = rect.height * by };
@@ -406,6 +406,11 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
         },
         .outline => try it.outline(),
         .has_outline => return @intFromBool(style.keyword(.outline_style) != .none),
+        .look => {
+            const Part = platform.BoxToPaint.Part;
+            const has_background = box_picture.color.used(style, .background_color).alpha > 0 or style.get(.background_image) != .keyword;
+            return @intCast(@as(i32, if (has_background) Part.background else 0) | @as(i32, if (style.keyword(.empty_cells) == .hide) Part.hides else 0));
+        },
         .contents => if (control) |kind| try control_paint.contents(&it, asked.node, kind) else try contents(asked, style),
         .marker => try besideItem(asked, &it),
         .edge => try it.side(asked.what.side),

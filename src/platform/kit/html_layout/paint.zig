@@ -554,6 +554,13 @@ pub const Painter = struct {
                 own.height = @max(0, own.height - down);
                 place = lines.rect(own);
             }
+            if (part == .box and box.part() != .none) {
+                if (box.part() == .cell and try self.hidesEmpty(index)) return;
+                if (try self.behindCells(index, place)) {
+                    try self.cutOut(index, try self.ask(index, part, place, .{ .whole = place }));
+                    return self.to.pop();
+                }
+            }
             return self.cutOut(index, try self.ask(index, part, place, .{ .whole = place, .gap = gap }));
         }
         // As the box's space has them, where lines run from left to right.
@@ -605,6 +612,72 @@ pub const Painter = struct {
             } else if (i == on_first.count) self.reader.onLine(null);
             try self.cutOut(index, try self.ask(index, part, space.rect(piece), .{ .whole = space.rect(if (box.style.frames_each_piece) piece else whole), .begins = box.style.frames_each_piece or i == sides[@intFromBool(goes_back)], .ends = box.style.frames_each_piece or i == sides[@intFromBool(!goes_back)], .on_lines = on_lines != space.crosses }));
         }
+    }
+
+    /// Whether cell `index` has nothing in it, and shows nothing for that: "no borders or backgrounds are drawn around/behind empty cells" (CSS 2 17.6.1.1), whose borders do not collapse.
+    fn hidesEmpty(self: *Painter, index: Index) Error!bool {
+        const tree = self.tree;
+        var it = tree.children(tree.insideOf(index));
+        while (it.next()) |child| {
+            const box = tree.get(child);
+            if (box.out_of_flow.isPositioned() or box.kind == .text and tree.shownFragments(child).len == 0) continue;
+            return false;
+        }
+        const table = tree.tableOf(index) orelse return false;
+        if (tree.collapsing.contains(table)) return false;
+        const nowhere: Rect = .{};
+        return try self.ask(index, .look, nowhere, .{ .whole = nowhere }) & @as(u32, platform.BoxToPaint.Part.hides) != 0;
+    }
+
+    /// A background of a row, a column or a group of them, which is at `place`, is seen behind its cells, and not between them (CSS 2 17.5.1: "the background of the table shows through" there): the
+    /// clip is opened. False for a box that has none, and for any other.
+    fn behindCells(self: *Painter, index: Index, place: Rect) Error!bool {
+        const tree = self.tree;
+        const part = tree.get(index).part();
+        const of_columns = part == .column or part == .column_group;
+        if (part != .row and part != .row_group and !of_columns) return false;
+        const nowhere: Rect = .{};
+        if (try self.ask(index, .look, nowhere, .{ .whole = nowhere }) & @as(u32, platform.BoxToPaint.Part.background) == 0) return false;
+        const within = if (of_columns) tree.tableOf(index) orelse return false else index;
+        // As the table's lines have them.
+        const space = self.linesIn(within);
+        const own = seenFrom(space, place);
+        var cells: std.ArrayList(Rect) = .empty;
+        var at = tree.get(within).first_child;
+        while (at != box_tree.none) {
+            const box = tree.get(at);
+            switch (box.part()) {
+                .row, .row_group => if (box.first_child != box_tree.none) {
+                    at = box.first_child;
+                    continue;
+                },
+                .cell => {
+                    const cell = try self.placeOf(at);
+                    const its = seenFrom(space, cell);
+                    // (A cell is of the columns that it begins in.)
+                    const begins = if (tree.get(within).style.direction == .rtl) its.x + its.width - 0.5 else its.x + 0.5;
+                    if ((!of_columns or begins > own.x and begins < own.x + own.width) and !try self.hidesEmpty(at)) try cells.append(self.scratch(), cell);
+                },
+                else => {},
+            }
+            while (at != within and tree.get(at).next_sibling == box_tree.none) at = tree.get(at).parent;
+            at = if (at == within) box_tree.none else tree.get(at).next_sibling;
+        }
+        if (cells.items.len == 0) {
+            try self.to.add(.clip_rect, .{ .shape = .{ .rect = .{ .x = 0, .y = 0, .width = 0, .height = 0 } } });
+            return true;
+        }
+        try self.to.beginPath();
+        for (cells.items) |cell| {
+            // (On whole pixels, where the sides of the cells are.)
+            const left, const top = .{ number(@round(cell.x)), number(@round(cell.y)) };
+            const right, const bottom = .{ number(@round(cell.x + cell.width)), number(@round(cell.y + cell.height)) };
+            try self.to.moveTo(left, top);
+            for ([_][2]f32{ .{ right, top }, .{ right, bottom }, .{ left, bottom } }) |corner| try self.to.lineTo(corner[0], corner[1]);
+            try self.to.close();
+        }
+        try self.to.add(.clip_path, .{ .path = try self.to.endPath() });
+        return true;
     }
 
     /// Which of an inline box's pieces has its left side, and which its right one: "the left edge of the leftmost box on the first line" that it is on, and the right one of the rightmost on its last line, or the

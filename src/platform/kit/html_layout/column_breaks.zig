@@ -1202,7 +1202,8 @@ const Walk = struct {
     fn putBelow(self: *Walk, unit: *const Unit, height: f64) Allocator.Error!void {
         const runner = self.runner;
         var here = self.at;
-        const low = runner.lows[unit.parent];
+        // (Those that the box holds, or the ones that its last line is cleared of: column_units.zig `putBox`.)
+        const low = if (runner.list.units.items[unit.parent].fills) runner.lows[unit.parent] else runner.belowFloats(unit.top, here) orelse here;
         while (low.row == here.row and here.column < low.column) : (here = runner.behind(here, self.i)) {
             try runner.endColumn(self.id, self.i, here, height + runner.framesAround(self.i, here.column)[1], unit.top);
             self.out.breaks(here, self.start, .perfect, inf);
