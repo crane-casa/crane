@@ -4432,8 +4432,31 @@ pub fn build(b: *std.Build) void {
         });
         const own_tests = b.addTest(.{ .name = "test_launcher", .root_module = launcher_test_module });
         const launcher_tests = b.addRunArtifact(own_tests);
+        const launcher_tests_step = b.step("test-launcher", "Run tools/test_launcher's own tests");
         test_step.dependOn(&launcher_tests.step);
-        b.step("test-launcher", "Run tools/test_launcher's own tests").dependOn(&launcher_tests.step);
+        launcher_tests_step.dependOn(&launcher_tests.step);
+        // With -Dstay the launcher reads the files of a program's tests (written.zig). The fixture
+        // beside its own file; beside a root that takes one more, which it was made without; and
+        // beside a file that has one test of it left. Of its others one fails, one crashes and one
+        // never ends.
+        const files = b.addWriteFiles();
+        _ = files.addCopyFile(b.path("tools/test_launcher/fixture_test.zig"), "more/fixture_test.zig");
+        _ = files.add("more/left_out_test.zig", "test \"in the file that was left out\" {}\n");
+        for ([_]struct { said: []const u8, root: std.Build.LazyPath, filter: ?[]const u8 = null, says: []const []const u8, code: u8 = 0 }{
+            .{ .said = "its own file", .root = b.path("tools/test_launcher/fixture_test.zig"), .filter = "--filter=*.passes", .says = &.{"PASS 1 "} },
+            .{ .said = "a file that was left out of it", .root = files.add("more/all.zig", "test {\n    _ = @import(\"fixture_test.zig\");\n    _ = @import(\"left_out_test.zig\");\n}\n"), .filter = "--filter=*.passes", .says = &.{"it lacks 1 tests that its files have, the first of them left_out_test.test.in the file that was left out"}, .code = 1 },
+            .{ .said = "a file that has one of its tests left", .root = files.add("less/fixture_test.zig", "test \"passes\" {}\n"), .says = &.{ "tests are left in it that no file has any more, and are not run: fixture_test.test.fails, ...", "PASS 1  SKIP 0  FAIL 0 " } },
+        }) |case| {
+            const run = b.addRunArtifact(launcher);
+            run.setName(b.fmt("the launcher's fixture beside {s}", .{case.said}));
+            run.addArtifactArg(launcher_fixture);
+            run.addPrefixedFileArg("--written=", case.root);
+            if (case.filter) |filter| run.addArg(filter);
+            for (case.says) |words| run.expectStdOutMatch(words);
+            run.expectExitCode(case.code);
+            test_step.dependOn(&run.step);
+            launcher_tests_step.dependOn(&run.step);
+        }
 
         // Every test executable compiled, none run: tests/ directories and
         // src's in-file test roots alike (addSuiteRunWith), and the
