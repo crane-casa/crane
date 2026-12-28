@@ -126,6 +126,11 @@ const type_table: [std.meta.fieldNames(Longhand).len]AnimationType = blk: {
     table[@backingInt(Longhand.overlay)] = .visibility;
     table[@backingInt(Longhand.display)] = .shown;
     table[@backingInt(Longhand.content_visibility)] = .shown;
+    // DEPARTURE from CSS Grid 2 7.6 [ruling sel667-136]: "if the list lengths match, by computed value type per item; discrete otherwise", as those of
+    // grid-template-columns and -rows are. Chrome 160, Firefox 162 and Safari 27.3 animate these two discretely, and web-animations/animation-model/animation-types/
+    // property-list.js has them so (docs/deviations.md).
+    table[@backingInt(Longhand.grid_auto_columns)] = .discrete;
+    table[@backingInt(Longhand.grid_auto_rows)] = .discrete;
     break :blk table;
 };
 
@@ -144,7 +149,7 @@ pub fn animationType(l: Longhand) AnimationType {
 /// The value kinds that combine discretely today although their types have
 /// smooth rules (named so a reader sees the gap, not an approximation).
 pub const pendingKinds = [_][]const u8{
-    "paint", "sizing_function", "grid_tracks",
+    "paint", "sizing_function",
 };
 
 // ============================================================================
@@ -693,7 +698,7 @@ fn lengthPercentage(v: Value) bool {
 
 /// `a` * `ka` + `b` * `kb` for two computed <length-percentage>s: a plain
 /// length when both are of one unit, else a computed calc() mix.
-fn mixLengths(allocator: Allocator, a: Value, ka: f64, b: Value, kb: f64) Allocator.Error!?Value {
+pub fn mixLengths(allocator: Allocator, a: Value, ka: f64, b: Value, kb: f64) Allocator.Error!?Value {
     if (a == .length and b == .length and a.length.unit == b.length.unit) {
         return .{ .length = .{ .value = a.length.value * ka + b.length.value * kb, .unit = a.length.unit } };
     }
@@ -959,7 +964,7 @@ fn startOffset(allocator: Allocator, o: position_values.Offset) Allocator.Error!
 /// is (1 - p, p); addition and accumulation are (1, 1) (Values 4 3). `p`
 /// is the interpolation's progress, for components that do not combine
 /// linearly (a path's arc flags); null for addition and accumulation.
-const Weights = struct { ka: f64, kb: f64, p: ?f64 = null };
+pub const Weights = struct { ka: f64, kb: f64, p: ?f64 = null };
 
 /// The longhands whose Animation type is "repeatable list" (Web Animations 1
 /// 5.2): Backgrounds 3 background-position-x/-y and background-size,
@@ -989,6 +994,10 @@ fn mixComposite(allocator: Allocator, l: Longhand, a: Value, b: Value, w: Weight
     if (a == .font_size_adjust and b == .font_size_adjust) return try mixFontSizeAdjust(allocator, a.font_size_adjust, b.font_size_adjust, w);
     if (a == .indent or b == .indent) return try mixIndents(allocator, a, b, w);
     if (a == .font_settings and b == .font_settings) return try mixFontSettings(allocator, a.font_settings, b.font_settings, w);
+    if (a == .grid_tracks and b == .grid_tracks) {
+        const tracks = (try a.grid_tracks.mix(allocator, b.grid_tracks, w)) orelse return null;
+        return .{ .grid_tracks = tracks };
+    }
     if (l == .offset_rotate) return try mixRotations(allocator, a, b, w);
     if (a == .motion_path and b == .motion_path) return try mixMotionPaths(allocator, a.motion_path, b.motion_path, w);
     if (a == .shape and b == .shape) {

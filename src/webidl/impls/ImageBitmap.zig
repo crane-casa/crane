@@ -69,7 +69,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 /// 4.12.5.1.9) and its transfer and transfer-receiving steps.
 pub fn installHooks() void {
     dom.image_sources.installImageBitmap(usability);
-    dom.image_bitmaps.installImageBitmap(.{ .state = transferableState, .transfer = transferSteps, .receive = transferReceivingSteps });
+    dom.image_bitmaps.installImageBitmap(.{ .state = transferableState, .transfer = transferSteps, .take = take, .receive = transferReceivingSteps });
 }
 
 /// HTML "check the usability of the image argument" for an ImageBitmap: a
@@ -126,11 +126,17 @@ pub fn serializationSteps(value: *runtime.Instance, serialized: *runtime.Seriali
     // Step 1.
     if (!bitmap.origin_clean) return error.DataCloneError;
     // Step 2.
-    try serialized.writeUint32(bitmap.width);
+    const is_wide = bitmap.space == .display_p3 or bitmap.space == .display_p3_linear;
+    try serialized.writeUint32(bitmap.width | if (is_wide) wide_bit else 0);
     try serialized.writeUint32(bitmap.height);
     try serialized.writeBool(bitmap.alpha == .premultiplied);
-    try serialized.writeBytes(bitmap.pixels);
+    var arena: std.heap.ArenaAllocator = .init(internal.allocator);
+    defer arena.deinit();
+    try serialized.writeBytes((try dom.canvas_colors.inSpace(arena.allocator(), bitmap.source(), if (is_wide) .display_p3 else .srgb)).pixels);
 }
+
+/// Of the width in a record: its colors are Display P3's, else sRGB's. (No bitmap is as wide, and the records that a page's database has from before have it not.)
+const wide_bit: u32 = 1 << 31;
 
 /// HTML 8.11.2, ImageBitmap's deserialization steps, given `serialized`,
 /// `value` and `targetRealm`:
@@ -142,7 +148,8 @@ pub fn serializationSteps(value: *runtime.Instance, serialized: *runtime.Seriali
 pub fn deserializationSteps(serialized: *runtime.DeserializationRecord, value: *runtime.Instance, target_realm: runtime.Context) !void {
     _ = target_realm;
     const internal = getInternal(value) orelse return error.DataCloneError;
-    const width = try serialized.readUint32();
+    const said = try serialized.readUint32();
+    const width = said & ~wide_bit;
     const height = try serialized.readUint32();
     const premultiplied = try serialized.readBool();
     const pixels = try serialized.readBytes();
@@ -153,6 +160,7 @@ pub fn deserializationSteps(serialized: *runtime.DeserializationRecord, value: *
     const bitmap = try Bitmap.create(internal.allocator, width, height);
     @memcpy(bitmap.pixels, pixels);
     bitmap.alpha = if (premultiplied) .premultiplied else .straight;
+    if (said != width) bitmap.space = .display_p3;
     if (internal.bitmap) |old| old.destroy();
     internal.bitmap = bitmap;
 }
@@ -165,6 +173,15 @@ pub fn deserializationSteps(serialized: *runtime.DeserializationRecord, value: *
 fn transferableState(instance: *runtime.Instance) runtime.TransferableState {
     const internal = getInternal(instance) orelse return .not_transferable;
     return if (internal.detached) .detached else .transferable;
+}
+
+fn take(instance: *runtime.Instance) ?*Bitmap {
+    const internal = getInternal(instance) orelse return null;
+    if (internal.detached) return null;
+    const bitmap = internal.bitmap;
+    internal.detached = true;
+    internal.bitmap = null;
+    return bitmap;
 }
 
 /// HTML 8.11.2, ImageBitmap's transfer steps, given `value` and

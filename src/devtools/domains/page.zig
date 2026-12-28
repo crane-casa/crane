@@ -37,6 +37,7 @@ const host_bridge = @import("../host_bridge.zig");
 const frames = @import("../frames.zig");
 const contexts = @import("../contexts.zig");
 const ids = @import("../ids.zig");
+const document_watch = @import("document_watch.zig");
 const DownloadStore = @import("html").downloads.Store;
 const P = protocol.Page;
 
@@ -482,7 +483,10 @@ pub fn onBrowserMilestoneTold(side: *BrowserSide, milestone: *const frames.Miles
         // Its document's load may be over already: the interception is what
         // the navigable loads now.
         .same_document => |same| if (same.kind == .intercept) side.loading.navigables.put(side.allocator, navigable, {}) catch {},
-        .stopped_loading, .navigable_destroyed => side.loading.end(navigable),
+        .stopped_loading, .navigable_destroyed => {
+            side.loading.end(navigable);
+            for (side.sessions.items) |session| if (session.tab == navigable) document_watch.stoppedLoading(session);
+        },
         else => {},
     }
 }
@@ -521,7 +525,7 @@ pub const Loading = struct {
     }
 };
 
-fn isLoading(session: *const PageSession, navigable: u64) bool {
+pub fn isLoading(session: *const PageSession, navigable: u64) bool {
     const side = session.side orelse return false;
     return side.loading.navigables.contains(navigable);
 }

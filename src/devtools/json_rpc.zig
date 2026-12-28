@@ -10,6 +10,7 @@
 //! session id last; error codes are JSON-RPC 2.0's.
 
 const std = @import("std");
+const json_reader = @import("json_reader.zig");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const json = std.json;
@@ -25,6 +26,10 @@ pub const Code = enum(i32) {
     /// DevToolsSession: a sessionId that names no session.
     session_not_found = -32001,
 };
+
+/// What a message is read in has so much on the stack, which holds most of them, before the session's own
+/// allocator is asked.
+pub const message_room = 4096;
 
 /// A parsed command. Every slice points into the arena it was parsed with.
 pub const Command = struct {
@@ -57,7 +62,7 @@ pub const Parsed = union(enum) {
 /// WTF-8 as each string of the DOM has it (infra.wtf8). A member's name keeps
 /// U+FFFD in its place: no command knows such a one. In `arena`.
 pub fn parseValue(arena: Allocator, raw: []const u8) !json.Value {
-    return json.parseFromSliceLeaky(json.Value, arena, raw, .{}) catch |err| {
+    return json_reader.parse(arena, raw) catch |err| {
         if (err == error.OutOfMemory) return err;
         return (try parseLoneSurrogates(arena, raw)) orelse err;
     };
@@ -90,7 +95,7 @@ fn parseLoneSurrogates(arena: Allocator, raw: []const u8) !?json.Value {
         } else i += 2;
     }
     if (!found) return null;
-    const value = try json.parseFromSliceLeaky(json.Value, arena, text, .{});
+    const value = try json_reader.parse(arena, text);
     var rest: []const u16 = units.items;
     putBack(value, &rest);
     return value;

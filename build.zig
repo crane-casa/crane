@@ -3655,6 +3655,66 @@ fn importInEveryModule(b: *std.Build, roots: []const *std.Build.Module, name: []
     }
 }
 
+/// The parts of a page's picture (GitHub #717): each a module that compiles and tests without the browser, the engine or the bindings, from `std` and the parts that it names.
+/// `zig build picture-test` runs the tests of all of them, and `picture-test-<name>` those of one.
+const picture_parts = [_]struct { name: []const u8, root: []const u8, imports: []const []const u8 = &.{} }{
+    .{ .name = "sorting", .root = "src/base/sorting.zig" },
+    .{ .name = "display_list", .root = "src/picture/display_list/root.zig" },
+    .{ .name = "glyphs", .root = "src/picture/glyphs/root.zig", .imports = &.{"display_list"} },
+    .{ .name = "plain", .root = "src/picture/plain/root.zig", .imports = &.{ "sorting", "display_list", "glyphs" } },
+    .{ .name = "raster", .root = "src/picture/raster/root.zig", .imports = &.{ "sorting", "display_list", "glyphs", "plain" } },
+    .{ .name = "png_writer", .root = "src/platform/kit/image_encoding/png.zig", .imports = &.{"sorting"} },
+    .{ .name = "font_advances", .root = "src/platform/kit/html_layout/font_advances.zig" },
+    .{ .name = "built_in_faces", .root = "tools/fonts/make_built_in_faces.zig", .imports = &.{ "glyphs", "font_advances" } },
+    .{ .name = "picture_judge", .root = "tools/picture_judge/main.zig", .imports = &.{ "display_list", "plain", "png_writer" } },
+};
+
+fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, invariant: *std.Build.Module, box_picture: *std.Build.Module) void {
+    const all = b.step("picture-test", "Run the tests of the parts of a page's picture alone (src/picture, tools/picture_judge)");
+    const judge = b.step("picture-judge", "Build the judge of Crane's pictures alone (zig-out/bin/picture_judge)");
+    var modules: [picture_parts.len]*std.Build.Module = undefined;
+    // For the tests, and in the judge's own mode for its program.
+    for ([_]?std.builtin.OptimizeMode{ null, .ReleaseSafe }) |mode| {
+        const checks = if (mode == null) invariant else b.createModule(.{ .root_source_file = b.path("src/base/invariant.zig"), .target = target, .optimize = mode });
+        for (picture_parts, &modules) |part, *module| {
+            module.* = b.createModule(.{ .root_source_file = b.path(part.root), .target = target, .optimize = mode });
+            module.*.addImport("invariant", checks);
+            for (part.imports) |name| for (picture_parts, modules) |other, its| {
+                if (std.mem.eql(u8, other.name, name)) break module.*.addImport(name, its);
+            } else std.debug.panic("src/picture: {s} imports {s}, which is no part before it", .{ part.name, name });
+        }
+        for (picture_parts, modules) |part, module| {
+            if (mode != null) {
+                if (std.mem.eql(u8, part.name, "picture_judge")) judge.dependOn(&b.addInstallArtifact(b.addExecutable(.{ .name = "picture_judge", .root_module = module }), .{}).step);
+                if (std.mem.eql(u8, part.name, "built_in_faces")) {
+                    const make = b.addRunArtifact(b.addExecutable(.{ .name = "built_in_faces", .root_module = module }));
+                    make.setCwd(b.path("."));
+                    make.has_side_effects = true;
+                    make.addPassthruArgs();
+                    b.step("picture-faces", "Make the fonts that Crane draws with from the released ones: -- <their folder> src/picture/glyphs/faces").dependOn(&make.step);
+                }
+                continue;
+            }
+            // (kit/image_encoding's own tests are the platform's: kit_build.zig `tested_parts`; those of src/base/sorting.zig are the base's; and a table has none.)
+            if (std.mem.eql(u8, part.name, "sorting") or std.mem.eql(u8, part.name, "png_writer") or std.mem.eql(u8, part.name, "font_advances")) continue;
+            const run = addSuiteRun(b, launch, b.addTest(.{ .root_module = module }), b.fmt("{s}-{s}", .{ if (std.mem.startsWith(u8, part.root, "tools/")) "tools" else "src", part.name }), null);
+            test_step.dependOn(&run.step);
+            all.dependOn(&run.step);
+            b.step(b.fmt("picture-test-{s}", .{part.name}), b.fmt("Run {s}'s tests alone", .{part.root})).dependOn(&run.step);
+        }
+    }
+    // The one that knows styles, with the modules of `css`'s own graph.
+    const run = addSuiteRun(b, launch, b.addTest(.{ .root_module = box_picture }), "src-box_picture", null);
+    test_step.dependOn(&run.step);
+    all.dependOn(&run.step);
+    b.step("picture-test-box", "Run src/picture/box's tests alone").dependOn(&run.step);
+}
+
+/// Give every module reachable from `roots` the parts of a page's picture (`picture_parts`), which `of` has in fields of their names.
+fn importPicture(b: *std.Build, roots: []const *std.Build.Module, of: anytype) void {
+    inline for (.{ "display_list", "glyphs", "plain", "raster" }) |name| importInEveryModule(b, roots, name, @field(of, name));
+}
+
 /// tools/release/steps.zig: a release's steps in their order, which take from tools/docs_paths.zig what a document is.
 fn releaseSteps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
     const docs_paths = b.createModule(.{ .root_source_file = b.path("tools/docs_paths.zig"), .target = target, .optimize = optimize });
@@ -5764,6 +5824,7 @@ pub fn build(b: *std.Build) void {
         // the testing graph's, which its clock and host already import.
         importInEveryModule(b, &.{old_platform}, "sorting", testing_graph.sorting);
         importInEveryModule(b, &.{old_platform}, "calculation", testing_graph.calculation);
+        importPicture(b, &.{old_platform}, &testing_graph);
         importInEveryModule(b, &.{old_platform}, "invariant", testing_graph.invariant);
         const retained_old_platform = b.addTest(.{
             .name = "retained_old_platform",
@@ -5797,10 +5858,12 @@ pub fn build(b: *std.Build) void {
             // own, which its clock, host and mimesniff already import.
             importInEveryModule(b, &.{bound.facade}, "sorting", testing_graph.sorting);
             importInEveryModule(b, &.{bound.facade}, "calculation", testing_graph.calculation);
+            importPicture(b, &.{bound.facade}, &testing_graph);
             importInEveryModule(b, &.{bound.facade}, "invariant", testing_graph.invariant);
             for (bound.kit_tested) |part| {
                 importInEveryModule(b, &.{part.module}, "sorting", testing_graph.sorting);
                 importInEveryModule(b, &.{part.module}, "calculation", testing_graph.calculation);
+                importPicture(b, &.{part.module}, &testing_graph);
                 importInEveryModule(b, &.{part.module}, "invariant", testing_graph.invariant);
             }
             const conformance = b.addTest(.{
@@ -8072,6 +8135,9 @@ pub fn build(b: *std.Build) void {
     const run_geo_compare_tests = addSuiteRun(b, launch, geo_compare_tests, "tools-geo_compare", null);
     test_step.dependOn(&run_geo_compare_tests.step);
     b.step("geo-compare-test", "Run tools/geo_compare's tests alone").dependOn(&run_geo_compare_tests.step);
+
+    // What a page's picture is made of (src/picture/, docs/research/screenshots-and-pdf.md; GitHub #717), and the judge of it (tools/picture_judge/).
+    addPictureParts(b, launch, test_step, target, testing_graph.invariant, testing_graph.box_picture);
 
     // Small random pages laid out by Chrome and by Crane, each whose boxes differ
     // made as small as it can be (tools/random_pages.zig; GitHub #53). A tool: std
@@ -10524,6 +10590,11 @@ const CraneModules = struct {
     /// src/base/invariant.zig: the checks that name their own site.
     invariant: *std.Build.Module,
     /// src/base/sorting.zig: Crane's own sorts (GitHub #302).
+    display_list: *std.Build.Module,
+    glyphs: *std.Build.Module,
+    plain: *std.Build.Module,
+    raster: *std.Build.Module,
+    box_picture: *std.Build.Module,
     sorting: *std.Build.Module,
     /// src/base/calculation.zig: the functions of CSS's calculations, which its
     /// values and the layout both work out (GitHub #1047).
@@ -11182,6 +11253,14 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .target = target,
     });
 
+    // What a page's picture is made of (`picture_parts`; GitHub #717): what the layout writes, what is read of a font, and what draws it.
+    const display_list_mod = graphModule(b, public, "display_list", .{ .root_source_file = b.path("src/picture/display_list/root.zig"), .target = target });
+    const glyphs_mod = graphModule(b, public, "glyphs", .{ .root_source_file = b.path("src/picture/glyphs/root.zig"), .target = target });
+    const plain_mod = graphModule(b, public, "plain", .{ .root_source_file = b.path("src/picture/plain/root.zig"), .target = target });
+    const raster_mod = graphModule(b, public, "raster", .{ .root_source_file = b.path("src/picture/raster/root.zig"), .target = target });
+    // (What is seen of a box, from its computed style: Crane's own side of it, and so none of the platform's modules has it.)
+    const box_picture_mod = graphModule(b, public, "box_picture", .{ .root_source_file = b.path("src/picture/box/root.zig"), .target = target });
+
     const infra_mod = graphModule(b, public, "infra", .{
         .root_source_file = b.path("src/infra/root.zig"),
         .target = target,
@@ -11476,6 +11555,8 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     css_mod.addImport("quirks", quirks_mod);
     // The CSSOM's model (src/dom/cssom.zig) holds a sheet's parsed rules.
     dom_mod.addImport("css", css_mod);
+    box_picture_mod.addImport("css", css_mod);
+    dom_mod.addImport("box_picture", box_picture_mod);
 
     // Selector module (CSS Selectors Level 4 implementation)
     const selector_mod = graphModule(b, public, "selector", .{
@@ -12617,6 +12698,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // before the impls share their imports, so each impl has them too.
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "sorting", sorting_mod);
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "calculation", calculation_mod);
+    importPicture(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, &.{ .display_list = display_list_mod, .glyphs = glyphs_mod, .plain = plain_mod, .raster = raster_mod });
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "invariant", invariant_mod);
 
     // Last: every import the impls share is known, so each impl becomes a
@@ -12632,6 +12714,11 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .invariant = invariant_mod,
         .sorting = sorting_mod,
         .calculation = calculation_mod,
+        .display_list = display_list_mod,
+        .glyphs = glyphs_mod,
+        .plain = plain_mod,
+        .raster = raster_mod,
+        .box_picture = box_picture_mod,
         .infra = infra_mod,
         .webidl = webidl_mod,
         .storage = storage_mod,
@@ -12702,6 +12789,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     inline for (field_names, &roots) |name, *root| root.* = @field(result, name);
     importInEveryModule(b, &roots, "sorting", sorting_mod);
     importInEveryModule(b, &roots, "calculation", calculation_mod);
+    importPicture(b, &roots, &result);
     importInEveryModule(b, &roots, "invariant", invariant_mod);
     if (config.module_mode) |mode| {
         var seen: std.array_hash_map.Auto(*std.Build.Module, void) = .empty;

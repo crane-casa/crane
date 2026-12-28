@@ -546,6 +546,15 @@ pub const image_decodes = @import("image_decodes.zig");
 pub const image_bitmaps = @import("image_bitmaps.zig");
 /// HTML 4.12.5.1 / 4.12.5.3.1: a 2D rendering context's state, shared by its mixins.
 pub const canvas_2d = @import("canvas_2d.zig");
+pub const canvas_colors = @import("canvas_colors.zig");
+/// The canvas that a rendering context was made for.
+pub const ContextCanvas = @import("context_canvas.zig").ContextCanvas;
+/// The `filter` elements that the `filter` of a canvas's context names.
+pub const canvas_filters = @import("canvas_filters.zig");
+/// The canvas element that shows what an OffscreenCanvas draws.
+pub const canvas_frames = @import("canvas_frames.zig");
+/// What was drawn on one and is not painted yet.
+pub const canvas_drawing = @import("canvas_drawing.zig");
 pub const css_parser_records = @import("css_parser_records.zig");
 /// HTML 4.12.5.1.6-4.12.5.1.8: a canvas path (a context's current default
 /// path, a Path2D's) and the 2D transformation matrix.

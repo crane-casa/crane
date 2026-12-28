@@ -152,3 +152,27 @@ test "an allocation that fails mid-encode is OutOfMemory and leaks nothing" {
     }
     try testing.expect(fail_index < 32);
 }
+
+/// The first chunk of a PNG that has `name`, its data.
+fn chunkOf(png: []const u8, name: []const u8) ![]const u8 {
+    const at = std.mem.indexOf(u8, png, name) orelse return error.NoChunk;
+    return png[at + 4 ..][0..std.mem.readInt(u32, png[at - 4 ..][0..4], .big)];
+}
+
+test "a PNG in Display P3 says so twice, and is read so by either (GitHub #2011)" {
+    if (platform.capabilities.image_encoding == .unsupported or platform.capabilities.image_decoding == .unsupported) return error.SkipZigTest;
+    const red = [4]u8{ 234, 51, 35, 255 };
+    const file = try platform.encodeImage(testing.allocator, .from("image/png"), .{ .width = 1, .height = 1, .pixels = .from(&red), .space = .display_p3 }, -1);
+    defer testing.allocator.free(file.slice());
+    // H.273's four numbers; without them the profile, for a chunk whose name was changed has a bad sum; and without both the numbers are sRGB's.
+    try testing.expectEqualSlices(u8, &.{ 12, 13, 0, 1 }, try chunkOf(file.slice(), "cICP"));
+    const own = try testing.allocator.dupe(u8, file.slice());
+    defer testing.allocator.free(own);
+    for ([_]platform.ImageSpace{ .display_p3, .display_p3, .srgb }, [_][]const u8{ "", "cICP", "iCCP" }) |space, unnamed| {
+        if (unnamed.len != 0) own[std.mem.indexOf(u8, own, unnamed).?] = 'x';
+        const image = try platform.decodeImage(testing.allocator, .from("image/png"), .from(own), .{ .max_dimension = 1, .max_pixels = 1, .colors = .srgb_or_p3 });
+        defer image.free(testing.allocator);
+        try testing.expectEqual(space, image.space);
+        try testing.expectEqualSlices(u8, &red, image.pixels.slice());
+    }
+}
