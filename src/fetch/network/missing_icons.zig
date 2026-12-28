@@ -36,8 +36,6 @@ pub const MissingIcons = struct {
     entries: std.ArrayListUnmanaged(Entry) = .empty,
 
     pub const max_entries = 256;
-    /// An icon is not remembered whose site and address have more bytes together: a page's process says them (GitHub #691).
-    pub const longest = 64 * 1024;
 
     const Entry = struct {
         /// The site at the top and the icon's URL without its fragment, end
@@ -75,7 +73,6 @@ pub const MissingIcons = struct {
     /// was known. Out of memory: it is not, and the next page asks.
     pub fn note(self: *MissingIcons, site: []const u8, url: []const u8) bool {
         const icon = withoutFragment(url);
-        if (site.len + icon.len > longest) return false;
         self.lock();
         defer self.unlock();
         if (self.find(site, icon) != null) return true;
@@ -177,15 +174,6 @@ test "a long run remembers the last icons alone" {
     try std.testing.expectEqual(MissingIcons.max_entries, icons.entries.items.len);
     try std.testing.expect(!icons.has("https://a.test", "https://a.test/2"));
     try std.testing.expect(icons.has("https://a.test", "https://a.test/3"));
-}
-
-test "an icon whose address is longer than what is kept of one is asked for again" {
-    var icons: MissingIcons = .init(std.testing.allocator);
-    defer icons.deinit();
-    const long = "https://a.test/" ++ &@as([MissingIcons.longest]u8, @splat('x'));
-    for (0..2) |_| try std.testing.expect(!icons.note("https://a.test", long));
-    try std.testing.expect(!icons.has("https://a.test", long));
-    try std.testing.expectEqual(0, icons.entries.items.len);
 }
 
 test "what cannot be remembered is asked for again" {

@@ -39,7 +39,7 @@ const workers = html_core.workers;
 
 const log = std.log.scoped(.shared_workers);
 
-/// How long a site may be that has shared workers: a scheme and a host, which has 253 characters at the most where it is a name that DNS knows.
+/// How long a site may be: a scheme and a host.
 const longest_site = 1024;
 
 /// The constructor's step 11, for a SharedWorker of a page in another process. (Public, with the messages, for the tests of the browser's end.)
@@ -238,13 +238,9 @@ pub const SharedWorkerRelay = struct {
                 const end = try self.ports.unpackPort(its.what.port);
                 processes.lock();
                 defer processes.unlock();
-                if (its.site.len == 0 or self.home != null) {
+                if (its.site.len == 0 or its.site.len > longest_site or self.home != null) {
                     end.discard();
                     return error.Malformed;
-                }
-                if (its.site.len > longest_site) {
-                    end.discard();
-                    return self.couldNotStart(its.number);
                 }
                 self.connect(its.site, its.number, its.what, end) catch {
                     self.couldNotStart(its.number);
