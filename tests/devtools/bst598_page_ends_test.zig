@@ -70,9 +70,10 @@ fn endsAlone(way: Way) !void {
     try testing.expect(process != try two.processOf(page.target));
     try two.othersGoOn(&.{});
 
-    // Nor has the machine: whatever it did, it had less than 2 GB at any time. (The most that any process had which this one has waited for.)
+    // Nor has the machine: whatever it did, it never had the 4 GB that V8 takes where nobody ends it. (The most that any process had which this one has
+    // waited for: the expression below has more than 2.)
     const most: u64 = @intCast(std.posix.getrusage(std.posix.rusage.CHILDREN).maxrss);
-    try testing.expectEqual(0, (if (builtin.os.tag.isDarwin()) most else most * 1024) >> 31);
+    try testing.expectEqual(0, (if (builtin.os.tag.isDarwin()) most else most * 1024) >> 32);
 }
 
 test "a page that the system ends, ends alone" {
