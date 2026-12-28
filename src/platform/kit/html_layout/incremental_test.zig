@@ -3250,7 +3250,7 @@ test "a size container that is too high for its room beside a float for what is 
 
 test "a size container that is as wide as its cell, whose line goes by what is a part of that width, comes to an end (GitHub #1431)" {
     // (The cell's lines go down, and so what is on one makes the cell wider: by a part of the container's width, which is that of the cell. Firefox 162 goes round so
-    // too; Chrome 160 has the cell as wide as it was with nothing said of the container.)
+    // too, and Safari 27.3 in an item of a grid; Chrome 160 has it as large as it was with nothing said of the container: root.zig `tooMany`.)
     var inline_block = test_tree.block();
     inline_block.display = .{ .outer = .inline_, .inner = .flow_root };
     for ([_]f64{ 60, 97 }) |percent| {
