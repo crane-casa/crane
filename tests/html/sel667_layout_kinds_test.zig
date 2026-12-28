@@ -39,6 +39,8 @@ fn stand() !void {
         \\  const range = document.createRange();
         \\  said.push(which.map((i) => { range.setStart(a.firstChild, i); range.setEnd(a.firstChild, i + 1); const r = range.getBoundingClientRect(); return [r.x, r.y, r.width].join(); }).join(' '));
         \\};
+        \\// How many spaces a tab takes is what the element around it says, and how wide one is the block (CSS Text 3 4.2).
+        \\put('<div style="white-space: pre; tab-size: 2"><span style="tab-size: 4; font-size: 5px">\t<b id=a style="font: inherit">X</b></span></div>');
         \\places('', '\u6587\u5B57'.repeat(6), 0, 8, 9);
         \\places('text-justify: inter-word', '\u6587\u5B57'.repeat(6), 0, 8, 9);
         \\places('text-justify: inter-character', 'XXX XXXXX XXXX', 0, 3, 8, 10);
@@ -57,6 +59,7 @@ fn stand() !void {
         \\a=0,0,50,40 40
         \\a=0,0,100,120 120
         \\a=0,0,100,60 60
+        \\a=40,7.5,5,5 20
         \\0,5,10.625 85,5,10 0,25,10
         \\0,5,10 80,5,10 0,25,10
         \\0,5,10.625 31.875,5,10.625 85,5,10 0,25,10

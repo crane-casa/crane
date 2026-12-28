@@ -2472,9 +2472,9 @@ const Breaker = struct {
 /// (CSS Text 3 4.2: "the advance width of the space character (U+0020) of the nearest block container ancestor").
 noinline fn tabsIn(tree: *const Tree, container: Index, index: Index, own: text_metrics.Tabs) text_metrics.Tabs {
     const there = tree.get(index).style;
-    const around = tree.get(container).style;
-    if (there.tab_size == around.tab_size and there.tab_in_px == around.tab_in_px) return own;
-    return .{ .each = if (there.tab_in_px) there.tab_size else there.tab_size * Font.of(around).width(" "), .least = own.least };
+    const of_block = tree.get(container).style;
+    if (there.tab_size == of_block.tab_size and there.tab_in_px == of_block.tab_in_px) return own;
+    return .{ .each = if (there.tab_in_px) there.tab_size else there.tab_size * Font.of(of_block).width(" "), .least = own.least };
 }
 
 /// Whether a line with `p` on it is one that is seen (CSS 2 9.4.2).
