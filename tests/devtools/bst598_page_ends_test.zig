@@ -184,6 +184,9 @@ test "a page whose worker ends its process, ends alone" {
 }
 
 test "a page whose worker does not hear that it is over, ends alone" {
-    // A worker whose heap is full is ended by itself. One that goes on has the room for one more piece, 1 GB, and no more.
-    try endsAlone(.{ .how = .{ .script = comptime workerThat(small_arrays) } });
+    // A worker whose heap is full is ended by itself. One that goes on has the room for one more piece, 1 GB, and no more. (V8
+    // takes the check out of the loop as it optimizes that, which a busy machine may do too late: the worker hears of its end then
+    // and goes alone, its lock is free, and the page makes another.)
+    try endsAlone(.{ .how = .{ .script = "(function again() { " ++ comptime workerThat("navigator.locks.request('its own', () => { postMessage('has it'); " ++ small_arrays ++ " })") ++
+        "; w.onmessage = () => navigator.locks.request('its own', again) })()" } });
 }

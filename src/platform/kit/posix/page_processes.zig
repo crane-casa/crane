@@ -574,8 +574,11 @@ pub fn pageChannelWrite(channel: PageChannel, head: platform.Bytes, body: platfo
     return written;
 }
 
+/// Each half by itself: macOS does nothing for both at once where one is over already (XNU bsd/kern/uipc_socket.c,
+/// soshutdownlock_final), as the other end's shutdown leaves the reading one, and who waits for room to write would go on
+/// waiting.
 pub fn pageChannelShutdown(channel: PageChannel) void {
-    _ = c.shutdown(fdOf(channel), c.SHUT.RDWR);
+    for ([_]c_int{ c.SHUT.WR, c.SHUT.RD }) |half| _ = c.shutdown(fdOf(channel), half);
 }
 
 pub fn pageChannelClose(channel: PageChannel) void {
