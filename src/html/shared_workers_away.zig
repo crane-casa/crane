@@ -238,19 +238,19 @@ pub const SharedWorkerRelay = struct {
                     _ = home.unanswered.swapRemove(i);
                     break;
                 };
-                const page = processes.ends.get(its.client) orelse return;
+                const page = self.askerOf(home, its.client) orelse return;
                 _ = page.channel.tell(.workers, ToProcess, .{ .outcome = .{ .number = its.number, .outcome = its.outcome } });
             },
             .violation => |its| {
                 processes.lock();
                 defer processes.unlock();
-                const page = processes.ends.get(its.client) orelse return;
+                const page = self.askerOf(self.home orelse return, its.client) orelse return;
                 _ = page.channel.tell(.workers, ToProcess, .{ .violation = .{ .number = its.number, .violation = its.violation } });
             },
             .evict => |its| {
                 processes.lock();
                 defer processes.unlock();
-                const page = processes.ends.get(its.client) orelse return;
+                const page = self.askerOf(self.home orelse return, its.client) orelse return;
                 _ = page.channel.tell(.workers, ToProcess, .{ .evict = .{ .owner = its.owner, .reason = its.reason } });
             },
             .idle => |asked| {
@@ -259,6 +259,13 @@ pub const SharedWorkerRelay = struct {
                 processes.homeIsIdle(self.home orelse return, asked);
             },
         }
+    }
+
+    /// The list's lock held: the process that this one, `home`, speaks to of its workers, if that asked it for one. A
+    /// process says nothing to any other.
+    fn askerOf(self: *SharedWorkerRelay, home: *const WorkerProcesses.Home, client: u64) ?*SharedWorkerRelay {
+        const page = self.processes.ends.get(client) orelse return null;
+        return if (page.asked.contains(home.number)) page else null;
     }
 
     /// The list's lock held. `end` is taken, whatever happens. An error: no worker comes of it.

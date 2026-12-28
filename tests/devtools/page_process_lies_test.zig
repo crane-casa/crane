@@ -1,0 +1,478 @@
+//! A page's process is not trusted (GitHub #691, docs/research/a-process-for-each-page.md, "It is not trusted"): whatever it
+//! says, the browser, its other pages and its clients go on. Here a real page's process does what a site has it do, and what it
+//! says to the browser passes through somebody who lies: he changes a message, cuts it, says it twice, not at all, or to another
+//! service. The first lie that no such process says ends the channel; many can be true of some page, and the browser believes
+//! them of this one.
+//!
+//! What he does follows from the run's seed, so a run that fails is made again with `--launch-seed`.
+//!
+//! A second one says one false thing alone, in the place of a true one, and it is of what is not that page's (`Claim`): another
+//! page's tab, another target's name, an answer that somebody else was asked for.
+
+const std = @import("std");
+const testing = std.testing;
+const browser = @import("browser");
+const devtools = @import("devtools");
+const platform = @import("platform");
+const ipc = @import("ipc");
+const cdp = @import("cdp_client.zig");
+const events = @import("page_events.zig");
+
+const messages = devtools.renderer_messages;
+const Said = std.ArrayListUnmanaged(messages.ToBrowser);
+
+/// How a message begins (src/ipc/channel.zig `Header`).
+const Header = extern struct { length: u32, service: u16, kind: u8, reserved: u8, call: u64 };
+
+const Liar = struct {
+    /// The end of the page's process, and that of the browser.
+    page: platform.PageChannel,
+    browser: platform.PageChannel,
+    prng: std.Random.DefaultPrng,
+    /// So many messages are true, and then one of so many is not.
+    honest: u32,
+    one_in: u32,
+    passed: std.atomic.Value(u32) = .init(0),
+    is_over: std.atomic.Value(bool) = .init(false),
+    /// The last lie, for a test that fails.
+    told: [160]u8 = @splat(0),
+    lies: u32 = 0,
+    /// All that he is not honest about, once it is set.
+    claims: std.atomic.Value(?*const Claimed) = .init(null),
+    hearing: ?std.Thread = null,
+    speaking: ?std.Thread = null,
+
+    fn start(self: *Liar) !void {
+        self.hearing = try std.Thread.spawn(.{}, hear, .{self});
+        self.speaking = try std.Thread.spawn(.{}, speak, .{self});
+    }
+
+    /// Both processes have let go of their ends.
+    fn join(self: *Liar) void {
+        self.end();
+        if (self.hearing) |thread| thread.join();
+        if (self.speaking) |thread| thread.join();
+        platform.pageChannelClose(self.page);
+        platform.pageChannelClose(self.browser);
+    }
+
+    fn end(self: *Liar) void {
+        self.is_over.store(true, .release);
+        platform.pageChannelShutdown(self.page);
+        platform.pageChannelShutdown(self.browser);
+    }
+
+    /// What the browser says goes on as it is.
+    fn hear(self: *Liar) void {
+        defer self.end();
+        var buffer: [64 * 1024]u8 = undefined;
+        while (true) {
+            const got = platform.pageChannelRead(self.browser, &buffer) catch return;
+            if (got == 0 or !write(self.page, buffer[0..got], "")) return;
+        }
+    }
+
+    fn speak(self: *Liar) void {
+        defer self.end();
+        var arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+        defer arena.deinit();
+        // An earlier message, which may be said again.
+        var earlier: std.ArrayListUnmanaged(u8) = .empty;
+        while (true) {
+            _ = arena.reset(.retain_capacity);
+            var header: Header = undefined;
+            if (!readAll(self.page, std.mem.asBytes(&header))) return;
+            var payload: std.ArrayListUnmanaged(u8) = .empty;
+            payload.resize(arena.allocator(), header.length) catch return;
+            if (!readAll(self.page, payload.items)) return;
+            const count = self.passed.fetchAdd(1, .acq_rel);
+            if (self.claims.load(.acquire)) |claimed| if (header.service == @backingInt(ipc.Service.devtools)) {
+                if (!(self.claim(arena.allocator(), claimed, header, payload.items) catch return)) return;
+                continue;
+            };
+            const random = self.prng.random();
+            var times: u32 = 1;
+            if (count >= self.honest and random.uintLessThan(u32, self.one_in) == 0) times = self.lie(arena.allocator(), &header, &payload, earlier.items) catch return;
+            if (random.uintLessThan(u32, 8) == 0) {
+                earlier.clearRetainingCapacity();
+                earlier.appendSlice(std.heap.c_allocator, payload.items) catch return;
+            }
+            for (0..times) |_| if (!write(self.browser, std.mem.asBytes(&header), payload.items)) return;
+        }
+    }
+
+    fn claim(self: *Liar, arena: std.mem.Allocator, claimed: *const Claimed, header: Header, payload: []const u8) !bool {
+        var said: Said = .empty;
+        try claimed.say(arena, try ipc.wire.decode(payload, arena, messages.ToBrowser), &said);
+        for (said.items) |one| {
+            const bytes = try ipc.wire.encode(arena, messages.ToBrowser, one);
+            var own = header;
+            own.length = @intCast(bytes.len);
+            if (!write(self.browser, std.mem.asBytes(&own), bytes)) return false;
+        }
+        return true;
+    }
+
+    /// How often the message is said then.
+    fn lie(self: *Liar, arena: std.mem.Allocator, header: *Header, payload: *std.ArrayListUnmanaged(u8), earlier: []const u8) !u32 {
+        const random = self.prng.random();
+        const length = payload.items.len;
+        const Lie = enum { a_byte, a_number, shorter, longer, twice, not_at_all, to_another, another_kind, another_call, an_earlier_one, made_up, nonsense };
+        const kind = random.enumValue(Lie);
+        self.lies += 1;
+        _ = std.fmt.bufPrint(&self.told, "{t} in message {d}: service {d}, kind {d}, call {d}, {d} bytes", .{ kind, self.passed.load(.monotonic), header.service, header.kind, header.call, length }) catch {};
+        switch (kind) {
+            .a_byte => if (length != 0) for (0..random.intRangeAtMost(u32, 1, 3)) |_| {
+                payload.items[random.uintLessThan(usize, length)] = random.int(u8);
+            },
+            .a_number => if (length >= 4) {
+                const strange = [_]u64{ 0, 1, 2, 0x7f, 0xff, 0xffff, 0x7fffffff, 0x80000000, 0xffffffff, std.math.maxInt(i64), 1 << 63, std.math.maxInt(u64) };
+                const size: usize = if (length >= 8 and random.boolean()) 8 else 4;
+                const at = random.uintAtMost(usize, length - size);
+                const bytes: [8]u8 = @bitCast(std.mem.nativeToLittle(u64, strange[random.uintLessThan(usize, strange.len)]));
+                @memcpy(payload.items[at..][0..size], bytes[0..size]);
+            },
+            .shorter => payload.shrinkRetainingCapacity(random.uintAtMost(usize, length)),
+            .longer => for (0..random.intRangeAtMost(u32, 1, 64)) |_| try payload.append(arena, random.int(u8)),
+            .twice => return 2,
+            .not_at_all => return 0,
+            .to_another => header.service = random.uintAtMost(u16, 15),
+            .another_kind => header.kind = random.uintAtMost(u8, 5),
+            .another_call => header.call = random.uintAtMost(u64, 3) +% (if (random.boolean()) header.call else 0),
+            .an_earlier_one => {
+                payload.clearRetainingCapacity();
+                try payload.appendSlice(arena, earlier);
+            },
+            // A field of a union, and behind it what fields are made of (src/ipc/wire.zig): numbers that somebody may have, texts,
+            // marks. Many are a message of the service's.
+            .made_up => {
+                if (random.boolean()) header.service = random.uintAtMost(u16, 13);
+                payload.clearRetainingCapacity();
+                try payload.appendSlice(arena, &.{ random.uintAtMost(u8, 30), 0 });
+                for (0..random.uintAtMost(u32, 5)) |_| switch (random.uintLessThan(u32, 4)) {
+                    0 => try payload.appendSlice(arena, &std.mem.toBytes(std.mem.nativeToLittle(u64, random.uintAtMost(u64, 6)))),
+                    1 => try payload.appendSlice(arena, &std.mem.toBytes(std.mem.nativeToLittle(u32, random.uintAtMost(u32, 6)))),
+                    2 => try payload.append(arena, @intFromBool(random.boolean())),
+                    else => {
+                        const from = random.uintAtMost(usize, earlier.len);
+                        const text = earlier[from..][0..@min(earlier.len - from, random.uintAtMost(usize, 40))];
+                        try payload.appendSlice(arena, &std.mem.toBytes(std.mem.nativeToLittle(u32, @as(u32, @intCast(text.len)))));
+                        try payload.appendSlice(arena, text);
+                    },
+                };
+            },
+            .nonsense => {
+                try payload.resize(arena, random.uintAtMost(usize, 200));
+                random.bytes(payload.items);
+            },
+        }
+        header.length = @intCast(payload.items.len);
+        return 1;
+    }
+
+    fn write(channel: platform.PageChannel, head: []const u8, body: []const u8) bool {
+        const said = platform.pageChannelWrite(channel, .from(head), .from(body), true) catch return false;
+        return said == head.len + body.len;
+    }
+
+    fn readAll(channel: platform.PageChannel, buffer: []u8) bool {
+        var have: usize = 0;
+        while (have < buffer.len) {
+            const got = platform.pageChannelRead(channel, buffer[have..]) catch return false;
+            if (got == 0) return false;
+            have += got;
+        }
+        return true;
+    }
+};
+
+/// What a page may do that its process says to the browser's: each by itself, so that one without an answer holds up no other.
+const everything =
+    \\<!doctype html><title>page</title><iframe src=/frame></iframe><script>
+    \\const all = {
+    \\  cookies() { document.cookie = 'a=1'; document.cookie = 'b=2; max-age=100'; return document.cookie },
+    \\  async store() { return (await cookieStore.getAll()).length },
+    \\  local() { for (let i = 0; i < 5; i++) localStorage.setItem('k' + i, 'v'.repeat(i * 100)); localStorage.removeItem('k1'); return localStorage.length },
+    \\  session() { sessionStorage.x = 1 },
+    \\  database() { const open = indexedDB.open('d', 2); open.onupgradeneeded = () => { const store = open.result.createObjectStore('s', { keyPath: 'id' }); store.createIndex('i', 'n') };
+    \\    open.onsuccess = () => { const t = open.result.transaction('s', 'readwrite'), s = t.objectStore('s'); for (let i = 0; i < 5; i++) s.put({ id: i, n: i % 2, blob: new Blob(['x' + i]) }); s.index('i').getAll(1);
+    \\      t.oncomplete = () => { const c = open.result.transaction('s').objectStore('s').openCursor(); c.onsuccess = () => c.result ? c.result.continue() : open.result.close() } } },
+    \\  async caches() { const cache = await caches.open('c'); await cache.put('/kept', new Response('kept')); await (await cache.match('/kept')).text(); await cache.keys(); await caches.delete('c') },
+    \\  channel() { const one = new BroadcastChannel('b'), two = new BroadcastChannel('b'); two.onmessage = () => two.close(); one.postMessage({ said: [1, 2, 3] }) },
+    \\  locks() { navigator.locks.request('l', async () => { await navigator.locks.query() }); navigator.locks.request('l', { mode: 'shared' }, () => 1) },
+    \\  blobs() { const url = URL.createObjectURL(new Blob(['blob'.repeat(100)])); fetch(url).then((r) => r.text()).then(() => URL.revokeObjectURL(url)) },
+    \\  async net() { await (await fetch('/data?' + Math.random())).text(); fetch('/data', { method: 'POST', body: 'b'.repeat(1000) }); new Image().src = '/none.png'; navigator.sendBeacon('/data', 'x') },
+    \\  xhr() { const x = new XMLHttpRequest(); x.open('GET', '/data', false); x.send(); return x.responseText },
+    \\  worker() { const w = new Worker('/worker.js'); w.onmessage = () => w.terminate(); w.postMessage('go') },
+    \\  shared() { const w = new SharedWorker('/shared.js'); const c = new MessageChannel(); w.port.onmessage = () => 1; w.port.postMessage('a', [c.port2]); c.port1.onmessage = () => c.port1.close(); c.port1.postMessage('b') },
+    \\  async permissions() { await navigator.permissions.query({ name: 'geolocation' }); Notification.requestPermission() },
+    \\  popup() { const w = window.open('/frame', 'popup'); if (w) { w.postMessage('hello', '*'); setTimeout(() => w.close(), 20) } },
+    \\  save() { const a = document.createElement('a'); a.href = '/file'; a.download = 'file'; a.click() },
+    \\  history() { history.pushState({}, '', '#' + Math.random()); console.log('a line', { of: 'log' }) },
+    \\};
+    \\window.go = () => { for (const name in all) try { Promise.resolve(all[name]()).catch(() => {}) } catch {} return 'gone' }; go(); setInterval(go, 60);
+    \\</script>
+;
+
+const site_pages = [_]events.Page{
+    .{ "/page", everything, "" },
+    .{ "/honest", "<!doctype html><title>honest</title>", "" },
+    .{ "/frame", "<!doctype html><title>frame</title><script>document.cookie = 'f=1'; onmessage = (e) => e.source?.postMessage('back', '*')</script>", "" },
+    .{ "/data", "some data", "Content-Type: text/plain\r\nSet-Cookie: s=1\r\nCache-Control: max-age=60\r\n" },
+    .{ "/file", "a file", "Content-Type: application/octet-stream\r\nContent-Disposition: attachment\r\n" },
+    .{ "/worker.js", "onmessage = async () => { await (await fetch('/data')).text(); postMessage(1) }", "Content-Type: text/javascript\r\n" },
+    .{ "/shared.js", "onconnect = (e) => { const port = e.ports[0]; port.onmessage = (m) => { port.postMessage('c'); m.ports[0]?.postMessage('d') } }", "Content-Type: text/javascript\r\n" },
+};
+
+/// A browser whose first page's process speaks through somebody who lies, and a client of it.
+const Fixture = struct {
+    site: *events.Site,
+    liar: Liar,
+    profile: *browser.Profile,
+    server: *devtools.Server,
+    client: *cdp.Client,
+    target: [32]u8,
+    session: [32]u8,
+
+    fn start(self: *Fixture, seed: u64) !void {
+        const allocator = testing.allocator;
+        self.site = try events.Site.start(allocator, &site_pages);
+        errdefer self.site.stop();
+        const process = try platform.startPageProcess(&.{ .arguments = .from(&.{platform.Str.from("--type=page")}) });
+        const pair = try platform.newPageChannelPair();
+        var prng: std.Random.DefaultPrng = .init(seed);
+        self.liar = .{ .page = process.channel, .browser = pair[1], .honest = prng.random().uintLessThan(u32, 200), .one_in = prng.random().intRangeAtMost(u32, 3, 60), .prng = prng };
+        errdefer self.liar.join();
+        try self.liar.start();
+        self.profile = try browser.Profile.create(allocator, .{ .watches_memory = false });
+        errdefer self.profile.release();
+        self.server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = .{ .started = .{ .id = process.id, .channel = pair[0] } }, .default_profile = self.profile, .renderer_limit = 8 });
+        errdefer self.server.stop();
+        var path: [96]u8 = undefined;
+        self.client = try cdp.Client.openWebSocket(allocator, self.server.port, try std.fmt.bufPrint(&path, "/devtools/browser/{s}", .{self.server.browser_id.slice()}), null);
+        errdefer self.client.close();
+        const listed = try self.client.call("Target.getTargets", "{}", "");
+        defer listed.deinit();
+        self.target = cdp.stringAt(cdp.at(listed.value, "result.targetInfos").?.array.items[0], "targetId").?[0..32].*;
+        self.session = try self.attach(&self.target);
+    }
+
+    fn attach(self: *Fixture, target: []const u8) ![32]u8 {
+        var params: [160]u8 = undefined;
+        const attached = try self.client.call("Target.attachToTarget", try std.fmt.bufPrint(&params, "{{\"targetId\":\"{s}\",\"flatten\":true}}", .{target}), "");
+        defer attached.deinit();
+        return (cdp.stringAt(attached.value, "result.sessionId") orelse return error.NotAttached)[0..32].*;
+    }
+
+    fn stop(self: *Fixture) void {
+        self.client.close();
+        self.server.stop();
+        self.profile.release();
+        self.liar.join();
+        self.site.stop();
+    }
+};
+
+/// A browser whose first page's process lies, for as long as it says anything, and then what is left of it.
+fn withLies(seed: u64) !void {
+    var fixture: Fixture = undefined;
+    try fixture.start(seed);
+    defer fixture.stop();
+    const liar = &fixture.liar;
+    errdefer std.debug.print("seed {d}: {d} messages, {d} lies, the last: {s}\n", .{ seed, liar.passed.load(.monotonic), liar.lies, std.mem.sliceTo(&liar.told, 0) });
+    const client = fixture.client;
+    const site = fixture.site;
+    const target = &fixture.target;
+    const session = &fixture.session;
+    var params: [160]u8 = undefined;
+
+    // Its client asks for much, and waits for none of the answers: they may never come.
+    var url: [96]u8 = undefined;
+    const there = try std.fmt.bufPrint(&url, "http://127.0.0.1:{d}", .{site.listener.port()});
+    var id: i64 = 100000;
+    for ([_][]const u8{
+        "\"Page.enable\",\"params\":{}",
+        "\"Runtime.enable\",\"params\":{}",
+        "\"Network.enable\",\"params\":{}",
+        "\"Target.setAutoAttach\",\"params\":{\"autoAttach\":true,\"waitForDebuggerOnStart\":false,\"flatten\":true}",
+        "\"DOM.getDocument\",\"params\":{\"depth\":-1}",
+    }) |command| try post(client, &id, command, session);
+    var go: [200]u8 = undefined;
+    try post(client, &id, try std.fmt.bufPrint(&go, "\"Page.navigate\",\"params\":{{\"url\":\"{s}/page\"}}", .{there}), session);
+    // Until it said enough, or a lie ended it. (Or never: a page may wait for what was not said.)
+    for (0..400) |round| {
+        if (liar.is_over.load(.acquire) or liar.passed.load(.acquire) >= liar.honest + 400) break;
+        const answered = try client.call("Browser.getVersion", "{}", "");
+        answered.deinit();
+        std.Io.sleep(testing.io, .fromMilliseconds(5), .awake) catch {};
+        if (round % 20 == 10) try post(client, &id, "\"Runtime.evaluate\",\"params\":{\"expression\":\"go()\"}", session);
+        if (round % 50 == 40) try post(client, &id, "\"Page.reload\",\"params\":{}", session);
+    }
+
+    // Another page of the same site has all that it had to begin with.
+    const made = try client.call("Target.createTarget", try std.fmt.bufPrint(&params, "{{\"url\":\"{s}/honest\"}}", .{there}), "");
+    defer made.deinit();
+    const honest = cdp.stringAt(made.value, "result.targetId") orelse return error.NoTab;
+    const own = try fixture.attach(honest);
+    const works = "{\"awaitPromise\":true,\"returnByValue\":true,\"expression\":\"(async () => { while (document.readyState !== 'complete' || location.pathname !== '/honest') await new Promise((r) => setTimeout(r, 1));" ++
+        " document.cookie = 'honest=1'; localStorage.honest = 'yes'; const cache = await caches.open('honest'); await cache.put('/honest', new Response('kept')); const open = indexedDB.open('honest', 1);" ++
+        " open.onupgradeneeded = () => open.result.createObjectStore('s'); await new Promise((r, e) => { open.onsuccess = r; open.onerror = e }); await navigator.locks.request('honest', () => 1);" ++
+        " return [document.cookie.includes('honest=1'), localStorage.honest, await (await cache.match('/honest')).text(), open.result.version, await (await fetch('/data')).text()].join() })()\"}";
+    const answer = try client.call("Runtime.evaluate", works, &own);
+    defer answer.deinit();
+    try testing.expectEqualStrings("true,yes,kept,1,some data", cdp.stringAt(answer.value, "result.result.value") orelse "");
+    // The tab of the one that lied can be closed.
+    const closed = try client.call("Target.closeTarget", try std.fmt.bufPrint(&params, "{{\"targetId\":\"{s}\"}}", .{target}), "");
+    closed.deinit();
+}
+
+fn post(client: *cdp.Client, id: *i64, command: []const u8, session: []const u8) !void {
+    id.* += 1;
+    var text: [600]u8 = undefined;
+    try client.sendText(try std.fmt.bufPrint(&text, "{{\"id\":{d},\"method\":{s},\"sessionId\":\"{s}\"}}", .{ id.*, command, session }));
+}
+
+/// One false thing, which is said in the place of a true one: of what is not that page's.
+const Claim = enum {
+    /// A popup with a number that the process was not given; and one whose opener is the other page.
+    a_tab_of_nobodys,
+    the_other_page_opened_it,
+    /// A worker whose target has the name of the other page's.
+    a_worker_by_the_others_name,
+    /// In the browser's own session: an answer to a command that it was not asked, an event where it was asked for an answer,
+    /// and an event of the browser's, where it tells of a request that this session holds.
+    an_answer_to_another_command,
+    an_event_for_an_answer,
+    an_event_for_a_request,
+    /// In its own: what the browser's process alone tells of.
+    an_event_of_the_browsers,
+    /// In its own, an answer once more, and one that nobody asked for. (Both may be on their way when somebody else has
+    /// answered. They are heard by nobody, and it goes on.)
+    answers_to_nothing,
+};
+
+const Claimed = struct {
+    claim: Claim,
+    /// The target of a page in another process.
+    other: [32]u8,
+
+    /// The number of the command that the page's process answers in the browser's own session.
+    const asked = 7001;
+    const nobody: [32]u8 = @splat('0');
+    const forged = "{\"method\":\"Target.targetDestroyed\",\"params\":{\"targetId\":\"" ++ nobody ++ "\"}";
+
+    fn say(self: *const Claimed, arena: std.mem.Allocator, its: messages.ToBrowser, said: *Said) !void {
+        var one = its;
+        const is_answer = its == .said and std.mem.startsWith(u8, its.said.message, "{\"id\":");
+        const its_window = is_answer and std.mem.startsWith(u8, its.said.message, std.fmt.comptimePrint("{{\"id\":{d},", .{asked}));
+        switch (self.claim) {
+            .a_tab_of_nobodys => if (its == .tab_created) {
+                one.tab_created.tab += 7 * messages.own_ids;
+            },
+            .the_other_page_opened_it => if (its == .tab_created) {
+                const number = devtools.ids.parseFrameId(&self.other).?.navigable_id;
+                one.tab_created.opened_by = .{ .tab = number, .navigable = number };
+            },
+            .a_worker_by_the_others_name => if (its == .worker_created) {
+                one.worker_created.target_id = self.other;
+            },
+            .an_answer_to_another_command => if (its_window) {
+                one.said.message = std.fmt.comptimePrint("{{\"id\":{d},\"result\":{{}}}}", .{asked + 1});
+            },
+            .an_event_for_an_answer => if (its_window) {
+                one.said.message = forged ++ "}";
+            },
+            .an_event_for_a_request => if (its == .paused) {
+                one = .{ .said = .{ .line = its.paused.line, .message = forged ++ "}" } };
+            },
+            .an_event_of_the_browsers => if (is_answer and std.mem.endsWith(u8, its.said.message, "\"}")) {
+                // (Its last member is the session.)
+                const tail = its.said.message[std.mem.lastIndexOf(u8, its.said.message, ",\"sessionId\"").?..];
+                one.said.message = try std.mem.concat(arena, u8, &.{ forged, tail });
+            },
+            .answers_to_nothing => if (is_answer) {
+                const rest = its.said.message[std.mem.indexOfScalar(u8, its.said.message, ',').?..];
+                try said.append(arena, its);
+                one.said.message = try std.mem.concat(arena, u8, &.{ std.fmt.comptimePrint("{{\"id\":{d}", .{asked}), rest });
+                try said.append(arena, its);
+            },
+        }
+        try said.append(arena, one);
+    }
+};
+
+/// Its page does the one thing that he lies about: the browser ends its process, and neither the client nor the other page sees
+/// anything of it.
+fn withClaim(claim: Claim) !void {
+    var fixture: Fixture = undefined;
+    try fixture.start(0);
+    defer fixture.stop();
+    errdefer std.debug.print("{t}\n", .{claim});
+    const client = fixture.client;
+    fixture.liar.honest = std.math.maxInt(u32);
+    var params: [200]u8 = undefined;
+    const made = try client.call("Target.createTarget", try std.fmt.bufPrint(&params, "{{\"url\":\"http://127.0.0.1:{d}/honest\"}}", .{fixture.site.listener.port()}), "");
+    defer made.deinit();
+    const claimed: Claimed = .{ .claim = claim, .other = cdp.stringAt(made.value, "result.targetId").?[0..32].* };
+    fixture.liar.claims.store(&claimed, .release);
+
+    var id: i64 = 8000;
+    const go = switch (claim) {
+        .a_tab_of_nobodys, .the_other_page_opened_it => "\"Runtime.evaluate\",\"params\":{\"expression\":\"window.open('about:blank'), 1\"}",
+        .a_worker_by_the_others_name => "\"Runtime.evaluate\",\"params\":{\"expression\":\"new Worker(URL.createObjectURL(new Blob(['']))), 1\"}",
+        .an_event_for_a_request => try std.fmt.bufPrint(&params, "\"Page.navigate\",\"params\":{{\"url\":\"http://127.0.0.1:{d}/frame\"}}", .{fixture.site.listener.port()}),
+        .an_event_of_the_browsers, .answers_to_nothing => "\"Runtime.evaluate\",\"params\":{\"expression\":\"1\"}",
+        .an_answer_to_another_command, .an_event_for_an_answer => "",
+    };
+    if (claim == .an_event_for_a_request) (try client.call("Fetch.enable", "{}", "")).deinit();
+    if (claim == .the_other_page_opened_it) (try client.call("Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
+    if (go.len != 0) {
+        try post(client, &id, go, &fixture.session);
+    } else {
+        var text: [160]u8 = undefined;
+        try client.sendText(try std.fmt.bufPrint(&text, "{{\"id\":{d},\"method\":\"Browser.getWindowForTarget\",\"params\":{{\"targetId\":\"{s}\"}}}}", .{ Claimed.asked, fixture.target }));
+    }
+    switch (claim) {
+        .the_other_page_opened_it => while (true) {
+            const created = try client.waitEvent("Target.targetCreated");
+            defer created.deinit();
+            const info = cdp.at(created.value, "params.targetInfo").?;
+            const target = cdp.stringAt(info, "targetId").?;
+            if (std.mem.eql(u8, target, &fixture.target) or std.mem.eql(u8, target, &claimed.other)) continue;
+            // It is there, and nobody is named as its opener.
+            try testing.expect(cdp.at(info, "openerId") == null and cdp.at(info, "openerFrameId") == null);
+            break;
+        },
+        .answers_to_nothing => {
+            (try client.answerTo(id)).deinit();
+            for (0..3) |_| (try client.call("Runtime.evaluate", "{\"expression\":\"1\"}", &fixture.session)).deinit();
+            for (client.queued.items) |text| if (std.mem.startsWith(u8, text, "{\"id\":")) return error.AnswerToNothing;
+        },
+        else => (try client.waitEventOn("Inspector.targetCrashed", &fixture.session)).deinit(),
+    }
+    // What was asked of it in the browser's session has an answer all the same.
+    if (go.len == 0) {
+        const answer = try client.answerTo(Claimed.asked);
+        defer answer.deinit();
+        try testing.expectEqualStrings("Browser window not found", cdp.stringAt(answer.value, "error.message") orelse "");
+        for (client.queued.items) |text| if (std.mem.startsWith(u8, text, "{\"id\":")) return error.AnswerToNothing;
+    }
+    for (client.queued.items) |text| if (std.mem.indexOf(u8, text, &Claimed.nobody) != null) return error.HeardIt;
+    if (claim == .an_event_for_a_request) (try client.call("Fetch.disable", "{}", "")).deinit();
+
+    // The other page is still what its name stands for.
+    const own = try fixture.attach(&claimed.other);
+    const answer = try client.call("Runtime.evaluate", "{\"awaitPromise\":true,\"expression\":\"new Promise((r) => { const look = () => document.title ? r(document.title) : setTimeout(look, 1); look(); })\"}", &own);
+    defer answer.deinit();
+    try testing.expectEqualStrings("honest", cdp.stringAt(answer.value, "result.result.value") orelse "");
+}
+
+test "a page's process speaks for its own page alone: no other tab, target, session or command is named by it" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    for (std.enums.values(Claim)) |claim| try withClaim(claim);
+}
+
+test "a page's process that lies takes nothing with it: the browser, its client and the next page of the same site go on" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    for (0..6) |i| try withLies(@as(u64, testing.random_seed) *% 1000 +% i);
+}

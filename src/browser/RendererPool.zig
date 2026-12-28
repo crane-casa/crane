@@ -72,12 +72,29 @@ pub fn limitOf(requested: ?u32) u32 {
     return std.math.clamp(value, 1, max_limit);
 }
 
-/// `limitOf` where each renderer is a process of its own (GitHub #691): a tab that
-/// shares its process is lost with it, so with none given they share as late as in Chrome,
-/// whatever number of processors there is.
+/// The most page's processes, on any machine: the browser's has a descriptor or two for each, of the 8,192
+/// that it asks for.
+pub const max_processes: u32 = 2048;
+
+/// What a page's process costs beside what its pages cost in any process, in bytes, and a small page with it:
+/// 5.1 MB on Linux and less than 3 as a copy (docs/research/a-process-for-each-page.md, "Memory").
+const page_process_bytes: u64 = if (platform.capabilities.page_process_copies == .unsupported) 6 << 20 else 3 << 20;
+
+/// `limitOf` where each renderer is a process of its own (GitHub #691), and all contexts' together: a page that
+/// shares its process is lost with it, waits for it, and leaves its memory there when it closes. So each has one,
+/// until they would take a quarter of the memory or half of the processes that the system allows.
+///
+/// Safari has one for each tab, however many there are. Chrome has at most 82 (`chromeCap`), and pages of one site
+/// share from then on; Firefox lets pages of one site share four, and has no limit for how many sites there are
+/// (dom.ipc.processCount.webIsolated). Both reckon with much larger ones than these.
 pub fn processLimitOf(requested: ?u32) u32 {
-    const value = requested orelse return chromeCap(platform.deviceMemoryGiB());
-    return std.math.clamp(value, 1, max_limit);
+    const value = requested orelse return processCap(platform.pageProcessRoom());
+    return std.math.clamp(value, 1, max_processes);
+}
+
+pub fn processCap(room: platform.PageProcessRoom) u32 {
+    const by_memory = room.memory / 4 / page_process_bytes;
+    return @intCast(std.math.clamp(@min(by_memory, room.processes / 2), chrome_min, max_processes));
 }
 
 /// Chrome's own figure for a machine with `memory_gib` of physical memory:
@@ -114,11 +131,23 @@ test "place: an idle renderer first, then a new one under the limit, then the fe
     try std.testing.expectEqual(Choice{ .renderer = 2 }, place(&.{ 3, 2, 1, 2 }, 4));
 }
 
-test "processLimitOf: Chrome's figure for this machine's memory when none is given" {
-    try std.testing.expectEqual(chromeCap(platform.deviceMemoryGiB()), processLimitOf(null));
-    try std.testing.expect(processLimitOf(null) >= limitOf(null));
+test "processLimitOf: what this machine has room for when none is given" {
+    try std.testing.expectEqual(processCap(platform.pageProcessRoom()), processLimitOf(null));
     try std.testing.expectEqual(@as(u32, 1), processLimitOf(0));
-    try std.testing.expectEqual(max_limit, processLimitOf(1000));
+    try std.testing.expectEqual(@as(u32, 1000), processLimitOf(1000));
+    try std.testing.expectEqual(max_processes, processLimitOf(1_000_000));
+}
+
+test "processCap: a quarter of the memory, half of the processes that there may be, at least 3" {
+    const plenty = std.math.maxInt(u32);
+    const each = page_process_bytes;
+    try std.testing.expectEqual(@as(u32, 100), processCap(.{ .memory = 400 * each, .processes = plenty }));
+    try std.testing.expectEqual(@as(u32, 60), processCap(.{ .memory = 400 * each, .processes = 120 }));
+    try std.testing.expectEqual(chrome_min, processCap(.{ .memory = 0, .processes = plenty }));
+    try std.testing.expectEqual(chrome_min, processCap(.{ .memory = 400 * each, .processes = 0 }));
+    try std.testing.expectEqual(max_processes, processCap(.{ .memory = 1 << 50, .processes = plenty }));
+    // A container of 512 MB, and Chrome's own figure for it is 3.
+    try std.testing.expect(processCap(.{ .memory = 512 << 20, .processes = 1024 }) >= 21);
 }
 
 test "limitOf: this machine's defaultCap when none is given, else the value kept between 1 and Chrome's maximum" {

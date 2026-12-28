@@ -156,7 +156,8 @@ pub const Options = struct {
     /// their own sharing their context's Profile - a context's tabs may run
     /// on. Null: this machine's `RendererPool.defaultCap` (lane conc1 B6b),
     /// so a Target.createBrowserContext context gets a Profile of its own;
-    /// 1 keeps every context on one Browser.
+    /// 1 keeps every context on one Browser. With `page_processes`: how many processes all
+    /// contexts' pages may have (each context one at least), else `RendererPool.processLimitOf`'s.
     renderer_limit: ?u32 = null,
     /// Browser.close, or the pipe's end: the embedder ends (the console
     /// exits, WebDriver ends its session). Called on the devtools thread.
@@ -333,6 +334,11 @@ pub const Server = struct {
     /// The process that waits for the next renderer (Program.keeps_one_ready). As
     /// `renderers`.
     ready: ?remote_renderer.Started = null,
+    /// The thread that starts it.
+    starter: ?platform.Thread = null,
+    /// How many that were to be copied gave no copy, one after another. After `most_barren` of them none is
+    /// to be: a container's rules may let no process be copied.
+    barren_copiers: u8 = if (remote_renderer.has_copies) 0 else most_barren,
     /// How many page's processes were made: no two have the same ids (`messages.firstIdOf`).
     processes_made: u64 = 0,
 
@@ -1060,24 +1066,76 @@ pub const Server = struct {
         (try profile.scope.of(WorkerProcesses)).setMaker(.{ .context = self, .start = WorkersTask.start, .end = WorkersTask.end });
         const settings: remote_renderer.Settings = .of(&config);
         // (One that went while it waited is heard of, and another one takes its place: `beginsAgain`.)
-        const ready = if (self.ready) |waiting| if (try waiting.fits(self.allocator, settings)) waiting else null else null;
-        if (ready != null) self.ready = null;
-        const remote: *RemoteRenderer = try .start(self.allocator, side, profile, ready orelse try self.madeOf(try program.startProcess(), settings), tells_log);
+        const ready = if (self.ready) |waiting| if (try waiting.fits(self.allocator, settings)) self.takeReady(waiting) else null else null;
+        const remote: *RemoteRenderer = try .start(self.allocator, side, profile, ready orelse try self.newProcess(program, settings), tells_log);
         self.renderers.appendAssumeCapacity(remote);
         return remote;
     }
 
-    /// A page's process has its tab: the next one can start without being in its way.
+    /// A page's process has its tab: the next one can start without being in its way, on a thread of
+    /// its own for as long as the system takes for it.
     fn keepOneReady(self: *Server) void {
         const program = self.options.page_processes orelse return;
-        if (!program.keeps_one_ready or self.ready != null) return;
-        self.prepareOne(program.startProcess()) catch |err| log.warn("devtools: no page's process waits ready: {t}", .{err});
+        if (!program.keeps_one_ready or self.ready != null or self.starter != null) return;
+        self.starter = platform.spawnThread(.{ .name = .from("crane-page-start"), .stack_size = 512 * 1024 }, startOneReady, self) catch |err| return log.warn("devtools: no page's process waits ready: {t}", .{err});
+    }
+
+    const most_barren = 3;
+
+    fn startOneReady(context: ?*anyopaque) callconv(.c) void {
+        const self: *Server = @ptrCast(@alignCast(context.?));
+        const program = self.options.page_processes.?;
+        _ = self.postTask(ReadyTask, .{ .process = if (self.barren_copiers < most_barren) program.startCopied() else program.startProcess() });
+    }
+
+    /// `keepOneReady`'s, at its end; and the server's, before it.
+    const ReadyTask = struct {
+        process: platform.Error!platform.PageProcess,
+
+        fn run(self: *ReadyTask, server: *Server) void {
+            server.joinStarter();
+            server.prepareOne(self.process) catch |err| log.warn("devtools: no page's process waits ready: {t}", .{err});
+        }
+
+        pub fn drop(self: *ReadyTask, _: Allocator) void {
+            if (self.process) |process| remote_renderer.Program.endProcess(process) else |_| {}
+        }
+    };
+
+    fn joinStarter(self: *Server) void {
+        if (self.starter) |starter| platform.joinThread(starter);
+        self.starter = null;
     }
 
     /// `process` is the one that waits. With what every browser context's pages have in common, as
     /// a rule: a page that has something else gets a process of its own (`startRemote`).
     fn prepareOne(self: *Server, process: platform.Error!platform.PageProcess) !void {
         self.ready = try self.madeOf(try process, .of(&self.options.context_config));
+    }
+
+    /// The process that waits, or a copy of it. Null: it gives none.
+    fn takeReady(self: *Server, waiting: remote_renderer.Started) ?remote_renderer.Started {
+        const copier = waiting.copier orelse {
+            self.ready = null;
+            return waiting;
+        };
+        if (copier.is_over.load(.acquire)) {
+            self.barren_copiers = if (copier.given.load(.monotonic) == 0) self.barren_copiers + 1 else 0;
+            self.endReadyProcess();
+            return null;
+        }
+        defer self.processes_made += 1;
+        return waiting.copy(self.allocator, messages.firstIdOf(self.processes_made)) catch |err| {
+            log.warn("devtools: no copy of the page's process that waits: {t}", .{err});
+            self.endReadyProcess();
+            return null;
+        };
+    }
+
+    /// One that is still to be started (`RemoteRenderer.beMade`).
+    fn newProcess(self: *Server, program: remote_renderer.Program, settings: remote_renderer.Settings) !remote_renderer.Started {
+        defer self.processes_made += 1;
+        return .new(self.allocator, program, settings, messages.firstIdOf(self.processes_made));
     }
 
     fn madeOf(self: *Server, process: platform.PageProcess, settings: remote_renderer.Settings) !remote_renderer.Started {
@@ -1092,6 +1150,7 @@ pub const Server = struct {
 
     /// The server ends: every page's process has gone after this, and the thread that heard it.
     fn joinRenderers(self: *Server) void {
+        self.joinStarter();
         self.endReadyProcess();
         for (self.renderers.items) |remote| {
             remote.end();
@@ -1163,18 +1222,20 @@ pub const Server = struct {
         defer renderers.deinit(self.allocator);
         var tabs: std.ArrayList(u32) = .empty;
         defer tabs.deinit(self.allocator);
+        for (self.contexts.items) |c| c.counted = 0;
+        for (self.target_list.items) |t| {
+            if (t.type == .page) t.context.counted += 1;
+        }
         for (self.contexts.items) |c| {
             // A crashed renderer takes no tab (GH #418), as Chrome places a
             // new tab in a live process; nor one that ended (GH #196).
             if (c.disposed or c.crashed or c.retired or c.workers != 0 or c.group() != context) continue;
-            var count: u32 = 0;
-            for (self.target_list.items) |t| {
-                if (t.context == c and t.type == .page) count += 1;
-            }
             try renderers.append(self.allocator, c);
-            try tabs.append(self.allocator, count);
+            try tabs.append(self.allocator, c.counted);
         }
-        return switch (host_bridge.RendererPool.place(tabs.items, context.limit)) {
+        // The processes of all contexts are one machine's, and have the one limit together, as in Chrome.
+        const others = if (self.options.page_processes != null) self.renderers.items.len -| renderers.items.len else 0;
+        return switch (host_bridge.RendererPool.place(tabs.items, context.limit -| @as(u32, @intCast(others)))) {
             .renderer => |i| renderers.items[i],
             .new => self.anotherRenderer(context),
         };
@@ -1495,6 +1556,13 @@ pub const Server = struct {
         return null;
     }
 
+    /// Whether `navigable` is one of `context`'s: the page of its tab `tab`, or a frame in one. A page's process names what it speaks
+    /// of itself (GitHub #691), and could name another one's: a client hears of its own alone.
+    pub fn isIts(self: *Server, context: *targets.Context, tab: host_bridge.TabId, navigable: u64) bool {
+        const remote = context.side.remote orelse return true;
+        return remote.gave(navigable) or (navigable == tab and self.pageTargetOf(context, tab) != null);
+    }
+
     /// A tab became known (host event tab_created): its tab and page
     /// targets, targetCreated for the discoverers, auto-attach.
     ///
@@ -1516,8 +1584,9 @@ pub const Server = struct {
         };
         const window_id = self.next_window_id;
         self.next_window_id += 1;
-        const opener: ?ids.Token = if (opened_by) |o| ids.frameId(context.side.token, o.tab) else null;
-        const opener_frame: ?ids.Token = if (opened_by) |o| ids.frameId(context.side.token, o.navigable) else null;
+        const opener_tab = if (opened_by) |o| if (self.isIts(context, o.tab, o.tab) and self.isIts(context, o.tab, o.navigable)) o else null else null;
+        const opener: ?ids.Token = if (opener_tab) |o| ids.frameId(context.side.token, o.tab) else null;
+        const opener_frame: ?ids.Token = if (opener_tab) |o| ids.frameId(context.side.token, o.navigable) else null;
         // Chrome's: a tab that a page opened has no URL before its first page
         // commits (GitHub #1245).
         const url = if (opened_by != null) "" else "about:blank";
@@ -2640,6 +2709,8 @@ pub const Server = struct {
         // agent was sent).
         if (session.kind == .worker) {
             const half = session.worker orelse return;
+            // Its answer is awaited, where another process has the worker (RemoteRenderer.attachWorker).
+            _ = half.link.expect(command.id);
             // Fetch on a shared or service worker's session: answered here,
             // as Chrome's browser-side FetchHandler answers it for every
             // target - a detach or a disable takes effect while the worker's
@@ -2781,7 +2852,7 @@ pub const Server = struct {
         // It crashed and this thread has not heard of it: the command waits with those in
         // flight (its `crashed` event takes it from the link).
         if (if (context.side.remote) |remote| remote.crashed() else host_bridge.hostCrashed(context.host)) return;
-        session.page.?.link.answered(id);
+        _ = session.page.?.link.answered(id);
         dispatch.sendError(session.link, id, @backingInt(json_rpc.Code.server_error), "Target closed", null);
     }
 
@@ -3687,7 +3758,7 @@ pub const Server = struct {
                 target.parent_id = page.id;
                 target.page_number = page.page_number;
             }
-            if (relay.frame != 0) target.parent_frame_id = ids.frameId(context.side.token, relay.frame);
+            if (relay.frame != 0 and self.isIts(context, relay.tab, relay.frame)) target.parent_frame_id = ids.frameId(context.side.token, relay.frame);
         }
         self.target_list.append(self.allocator, target) catch {
             self.freeTarget(target);

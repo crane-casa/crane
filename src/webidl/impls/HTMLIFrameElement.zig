@@ -9641,7 +9641,7 @@ fn createBrowsingContextAndDocument(container: *runtime.Instance, integration: *
     const container_record = (dom_module.document_origin.shareable(owner_doc) catch null) orelse return false;
     const parent_origin_str = container_record.serialized orelse "null";
     integration.container_origin = dom_module.navigables.parseOriginFromString(parent_origin_str);
-    integration.container_origin.identity = container_record.opaqueNonce(parent_window.ctx.browserScope()) catch null;
+    integration.container_origin.identity = container_record.opaqueNonce(parent_window.ctx.browserScope());
 
     // The browsing context, a child of the container document's.
     const existing_bc = integration.ensureBrowsingContext(@ptrCast(parent_bc)) orelse return false;
@@ -11503,7 +11503,7 @@ fn createAuxiliaryNavigable(
         allocator.destroy(integration);
         return null;
     };
-    integration.container_origin.identity = creator_record.opaqueNonce(opener_realm.browserScope()) catch null;
+    integration.container_origin.identity = creator_record.opaqueNonce(opener_realm.browserScope());
     const opener_origin = integration.creator_origin.?;
     const browsing_context = html_core.BrowsingContext.initAuxiliary(allocator, opener_bc, is_popup) catch {
         integration.deinit();

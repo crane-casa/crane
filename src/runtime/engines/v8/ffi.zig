@@ -1092,6 +1092,11 @@ extern fn v8_Platform_StartWithDefaultLocale(flags: ?[*:0]const u8, default_loca
 /// calling thread, first in a process's main, before it creates any thread;
 /// V8 starts later (v8_Platform_Start). Nothing once a platform exists.
 pub extern fn v8_Platform_InitializeBeforeThreadCreation() void;
+/// The engine protocol's holdThreads: V8's worker threads take nothing while `held`,
+/// and none is made.
+pub extern fn v8_Platform_HoldWorkers(held: bool) void;
+/// `isolate`'s random numbers go on by `steps` (engine.agentCopied).
+pub extern fn v8_Isolate_StepRandomNumbers(isolate: *Isolate, steps: u64) void;
 /// Whether V8 runs, or will run, with thread isolation: only on a platform
 /// made by v8_Platform_InitializeBeforeThreadCreation, where libplatform
 /// could allocate a memory protection key (x86-64 Linux with PKU).

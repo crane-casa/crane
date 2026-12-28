@@ -79,6 +79,8 @@ pub const Context = struct {
     /// The first renderer's: how many renderers the context may run (at
     /// least 1; 1 when it has no `profile`).
     limit: u32 = 1,
+    /// How many tabs it has, by the last count (Server.placeTab).
+    counted: u32 = 0,
     /// The first renderer's, OWNED: the proxy Target.createBrowserContext
     /// gave (proxyServer, proxyBypassList), which its later renderers start
     /// with.

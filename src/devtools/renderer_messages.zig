@@ -51,12 +51,16 @@ pub const ToProcess = union(enum) {
         /// The program that says it: the same one that hears it, or neither knows what
         /// the other means (`build_id`).
         build: []const u8,
-        /// The first of its own ids (`firstIdOf`).
+        /// The first of its own ids (`firstIdOf`), for what its Browser may make.
         first_id: u64,
         settings: Settings,
+        /// It is to be copied for each page from then on, and has none itself.
+        is_copied: bool,
     },
     /// It is a renderer of the browser's from now on, and tabs come.
     begin: struct {
+        /// As `prepare`'s, which may have been said to the process that this one is a copy of.
+        first_id: u64,
         /// Its half of every frame id (ids.zig), and the browser context it is of.
         token: u64,
         context_id: [32]u8,
@@ -303,7 +307,7 @@ test "a configuration crosses whole" {
         .js_memory_limit = 123456789,
         .enable_automation = true,
     };
-    const bytes = try ipc.wire.encode(arena, ToProcess, .{ .prepare = .{ .build = build_id, .first_id = own_ids, .settings = .of(&given) } });
+    const bytes = try ipc.wire.encode(arena, ToProcess, .{ .prepare = .{ .build = build_id, .first_id = own_ids, .settings = .of(&given), .is_copied = true } });
     const heard = try ipc.wire.decode(bytes, arena, ToProcess);
     const config = heard.prepare.settings.config();
     try std.testing.expectEqualStrings("Somebody/1.0", config.user_agent.?);

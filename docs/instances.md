@@ -319,6 +319,9 @@ profile directory when one is in use); a `Target.createBrowserContext` context t
 default, every one - gets a Profile of its own, as Chrome makes each such context its own profile. Later
 renderers start with the context's configuration and proxy and end when the context is disposed or
 the server stops (a renderer that ends with its last tab is batch B7, with #196).
+Where each renderer is a process (`--process-per-tab`, GitHub #691) the limit is all contexts' together, and
+unless given `RendererPool.processLimitOf`'s: a process for each tab until they would take a quarter of the memory
+(a container's, where it allows less) or half of the processes that the system allows.
 
 ## Rules for new state
 

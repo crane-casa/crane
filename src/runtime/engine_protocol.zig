@@ -1708,6 +1708,23 @@ pub inline fn initializeBeforeThreadCreation() void {
     impl.initializeBeforeThreadCreation();
 }
 
+/// Whether the engine's own threads stand still: none is made and none takes work, and
+/// what the engine has for them waits (GitHub #691). For a process that is to be copied as
+/// it stands: a copy has the one thread that made it, so the engine has none before, and in the
+/// copy its threads begin with what waits (`agentCopied`). Before `initializeEngine`, and after
+/// `initializeBeforeThreadCreation`.
+pub inline fn holdThreads() void {
+    impl.holdThreads();
+}
+
+/// This process is the copy of one that called `holdThreads`, and `agent`'s thread its only
+/// one: the engine's threads may be made from here on. `number` is this copy's among all of that
+/// process, from 1: what the agent draws at random, a page's Math.random() with it, is not what
+/// another copy's does. On the agent's thread, before its next script.
+pub inline fn agentCopied(agent: *Agent, number: u32) void {
+    impl.agentCopied(agent, number);
+}
+
 /// The engine's own version string, as the engine reports it (V8:
 /// v8::V8::GetVersion, e.g. "13.1.203.24"): what a host reports as its
 /// JavaScript engine's version - CDP's Browser.getVersion jsVersion and

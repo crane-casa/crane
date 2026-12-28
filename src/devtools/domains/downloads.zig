@@ -103,7 +103,7 @@ pub fn changed(server: *Server, context: *targets.Context, change: *const Change
             break;
         };
         state.known.append(server.allocator, .{ .guid = told.guid[0..36].*, .group = context.group().id, .context = context, .total = told.total }) catch {};
-        const frame = ids.frameId(context.side.token, told.navigable);
+        const frame = ids.frameId(context.side.token, if (server.isIts(context, told.tab, told.navigable)) told.navigable else 0);
         for (server.sessions.items) |session| if (session.download_events) session.emit(B.downloadWillBegin, .{
             .frameId = frame.slice(),
             .guid = told.guid,
