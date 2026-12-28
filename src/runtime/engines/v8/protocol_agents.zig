@@ -440,6 +440,8 @@ pub const AgentRecord = struct {
     navigation_collection_threshold: ?usize = navigation_collection.threshold,
     /// How many of those collections the agent was sent (tests).
     navigation_collections: u64 = 0,
+    /// One of them runs: nobody asked for it (`wasAskedFor`).
+    pays_navigation: bool = false,
     /// What the read paths of the global and of a Document called back
     /// into the binding for (lane docfast1, GitHub #556 and #559; the
     /// diagnostics counters of the same names). Counted in Debug builds only,
@@ -2805,6 +2807,12 @@ pub fn queueAgentMicrotask(realm: Context, steps: engine.RealmSteps, data: ?*any
 /// `.critical` - at least six full collections for every page that ended -
 /// and ContextDisposedNotification at `.moderate`, which starts no collection.
 pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
+    noticeMemoryPressure(agent, level, .freed);
+}
+
+/// `notifyMemoryPressure`, and at `.critical` what becomes of the trees that nothing holds any more: they are freed there, or `queued`,
+/// left to the event loop's slices.
+fn noticeMemoryPressure(agent: *Agent, level: engine.MemoryPressure, trees: context_manager.Garbage) void {
     const entered = EnteredIsolate.of(agent);
     defer entered.leave();
     switch (level) {
@@ -2819,6 +2827,8 @@ pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
             // This collection takes the page a navigation left, too: what
             // that navigation owed is paid (navigation_collection.zig).
             _ = ffi.v8_Isolate_TakeNavigationCollectionOwed(entered.isolate);
+            // Whoever asked for it has what it leaves freed here (`trees`).
+            defer _ = ffi.v8_Isolate_TakeCollectsAll(entered.isolate);
             // Last, whichever way the notice ends: the wrapper caches' maps
             // follow what the collection left (wrapper_cache.memoryPressure).
             defer @import("wrapper_cache.zig").memoryPressure(entered.isolate);
@@ -2830,7 +2840,7 @@ pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
             }
             ffi.v8_Isolate_MemoryPressureNotification(entered.isolate, .critical);
             checkpointEveryQueue(entered.isolate);
-            if (!teardownsHeld(entered.isolate)) {
+            if (trees == .freed and !teardownsHeld(entered.isolate)) {
                 if (deferredTeardownOf(entered.isolate)) |queue| queue.drainAll();
             }
             // Its lists are written, and their room is the page's no more (node_wrappers.zig `giveRoomBack`).
@@ -2873,7 +2883,28 @@ pub fn payNavigationCollection(agent: *Agent) void {
     const dom = @import("external_memory.zig").reportedOn(isolate);
     if (used + external + dom < threshold) return;
     record.navigation_collections += 1;
-    notifyMemoryPressure(agent, .critical);
+    // The page that was left goes behind the tasks of the one that comes (DeferredTeardown.left; GitHub #2121).
+    record.pays_navigation = true;
+    defer record.pays_navigation = false;
+    noticeMemoryPressure(agent, .critical, .queued);
+}
+
+/// Whether somebody asked for the full collection that runs in `isolate`, whose first pass this is: a client with
+/// HeapProfiler.collectGarbage, a script with gc(), whoever is short of memory. What is asked for is done at once and whole, for the
+/// next question may be what is there still; what nobody asked for - the collection that a navigation owes, and V8's own - leaves
+/// the page that it took to the event loop's slices (DeferredTeardown.left; GitHub #2121).
+pub fn wasAskedFor(isolate: *ffi.Isolate) bool {
+    if (!ffi.v8_Isolate_CollectsAll(isolate)) return false;
+    const record = fastRecordOf(isolate) orelse return true;
+    return !record.pays_navigation;
+}
+
+/// The engine's tasks have run, and `isolate`'s agent is current. Was a collection among them that a client asked for, then what is left of
+/// the pages that the agent's tabs have left goes with it (`wasAskedFor`).
+pub fn finishWhatWasAskedFor(isolate: *ffi.Isolate) void {
+    if (!ffi.v8_Isolate_TakeCollectsAll(isolate)) return;
+    const record = fastRecordOf(isolate) orelse return;
+    if (record.deferred_teardown) |queue| queue.drainLeft();
 }
 
 /// For tests/v8: give `isolate`'s agent another threshold than the build's

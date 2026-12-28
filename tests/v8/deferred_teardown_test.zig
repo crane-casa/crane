@@ -325,7 +325,7 @@ test "a requested collection frees what it queued before it returns" {
     try testing.expect(!tree.first_text.alive());
 }
 
-test "a Document root goes in one slice, whatever the budget" {
+test "a Document goes in slices as any other tree does: its nodes, the last leaf first, and itself last" {
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
     var page = try Page.open(&queue);
@@ -344,12 +344,16 @@ test "a Document root goes in one slice, whatever the budget" {
     page.collect();
     try testing.expectEqual(@as(usize, 1), queue.len());
     // Weighed by its whole tree: the Document, its html and 50 spans with a
-    // text each - 102 nodes - though it goes in one slice.
+    // text each - 102 nodes.
     try testing.expectEqual(@as(usize, 102), queue.pendingNodes());
+    _ = queue.runSlice(1);
+    try testing.expectEqual(@as(usize, 101), queue.pendingNodes());
+    try testing.expect(html.alive() and watched.alive());
+    try testing.expectEqual(@as(usize, 100), queue.runSlice(100));
+    try testing.expect(!html.alive() and watched.alive());
     _ = queue.runSlice(1);
     try testing.expect(queue.isEmpty());
     try testing.expect(!watched.alive());
-    try testing.expect(!html.alive());
 }
 
 test "a Document whose slice waited for a detached tree of it is freed by its agent's end, when its host did not drain first" {
@@ -390,10 +394,11 @@ test "a Document whose slice waited for a detached tree of it is freed by its ag
     try testing.expect(!document_node.rc_flags.garbage);
     dom.refcount.holderDeref(element_node);
     try testing.expectEqual(@as(usize, 2), queue.len());
-    try testing.expect(queue.head.?.instance == document);
+    // (Of a realm that has ended: DeferredTeardown.left.)
+    try testing.expect(queue.left.head.?.instance == document);
     // The document's slice: the element, a detached tree of it, is still to
     // be freed, so the document waits for it, out of the queue.
-    _ = queue.runSlice(1);
+    _ = queue.runLeft(1);
     try testing.expectEqual(@as(usize, 1), queue.len());
     try testing.expect(document_watched.alive());
 

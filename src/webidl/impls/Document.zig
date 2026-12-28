@@ -398,6 +398,7 @@ pub fn installHooks() void {
         .discard_parser = &lifecycleDiscardParser,
         .drop_unobserved_lifecycle_tasks = &lifecycleDropUnobservedTasks,
         .release_own_references = &lifecycleReleaseOwnReferences,
+        .end_before_its_tree = &deinitOwn,
         .parser_finished = &lifecycleParserFinished,
         .finish_without_parser = &lifecycleFinishWithoutParser,
         .parsing_stopped = &lifecycleParsingStopped,
@@ -968,7 +969,8 @@ pub fn getBoundV8Wrapper(instance: *runtime.Instance) ?*anyopaque {
     return internal.bound_v8_wrapper;
 }
 
-/// Document's own teardown: the generated chain runs Node's after it.
+/// Document's own teardown: the generated chain runs Node's after it. A garbage tree that goes in slices has it run ahead of them
+/// (dom.document_lifecycle.endBeforeItsTree): the chain's time finds nothing left of it.
 pub fn deinitOwn(instance: *runtime.Instance) void {
     if (autofocusState(instance, false)) |state| state.clear();
     if (getInternal(instance)) |internal| internal.clearTopLayer();

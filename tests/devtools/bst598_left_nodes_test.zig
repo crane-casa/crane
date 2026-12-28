@@ -12,7 +12,7 @@ const pages = [_]events.Page{
     .{ "/", "<!doctype html><title>around</title><script>globalThis.room = new ArrayBuffer(16 << 20)</script><iframe src=/rows></iframe>", "" },
     .{ "/rows", "<!doctype html><title>rows</title><ul id=list></ul><script>list.innerHTML = '<li><a href=#>row</a><b>1</b></li>'.repeat(4000)</script>", "" },
     // It has always a message to run, and not a short one, so that the rows go a few at a time and the client's questions come in between.
-    .{ "/busy", "<!doctype html><title>busy</title><script>{ const { port1, port2 } = new MessageChannel(); port1.onmessage = () => { const from = performance.now(); while (performance.now() < from + 2); port2.postMessage(0); }; port2.postMessage(0); }</script>", "" },
+    .{ "/busy", "<!doctype html><title>busy</title><script>{ let sum = 0; const { port1, port2 } = new MessageChannel(); port1.onmessage = () => { for (let i = 0; i < 2e6; i++) sum = (sum * 31 + i) | 0; port2.postMessage(0); }; port2.postMessage(0); }</script>", "" },
 };
 
 /// How many nodes the browser has of the tab's pages.

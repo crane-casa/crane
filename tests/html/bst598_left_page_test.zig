@@ -144,17 +144,16 @@ fn besideWhatIsMade() !void {
     // What the page has made and what is left of the rows are together never more than the rows and what a few messages make.
     const start = live(page);
     var most = start;
-    var turns: usize = 0;
     const waiting: give_up.Deadline = .default();
-    while (turns < 200) : (turns += 1) {
-        if (!waiting.on("two hundred turns")) return error.TooSlow;
+    while (true) {
+        if (!waiting.on("as many nodes as the rows were are made")) return error.NothingMade;
         try turn(page);
         // As much as the rows were has been made: they have gone long ago.
         const beats = try page.browser.current_context.?.evaluateScriptToString("String(beats)", testing.allocator);
         defer testing.allocator.free(beats);
         if (try std.fmt.parseInt(usize, beats, 10) >= nodes / 500) break;
         most = @max(most, live(page));
-    } else return error.NothingMade;
+    }
     errdefer std.debug.print("\n{d} nodes at the start, {d} at the most\n", .{ start, most });
     try testing.expect(most < start + nodes / 5);
 }
@@ -216,9 +215,9 @@ fn onceNobodyWaits() !void {
     _ = try leaveTheRows(page);
     const start = live(page);
     // An event loop that has nothing else to do goes on turning until they are gone, though each call waits for nothing.
-    var turns: usize = 0;
-    while (live(page) + nodes > start) : (turns += 1) {
-        try testing.expect(turns < 2000);
+    const waiting: give_up.Deadline = .default();
+    while (live(page) + nodes > start) {
+        if (!waiting.on("the rows are freed while nobody waits")) return error.RowsStay;
         const before = live(page);
         try testing.expect(try page.browser.runEventLoopBlocking(0) or live(page) < before);
     }

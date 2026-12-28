@@ -21,8 +21,11 @@
 //! last through its own type's teardown and its storage at once
 //! (runtime.gc.onObjectFreed, as the collector's queue freed a collected
 //! root - an Attr, a Document and an element alike): no wrapper reaches a
-//! garbage tree (a wrapper holds a reference). A Document goes in one go - its own teardown
-//! frees its tree - as the collector's queue freed one.
+//! garbage tree (a wrapper holds a reference). A Document's own part goes before its tree
+//! (dom.document_lifecycle.endBeforeItsTree), as in its teardown, and then the tree in slices like any other.
+//!
+//! What the realms leave that the collector took - the pages that a tab has left - waits in a row of its own
+//! (`left_tree_steps`, DeferredTeardown.left; GitHub #2121): the page that a tab goes to runs between its slices.
 //!
 //! A tree held again before its slice - a reference reaching its root, or the
 //! root linked under a parent or a host - is a RESURRECTION: the flag is
@@ -102,7 +105,9 @@ pub fn isGarbageRoot(root: *const NodeBase, foreign_holds: ?u32) bool {
 /// document's foreign holds when `root` is a Document. Frees nothing.
 pub fn settle(root: *NodeBase, foreign_holds: ?u32) void {
     if (root.rc_flags.garbage) return;
-    if (!isGarbageRoot(root, foreign_holds)) return;
+    // (No counts: a Document a part of whose tree has gone in slices, and that something held again. Its own part took them with it,
+    // `runGarbageTree`, and it has no foreign holds from then on. A teardown that began is told below.)
+    if (!isGarbageRoot(root, foreign_holds orelse 0)) return;
     const instance = instanceOf(root) orelse return;
     // A node being torn down already is that teardown's (a realm's, a
     // tree's): a release inside it is not a garbage moment.
@@ -202,6 +207,21 @@ fn notQueuedAgain(document: *NodeBase, comptime why: []const u8) void {
 /// Push the garbage tree rooted at `root` (`instance`) on `queue`; false
 /// when the queue refused it (closed: its agent ending).
 fn queueGarbage(root: *NodeBase, instance: *runtime.Instance, queue: *DeferredTeardown) bool {
+    // Of a page that was left nothing is weighed: the queue's bounds do not count it (`DeferredTeardown.left`), and the walk through a
+    // page of 84,000 nodes was a millisecond that the next page waited. Its bytes leave the figure as its nodes go.
+    if (instance.ctx.engineGone()) {
+        const scope = runtime.BrowserScope.ofInstance(instance);
+        if (!queue.push(.{
+            .instance = instance,
+            .generation = runtime.SlabAllocator.generationOf(instance),
+            .owner = queueOwner(instance.ctx),
+            .steps = &left_tree_steps,
+            .dying = .{ .memory = &scope.dom_memory, .bytes = 0 },
+            .beside = &scope.slab,
+        })) return false;
+        queue.books.queued += 1;
+        return true;
+    }
     // The memory bound counts nodes, so the tree weighs its nodes - up to
     // the bound itself, past which one tree alone has the next safe point
     // free it. The walk is the one its slices then make to free them: one
@@ -264,6 +284,20 @@ pub fn drainRealm(queue: *DeferredTeardown, realm: runtime.Context) void {
     queue.drainOwner(queueOwner(realm));
 }
 
+/// Markup so long that a call which makes nodes of it asks for their room first (`makeRoomFor`): what shorter markup makes beside a page
+/// that was left is less than two megabytes, and the next look at what the pages made has it (DeferredTeardown.leftDue).
+const long_markup = 32 * 1024;
+
+/// A call in `realm` is about to make nodes of `markup` bytes of markup in one go. As many nodes of the pages that the agent's tabs have left
+/// go before it, for one innerHTML may make a page as large as the one that was left (GitHub #2121): ten such pages one after the other
+/// took 89 MB, and 79 where each page had gone before the next one was made. (A node takes eight bytes of markup at the least, but for a few
+/// that are made of none.)
+pub fn makeRoomFor(realm: runtime.Context, markup: usize) void {
+    if (markup < long_markup) return;
+    const queue = engine.deferredTeardownOf(realm.agent orelse return) orelse return;
+    queue.makeRoom(markup / 8);
+}
+
 /// `root`, flagged garbage, is held again (a reference reached it, or it was
 /// linked): the flag goes now, so weak links read its tree as alive again,
 /// and its item leaves the queue - with it the tree's bytes go back into the
@@ -276,6 +310,7 @@ pub fn resurrect(root: *NodeBase) void {
     const instance = instanceOf(root) orelse return;
     if (queueOf(instance)) |queue| {
         queue.books.resurrections += 1;
+        // (Every garbage tree's steps run the same function, which `withdraw` asks for.)
         _ = queue.withdraw(instance, runtime.SlabAllocator.generationOf(instance), &garbage_tree_steps);
     }
     if (@import("refcount.zig").diagnosticsOn())
@@ -462,6 +497,8 @@ const garbage_tree_steps: DeferredTeardown.Steps = .{ .run = runGarbageTree };
 /// ... of a tree whose root, and so, as a rule, what is in it, takes its whole destruction chain: it waits for its slices,
 /// however small.
 const costly_tree_steps: DeferredTeardown.Steps = .{ .run = runGarbageTree, .at_return = false };
+/// ... of a tree whose realm the collector took: what a page left that its tab has left.
+const left_tree_steps: DeferredTeardown.Steps = .{ .run = runGarbageTree, .at_return = false, .left = true };
 
 /// The refcount steps (design 1.4 steps 2-3): re-check, then free a budget
 /// of the tree, leaves first, the root last.
@@ -476,7 +513,8 @@ fn runGarbageTree(item: *DeferredTeardown.Item, budget: usize) DeferredTeardown.
     // Resurrected (the flag went where it was held again).
     if (!root.rc_flags.garbage) return nothing;
     const refcount = @import("refcount.zig");
-    const foreign = if (root.node_type == NodeBase.DOCUMENT_NODE) refcount.documentForeignHolds(root) else null;
+    const is_document = root.node_type == NodeBase.DOCUMENT_NODE;
+    const foreign = if (is_document) refcount.documentForeignHolds(root) orelse 0 else null;
     if (!isGarbageRoot(root, foreign)) {
         resurrect(root);
         return nothing;
@@ -496,16 +534,17 @@ fn runGarbageTree(item: *DeferredTeardown.Item, budget: usize) DeferredTeardown.
     // HTMLLinkElement's: dom.document_rendering.unblock), and the queue's
     // order alone does not keep that (it runs fresh trees newest first);
     // freed first, the document was read freed (lane docfree1).
-    if (root.node_type == NodeBase.DOCUMENT_NODE and refcount.documentWaitsForTrees(root)) return nothing;
-    // A Document, or inside a realm's coordinated teardown (a realm ended
+    if (is_document and refcount.documentWaitsForTrees(root)) return nothing;
+    // Inside a realm's coordinated teardown (a realm ended
     // within another's runs its drain there): the root's own teardown, in
     // one go - it frees the whole tree.
-    if (root.node_type == NodeBase.DOCUMENT_NODE or runtime.cleanup_coordinator.isContextTearingDown()) {
+    if (runtime.cleanup_coordinator.isContextTearingDown()) {
         root.rc_flags.garbage = false;
         runtime.gc.onObjectFreed(instance);
         if (books) |b| b.freed_trees += 1;
         return .{ .freed = 1, .done = true, .work = item.weight + DeferredTeardown.chain_cost };
     }
+    if (is_document) @import("document_lifecycle.zig").endBeforeItsTree(instance);
     const freed = tree_teardown.freeDescendants(root, &item.position, budget);
     if (books) |b| {
         b.freed_nodes += freed.nodes;

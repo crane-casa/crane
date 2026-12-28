@@ -6411,6 +6411,12 @@ struct IsolateData {
     /// much the heap holds - and, over the build's threshold, a critical
     /// memory-pressure notice. Written and read on the isolate's thread.
     bool navigation_collection_owed = false;
+    /// The full collection that runs, or ran last, was to take all that can be
+    /// had (kGCCallbackFlagCollectAllAvailableGarbage): a client asked with
+    /// HeapProfiler.collectGarbage, a script with gc(), a host that is short of
+    /// memory. V8's own ones never are (v8_Isolate_CollectsAll). On the
+    /// isolate's thread.
+    bool collects_all = false;
     /// The agent's C++ heap (newAgentCppHeap) until V8 takes it: handed to
     /// V8 as CreateParams::cpp_heap and attached from Isolate::Initialize on,
     /// after which V8 OWNS it ("V8 takes ownership of the CppHeap passed this
@@ -7523,8 +7529,9 @@ static void roundIsOver(IsolateData* record) {
 
 /// GCPauses' two callbacks, for mark-compacts only (kGCTypeMarkSweepCompact):
 /// the prologue starts a pause, the matching epilogue records it.
-static void gcPausePrologue(Isolate* isolate, GCType, GCCallbackFlags, void* data) {
+static void gcPausePrologue(Isolate* isolate, GCType, GCCallbackFlags flags, void* data) {
     GCPauses* pauses = static_cast<GCPauses*>(data);
+    if (IsolateData* record = isolateData(isolate)) record->collects_all = flags & kGCCallbackFlagCollectAllAvailableGarbage;
     settleYoungObjects(isolate);
     noteCollectionBegins(isolate, true);
     roundBegins(isolate, true);
@@ -14458,6 +14465,20 @@ extern "C" bool v8_Isolate_TakeNavigationCollectionOwed(Isolate* isolate) {
     if (!record || !record->navigation_collection_owed) return false;
     record->navigation_collection_owed = false;
     return true;
+}
+
+/// Whether the full collection that runs, or the last one that did, was asked
+/// for all that it can take (IsolateData::collects_all). A field of the
+/// isolate's own record and no V8 call: a first pass may ask.
+extern "C" bool v8_Isolate_CollectsAll(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record && record->collects_all;
+}
+
+/// `v8_Isolate_CollectsAll`, once for each such collection.
+extern "C" bool v8_Isolate_TakeCollectsAll(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record && std::exchange(record->collects_all, false);
 }
 
 /// `isolate`'s context disposals so far, by what V8 was told

@@ -376,6 +376,7 @@ pub fn requestGarbageCollection(agent: *Agent) void {
     }
     protocol_agents.collectGarbageNow(agent);
     protocol_agents.drainDeferredTeardown(agent);
+    _ = ffi.v8_Isolate_TakeCollectsAll(isolateOf(agent));
 }
 
 pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {

@@ -155,6 +155,9 @@ const Detached = struct {
     /// The realm has ended - its page's end, or that task: only the record is
     /// left, for a task still queued.
     ended: bool = false,
+    /// Somebody asked for the collection that took the realm
+    /// (protocol_agents.wasAskedFor): its trees go with it.
+    asked_for: bool = false,
 
     fn destroy(self: *Detached) void {
         const alloc = self.allocator;
@@ -1152,7 +1155,7 @@ pub fn destroyWindowRealm(realm: Context, how: engine.WindowRealmEnd) void {
     const agent_entry = AgentEntry.of(realm);
     defer agent_entry.leave();
     switch (endingOf(realm, how)) {
-        .now => endRealm(realm, how),
+        .now => endRealm(realm, how, .freed),
         .detach => detach(realm, stateOf(realm).?),
         .give_up => giveUp(realm, stateOf(realm).?),
         .refuse => endedBelowAScript(how),
@@ -1217,7 +1220,7 @@ pub fn endOwed(isolate: *ffi.Isolate) void {
         switch (what) {
             .nothing => {},
             .its_worlds => @import("protocol_worlds.zig").destroyWorldRealms(realm),
-            .its_end => endRealm(realm, .global_detached),
+            .its_end => endRealm(realm, .global_detached, .freed),
         }
     }
 }
@@ -1352,13 +1355,13 @@ fn detach(realm: Context, state: *WindowRealmState) void {
     // replaced realm's global, collected), nothing reaches the realm.
     const global = realm_global.retainedStore(realm) orelse {
         if (stack) |top| top.* = ending.next;
-        return endRealm(realm, end_now);
+        return endRealm(realm, end_now, .freed);
     };
     defer ffi.v8_Global_Dispose(global);
     const record = state.allocator.create(Detached) catch {
         // No record to end it by later: end it now, as before.
         if (stack) |top| top.* = ending.next;
-        return endRealm(realm, end_now);
+        return endRealm(realm, end_now, .freed);
     };
     record.* = .{ .allocator = state.allocator, .realm = realm, .context = context, .key = key };
 
@@ -1441,6 +1444,7 @@ fn realmCollected(data: ?*anyopaque, _: usize) callconv(.c) void {
         cache.realm_collected = true;
     }
     if (record.ended) return;
+    if (record.realm.agent) |agent| record.asked_for = protocol_agents.wasAskedFor(@ptrCast(@alignCast(agent)));
     // Its page's event loop. With none, the page's end ends it.
     const loop = record.realm.getOptionalEventLoop() orelse return;
     record.task_queued = true;
@@ -1464,8 +1468,9 @@ fn endCollectedRealm(data: ?*anyopaque) void {
     // when B's was collected while a popup still held a function of A, whose
     // sessionStorage then read through a severed Window - SecurityError).
     passChildrenToParent(record.realm);
-    // Ends the realm, and frees the record.
-    endRealm(record.realm, .navigable_destroyed);
+    // Ends the realm, and frees the record. Its trees go in slices behind it, between the tasks of whatever is there now - unless
+    // somebody asked for all that a collection can free.
+    endRealm(record.realm, .navigable_destroyed, if (record.asked_for) .freed else .queued);
 }
 
 /// `realm`'s children become its parent's, in order - each ends with the
@@ -1548,7 +1553,7 @@ fn enterForEnd(realm: Context, state: ?*WindowRealmState) EndEntry {
 /// its document and its wrapper cache (the context manager), then the
 /// context. A detached realm (`detach`) ends here when the collector took it
 /// or when its page ends, whichever is first; it keeps its global attached.
-fn endRealm(realm: Context, how: engine.WindowRealmEnd) void {
+fn endRealm(realm: Context, how: engine.WindowRealmEnd, garbage: context_manager.Garbage) void {
     // A realm ends once, and its end can reach itself: the context manager's
     // teardown frees what the realm's wrapper cache holds, and a removed
     // iframe element wrapped only here (`frames[0].frameElement`) takes its
@@ -1581,7 +1586,7 @@ fn endRealm(realm: Context, how: engine.WindowRealmEnd) void {
     // removed frame's frames are destroyed navigables too.
     const realms = realmsOf(realm);
     if (stateOf(realm)) |s| {
-        while (s.children.pop()) |child| endRealm(child, how);
+        while (s.children.pop()) |child| endRealm(child, how, garbage);
         s.children.deinit(s.allocator);
     }
     const state = if (realms) |r| (if (r.fetchRemove(realm)) |kv| kv.value else null) else null;
@@ -1657,7 +1662,7 @@ fn endRealm(realm: Context, how: engine.WindowRealmEnd) void {
     // 1. The context manager first: it tears down the Window, its document and
     // its frames, and retires the realm - which from here on has no engine
     // context, and may only be compared.
-    context_manager.removeContextByKey(key);
+    context_manager.removeContextByKey(key, garbage);
     // 2. The context and its global proxy - the WindowProxy, which outlives
     // them - unless the collector took them already. A realm whose proxy went
     // on has nothing left to detach or sever through its context: the proxy

@@ -119,9 +119,19 @@ or a wrapper's release (dom.refcount_teardown) - and the host's event loop
 frees it a slice at a time between tasks (`runSlice`: at most `slice_budget`
 nodes, leaves first, through `dom.tree_teardown`), re-checking the counts
 first, since script has run in between. The node's realm's end drains its own
-items before its coordinated teardown; the agent's end finds the queue empty
-and closes it. Nothing of the queue is freed while a DOM algorithm is on the
-agent's stack (refcount design 9, risk 4), so an adapter COUNTS, on the
+items before its coordinated teardown - but the end of a realm that the
+collector took, as it takes the page that a tab has left, leaves its trees to
+the queue, in a row of their own (`DeferredTeardown.left`, GitHub #2121): the
+event loop frees that row while nobody waits for it, 256 nodes at a time, and
+beside a page that never rests in step with what the pages make, and it counts
+for none of the queue's bounds. The row goes at once and whole where somebody
+asked for a collection: a client, a script's `gc()`, a host short of memory
+(`drainLeft`). The agent's end finds
+the queue empty and closes it. Nothing of the queue is freed while a DOM
+algorithm is on the agent's stack (refcount design 9, risk 4) but of that row,
+where one call is about to make as many nodes as a page has (`makeRoom`): its
+trees were garbage, and their realms had ended, before any frame on the stack
+began. So an adapter COUNTS, on the
 queue's `algorithm_depth`, every binding entry - script calling a platform
 object's operation, attribute or constructor - and every native-to-script
 callback invocation (`invokeCallbackFunction`, `constructCallbackFunction`,
