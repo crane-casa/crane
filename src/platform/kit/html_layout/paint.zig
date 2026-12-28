@@ -449,6 +449,8 @@ pub const Painter = struct {
             const waits = box.out_of_flow == .no and box.isBlockLevel() and hit_test.layerOf(self.tree, index) == null and box.parent != box_tree.none and !self.tree.get(box.parent).isItemContainer();
             if (waits) try self.replaced_blocks.append(self.scratch(), .{ .box = index, .layer = self.layerAround(index) }) else try self.replacedContents(index);
         }
+        // (A column has no outline: of its properties only four apply, CSS 2 17.3.)
+        if (box.part() == .column or box.part() == .column_group) return;
         const nowhere: Rect = .{};
         if (try self.ask(index, .has_outline, nowhere, .{ .whole = nowhere }) != 0) try self.outlines.append(self.scratch(), .{ .box = index, .layer = self.layerAround(index) });
     }

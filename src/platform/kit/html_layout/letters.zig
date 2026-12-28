@@ -58,7 +58,8 @@ pub const Letters = struct {
         const before = self.x;
         self.x = @min(@max(self.most, before), before + (self.partOfOne(from) orelse self.widthOf(from, len)));
         // (What shows nothing stands nowhere: the space before it is before the next one.)
-        if (isSpace(self.text.own[from])) self.after_space = true else if (self.text.shownFor(from, len).len != 0) self.after_space = false;
+        // (A zero width space ends a run of spaces, and is of the letter before it: `letterLength`.)
+        if (isSpace(self.text.own[from])) self.after_space = len == 1 or std.mem.indexOf(u8, self.text.own[from..][0..len], "\u{200B}") == null else if (self.text.shownFor(from, len).len != 0) self.after_space = false;
         return .{ .from = from, .left = before, .right = self.x };
     }
 

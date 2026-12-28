@@ -2629,13 +2629,14 @@ noinline fn besideFloats(ctx: *Context, child: Index, available: *const Availabl
         // The sides of its border box. A negative margin has it go over a side of the box that it is in only where no float is
         // beside it, on either side. (Chrome and Firefox; BlockLayoutAlgorithm::LayoutNewFormattingContext, nsBlockFrame::
         // ReplacedElementISizeToClear's caller. The text leaves open where it stands beside one.)
-        const own_l = @max(l, from + @max(0, at_left));
+        var own_l = @max(l, from + @max(0, at_left));
         const own_r = @min(r, to - @max(0, at_right));
         const is_alone = l <= from and r >= to;
         const fits = is_alone or fits: {
             const needed = least orelse try leastWidth(ctx, child, available);
             least = needed;
-            // (The margin at the line's end is out of the room if it has to be.)
+            // (The margin at the line's end is out of the room if it has to be: the box is at the line's start then.)
+            if (rtl) own_l = @min(own_l, own_r - needed);
             break :fits needed <= (if (rtl) own_r - l else r - own_l) + rounding(needed);
         };
         if (fits) {
@@ -2695,7 +2696,12 @@ fn leastWidth(ctx: *Context, child: Index, available: *const Available) Allocato
     const own = style_mod.contentSize(style, style.width, available.width, extra_h);
     const asks = isHeldByContents(style) or (own == null and (isNamed(style.width) or isTable(style) or (isOfContents(asksAcross(ctx.tree, box)) and (style.aspect_ratio <= 0 or height == null))));
     const sizes: ?Intrinsic = if (asks) try widthsAs(ctx, .{ .box = child, .height = height, .quirk_height = height }) else null;
-    const width = own orelse if (sizes) |of| (if (style.width.kind == .max_content) of.max else of.min) else if (style.aspect_ratio > 0 and height != null) ratioWidth(style, height.?, extra_h, extra_v) else 0;
+    const width = own orelse if (sizes) |of| (if (style.width.kind == .max_content) of.max else of.min) else if (style.aspect_ratio > 0 and height != null) ratioWidth(style, height.?, extra_h, extra_v) else narrowest: {
+        // One whose width is automatic is so wide at the least that it and its margins come to nothing (CSS 2 10.3.3): with negative ones it does not fit where that is more than there is
+        // (WPT css/CSS2/floats/floats-wrap-bfc-with-margin-001.html; Chrome, Firefox and Safari).
+        const sides = style_mod.margins(style, available.width);
+        break :narrowest @max(0, -(sides[left] orelse 0) - (sides[right] orelse 0) - frame);
+    };
     return frame + within(style, width, available.width, extra_h, sizes, width);
 }
 
