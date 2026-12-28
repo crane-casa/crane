@@ -1405,7 +1405,9 @@ const Flex = struct {
     fn isWideByHeight(self: *const Flex, item: *const Item) bool {
         const style = self.ctx.tree.get(item.box).style;
         if (style_mod.contentSize(style, style.width, self.width, item.extra_width) != null) return false;
-        return style.aspect_ratio > 0 or self.ctx.tree.itemOf(item.box).?.widths_by_height;
+        const record = self.ctx.tree.itemOf(item.box).?;
+        // (And one whose lines go down is as wide as they are many, where they are of another length now.)
+        return style.aspect_ratio > 0 or record.widths_by_height or (self.goesDown(item) and @abs(record.measured.height - item.main - item.frame_height) > 0.001);
     }
 
     /// Whether the size of `item` across its line is asked: it makes that of the
@@ -1647,7 +1649,7 @@ const Flex = struct {
 
     /// Step 11: what `item` of `line` is laid out in. Its height is definite in a row
     /// (9.8 cases 3 and 4); in a column where the container's is, where its flex basis
-    /// was, and where it is of its width (cases 1 and 2).
+    /// was, and where it is of its width (cases 1 and 2); and where it is how long its lines are.
     noinline fn give(self: *Flex, line: *const Line, item: *const Item) void {
         self.ctx.tree.itemOf(item.box).?.offered = self.givenTo(item, if (item.stretches) self.stretchedAcross(item, line.cross) else self.heldByLine(item, line.cross));
         self.offer.baseline = self.baselineAsked(item);
@@ -1658,7 +1660,7 @@ const Flex = struct {
         const main = item.main + item.frame(self.axes);
         if (self.axes.across) return .{ .width = main, .height = cross, .definite = true };
         const box = self.ctx.tree.get(item.box);
-        return .{ .width = cross, .height = main, .definite = self.height != null or !item.by_contents or box.style.aspect_ratio > 0 };
+        return .{ .width = cross, .height = main, .definite = self.height != null or !item.by_contents or box.style.aspect_ratio > 0 or self.goesDown(item) };
     }
 
     /// Steps 12, 13 and 14: `item`, laid out, has its place on `line`, where the one
