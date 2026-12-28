@@ -7,7 +7,7 @@
 //! - Two boxes of nobody's around the root element (`put`). The outer one is the container of columns. The inner one holds what the initial containing block does, so that a box 2,000 px
 //!   down is on the third sheet; what is placed by its bottom is placed on the first one.
 //! - What a browser parts on paper alone: a scroll container, for nobody can scroll there.
-//! - What is seen more than once (`Copies`): a fixed box, on every sheet, the header of a table on each that it goes on on, and what is higher than a sheet and has no place for a break, a picture mostly, which goes on in the next one.
+//! - What is seen more than once (`Copies`): a fixed box, on every sheet, the header and the footer of a table, on each that it is on, and what is higher than a sheet and has no place for a break, a picture mostly, which goes on in the next one.
 //!
 //! Blink's fragmentainers are the page areas of a PaginatedRootLayoutAlgorithm (pagination_utils.cc), Gecko's an nsPageSequenceFrame with an nsPageFrame for each; both repeat fixed boxes, and move a
 //! picture that is too high for a sheet to one of its own and go on below its last piece. WebKit cuts the page where it has laid it out as on a screen (RenderView::computePageRects
@@ -38,7 +38,7 @@ pub const Sheets = struct {
     /// How many there are.
     count: u32 = 1,
     tall: std.AutoArrayHashMapUnmanaged(Index, Tall) = .empty,
-    /// The headers of tables that are said again, and how much further down each time.
+    /// The headers and the footers of tables that are said again, and how much further down or up each time.
     headers: std.AutoArrayHashMapUnmanaged(Index, std.ArrayList(f64)) = .empty,
 
     /// What is higher than a sheet has room for and is not parted: which one it begins on, and how many it goes on in.

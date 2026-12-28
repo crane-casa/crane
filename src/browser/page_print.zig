@@ -26,7 +26,9 @@ pub const Request = struct {
     scale: f64 = 1,
     /// Whether backgrounds are printed that the page does not insist on.
     has_backgrounds: bool = false,
-    /// Whether a page that is wider than the paper is made smaller, to the half of it: as Chrome 160 does. (Firefox 162 and Safari 27.3 make it as small as it asks for.)
+    /// Whether a page that is wider than the paper is made smaller, to the half of it, and cut off at the right behind that. So one that is laid out for a window of 1,280 px is on a Letter sheet
+    /// whole, and its letters can still be read; and a box that a page hides far to the right does not make all of it a stripe. Chrome 160 and Safari 27.3 end at two thirds, which cuts such a page
+    /// off, Firefox 161 at a fifth.
     shrinks: bool = true,
     /// Which sheets are wanted, of those that there are, from 1. None: all.
     ranges: []const Range = &.{},
@@ -59,6 +61,47 @@ pub const Request = struct {
         return self.ranges.len == 0;
     }
 };
+
+/// What the page of traversable `id` loads only where it comes near the window is wanted on paper, wherever it stands: whether there is something, which is on its way now. Who prints waits
+/// then until `isAtRest` says yes twice, a while apart, and no longer than `most_wait_ms`.
+pub fn loadAll(browser: *Browser, id: u64) bool {
+    const window = browser.traversableWindow(id) orelse return false;
+    return html.page_print.loadAll(interfaces.Window.get_document(window) catch return false);
+}
+
+/// Whether nothing is on its way to the page or to a frame of it.
+pub fn isAtRest(browser: *Browser, id: u64) bool {
+    const window = browser.traversableWindow(id) orelse return true;
+    const document = interfaces.Window.get_document(window) catch return true;
+    if (browser.networkRequestsInFlight(id) != 0) return false;
+    var documents = dom.navigables.inclusiveDescendantDocuments(document, browser.allocator);
+    defer documents.deinit(browser.allocator);
+    for (documents.items) |entry| if (entry.browsing_context) |context| if (browser.networkRequestsInFlight(context.id) != 0) return false;
+    return true;
+}
+
+pub const most_wait_ms = 10_000;
+pub const look_ms = 50;
+
+/// The same from outside of any task, where nobody else waits: `crane --print-to-pdf`.
+pub fn settle(browser: *Browser, id: u64) !void {
+    if (!loadAll(browser, id)) return;
+    const Rest = struct {
+        browser: *Browser,
+        id: u64,
+
+        fn met(_: *anyopaque) bool {
+            return false;
+        }
+    };
+    var rest: Rest = .{ .browser = browser, .id = id };
+    var quiet: u32 = 0;
+    for (0..most_wait_ms / look_ms) |_| {
+        _ = try browser.spinEventLoopUntil(.{ .context = &rest, .met = Rest.met }, look_ms);
+        quiet = if (isAtRest(browser, id)) quiet + 1 else 0;
+        if (quiet == 2) return;
+    }
+}
 
 /// The page of traversable `id` as a file, OWNED by `allocator`. error.NoDocument where it shows none, or nothing lays it out; error.NoSheet where the paper has no room, or none of the sheets is
 /// wanted that there are.

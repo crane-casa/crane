@@ -273,11 +273,20 @@ pub const List = struct {
     inner_units: std.ArrayList(u32) = .empty,
     /// The units that say where a positioned box was met.
     mets: std.ArrayList(u32) = .empty,
-    /// The tables whose header is said again on each sheet of paper that they go on on, a table before those in it.
+    /// The tables whose header or footer is said again on each sheet of paper that they are on, a table before those in it.
     repeats: std.ArrayList(Repeat) = .empty,
 
-    /// The unit that the table begins with, or its rows; its header, the last unit of that, and how far below the top of the header the next rows begin.
-    pub const Repeat = struct { table: u32, header: Index, last: u32, height: f64 };
+    /// The unit that the table begins with; its header, the last unit of that, and how far below the top of the header the next rows begin; its footer, the first unit of that, and how far below
+    /// the end of the rows it ends.
+    pub const Repeat = struct {
+        table: u32,
+        header: Index = box_tree.none,
+        last: u32 = 0,
+        above: f64 = 0,
+        footer: Index = box_tree.none,
+        first: u32 = no_unit,
+        below: f64 = 0,
+    };
 
     /// What is in `container`. The first flow is that of its contents.
     pub fn of(tree: *Tree, scratch: Allocator, container: Index, is_inner: bool) Allocator.Error!List {
@@ -341,6 +350,15 @@ pub const List = struct {
 
     /// How much of the top of a sheet is taken by the headers of the tables that unit `i` is in, if it is behind these.
     pub fn headroom(self: *const List, i: u32) f64 {
+        return self.taken(i, .above);
+    }
+
+    /// And how much of its end by the footers of those that it is before.
+    pub fn footroom(self: *const List, i: u32) f64 {
+        return self.taken(i, .below);
+    }
+
+    fn taken(self: *const List, i: u32, comptime which: enum { above, below }) f64 {
         const units = self.units.items;
         var out: f64 = 0;
         // (What is in a cell is a flow of its own, whose units are behind all of these: what is asked is which rows it is in.)
@@ -348,7 +366,14 @@ pub const List = struct {
         var at = if (i < units.len) units[i].parent else no_unit;
         while (at != no_unit) {
             for (self.repeats.items) |*one| {
-                if (one.table == at and inside > one.last) out += one.height;
+                if (one.table == at) switch (which) {
+                    .above => if (inside > one.last) {
+                        out += one.above;
+                    },
+                    .below => if (inside < one.first) {
+                        out += one.below;
+                    },
+                };
             }
             inside = at;
             at = units[at].parent;
@@ -356,13 +381,14 @@ pub const List = struct {
         return out;
     }
 
-    /// The header group of table `index`, whose rows `items` are, if it is said again on each sheet: "user agents must repeat header rows and footer rows [...] if avoiding breaks inside [them] [...] and if
+    /// The header group of table `index`, whose rows `items` are, or its footer group, if it is said again on each sheet: "user agents must repeat header rows and footer rows [...] if avoiding breaks inside [them] [...] and if
     /// they take up to one quarter of the page area" (CSS Tables 3 6.2), and all that is below them has room. Null: these are no such rows.
-    fn repeated(self: *const List, index: Index, items: []const Index) ?Index {
+    fn repeated(self: *const List, index: Index, items: []const Index, which: End) ?Index {
         if (!self.is_paper or items.len < 2 or self.tree.get(index).part() != .table) return null;
-        const first = self.tree.get(items[0]);
-        if (first.style.display.box != .internal or first.style.display.internal != .table_header_group) return null;
-        return if (first.height <= self.tree.sheets.?.height / 4) items[0] else null;
+        const its = items[if (which == .first) 0 else items.len - 1];
+        const box = self.tree.get(its);
+        if (box.style.display.box != .internal or box.style.display.internal != @as(@TypeOf(box.style.display.internal), if (which == .first) .table_header_group else .table_footer_group)) return null;
+        return if (box.height <= self.tree.sheets.?.height / 4) its else null;
     }
 
     fn append(self: *List, unit: Unit) Allocator.Error!u32 {
@@ -996,11 +1022,19 @@ pub const List = struct {
         const is_grid = box.isGridContainer();
         var out = corner.y;
         var above: ?*const Beside = null;
-        const header = self.repeated(index, items);
+        const header = self.repeated(index, items, .first);
+        const footer = self.repeated(index, items, .last);
+        const repeat = self.repeats.items.len;
+        if (header != null or footer != null) try self.repeats.append(self.scratch, .{ .table = parent });
         for (try self.rowsOf(index, items)) |*own| {
             const row = own.items;
             if (header) |its| if (above) |other| if (other.items[0] == its) {
-                try self.repeats.append(self.scratch, .{ .table = parent, .header = its, .last = @intCast(self.units.items.len - 1), .height = own.y - other.y });
+                const one = &self.repeats.items[repeat];
+                one.header, one.last, one.above = .{ its, @intCast(self.units.items.len - 1), own.y - other.y };
+            };
+            if (footer) |its| if (above) |other| if (row[0] == its) {
+                const one = &self.repeats.items[repeat];
+                one.footer, one.first, one.below = .{ its, @intCast(self.units.items.len), own.ends - other.ends };
             };
             // (The cells of a row are beside one another even if there is one of them: no column ends among its lines for what is below the row.)
             const is_alone = row.len == 1 and tree.get(row[0]).part() != .cell;
@@ -1012,8 +1046,10 @@ pub const List = struct {
             // (But not above the first row of a table, whose spacing is a part of its frame. Chrome 160 and
             // Firefox 162 the same; Safari 27.3 ends the column there.)
             var before: Before = if (above != null or (y > tiny and part == .none)) try self.between(if (above) |other| other.items else &.{}, row) else .{ .appeal = .last_resort };
-            // (A header by itself is nothing's.)
-            if (header != null and above != null and above.?.items[0] == header.? and !before.forced) before.appeal = before.appeal.worst(.avoided);
+            // (A header by itself is nothing's, and no more a footer.)
+            if (above) |other| if (!before.forced and (header != null and other.items[0] == header.? or footer != null and row[0] == footer.?)) {
+                before.appeal = before.appeal.worst(.avoided);
+            };
             // (Behind a break that is asked for they keep their margins.)
             before.margin = y - own.begins;
             // (What an alignment puts above all of them goes on in the next column.)

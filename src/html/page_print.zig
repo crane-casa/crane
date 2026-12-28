@@ -23,6 +23,18 @@ pub const Printed = struct {
     }
 };
 
+/// What is in `document` and its frames that waits until it comes near the window begins to load: whether there is something.
+pub fn loadAll(document: *runtime.Instance) bool {
+    const allocator = document.ctx.allocator;
+    var documents = dom.navigables.inclusiveDescendantDocuments(document, allocator);
+    defer documents.deinit(allocator);
+    var any = false;
+    for (documents.items) |entry| if (runtime.SlabAllocator.generationOf(entry.document) == entry.generation) {
+        if (dom.lazy_load_observer.loadAll(entry.document)) any = true;
+    };
+    return any;
+}
+
 /// What is printed of `document`, the page of a top-level traversable; null where no window shows it, or no renderer lays it out on paper. The page is told before and after ("printing steps", HTML
 /// 8.9.2, steps 3 and 5), and its lists of media queries between that and its layout, as Chrome 160, Firefox 162 and Safari 27.3 do.
 pub fn of(document: *runtime.Instance, sheet: platform.PrintSheet, has_backgrounds: bool, allocator: Allocator) (Allocator.Error || platform.Error)!?Printed {

@@ -493,6 +493,12 @@ pub const Runner = struct {
         try self.list.flows.items[id].breaks.append(self.list.scratch, .{ .unit = unit, .bottom = filled, .stops = @min(at.y, filled), .to = to, .from = from });
     }
 
+    /// How far down unit `i` may go in the column of `at`: to its end, or on paper to where the footers stand there that it is above (`List.repeats`).
+    fn roomAt(self: *const Runner, i: u32, at: Place) f64 {
+        const height = self.heightAt(at);
+        return if (self.list.repeats.items.len != 0) height - self.list.footroom(i) else height;
+    }
+
     /// Where the column behind that of `at` begins for unit `unit`: at its top, or on paper below what is said there once more (`List.repeats`).
     fn nextFor(self: *const Runner, unit: u32, at: Place) Place {
         var out = at.nextColumn();
@@ -506,7 +512,7 @@ pub const Runner = struct {
         var rest = size;
         var at = here;
         while (true) {
-            const height = if (unit.link != no_unit) self.heightFor(unit.parent, at) else self.heightAt(at);
+            const height = if (unit.link != no_unit) self.heightFor(unit.parent, at) else self.roomAt(i, at);
             if (at.y + rest <= height + tiny) return at.down(rest);
             try self.tally(at, at.y + rest - height + self.frameBelow(i), unless(is_avoided, .perfect));
             rest -= height - at.y;
@@ -829,7 +835,7 @@ const Walk = struct {
         const unit = &self.units[self.i];
         // (Nor in a positioned box while nobody knows how high the columns are: what is first tried is what all of it takes in them.)
         if (unit.forced and self.i != self.fresh and self.at.column < runner.endless and !(runner.measuring and runner.is_placing)) try self.breakAsked(unit);
-        var height = runner.heightAt(self.at);
+        var height = runner.roomAt(self.i, self.at);
         var here = self.at.down(unit.top - self.y);
         if (self.is_empty and unit.above == .margins) here.y = self.at.y;
         const below: ?Place = if (unit.above == .float) runner.belowFloats(unit.top, self.at) else null;
@@ -837,15 +843,15 @@ const Walk = struct {
         if (unit.kind == .beside and unit.above != .space) {
             if (below) |place| here = place;
         } else if (below) |place| {
-            while (self.at.column < place.column) try self.leaveColumn(unit, runner.heightAt(self.at));
+            while (self.at.column < place.column) try self.leaveColumn(unit, runner.roomAt(self.i, self.at));
             here = place;
             self.at = place;
             self.y = unit.top;
-            height = runner.heightAt(here);
+            height = runner.roomAt(self.i, here);
         } else if (here.y > height + tiny and self.goesOnAbove(unit, here, height)) while (here.y > height + tiny) {
             try self.leaveColumn(unit, height);
             here = self.at.down(unit.top - self.y);
-            height = runner.heightAt(here);
+            height = runner.roomAt(self.i, here);
         };
         switch (unit.kind) {
             .begin, .line, .solid, .frame, .end => try self.putWhole(unit, here, height),
@@ -867,7 +873,7 @@ const Walk = struct {
         const runner = self.runner;
         const from = unit.top - unit.margin;
         const above = self.at.down(@max(0, from - self.y));
-        const height = runner.heightAt(self.at);
+        const height = runner.roomAt(self.i, self.at);
         try runner.fill(self.at);
         // (One without a height ends nowhere, and is as high as what is in it: columns.zig `stitch`.)
         try runner.endColumn(self.id, self.i, above, if (height == inf) above.y else @max(height, self.at.y), from);
@@ -932,7 +938,7 @@ const Walk = struct {
         const appeal: Appeal = if (full.choice.is_early) .perfect else full.choice.appeal;
         try runner.tally(full.here, full.lack, Runner.unless(runner.isAvoided(unit.avoid), appeal));
         self.out.breaks(full.here, self.start, runner.appealIn(.{ .unit = chosen, .appeal = appeal }, self.around), full.lack);
-        const height = runner.heightAt(full.here);
+        const height = runner.roomAt(chosen, full.here);
         const stops = if (chosen == self.i) full.here.y else runner.places[chosen].y;
         // What goes on in the next column fills this one, but where its last padding does not fit: it ends where its contents do.
         const above = if (chosen > self.fresh) runner.ends[chosen - 1].y else self.at.y;

@@ -342,6 +342,13 @@ pub const Painter = struct {
             pub fn of(places: @This(), index: Index) Allocator.Error!Rect {
                 return places.painter.seenPlaceOf(index);
             }
+
+            pub fn pieces(places: @This(), index: Index) Allocator.Error![]const Rect {
+                const own = places.painter;
+                const all = try fragments.placesOf(own.tree, own.frame, index, own.scratch());
+                for (all) |*rect| rect.* = seenFrom(own.tree.spaceOf(index), rect.*);
+                return all;
+            }
         };
         const space = self.linesIn(table);
         for (try table_borders.strips(self.tree, self.doc_allocator, self.scratch(), table, Places{ .painter = self })) |*strip| {

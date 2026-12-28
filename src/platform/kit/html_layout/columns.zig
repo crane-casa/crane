@@ -1514,7 +1514,7 @@ const Moving = struct {
         for (all) |*one| {
             if (one.unit <= i) continue;
             if (one.unit > unit.link) break;
-            const piece = @min(remains, (if (self.endsAbove(i, one.unit)) one.stops else one.bottom) - here.y);
+            const piece = @min(remains, (if (self.endsAbove(i, one.unit)) one.stops else one.bottom) - here.y + self.footersIn(i, one.unit));
             remains -= @max(0, piece);
             try rects.append(self.scratch, self.pieceAt(here, unit.x, box.width, piece));
             try places.append(self.scratch, here);
@@ -1530,20 +1530,36 @@ const Moving = struct {
             try rects.append(self.scratch, self.pieceAt(here, unit.x, box.width, 0));
             try places.append(self.scratch, here);
         }
-        for (self.filling.list.repeats.items) |*one| if (one.table == i) try self.repeatHeader(all, one);
+        for (self.filling.list.repeats.items) |*one| if (one.table == i) try self.repeatRows(all, one);
         try self.keepPieces(unit.box, rects.items, places.items, .{ .x = unit.x, .y = unit.top });
     }
 
-    /// The header of a table is on each sheet that begins with some of what is behind it in the table.
-    noinline fn repeatHeader(self: *Moving, all: []const column_units.Break, one: *const column_units.List.Repeat) Allocator.Error!void {
-        const units = self.filling.list.units.items;
-        const table = &units[one.table];
-        try self.filling.learn();
-        const begins = self.filling.runner.places[self.filling.begun.get(one.header) orelse return];
-        for (all) |*own| if (own.unit > one.last and own.unit <= table.link) {
-            const y = self.filling.list.headroom(one.table);
-            const by = self.filling.absolute(.{ .row = own.to.row, .column = own.to.column, .y = y }) - self.filling.absolute(begins);
-            try self.tree.sheets.?.repeat(one.header, by);
+    /// How much of a sheet that ends before unit `next` the footers take that are in the box that begins with unit `i`.
+    fn footersIn(self: *const Moving, i: u32, next: u32) f64 {
+        const list = &self.filling.list;
+        return if (list.repeats.items.len != 0) list.footroom(next) - list.footroom(i) else 0;
+    }
+
+    /// The header of a table is on each sheet that begins with some of what is behind it in the table, and its footer on each that ends with some of what is before it, right below that.
+    noinline fn repeatRows(self: *Moving, all: []const column_units.Break, one: *const column_units.List.Repeat) Allocator.Error!void {
+        const filling = self.filling;
+        const table = &filling.list.units.items[one.table];
+        try filling.learn();
+        for ([_]Index{ one.header, one.footer }, 0..) |box, which| if (box != box_tree.none) {
+            const its = filling.absolute(filling.runner.places[filling.begun.get(box) orelse continue]);
+            var here = filling.runner.places[one.table];
+            for (all) |*own| {
+                if (own.unit <= one.table or own.unit > table.link) continue;
+                defer here = own.to;
+                if (which == 0) {
+                    if (own.unit <= one.last) continue;
+                    const top_of: Place = .{ .row = own.to.row, .column = own.to.column, .y = filling.list.headroom(one.table) };
+                    try self.tree.sheets.?.repeat(box, filling.absolute(top_of) - its);
+                } else {
+                    if (own.unit >= one.first) continue;
+                    try self.tree.sheets.?.repeat(box, filling.absolute(.{ .row = here.row, .column = here.column, .y = own.stops }) - its);
+                }
+            }
         };
     }
 

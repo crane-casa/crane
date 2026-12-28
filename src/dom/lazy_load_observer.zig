@@ -262,6 +262,25 @@ pub fn updateObservations(document: *runtime.Instance) void {
     if (targets.items.len != 0) @import("html").layout_reads.asked(document);
 }
 
+/// All targets of `document` that are in it load, wherever they are: whether there is one. A page that is printed is seen whole, so nothing of it is far away: so Chrome 160 and Firefox 161 have it, whose
+/// sheets show a picture 9,000 px down; on Safari 27.3's it is missing.
+pub fn loadAll(document: *runtime.Instance) bool {
+    const targets = targetsOf(document, false) orelse return false;
+    var any = false;
+    var index: usize = 0;
+    while (index < targets.items.len) {
+        const target = targets.items[index];
+        const is_there = targetLive(target.element) and (interfaces.Node.get_ownerDocument(target.element.instance) catch null) == document and (interfaces.Node.get_isConnected(target.element.instance) catch false);
+        if (!is_there or !CallbackTask.queue(.{target.element.instance}, .{ .resume_steps = target.resume_steps, .poster_steps = target.poster_steps })) {
+            index += 1;
+            continue;
+        }
+        _ = targets.orderedRemove(index);
+        any = true;
+    }
+    return any;
+}
+
 /// Whether `element`, a target of `document`'s observer held to `kind`'s
 /// margin, intersects (the module comment), or - with no renderer - whether
 /// it is being rendered. A read that cannot be made (out of memory) answers
