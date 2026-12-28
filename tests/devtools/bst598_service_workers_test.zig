@@ -403,3 +403,20 @@ test "a service worker whose process ends before it is installed fails to be reg
     try testing.expectEqualStrings("redundant", try two.mine.evaluate("new Promise((done) => { const look = () => installing.state === 'redundant' ? done(installing.state) : installing.addEventListener('statechange', look, { once: true }); look(); })"));
     try testing.expectEqualStrings("none", try two.other.evaluate(known));
 }
+
+/// Whether it measures its times from where its browser's monotonic clock began, and not from the Unix epoch.
+const measures_from_the_clock = "performance.timeOrigin < 1e12";
+
+test "the pages and the workers of all processes measure their times from one moment, their browser's" {
+    if (!ends.supported) return error.SkipZigTest;
+    const says = "onmessage = (e) => e.ports[0].postMessage(" ++ measures_from_the_clock ++ "); globalThis.oninstall = () => skipWaiting(); globalThis.onconnect = (e) => e.ports[0].postMessage(" ++ measures_from_the_clock ++ ");";
+    // (A browser's estimate of when the Unix epoch was on that clock is a number like any other, and here it is 0.)
+    var two: ends.Two = .{ .unix_epoch = 0 };
+    try two.startWith(&.{.{ "/says.js", says, script }});
+    defer two.stop();
+    for ([_]*Page{ &two.mine, &two.other }) |page| try testing.expectEqualStrings("true", try page.evaluate("String(" ++ measures_from_the_clock ++ ")"));
+    // A worker of a page, in its process; a shared one and a service worker, in one of their own.
+    try testing.expectEqualStrings("true", try two.mine.evaluate("new Promise((done) => { const worker = new Worker('/says.js'), channel = new MessageChannel(); channel.port1.onmessage = (e) => done(String(e.data)); worker.postMessage('', [channel.port2]); })"));
+    try testing.expectEqualStrings("true", try two.mine.evaluate("new Promise((done) => { new SharedWorker('/says.js').port.onmessage = (e) => done(String(e.data)); })"));
+    try testing.expectEqualStrings("true", try two.mine.evaluate("navigator.serviceWorker.register('/says.js').then(" ++ activated ++ ").then((r) => new Promise((done) => { const channel = new MessageChannel(); channel.port1.onmessage = (e) => done(String(e.data)); r.active.postMessage('', [channel.port2]); }))"));
+}
