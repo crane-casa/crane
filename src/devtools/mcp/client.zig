@@ -203,7 +203,7 @@ pub const Client = struct {
     fn send(self: *Client, method: []const u8, params_json: []const u8, session_id: []const u8) Error!i64 {
         const id = self.next_id;
         self.next_id += 1;
-        var out: std.Io.Writer.Allocating = .init(self.allocator);
+        var out: std.Io.Writer.Allocating = try .initCapacity(self.allocator, 128 + method.len + params_json.len + session_id.len);
         defer out.deinit();
         const w = &out.writer;
         w.print("{{\"id\":{d},\"method\":", .{id}) catch return error.OutOfMemory;
@@ -215,7 +215,9 @@ pub const Client = struct {
             std.json.Stringify.encodeJsonString(session_id, .{}, w) catch return error.OutOfMemory;
         }
         w.writeAll("}") catch return error.OutOfMemory;
-        self.link.send(out.written()) catch |err| return switch (err) {
+        // Crane's own domain is the page's, whatever it is asked.
+        const is_pages = session_id.len != 0 and std.mem.startsWith(u8, method, "Crane.");
+        (if (is_pages) self.link.sendToPage(session_id, id, out.written()) else self.link.send(out.written())) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             else => error.Closed,
         };

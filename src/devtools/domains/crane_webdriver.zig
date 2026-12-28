@@ -109,6 +109,7 @@ const Answer = struct {
     }
 
     fn encoded(self: *const Answer, result: remote_end.Answer) std.mem.Allocator.Error![]u8 {
+        if (result == .success) return json_rpc.encodeRawResultOf(self.link.allocator, self.id, &.{ "{\"value\":", result.success, "}" }, self.link.sessionId());
         var text: std.Io.Writer.Allocating = .init(self.allocator);
         defer text.deinit();
         write(&text.writer, result) catch return error.OutOfMemory;

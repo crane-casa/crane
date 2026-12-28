@@ -2773,6 +2773,19 @@ pub const Server = struct {
         posted catch pageIsGone(session, command.id);
     }
 
+    /// `raw`, the command `id`, goes to the page of the session, as `handleMessage` has it go in the
+    /// end. False where there is more to say of it: no such page, one that is not made yet, one that
+    /// has crashed.
+    fn passToPage(self: *Server, connection: *Connection, session_id: []const u8, id: i64, raw: []const u8) bool {
+        const session = self.findSession(connection.id, session_id) orelse return false;
+        const target = session.target orelse return false;
+        const page = session.page orelse return false;
+        if (session.kind != .page or target.pending != null or target.crashed) return false;
+        _ = page.link.expect(id);
+        browser_side.MessageTask.post(target.context.side, page, raw) catch pageIsGone(session, id);
+        return true;
+    }
+
     /// `raw`, whose `command` `session`'s page is to answer, goes to the page's process.
     fn sayToPage(session: *targets.Session, command: *const json_rpc.Command, order: messages.ToPage.Order, raw: []const u8) void {
         const page = session.page orelse return dispatch.sendError(session.link, command.id, @backingInt(json_rpc.Code.server_error), "Target is closing", null);
@@ -3949,9 +3962,14 @@ const HttpTask = struct {
 const MessageTask = struct {
     connection: *Connection,
     text: []u8,
+    /// What its sender knows of it (`LocalLink.sendToPage`).
+    for_page: ?ForPage = null,
+
+    const ForPage = struct { session: [32]u8 = undefined, id: i64 };
 
     fn run(self: *MessageTask, server: *Server) void {
         defer self.drop(server.allocator);
+        if (self.for_page) |*its| if (server.passToPage(self.connection, &its.session, its.id, self.text)) return;
         server.handleMessage(self.connection, self.text);
     }
 
@@ -4305,9 +4323,22 @@ pub const LocalLink = struct {
     /// Post `text` (copied) to the devtools thread. error.Closed once the
     /// connection has ended.
     pub fn send(self: *LocalLink, text: []const u8) !void {
+        return self.post(text, null);
+    }
+
+    /// `send` for `text`, the command `id` of the session `session_id`, which nobody but that
+    /// session's page answers: it goes to the page unread, and is read there (GitHub #691).
+    pub fn sendToPage(self: *LocalLink, session_id: []const u8, id: i64, text: []const u8) !void {
+        var pages: MessageTask.ForPage = .{ .id = id };
+        if (session_id.len != pages.session.len) return self.post(text, null);
+        @memcpy(&pages.session, session_id);
+        return self.post(text, pages);
+    }
+
+    fn post(self: *LocalLink, text: []const u8, for_page: ?MessageTask.ForPage) !void {
         if (self.closed or self.connection.outbound.isClosed()) return error.Closed;
         const copy = try self.allocator.dupe(u8, text);
-        if (!self.connection.server.postTask(MessageTask, .{ .connection = self.connection.retain(), .text = copy })) return error.Closed;
+        if (!self.connection.server.postTask(MessageTask, .{ .connection = self.connection.retain(), .text = copy, .for_page = for_page })) return error.Closed;
     }
 
     /// The next message the server sent, OWNED (`allocator`); waits up to
