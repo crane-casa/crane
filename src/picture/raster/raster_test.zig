@@ -252,12 +252,15 @@ fn movedFault(list: *const dl.List, left: u32, top: u32, wide: u32) !?[4]usize {
     defer allocator.free(one);
     const other = try raster.draw(allocator, list, .{ .x = -@as(f64, @floatFromInt(left)), .y = -@as(f64, @floatFromInt(top)), .width = wide, .height = top + size + 9 });
     defer allocator.free(other);
-    for (0..size) |y| for (one[y * size * 4 ..][0 .. size * 4], other[((y + top) * wide + left) * 4 ..][0 .. size * 4], 0..) |a, b, i| {
-        // (A colour that is hardly there is not multiplied with its alpha here: large numbers of small ones.)
-        const alpha = one[(y * size + i / 4) * 4 + 3];
-        // And each of those that lie on one another may be rounded the other way.
-        const may: u8 = if (is_far) 96 else if (alpha == 255) 4 else 40;
-        if (@max(a, b) - @min(a, b) > may) return .{ i / 4, y, a, b };
+    for (0..size) |y| for (0..size) |x| {
+        const pixels: [2]*const [4]u8 = .{ one[(y * size + x) * 4 ..][0..4], other[((y + top) * wide + left + x) * 4 ..][0..4] };
+        for (0..4) |part| {
+            // (As it is seen: a colour that is hardly there has large numbers for small ones, and the one that is next to none is 255 or nothing.)
+            var seen: [2]u32 = undefined;
+            for (&seen, pixels) |*to, pixel| to.* = if (part == 3) pixel[3] else (@as(u32, pixel[part]) * pixel[3] + 127) / 255;
+            const may: u32 = if (is_far) 96 else 4;
+            if (@max(seen[0], seen[1]) - @min(seen[0], seen[1]) > may) return .{ x, y, seen[0], seen[1] };
+        }
     };
     return null;
 }
@@ -331,6 +334,13 @@ test "a pattern on a plane that goes out of sight is there as far as that is see
     try testing.expectEqual(null, try movedFault(&random_one.list, 73, 62, 98));
 }
 
+test "a colour that is there by 1 of 255 is the same as none beside it" {
+    // (In one place its blue is 1 of 255, and in the other 0: 255 and 0, divided by how much of it is there.)
+    var owned = try random_lists.make(testing.allocator, 3280103071);
+    defer owned.deinit();
+    try testing.expectEqual(null, try movedFault(&owned.list, 26, 26, 57));
+}
+
 /// Every number in `value` becomes, now and then, one that nobody would send.
 fn shake(random: std.Random, value: anytype) void {
     const T = std.meta.Child(@TypeOf(value));
@@ -351,8 +361,10 @@ test "a good list with any numbers in it is drawn, and in good time" {
     const count: u64 = if (environ.getPosix("CRANE_FAR")) |text| try std.fmt.parseInt(u64, text, 10) else 200;
     const one: ?u64 = if (environ.getPosix("CRANE_LIST")) |text| try std.fmt.parseInt(u64, text, 10) else null;
     var seeds: std.Random.DefaultPrng = .init(testing.random_seed);
-    for (0..count) |_| {
-        const seed = one orelse seeds.random().int(u32);
+    // One had a line wider than anything along two curves (GitHub #2119), and one a blur of what is behind it that asked for more pixels than anybody has.
+    const known = [_]u32{ 1113191644, 2572021838 };
+    for (0..count + known.len) |i| {
+        const seed = one orelse if (i < known.len) known[i] else seeds.random().int(u32);
         if (environ.getPosix("CRANE_SAY") != null) std.debug.print("{d}\n", .{seed});
         var owned = try random_lists.make(testing.allocator, seed);
         defer owned.deinit();
