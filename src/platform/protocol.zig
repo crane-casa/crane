@@ -3316,6 +3316,8 @@ pub const BoxToPaint = extern struct {
     side: u8 = 0,
     /// The borders of the box are drawn apart, as its `edge`s and those of its neighbours.
     has_edges: bool = false,
+    /// Of a `box`: its outer shadows are there already (`shadow`).
+    shadow_apart: bool = false,
     /// Of a `group_end`: the box is in several pieces, on lines or in columns, and each of them has a mask of its own (`mask`).
     in_pieces: bool = false,
 
@@ -3340,17 +3342,20 @@ pub const BoxToPaint = extern struct {
         has_outline = 8,
         /// The lines in the gaps of a grid, a flex or a multi-column container (`column-rule` and `row-rule`, CSS Gap Decorations 1). `box` is its content box, where that is scrolled to now.
         rules = 9,
-        /// What of a part of a table is to be seen: nothing is written, and the answer is `background` for one that has a background, and `hides` for a cell that shows nothing where nothing is in it
-        /// (`empty-cells`). From bit `ranks` on four bits for each side: how strong the style of its border is where two that are as wide meet, 0 for none, 1 for `inset` and 8 for `double` (CSS Tables 3
+        /// What of a part of a table is to be seen: nothing is written, and the answer is `background` for one that has a background, `shadows` for one with outer shadows, and `hides` for a cell that
+        /// shows nothing where nothing is in it (`empty-cells`). From bit `ranks` on four bits for each side: how strong the style of its border is where two that are as wide meet, 0 for none, 1 for `inset` and 8 for `double` (CSS Tables 3
         /// 3.7.1.2).
         look = 10,
         /// The mask of one piece of a box that is in several, on the sheet that its `group_end` has left open (CSS Masking 1 7.7: a mask is placed as a background is, `box-decoration-break` and all).
         mask = 11,
         /// Of an element's box on paper (`printList`), with that of each block and picture on the lines of an inline box: where it leads to, and what its place is called. Nothing is seen of that.
         link = 12,
+        /// The outer shadows of a part of a table, which are around all of it, where the rest of it is seen behind its cells alone (`shadow_apart`).
+        shadow = 13,
 
         pub const background: i32 = 1;
         pub const hides: i32 = 2;
+        pub const shadows: i32 = 4;
         pub const ranks = 8;
     };
 };

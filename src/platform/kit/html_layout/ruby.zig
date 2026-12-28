@@ -82,8 +82,10 @@ pub const Over = struct {
             most = wide;
             half = tree.get(child).style.font_size / 2;
         };
-        const room = most - (try block_layout.intrinsicContent(ctx, base)).max;
-        if (!(room > 0)) return null;
+        const under = (try block_layout.intrinsicContent(ctx, base)).max;
+        const room = most - under;
+        // (One that is over nothing stands by itself: Firefox 162 and Safari 27.3.)
+        if (!(room > 0 and under > 0)) return null;
         const style = tree.get(base).style;
         const both: [2]f64 = switch (style.ruby_align) {
             .start => .{ 0, room },

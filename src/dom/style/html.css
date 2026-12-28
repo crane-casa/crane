@@ -451,6 +451,13 @@ input, button, textarea {
  * the field on (Chrome and Safari have a grey, which is this one on white). A
  * colour that the page gives it is all of its colour, as there. */
 input::placeholder, textarea::placeholder { color: color-mix(in srgb, currentColor 54%, transparent); }
+/* Its lines are those of the field, whatever a page says: so in Chrome, Firefox and
+ * Safari. */
+input::placeholder, textarea::placeholder {
+ direction: inherit !important;
+ text-orientation: inherit !important;
+ writing-mode: inherit !important;
+}
 input {
  padding: 1px 2px;
  border: 2px inset light-dark(rgb(118, 118, 118), rgb(133, 133, 133));
