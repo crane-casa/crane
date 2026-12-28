@@ -86,7 +86,7 @@ fn paintLayers(asked: *const Asked, own: *const Shapes, all: ?dl.Rect) Error!voi
         const clip = layers.atUsed(style.get(.background_clip), count - 1);
         const by_borders = all == null and isBorderArea(clip);
         if (by_borders) try asked.to.add(.layer, .{ .bounds = own.border.rect });
-        if (clipOfLocal(asked, own, count - 1, clip, clipOf(own, clip, all))) |shape| try shapes.fill(asked.to, shape, .of(color));
+        if (clipOfLocal(asked, own, count - 1, clip, clipOf(asked, own, clip, all))) |shape| try shapes.fill(asked.to, shape, .of(color));
         if (by_borders) try cutByBorders(asked, own);
     }
     if (given == .keyword) return;
@@ -100,7 +100,7 @@ fn paintLayers(asked: *const Asked, own: *const Shapes, all: ?dl.Rect) Error!voi
         const clip = layers.atUsed(style.get(.background_clip), i);
         const by_borders = all == null and isBorderArea(clip);
         if (by_borders) try asked.to.add(.layer, .{ .bounds = own.border.rect });
-        if (clipOfLocal(asked, own, i, clip, clipOf(own, clip, all))) |shape| try layer(asked, own, &image, i, all, shape, &background);
+        if (clipOfLocal(asked, own, i, clip, clipOf(asked, own, clip, all))) |shape| try layer(asked, own, &image, i, all, shape, &background);
         if (by_borders) try cutByBorders(asked, own);
         if (mode != .normal) try asked.to.pop();
     }
@@ -125,16 +125,25 @@ fn effectModeOf(value: Value) dl.Mode {
 }
 
 /// Where a layer is seen; null: nowhere.
-fn clipOf(own: *const Shapes, value: Value, all: ?dl.Rect) ?shapes.Edge {
+fn clipOf(asked: *const Asked, own: *const Shapes, value: Value, all: ?dl.Rect) ?shapes.Edge {
     if (all) |rect| return .{ .rect = rect };
-    if (value != .image_keyword) return own.border;
+    // (The borders cut it, at their own outer edge.)
+    if (isBorderArea(value)) return .{ .rect = own.border.rect };
+    if (value != .image_keyword) return under(asked, own);
     return switch (value.image_keyword) {
         .padding_box => own.padding,
         .content_box => own.content,
         // (Seen through the letters alone, which is to come: nothing is better than a box that hides them.)
         .text => null,
-        else => own.border,
+        else => under(asked, own),
     };
+}
+
+/// The border box, for what is painted under the borders. Its round corners end within the borders where these hide it: a pixel that is half in the corner would show the background beside the border's color
+/// otherwise, as a thin line around the box. (As far inside as in Blink, `kBackgroundBleedShrinkBackground`.)
+fn under(asked: *const Asked, own: *const Shapes) shapes.Edge {
+    if (!own.border.isRound() or !border_lines.hidesEdge(asked)) return own.border;
+    return shapes.within(own.border, @splat(1 / asked.zoom));
 }
 
 /// The longhands that say where a layer is: a background's, or a mask's.
@@ -285,6 +294,10 @@ pub const Placed = struct {
             };
             is_auto = .{ wanted[0] == null, wanted[1] == null };
             size = images.sizeOf(natural, wanted[0], wanted[1], own);
+            // (One that is as large as its area is on the pixels of that, whichever way its size is written.)
+            for (&size, own, [2]f64{ exact.width, exact.height }) |*n, whole, its| if (@abs(n.* - its) < 1.0 / 64.0) {
+                n.* = whole;
+            };
         }
         // "A value of zero ... results in the image not being displayed."
         if (size[0] <= 0 or size[1] <= 0) return null;

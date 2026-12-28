@@ -676,7 +676,8 @@ fn besideItem(asked: *const Asked, it: *const box_picture.Asked) Error!void {
         const box = it.box.border;
         // (On the baseline, and as far from the item as in Chrome and Safari.)
         const baseline = it.box.whole.y;
-        const x = if (asked.what.side == 1) box.x + 7 else box.x - 7 - wide;
+        const gap = 7 / it.zoom;
+        const x = if (asked.what.side == 1) box.x + gap else box.x - gap - wide;
         return image.draw(it, .of(x, baseline - high, wide, high));
     };
     return control_paint.marker(it, false, asked.what.side == 1);

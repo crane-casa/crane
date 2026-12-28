@@ -160,6 +160,14 @@ const pages = [_]struct { []const u8, []const Pixel }{
 
 /// The same, with a script that runs once the page is there.
 const more_pages = [_]struct { []const u8, []const u8, []const Pixel }{
+    // A pseudo-element that skips its contents has no letters, however often it is looked at.
+    .{ "<style>li::after { content-visibility: hidden; content: 'a' }</style><img src=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='30'%3E%3Ccircle r='9'/%3E%3Ctext %3EAb%3C/text%3E%3C/svg%3E\"><li style='list-style: square none; round'>", "", &.{.{ 190, 5, 0xFFFFFF }} },
+    // What is seen through a box is so in the shape that its corners have.
+    .{ "<div style='width: 200px; height: 120px; background: #ffffff'><div style='width: 100px; height: 100px; border-radius: 40px; corner-shape: scoop bevel; backdrop-filter: invert(1)'></div></div>", "", &.{ .{ 50, 50, 0x000000 }, .{ 15, 15, 0xFFFFFF }, .{ 25, 10, 0xFFFFFF }, .{ 85, 10, 0xFFFFFF }, .{ 82, 24, 0x000000 }, .{ 120, 50, 0xFFFFFF } } },
+    // The symbol of a list item is as far from a zoomed item as from another.
+    .{ "<ul style='margin: 0; padding: 0 0 0 40px; zoom: 2; font: 16px/20px monospace'><li></li></ul>", "", &.{ .{ 62, 21, 0x000000 }, .{ 51, 21, 0xFFFFFF } } },
+    // A round corner has the colors of its border and of what is around the box, and nothing of the background under it; and a background that is cut by the borders is as dark at their edges as they are.
+    .{ "<div style='width: 200px; height: 150px; background: #ffffff'><div style='box-sizing: border-box; width: 100px; height: 100px; border: 20px solid #ffffff; border-radius: 50px; background: #000000'></div></div>", "", &.{ .{ 14, 14, 0xFFFFFF }, .{ 15, 14, 0xFFFFFF }, .{ 14, 15, 0xFFFFFF }, .{ 15, 15, 0xFFFFFF }, .{ 13, 16, 0xFFFFFF }, .{ 16, 13, 0xFFFFFF }, .{ 50, 50, 0x000000 } } },
     // The mask of a box that is in pieces on two lines is over both together, or over each by itself (CSS Fragmentation 3 5.4).
     .{ "<p style='margin: 0; width: 60px; font: 20px/40px monospace'><span style='color: transparent; background: #ff0000; mask: linear-gradient(90deg, #000 50%, transparent 0)'>aaaa aaaa</span></p>", "", &.{ .{ 40, 20, 0xFF0000 }, .{ 10, 60, 0xFFFFFF }, .{ 40, 60, 0xFFFFFF } } },
     .{ "<p style='margin: 0; width: 60px; font: 20px/40px monospace'><span style='box-decoration-break: clone; color: transparent; background: #ff0000; mask: linear-gradient(90deg, #000 50%, transparent 0)'>aaaa aaaa</span></p>", "", &.{ .{ 10, 20, 0xFF0000 }, .{ 40, 20, 0xFFFFFF }, .{ 10, 60, 0xFF0000 }, .{ 40, 60, 0xFFFFFF } } },

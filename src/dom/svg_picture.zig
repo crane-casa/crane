@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const css = @import("css");
+const infra = @import("infra");
 const platform = @import("platform");
 const runtime = @import("runtime");
 const box_paint = @import("box_paint.zig");
@@ -695,9 +696,8 @@ pub const Painter = struct {
     }
 
     fn firstOf(shown: []const u8) u21 {
-        if (shown.len == 0) return 0;
-        const length = std.unicode.utf8ByteSequenceLength(shown[0]) catch return 0;
-        return if (length <= shown.len) std.unicode.utf8Decode(shown[0..length]) catch 0 else 0;
+        var characters = infra.wtf8.codePoints(shown);
+        return characters.next() orelse 0;
     }
 
     /// The shadows of `letters`, the last one under the others (CSS Text Decoration 4 4.1): each of what is painted of them, their insides or their edges or both.

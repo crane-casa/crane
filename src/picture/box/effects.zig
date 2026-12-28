@@ -32,14 +32,23 @@ pub fn open(asked: *const Asked) Error!u32 {
     if (root_ == .passes and style.keyword(.isolation) != .isolate) return 0;
     // "First any filter effect is applied, then any clipping, masking and opacity" (Filter Effects 1 5): the sheet of the filters lies on that of the others.
     const is_split = isSplit(asked);
+    // (What is behind the box is seen through its border box with the corners that it has. The sheet knows round ones: where another shape stands alone, it is a sheet of its own before the box.)
+    const edge: shapes.Edge = if (below.len != 0) (try shapes.Shapes.of(asked)).border else .{};
+    const is_before = edge.contour != null and opacity == 1 and mode == .normal and filters.len == 0 and !isCut(asked);
+    if (is_before) {
+        try edge.clip(asked.to);
+        try asked.to.add(.layer, .{ .bounds = everywhere, .backdrop_filters = below, .behind = .{ .rect = edge.rect }, .root = .passes });
+        try asked.to.pop();
+        try asked.to.pop();
+    }
     if (is_split) try asked.to.add(.layer, .{ .bounds = everywhere, .opacity = opacity, .mode = mode, .root = .passes });
     try asked.to.add(.layer, .{
         .bounds = everywhere,
         .opacity = if (is_split) 1 else opacity,
         .mode = if (is_split) .normal else mode,
         .filters = filters,
-        .backdrop_filters = below,
-        .behind = if (below.len != 0) (try shapes.Shapes.of(asked)).border.round() else .{},
+        .backdrop_filters = if (is_before) .{} else below,
+        .behind = if (below.len != 0 and !is_before) edge.round() else .{},
         .root = root_,
     });
     return if (is_split) 2 else 1;

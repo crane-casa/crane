@@ -62,6 +62,19 @@ pub fn box(asked: *const Asked, own: *const shapes.Shapes) Error!void {
     if (any) try paint(asked, own.border, &sides);
 }
 
+/// Whether nothing can be seen through the outermost px of the box: it has a border of 2px or more on each side, all of one colour.
+pub fn hidesEdge(asked: *const Asked) bool {
+    inline for (styles, border_colors, asked.box.borders) |style, color, width| {
+        if (width * asked.zoom < 2) return false;
+        switch (asked.style.keyword(style)) {
+            .solid, .inset, .outset, .groove, .ridge => {},
+            else => return false,
+        }
+        if (colors.used(asked.style, color).alpha < 1) return false;
+    }
+    return asked.style.get(.border_image_source) == .keyword;
+}
+
 /// Where its borders are, in black, whatever colour they have (`background-clip: border-area`).
 pub fn stencil(asked: *const Asked, own: *const shapes.Shapes) Error!void {
     var sides: [4]Side = @splat(.{});

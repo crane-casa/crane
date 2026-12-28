@@ -285,7 +285,8 @@ pub fn swatch(asked: *const Asked, color: dl.Color) Error!void {
 /// What stands before a list item, or a summary: `box` is as high as the letters are and begins where the item does; `inside`, it is the marker's own and the symbol begins there.
 ///
 /// No specification says how large they are. Blink's are taken (list_marker.cc `RelativeSymbolMarkerRect`, `InlineMarginsForOutside`; BSD), which the layout's room for one inside goes by
-/// (dom.layout_source `markerRoom`): half of two thirds of the letters' height above the baseline, and three quarters of the last third below their top.
+/// (dom.layout_source `markerRoom`): half of two thirds of the letters' height above the baseline, and three quarters of the last third below their top. It ends 7px before the item, however far that is
+/// zoomed.
 pub fn bullet(asked: *const Asked, which: enum { disc, circle, square, open, closed }, inside: bool, is_rtl: bool) Error!void {
     const box = asked.box.border;
     const size = try @import("lengths.zig").of(asked.scratch, asked.style.get(.font_size), 0) orelse 16;
@@ -318,7 +319,8 @@ pub fn bullet(asked: *const Asked, which: enum { disc, circle, square, open, clo
     const side: f32 = @floatCast(@floor((two_thirds + 1) / 2));
     if (side <= 0) return;
     const y: f32 = @floatCast(box.y + @floor(3 * (ascent - two_thirds) / 2));
-    const x: f32 = @floatCast(if (inside) (if (is_rtl) box.x + box.width - 1 - side else box.x + 1) else if (is_rtl) box.x + two_thirds + 7 - side else box.x - two_thirds - 7);
+    const gap = 7 / asked.zoom;
+    const x: f32 = @floatCast(if (inside) (if (is_rtl) box.x + box.width - 1 - side else box.x + 1) else if (is_rtl) box.x + two_thirds + gap - side else box.x - two_thirds - gap);
     const rect: dl.Rect = .of(@round(x), @round(y), side, side);
     const shape: shapes.Edge = .{ .rect = rect, .radii = @splat(.{ .x = side / 2, .y = side / 2 }) };
     return switch (which) {
