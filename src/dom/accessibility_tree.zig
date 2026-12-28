@@ -2910,12 +2910,13 @@ fn inputImageUrl(tree: *Tree, dom: *Instance) !?[]const u8 {
     return try tree.arena.dupe(u8, src);
 }
 
-fn linkUrl(tree: *Tree, dom: *Instance) !?[]const u8 {
+/// Where `dom`, an `a` or an `area` element, leads to, if it does: in `arena`.
+pub fn linkUrl(arena: Allocator, dom: *Instance) !?[]const u8 {
     // An SVG link: SVGAElement::HrefURL, href else xlink:href, stripped of
     // HTML white space and completed against the document.
     if (isSvg(dom)) {
         const raw = attribute(dom, "href") orelse xlinkHref(dom) orelse return null;
-        const url = (try @import("encoding_parse.zig").encodingParseAndSerializeWithAllocator(tree.arena, dom, std.mem.trim(u8, raw, spaces))) orelse return null;
+        const url = (try @import("encoding_parse.zig").encodingParseAndSerializeWithAllocator(arena, dom, std.mem.trim(u8, raw, spaces))) orelse return null;
         return if (absoluteUrl(url)) url else null;
     }
     if (dom.stateAs(interfaces.HTMLAnchorElement.State) == null) return null;
@@ -2924,7 +2925,7 @@ fn linkUrl(tree: *Tree, dom: *Instance) !?[]const u8 {
     // HrefURL: an href that does not parse against the base (a path on a
     // data: URL) is no URL - the getter then answers the attribute as is.
     if (href.len == 0 or !absoluteUrl(href)) return null;
-    return try tree.arena.dupe(u8, href);
+    return try arena.dupe(u8, href);
 }
 
 /// The length of an attribute's value, 0 when it is absent.

@@ -783,7 +783,7 @@ pub const Painter = struct {
     }
 
     fn addSheet(self: *Painter, copy: *const sheets_mod.Copies.One) Error!u32 {
-        if (copy.area) |area| try self.to.add(.clip_rect, .{ .rect = .of(number(area.x), number(area.y), number(area.width), number(area.height)) });
+        if (copy.area) |area| try self.to.add(.clip_rect, .{ .shape = .{ .rect = .of(number(area.x), number(area.y), number(area.width), number(area.height)) } });
         try self.to.add(.transform, .{ .e = number(copy.by.x), .f = number(copy.by.y) });
         return if (copy.area == null) 1 else 2;
     }

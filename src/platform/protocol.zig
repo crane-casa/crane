@@ -3195,6 +3195,8 @@ pub const BoxToPaint = extern struct {
         has_outline = 8,
         /// The lines in the gaps of a grid, a flex or a multi-column container (`column-rule` and `row-rule`, CSS Gap Decorations 1). `box` is its content box, where that is scrolled to now.
         rules = 9,
+        /// Of an element's box on paper (`printList`), with that of each block and picture on the lines of an inline box: where it leads to, and what its place is called. Nothing is seen of that.
+        link = 10,
     };
 };
 

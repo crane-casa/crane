@@ -68,22 +68,24 @@ const Printed = struct {
             var deep: usize = 0;
             by[0] = .{};
             clips[0] = .of(-1e6, -1e6, 2e6, 2e6);
-            for (self.list.main()) |*command| switch (command.what) {
-                .transform => {
-                    const m = self.list.of(.transform, command);
+            for (self.list.commandsOf(self.list.main)) |command| switch (self.list.item(command)) {
+                .transform => |m| {
                     deep += 1;
                     by[deep] = .{ .x = by[deep - 1].x + m.e, .y = by[deep - 1].y + m.f };
                     clips[deep] = clips[deep - 1];
                 },
-                .clip_rect => {
-                    const rect = self.list.of(.clip_rect, command).rect;
+                .clip_rect => |clip| {
+                    const rect = clip.shape.rect;
                     deep += 1;
                     by[deep] = by[deep - 1];
                     clips[deep] = inBoth(clips[deep - 1], moved(rect, by[deep]));
                 },
+                .projection, .clip_path, .layer => {
+                    deep += 1;
+                    by[deep], clips[deep] = .{ by[deep - 1], clips[deep - 1] };
+                },
                 .pop => deep -= 1,
-                .fill_rect => {
-                    const own = self.list.of(.fill_rect, command);
+                .fill_rect => |own| {
                     const seen = inBoth(clips[deep], moved(own.rect, by[deep]));
                     if (seen.width <= 0 or seen.height <= 0) continue;
                     const n: usize = @intFromFloat(@round(own.paint.color.blue * 255));
@@ -137,7 +139,7 @@ test "what the page holds is on the sheet that it comes to, and from below on th
 test "a fixed box is on every sheet, and what is higher than one goes on from one to the next" {
     try expect("<div t=f style=\"position:fixed;top:5px;width:10px;height:10px\"><div t=g style=\"height:5px\"></div></div><div t=a style=\"height:150px\"></div>", "a=0:0,0,200,100 a=1:0,0,200,50 f=0:0,5,10,10 g=0:0,5,10,5 f=1:0,5,10,10 g=1:0,5,10,5 2");
     // Nothing is above it on its first one, and what is behind it stands below its end.
-    try expect("<div t=a style=\"height:10px\"></div><div t=b style=\"display:inline-block;width:10px;height:250px;vertical-align:top\"></div><div t=c style=\"height:10px\"></div>", "a=0:0,0,200,10 b=1:0,0,10,100 b=2:0,0,10,100 b=3:0,0,10,50 c=3:0,50,200,10 4");
+    try expect("<div t=a style=\"height:10px\"></div><div t=b style=\"display:inline-block;width:10px;height:250px;vertical-align:top\"></div><div t=c style=\"height:10px\"></div>", "a=0:0,0,200,10 c=3:0,50,200,10 b=1:0,0,10,100 b=2:0,0,10,100 b=3:0,0,10,50 4");
 }
 
 test "a scroll container is parted" {

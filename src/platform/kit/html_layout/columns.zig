@@ -1482,7 +1482,7 @@ const Moving = struct {
                 },
                 .solid => {
                     try self.keep(unit.box, self.shiftOf(place, unit.top));
-                    if (list.is_paper and !place.isIn(runner.ends[i])) try self.tree.sheets.?.keepTall(unit.box, self.filling.inRow(place).column, self.filling.inRow(runner.ends[i]).column);
+                    if (list.is_paper) try self.keepTall(unit.box, place, runner.ends[i]);
                 },
                 // (From the left of the container's content box, whatever it is in there.)
                 .across => {
@@ -1658,10 +1658,22 @@ const Moving = struct {
                     if (c.kind == .inline_box) try self.onLines(child, own, by, from);
                     from.* = @max(from.*, last);
                 },
-                .atomic_inline => if (c.inFlow()) try self.keep(child, by[lineAt(list, c.y + c.height / 2)]),
+                .atomic_inline => if (c.inFlow()) {
+                    const n = lineAt(list, c.y + c.height / 2);
+                    try self.keep(child, by[n]);
+                    const runner = &self.filling.runner;
+                    if (self.filling.list.is_paper) try self.keepTall(child, runner.places[own.units[n]], runner.ends[own.units[n]]);
+                },
                 .block, .anonymous_block => {},
             }
         }
+    }
+
+    /// Box `index`, which is not parted, is on more sheets of paper than one if it does not end where it begins.
+    noinline fn keepTall(self: *Moving, index: Index, begins: Place, ends: Place) Allocator.Error!void {
+        const first = self.filling.inRow(begins).column;
+        const last = self.filling.inRow(ends).column;
+        if (first != last) try self.tree.sheets.?.keepTall(index, first, last);
     }
 
     /// The line that is at `y`, of those from `first` on: one with nothing on it may be right there, and others below it.

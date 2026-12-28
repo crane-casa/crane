@@ -20,6 +20,7 @@ const html_pseudo_classes = @import("html_pseudo_classes.zig");
 const canvas_colors = @import("canvas_colors.zig");
 const image_sources = @import("image_sources.zig");
 const node_holds = @import("node_holds.zig");
+const print_marks = @import("print_marks.zig");
 const layout_source = @import("layout_source.zig");
 const generated_pictures = @import("style/generated_pictures.zig");
 const generated_text = @import("style/generated_text.zig");
@@ -68,6 +69,8 @@ pub const Picturing = struct {
     highlighted: std.AutoHashMapUnmanaged(*Instance, highlight_paint.Highlights) = .empty,
     lines: std.ArrayList(platform.TextLine) = .empty,
     shadows: std.ArrayList(platform.TextShadow) = .empty,
+    /// Of a page that is printed: what else is said of it.
+    marks: ?*print_marks.Marks = null,
 
     /// Lets go of the documents that it read.
     pub fn deinit(self: *Picturing) void {
@@ -242,6 +245,12 @@ pub const Asked = struct {
     /// How many px of `what`, which are the page's, one of the style's own is (layout_source.zig `zoomOf`).
     zoom: f64 = 1,
 
+    /// Whether the background of a box of `style` is wanted: on paper not each is, "to limit ink usage" (CSS Color Adjustment 1 3).
+    fn prints(self: *const Asked, style: *const ComputedStyle) bool {
+        const marks = self.picturing.marks orelse return true;
+        return marks.has_backgrounds or style.keyword(.print_color_adjust) == .exact;
+    }
+
     fn styled(self: *const Asked, style: *const ComputedStyle) box_picture.Asked {
         const what = self.what;
         var box: box_picture.Box = .of(rectOf(what.box));
@@ -328,7 +337,7 @@ pub const Asked = struct {
 ///
 /// A box that is zoomed is painted as if it were not, under a scale; what stays open is under the one that takes that back, for what comes in it is in px of the page.
 pub fn paint(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
-    if (asked.zoom == 1 or asked.what.part == .has_outline) return paintBox(asked, style);
+    if (asked.zoom == 1 or asked.what.part == .has_outline or asked.what.part == .link) return paintBox(asked, style);
     const by = 1 / asked.zoom;
     var what = asked.what.*;
     for ([_]*platform.Rect{ &what.box, &what.whole, &what.viewport, &what.scrolled, &what.gap }) |rect| rect.* = .{ .x = rect.x * by, .y = rect.y * by, .width = rect.width * by, .height = rect.height * by };
@@ -361,17 +370,18 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
     switch (asked.what.part) {
         .canvas => try canvas(asked, style),
         .box => {
-            try it.decorations(!(asked.pseudo == null and isOnCanvas(asked.source, asked.node, style)));
+            try it.decorations(asked.prints(style) and !(asked.pseudo == null and isOnCanvas(asked.source, asked.node, style)));
             if (isChosenRow(asked)) try asked.to.add(.fill_rect, .{ .rect = it.box.border, .paint = .of(.hex(if (style.flags.used_color_scheme == .dark) 0x545454 else 0xCECECE)) });
             // (One that is written, or a picture, the layout has in the box.)
             if (is_marker) try control_paint.marker(&it, asked.node, true);
             // (Two sheets: the box's letters go on the second.)
-            if (try it.throughLetters()) return 2;
+            if (asked.prints(style) and try it.throughLetters()) return 2;
         },
         .outline => try it.outline(),
         .has_outline => return @intFromBool(style.keyword(.outline_style) != .none),
         .contents => if (control) |kind| try control_paint.contents(&it, asked.node, kind) else try contents(asked, style),
         .marker => try besideItem(asked, &it),
+        .link => if (asked.picturing.marks) |marks| if (asked.pseudo == null) try marks.of(asked.scratch, asked.node, asked.what, asked.to, asked.picturing.depth),
         .edge => try it.side(asked.what.side),
         .rules => if (asked.what.gaps) |gaps| try rules(asked, &it, gaps),
         .group => {
@@ -456,11 +466,11 @@ fn canvas(asked: *const Asked, style: *const ComputedStyle) Error!void {
     if (bodyForCanvas(asked.source, asked.node, style)) |body| {
         const held = (try asked.source.readStyleOf(body, null)) orelse return;
         defer held.release();
-        if (isContained(held.style)) return;
+        if (isContained(held.style) or !asked.prints(held.style)) return;
         it.style = held.style;
         return it.canvas(all);
     }
-    return it.canvas(all);
+    if (asked.prints(style)) try it.canvas(all);
 }
 
 fn isRootElement(element: *Instance) bool {
