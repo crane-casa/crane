@@ -151,6 +151,11 @@ pub const svg_scanner = @import("svg_scanner.zig");
 pub const svg_transforms = @import("svg_transforms.zig");
 pub const image_layers = @import("image_layers.zig");
 pub const image_values = @import("image_values.zig");
+pub const image_keywords = @import("image_keywords.zig");
+pub const image_quad = @import("image_quad.zig");
+pub const gradient_values = @import("gradient_values.zig");
+pub const position_values = @import("position_values.zig");
+pub const filter_values = @import("filter_values.zig");
 pub const font_style = @import("font_style.zig");
 pub const font_width = @import("font_width.zig");
 pub const font_settings = @import("font_settings.zig");
@@ -172,6 +177,7 @@ test {
     std.testing.refAllDecls(@This());
 }
 
+pub const gap_decorations = @import("gap_decorations.zig");
 pub const grid_tracks = @import("grid_tracks.zig");
 pub const ui_values = @import("ui_values.zig");
 
