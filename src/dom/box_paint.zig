@@ -359,7 +359,7 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
     var it = asked.styled(style);
     const control = if (asked.pseudo == null) control_paint.kindOf(asked.node) else null;
     if (control != null) {
-        it.is_native = control_paint.isNative(style, control.?);
+        it.is_native = control_paint.isNative(asked.node, style, control.?);
         it.is_disabled = it.is_native and control_paint.isDisabled(asked.node);
     }
     const is_marker = if (asked.pseudo) |name| std.mem.eql(u8, name, "marker") else false;

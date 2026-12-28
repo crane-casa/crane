@@ -1238,7 +1238,7 @@ const appearance_disabling: LonghandSet = blk: {
         const l: Longhand = @fromBackingInt(@intCast(i));
         if (l.logical() != null or l == .border_collapse or l == .border_spacing) continue;
         const name = @tagName(l);
-        if (std.mem.startsWith(u8, name, "border_") or (std.mem.startsWith(u8, name, "background_") and l != .background_blend_mode)) set.insert(l);
+        if (std.mem.startsWith(u8, name, "border_") or (std.mem.startsWith(u8, name, "background_") and l != .background_blend_mode and l != .background_repeat)) set.insert(l);
     }
     break :blk set;
 };

@@ -85,6 +85,7 @@ pub fn decodeResponse(response: *const fetch.internal.InternalResponse, element:
         .height = size.height,
         .sizeless = size.sizeless,
         .ratio = size.ratio,
+        .lacks = size.lacks,
         .cors_same_origin = response.response_type != .@"opaque" and response.response_type != .opaqueredirect,
         .encoded = encoded,
         // HTML decode() step 2.3: "decoding does not need to be performed
@@ -131,7 +132,7 @@ pub fn ofData(allocator: Allocator, address: []const u8) ?*Image {
     defer allocator.free(mime);
     const encoded = Encoded.create(allocator, read.body, mime) catch return null;
     defer encoded.release();
-    return Image.create(allocator, .{ .width = size.width, .height = size.height, .sizeless = size.sizeless, .ratio = size.ratio, .cors_same_origin = true, .encoded = encoded, .vector = isVector(mime) }) catch null;
+    return Image.create(allocator, .{ .width = size.width, .height = size.height, .sizeless = size.sizeless, .ratio = size.ratio, .lacks = size.lacks, .cors_same_origin = true, .encoded = encoded, .vector = isVector(mime) }) catch null;
 }
 
 /// How large an image is, for who keeps nothing else of it.
@@ -236,6 +237,7 @@ pub const Image = struct {
     /// The file gives no size of its own, but the ratio of the default one that it has here (platform.ImageMetadata).
     sizeless: bool = false,
     ratio: f64 = 0,
+    lacks: platform.ImageMetadata.Lacks = .nothing,
     /// The decoded pixels, the decode's own allocation, adopted with no copy;
     /// empty while it has none: not decoded yet, a decode that failed, or gone
     /// for others (`Pixels`).
@@ -291,6 +293,7 @@ pub const Image = struct {
         height: u32,
         sizeless: bool = false,
         ratio: f64 = 0,
+        lacks: platform.ImageMetadata.Lacks = .nothing,
         /// Decoded pixels, adopted on success; or none, with `encoded`.
         pixels: []u8 = &.{},
         cors_same_origin: bool,
@@ -312,6 +315,7 @@ pub const Image = struct {
             .height = data.height,
             .sizeless = data.sizeless,
             .ratio = data.ratio,
+            .lacks = data.lacks,
             .pixels = data.pixels,
             .cors_same_origin = data.cors_same_origin,
             .status = data.status,
