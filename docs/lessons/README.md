@@ -20,6 +20,7 @@ A lane brief now carries the lessons chosen for its batch.
 | `chat2.local` (`chat2`) | `macos-3.local` (`macos-3`) | MacBook Air, M2, 8 cores, 24 GB |
 
 ### Architecture
+- [A C file that says what it wants of the system's headers is compiled alone](architecture-a-c-file-that-says-what-it-wants-of-the-systems-headers-is-compiled-alone.md) - In a unit with others its macro comes after the headers, and `fopen64` is `fopen` without a word: compare the functions of two builds of a library, and have the build look for such a file
 - [A box in several pieces is no corner and a size](architecture-a-box-in-several-pieces-is-no-corner-and-a-size.md) - **Before a kind of box gets a second rectangle, grep for who reads a size without its rectangles (`boxSize`, `offset.width`), and ask every browser each of these questions, of a piece with no area too: the protocol's answers are how a client clicks.**
 - [What made a pass start over has to outlive the start](architecture-what-made-a-pass-start-over-has-to-outlive-the-start.md) - **When a pass can start over, make a list of what it can start over for, and look for each of these in what the start clears. And count the starts in a test: a limit that ends the loop hides it.**
 - [An accessor that says none for another kind of value hides the wrong question](architecture-an-accessor-that-says-none-for-another-kind-of-value-hides-the-wrong-question.md) - `keyword(.display)` compiles and always says none: ask a value by the accessor of its own type.

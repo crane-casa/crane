@@ -1128,6 +1128,27 @@ fn checkOneTargetPerCompile(b: *std.Build, graph: *ModuleGraph, check: *std.Buil
     }
 }
 
+/// Fail `check` for each library that has many C files compiled one by one, each of
+/// which reads the same headers again (kit_build.zig `inUnits`).
+fn checkCFilesInUnits(b: *std.Build, compile: *std.Build.Step.Compile, check: *std.Build.Step) void {
+    if (!kit_build.hasUnits(compile.root_module.optimize orelse .debug)) return;
+    var count: usize = 0;
+    for (compile.root_module.link_objects.items) |object| switch (object) {
+        .c_source_files => |files| if (files.root != .generated) {
+            for (files.files) |file| for ([_][]const u8{ ".c", ".cc", ".cpp" }) |extension| if (std.mem.endsWith(u8, file, extension)) {
+                count += 1;
+            };
+        },
+        else => {},
+    };
+    if (count <= kit_build.most_one_by_one) return;
+    for (kit_build.one_by_one) |name| if (std.mem.eql(u8, name, compile.name)) return;
+    check.dependOn(&b.addFail(b.fmt(
+        "'{s}' compiles {d} C files one by one, and each reads the library's headers again: have them compiled in units (kit_build.zig inUnits; GitHub #1453), or say in kit_build.one_by_one why not",
+        .{ compile.name, count },
+    )).step);
+}
+
 /// Fail `check` for each compile that compiles one C file twice: two of its
 /// modules name it, or one does so twice (GitHub #899). With the same flags
 /// both have the same cache entry, and the compiler keeps a shared lock on the
@@ -1141,10 +1162,13 @@ fn checkCFilesOncePerCompile(b: *std.Build, graph: *ModuleGraph, check: *std.Bui
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
     for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
+    var ways: CFileWays = .empty;
     while (stack.pop()) |step| {
         if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
         stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
         const compile = step.cast(std.Build.Step.Compile) orelse continue;
+        checkCFilesInUnits(b, compile, check);
+        noteCFileWays(b, compile, &ways);
         // How often each file is named, and by which module first.
         const Named = struct { times: usize, by: *std.Build.Module };
         var files: std.StringArrayHashMapUnmanaged(Named) = .empty;
@@ -1154,6 +1178,10 @@ fn checkCFilesOncePerCompile(b: *std.Build, graph: *ModuleGraph, check: *std.Bui
                 const root: std.Build.LazyPath, const names: []const []const u8 = switch (object) {
                     .c_source_file => |c| .{ c.file, &one },
                     .c_source_files => |c| .{ c.root, c.files },
+                    .other_step => |library| {
+                        stack.append(b.allocator, &library.step) catch @panic("OOM");
+                        continue;
+                    },
                     else => continue,
                 };
                 for (names) |name| {
@@ -1167,6 +1195,30 @@ fn checkCFilesOncePerCompile(b: *std.Build, graph: *ModuleGraph, check: *std.Bui
             .{ compile.name, file, named.times, moduleRootName(b, named.by) },
         )).step);
     }
+    for (ways.keys(), ways.values()) |file, by| if (by.count() > 1) check.dependOn(&b.addFail(b.fmt(
+        "a Debug build compiles {s} in {d} ways, for {s}: what several programs link is a library of its own, with the same flags for all of them, and is compiled once (GitHub #1453; engine_build_protocol.zig LinkRequest.of_debug_programs)",
+        .{ file, by.count(), std.mem.join(b.allocator, ", ", by.values()) catch @panic("OOM") },
+    )).step);
+}
+
+/// Each C file that a Debug build compiles by itself, for one target, with the ways in
+/// which it does and a program that has each: flags, and the program itself where the file
+/// is one of its own and not a library's.
+const CFileWays = std.StringArrayHashMapUnmanaged(std.StringArrayHashMapUnmanaged([]const u8));
+
+fn noteCFileWays(b: *std.Build, compile: *std.Build.Step.Compile, ways: *CFileWays) void {
+    const root = compile.root_module;
+    if ((root.optimize orelse .debug) != .debug) return;
+    const own_library = compile.kind == .lib and root.root_source_file == null;
+    // What an embedder links (libcrane.a) has it inside.
+    if (compile.kind == .lib and !own_library) return;
+    for (root.link_objects.items) |object| if (object == .c_source_file) {
+        const c = object.c_source_file;
+        const file = b.fmt("{s} for {s}", .{ sourceFileName(b, c.file, ""), if (root.resolved_target) |target| targetName(b, target) else "the build machine" });
+        const way = b.fmt("{s}, {any}, {s}", .{ std.mem.join(b.allocator, " ", c.flags) catch @panic("OOM"), root.sanitize_c, if (own_library) "a library" else compile.name });
+        const known = ways.getOrPutValue(b.allocator, file, .empty) catch @panic("OOM");
+        _ = known.value_ptr.getOrPutValue(b.allocator, way, compile.name) catch @panic("OOM");
+    };
 }
 
 /// `path` with `name` under it, as text that is the same for the same file.
@@ -3302,7 +3354,7 @@ const CraneProgram = struct {
             }),
         });
         if (program.full_c) crane.bundle_ubsan_rt = true;
-        engine.link(b, crane.root_module, .{});
+        engine.link(b, crane.root_module, .ofProgram(program.optimize));
         platform_build.linkArtifact(crane.root_module, program.target);
         return crane;
     }
@@ -3331,7 +3383,9 @@ fn addCompileCheck(
             .imports = imports,
         }),
     });
-    engine.link(b, check.root_module, .{ .link = false });
+    var request: engine_build.LinkRequest = .ofProgram(optimize);
+    request.link = false;
+    engine.link(b, check.root_module, request);
     platform_build.addStandIns(b, check.root_module, target);
     return check;
 }
@@ -3705,7 +3759,9 @@ pub fn build(b: *std.Build) void {
     // configuration, whose engine sources are compiled once (GitHub #445).
     // Never the production artifacts' way (wpt_runner, the release crane,
     // gc_bench: checkLinkedC holds every C library they link to their modes).
-    const tests_engine_link: engine_build.Link = .{ .engine = &engine, .request = .{ .thread_sanitized = sanitize_thread_option, .one_of_many = true, .live_handle_counts = true } };
+    var of_tests: engine_build.LinkRequest = .of_debug_programs;
+    of_tests.thread_sanitized = sanitize_thread_option;
+    const tests_engine_link: engine_build.Link = .{ .engine = &engine, .request = of_tests };
 
     // ========================================================================
     // BUILD OPTIONS
@@ -4000,12 +4056,18 @@ pub fn build(b: *std.Build) void {
     const chosen_platform = platform_build.choose(b, target);
     // -Dcdp=false compiles the remote end's transport out of the platform too.
     const platform_without = if (enable_cdp) chosen_platform.without else withCapability(b, chosen_platform.without, "devtools_transport");
+    // Looks at the files that the C libraries have compiled in units (kit_build.zig
+    // `inUnits`), for check-c-files.
+    const c_units_module = b.createModule(.{ .root_source_file = b.path("tools/c_units.zig"), .target = b.graph.host });
+    const c_units = b.addRunArtifact(b.addExecutable(.{ .name = "c_units", .root_module = c_units_module }));
+    c_units.setName("c_units: whether each C file in a unit can be in one");
     // The shared graph's C libraries (kit_build.libraries), with the step
     // that installs the kit's image codecs for any target.
     const libraries = kit_build.libraries(b, target, optimize, null, platform_build.prepareC(target), .{
         .options = kit_options,
         .image_codecs_step = true,
         .cxx = kitCxxLibrary(b, &engine),
+        .units = c_units,
     });
     // What the kit asks of a system network library at make time
     // (kit_build.systemLibraryCheck); the end of build() adds it to every
@@ -4164,6 +4226,7 @@ pub fn build(b: *std.Build) void {
     // crane links this same graph (crane_release_exe below).
     const production_graph = runnerGraph(b, target, production_build, .{
         .module_config = module_config,
+        .c_units = c_units,
         .target_platform = target_platform,
         .shared = crane_graph,
         .tests = testing_graph,
@@ -4173,6 +4236,7 @@ pub fn build(b: *std.Build) void {
     // private one with its own C libraries in its root's mode.
     const bug_finding_graph = runnerGraph(b, target, bug_finding_build, .{
         .module_config = module_config,
+        .c_units = c_units,
         .target_platform = target_platform,
         .shared = crane_graph,
         .tests = testing_graph,
@@ -6277,7 +6341,7 @@ pub fn build(b: *std.Build) void {
     for (crane_webdriver_imports) |import| crane_webdriver_exe.root_module.addImport(import.name, import.module);
 
     // The engine: its adapter's sources, its archives and their C++ runtime.
-    engine.link(b, crane_webdriver_exe.root_module, .{});
+    engine.link(b, crane_webdriver_exe.root_module, .ofProgram(optimize));
 
     platform_build.linkArtifact(crane_webdriver_exe.root_module, target);
 
@@ -7560,6 +7624,7 @@ pub fn build(b: *std.Build) void {
     b.step("crash-symbols", "Name the frames of a crash entry (-- <program> [--checks=<list>] [<entry>]; docs/building.md, \"A crash of a release\")").dependOn(&run_crash_lines.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = crash_lines_module }), "tools-crash_lines", null).step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = counted_profile_module }), "tools-counted_profile", null).step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = c_units_module }), "tools-c_units", null).step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("tools/release/taken_symbols.zig"),
         .target = b.graph.host,
@@ -10177,10 +10242,14 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(one_target_step);
         test_step.dependOn(&baseline_check.step);
     }
-    // No program compiles one C file twice (GitHub #899): part of the whole
-    // test run.
-    const c_files_step = b.step("check-c-files", "Check that no program compiles one C file twice, which can make a build wait for itself for ever (configures only; nothing is built)");
+    // No program compiles one C file twice (GitHub #899), nor do two programs of a
+    // Debug build in two ways, and what is compiled in units can be (GitHub #1453):
+    // part of the lints and of the whole test run.
+    const c_files_step = b.step("check-c-files", "Check that no program compiles one C file twice, which can make a build wait for itself for ever, that what several programs of a Debug build have is compiled once, and that each C file in a unit can be in one (one small program is built)");
     checkCFilesOncePerCompile(b, &module_graph, c_files_step);
+    // A build that takes the system's libraries has no unit.
+    if (c_units.argv.items.len > 1) c_files_step.dependOn(&c_units.step);
+    lints_step.dependOn(c_files_step);
     if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) test_step.dependOn(c_files_step);
 
     // What -Dtest-file or -Dspec asks `test-launch` for, and no more: known
@@ -10970,6 +11039,8 @@ fn addLinkOf(b: *std.Build, compiled: *std.Build.Step.Compile, into: *std.Build.
 /// configuration and the graphs it already has.
 const RunnerGraphContext = struct {
     module_config: ModuleConfig,
+    /// kit_build.zig `LibrariesRequest.units`.
+    c_units: *std.Build.Step.Run,
     target_platform: Platform,
     /// The target platform's public graph, in -Doptimize's mode.
     shared: CraneModules,
@@ -11010,6 +11081,7 @@ fn runnerGraph(b: *std.Build, target: std.Build.ResolvedTarget, runner: runner_b
     config.libraries = kit_build.libraries(b, target, runner.modes.c_libraries, runner.modes.sanitize_c, platform_build.prepareC(target), .{
         .options = config.kit_options,
         .cxx = kitCxxLibrary(b, config.engine),
+        .units = ctx.c_units,
         .as_shipped = runner.modes.kit_as_shipped,
     });
     // A private graph (`public` false).
