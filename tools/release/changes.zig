@@ -148,9 +148,20 @@ pub const Published = struct { tag: []const u8, at: i64 };
 /// notes. The caller asks whether its commit is in this nightly's history (a
 /// patch release of an older version is not).
 pub fn releaseSince(published: []const Published, nightly: []const u8) ?[]const u8 {
-    _ = published;
-    _ = nightly;
-    return null;
+    const since = for (published) |p| {
+        if (std.mem.eql(u8, p.tag, nightly)) break p.at;
+    } else return null;
+    var best: ?[]const u8 = null;
+    var best_version: std.SemanticVersion = undefined;
+    for (published) |p| {
+        const v = releaseVersion(p.tag) orelse continue;
+        if (v.pre != null or p.at <= since) continue;
+        if (best == null or v.order(best_version) == .gt) {
+            best = p.tag;
+            best_version = v;
+        }
+    }
+    return best;
 }
 
 /// The newest release (`vX.Y.Z`, no pre-release) before `this_tag` among
@@ -1061,6 +1072,7 @@ pub fn render(a: Allocator, repo_slug: []const u8, facts: Facts) !Rendered {
     errdefer out.deinit(a);
     var warnings: std.ArrayList([]const u8) = .empty;
     try out.print(a, "## Changes since {s}\n\n", .{facts.prev_tag});
+    if (facts.nightly_before) |nightly| try out.print(a, "{s} came out after {s}: [its notes](https://github.com/{s}/releases/tag/{s}) say what is new up to there.\n\n", .{ facts.prev_tag, nightly, repo_slug, facts.prev_tag });
     var notes: std.ArrayList(Note) = .empty;
     var fallback: std.ArrayList([]const u8) = .empty;
     for (facts.commits) |commit| {
