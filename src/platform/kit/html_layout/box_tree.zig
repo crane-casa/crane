@@ -2929,7 +2929,7 @@ pub const Builder = struct {
         value.writing_mode = .horizontal_tb;
         value.letters = .along_lines;
         value.combines = false;
-        value.display = .{ .outer = .@"inline", .inner = .flow_root };
+        value.display = .{ .outer = .inline_, .inner = .flow_root };
         value.width = .fixed(style.font_size);
         value.height = value.width;
         value.line_height = .{ .kind = .length, .value = style.font_size };

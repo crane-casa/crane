@@ -10,7 +10,6 @@ const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
 const fragments = @import("fragments.zig");
 const style_mod = @import("style.zig");
-const text_trim = @import("text_trim.zig");
 const list_box = @import("list_box.zig");
 const Turn = @import("turn.zig").Turn;
 
@@ -79,14 +78,6 @@ pub noinline fn widths(ctx: *block.Context, index: Index) Allocator.Error!block.
         const pad = style_mod.paddings(style, around[0] orelse 0);
         break :held style_mod.clamp(style, try lineWithin(ctx, index, own, around), style.min_height, style.max_height, around[1], style_mod.sizingExtra(style, pad, style.border, false));
     };
-    // (How far its lines go is by what is trimmed of them, which the box around it says that is laid out after this: text_trim.zig.)
-    if (tree.has_trims) {
-        const trims = text_trim.sidesOf(ctx, index);
-        if (trims != tree.trims.get(index) orelse text_trim.Sides{}) {
-            try tree.setTrims(ctx.allocator, index, trims);
-            tree.itemOf(own).?.across = .{};
-        }
-    }
     const question: box_tree.Item.Across = .{ .available_width = 0, .height = line };
     if (!tree.itemOf(own).?.across.isOf(&question)) {
         tree.itemOf(own).?.offered = .{ .width = line, .by_contents = true };
