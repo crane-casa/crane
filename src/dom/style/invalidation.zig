@@ -2306,6 +2306,11 @@ inline fn invalidateIn(node: *NodeBase, document_base: ?*NodeBase, subject_only:
 /// there, or whose update is the one under way. False when one cannot be.
 pub fn markReader(node: *NodeBase, state: *element_style.ElementStyle, document: *NodeBase, above: *NodeBase) bool {
     layoutHears(node, document);
+    return markReaderFor(node, state, above);
+}
+
+/// `markReader` for the style's sake: the layout is not told.
+fn markReaderFor(node: *NodeBase, state: *element_style.ElementStyle, above: *NodeBase) bool {
     // The rules that match it are the ones that did: none matches by a custom
     // property but in a container's style query, and where one asks for a name that
     // changed, everything below is resolved (engine.carryCustoms).
@@ -2320,8 +2325,9 @@ pub fn markReader(node: *NodeBase, state: *element_style.ElementStyle, document:
 /// read (`markReader`). Whatever a child has from it is in the child's own style, so
 /// what is further below hears of it from that one, where it comes out as another
 /// (GitHub #1929). (Its own pseudo-elements have been marked with it:
-/// `invalidateState`.) False when a child cannot be marked.
-pub fn markChildren(above: *NodeBase, document: *NodeBase) bool {
+/// `invalidateState`.) False when a child cannot be marked. `tell`: the layout hears of
+/// each, which no update under way comes to.
+pub fn markChildren(above: *NodeBase, document: *NodeBase, tell: bool) bool {
     // (No mark below a slot leads an update to what is slotted in: it is a child of
     // the slot's host.)
     if (slot_helpers.slotState(above)) |slot| if (slot.assigned_nodes.items.len != 0) return false;
@@ -2329,7 +2335,8 @@ pub fn markChildren(above: *NodeBase, document: *NodeBase) bool {
     while (at) |child| : (at = child.next_sibling) {
         if (child.node_type != NodeBase.ELEMENT_NODE or !child.child_facts.styled) continue;
         const state = element_style.existingOfNode(child) orelse continue;
-        if (!markReader(child, state, document, above)) return false;
+        if (tell) layoutHears(child, document);
+        if (!markReaderFor(child, state, above)) return false;
     }
     return true;
 }

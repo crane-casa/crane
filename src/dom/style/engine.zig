@@ -5835,6 +5835,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // (`childrenHear`), each of which is asked the same then.
             var child_explicit_inheritance = false;
             var children_heard = false;
+            const told_alone = res.in_walk and i == 0 and pseudo == null;
             if (keep_eligible) if (state.cached) |*old| {
                 if (old.base == null and resolved.base == null and old.rendered == resolved.rendered and !resolved.transitions_changed and component == old.animations) {
                     const is_root = has_root and i == lineage.items.len - 1;
@@ -5848,7 +5849,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                             // keeps both.
                             if (old.style == resolved.style or old.style.nonInheritedEqual(resolved.style)) base_serial = old.base_serial;
                         }
-                    } else if (childrenHear(engine, document, e, entry.node, old.style, resolved.style, is_root)) {
+                    } else if (childrenHear(engine, document, e, entry.node, old.style, resolved.style, is_root, !told_alone)) {
                         serial = old.serial;
                         child_explicit_inheritance = old.child_explicit_inheritance;
                         children_heard = true;
@@ -5863,7 +5864,6 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // which tells of each (`told_alone`, GitHub #1086).
             const laid_out = @import("../refcount.zig").layoutWatched(res.document);
             const reaches_layout = laid_out and (serial != serial_before or children_heard);
-            const told_alone = res.in_walk and i == 0 and pseudo == null;
             // GitHub #637: whether a value the layout reads moved, decided
             // here, where the old and the new style are both at hand - Blink's
             // LayoutObject::SetStyle (ComputedStyle::VisualInvalidationDiff),
@@ -6488,7 +6488,7 @@ const Known = struct {
             if (outcome.same_below) {
                 serial = before.serial;
                 if (outcome.same_itself) base_serial = before.base_serial;
-            } else if (childrenHear(engine, prepared.document, element, node, before.style, outcome.style, false)) {
+            } else if (childrenHear(engine, prepared.document, element, node, before.style, outcome.style, false, by != .update)) {
                 serial = before.serial;
                 children_heard = true;
             }
@@ -7100,8 +7100,13 @@ fn sameForChildren(a: *const ComputedStyle, b: *const ComputedStyle, explicit: b
 /// comes out as another for its own children. The padding of a body, of which one child
 /// says `inherit`, had the whole page resolved again. (So Blink's StyleRecalcChange goes
 /// from an element to its children, and on from there by what each of them comes to.)
-/// False where something further below reads its values itself.
-fn childrenHear(engine: *StyleEngine, document: *runtime.Instance, element: *runtime.Instance, node: *NodeBase, old: *const ComputedStyle, style: *ComputedStyle, is_root: bool) bool {
+/// False where something further below reads its values itself. `tell`: the layout is
+/// told of each. An update comes to them next, and tells it of those that have another
+/// value for their boxes (layout_source.restyled): of the link in each title of a page
+/// whose titles get another colour it was told for nothing, and read its style again.
+fn childrenHear(engine: *StyleEngine, document: *runtime.Instance, element: *runtime.Instance, node: *NodeBase, old: *const ComputedStyle, style: *ComputedStyle, is_root: bool, tell: bool) bool {
+    // Nobody reads a value of it.
+    if (!is_root and custom_carry.isLeaf(node)) return true;
     // Lengths in `rem` and the page's color scheme are made of the root element's.
     if (is_root and !(old.inheritedEqual(style) and old.flags == style.flags)) return false;
     // An @container query asks the nearest container that has a name, or a kind; and
@@ -7114,7 +7119,7 @@ fn childrenHear(engine: *StyleEngine, document: *runtime.Instance, element: *run
     // Its options inherit from its picker.
     if (selectKind(element) == .drop_down) return false;
     if (!sameCustoms(old, style)) return false;
-    return invalidation.markChildren(node, instance_bridge.getNodeBase(document) orelse return false);
+    return invalidation.markChildren(node, instance_bridge.getNodeBase(document) orelse return false, tell);
 }
 
 /// Whether `new`, an element's style resolved again, has the inherited custom
