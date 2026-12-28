@@ -58,8 +58,8 @@ fn movedInTheirOrder() !void {
     );
     try expectAtMost(page, "one that is taken out and put in again", "const one = document.querySelectorAll('style.its')[4], next = one.nextSibling; one.remove(); document.head.insertBefore(one, next); document.body.clientHeight;", 0);
     try expectAtMost(page, "another element of the same text in its place", "const old = document.querySelectorAll('style.its')[5], copy = old.cloneNode(true); old.replaceWith(copy); document.body.clientHeight;", 0);
-    // The one that says something of the root stays, and what is put before it moves.
-    try expectAtMost(page, "one that is put before the others", "document.head.prepend(document.querySelectorAll('style.its')[9]); document.body.clientHeight;", 8);
+    // The one that says something of the root stays, and what is put before it moves: what its rules name, one component and the paragraphs, and not the 600 elements.
+    try expectAtMost(page, "one that is put before the others", "document.head.prepend(document.querySelectorAll('style.its')[9]); document.body.clientHeight;", 210);
     // What it says now is found, wherever the element is.
     try page.run(
         \\const last = document.querySelectorAll('style.its')[20];
