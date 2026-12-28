@@ -463,7 +463,12 @@ fn reload(ctx: *Context, page: *Page, ignore_cache: bool, timeout: u32) !void {
 /// load of a new document, or a same-document navigation) under one
 /// deadline (Promise.all of the two).
 fn history(ctx: *Context, page: *Page, back: bool, timeout: u32) !void {
-    var h = try ctx.session.client.call("Page.getNavigationHistory", "{}", page.session_id, timeout);
+    // One time for the whole of it, and one word when it is over.
+    const deadline = Deadline.after(timeout);
+    var h = ctx.session.client.call("Page.getNavigationHistory", "{}", page.session_id, deadline.leftMs()) catch |err| switch (err) {
+        error.Timeout => return navigationTimeout(ctx, timeout),
+        else => return err,
+    };
     defer h.deinit();
     if (h.errorMessage()) |message| return ctx.fail("Protocol error (Page.getNavigationHistory): {s}", .{message});
     const result = h.result().?.object;
@@ -472,7 +477,6 @@ fn history(ctx: *Context, page: *Page, back: bool, timeout: u32) !void {
     const next = if (back) index - 1 else index + 1;
     if (next < 0 or next >= entries.len) return ctx.fail("History entry to navigate to not found.", .{});
     const entry_id = entries[@intCast(next)].object.get("id").?.integer;
-    const deadline = Deadline.after(timeout);
     page.same_document_navigated = false;
     page.new_document = .none;
     const params = try std.fmt.allocPrint(ctx.arena, "{{\"entryId\":{d}}}", .{entry_id});
