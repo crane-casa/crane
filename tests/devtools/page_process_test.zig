@@ -1196,6 +1196,57 @@ test "a process waits ready for the next tab, and one that was killed as it wait
     }
 }
 
+/// The next page's process is given the number that `target`'s has, as it comes again: as if as many processes had been made between the two as there are
+/// numbers for them.
+const SameNumber = struct {
+    target: []const u8,
+    is_over: std.Io.Event = .unset,
+
+    const Task = struct {
+        same: *SameNumber,
+
+        pub fn run(self: *const Task, server: *devtools.Server) void {
+            for (server.target_list.items) |t| if (t.type == .page and t.id.eql(self.same.target)) {
+                const first = t.context.side.remote.?.first_id;
+                while (devtools.renderer_messages.firstIdOf(server.processes_made) != first) server.processes_made += 1;
+            };
+            self.same.is_over.set(testing.io);
+        }
+    };
+};
+
+test "two pages that are open at once have no id in common, however many others came and went between them" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    var tabs: [2]Tab = undefined;
+    var made: usize = 0;
+    defer for (tabs[0..made]) |tab| tab.deinit();
+    var frames: [2][]u8 = undefined;
+    var known: usize = 0;
+    defer for (frames[0..known]) |id| allocator.free(id);
+    for (&tabs, &frames) |*tab, *frame| {
+        if (made == 1) {
+            var same: SameNumber = .{ .target = tabs[0].target };
+            if (!fixture.server.postTask(SameNumber.Task, .{ .same = &same })) return error.OutOfMemory;
+            same.is_over.waitUncancelable(testing.io);
+        }
+        tab.* = try .open(client, allocator);
+        made += 1;
+        try tab.expect(client, "document.body.appendChild(document.createElement('iframe')).tagName", "IFRAME");
+        const tree = try send(client, "Page.getFrameTree", "{}", tab.session);
+        defer tree.deinit();
+        frame.* = try allocator.dupe(u8, cdp.stringAt(cdp.at(tree.value, "result.frameTree.childFrames").?.array.items[0], "frame.id").?);
+        known += 1;
+    }
+    if (std.mem.eql(u8, frames[0], frames[1])) {
+        std.debug.print("a frame in each of two tabs is {s}\n", .{frames[0]});
+        return error.SameId;
+    }
+}
+
 /// Stands before the process that is copied, and keeps the number of its first copy to himself: as where that process ends in the moment in which it has
 /// made one.
 const NumberLost = struct {
