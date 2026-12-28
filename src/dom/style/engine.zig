@@ -11803,7 +11803,7 @@ pub fn isCssImageResourceOriginIn(selection: ?*ResourceSelection, element: *runt
 /// liaison Q5). An element's own box can render while its text is skipped.
 /// HELD, as `computedStyle` holds.
 pub fn fontStyleForText(selection: ?*ResourceSelection, node: *NodeBase) Error!?HeldStyle {
-    if (node.node_type != NodeBase.TEXT_NODE or !node.is_connected) return null;
+    if (!node.isText() or !node.is_connected) return null;
     // HTML 15.5.17: a textarea renders its current value, not its source
     // children. The control consumer reads that value through the interface.
     if (ResourceSelection.sharing(selection)) |shared| {
@@ -11832,7 +11832,7 @@ pub const FirstText = struct { element: *runtime.Instance, node: *NodeBase, has:
 
 /// The nearest one around `node`, a text or the last one that was found; null where there is no other.
 pub fn firstTextAbove(node: *NodeBase) ?FirstText {
-    if (node.node_type == NodeBase.TEXT_NODE) {
+    if (node.isText()) {
         const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return null;
         const engine = hooks.engineOf(document) orelse return null;
         if (!engine.stylesFirstText()) return null;
@@ -11887,7 +11887,7 @@ pub fn resourceEligibilityAgreesForTest(document: *runtime.Instance) !usize {
     var checked: usize = 0;
     for (nodes.items()) |node| {
         const instance = instanceOf(node) orelse continue;
-        if (node.node_type == NodeBase.TEXT_NODE) {
+        if (node.isText()) {
             const shared = try fontStyleForText(&selection, node);
             defer if (shared) |held| held.release();
             const fresh = try fontStyleForText(null, node);

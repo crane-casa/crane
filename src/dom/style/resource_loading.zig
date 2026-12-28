@@ -222,7 +222,7 @@ fn hasFileType(element: *runtime.Instance) bool {
 fn hasLetters(node: *NodeBase) bool {
     var walk: @import("../tree_helpers.zig").ShadowIncludingWalk = .init(node);
     while (walk.next()) |at| {
-        if (at.node_type != NodeBase.TEXT_NODE) continue;
+        if (!at.isText()) continue;
         const text = @import("../character_data.zig").dataOf(at.registeredInstance() orelse continue) orelse continue;
         if (std.mem.trim(u8, text, " \t\n\r\x0c").len == 0) continue;
         const around = (at.parent_node orelse return true).registeredInstance() orelse return true;

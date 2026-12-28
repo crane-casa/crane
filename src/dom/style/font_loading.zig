@@ -2683,20 +2683,20 @@ const UsedFonts = struct {
         if (node.is_shadow_host) if (@import("../tree_helpers.zig").shadowRootForHost(node)) |shadow| try self.selectTextsIn(selection, shadow);
         if (@import("../slot_helpers.zig").slotState(node)) |slot| for (slot.assigned_nodes.items) |link| {
             const assigned = link.get() orelse continue;
-            if (assigned.node_type == NodeBase.TEXT_NODE) try self.selectNode(selection, assigned);
+            if (assigned.isText()) try self.selectNode(selection, assigned);
         };
     }
 
     fn selectTextsIn(self: *UsedFonts, selection: ?*ResourceSelection, parent: *NodeBase) !void {
         var child = parent.firstChild();
-        while (child) |node| : (child = node.next_sibling) if (node.node_type == NodeBase.TEXT_NODE) try self.selectNode(selection, node);
+        while (child) |node| : (child = node.next_sibling) if (node.isText()) try self.selectNode(selection, node);
     }
 
     /// The faces that the text `node`, or the element `node` for what it generates and for its value, needs.
     fn selectNode(self: *UsedFonts, selection: ?*ResourceSelection, node: *NodeBase) !void {
         if (!node.is_connected) return;
         const instance: *runtime.Instance = @ptrCast(@alignCast(@import("../instance_bridge.zig").getInstance(node) orelse return));
-        if (node.node_type == NodeBase.TEXT_NODE) {
+        if (node.isText()) {
             const text = @import("../character_data.zig").dataOf(instance) orelse return;
             if (text.len == 0) return;
             const held = (try @import("engine.zig").fontStyleForText(selection, node)) orelse return;
