@@ -451,7 +451,7 @@ pub fn libraries(b: *std.Build, target: std.Build.ResolvedTarget, mode: std.buil
     const made: Libraries = .{ .brotli = brotli_libraries, .image_codecs = codecs, .static_libcurl = static_libcurl, .sqlite = sqlite_library, .boringssl = boringssl_libraries };
     if (inPieces(target.result, mode)) {
         for ([_]?*std.Build.Step.Compile{ codecs, sqlite_library, made.mbedtlsLibrary() }) |library| takeApart(library orelse continue);
-        if (brotli_libraries) |both| for ([_]*std.Build.Step.Compile{ both.decoder, both.encoder }) |library| takeApart(library);
+        if (brotli_libraries) |both| takeApart(both.encoder); // and the dictionary, which it links
         if (static_libcurl) |static| takeApart(static.libcurl);
         if (boringssl_libraries) |tls| for ([_]*std.Build.Step.Compile{ tls.ssl, tls.crypto, tls.pki, tls.verifier }) |library| takeApart(library);
     }
