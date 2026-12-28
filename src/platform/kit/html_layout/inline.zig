@@ -1946,7 +1946,8 @@ const Breaker = struct {
                             // in the same line on the other side of the float."
                             const edges = edgesAfter(pieces, i);
                             if (!has_content and !stays and self.wraps and band_right - band_left < self.width - 0.001) {
-                                const word = x + p.width + if (p.break_after) edges else restOfWord(pieces, i);
+                                // (With the hyphen that it ends with where no more of its word stands beside it.)
+                                const word = x + p.width + if (p.break_after) edges + (if (p.hyphen != 0) @min(p.hyphen, restOfWord(pieces, i)) else 0) else restOfWord(pieces, i);
                                 if (word > band_right + grain) if (self.below(y)) |lower| {
                                     if (self.beforeFloat(pieces[start..i])) |count| {
                                         end = start + count;
