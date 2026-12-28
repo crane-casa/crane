@@ -543,14 +543,16 @@ fn PhaseList(comptime F: type) type {
             return self.entries[0..self.len];
         }
 
-        fn append(self: *Self, entry: Entry(F)) void {
+        /// The new entry's bit in a `Mask`; null when it is there already.
+        fn append(self: *Self, entry: Entry(F)) ?Mask {
             for (self.slice()) |existing| {
                 // Once per function: a repeated install (a test that installs again) adds nothing.
-                if (std.meta.eql(existing, entry)) return;
+                if (std.meta.eql(existing, entry)) return null;
             }
             if (self.len == max_generic) std.debug.panic("node_steps: more than {d} generic steps in a phase", .{max_generic});
             self.entries[self.len] = entry;
-            self.len += 1;
+            defer self.len += 1;
+            return @as(Mask, 1) << @intCast(self.len);
         }
     };
 }
@@ -562,6 +564,10 @@ const Passed = packed struct(u32) {
     after: Mask = 0,
 
     const all: Passed = @bitCast(@as(u32, std.math.maxInt(u32)));
+
+    fn add(self: *Passed, steps: Passed) void {
+        self.* = @bitCast(@as(u32, @bitCast(self.*)) | @as(u32, @bitCast(steps)));
+    }
 
     fn none(self: Passed) callconv(hot) bool {
         return @as(u32, @bitCast(self)) == 0;
@@ -586,8 +592,8 @@ const Passed = packed struct(u32) {
 /// steps whose filter's node half they pass, and for each value of its document's the steps whose
 /// document half they pass. A filter's tests must all pass, so the steps a node runs are in both:
 /// two loads and one `and`, and no test per step (a detached div's insertion reads one zero). The
-/// tables are rebuilt by each registration - the same write as the step's, which the hook slot
-/// allows only while the process starts or into a test's override (hook.zig `installing`: a
+/// tables get each step's bits as it is registered - the same write as the step's, which the hook
+/// slot allows only while the process starts or into a test's override (hook.zig `installing`: a
 /// registration after start panics in every build) - so no step registered is ever missing from
 /// them; a Debug build checks them against the steps at every dispatch (`auditTable`).
 fn Lists(comptime F: type) type {
@@ -617,42 +623,21 @@ fn Lists(comptime F: type) type {
             return of_node.both(self.by_document[facts >> Facts.node_bits]);
         }
 
+        /// Registers a step. The tables say of each step by itself whether some facts pass its filter, so a new one sets
+        /// its own bit in them and asks for no other: every start of the program registers them all.
         fn add(self: *Self, phase: Phase, entry: Entry(F)) void {
-            switch (phase) {
-                .before_kind => self.before.append(entry),
-                .after_kind => self.after.append(entry),
-            }
-            for (&self.by_node, 0..) |*passed, facts| passed.* = self.passing(Facts.node_mask, @intCast(facts));
-            for (&self.by_document, 0..) |*passed, facts| passed.* = self.passing(Facts.document_mask, @as(Facts.Set, @intCast(facts)) << Facts.node_bits);
-            self.telling = .{ .before = tellingOf(&self.before, 0), .after = tellingOf(&self.after, 0) };
-            self.telling_named = .{ .before = tellingOf(&self.before, Facts.named), .after = tellingOf(&self.after, Facts.named) };
-            self.detached = .{ .before = detachedOf(&self.before), .after = detachedOf(&self.after) };
-            self.for_data = .{ .before = forDataOf(&self.before), .after = forDataOf(&self.after) };
-        }
-
-        fn detachedOf(list: *const PhaseList(F)) Mask {
-            var mask: Mask = 0;
-            for (list.slice(), 0..) |*entry, i| {
-                if (entry.requires & Facts.connected == 0) mask |= @as(Mask, 1) << @intCast(i);
-            }
-            return mask;
-        }
-
-        fn forDataOf(list: *const PhaseList(F)) Mask {
-            var mask: Mask = 0;
-            for (list.slice(), 0..) |*entry, i| {
-                if (entry.reads_data) mask |= @as(Mask, 1) << @intCast(i);
-            }
-            return mask;
-        }
-
-        /// The steps that may tell somebody and require `facts`.
-        fn tellingOf(list: *const PhaseList(F), facts: Facts.Set) Mask {
-            var mask: Mask = 0;
-            for (list.slice(), 0..) |*entry, i| {
-                if (!entry.tells_nobody and entry.requires & facts == facts) mask |= @as(Mask, 1) << @intCast(i);
-            }
-            return mask;
+            const own: Passed = switch (phase) {
+                .before_kind => .{ .before = self.before.append(entry) orelse return },
+                .after_kind => .{ .after = self.after.append(entry) orelse return },
+            };
+            const of_node = entry.requires & Facts.node_mask;
+            for (&self.by_node, 0..) |*passed, facts| if (@as(Facts.Set, @intCast(facts)) & of_node == of_node) passed.add(own);
+            const of_document = entry.requires & Facts.document_mask;
+            for (&self.by_document, 0..) |*passed, facts| if ((@as(Facts.Set, @intCast(facts)) << Facts.node_bits) & of_document == of_document) passed.add(own);
+            if (!entry.tells_nobody) self.telling.add(own);
+            if (!entry.tells_nobody and entry.requires & Facts.named != 0) self.telling_named.add(own);
+            if (entry.requires & Facts.connected == 0) self.detached.add(own);
+            if (entry.reads_data) self.for_data.add(own);
         }
 
         /// What the generic steps come to that a node with `facts` and `attributes` runs.
@@ -661,20 +646,6 @@ fn Lists(comptime F: type) type {
             const answer = due.tells(self.telling);
             if (answer != .telling or due.both(self.telling_named).none() or attributes.mayHaveNamed(node, &self.telling_names)) return answer;
             return due.without(self.telling_named).tells(self.telling);
-        }
-
-        /// The steps whose filter, as far as `half` goes, `facts` pass.
-        fn passing(self: *const Self, half: Facts.Set, facts: Facts.Set) Passed {
-            return .{ .before = passingOf(&self.before, half, facts), .after = passingOf(&self.after, half, facts) };
-        }
-
-        fn passingOf(list: *const PhaseList(F), half: Facts.Set, facts: Facts.Set) Mask {
-            var mask: Mask = 0;
-            for (list.slice(), 0..) |*entry, i| {
-                const required = entry.requires & half;
-                if (facts & required == required) mask |= @as(Mask, 1) << @intCast(i);
-            }
-            return mask;
         }
     };
 }
