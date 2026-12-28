@@ -40,7 +40,8 @@ pub const Line = u64;
 pub const own_ids: u64 = 1 << 32;
 
 /// Where the ids of the page's process number `n` begin, which is counted from 0. They come again after
-/// some thirty thousand: an id has 48 bits (Browser.inspectorGroup).
+/// some thirty thousand, for an id has 48 bits (Browser.inspectorGroup): Server.nextIds leaves out those
+/// that a page still has.
 pub fn firstIdOf(n: u64) u64 {
     return own_ids * (1 + n % ((1 << 15) - 1));
 }

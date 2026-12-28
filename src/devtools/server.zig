@@ -1204,8 +1204,7 @@ pub const Server = struct {
             self.endReadyProcess();
             return null;
         }
-        defer self.processes_made += 1;
-        return waiting.copy(self.allocator, messages.firstIdOf(self.processes_made)) catch |err| {
+        return waiting.copy(self.allocator, self.nextIds()) catch |err| {
             log.warn("devtools: no copy of the page's process that waits: {t}", .{err});
             self.endReadyProcess();
             return null;
@@ -1214,13 +1213,24 @@ pub const Server = struct {
 
     /// One that is still to be started (`RemoteRenderer.beMade`).
     fn newProcess(self: *Server, program: remote_renderer.Program, settings: remote_renderer.Settings) !remote_renderer.Started {
-        defer self.processes_made += 1;
-        return .new(self.allocator, program, settings, messages.firstIdOf(self.processes_made));
+        return .new(self.allocator, program, settings, self.nextIds());
     }
 
     fn madeOf(self: *Server, process: platform.PageProcess, settings: remote_renderer.Settings) !remote_renderer.Started {
-        defer self.processes_made += 1;
-        return .of(self.allocator, process, settings, messages.firstIdOf(self.processes_made));
+        return .of(self.allocator, process, settings, self.nextIds());
+    }
+
+    /// Where the ids of the next page's process begin: no other that is there has them. They come again
+    /// after some thirty thousand processes, and a page may stay open for longer.
+    fn nextIds(self: *Server) u64 {
+        while (true) {
+            const first = messages.firstIdOf(self.processes_made);
+            self.processes_made += 1;
+            const is_free = for (self.contexts.items) |context| {
+                if (context.side.remote) |remote| if (remote.first_id == first) break false;
+            } else self.ready == null or self.ready.?.first_id != first;
+            if (is_free) return first;
+        }
     }
 
     fn endReadyProcess(self: *Server) void {
