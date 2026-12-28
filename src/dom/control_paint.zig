@@ -135,6 +135,13 @@ pub fn label(element: *Instance, allocator: Allocator, out: *std.ArrayList(u8)) 
             // 4.10.5.3.10: "strip newlines".
             for (a11y.attribute(element, "placeholder") orelse return false) |byte| if (byte != '\n' and byte != '\r') try out.append(allocator, byte);
         },
+        .area => {
+            if (!html_pseudo_classes.matches(element, .placeholder_shown)) return false;
+            // 4.10.11: "all U+000D CARRIAGE RETURN U+000A LINE FEED character pairs (CRLF) in the hint, as well as all other U+000D CARRIAGE RETURN (CR) and U+000A LINE FEED (LF) characters in the hint, must be
+            // treated as line breaks when the hint is rendered."
+            const given = a11y.attribute(element, "placeholder") orelse return false;
+            for (given, 0..) |byte, at| if (byte != '\r') try out.append(allocator, byte) else if (at + 1 == given.len or given[at + 1] != '\n') try out.append(allocator, '\n');
+        },
         .select => {
             if (isListBox(element)) return false;
             const index = (form_controls.selectedIndex(element) catch return false) orelse return false;

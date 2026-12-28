@@ -39,6 +39,10 @@ const Painted = struct {
             .rect = .of(@floatCast(what.box.x), @floatCast(what.box.y), @floatCast(what.box.width), @floatCast(what.box.height)),
             .paint = .of(.hex(@as(u24, @as(u8, @truncate(node.id))) << 16 | @as(u24, if (what.part == .contents) 1 else 0))),
         });
+        if (what.gap.width > 0) try to.add(.fill_rect, .{
+            .rect = .of(@floatCast(what.gap.x), @floatCast(what.gap.y), @floatCast(what.gap.width), @floatCast(what.gap.height)),
+            .paint = .of(.hex(@as(u24, @as(u8, @truncate(node.id))) << 16 | 2)),
+        });
     }
 
     /// The list of the page as it is now, in lines.
@@ -165,12 +169,32 @@ test "a document that is a drawing is painted" {
     defer p.deinit();
     const tree = &p.tree;
     // (The box of a root `<svg>` is no replaced one: nothing around it has a place for it.)
-    const drawing = try tree.element(TestTree.document, "svg", sized(test_tree.block(), 300, 150));
+    const drawing = try tree.element(TestTree.document.id, "svg", sized(test_tree.block(), 300, 150));
     tree.at(drawing).namespace = .svg;
     const said = try p.lines();
     defer testing.allocator.free(said);
     var buffer: [16]u8 = undefined;
     try testing.expect(std.mem.indexOf(u8, said, try std.fmt.bufPrint(&buffer, "#{x:0>2}0001", .{drawing})) != null);
+}
+
+test "nothing of the border of a fieldset is seen above or below its legend, where the flow has that (HTML 15.3.12)" {
+    var p: Painted = try .init();
+    defer p.deinit();
+    const tree = &p.tree;
+    _, const body = try test_tree.page(tree);
+    var framed = sized(test_tree.block(), 200, 40);
+    framed.border = .{ 100, 0, 0, 0 };
+    const fieldset = try tree.element(body, "fieldset", framed);
+    var moved = sized(test_tree.block(), 60, 50);
+    moved.position = .relative;
+    moved.inset[3] = .fixed(30);
+    _ = try tree.element(fieldset, "legend", moved);
+    const said = try p.lines();
+    defer testing.allocator.free(said);
+    var buffer: [16]u8 = undefined;
+    const at = std.mem.indexOf(u8, said, try std.fmt.bufPrint(&buffer, "#{x:0>2}0002", .{fieldset})) orelse return error.NoGap;
+    const line = said[if (std.mem.lastIndexOfScalar(u8, said[0..at], '\n')) |before| before + 1 else 0..at];
+    try testing.expectStringStartsWith(std.mem.trimStart(u8, line, " "), "fill_rect 0 0 60 100 ");
 }
 
 test "a box among vertical lines clips what is in it where it is" {

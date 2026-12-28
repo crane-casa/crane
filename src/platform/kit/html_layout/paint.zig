@@ -545,15 +545,21 @@ pub const Painter = struct {
             const framed = self.tree.framedIn(index);
             const legend = self.tree.legendOf(if (framed == box_tree.none) index else framed);
             if (legend != box_tree.none) {
-                // HTML 15.3.12: the border begins in the middle of the legend, and none of it is seen behind that.
-                gap = try self.placeOf(legend);
+                // HTML 15.3.12: the border begins in the middle of the legend. None of it is seen behind a rectangle that is as wide as that, and as high as the border and its margin box together, where
+                // the flow has it ("at its static position").
                 const lines = self.tree.spaceOf(legend);
-                const its = seenFrom(lines, gap);
+                var its = seenFrom(lines, try self.placeOf(legend));
+                const shift = self.tree.relativeOffsetOf(legend);
+                its.x -= shift.x;
+                its.y -= shift.y;
                 var own = seenFrom(lines, place);
                 const down = @max(0, its.y + its.height / 2 - own.y - lines.sidesIn(f64, self.bordersOf(index))[0] / 2);
                 own.y += down;
                 own.height = @max(0, own.height - down);
                 place = lines.rect(own);
+                const margin = self.tree.get(legend).margin;
+                const from = @min(own.y, its.y - margin[0]);
+                gap = lines.rect(.{ .x = its.x, .y = from, .width = its.width, .height = @max(own.y + lines.sidesIn(f64, self.bordersOf(index))[0], its.y + its.height + margin[2]) - from });
             }
             if (part == .box and box.part() != .none) {
                 if (box.part() == .cell and try self.hidesEmpty(index)) return;
@@ -1102,22 +1108,17 @@ pub const Painter = struct {
         const border = self.bordersOf(index);
         // It is seen in the padding box alone.
         const inside: Rect = .{ .x = place.x + border[3], .y = place.y + border[0], .width = place.width - border[1] - border[3], .height = place.height - border[0] - border[2] };
+        const asked: control_text.Asked = .{ .doc = self.doc, .allocator = self.doc_allocator, .src = source.*, .index = index };
         if (control_text.isControl(box)) {
             var look: platform.TextLook = .{};
             if (source.textLook) |ask_look| if (!ask_look(source.context, box.node, &look)) return;
-            const asked: control_text.Asked = .{ .doc = self.doc, .allocator = self.doc_allocator, .src = source.*, .index = index };
-            if (try asked.shown(self.frame, self.scratch())) |shown| {
-                const font: text_metrics.Font = .of(shown.style);
-                var lines: page_text.Drawn = .{ .text = shown.text, .style = shown.style, .lines = shown.lines };
-                try self.to.add(.clip_rect, .{ .shape = .{ .rect = rectOf(inside) } });
-                try self.writeAlong(self.linesOfControl(index), &lines, &font, shown.style, &look);
-                return self.to.pop();
-            }
+            if (try asked.shown(self.frame, self.scratch())) |shown| return self.fieldLines(index, inside, &shown, &look);
         }
         const ask_label = source.controlLabel orelse return;
         var label: platform.ControlLabel = .{};
         if (!ask_label(source.context, box.node, &label)) return;
         const text = try self.scratch().dupe(u8, label.text.slice());
+        if (label.hint) |*values| if (control_text.isControl(box)) return self.fieldLines(index, inside, &try asked.hint(self.frame, self.scratch(), text, values), &label.look);
         const font: text_metrics.Font = .of(box.style);
         const space = self.linesOfControl(index);
         const seen = seenFrom(space, inside);
@@ -1126,13 +1127,20 @@ pub const Painter = struct {
         const is_turned = box.style.direction == .rtl;
         const by: f64 = if (box.replaced == .select and !box.style.appearance_none) replaced.drop_down_start else 0;
         const x = if (is_turned) seen.x + seen.width - padding[1] - by - font.width(text) else seen.x + padding[3] + by;
-        const style = try self.scratch().create(platform.LayoutStyle);
-        style.* = box.style.*;
-        style.font_italic = style.font_italic or label.is_italic;
+        const style = box.style;
         var line: page_text.Drawn = try .written(text, style, x, seenFrom(space, place).y + baseline, self.scratch());
         try self.to.add(.clip_rect, .{ .shape = .{ .rect = rectOf(inside) } });
         try self.writeAlong(space, &line, &font, style, &label.look);
         try self.to.pop();
+    }
+
+    /// The lines of field `index`, whose padding box is `inside`.
+    fn fieldLines(self: *Painter, index: Index, inside: Rect, shown: *const control_text.Asked.Shown, look: *platform.TextLook) Error!void {
+        const font: text_metrics.Font = .of(shown.style);
+        var lines: page_text.Drawn = .{ .text = shown.text, .style = shown.style, .lines = shown.lines };
+        try self.to.add(.clip_rect, .{ .shape = .{ .rect = rectOf(inside) } });
+        try self.writeAlong(self.linesOfControl(index), &lines, &font, shown.style, look);
+        return self.to.pop();
     }
 
     // Its letters.

@@ -1104,19 +1104,16 @@ fn over(color: dl.Color, under: dl.Color) dl.Color {
 pub fn controlLabel(source: *Source, picturing: *Picturing, scratch: Allocator, element: *Instance, into: *std.ArrayList(u8), out: *platform.ControlLabel) Error!bool {
     into.clearRetainingCapacity();
     if (!try control_paint.label(element, source.allocator, into)) return false;
-    const is_hint = control_paint.kindOf(element) == .text;
+    const kind = control_paint.kindOf(element);
+    // (Of a drop-down box no other element has the text: a field's own is the layout's.)
+    const styled = try source.readStyleOf(element, if (kind == .text or kind == .area) "placeholder" else null) orelse return false;
+    defer styled.release();
+    if (kind == .select or kind == .text or kind == .area) try layout_source.labelShown(source.allocator, element, styled.style, into);
     if (!try textLook(source, picturing, scratch, element, null, &out.look)) return false;
-    if (is_hint) {
-        // (Its own style, if a rule of the page has one for it.)
-        if (try source.readStyleOf(element, "placeholder")) |held| {
-            defer held.release();
-            const own = out.look.color;
-            out.look.color = box_picture.color.used(held.style, ._webkit_text_fill_color);
-            // One that no rule gives a colour is the field's text, half to be seen (Firefox's sheet has `opacity: 0.54`; Chrome's and Safari's a grey).
-            if (std.meta.eql(out.look.color, own)) out.look.color.alpha *= 0.54;
-            const slope = held.style.get(.font_style);
-            out.is_italic = slope != .keyword or slope.keyword != .normal;
-        } else out.look.color.alpha *= 0.54;
+    if (kind == .text or kind == .area) {
+        out.look.color = box_picture.color.used(styled.style, ._webkit_text_fill_color);
+        const opacity = styled.style.get(.opacity);
+        if (opacity == .number) out.look.color.alpha *= @floatCast(std.math.clamp(opacity.number, 0, 1));
     }
     out.text = .from(into.items);
     return true;

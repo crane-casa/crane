@@ -656,7 +656,7 @@ test "each step of a filter does what its text says" {
     var source = [_]Exact{ none, .{ 1, 0, 0, 1 }, none, none };
     const box: Box = .{ .right = 4, .bottom = 1 };
     for (rows, ranges, 0..) |row, range, i| {
-        const made = try run(arena.allocator(), &owned.list, &.{ .kind = .steps, .numbers = @as([4]f32, .{ 0, 0, 4, 1 }) ++ @as([16]f32, @splat(0)), .steps = range }, &.identity, &.{ .box = box, .data = &source }, box);
+        const made = try run(arena.allocator(), &owned.list, &.{ .kind = .steps, .numbers = @as([4]f32, .{ 0, 0, 4, 1 }) ++ @as([16]f32, @splat(0)), .steps = range }, &.identity, &.{ .box = box, .data = &source }, box, null);
         try testing.expectEqual(box, made.box);
         for (made.data, row[1], 0..) |color, want, x| {
             const got: [4]u8 = @bitCast(pixels.rounded(color));

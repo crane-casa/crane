@@ -3381,7 +3381,12 @@ pub const TextLine = extern struct {
 };
 
 /// What a control says (LayoutSource.controlLabel). Its letters look as `look` has it.
-pub const ControlLabel = extern struct { text: Str = .empty, look: TextLook = .{}, is_italic: bool = false };
+pub const ControlLabel = struct {
+    text: Str = .empty,
+    look: TextLook = .{},
+    /// It is the hint of an empty field (`::placeholder`), laid out as the field's text would be, in this style of its own, which stands until the source is asked again.
+    hint: ?LayoutStyle = null,
+};
 
 pub const TextShadow = extern struct { x: f64, y: f64, blur: f64, color: display_list.Color };
 

@@ -453,6 +453,11 @@ input, button, textarea {
  font: 13.3333px Arial;
  color: FieldText;
 }
+/* The hint of an empty field is its text, half to be seen: as Firefox's sheet
+ * has it, by `opacity: 0.54`, so that it can be read on whatever the page puts
+ * the field on (Chrome and Safari have a grey, which is this one on white). A
+ * colour that the page gives it is all of its colour, as there. */
+input::placeholder, textarea::placeholder { color: color-mix(in srgb, currentColor 54%, transparent); }
 input {
  padding: 1px 2px;
  border: 2px inset light-dark(rgb(118, 118, 118), rgb(133, 133, 133));

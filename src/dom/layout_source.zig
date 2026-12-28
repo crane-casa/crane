@@ -35,6 +35,7 @@ const runtime = @import("runtime");
 const platform = @import("platform");
 const interfaces = @import("interfaces");
 const css = @import("css");
+const control_paint = @import("control_paint.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
 const details_contents = @import("details_contents.zig");
 const box_paint = @import("box_paint.zig");
@@ -1142,6 +1143,16 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
     });
 }
 
+/// What control `element` shows for `own` in `values`, its style or one of a part of it, into `out`: in capitals, if that says so.
+pub fn labelShown(allocator: std.mem.Allocator, element: *Instance, values: *const ComputedStyle, own: *std.ArrayList(u8)) std.mem.Allocator.Error!void {
+    const transform = (Read{ .style = values }).textTransform();
+    if (transform.isNone()) return;
+    var shown: shown_text.Shown = .{};
+    defer shown.deinit(allocator);
+    try shown.of(allocator, own.items, transform, laidOutLanguage(bridge.getNodeBase(element) orelse return), .{});
+    std.mem.swap(std.ArrayList(u8), own, &shown.text);
+}
+
 /// `text`, and what is shown for it under `text-transform` (platform.LayoutShownText).
 fn shownText(context: ?*anyopaque, id: LayoutNode, by: LayoutNode) callconv(.c) platform.LayoutShownText {
     const source = sourceOf(context);
@@ -1972,7 +1983,17 @@ fn controlLabel(context: ?*anyopaque, id: LayoutNode, out: *platform.ControlLabe
     var arena: std.heap.ArenaAllocator = .init(source.allocator);
     defer arena.deinit();
     if (!(box_paint.controlLabel(source, picturing, arena.allocator(), resolved.node, &source.scratch, out) catch false)) return false;
-    zoomLook(&out.look, @import("zoom.zig").used(resolved.node));
+    const zoom = @import("zoom.zig").used(resolved.node);
+    zoomLook(&out.look, zoom);
+    if (control_paint.kindOf(resolved.node)) |control| if (control == .text or control == .area) {
+        const held = (source.readStyleOf(resolved.node, "placeholder") catch null) orelse return true;
+        defer held.release();
+        source.steps.clearRetainingCapacity();
+        if (source.grids.queryCapacity() != 0) _ = source.grids.reset(.retain_capacity);
+        out.hint = .{};
+        fill(held.style, .{ .steps = &source.steps, .allocator = source.allocator, .grids = source.grids.allocator(), .zoom = zoom }, &out.hint.?) catch return false;
+        if (resolved.nodeBase()) |node| layout_fonts.fill(node, held.style, &out.hint.?);
+    };
     return true;
 }
 
