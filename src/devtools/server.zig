@@ -2119,7 +2119,14 @@ pub const Server = struct {
         for (self.sessions.items) |s| if (isHeldBy(s, target)) s.emit(document_watch.Held, .{ .by = by });
     }
 
-    /// Target.attachToBrowserTarget: another browser session on `parent`'s
+    /// The browser as a target (GitHub #1548): one, whoever asks. Chrome 160 has one for each client's connection, and one more for each
+    /// Target.attachToBrowserTarget, which are the same browser all.
+    pub fn browserInfo(self: *const Server) protocol.Target.TargetInfo {
+        return .{ .targetId = self.browser_id.slice(), .type = "browser", .title = "", .url = "", .attached = true, .canAccessOpener = false };
+    }
+
+    /// Target.attachToBrowserTarget, and
+    /// Target.attachToTarget with the browser's id: another browser session on `parent`'s
     /// connection, announced on `parent`.
     pub fn attachBrowserSession(self: *Server, parent: *targets.Session) !*targets.Session {
         const connection = self.connectionById(parent.connection_id) orelse return error.ConnectionGone;
@@ -2133,7 +2140,7 @@ pub const Server = struct {
         try self.sessions.append(self.allocator, session);
         parent.emit(protocol.Target.attachedToTarget, .{
             .sessionId = id.slice(),
-            .targetInfo = .{ .targetId = self.browser_id.slice(), .type = "browser", .title = "", .url = "", .attached = true, .canAccessOpener = false },
+            .targetInfo = self.browserInfo(),
             .waitingForDebugger = false,
         });
         return session;

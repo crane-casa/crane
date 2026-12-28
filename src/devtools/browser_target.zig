@@ -335,6 +335,7 @@ pub const TargetDomain = struct {
         session.discover = null;
         if (!params.discover) return .{};
         session.discover = try targets.Filter.fromParams(server.allocator, params.filter);
+        if (session.discover.?.matches(.browser)) session.emit(T.targetCreated, .{ .targetInfo = server.browserInfo() });
         for (server.target_list.items) |t| {
             if (session.discover.?.matches(t.type)) session.emit(T.targetCreated, .{ .targetInfo = targets.targetInfo(t) });
         }
@@ -416,19 +417,10 @@ pub const TargetDomain = struct {
 
     pub fn getTargetInfo(session: *Session, params: T.getTargetInfo.Params) !T.getTargetInfo.Result {
         const server = serverOf(session);
-        if (params.targetId == null and session.target == null) {
-            // The browser target (TargetHandler::GetTargetInfo with no id
-            // on the browser session).
-            return .{ .targetInfo = .{
-                .targetId = server.browser_id.slice(),
-                .type = "browser",
-                .title = "",
-                .url = "",
-                .attached = true,
-                .canAccessOpener = false,
-            } };
-        }
-        const target = try targetOrOwn(session, params.targetId);
+        // With no id on the browser session it is the browser's (TargetHandler::GetTargetInfo).
+        const id = params.targetId orelse (session.target orelse return .{ .targetInfo = server.browserInfo() }).id.slice();
+        if (server.browser_id.eql(id)) return .{ .targetInfo = server.browserInfo() };
+        const target = server.findTarget(id) orelse return session.failWithCode(.invalid_params, "No target with given id found");
         return .{ .targetInfo = targets.targetInfo(target) };
     }
 
@@ -484,6 +476,8 @@ pub const TargetDomain = struct {
     /// targetDestroyed follows.
     pub fn closeTarget(session: *Session, params: T.closeTarget.Params) !T.closeTarget.Result {
         const server = serverOf(session);
+        // The browser is closed by Browser.close.
+        if (server.browser_id.eql(params.targetId)) return session.failWithCode(.invalid_params, "Specified target doesn't support closing");
         const target = server.findTarget(params.targetId) orelse return session.failWithCode(.invalid_params, "No target with given id found");
         // A worker is no tab (Chrome 157, tmp/probes/cdpworker1/
         // result-chrome-1.txt; ruling cdpworker1-13): a dedicated worker's
@@ -501,6 +495,7 @@ pub const TargetDomain = struct {
 
     pub fn activateTarget(session: *Session, params: T.activateTarget.Params) !T.activateTarget.Result {
         const server = serverOf(session);
+        if (server.browser_id.eql(params.targetId)) return .{};
         const target = server.findTarget(params.targetId) orelse return session.failWithCode(.invalid_params, "No target with given id found");
         // A worker is no tab to bring to the front: answered, nothing done
         // (Chrome 157: result-chrome-1.txt).
@@ -519,6 +514,7 @@ pub const TargetDomain = struct {
     pub fn attachToTarget(session: *Session, params: T.attachToTarget.Params, reply: Reply(T.attachToTarget)) !void {
         const server = serverOf(session);
         if (!(params.flatten orelse false)) return session.fail("Only flatten mode is supported");
+        if (server.browser_id.eql(params.targetId)) return reply.ok(.{ .sessionId = (try server.attachBrowserSession(session)).id.slice() });
         const target = server.findTarget(params.targetId) orelse return session.failWithCode(.invalid_params, "No target with given id found");
         const attached = try server.announce(session, target, false);
         reply.ok(.{ .sessionId = attached.id.slice() });
@@ -538,7 +534,8 @@ pub const TargetDomain = struct {
             if (params.sessionId) |id| break :blk server.findSession(session.connection_id, id);
             if (params.targetId) |id| {
                 for (server.sessions.items) |s| {
-                    if (s.connection_id == session.connection_id and !s.implicit and s.target != null and s.target.?.id.eql(id)) break :blk s;
+                    const on = if (s.target) |target| &target.id else &server.browser_id;
+                    if (s.connection_id == session.connection_id and !s.implicit and on.eql(id)) break :blk s;
                 }
             }
             break :blk null;
