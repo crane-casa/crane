@@ -337,8 +337,12 @@ pub fn v8StructuredDeserialize(realm: runtime.Context, bytes: []const u8) Engine
     var host: serializable_objects.Host = .{ .realm = realm, .for_storage = false, .allocator = realm.allocator };
     // A forStorage record holds no WebAssembly.Module: no agent cluster to
     // compare.
+    var owed: @import("kept_answers.zig").Owed = undefined;
+    owed.begin(entered.isolate, realm.allocator);
+    defer owed.end();
     const value = ffi.v8_Value_DeserializeWithTransfer_CrossIsolate(bytes.ptr, bytes.len, &no_buffers, 0, &code, host.hostObjectSteps()) orelse
         return EngineError.DataCloneError;
+    owed.pay(entered.isolate);
     return .{ .handle = .{ .ptr = value } };
 }
 

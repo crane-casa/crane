@@ -231,7 +231,11 @@ pub fn structuredDeserializeWithOptions(realm: runtime.Context, serialized: []co
     // targetRealm's agent cluster, which a WebAssembly.Module's record must
     // name, and a SharedArrayBuffer's.
     const sharing = sharingOf(&realm);
+    var owed: @import("kept_answers.zig").Owed = undefined;
+    owed.begin(entered.isolate, realm.allocator);
+    defer owed.end();
     const value = ffi.v8_Value_DeserializeWithSharedMemory(serialized.ptr, serialized.len, data.ptr, data.len, &code, host.hostObjectSteps(), &sharing, if (options.shared_memory) |memory| @ptrCast(memory) else null) orelse
         return EngineError.DataCloneError;
+    owed.pay(entered.isolate);
     return .{ .handle = .{ .ptr = @ptrCast(value) } };
 }

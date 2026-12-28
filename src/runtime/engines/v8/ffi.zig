@@ -2216,6 +2216,12 @@ pub extern fn v8_AllowSharedBufferSource_Bytes(value: *Value, data: *?*anyopaque
 /// next runs or the buffer is detached.
 pub extern fn v8_BufferSource_UnsharedBytes(value: *Value, data: *?*anyopaque, byte_length: *usize) bool;
 pub extern fn v8_Object_GetOwnPropertyDescriptor(object: *Object, context: *Context, key: *Value) ?*Value;
+
+/// The accessor `name` of `prototype` answers from the object from now on (kept_answers.zig). The keeper is a Global of the caller's own; null, and the accessor
+/// is as it was, where a step of it failed.
+pub extern fn v8_Prototype_AnswerFromObject(isolate: *Isolate, context: *Context, prototype: *Object, name: [*]const u8, name_length: c_int) ?*Function;
+/// `keeper`, which `v8_Prototype_AnswerFromObject` gave, puts `answer` on `object`. False where it did not.
+pub extern fn v8_Object_KeepAnswer(isolate: *Isolate, context: *Context, keeper: *Function, object: *Object, answer: *Value) bool;
 pub extern fn v8_Object_GetOwnPropertyNames(context: *Context, obj: *Object) ?*Array;
 pub extern fn v8_Object_GetOwnPropertyNamesAsStrings(context: *Context, obj: *Object) ?*Array;
 pub extern fn v8_Object_GetOwnPropertySymbols(context: *Context, obj: *Object) ?*Array;

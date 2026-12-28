@@ -443,6 +443,8 @@ pub const AgentRecord = struct {
     /// where a test asks that an ordinary read made no such call and that the
     /// call still happens where it must.
     read_path_counts: ReadPathCounts = .{},
+    /// While a clone is read, the objects that have an answer to get after it (kept_answers.zig `Owed`). BORROWED, on the stack of the read.
+    owed_answers: ?*@import("kept_answers.zig").Owed = null,
     /// GitHub #657, #665: the times this record was found in the registry,
     /// under its lock (recordOf, the accessors, `ownRecordOf` off the
     /// isolate's thread). Debug builds only (a test pins that a listener call

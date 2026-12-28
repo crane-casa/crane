@@ -3429,6 +3429,9 @@ pub fn V8Interface(comptime Interface: type) type {
         /// template: @@toStringTag, the iterable and async-iterable members and
         /// @@unscopables.
         fn setUpPrototype(isolate: *v8.Isolate, context: *v8.Context, proto: *v8.Object) void {
+            // The attribute whose answer its objects keep is read from them (kept_answers.zig).
+            if (comptime @hasDecl(Interface, "vtable") and Interface.vtable.kept_answer != null) @import("kept_answers.zig").install(&Interface.vtable, isolate, context, proto);
+
             // Non-configurable constants with [Exposed] cannot be removed
             // from a template-created object: define them only in this realm.
             if (comptime @hasDecl(Meta, "constants")) {
@@ -5823,7 +5826,7 @@ pub fn V8Interface(comptime Interface: type) type {
             },
             .html_constructor = is_html_constructor,
             .vtable = &Interface.vtable,
-            .plain = !is_html_constructor and Interface.vtable.counted == null and !hasConditionalUnforgeables(Interface),
+            .plain = !is_html_constructor and Interface.vtable.counted == null and !hasConditionalUnforgeables(Interface) and Interface.vtable.kept_answer == null,
             .makes_nodes_directly = Interface.vtable.counted != null and (has_direct_constructor or constructs_plainly),
             .traces_construction = std.mem.eql(u8, interface_name, "Worker") or std.mem.eql(u8, interface_name, "MutationObserver"),
             .gets_a_stack = instancesHaveAStack(Interface),
