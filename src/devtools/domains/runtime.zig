@@ -47,6 +47,9 @@ pub const State = struct {
     /// The session's own inspector session (Blink: a V8InspectorSession per
     /// DevToolsSession), connected while the page session is attached.
     inspector: SessionHandle = null,
+    /// The client has Runtime enabled: it hears of each context of its tab, so
+    /// none waits for something else to ask for it (contexts.zig, `waits`).
+    enabled: bool = false,
     /// The commands that the inspector has not answered: their script's
     /// promise is not settled yet.
     waiting: std.ArrayListUnmanaged(i64) = .empty,
@@ -96,6 +99,7 @@ fn sessionStartedLive(session: *PageSession) void {
     // the tab's realms, made known to the inspector first as Runtime.enable
     // makes them.
     if (comptime @hasDecl(engine, "inspectorConnectWithState")) if (session.carried) |carried| if (carried.Runtime.state) |saved| {
+        session.states.Runtime.enabled = true;
         if (frames.navigable(session, session.tab)) |top| contexts.registerTree(session, top);
         session.states.Runtime.inspector = engine.inspectorConnectWithState(agent, contexts.groupOf(session), channel, saved) catch |err| blk: {
             log.warn("devtools: no inspector session for a page session carried across a crash: {}", .{err});
@@ -257,9 +261,12 @@ pub fn runIfWaitingForDebugger(session: *PageSession, params: R.runIfWaitingForD
 
 /// Every other Runtime method: the inspector's.
 pub fn dispatchRaw(session: *PageSession, _: Allocator, command: *const json_rpc.Command) bool {
-    if (std.mem.eql(u8, command.method, "Runtime.enable")) {
-        if (frames.navigable(session, session.tab)) |top| contexts.registerTree(session, top);
-    }
+    if (std.mem.eql(u8, command.method, "Runtime.disable")) {
+        session.states.Runtime.enabled = false;
+    } else if (frames.navigable(session, session.tab)) |top| if (std.mem.eql(u8, command.method, "Runtime.enable")) {
+        session.states.Runtime.enabled = true;
+        contexts.registerTree(session, top);
+    } else contexts.registerWaiting(session, top);
     return passToInspector(session, command);
 }
 
