@@ -18,7 +18,7 @@ Each step is a command of the release tool, on the Linux release host ([the tool
 2. `step forks` ([Dependencies](#dependencies-and-their-tags)): every fork that the build or the tests pin has the tag `crane-X.Y.Z`.
 3. `step mirror`: every package of the build is kept as `deps-vX.Y.Z`.
 4. `step hosts`: the frozen releases of V8 and of the toolchain are there, both hosts have the published V8, and the Mac can sign.
-5. `step rehearsal` ([Building and publishing](#building-and-publishing)): the whole release, built, signed and checked, and nothing published: an hour from nothing, 5 minutes out of the caches.
+5. `step rehearsal` ([Building and publishing](#building-and-publishing)): the whole release, built, signed and checked, and nothing published: 56 minutes from nothing ([what runs at the same time](#what-runs-at-the-same-time)), 5 out of the caches (0.2.0).
 6. `step numbers` ([README, CHANGELOG and crane-www](#readme-changelog-and-crane-www)): the pages have the numbers that were measured of this code, and nothing is left to fill in.
 7. `step tag` ([Branches and tags](#branches-and-tags)): the branch `X.Y` and the tag `vX.Y.Z`. The version is public.
 8. `step release`: built, signed, checked and published, in 7 minutes out of the rehearsal's caches.
@@ -197,8 +197,6 @@ What changing real files does not reach is what nobody writes: three million cha
 
 The release runs on one Linux host from the first step to the last, for its proofs and caches are there: linux-2, while linux-1 measures the round. The macOS targets are built on **the macOS signing host, macos-2** (its release keychain signs them: [Signing](#signing)). Everybody else's builds are kept off both by the pool's no-build list; a host is never closed for a release. It holds both hosts' window queues as the nightly does, so run it outside the nightly (from 2:00 AM).
 
-0.2.0's code was on the branch at 8:02 AM and public at 10:01: the signed run by hand 56 minutes ([what runs at the same time](#what-runs-at-the-same-time)), GitHub's run until 9:39, then all the steps, which came out of the caches.
-
 ### The tool
 
 Built from the release commit into its own prefix, never the nightly's (`CRANE_SPARK_SSH=false`: linux-2 gives none of the builds to another host):
@@ -259,7 +257,7 @@ From the published files, on machines with nothing of Crane on them: no toolchai
 
 ## README, CHANGELOG and crane-www
 
-- README.md and crane-www carry `{{RELEASE_DATE}}`, `{{GEN_*}}` and `{{PERF_*}}` placeholders, for the generation (its numbers as `wpt-progress` prints them, which are the results site's) and the performance round ([Preconditions](#preconditions)); main fills them in the last commit. A placeholder is `{{NAME}}`, in capitals. `step numbers` names each that is left in any page, and a release with one ends before it builds anything. The pages with placeholders are on a branch of their own until that day: on main a reader would see them.
+- README.md and crane-www carry `{{RELEASE_DATE}}`, `{{GEN_*}}` and `{{MCP_*}}` placeholders, for the generation (its numbers as `wpt-progress` prints them, which are the results site's) and the MCP comparison ([Preconditions](#preconditions)); main fills them in the last commit. A placeholder is `{{NAME}}`, in capitals. `step numbers` names each that is left in any page, and a release with one ends before it builds anything. The pages with placeholders are on a branch of their own until that day: on main a reader would see them.
 - **CHANGELOG.md's section `## [X.Y.Z] - <date>` is the release's page on GitHub** (GitHub #1500), whole: what is new first, then what broke, for a reader who has the release before it. Its links to files of the repository lead to the tag there, and each of its paragraphs is one line there, since GitHub shows every line end of a release's notes. It may have 100,000 characters; GitHub takes 125,000 for the notes, of which the assets and the install text need some thousand. `crane_release changes vX.Y.Z --repo=<checkout>` prints what the page will say, or what is missing; the release and its dry run read it before they build anything.
 - crane-www (`~/projects/crane-www`, its own repository; its README and DESIGN.md say how): the release is drafted on its `release-X.Y` branch with the same placeholders; main fills them, checks `grep -rn '{{' index.html get-started releases sitemap.xml` prints nothing, merges it and publishes the site after the GitHub release exists (its links name the tags), then tags it `vX.Y.Z`.
 
