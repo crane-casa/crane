@@ -747,8 +747,9 @@ pub const Collector = struct {
         }
     };
 
-    /// The pieces from where `piece`, one of the same content in another style, begins: a word that this is a part of is parted.
-    noinline fn onFrom(self: *Collector, piece: *const Piece) Allocator.Error![]Piece {
+    /// The pieces from where `piece`, one of the same content in another style, begins: a word that this is a part of is parted. Null where these have nothing for it: a space that is none in their
+    /// style.
+    noinline fn onFrom(self: *Collector, piece: *const Piece) Allocator.Error!?[]Piece {
         const pieces = self.pieces.items;
         const is_text = piece.kind == .word or piece.kind == .space or piece.kind == .forced_break and self.ctx.tree.get(piece.box).kind == .text;
         for (pieces, 0..) |*own, i| {
@@ -764,7 +765,7 @@ pub const Collector = struct {
             }
             return pieces[i..];
         }
-        return pieces[pieces.len..];
+        return null;
     }
 
     fn appendLetters(self: *Collector, out: *std.ArrayList(Piece), letters: *Letters, piece: Piece) Allocator.Error!void {
@@ -942,7 +943,9 @@ noinline fn layoutWithFirst(ctx: *block.Context, scratch: Allocator, first: *fir
         var rest: Collector = .{ .ctx = ctx, .allocator = scratch, .available = available.*, .container_width = available.width, .turns = there.turns };
         try rest.collect(index);
         if (rest.may_split) try rest.splitLongWords(rest.container_width, 0);
-        const tail = try rest.onFrom(&there.pieces.items[at]);
+        const tail = for (there.pieces.items[at..]) |*piece| {
+            if (try rest.onFrom(piece)) |own| break own;
+        } else rest.pieces.items[rest.pieces.items.len..];
         // (A float that stands already is where it is.)
         for (there.pieces.items[at..]) |*piece| if (piece.kind == .out_of_flow and piece.placed) for (tail) |*own| if (own.kind == .out_of_flow and own.box == piece.box) {
             own.* = piece.*;
