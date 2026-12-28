@@ -149,12 +149,8 @@ pub fn compiledForLink(target: std.Target) ?std.zig.LtoMode {
 
 /// Has `compiled` make a program's code for `optimizeAtLink`, and nothing that its last link brings.
 ///
-/// Zig puts its compiler_rt into a program's code where that is all it is asked for. In it are functions that the system's C library
-/// has as well, `memcpy`, `memmove`, `memset`, `memcmp`, `strlen` and those of the math library: compiled for the target's oldest processor, 16 bytes a
-/// step on x86-64, and `memcmp` a byte a step. A linker takes what a program's own objects define before what a shared library
-/// does, so all of the program had these: its Zig, the engine and every library (GitHub #1220). The last link has compiler_rt as an archive
-/// behind the C library, as Zig orders it for any program, and takes from it what the C library has not: divisions of 128 bits, the stack's probes. The C
-/// library chooses for the processor that it runs on.
+/// Zig puts its compiler_rt into a program's code where that is all it is asked for: with `memcpy`, `memset`, `memcmp` and more of what the
+/// system's C library has, compiled for the target's oldest processor (GitHub #1220). The last link has it without those (build.zig `systemRuntime`).
 pub fn compileForLink(compiled: *std.Build.Step.Compile) void {
     compiled.lto = compiledForLink(compiled.root_module.resolved_target.?.result);
     compiled.bundle_compiler_rt = false;

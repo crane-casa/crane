@@ -1767,7 +1767,14 @@ fn checkStartupPrograms(b: *std.Build, inputs: []const std.Build.LazyPath, check
     }
 }
 
-/// Zig's compiler_rt for a program that another toolchain links, without what its C library has: `memcpy`, `memset`, `memcmp`, the math library's
+/// Has `exe` link compiler_rt without what the system's C library has (`hostRuntime`), in the place of Zig's own. Zig puts that behind the C library on the
+/// link line, but it is one object: a program that needs any function of it has them all, and they go before a shared library's (GitHub #1220).
+fn systemRuntime(b: *std.Build, exe: *std.Build.Step.Compile) void {
+    exe.bundle_compiler_rt = false;
+    exe.root_module.addObject(hostRuntime(b, exe.root_module.resolved_target.?));
+}
+
+/// Zig's compiler_rt without what a C library has: `memcpy`, `memset`, `memcmp`, the math library's
 /// (tools/release/host_runtime.zig). With the settings that Zig compiles its own with.
 fn hostRuntime(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step.Compile {
     const write = b.addRunArtifact(b.addExecutable(.{ .name = "host_runtime", .root_module = b.createModule(.{ .root_source_file = b.path("tools/release/host_runtime.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) }));
@@ -10722,6 +10729,7 @@ fn addProgram(b: *std.Build, engine: *const engine_build.Engine, request: Progra
     const lto = request.modes.linkTimeOptimization(kit_build.linkTimeOptimization(program.resolved_target.?.result)) orelse {
         const exe = b.addExecutable(.{ .name = request.name, .root_module = program });
         engine.link(b, program, request.link);
+        systemRuntime(b, exe);
         platform_build.layOut(exe);
         return .{ .exe = exe, .program = program, .lto = null };
     };
@@ -10795,6 +10803,7 @@ fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Buil
             exe.root_module.linkLibrary(library);
             linkArranged(exe, optimized);
             for (optimized.objects) |object| exe.root_module.addObjectFile(object);
+            systemRuntime(owner, exe);
             return .{ .exe = exe, .optimized = optimized };
         }
     };
@@ -10880,6 +10889,7 @@ fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: Program
     });
     linkArranged(exe, optimized);
     for (optimized.objects) |object| exe.root_module.addObjectFile(object);
+    systemRuntime(b, exe);
     platform_build.layOut(exe);
     return .{ exe, optimized };
 }

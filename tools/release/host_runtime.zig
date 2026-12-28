@@ -1,12 +1,13 @@
-//! `host_runtime`: Zig's compiler_rt for the release library, without the functions that a program's C library has (GitHub #1220).
+//! `host_runtime`: Zig's compiler_rt for the release crane and for libcrane.a, without the functions that the system's C library has (GitHub #1220).
 //!
-//! A C program that links libcrane.a needs what Zig's linker would add to a Zig program: divisions of 128 bits, conversions of numbers of 16 and
-//! 128 bits, the stack's probes. Zig makes all of its compiler_rt one object, and in it are `memcpy`, `memset`, `memcmp`, `strlen` and the functions of the
-//! math library too, compiled for the target's oldest processor. A linker that takes the object for one function has them all, and a definition in a program goes
-//! before one in a shared library: not only Crane, the program that has it in it, and every library that it links, had `memcmp` a byte a step.
+//! A program needs of it divisions of 128 bits, conversions of numbers of 16 and 128 bits, the stack's probes. Zig makes all of compiler_rt one object,
+//! and in it are `memcpy`, `memset`, `memcmp`, `strlen` and the functions of the math library too, compiled for the target's oldest processor: 16 bytes a step on
+//! x86-64, and `memcmp` one. A linker that takes the object for one function has them all, and a definition in a program goes before one in a shared library:
+//! all of Crane had these, the engine and every library in it, and a C program that links libcrane.a had them for itself as well. The system's choose for the
+//! processor that they run on.
 //!
 //! So this writes the root file of compiler_rt anew: every function that it exports goes through one function there, `symbol`, which leaves out
-//! those of `c_library`. build.zig compiles it beside the toolchain's other files of compiler_rt, with the settings that Zig has for its own.
+//! those of `c_library`. build.zig compiles it beside the toolchain's other files of compiler_rt, with the settings that Zig has for its own (`hostRuntime`).
 //!
 //!   host_runtime <the toolchain's compiler_rt.zig> <the root file to write>
 //!
