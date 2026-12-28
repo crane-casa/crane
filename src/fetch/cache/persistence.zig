@@ -999,3 +999,89 @@ test "a batch handed to the storage sequence answers reads from memory until it 
     defer from_store.release();
     try testing.expectEqualStrings("held", from_store.body.bytes);
 }
+
+/// The Browser's loop, as far as a commit needs one: what is posted waits until the test turns it.
+const Turns = struct {
+    posted: std.atomic.Value(usize) = .init(0),
+    run: *const fn (?*anyopaque) void = undefined,
+    data: ?*anyopaque = null,
+
+    fn timer(self: *Turns) storage.profile.CommitTimer {
+        return .{ .context = self, .arm = arm, .cancel = cancel, .post = post };
+    }
+
+    fn post(context: *anyopaque, _: u64, run: *const fn (?*anyopaque) void, data: ?*anyopaque, _: *const fn (?*anyopaque) void) void {
+        const self: *Turns = @ptrCast(@alignCast(context));
+        self.run = run;
+        self.data = data;
+        _ = self.posted.fetchAdd(1, .release);
+    }
+
+    fn arm(_: *anyopaque, _: u64, _: *const fn (?*anyopaque) void, _: ?*anyopaque, _: *const fn (?*anyopaque) void) u64 {
+        return 0;
+    }
+
+    fn cancel(_: *anyopaque, _: u64) bool {
+        return false;
+    }
+
+    /// Whether anything was posted, which has run then.
+    fn turn(self: *Turns) bool {
+        if (self.posted.swap(0, .acquire) == 0) return false;
+        self.run(self.data);
+        return true;
+    }
+};
+
+test "a page that stores faster than the disk writes has one batch on its way, and the rest goes with the next" {
+    const testing = std.testing;
+    const HttpCache = @import("http_cache.zig").HttpCache;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(base);
+    const directory = try std.fs.path.join(testing.allocator, &.{ base, "profile" });
+    defer testing.allocator.free(directory);
+    const browser = try platform.createBrowserPlatform(testing.allocator, &.{ .profile_dir = platform.Str.from(directory) }, .{ .context = null, .post = ignoreEvent });
+    defer platform.destroyBrowserPlatform(browser);
+    const cache = try HttpCache.create(testing.allocator, .{});
+    defer cache.close();
+    var sequence = storage.StorageSequence.init(testing.allocator);
+    defer sequence.deinit();
+    try sequence.start();
+    var loop: Turns = .{};
+    try cache.attachProfile(browser, loop.timer(), &sequence, null);
+    const persistence = cache.persistence.?;
+    // The disk takes its time.
+    var held: Held = .{};
+    sequence.post(&held.job);
+    const responses = 40;
+    for (0..responses) |i| {
+        const url = try std.fmt.allocPrint(testing.allocator, "https://a.test/{d}", .{i});
+        defer testing.allocator.free(url);
+        cache.publish(try StoredResponse.create(testing.allocator, .{
+            .partition = "https://top.test",
+            .url = url,
+            .status = 200,
+            .headers = &.{.{ .name = "Cache-Control", .value = "max-age=600" }},
+            .body = url,
+            .request_time = 1,
+            .response_time = 2,
+        }));
+        _ = loop.turn();
+        try testing.expectEqual(@as(usize, 1), persistence.in_flight.items.len);
+    }
+    // What waits for the next batch is read from memory as well.
+    const waiting = persistence.load(testing.allocator, "https://top.test", "https://a.test/39", true) orelse return error.TestExpectedHit;
+    defer waiting.release();
+    try testing.expectEqualStrings("https://a.test/39", waiting.body.bytes);
+    held.gate.set();
+    // The first is written, and the loop is asked to hand over all the others at once.
+    sequence.barrier();
+    try testing.expectEqual(@as(usize, 2), try countRecords(browser));
+    try testing.expect(loop.turn());
+    sequence.barrier();
+    try testing.expectEqual(@as(usize, 2 * responses), try countRecords(browser));
+    try testing.expectEqual(@as(usize, 0), persistence.in_flight.items.len);
+    try testing.expect(!loop.turn());
+}
