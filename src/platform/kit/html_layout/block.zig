@@ -853,14 +853,31 @@ pub fn establishesBfc(tree: *const Tree, box: *const Box) bool {
     // nothing to do with what is around the drawing. The text of a picture that is not
     // there goes around the sign for that, which nothing after it does.
     if (box.html_role.isButton() or box.html_role == .frameset or box.html_role == .foreign_object or box.html_role == .alternative or box.html_role == .list_box) return true;
-    const style = box.style;
+    if (box_tree.StyleStore.Shared.around(box.style).rare.is_apart) {
+        const style = box.style;
+        // (The overflow of the page's body may be the viewport's, and columns are of a block container alone: what else it says is asked for then.)
+        if (!style_mod.isScrollContainer(style) and !columns.asksFor(style)) return true;
+        if (isApartBut(style, .{ .scrolls = !isViewportsBody(tree, box), .columns = columns.isContainer(box) })) return true;
+    }
+    // A flex or grid item.
+    const parent = tree.get(box.parent);
+    if (parent.style.display.inner == .flex or parent.style.display.inner == .grid) return true;
+    return false;
+}
+
+/// Whether something in `style` makes a block one, whatever the box is.
+pub fn isApart(style: *const LayoutStyle) bool {
+    return isApartBut(style, .{});
+}
+
+fn isApartBut(style: *const LayoutStyle, counts: struct { scrolls: bool = true, columns: bool = true }) bool {
     if (style.display.inner != .flow) return true;
     if (style.display.box == .internal) return true;
     // Layout and paint containment (CSS Contain 2 3.3, 3.4, 4).
     if (style.holdsContents()) return true;
     // "... block boxes with 'overflow' other than 'visible' (except when that value has
     // been propagated to the viewport)" (CSS 2 9.4.1).
-    if (style_mod.isScrollContainer(style) and !isViewportsBody(tree, box)) return true;
+    if (counts.scrolls and style_mod.isScrollContainer(style)) return true;
     // "If the box is a block container, then it must establish an independent
     // formatting context that also becomes a line-clamp container" (CSS Overflow 4
     // 5.3).
@@ -871,12 +888,8 @@ pub fn establishesBfc(tree: *const Tree, box: *const Box) bool {
     // "A multi-column container establishes a new block formatting context" (CSS Multicol 1 2),
     // and so does an element with `column-span: all`, "whether [it] is a descendant of a multicol
     // or not" (6.1).
-    if (columns.asksFor(style) and columns.isContainer(box)) return true;
-    if (style.column_span) return true;
-    // A flex or grid item.
-    const parent = tree.get(box.parent);
-    if (parent.style.display.inner == .flex or parent.style.display.inner == .grid) return true;
-    return false;
+    if (counts.columns and columns.asksFor(style)) return true;
+    return style.column_span;
 }
 
 /// Whether `box` is the body whose overflow is the viewport's.
@@ -1376,7 +1389,8 @@ pub const Midway = struct {
         const across: platform.LayoutAlign = if (mode == .normal and box.out_of_flow == .no) asksAcross(tree, box) else .{};
         // One that is to `stretch` is as wide as there is room for it, a table and a picture too, and with automatic margins (as in Chrome 160: docs/deviations.md).
         const is_stretched = across.position == .stretch and style.width.kind == .auto;
-        if (is_stretched or style_mod.stretches(style)) {
+        const rare = box_tree.StyleStore.Shared.around(style).rare;
+        if (is_stretched or rare.stretches) {
             style = try stretchedStyle(ctx, index, offered, fill + extra_h, frame_v, extra_v, is_stretched);
             if (style_mod.stretchesDown(box.style)) tree.stretches_down = true;
         }
@@ -1398,7 +1412,7 @@ pub const Midway = struct {
             try widthsAs(ctx, known)
         else if (part == .table)
             tableByRatio(style, try widthsAs(ctx, known), given_width != null or style_mod.contentSize(style, style.width, cb_width, extra_h) != null, known_height, height_basis, extra_h, extra_v)
-        else if (box.replaced == .no and !is_cell and isHeldByContents(style) and given_width == null)
+        else if (box.replaced == .no and !is_cell and rare.held_by_contents and given_width == null)
             // (What its contents take where its height is known is what the ratio says.)
             (if (style.aspect_ratio > 0 and known_height != null) evenly(ratioWidth(style, known_height.?, extra_h, extra_v)) else bothByRatio(style, try widthsAs(ctx, known), height_basis, extra_h, extra_v))
         else

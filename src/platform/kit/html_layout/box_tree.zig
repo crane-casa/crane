@@ -64,6 +64,7 @@ const platform = @import("platform");
 const source_mod = @import("source.zig");
 const replaced_mod = @import("replaced.zig");
 const text_metrics = @import("text_metrics.zig");
+const block_layout = @import("block.zig");
 const inline_layout = @import("inline.zig");
 const gaps_mod = @import("gaps.zig");
 const ruby = @import("ruby.zig");
@@ -2753,13 +2754,29 @@ pub const StyleStore = struct {
         /// The font of what is written in it, and how far a box of it goes from its baseline: a line asks for both of each box that is on it. (Not where a font is the page's own: `Tree.fontOf`.)
         font: text_metrics.Font,
         metrics: inline_layout.Metrics,
+        /// What few styles say, and every layout of a block asks.
+        rare: Rare,
+
+        pub const Rare = packed struct(u8) {
+            /// Something in it makes a block a formatting context of its own (block.zig `isApart`).
+            is_apart: bool,
+            /// One of its sizes is `stretch`, or its width is by what is in the box (block.zig `isHeldByContents`).
+            stretches: bool,
+            held_by_contents: bool,
+            _: u5 = 0,
+        };
 
         pub fn of(style: *const LayoutStyle) Shared {
             const font: text_metrics.Font = .of(style);
-            return .{ .style = style.*, .font = font, .metrics = inline_layout.metricsOf(style, font) };
+            return .{
+                .style = style.*,
+                .font = font,
+                .metrics = inline_layout.metricsOf(style, font),
+                .rare = .{ .is_apart = block_layout.isApart(style), .stretches = style_mod.stretches(style), .held_by_contents = block_layout.isHeldByContents(style) },
+            };
         }
 
-        fn around(style: *const LayoutStyle) callconv(hot) *const Shared {
+        pub fn around(style: *const LayoutStyle) callconv(hot) *const Shared {
             return @alignCast(@fieldParentPtr("style", style));
         }
     };
