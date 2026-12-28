@@ -327,3 +327,22 @@ test "an element that is waited for is found in the page that comes meanwhile, i
         _ = try client.find("#a");
     }
 }
+
+test "a prompt that opens as soon as the last one is answered is there for the next command" {
+    for (Client.forms) |form| {
+        errdefer std.debug.print("{t}\n", .{form});
+        var client: Client = undefined;
+        try client.start(form, &pages);
+        defer client.stop();
+        try client.go("/one");
+        // (The page and the answer's way to the client are two threads: which is quicker is chance, each time.)
+        try client.expectRun("null", "for (let i = 0; i < 200; i++) alert(i)");
+        for (0..200) |i| {
+            errdefer std.debug.print("the prompt {d}\n", .{i});
+            try client.expect(try client.format("\"{d}\"", .{i}), .GET, "/alert/text", "");
+            try client.expect("null", .POST, if (i % 2 == 0) "/alert/accept" else "/alert/dismiss", "{}");
+        }
+        try client.expect("no such alert", .GET, "/alert/text", "");
+        try client.expect("\"one\"", .GET, "/title", "");
+    }
+}
