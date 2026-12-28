@@ -864,7 +864,19 @@ pub fn establishesBfc(tree: *const Tree, box: *const Box) bool {
     // A flex or grid item.
     const parent = tree.get(box.parent);
     if (parent.style.display.inner == .flex or parent.style.display.inner == .grid) return true;
-    return false;
+    return tree.has_turned and isTurnedAgainst(tree, box);
+}
+
+/// "If a box has a different writing-mode value than its parent box ... if the box is a block container, then it establishes a new block formatting context" (CSS Writing Modes 4 3.2): also where the lines
+/// of the two run the same way, `sideways-rl` in `vertical-rl`.
+noinline fn isTurnedAgainst(tree: *const Tree, box: *const Box) bool {
+    if (box.node_kind != .element) return false;
+    var at = box.parent;
+    while (tree.get(at).node.id == 0) {
+        at = tree.get(at).parent;
+        if (at == box_tree.none) return false;
+    }
+    return tree.get(at).style.writing_mode != box.style.writing_mode;
 }
 
 /// Whether something in `style` makes a block one, whatever the box is.

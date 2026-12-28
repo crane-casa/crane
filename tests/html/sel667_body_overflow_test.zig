@@ -32,3 +32,11 @@ fn changes() !void {
 test "a script that gives the body or the html element another overflow has the page where it would have been from the start" {
     try helpers.onFreshThread(changes);
 }
+
+fn behindFrameset() !void {
+    try expectOk("bodyBehindFrameset()");
+}
+
+test "the overflow of the first body element is the viewport's, whether a frameset is before it or not" {
+    try helpers.onFreshThread(behindFrameset);
+}

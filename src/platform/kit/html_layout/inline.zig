@@ -609,7 +609,7 @@ pub const Collector = struct {
                 }
                 if (is_newline or first == ' ' or first == '\t' or first == 0x0c) {
                     // (No letter of ASCII is as wide as one of Chinese.)
-                    if (i != 0 and data[i - 1] >= 0x80 and style.white_space_collapse == .collapse) if (line_breaks.unbroken(data, i)) |end| {
+                    if (i != 0 and (data[i - 1] >= 0x80 or read.starts != null) and style.white_space_collapse == .collapse) if (unbroken(&read, i)) |end| {
                         // What comes behind it stands right behind what is before it.
                         if (it.start != null) try self.wordEnds(&it, data, i, false, 0);
                         if (it.stands) {
@@ -706,11 +706,22 @@ pub const Collector = struct {
         }
         if (it.start != null) try self.wordEnds(&it, data, data.len, false, self.hyphenBehind(&it));
         self.settle(&it, data);
-        if (it.word.before != 0) self.letter = .{ .cp = it.word.before, .is_joined = it.word.is_joined, .is_spaced = it.word.autospace.any(), .piece = it.ended, .face = face, .size = font.size };
+        if (it.word.before != 0) self.letter = .{ .cp = it.word.before, .is_joined = it.word.is_joined, .is_spaced = it.word.autospace.any(), .piece = it.ended, .face = face, .size = font.size } else if (self.letter) |last| {
+            // (A non-joiner alone in its element parts the letters on both sides of that, as one between them does.)
+            if (joining.isJoining(last.cp) and std.mem.endsWith(u8, data, "\u{200C}")) self.letter = null;
+        }
         if (it.stands) {
             self.last = it.ended;
             self.around = box.parent;
         }
+    }
+
+    /// `line_breaks.unbroken` at `at` of what is shown, by the letters that are written: "text-transform" comes after that (CSS Text 3 2.1.2).
+    noinline fn unbroken(read: *const text_metrics.Text, at: usize) ?usize {
+        const starts = read.starts orelse return line_breaks.unbroken(read.own, at);
+        const from = read.ownOffset(at);
+        if (from == 0 or read.own[from - 1] < 0x80) return null;
+        return starts[line_breaks.unbroken(read.own, from) orelse return null] - read.base;
     }
 
     /// "overflow-wrap ... may be broken ... between the last character of a word and the first space of a sequence of preserved spaces" that takes up room.

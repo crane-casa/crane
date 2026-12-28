@@ -28,12 +28,13 @@ pub const Reader = struct {
         return self.childrenWith(&buffer, node);
     }
 
-    /// The document's body element, by the children of its html element: "the first of [these] that is either a body element or a frameset element" (HTML 3.1.4), whether it has a box or not; 0 without one.
+    /// The body element whose overflow and writing mode the page has, by the children of its html element: "the first such child element" that is a `body` (CSS Overflow 3 3.1.4, CSS Writing Modes 4 8),
+    /// whether it has a box or not; 0 without one. (A `<frameset>` before it is the document's body for a script, HTML 3.1.4, and none here.)
     pub fn bodyAmong(self: Reader, all: []const LayoutNode) u64 {
         for (all) |child| {
             if (self.kind(child) != .element) continue;
             const named, const space = self.name(child);
-            if (space == .html and (std.mem.eql(u8, named, "body") or std.mem.eql(u8, named, "frameset"))) return child.id;
+            if (space == .html and std.mem.eql(u8, named, "body")) return child.id;
         }
         return 0;
     }

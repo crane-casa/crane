@@ -4850,8 +4850,8 @@ pub fn shownForLines(tree: *const Tree, reader: source_mod.Reader, index: Index)
     const box = tree.get(index);
     if (tree.given_text != null or box.node.id != 0 or box.node_kind != .text) return shownOf(tree, reader, index);
     const around = boxWithText(tree, index) orelse return .{};
-    // (Beside pictures it has a part of what is written.)
-    const in_parts = tree.get(around).style.picture_count != 0;
+    // (Beside pictures it has a part of what is written, and so it has behind a first letter.)
+    const in_parts = tree.get(around).style.picture_count != 0 or tree.text_cuts.count() != 0 and tree.text_cuts.contains(index);
     if (in_parts and !box.saysText(reader.text(tree.get(around).node))) box.cache.width = std.math.nan(f64);
     const text = shownOf(tree, reader, index);
     if (!in_parts and !box.saysText(text.own)) box.cache.width = std.math.nan(f64);

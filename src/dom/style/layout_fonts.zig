@@ -441,6 +441,10 @@ fn axesIn(arena: Allocator, face: *const font_loading.Face, matching: *const fon
         its.italic = false;
         its.slant = @floatCast(std.math.clamp(axes.slant, matching.style.range.low(), matching.style.range.high()));
     }
+    // (The letters are for the size that they are drawn in: CSS Fonts 5 4.2, "a multiplier for glyph outlines and metrics".)
+    if (its.size) |size| if (percent(face, "size-adjust")) |by| {
+        its.size = @floatCast(size * by);
+    };
     // (Most rules set nothing.)
     var stream = css.properties.Stream.init(font_loading.descriptorValue(&face.descriptors.block, "font-variation-settings"));
     var settings: std.ArrayList(platform.FontAxes.Setting) = .empty;

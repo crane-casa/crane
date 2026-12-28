@@ -1,4 +1,4 @@
-//! Letters that are joined to those beside them: Arabic's, Syriac's and N'Ko's (Unicode 9.2, "Arabic Cursive Joining"). Each has up to four shapes, by whether it is joined to the letter before it and to
+//! Letters that are joined to those beside them: Arabic's, Syriac's, N'Ko's and Mandaic's (Unicode 9.2, "Arabic Cursive Joining"). Each has up to four shapes, by whether it is joined to the letter before it and to
 //! the one behind it; a font has them as single substitutions (`GSUB` `isol`, `fina`, `init`, `medi`), and some two letters as one that none may do without (`rlig`: a lam and an alef).
 //!
 //! The types are those of https://www.unicode.org/Public/18.0.0/ucd/ArabicShaping.txt (SHA256 8ccde4ebd070500a68e8bcb9d5514522fb0bebe57b9ebad3ff925b8e1e669f83), and `T` for each mark that it does
@@ -26,6 +26,10 @@ const rows = [_]Row{
     .{ .first = 0x710, .types = "" ++
         "RTDDDRRRRRDDDDRDDDDDDDDDRDRDRDDRTTTTTTTTTTTTTTTTTTTTTTTTTTT..RDD" ++
         "DDDDDDDDDRRRDDDDDDDDDDDDDDDRRDDDDRDRRDDDRRDDDDDD" },
+    .{ .first = 0x7C0, .types = "" ++
+        "..........DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDTTTTTTTTT......C..T.." ++
+        "......................TTTT.TTTTTTTTT.TTT.TTTTT.................." ++
+        "RDDDDDRRDRDDDDDDDDDDRDRRRTTT...." },
     .{ .first = 0x860, .types = "" ++
         "DUDDDDURDRR.....RRRRRRRRRRRRRRRRRRRCCCDUUDDDDDRDUU.....TTTTTTTTT" ++
         "DDDDDDDDDDRRRURDDRRDDDDDDRDDDDDDDDDDDDDDD.TTTTTTTTTTTTTTTTTTTTTT" ++
@@ -87,15 +91,24 @@ pub const Forms = struct {
     pub fn ofTable(allocator: Allocator, gsub: []const u8) Allocator.Error!Forms {
         var self: Forms = .{};
         errdefer self.deinit(allocator);
-        for (&self.each, [4]*const [4]u8{ "isol", "fina", "init", "medi" }) |*own, tag| own.* = Substitutes.ofScript(allocator, gsub, tag, "arab") catch |err| switch (err) {
+        const script = scriptOf(gsub);
+        for (&self.each, [4]*const [4]u8{ "isol", "fina", "init", "medi" }) |*own, tag| own.* = Substitutes.ofScript(allocator, gsub, tag, script) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.BadFont => .{},
         };
-        self.ligatures = Ligatures.ofScript(allocator, gsub, &.{}, "arab") catch |err| switch (err) {
+        self.ligatures = Ligatures.ofScript(allocator, gsub, &.{}, script) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.BadFont => .{},
         };
         return self;
+    }
+
+    /// The script whose letters the font joins. (APPROXIMATION: one with the letters of several, which hardly is, joins those of the first alone.)
+    fn scriptOf(gsub: []const u8) *const [4]u8 {
+        const all = [_]*const [4]u8{ "arab", "syrc", "nko ", "mand" };
+        return for (all) |tag| {
+            if (Ligatures.hasScript(gsub, tag) catch false) break tag;
+        } else all[0];
     }
 
     pub fn deinit(self: *Forms, allocator: Allocator) void {
@@ -231,6 +244,8 @@ test "which letters are joined" {
     try testing.expect(joins(0x712, 0x712));
     try testing.expect(joins(0x628, 0x640) and joins(0x640, 0x628));
     try testing.expect(joins(0x628, 0x200D) and !joins(0x628, 0x200C) and !joins(0x628, 'a'));
+    // N'Ko's ka and ka, and Mandaic's halqa, which joins what is before it alone.
+    try testing.expect(joins(0x7DE, 0x7DE) and joins(0x841, 0x840) and !joins(0x840, 0x841));
     // A fatha is seen through, and is no letter.
     try testing.expect(isTransparent(0x64E) and !isTransparent(0x628));
     for (rows) |row| for (row.types) |letter| try testing.expect(std.mem.indexOfScalar(u8, "RLDCTU.", letter) != null);

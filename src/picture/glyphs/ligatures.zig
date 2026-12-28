@@ -95,6 +95,12 @@ pub const Ligatures = struct {
         return if (at == 0) null else try bytes.from(script, at);
     }
 
+    pub fn hasScript(gsub: []const u8, wanted: *const [4]u8) bytes.Error!bool {
+        const scripts = try bytes.from(gsub, try u16At(gsub, 4));
+        for (0..try u16At(scripts, 0)) |i| if (std.mem.eql(u8, (try bytes.some(scripts, 2 + 6 * i, 6))[0..4], wanted)) return true;
+        return false;
+    }
+
     /// Whether a text may have one for `letter` and what is behind it.
     pub fn mayBegin(self: *const Ligatures, letter: u16) bool {
         for (self.subtables) |data| {
