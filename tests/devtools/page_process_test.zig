@@ -17,6 +17,8 @@ const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
 
 const Parsed = std.json.Parsed(std.json.Value);
+/// Who asks the server for the processes of a site's workers (html's worker_processes.zig, by way of what the browser has for each page's process).
+const WorkerProcesses = std.meta.Child(@FieldType(std.meta.Child(@FieldType(browser.shared_state.Relays, "shared_workers")), "processes"));
 
 /// Before an expression: it is asked once the document is there, whole. (A closing parenthesis ends it.)
 const loaded = "new Promise((r) => { const look = () => document.readyState === 'complete' && location.href !== 'about:blank' ? r() : setTimeout(look, 1); look(); }).then(() => ";
@@ -1451,7 +1453,7 @@ test "a server that has ended is asked for no process any more, though its Profi
         try fixture.pagesAnswer();
     }
     // As that thread asks (service_worker/away_host.zig `start`).
-    const processes = profile.scope.existing(@import("html").worker_processes.WorkerProcesses).?;
+    const processes = profile.scope.existing(WorkerProcesses).?;
     processes.lock();
     defer processes.unlock();
     try testing.expect(processes.maker == null);
