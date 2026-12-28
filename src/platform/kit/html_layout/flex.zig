@@ -573,8 +573,8 @@ const Flex = struct {
         // Gaps 1 2.3, "cyclic percentage sizes resolve against zero in all cases"
         // (docs/deviations.md): of a width that the contents made without the gap it is
         // a part, once the items are laid out in that (Chrome and Firefox).
-        const column_gap = @max(0, style_mod.resolveOr(style, style.column_gap, width, 0));
-        const row_gap = @max(0, style_mod.resolveOr(style, style.row_gap, height, 0));
+        const column_gap = style_mod.gapOf(style, style.column_gap, width);
+        const row_gap = style_mod.gapOf(style, style.row_gap, height);
         self.* = .{
             .ctx = ctx,
             .index = index,

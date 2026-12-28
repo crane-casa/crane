@@ -604,7 +604,7 @@ pub const Grid = struct {
                 .far = axis == .columns and style.direction == .rtl,
                 .template = if (axis == .columns) &definition.columns else &definition.rows,
                 .size = size,
-                .gap = @max(0, style_mod.resolveOr(style, gap, size, 0)),
+                .gap = style_mod.gapOf(style, gap, size),
                 .of_size = gap.has_percent,
             };
             if (side.template.subgrid) {
@@ -674,7 +674,7 @@ pub const Grid = struct {
     fn gapOf(self: *const Grid, side: *const Side, s: usize) f64 {
         const own = if (side.axis == .columns) self.style.column_gap else self.style.row_gap;
         if (self.definition.columns.subgrid or self.definition.rows.subgrid) if (own.kind == .auto) if (self.handed(s)) |it| return it.gap;
-        return @max(0, style_mod.resolveOr(self.style, own, side.size, 0));
+        return style_mod.gapOf(self.style, own, side.size);
     }
 
     /// Whether the tracks of side `s` have their sizes already. (Asked how wide its contents are the subgrid says what they take of the columns; how high the rows are it may know then.)
@@ -805,7 +805,7 @@ pub const Grid = struct {
         const content = @max(0, all - edges[0] - edges[1]);
         const gap = gap: {
             const given = if (s == 0) box.style.column_gap else box.style.row_gap;
-            break :gap if (given.kind == .auto) it.gap else @max(0, style_mod.resolveOr(box.style, given, content, 0));
+            break :gap if (given.kind == .auto) it.gap else style_mod.gapOf(box.style, given, content);
         };
         // "The gutters of the subgrid are centered on those of its parent": the tracks beside them are so much smaller, or larger.
         const half = (gap - it.gap) / 2;

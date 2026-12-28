@@ -3633,23 +3633,22 @@ pub const Stand = struct {
 };
 
 /// That of `item`, `size` large on `axis`, in `container`: `own` is its baseline (`Tree.baselineOf`), NaN for none. One without, or whose lines do not lie
-/// along those of the others, has it made of its border box (9.1, "synthesize baselines"): in the middle where lines go by that, and else on the side under
-/// them. (For one whose lines lie across the context "an axis-compatible writing mode must be assumed": along the columns of a grid that is the page's
-/// horizontal one, but where its own letters go by their middle it is that, as in Chrome 160, Firefox 162 and Safari 27.3.)
+/// along those of the others, has it made of its border box (9.1, "synthesize baselines"): on the side under them, and never in the middle, where lines go by that too, which the text would have
+/// ("synthesize the central baseline"; Chrome 160 and Firefox 162, and WPT css-grid/alignment/self-baseline/grid-self-baseline-changes-grid-area-size-009.html).
 pub fn standOf(tree: *const Tree, container: Index, item: Index, axis: Axis, own: f64, size: f64) Stand {
     const style = tree.get(item).style;
     const turn: Turn = .of(style.writing_mode);
     if (turn.crosses == (axis == .across)) {
         const is_opposite = if (axis == .across) turn.from_right else turn.from_below;
         if (!std.math.isNan(own)) return .{ .at = if (style_mod.isScrollContainer(style)) @min(@max(0, own), size) else own, .is_opposite = is_opposite };
-        if (style.letters != .along_lines) return .{ .at = size / 2, .is_opposite = is_opposite };
         // (Of a control too, which has no turned box in it.)
         const over_is_last = turn.within(tree.spaceOf(item)).overIsLast();
         return .{ .at = if (is_opposite == over_is_last) size else 0, .is_opposite = is_opposite };
     }
     if (axis == .down) return .{ .at = edgeBaseline(tree, container, size) };
-    if (style.letters != .along_lines) return .{ .at = size / 2 };
-    return .{ .at = if (tree.spaceOf(container).from_below) 0 else size };
+    // (Under the lines is the left side of lines that go down, and the lower one of others.)
+    const space = tree.spaceOf(container);
+    return .{ .at = if (!space.crosses or space.from_below) 0 else size };
 }
 
 /// Whether a box begins at its right edge, or at its bottom one (CSS Writing Modes 4 6.4).
