@@ -723,7 +723,7 @@ pub const RemoteRenderer = struct {
                 defer if (path) |one| self.allocator.free(one);
                 self.post(.{ .download = try .copy(self.allocator, &.{ .guid = &d.guid, .navigable = d.navigable, .tab = d.tab, .url = d.url, .suggested_filename = d.suggested_filename, .state = d.state, .received = d.received, .total = d.total, .path = path, .refused = d.refused }) });
             },
-            .tab_created => |e| self.post(.{ .tab_created = .{ .tab = e.tab, .opened_by = e.opened_by, .has_opener = e.has_opener, .held = e.held } }),
+            .tab_created => |e| self.post(.{ .tab_created = .{ .tab = e.tab, .opened_by = e.opened_by, .has_opener = e.has_opener, .held = e.held, .behind = if (e.opened_by != null) self.holdForOpened() else &.{} } }),
             .tab_destroyed => |tab| {
                 {
                     lock(&self.lines_lock);
@@ -812,6 +812,26 @@ pub const RemoteRenderer = struct {
         if (!link.has_workers.load(.acquire) or std.mem.indexOfScalar(*outbound.SessionLink, self.committing.items, link) != null) return link.release();
         link.hold();
         self.committing.appendAssumeCapacity(link);
+    }
+
+    /// BrowserSide.holdForOpened, on this side of the channel: what the pages of that process say behind this waits here.
+    fn holdForOpened(self: *RemoteRenderer) []*outbound.SessionLink {
+        lock(&self.lines_lock);
+        defer unlock(&self.lines_lock);
+        var links: std.ArrayListUnmanaged(*outbound.SessionLink) = .empty;
+        links.ensureTotalCapacityPrecise(self.allocator, self.lines.count()) catch return &.{};
+        for (self.lines.values()) |*its| if (its.worker == 0 and !its.once and its.holds == .no) {
+            its.link.retain().hold();
+            links.appendAssumeCapacity(its.link);
+        };
+        return links.toOwnedSlice(self.allocator) catch {
+            for (links.items) |link| {
+                link.letGo();
+                link.release();
+            }
+            links.deinit(self.allocator);
+            return &.{};
+        };
     }
 
     /// Those links wait for nothing any more. None: what an event has of them then.
