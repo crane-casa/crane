@@ -131,41 +131,6 @@ test "a connection that a page asks for ahead is the browser's to make, once for
     try testing.expectEqual(1, server.asked.load(.acquire));
 }
 
-test "a connection that a page asks for ahead is the browser's to make, once for its site, and carries its first request" {
-    if (!@import("kit_curl_share").trust.enabled) return error.SkipZigTest;
-    const server = try KeepAliveServer.start(testing.allocator, 1);
-    defer server.stop();
-    var rig: Rig = undefined;
-    try rig.init(.{});
-    defer rig.deinit();
-    var scheduler: NetworkScheduler = .init(testing.allocator);
-    defer scheduler.deinit();
-    var url_buf: [64]u8 = undefined;
-    var ahead = get(try server.url(&url_buf, "/"));
-    ahead.early = .connection;
-    // (What is no server's address is none here either, and ends nothing.)
-    var wrong = ahead;
-    wrong.url = "file:///etc/passwd";
-    try scheduler.startEarly(&wrong, &rig.route());
-    for (0..2) |_| {
-        try scheduler.startEarly(&ahead, &rig.route());
-        try await_("the connection", server, struct {
-            fn f(s: *KeepAliveServer) bool {
-                return s.accepted.load(.acquire) == 1;
-            }
-        }.f);
-    }
-    try testing.expectEqual(0, server.asked.load(.acquire));
-    try testing.expectEqual(0, scheduler.inFlight());
-    var ended: network.scheduler.StreamClient.Ended = .{ .at_ns = 0, .requests_sent = 0 };
-    var response = try rig.channel.sendAndWait(&get(ahead.url), null, &ended);
-    defer response.deinit();
-    try testing.expectEqual(200, response.status);
-    try testing.expect(response.connection_reused);
-    try testing.expectEqual(1, server.accepted.load(.acquire));
-    try testing.expectEqual(1, server.asked.load(.acquire));
-}
-
 test "a whole answer, and one that a thread waits for" {
     const server = try TestServer.start(testing.allocator);
     defer server.stop();

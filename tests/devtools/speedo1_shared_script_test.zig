@@ -12,6 +12,12 @@ const testing = std.testing;
 const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
 const Tab = @import("cmds1_tabs.zig").Tab;
+const page_ways = @import("page_ways.zig");
+
+/// Pages in processes of their own have no script in common, and the number of one says nothing of another's.
+fn sharesNothing() bool {
+    return page_ways.ofFixtures() == .processes;
+}
 
 const pages = [_]events.Page{
     .{ "/page", "<!doctype html><title>page</title><script src=/lib.js></script>", "" },
@@ -34,6 +40,7 @@ fn scriptOf(tab: Tab) ![]const u8 {
 }
 
 test "a debugger opened later hears of a script in each page that ran it, whichever compiled it" {
+    if (sharesNothing()) return error.SkipZigTest;
     var fx: events.Fixture = .{};
     try fx.start(.{}, &pages);
     defer fx.stop();
@@ -63,6 +70,7 @@ fn at(tab: Tab, host: []const u8, path: []const u8) ![]const u8 {
 }
 
 test "a script is compiled anew for a page of another origin, and for one of the same below another site" {
+    if (sharesNothing()) return error.SkipZigTest;
     var fx: events.Fixture = .{};
     try fx.start(.{}, &pages);
     defer fx.stop();
