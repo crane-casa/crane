@@ -1328,10 +1328,11 @@ pub fn textsArgument(comptime Value: type, info: *const v8.FunctionCallbackInfo,
     const Item = std.meta.Elem(Value);
     const storage = @import("isolate_templates.zig").getTemplateStorage(v8.v8_layout.isolateOf(info)) orelse return null;
     const room = storage.pairs orelse firstPairs(storage) orelse return null;
-    const count = v8.v8_FunctionCallbackInfo_ReadTexts(info, index, &room.text, room.text.len, &room.reads, room.reads.len);
+    // The items are in the place of a read's pairs, as many as it has room for.
+    comptime std.debug.assert(@alignOf(Item) <= @alignOf(PairsRoom.Pair));
+    const most = comptime @min(room.reads.len, @sizeOf(@TypeOf(room.pairs)) / @sizeOf(Item));
+    const count = v8.v8_FunctionCallbackInfo_ReadTexts(info, index, &room.text, room.text.len, &room.reads, most);
     if (count < 0) return null;
-    // In the place of a read's pairs.
-    comptime std.debug.assert(@sizeOf(Item) <= @sizeOf(PairsRoom.Pair) and @alignOf(Item) <= @alignOf(PairsRoom.Pair));
     const items = @as([*]Item, @ptrCast(&room.pairs))[0..@intCast(count)];
     for (items, room.reads[0..items.len]) |*item, read| item.* = .{ .usvstring = room.textAt(read.name, read.name_length) };
     return items;
