@@ -2963,10 +2963,10 @@ noinline fn heightOf(ctx: *const Context, index: Index, passes: bool) ?f64 {
     var at = index;
     var height: ?f64 = while (at != box_tree.none) : (at = tree.get(at).parent) {
         if (tree.itemOf(at)) |item| item.widths_by_height = true;
+        if (at == ctx.known.box) break if ((passes or count != 0) and ctx.quirks == .quirks) ctx.known.quirk_height else ctx.known.height;
         // (Whose lines only begin at other sides is as high as what it is in says.)
         if (tree.get(at).html_role == .turned and !tree.turnOf(at).crosses) continue;
         if (tree.get(at).html_role == .turned) break if (tree.itemOf(at)) |item| (if (item.offered.definite) numberOrNull(item.offered.height) else null) else null;
-        if (at == ctx.known.box) break if ((passes or count != 0) and ctx.quirks == .quirks) ctx.known.quirk_height else ctx.known.height;
         const box = tree.get(at);
         const style = box.style;
         // CSS 2 9.2.1.1: a percentage is of what an anonymous block is in.
