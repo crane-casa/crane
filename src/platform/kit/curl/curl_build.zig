@@ -6,7 +6,6 @@
 //! build.zig (build migration batch P2).
 const std = @import("std");
 const kit_build = @import("../kit_build.zig");
-const brotli_build = @import("../brotli/brotli_build.zig");
 const boringssl_build = @import("boringssl_build.zig");
 
 /// The words that name this part's libraries: what `zig build lint-build`
@@ -44,7 +43,7 @@ pub const tls_backend: TlsBackend = .boringssl;
 /// - HTTP/HTTPS (with `tls_backend`)
 /// - HTTP/2, through nghttp2 built from source (buildNghttp2), with
 ///   -Dhttp2 (the default)
-/// - Compression (gzip via zlib, RFC 7932 Brotli unless compiled out)
+/// - Compression (gzip via zlib)
 ///
 /// Features disabled (minimize binary size):
 /// - LDAP, LDAPS (not needed for Fetch)
@@ -79,7 +78,6 @@ pub fn buildStaticLibcurl(
     enable_http2: bool,
     sanitize_c: ?std.zig.SanitizeC,
     as_shipped: bool,
-    brotli: ?brotli_build.BrotliLibraries,
     tls: boringssl_build.Libraries,
     prepare: ?kit_build.PrepareC,
 ) ?StaticLibcurl {
@@ -101,8 +99,9 @@ pub fn buildStaticLibcurl(
         .@"use-wolfssl" = false,
         .@"use-gnutls" = false,
         .@"use-rustls" = false,
-        // The pinned Brotli build is linked below, not curl's dependency.
         .zlib = true,
+        // Fetch decodes the content codings (src/fetch/content_coding/), and
+        // libcurl none.
         .brotli = false,
         .zstd = false,
         // Disable optional dependencies we don't need
@@ -272,13 +271,6 @@ pub fn buildStaticLibcurl(
             libcurl.root_module.addCMacro("NGHTTP2_STATICLIB", "1");
             libcurl.root_module.linkLibrary(nghttp2);
         }
-    }
-
-    // Use the same pinned decoder as the platform's Compression Streams codec.
-    // The dependency's option stays off to avoid its transitive Brotli pin.
-    if (brotli) |codec| {
-        libcurl.root_module.addCMacro("HAVE_BROTLI", "1");
-        libcurl.root_module.linkLibrary(codec.decoder);
     }
 
     // (Until queue 276 libcurl spoke mbedTLS, and libcurl's own compile then

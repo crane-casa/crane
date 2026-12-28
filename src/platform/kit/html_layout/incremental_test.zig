@@ -2628,6 +2628,28 @@ test "what is written in a pseudo-element that is a table, a flex or a grid cont
     }
 }
 
+test "a pseudo-element with display: contents has no box, and what is written in it is a text of its element's (GitHub #1946)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const p = try f.tree.element(body, "div", test_tree.block());
+    var style = test_tree.block();
+    style.display.box = .contents;
+    const before = try f.tree.pseudo(p, .before, "XX", style);
+    _ = try f.tree.text(p, "XX");
+    try f.start();
+    for ([_][]const u8{ "XX", "XX XXX", "", "X" }) |written| {
+        f.tree.at(before).text = written;
+        f.restyled(p);
+        try f.expectWhole();
+        // Another style of the element's that is none to a layout: nothing is laid out again.
+        const layouts = f.doc().tree.layouts;
+        f.restyled(p);
+        try f.expectWhole();
+        try testing.expectEqual(layouts, f.doc().tree.layouts);
+    }
+}
+
 test "compacting the fragment list leaves no box pointing past its end: a box with no fragments keeps no place in it" {
     var tree: root.box_tree.Tree = .{};
     defer tree.deinit(testing.allocator);

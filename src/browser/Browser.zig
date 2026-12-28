@@ -95,6 +95,7 @@ const window_agent_hooks: engine.HostHooks = blk: {
     if (engine.capabilities.html_constructor != .unsupported) hooks.htmlConstructor = html.custom_element_constructor.hooks;
     hooks.agentClusterOf = html.agent_clusters.agentClusterOf;
     hooks.crossOriginIsolatedCapability = html.agent_clusters.crossOriginIsolatedCapability;
+    hooks.scriptPartition = html.agent_clusters.scriptPartitionOf;
     if (html.webassembly_streaming.supported) hooks.compilePotentialWebAssemblyResponse = html.webassembly_streaming.compilePotentialWebAssemblyResponse;
     hooks.recordTimingInfoForUserCallback = @import("dom").script_timing.userCallbackHook;
     hooks.recordTimingInfoForPromiseResolver = @import("dom").script_timing.promiseResolverHook;

@@ -117,6 +117,17 @@ pub fn relLinkType(rel: ?[]const u8) LinkType {
     return .none;
 }
 
+/// The link types that name a site and fetch nothing (html.link_hints).
+pub const Hint = enum { preconnect, dns_prefetch };
+
+/// The hint that a rel value gives, beside what else it says: a connection has the address looked up, so one that asks for both is followed once.
+pub fn hintOf(rel: ?[]const u8) ?Hint {
+    const value = rel orelse return null;
+    if (hasToken(value, "preconnect")) return .preconnect;
+    if (hasToken(value, "dns-prefetch")) return .dns_prefetch;
+    return null;
+}
+
 /// Fetch's potential destinations: "fetch" and the destinations.
 pub const potential_destinations = [_][]const u8{
     "fetch",  "audio",         "audioworklet", "document", "embed",  "font",         "frame",

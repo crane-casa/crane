@@ -633,8 +633,8 @@ pub const State = struct {
     /// were skipped and are shown now, or an animation gives it another value that it hands down.
     pub fn touch(self: *State, element: *runtime.Instance, below: bool) void {
         if (self.selecting or self.every_image and self.every_text) return;
-        // What is under it in the flat tree may be elsewhere in the document, where there are slots.
-        if (below and (instance_bridge.getNodeBase(self.document) orelse return).documentBits().shadow_trees_seen) return self.touchAll();
+        // What is under one of a shadow tree in the flat tree may be elsewhere in the document, for a slot has the children of the host.
+        if (below and (instance_bridge.getNodeBase(self.document) orelse return).documentBits().shadow_trees_seen and isInShadowTree(element)) return self.touchAll();
         const items = self.touched.items;
         if (items.len != 0) {
             // Script restyles one element over and over.
@@ -646,6 +646,38 @@ pub const State = struct {
             if (items.len == most_touched) return self.touchAll();
         }
         self.touched.append(self.allocator, .{ .element = element, .generation = runtime.SlabAllocator.generationOf(element), .below = below }) catch self.touchAll();
+    }
+
+    /// `slot` is given other nodes: the texts that are assigned to it are others, and its own children, which stand in where nothing
+    /// is, may be shown now and were not.
+    pub fn slotChanged(self: *State, slot: *NodeBase) void {
+        self.touch(slot.registeredInstance() orelse return, slot.firstChild() != null);
+        self.invalidate();
+    }
+
+    /// `node` may be shown now and was not, with the style that it had, and so all that is in it: it came to a slot or went from
+    /// one, or is the summary that a closed details shows.
+    pub fn placed(self: *State, node: *NodeBase) void {
+        if (!self.interested() or node.node_type != NodeBase.ELEMENT_NODE) return;
+        self.touch(node.registeredInstance() orelse return, true);
+    }
+
+    /// The style of `element`, or of a pseudo-element of it, was made again: `now` in the place of `was` (null: it had none). It is
+    /// touched where it may use another image or font than before, and only there: a class on the body of a page makes every
+    /// style in it again, and hardly ever brings a picture. `shown_again`: it, or what it generates, is shown and was not, or the
+    /// other way round. `below`: as in `touch`.
+    pub fn styleMade(self: *State, element: *runtime.Instance, pseudo: bool, was: ?*const css.computed_style.ComputedStyle, now: *const css.computed_style.ComputedStyle, shown_again: bool, below: bool) void {
+        if (!self.interested()) return;
+        if (was) |before| if (!shown_again and !below and !usesOthers(before, now) and (pseudo or !self.mayHavePictured(element, now))) return;
+        self.touch(element, below);
+    }
+
+    /// Whether the element whose style is `style` may have one of the pseudo-elements to which a sheet gives a picture. Nobody makes
+    /// the style of a ::first-line anew because another rule is for it: that its element's own was made again is all that says so.
+    fn mayHavePictured(self: *const State, element: *runtime.Instance, style: *const css.computed_style.ComputedStyle) bool {
+        var pictured = self.pictured.iterator();
+        while (pictured.next()) |one| if (one == .@"first-letter" and style.display().isBlockContainer() or one != .@"first-letter" and one.isOf(instance_bridge.getNodeBase(element) orelse return true, element, style)) return true;
+        return false;
     }
 
     /// A text in `parent` came, or has other characters, which may need another face: the element that shows it is touched, a
@@ -711,6 +743,26 @@ pub const State = struct {
         return hooks.fontSetOf(instance);
     }
 };
+
+/// The values that a selection reads: what names an image or a document (`selectStyleResources`, `selectSvgReferences`), what
+/// chooses a face for a text (font_loading.UsedFonts), and what says whether there is a box to show either in.
+const read_longhands = [_]css.properties.Longhand{
+    .background_image, .shape_outside, .border_image_source, .list_style_image, .cursor,      .content,    .fill,       .stroke,  .marker_start,       .marker_mid, .marker_end,
+    .clip_path,        .filter,        .mask_image,          .font_family,      .font_weight, .font_style, .font_width, .display, .content_visibility, .contain,
+};
+
+/// Whether an element whose style is `now` may use another image or another font than with `was`. A url() is another one with another
+/// base URL or another referrer, though it reads the same (css.computed_style.interchangeable).
+fn usesOthers(was: *const css.computed_style.ComputedStyle, now: *const css.computed_style.ComputedStyle) bool {
+    if (was == now) return false;
+    inline for (read_longhands) |property| {
+        const place = comptime css.computed_style.groups.location[@backingInt(property)];
+        const a = was.slots[place.group];
+        const b = now.slots[place.group];
+        if (a != b and !css.computed_style.identical(a[place.index], b[place.index]) and !css.computed_style.interchangeable(css.style_values.Value, a[place.index], b[place.index])) return true;
+    }
+    return false;
+}
 
 /// Font Loading 3 §3.1 environment changes only notify a set that already
 /// exists. In particular, releasing a stylesheet never constructs fonts.
@@ -1132,10 +1184,12 @@ pub fn sheetJoinedTree(document: *runtime.Instance, record: *@import("sheet.zig"
 /// An element that came is in the style update's walk, and is touched where
 /// its style is made. A text is in none (`State.textsChanged`); its new data
 /// comes by the style invalidation (invalidation.textChanged).
-pub fn childrenChanged(parent: *NodeBase, _: @import("../mutation.zig").ChildrenChange) bool {
+pub fn childrenChanged(parent: *NodeBase, change: @import("../mutation.zig").ChildrenChange) bool {
     if (!parent.is_connected and parent.node_type != NodeBase.DOCUMENT_NODE) return false;
     const state = (@import("invalidation.zig").engineOfNode(parent.getNodeDocument() orelse return false) orelse return false).resourceState() orelse return false;
     state.textsChanged(parent);
+    // One that is moved keeps its style, and is shown where it is now, perhaps, and was not; every style is made again for it.
+    if (change == .moved) state.touchAll();
     state.invalidate();
     return true;
 }
@@ -1145,7 +1199,8 @@ pub fn childrenChanged(parent: *NodeBase, _: @import("../mutation.zig").Children
 /// placeholder, and a details that is opened shows its contents.
 pub fn otherAttributeChanged(node: *NodeBase, document_node: *NodeBase, name: attribute_names.NameId) void {
     const state = (@import("invalidation.zig").engineOfNode(document_node) orelse return).resourceState() orelse return;
-    if (state.readsControls()) if (node.registeredInstance()) |element| state.touch(element, name == comptime attribute_names.comptimeLocalId("open"));
+    const opens = name == comptime attribute_names.comptimeLocalId("open");
+    if (state.readsControls() or opens and state.interested()) if (node.registeredInstance()) |element| state.touch(element, opens);
     state.invalidate();
 }
 
@@ -1263,7 +1318,7 @@ fn select(state: *State, selection: *ResourceSelection) !void {
     if (state.css_interested) {
         if (images) |elements| {
             for (elements) |one| if (one.nodeIn(state.document)) |node| {
-                if (one.below) try selectResourcesIn(state, selection, node) else try selectElementResources(state, selection, node);
+                if (one.below) try selectResourcesIn(state, selection, node) else _ = try selectElementResources(state, selection, node);
             };
         } else try selectResourcesIn(state, selection, root);
     }
@@ -1330,7 +1385,10 @@ const Shown = struct {
     }
 };
 
-/// Those of `root` and of everything in it.
+/// Those of `root` and of everything in it that is shown. Below an element that is not displayed nothing has a box, in whatever
+/// tree it is, and no browser makes a style there (engine.UpdateWalk.update): to look for a picture is no reason to make one.
+/// A page has more of that than of anything else in its menus and its icons, and every look made all of those styles (GitHub
+/// #1928).
 fn selectResourcesIn(state: *State, selection: *ResourceSelection, root: *NodeBase) Allocator.Error!void {
     var walk: @import("../tree_helpers.zig").ShadowIncludingWalk = .init(root);
     while (walk.next()) |node| {
@@ -1341,8 +1399,15 @@ fn selectResourcesIn(state: *State, selection: *ResourceSelection, root: *NodeBa
             walk.passOver(node);
             continue;
         };
-        try selectElementResources(state, selection, node);
+        // Nobody asks for a picture in what has no box (`Shown`), wherever it is below it: the shadow tree of a host is, and what a
+        // slot shows stands beside that. Its styles would be made for this alone (GitHub #1975).
+        if (!try selectElementResources(state, selection, node)) walk.passOver(node);
     }
+}
+
+fn isInShadowTree(element: *runtime.Instance) bool {
+    const node = instance_bridge.getNodeBase(element) orelse return false;
+    return @import("../retarget.zig").isShadowRoot(@import("../retarget.zig").rootOf(node));
 }
 
 pub fn isElementIn(node: *NodeBase, document: *runtime.Instance) bool {
@@ -1350,15 +1415,16 @@ pub fn isElementIn(node: *NodeBase, document: *runtime.Instance) bool {
 }
 
 /// The images that the styles of the element `node` and of its pseudo-elements use, and the documents that their SVG
-/// references name.
-fn selectElementResources(state: *State, selection: *ResourceSelection, node: *NodeBase) Allocator.Error!void {
-    const element: *runtime.Instance = @ptrCast(@alignCast(instance_bridge.getInstance(node) orelse return));
+/// references name. False where the element has no box and no picture can be asked for below it: it is not displayed, or in
+/// no flat tree (it has no style then), or something that it is in is so (`Shown`).
+fn selectElementResources(state: *State, selection: *ResourceSelection, node: *NodeBase) Allocator.Error!bool {
+    const element: *runtime.Instance = @ptrCast(@alignCast(instance_bridge.getInstance(node) orelse return false));
     var shown: Shown = .{ .selection = selection, .element = element };
     selection.style_reads += 1;
-    const style_hold = (try @import("engine.zig").computedStyle(element, null)) orelse return;
+    const style_hold = (try @import("engine.zig").computedStyle(element, null)) orelse return false;
     defer style_hold.release();
     const style = style_hold.style;
-    if (style.display().box == .none) return;
+    if (style.display().box == .none) return false;
     if (style.display().box != .contents) {
         try selectStyleResources(state, style, &shown);
         try selectSvgReferences(state, element, style, &shown);
@@ -1370,7 +1436,7 @@ fn selectElementResources(state: *State, selection: *ResourceSelection, node: *N
         // No rule makes it: no box, no image (engine.pseudoMayGenerate).
         if (!@import("engine.zig").pseudoMayGenerate(element, pseudo)) continue;
         // (Whose style nobody makes where its element is not shown.)
-        if (!try shown.is()) return;
+        if (!try shown.is()) return false;
         selection.style_reads += 1;
         const generated_hold = (try @import("engine.zig").computedStyle(element, pseudo)) orelse continue;
         defer generated_hold.release();
@@ -1384,7 +1450,7 @@ fn selectElementResources(state: *State, selection: *ResourceSelection, node: *N
     var pictured = state.pictured.iterator();
     while (pictured.next()) |pseudo| {
         if (!pseudo.isOf(node, element, style)) continue;
-        if (!try shown.is()) return;
+        if (!try shown.is()) return false;
         selection.style_reads += 1;
         const own = (try @import("engine.zig").computedStyle(element, @tagName(pseudo))) orelse continue;
         defer own.release();
@@ -1392,6 +1458,7 @@ fn selectElementResources(state: *State, selection: *ResourceSelection, node: *N
         try selectStyleResources(state, own.style, &shown);
         try selectBoxReferences(state, own.style, &shown);
     }
+    return true;
 }
 
 /// The serialized text a background-image value's `resourceUrls()` ranges

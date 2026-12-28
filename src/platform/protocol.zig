@@ -1631,12 +1631,23 @@ pub const TrustAnchorSink = extern struct {
 /// store beside its root store, whose distrust wins
 /// (net/cert/internal/system_trust_store.cc; bssl TrustStoreCollection).
 /// Any thread; may block on the OS (macOS reads its trust settings domains
-/// through Security.framework; Linux reads a bundle file). Where the
-/// capability is unsupported (iOS; -Dplatform-without=system_trust_store)
+/// through Security.framework; Linux reads a bundle file): what of them takes
+/// long, `readTrustAnchorsAhead` reads before. Where the capability is unsupported (iOS; -Dplatform-without=system_trust_store)
 /// nothing is handed: a Browser's connections trust its extra anchors alone.
 pub inline fn systemTrustAnchors(allocator: std.mem.Allocator, browser: ?*BrowserPlatform, sink: TrustAnchorSink) void {
     if (comptime capabilities.system_trust_store == .unsupported) return;
     return impl.systemTrustAnchors(allocator, browser, sink);
+}
+
+/// Read ahead what takes long to read of the trust store, on a thread of its
+/// own: `systemTrustAnchors` then finds it, or waits for what is left of it.
+/// For a program that knows it will speak TLS, or most likely will: a client
+/// has come. The thread, OWNED until `joinThread`, for the one who asks first;
+/// null for every other, and on a platform whose store is read in no time.
+/// Any thread.
+pub inline fn readTrustAnchorsAhead() ?Thread {
+    if (comptime capabilities.system_trust_store == .unsupported) return null;
+    return impl.readTrustAnchorsAhead();
 }
 
 // ============================================================================

@@ -117,7 +117,7 @@ src/dom/node_creation.zig node_steps 1 G H decl:25197d739fa0326e
 src/dom/node_document.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/node_lists.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/node_steps.zig auditing 1 G H decl:aa9deb8eebdfe11d
-src/dom/node_steps.zig declared 1 G H decl:4faddb860ab7c12e
+src/dom/node_steps.zig declared 1 G H decl:eb345d0461e10f9c
 src/dom/node_steps.zig generic_children_changed 1 G H decl:17b242229e75f93b
 src/dom/node_steps.zig generic_cloning 1 G H decl:52f24b44c42cda01
 src/dom/node_steps.zig generic_insertion 1 G H decl:29e6728e7d0e736e
@@ -190,6 +190,7 @@ src/fetch/algorithms/http_fetch.zig user_agent_override_reader 1 G H decl:8e1df8
 src/fetch/algorithms/scheme_fetch.zig blob_resolver 1 G H decl:485ae4e747cdbb77
 src/fetch/network/curl_backend.zig global_init_count 1 G P-res decl:3796f88280404836
 src/fetch/network/curl_backend.zig global_init_mutex 1 G P-res decl:ee0617868871b920
+src/fetch/network/trust_ahead.zig reader 1 G P-res decl:329253566c179eaa
 src/hr_time/time_origin.zig process_estimated_epoch 1 G H decl:945b337a3b018270
 src/html/async_clipboard.zig item_steps 1 G H decl:4477c94f658a3032
 src/html/script_element.zig implementations 1 G H decl:c9d88ae1be9dbe7a
@@ -202,6 +203,8 @@ src/infra/address_map.zig seed_counter 1 G P-res decl:b7fb2ba249a00055
 src/permissions/status.zig PermissionStatus.next_id 1 G P-res decl:1dfcee87d8da8735
 src/platform/adapters/darwin/thread_locals.zig place 1 TL C decl:777cd3c00519d915
 src/platform/adapters/darwin/trust_anchors.zig security_framework_lock 1 G P-res decl:ee0617868871b920
+src/platform/adapters/darwin/trust_anchors.zig system_roots 1 G P-res decl:44e7a1d287a7f9b3
+src/platform/adapters/testing/protocol.zig system_roots 1 G P-res decl:ca5cb67409d1e3cb
 src/platform/host.zig cached_io 1 G P-res decl:8a34ae78e49428b7
 src/platform/host.zig init_mutex 1 G P-res decl:ee0617868871b920
 src/platform/host.zig threaded 1 G P-res decl:46f2a8444cfc8e17

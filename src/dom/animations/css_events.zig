@@ -14,9 +14,6 @@
 //! Spec: https://drafts.csswg.org/css-transitions-2/#event-dispatch
 const std = @import("std");
 const runtime = @import("runtime");
-const interfaces = @import("interfaces");
-const webidl = @import("webidl");
-const dictionaries = @import("dictionaries");
 const model = @import("model.zig");
 const registry = @import("registry.zig");
 const timing_mod = @import("timing.zig");
@@ -372,27 +369,5 @@ fn queue(animation: *model.Animation, state: *const State, target: *runtime.Inst
 }
 
 fn queueAt(animation: *model.Animation, state: *const State, target: *runtime.Instance, event_type: []const u8, elapsed_ms: f64, scheduled: ?f64) void {
-    const realm = animation.instance.ctx;
-    if (!realm.hasEngine()) return;
-    const type_string = runtime.DOMString.initInterned(event_type);
-    const elapsed = elapsed_ms / 1000;
-    // CSS Animations 1 4.2 and CSS Transitions 1 6.2: every animation and
-    // transition event "Bubbles: Yes", "Cancelable: No".
-    const event = switch (state.kind) {
-        .animation => interfaces.AnimationEvent.call_constructor(realm, type_string, webidl.Opt(dictionaries.AnimationEventInit).passed(.{
-            .base = .{ .bubbles = true },
-            .animationName = runtime.DOMString.initInterned(state.name),
-            .elapsedTime = elapsed,
-            .pseudoElement = runtime.DOMString.initInterned(state.pseudo),
-            .animation = animation.instance,
-        })),
-        .transition => interfaces.TransitionEvent.call_constructor(realm, type_string, webidl.Opt(dictionaries.TransitionEventInit).passed(.{
-            .base = .{ .bubbles = true },
-            .propertyName = runtime.DOMString.initInterned(state.name),
-            .elapsedTime = elapsed,
-            .pseudoElement = runtime.DOMString.initInterned(state.pseudo),
-            .animation = animation.instance,
-        })),
-    } catch return;
-    registry.queueEvent(animation, event, target, scheduled);
+    registry.queueStyleEvent(animation, state.kind, event_type, state.name, state.pseudo, elapsed_ms / 1000, target, scheduled);
 }

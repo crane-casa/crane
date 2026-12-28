@@ -5679,20 +5679,29 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // child reads (`sameForChildren`), not only when it is the same:
             // Blink's kNonInherited difference leaves the children alone. Other
             // custom properties are taken down to the styles that do not read
-            // them, and the ones that do are marked (`carryCustoms`).
+            // them, and the ones that do are marked (`carryCustoms`). And where a
+            // child does read another value, the children alone are marked
+            // (`childrenHear`), each of which is asked the same then.
             var child_explicit_inheritance = false;
+            var children_heard = false;
             if (keep_eligible) if (state.cached) |*old| {
-                if (old.base == null and resolved.base == null and old.rendered == resolved.rendered and
-                    !resolved.transitions_changed and component == old.animations and sameForChildren(old.style, resolved.style, old.child_explicit_inheritance) and
-                    (sameCustoms(old.style, resolved.style) or carryCustoms(&res, e, entry.node, old, resolved.style, has_root and i == lineage.items.len - 1)))
-                {
-                    serial = old.serial;
-                    child_explicit_inheritance = old.child_explicit_inheritance;
-                    // Its own values moved (a style change event): the base
-                    // serial advances, as it does at every change - only the
-                    // serial its children compare stays. The same style
-                    // keeps both.
-                    if (old.style == resolved.style or old.style.nonInheritedEqual(resolved.style)) base_serial = old.base_serial;
+                if (old.base == null and resolved.base == null and old.rendered == resolved.rendered and !resolved.transitions_changed and component == old.animations) {
+                    const is_root = has_root and i == lineage.items.len - 1;
+                    if (sameForChildren(old.style, resolved.style, old.child_explicit_inheritance)) {
+                        if (sameCustoms(old.style, resolved.style) or carryCustoms(&res, e, entry.node, old, resolved.style, is_root)) {
+                            serial = old.serial;
+                            child_explicit_inheritance = old.child_explicit_inheritance;
+                            // Its own values moved (a style change event): the base
+                            // serial advances, as it does at every change - only the
+                            // serial its children compare stays. The same style
+                            // keeps both.
+                            if (old.style == resolved.style or old.style.nonInheritedEqual(resolved.style)) base_serial = old.base_serial;
+                        }
+                    } else if (childrenHear(&res, e, entry.node, old.style, resolved.style, is_root)) {
+                        serial = old.serial;
+                        child_explicit_inheritance = old.child_explicit_inheritance;
+                        children_heard = true;
+                    }
                 }
             };
             // GitHub #547: a laid-out document's layout reads the children's
@@ -5702,7 +5711,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // the rules alone, and nobody else comes to it - but in an update,
             // which tells of each (`told_alone`, GitHub #1086).
             const laid_out = @import("../refcount.zig").layoutWatched(res.document);
-            const reaches_layout = laid_out and serial != serial_before;
+            const reaches_layout = laid_out and (serial != serial_before or children_heard);
             const told_alone = res.in_walk and i == 0 and pseudo == null;
             // GitHub #637: whether a value the layout reads moved, decided
             // here, where the old and the new style are both at hand - Blink's
@@ -5728,15 +5737,13 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             const layout_was = state.layout;
             if (laid_out and !layout_same) noteCounted(engine, entry.node, if (state.cached) |*old| old.style else null, resolved.style, if (state.cached) |*old| was_shown != (resolved.rendered != .no) or old.generated != res.generated else false);
             // The images and fonts that it uses are looked for at the next
-            // rendering turn, unless it is the style that it was, to itself and
-            // to what inherits from it. Contents that it skipped and shows now
-            // are shown whatever their own styles are.
-            // (Nobody makes the style of a ::first-line anew because another rule
-            // is for it: where a sheet gives such a pseudo-element a picture, its
-            // element's own style, made again, is all that says so.)
-            if (engine.resourceState()) |resources| if (resources.interested() and (resources.pictured.count() != 0 or serial != serial_before or if (state.cached) |*old| old.base_serial != base_serial else true)) {
-                const shown = resources.font_interested and if (state.cached) |*old| contentsSkipped(e, old.style) and !contentsSkipped(e, resolved.style) else false;
-                resources.touch(e, shown);
+            // rendering turn, where they may be others than its last ones.
+            // Contents that it skipped and shows now are shown whatever their
+            // own styles are.
+            if (engine.resourceState()) |resources| if (resources.interested()) {
+                const old = if (state.cached) |*old| old else null;
+                const below = resources.font_interested and if (old) |was| contentsSkipped(e, was.style) and !contentsSkipped(e, resolved.style) else false;
+                resources.styleMade(e, false, if (old) |was| was.style else null, resolved.style, if (old) |was| was.rendered != resolved.rendered or was.generated != res.generated else true, below);
             };
             const deps: element_style.SingletonDeps = .{
                 .any_focus = reads.any_focus,
@@ -6258,6 +6265,29 @@ fn sameForChildren(a: *const ComputedStyle, b: *const ComputedStyle, explicit: b
     return true;
 }
 
+/// `element`'s style comes out as `style`, of which a child may read another value than
+/// of `old`, and all that is below it matches as it did (GitHub #1929): its children in
+/// the flat tree are resolved again, and what is below one of them only where that one
+/// comes out as another for its own children. The padding of a body, of which one child
+/// says `inherit`, had the whole page resolved again. (So Blink's StyleRecalcChange goes
+/// from an element to its children, and on from there by what each of them comes to.)
+/// False where something further below reads its values itself.
+fn childrenHear(res: *Resolution, element: *runtime.Instance, node: *NodeBase, old: *const ComputedStyle, style: *ComputedStyle, is_root: bool) bool {
+    // Lengths in `rem` and the page's color scheme are made of the root element's.
+    if (is_root and !(old.inheritedEqual(style) and old.flags == style.flags)) return false;
+    // An @container query asks the nearest container that has a name, or a kind; and
+    // one for a style asks any element, whose values its own lengths are made of.
+    if (isQueryContainer(old) or isQueryContainer(style)) return false;
+    const features = (res.engine.invalidationFeatures() catch null) orelse return false;
+    if (features.asks_styles) return false;
+    // A highlight's style inherits from those of all the elements above.
+    if (res.engine.rare) |rare| if (rare.highlights_read) return false;
+    // Its options inherit from its picker.
+    if (selectKind(element) == .drop_down) return false;
+    if (!sameCustoms(old, style)) return false;
+    return invalidation.markChildren(node, instance_bridge.getNodeBase(res.document) orelse return false);
+}
+
 /// Whether `new`, an element's style resolved again, has the inherited custom
 /// properties that `old`, its last one, has. It then has them in the record that
 /// the styles below hold, if it can: what is compared by address stays the same.
@@ -6472,6 +6502,7 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
     const is_moved = layout_same and @import("../layout_source.zig").transformsDiffer(had.?.style, resolved.style);
     const layout_was = state.layout;
     if (laid_out and !layout_same) noteCounted(res.engine, node, if (had) |prev| prev.style else null, resolved.style, false);
+    if (res.engine.resourceState()) |resources| resources.styleMade(element, true, if (had) |prev| prev.style else null, resolved.style, if (had) |prev| prev.rendered != resolved.rendered else true, false);
     try state.setPseudoCached(p, .{
         .style = resolved.style,
         .base = resolved.base,
@@ -6487,7 +6518,6 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
     });
     if (layout_same) state.layout.restorePseudo(p, layout_was) else if (laid_out and !res.in_layout) @import("../layout_source.zig").changed(element, .style);
     if (is_moved) @import("../layout_source.zig").changed(element, .transform);
-    if (res.engine.resourceState()) |resources| if (resources.interested()) resources.touch(element, false);
     return &state.pseudoCached(p).?.cached;
 }
 
@@ -11062,6 +11092,28 @@ const UpdateWalk = struct {
     }
 };
 
+/// `element`, whose `display` an effect may move, has the style of now: where it is not displayed, what runs below it ends, as an
+/// update of the styles has it end (`UpdateWalk.hideBelow`). None comes to an element for the time of an animation, which no change of
+/// the document says (animated_resources.zig `look`).
+pub fn endBelowHidden(element: *runtime.Instance) Allocator.Error!void {
+    const node = instance_bridge.getNodeBase(element) orelse return;
+    const state = element_style.existingOf(element) orelse return;
+    const cached = if (state.cached) |*cached| cached else return;
+    if (cached.rendered != .no) {
+        state.walk.below_hidden = false;
+        return;
+    }
+    if (state.walk.below_hidden) return;
+    var walk: UpdateWalk = .{ .allocator = element.ctx.getAllocator(), .generated = generatedPseudoRules(node) };
+    defer walk.deinit();
+    walk.hideBelow(node) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        // The next update does it.
+        error.Unsized => return,
+    };
+    state.walk.below_hidden = true;
+}
+
 /// `node`, an element of a document, is in no flat tree, so it has no style, nor has what is below it: the styles that they had go,
 /// and are made anew when they are in one again, and the animations and the transitions that those made end, as for an element that
 /// leaves the document. (Blink's HTMLSlotElement::ApplyRecalcSideEffects calls Node::RemovedFromFlatTree for a slot's fallback, which
@@ -11564,6 +11616,8 @@ pub const ResourceSelection = struct {
     /// fontStyleForText's check: whether a node or a DOM ancestor of it is a
     /// textarea.
     in_textarea: std.AutoHashMapUnmanaged(*NodeBase, bool) = .empty,
+    /// The last element that `showsTexts` said yes of: its texts are next.
+    shows_texts: ?*NodeBase = null,
     /// One walk's nodes, before its answer is known.
     chain: std.ArrayListUnmanaged(*NodeBase) = .empty,
     /// The styles the selection read: each resolution and each cached style
@@ -11725,10 +11779,19 @@ pub fn fontStyleForText(selection: ?*ResourceSelection, node: *NodeBase) Error!?
         .root, .none => return null,
     };
     // (What is rendered has nothing above it that is not: `isCssImageResourceOriginIn` holds for it too.)
-    if (!try renderedInFlatTree(selection, parent, .{ .delegates = true, .in_document = true })) return null;
+    const known = if (selection) |s| s.shows_texts != null and s.shows_texts == instance_bridge.getNodeBase(parent) else false;
+    if (!known and !try renderedInFlatTree(selection, parent, .{ .delegates = true, .in_document = true })) return null;
     ResourceSelection.noteRead(selection);
     const style = (try resolvedStyle(parent, null)) orelse return null;
     return if (contentsSkipped(parent, style)) null else held_style.hold(parent.ctx, style);
+}
+
+/// Whether the element `node` is where `fontStyleForText` finds a style for a text: rendered in the flat tree, for all that the frames
+/// around its document are.
+pub fn showsTexts(selection: ?*ResourceSelection, node: *NodeBase) Error!bool {
+    const shows = try renderedInFlatTree(selection, instanceOf(node) orelse return false, .{ .delegates = true, .in_document = true });
+    if (selection) |s| s.shows_texts = if (shows) node else null;
+    return shows;
 }
 
 /// Q62's control probe: only a rendered control's displayed text and
@@ -11832,8 +11895,8 @@ pub fn slotAssignmentChanged(slot: *NodeBase, old: []const slot_helpers.NodeRef,
         for (list) |ref| designations.slotMoved(base, slot, ref.get() orelse continue);
     };
     if (engine.resourceState()) |resources| {
-        resources.touch(instance, false);
-        resources.invalidate();
+        resources.slotChanged(slot);
+        for ([_][]const slot_helpers.NodeRef{ old, new }) |list| for (list) |ref| resources.placed(ref.get() orelse continue);
     }
     // The nodes whose slot changed, and the slot (invalidation.
     // slotAssignmentChanged): Blink's SlotAssignment::RecalcAssignment marks
@@ -11870,16 +11933,14 @@ pub const SlotChange = struct {
     /// `document`: the node document of `slot`. Null where it has no style engine.
     pub fn begin(slot: *NodeBase, document: *NodeBase) ?SlotChange {
         const engine = invalidation.engineOfNode(document) orelse return null;
-        if (engine.resourceState()) |resources| {
-            if (slot.registeredInstance()) |instance| resources.touch(instance, false);
-            resources.invalidate();
-        }
+        if (engine.resourceState()) |resources| resources.slotChanged(slot);
         const auto = element_data.mayHaveNamed(slot, &dir_attribute) and isAutoDirection(instanceOf(slot) orelse return null);
         return .{ .engine = engine, .document = document, .slot = slot, .whole = auto or !invalidation.slotChanged(slot, document) };
     }
 
     pub fn moved(self: *SlotChange, node: *NodeBase) void {
         designations.slotMoved(self.document, self.slot, node);
+        if (self.engine.resourceState()) |resources| resources.placed(node);
         if (!self.whole and !invalidation.slottedMoved(node, self.document)) self.whole = true;
     }
 

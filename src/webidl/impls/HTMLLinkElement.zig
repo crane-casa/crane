@@ -287,6 +287,21 @@ fn fetchAndProcess(element: *runtime.Instance) void {
     }
 }
 
+/// The steps of "preconnect" and "dns-prefetch" to fetch and process the linked resource, for an element that is browsing-context connected: they fetch
+/// nothing, so they leave alone what the element's other link types have loaded.
+fn followHint(element: *runtime.Instance) void {
+    const hint = link_types.hintOf(attribute(element, "rel")) orelse return;
+    if (!(interfaces.Node.get_isConnected(element) catch false)) return;
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
+    if ((interfaces.Document.get_defaultView(document) catch null) == null) return;
+    const href = attribute(element, "href") orelse return;
+    if (href.len == 0) return;
+    const allocator = element.ctx.allocator;
+    const url = (dom_module.encoding_parse.encodingParseAndSerializeWithAllocator(allocator, document, href) catch return) orelse return;
+    defer allocator.free(url);
+    link_hints.follow(document, hint, url, script_request.corsSettingFromAttribute(attribute(element, "crossorigin")), &.{});
+}
+
 /// The external resource link the element's rel creates, of those this
 /// engine fetches: a stylesheet link, else a preload link, else a
 /// modulepreload link, else a prefetch, else an icon. (Two at once - `rel="preload stylesheet"` - is
@@ -328,6 +343,8 @@ fn isAlternate(element: *runtime.Instance, internal: *const InternalState) bool 
 /// The link types and `as`/`type` rules, shared with the speculative HTML
 /// parser (html.link_types).
 const link_types = @import("html").link_types;
+const link_hints = @import("html").link_hints;
+const script_request = @import("html").script_request;
 const LinkType = link_types.LinkType;
 const Destination = link_types.Destination;
 const asDestination = link_types.asDestination;
@@ -395,6 +412,12 @@ fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, old_value: ?[
     if (eqlOptional(old_value, value)) return;
     // Explicitly enabled (HTML 4.2.4).
     if (name == .disabled and old_value != null and value == null) (getInternal(element) orelse return).explicitly_enabled = true;
+    switch (name) {
+        // The appropriate times of "preconnect" (4.6.8.18), beside a rel that comes to ask for it.
+        .href, .crossorigin => followHint(element),
+        .rel => if (link_types.hintOf(old_value) != link_types.hintOf(value)) followHint(element),
+        else => {},
+    }
     // One in no document fetches nothing and is no icon, and with no state it has no load and no sheet and blocks nothing: there is nothing else
     // to do for the attributes that a page gives a link before it puts it in, and no word of theirs to look for.
     if (Own.get(element) == null and changesQuietly(element, name)) return;
@@ -474,6 +497,7 @@ fn insertionSteps(node: *NodeBase) bool {
     if (node.node_type != 1 or !node.is_connected) return false;
     const instance = linkOf(node) orelse return false;
     fetchAndProcess(instance);
+    followHint(instance);
     // 4.6.8.6: "an expect internal resource link has been created on el and
     // el becomes browsing-context connected".
     processExpect(instance);
