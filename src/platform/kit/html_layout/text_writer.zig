@@ -1036,6 +1036,8 @@ pub const Writer = struct {
         var run: Run = .{ .writer = self, .ink = ink };
         for (all) |*letter| {
             const shown = letter.text.slice();
+            self.shown = shown;
+            self.has_guessed = false;
             const turns = letter.turn != 0;
             if (turns) {
                 try run.end();
