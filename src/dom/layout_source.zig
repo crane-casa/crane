@@ -2766,7 +2766,7 @@ pub const layout_longhands = [_]Longhand{
     .text_emphasis_position,  .ruby_position,            .text_box_trim,         .text_box_edge,
     .tab_size,                .hyphenate_character,      .text_autospace,        .white_space_trim,
     .wrap_inside,             .zoom,                     .grid_lanes_direction,  .grid_lanes_pack,
-    .fit_tolerance,           .column_rule_style,        .row_rule_style,
+    .fit_tolerance,           .column_rule_style,        .row_rule_style,        .font_synthesis_small_caps,
 } ++ longhands_of_own_fonts;
 
 /// What a font of the page's own goes by, beside what every text does (style/layout_fonts.zig).
