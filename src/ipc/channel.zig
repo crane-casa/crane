@@ -716,6 +716,49 @@ test "the end of one process fails the other's calls, tells its services once, a
     two.browser.release();
 }
 
+/// Answers "long" with more than a message has room for, and anything else with itself.
+const TooLong = struct {
+    /// Nothing is written to it, and nothing read: it takes no memory.
+    bytes: []u8,
+
+    fn init() !TooLong {
+        // (Not `alloc`, which writes to all of it where the build checks.)
+        const bytes = std.heap.page_allocator.rawAlloc(max_frame + 1, .@"1", @returnAddress()) orelse return error.OutOfMemory;
+        return .{ .bytes = bytes[0 .. max_frame + 1] };
+    }
+
+    fn deinit(self: *TooLong) void {
+        std.heap.page_allocator.rawFree(self.bytes, .@"1", @returnAddress());
+    }
+
+    fn hear(context: *anyopaque, channel: *Channel, message: Message) wire.Error!void {
+        const self: *TooLong = @ptrCast(@alignCast(context));
+        channel.answer(.cookies, message.call.?, if (std.mem.eql(u8, message.bytes, "long")) self.bytes else message.bytes);
+    }
+};
+
+test "what no message has room for never ends the browser's process: a call is refused, and a page's process is let go of" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    var long: TooLong = try .init();
+    defer long.deinit();
+    var two: Two = try .init();
+    two.browser.listen(.cookies, .{ .context = &long, .heard = TooLong.hear });
+    try two.run();
+    // A question that is too long, and one whose answer is.
+    try testing.expectError(error.Refused, two.page.call(.cookies, long.bytes, testing.allocator));
+    try testing.expectError(error.Refused, two.page.call(.cookies, "long", testing.allocator));
+    const answered = try two.page.call(.cookies, "short", testing.allocator);
+    defer testing.allocator.free(answered);
+    try testing.expectEqualStrings("short", answered);
+    // What is only said is not said in part.
+    try testing.expect(!two.browser.send(.cookies, long.bytes));
+    for (two.threads) |thread| thread.join();
+    try testing.expectEqual(End.closed, two.browser.ended.load(.acquire));
+    try testing.expectEqual(End.gone, two.page.ended.load(.acquire));
+    two.page.release();
+    two.browser.release();
+}
+
 test "a page's process that says what is no message is cut off" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const good: Header = .{ .length = 4, .service = @backingInt(Service.cookies), .kind = @backingInt(Kind.message), .call = 0 };
