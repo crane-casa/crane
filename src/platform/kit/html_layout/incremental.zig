@@ -2574,7 +2574,7 @@ const Pass = struct {
             const cache = box.cache;
             const available: block.Available = .{
                 .width = cache.width,
-                .height = if (std.math.isNan(cache.height)) null else cache.height,
+                .height = block.heightAround(box),
                 .quirk_height = if (std.math.isNan(cache.quirk_height)) null else cache.quirk_height,
                 .floats = if (bfc) null else &floats,
                 .baseline = box.more.asked,
@@ -2582,6 +2582,9 @@ const Pass = struct {
             };
             const heights_read = tree.heights_read;
             box.flags.needs_layout = true;
+            const restricted = self.ctx.restricted;
+            if (block.wasPressed(box)) self.ctx.restricted = box.parent;
+            defer self.ctx.restricted = restricted;
             _ = try block.layoutBlockLevel(&self.ctx, x, available, if (box.flags.mode_shrink) .shrink else .normal);
             // Something in it has a percentage of the height of an item around it, which
             // nothing had until now: what is in that was laid out when it was measured, with

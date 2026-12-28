@@ -144,7 +144,10 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     }
     offer.height = block.numberOrNull(box.cache.height);
     tree.itemOf(index).?.offered = before.given;
+    const restricted = ctx.restricted;
+    ctx.restricted = if (box.part() == .cell and measured.restricted and !before.given.definite) index else box_tree.none;
     _ = try block.layoutBlockLevel(ctx, index, offer, if (box.flags.mode_shrink) .shrink else .normal);
+    ctx.restricted = restricted;
     const now = tree.get(index);
     if (now.width != box.width or now.height != box.height or !std.meta.eql(now.margin, box.margin)) return false;
     if (tree.itemOf(index).?.contents.height != before.contents.height or !Item.same(now.baseline, box.baseline)) return false;

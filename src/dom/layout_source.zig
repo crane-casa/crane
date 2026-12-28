@@ -81,6 +81,7 @@ const generated_text = @import("style/generated_text.zig");
 const generated_pictures = @import("style/generated_pictures.zig");
 const svg_geometry = @import("svg_geometry.zig");
 const top_layer = @import("top_layer.zig");
+const effect_stack = @import("animations/effect_stack.zig");
 
 const Instance = runtime.Instance;
 pub const LayoutNode = platform.LayoutNode;
@@ -467,6 +468,7 @@ pub const Source = struct {
             .pulledInputs = pulledInputs,
             .heldBack = heldBack,
             .topLayer = topLayer,
+            .animatedLayers = animatedLayers,
             .containerSized = containerSized,
             .passEnds = passEnds,
             .transform = boxTransforms,
@@ -542,6 +544,23 @@ fn topLayer(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: 
         } else false;
         if (again) continue;
         if (count < capacity) out[count] = idOf(node, .none);
+        count += 1;
+    }
+    return count;
+}
+
+/// LayoutSource.animatedLayers.
+fn animatedLayers(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 {
+    const document = (sourceOf(context).resolveRead(id) orelse return 0).node;
+    var effects = effect_stack.applying(document.ctx, &effect_stack.makesLayer, true) orelse return 0;
+    var count: u32 = 0;
+    while (effects.next()) |effect| {
+        const element = effect.targetElement() orelse continue;
+        if (documentOf(bridge.getNodeBase(element) orelse continue) != document) continue;
+        const pseudo: Pseudo = if (effect.pseudo) |its| for (std.enums.values(Pseudo)) |one| {
+            if (one != .none and std.mem.eql(u8, pseudoName(one), its)) break one;
+        } else continue else .none;
+        if (count < capacity) out[count] = idOf(element, pseudo);
         count += 1;
     }
     return count;
@@ -1705,7 +1724,21 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         noteOutOfMemory(source);
         return false;
     };
+    if (out.content_visibility_hidden or (out.details and !out.details_open)) noteSkips(resolved.nodeBase().?);
     return true;
+}
+
+/// The document of `node` has a box whose contents are skipped (`skipsAnything`). (Without memory for that note it is as if it had none.)
+fn noteSkips(node: *NodeBase) void {
+    const engine = style_hooks.engineOf(documentOf(node) orelse return) orelse return;
+    const rare = engine.ensureRare() catch return;
+    rare.skips_laid_out = true;
+}
+
+/// Whether any box of `document` was ever laid out to skip its contents: only then is it worth while to look around an element for one.
+pub fn skipsAnything(document: *Instance) bool {
+    const engine = style_hooks.engineOf(document) orelse return false;
+    return if (engine.rare) |rare| rare.skips_laid_out else false;
 }
 
 fn isEmphasizedByLanguage(computed: *const ComputedStyle) bool {
@@ -2849,7 +2882,7 @@ fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision)
     const document = resolved.node;
     // What animations moved is reported now (`changed`), as every other change
     // was when it was made.
-    @import("animations/effect_stack.zig").layoutAsks(document.ctx);
+    effect_stack.layoutAsks(document.ctx);
     const version = refcount.treeVersion(document) orelse 0;
     out.tree = refcount.layoutAsks(document) orelse 0;
     var mix: u64 = 0x6c61796f7574;
@@ -3113,7 +3146,7 @@ pub const Effects = packed struct(u15) {
         var out: Effects = .{
             .holds = if (filtered and !is_root) .any else if (moves or seen_through or in_space or !isKeyword(style_values, .offset_path, .none)) .transformable else .nothing,
             // (One with a name makes one too: CSS View Transitions 1 3.1.)
-            .stacks = is_one_picture or style_values.about.animated.stacks or !isKeyword(style_values, .view_transition_name, .none),
+            .stacks = is_one_picture or !isKeyword(style_values, .view_transition_name, .none),
             .transformed = moves or seen_through,
             // The used value is `flat` where what is in the box is drawn as one picture ("grouping property values", CSS Transforms 2 4.1).
             .preserves_3d = in_space and !is_one_picture and isKeyword(style_values, .clip, .auto),

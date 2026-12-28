@@ -35,7 +35,8 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
-const hot = @import("invariant").hot;
+const invariant = @import("invariant");
+const hot = invariant.hot;
 const platform = @import("platform");
 
 pub const box_tree = @import("box_tree.zig");
@@ -1448,24 +1449,41 @@ pub const Layout = struct {
     }
 
     /// `tree`'s painting order as it is now. Nobody reports that the top layer
-    /// has another order, which moves no box: the source is asked where a box is
-    /// in it.
+    /// has another order, or that an animation makes a layer of its element, which
+    /// move no box: the source is asked where a box is in it, and which those are.
     fn bringOrder(self: *Layout, document: LayoutNode, tree: *box_tree.Tree) Allocator.Error!void {
-        var few: [16]LayoutNode = undefined;
-        var top_layer: []LayoutNode = few[0..0];
-        defer if (top_layer.len > few.len) self.allocator.free(top_layer);
-        if (tree.has_top_layer) if (self.source) |src| if (src.topLayer) |ask| {
-            const count = ask(src.context, document, &few, few.len);
-            top_layer = if (count <= few.len) few[0..count] else many: {
-                const all = try self.allocator.alloc(LayoutNode, count);
-                break :many all[0..@min(count, ask(src.context, document, all.ptr, count))];
-            };
-            if (tree.paint_order != null and !std.mem.eql(u64, std.mem.bytesAsSlice(u64, std.mem.sliceAsBytes(top_layer)), std.mem.bytesAsSlice(u64, std.mem.sliceAsBytes(tree.top_order.items)))) tree.invalidatePaintOrder(self.allocator);
-        };
+        const src = self.source;
+        var some: [2]Some = undefined;
+        const top_layer = try self.nodesOf(document, if (src != null and tree.has_top_layer) src.?.topLayer else null, &some[0]);
+        defer if (top_layer.len > some[0].len) self.allocator.free(top_layer);
+        const animated = try self.nodesOf(document, if (src != null) src.?.animatedLayers else null, &some[1]);
+        defer if (animated.len > some[1].len) self.allocator.free(animated);
+        if (tree.paint_order != null and !(areSame(top_layer, tree.top_order.items) and areSame(animated, tree.animated.items))) tree.invalidatePaintOrder(self.allocator);
         if (tree.paint_order != null) return;
         tree.top_order.clearRetainingCapacity();
         try tree.top_order.appendSlice(self.allocator, top_layer);
+        tree.animated.clearRetainingCapacity();
+        tree.animated_boxes.clearRetainingCapacity();
+        try tree.animated.appendSlice(self.allocator, animated);
+        for (animated) |node| if (tree.of(node)) |index| try tree.animated_boxes.put(self.allocator, index, {});
         tree.paint_order = try hit_test.paintOrder(tree, top_layer, self.allocator);
+    }
+
+    const Some = [16]LayoutNode;
+
+    /// What `ask` has of `document`: in `some`, or if they are more, in memory of their own.
+    fn nodesOf(self: *Layout, document: LayoutNode, ask: ?*const fn (?*anyopaque, LayoutNode, [*]LayoutNode, u32) callconv(.c) u32, some: *Some) Allocator.Error![]LayoutNode {
+        const asked = ask orelse return some[0..0];
+        const context = self.source.?.context;
+        const count = asked(context, document, some, some.len);
+        if (count <= some.len) return some[0..count];
+        const all = try self.allocator.alloc(LayoutNode, count);
+        invariant.assert(asked(context, document, all.ptr, count) == count, @src());
+        return all;
+    }
+
+    fn areSame(a: []const LayoutNode, b: []const LayoutNode) bool {
+        return std.mem.eql(u64, std.mem.bytesAsSlice(u64, std.mem.sliceAsBytes(a)), std.mem.bytesAsSlice(u64, std.mem.sliceAsBytes(b)));
     }
 
     pub fn hitTest(self: *Layout, document: LayoutNode, point: platform.Point, targets: platform.HitTargets, allocator: Allocator) platform.Error![]LayoutNode {

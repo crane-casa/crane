@@ -3134,6 +3134,14 @@ pub const LayoutSource = extern struct {
     /// that is no box's, or whose box is in the page, may be among them.
     /// Optional: a renderer has them in the tree's order when null.
     topLayer: ?*const fn (context: ?*anyopaque, document: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 = null,
+    /// The elements and pseudo-elements in `document` that are stacking contexts for
+    /// what is animated on them, whatever its value is now ("the user agent must act as
+    /// if the will-change property ... includes all the properties animated", CSS
+    /// Animations 1 3): the count, of which the first `capacity` are written to `out`,
+    /// one of them more than once if several animations say so. A renderer asks at each
+    /// read of what is above what: no box moves by it, and nothing reports it. One whose
+    /// style makes a stacking context may be among them (`LayoutStyle.stacks`). Optional.
+    animatedLayers: ?*const fn (context: ?*anyopaque, document: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 = null,
     /// The content box of `node`'s box, one with `LayoutStyle.size_container`, is
     /// `width` by `height` px now, which it was not when this was told last - 0 on
     /// an axis that `size_containment` does not hold -, or `node` has no such box

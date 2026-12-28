@@ -507,11 +507,6 @@ pub const Box = struct {
         };
     }
 
-    /// Whether it makes a stacking context, for what is in it is painted at its place among those around it.
-    pub fn stacks(self: *const Box) bool {
-        return self.holdsPositioned() or (self.style.stacks and self.kind != .text);
-    }
-
     /// Whether it is the box of a "transformable element" (CSS Transforms 1 3): of an element or a pseudo-element that has one of its
     /// own. (A text box has its parent's style, and an anonymous one none.)
     pub fn isTransformable(self: *const Box) bool {
@@ -1166,6 +1161,9 @@ pub const Tree = struct {
     moves: ?*moved_mod.Moves = null,
     /// Those there are, in the order that `paint_order` has them.
     top_order: std.ArrayList(LayoutNode) = .empty,
+    /// The elements whose animations make stacking contexts of their boxes (LayoutSource.animatedLayers), and those boxes, as `paint_order` has them.
+    animated: std.ArrayList(LayoutNode) = .empty,
+    animated_boxes: std.AutoArrayHashMapUnmanaged(Index, void) = .empty,
     /// How many boxes are size containers (LayoutStyle.size_container).
     containers: u32 = 0,
     /// Whether the contents of one are read after the source was told how large
@@ -1329,6 +1327,8 @@ pub const Tree = struct {
         self.items.deinit(allocator);
         self.free_items.deinit(allocator);
         self.top_order.deinit(allocator);
+        self.animated.deinit(allocator);
+        self.animated_boxes.deinit(allocator);
         self.waiting.deinit(allocator);
         self.unsaid.deinit(allocator);
         self.sized.deinit(allocator);
@@ -1707,6 +1707,14 @@ pub const Tree = struct {
         if (self.paint_order) |order| allocator.free(order);
         self.paint_order = null;
         self.top_order.clearRetainingCapacity();
+        self.animated.clearRetainingCapacity();
+        self.animated_boxes.clearRetainingCapacity();
+    }
+
+    /// Whether what is in box `index` is one picture, for its style or for what is animated on its element.
+    pub fn isLayered(self: *const Tree, index: Index) bool {
+        const box = self.get(index);
+        return box.kind != .text and (box.style.stacks or (self.animated_boxes.count() != 0 and self.animated_boxes.contains(index)));
     }
 
     /// Append `child` (unlinked) as `parent`'s last child.

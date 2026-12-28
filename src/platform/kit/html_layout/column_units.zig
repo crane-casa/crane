@@ -591,7 +591,7 @@ pub const List = struct {
     fn mostHeight(self: *const List, index: Index, frame: f64) ?f64 {
         const box = self.tree.get(index);
         if (box.style.max_height.kind != .length or box.part() != .none) return null;
-        const basis: ?f64 = if (std.math.isNan(box.cache.height)) null else box.cache.height;
+        const basis = block_mod.heightAround(box);
         return style_mod.contentSize(box.style, box.style.max_height, basis, if (box.style.box_sizing == .border_box) frame else 0);
     }
 
@@ -606,7 +606,7 @@ pub const List = struct {
             .table, .row_group => return 0,
             else => {},
         }
-        const basis: ?f64 = if (std.math.isNan(box.cache.height)) null else box.cache.height;
+        const basis = block_mod.heightAround(box);
         const least = style_mod.contentSize(box.style, box.style.min_height, basis, if (box.style.box_sizing == .border_box) frame else 0) orelse 0;
         return @max(least, self.heightByRatio(index) orelse 0);
     }

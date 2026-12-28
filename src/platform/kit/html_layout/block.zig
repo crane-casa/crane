@@ -97,8 +97,8 @@ pub const Context = struct {
     across: Intrinsic = .{},
     /// How many were met so.
     unfinished: usize = 0,
-    /// The cell that is measured now, if a length says how high it is, or its table: a box right in it that scrolls and has a percentage of its height
-    /// takes no room for that ("a 0px height", CSS Tables 3 3.10.2).
+    /// The cell that is measured now, or laid out as high as its contents are, if a length says how high it is, or its table: a box right in it that scrolls
+    /// and has a percentage of its height takes no room for that ("a 0px height", CSS Tables 3 3.10.2).
     restricted: Index = box_tree.none,
     /// The box whose layout asks how wide contents are: a height that is of what is
     /// around it is looked for no further up than there (`definiteHeight`).
@@ -958,12 +958,12 @@ fn cacheHit(ctx: *const Context, index: Index, available: Available, mode: Width
 /// `cacheHit`, whatever room there is between floats.
 fn isAsBefore(ctx: *const Context, index: Index, available: Available, mode: WidthMode) bool {
     const box = ctx.tree.get(index);
-    if (!box.flags.laid_out or box.flags.needs_layout or isPressed(ctx, box)) return false;
+    if (!box.flags.laid_out or box.flags.needs_layout or (isPressed(ctx, box) and !wasPressed(box))) return false;
     if (box.flags.mode_shrink != (mode == .shrink)) return false;
     if ((ctx.beside.box == index or box.flags.beside_floats) and asksAround(ctx.tree, box)) return false;
     const cache = &box.cache;
     if (cache.width != available.width) return false;
-    if (!sameOptional(cache.height, available.height)) return false;
+    if (!sameOptional(cache.height, available.height) and !isPressed(ctx, box)) return false;
     if (box.more.asked != available.baseline) return false;
     if (box.flags.beside_floats) {
         if (ctx.tree.trimsOf(index) != available.trims) return false;
@@ -1050,7 +1050,7 @@ fn passUnchanged(tree: *Tree, first: Index, unchanged: Unchanged, stack: *Stack)
     return at;
 }
 
-/// Whether `box` takes no room now, for the cell that it is right in is measured (`Context.restricted`): what it kept is of any other time.
+/// Whether `box` takes no room now, for the cell that it is right in (`Context.restricted`).
 inline fn isPressed(ctx: *const Context, box: *const Box) bool {
     if (ctx.restricted == box_tree.none or box.parent != ctx.restricted) return false;
     return box.style.height.has_percent and (box.style.overflow_y == .auto or box.style.overflow_y == .scroll);
@@ -1801,8 +1801,8 @@ pub const Midway = struct {
         box.more.asked_inside = level.child_available.baseline;
         box.flags.collapses_through = result.collapses_through;
         box.cache = .{ .width = available.width, .height = optional(available.height), .quirk_height = optional(available.quirk_height), .top = result.top, .bottom = result.bottom };
-        // (It is as high as anything else when its cell is not measured.)
-        if (level.pressed) box.cache.width = std.math.nan(f64);
+        // (It has another height when its cell has one.)
+        if (level.pressed) box.cache.height = pressed;
         if (tree.itemOf(index)) |item| {
             item.given = item.offered;
             item.contents = .{ .height = contents_height, .end = ends };
@@ -2060,6 +2060,18 @@ fn onItself(box: *const Box, baseline: f64) f64 {
 
 pub fn numberOrNull(value: f64) ?f64 {
     return if (std.math.isNan(value)) null else value;
+}
+
+/// In `Cache.height`: the box is `Context.restricted`'s, and was laid out to take no room. (No height that a percentage is of is less than nothing.)
+const pressed: f64 = -1;
+
+pub fn wasPressed(box: *const Box) bool {
+    return box.cache.height == pressed;
+}
+
+/// The height that a percentage of box `index`'s was of when it was laid out.
+pub fn heightAround(box: *const Box) ?f64 {
+    return if (box.cache.height >= 0) box.cache.height else null;
 }
 
 /// Whether a box of `style` has a ::marker, inside it or beside it (CSS Lists 3 3).
