@@ -21,6 +21,7 @@
 
 const std = @import("std");
 const classes = @import("line_break_classes.zig");
+const text_metrics = @import("text_metrics.zig");
 
 const Class = classes.Class;
 const Unit = classes.Unit;
@@ -437,8 +438,7 @@ fn beside(text: []const u8, is_last: bool) u21 {
         from = text.len - 1;
         while (from != 0 and text[from] & 0xC0 == 0x80) from -= 1;
     }
-    const len = @min(std.unicode.utf8ByteSequenceLength(text[from]) catch 1, text.len - from);
-    return std.unicode.utf8Decode(text[from..][0..len]) catch 0xFFFD;
+    return text_metrics.decoded(text, &from);
 }
 
 /// The last one, or the first one, that is no mark of another, no joiner and no mark of a direction or a hyphen that nobody sees.

@@ -2086,8 +2086,7 @@ fn markerOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) LayoutNode {
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return .none;
     const marker = resolved.pseudo.markerOfIt() orelse return .none;
-    const item = if (marker == .marker) source.heldStyleOf(id, resolved.node) else source.readStyleOf(resolved.node, pseudoName(resolved.pseudo));
-    const held = (item catch return .none) orelse return .none;
+    const held = ((if (marker == .marker) source.heldStyleOf(id, resolved.node) else source.readStyleOf(resolved.node, pseudoName(resolved.pseudo))) catch return .none) orelse return .none;
     defer held.release();
     if (!held.style.display().list_item) return .none;
     // (CSS Lists 3, of the marker box and `content: none`: that "suppresses its creation".)
