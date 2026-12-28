@@ -1273,7 +1273,7 @@ const ModifiedFocus = struct {
     /// After a move by lines: whether it is at the end of a line that wraps there, and the column that the
     /// caret keeps as it goes on (html/page_lines.zig `Caret`).
     upstream: bool = false,
-    column: ?f64 = null,
+    column: ?@import("platform").Point = null,
 };
 
 fn snapshot(internal: *const InternalState) Snapshot {
