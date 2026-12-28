@@ -104,8 +104,8 @@ fn stableDom(ctx: *Context, page: *Page) !void {
     , .{ stable_dom_for_ms, stable_dom_timeout_ms });
     const params = try std.fmt.allocPrint(ctx.arena, "{{\"expression\":{f},\"awaitPromise\":true,\"returnByValue\":true}}", .{std.json.fmt(source, .{})});
     var r = ctx.session.client.call("Runtime.evaluate", params, page.session_id, stable_dom_timeout_ms + 100) catch |err| switch (err) {
-        // Bounded: a paused page (an open dialog) is not waited on longer.
-        error.Timeout => return,
+        // Bounded; and a page in a dialog is not waited on.
+        error.Timeout, error.DialogOpen => return,
         // What was asked is done, and closed the page.
         error.PageClosed => return,
         else => return err,

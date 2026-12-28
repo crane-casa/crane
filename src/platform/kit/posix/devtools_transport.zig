@@ -416,10 +416,11 @@ fn writeWithoutBlocking(fd: c.fd_t, socket: bool, bytes: []const u8) Error!?usiz
 }
 
 pub fn devtoolsShutdown(stream: platform.DevtoolsStream) void {
-    // SHUT_RDWR ends a read blocked in another thread with 0, and a write with
+    // It ends a read blocked in another thread with 0, and a write with
     // EPIPE, on both Linux and Darwin. On a pipe it fails (ENOTSOCK); a pipe's reader ends when
-    // its client closes its end.
-    _ = c.shutdown(fdOf(stream.handle), c.SHUT.RDWR);
+    // its client closes its end. Each half by itself: of both at once macOS ends neither once
+    // the client has shut its sending side (XNU bsd/kern/uipc_socket.c, soshutdownlock_final).
+    for ([_]c_int{ c.SHUT.WR, c.SHUT.RD }) |half| _ = c.shutdown(fdOf(stream.handle), half);
 }
 
 pub fn devtoolsClose(stream: platform.DevtoolsStream) void {

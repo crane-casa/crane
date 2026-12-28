@@ -28,6 +28,7 @@ const PageSession = @import("../page_session.zig").PageSession;
 const json_rpc = @import("../json_rpc.zig");
 const dispatch_mod = @import("../dispatch.zig");
 const dom_domain = @import("dom.zig");
+const page_domain = @import("page.zig");
 
 const document_dump = html.document_dump;
 /// The domain's other method, and its event (GitHub #1494).
@@ -38,25 +39,12 @@ pub const sessionEnded = document_watch.sessionEnded;
 
 pub const method = "Crane._craneDumpDocument";
 
-pub fn dispatchRaw(session: *PageSession, raw_method: []const u8, raw: []const u8) bool {
+pub fn dispatchRaw(session: *PageSession, arena: std.mem.Allocator, command: *const json_rpc.Command) bool {
     if (!session.link.is_local) return false;
-    const watches = std.mem.eql(u8, raw_method, document_watch.method);
-    if (!watches and !std.mem.eql(u8, raw_method, method)) return false;
-    var arena_state = std.heap.ArenaAllocator.init(session.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const parsed = json_rpc.parse(arena, raw) catch {
-        dispatch_mod.sendError(session.link, null, @backingInt(json_rpc.Code.internal_error), "Out of memory", null);
-        return true;
-    };
-    const cmd = switch (parsed) {
-        .failure => |f| {
-            dispatch_mod.sendError(session.link, f.id, @backingInt(f.code), f.message, null);
-            return true;
-        },
-        .command => |c| c,
-    };
-    const result = (if (watches) watchDocument(session, cmd.params) else dumpDocument(session, arena, cmd.params)) catch |err| {
+    const watches = std.mem.eql(u8, command.method, document_watch.method);
+    const tells = std.mem.eql(u8, command.method, document_watch.tell_loaded);
+    if (!watches and !tells and !std.mem.eql(u8, command.method, method)) return false;
+    const result = (if (tells) tellLoaded(session) else if (watches) watchDocument(session, command.params) else dumpDocument(session, arena, command.params)) catch |err| {
         const code: i32 = if (err == error.Protocol) session.failure.code else @backingInt(json_rpc.Code.server_error);
         const message: []const u8 = if (err == error.Protocol and session.failure.len != 0) session.failure.message() else switch (err) {
             error.NoMatch => "No element matches the selector",
@@ -64,11 +52,11 @@ pub fn dispatchRaw(session: *PageSession, raw_method: []const u8, raw: []const u
             error.NoDocument => "Document is not available",
             else => @errorName(err),
         };
-        dispatch_mod.sendError(session.link, cmd.id, code, message, null);
+        dispatch_mod.sendError(session.link, command.id, code, message, null);
         session.failure.len = 0;
         return true;
     };
-    const reply = json_rpc.encodeRawResult(session.link.allocator, cmd.id, result, session.link.sessionId()) catch return true;
+    const reply = json_rpc.encodeRawResult(session.link.allocator, command.id, result, session.link.sessionId()) catch return true;
     session.link.send(reply);
     return true;
 }
@@ -100,6 +88,13 @@ fn intParam(params: std.json.Value, key: []const u8) ?i64 {
 fn enumParam(session: *PageSession, comptime E: type, params: std.json.Value, key: []const u8, default: E) !E {
     const name = stringParam(params, key) orelse return default;
     return std.meta.stringToEnum(E, name) orelse return session.fail("Invalid parameters");
+}
+
+/// `Crane._craneTellLoaded`.
+fn tellLoaded(session: *PageSession) []const u8 {
+    const loads = page_domain.isLoading(session, session.tab);
+    session.states.Crane.tells_loaded = loads;
+    return if (loads) "{\"loading\":true}" else "{\"loading\":false}";
 }
 
 /// `Crane._craneWatchDocument`.
