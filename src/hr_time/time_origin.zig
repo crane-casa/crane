@@ -251,12 +251,17 @@ pub const TimeOrigin = struct {
 /// possibly communicate in any way has an estimated monotonic time of the
 /// Unix epoch" - ONE moment for the group, initialized once, which every
 /// member's timeOrigin (get time origin timestamp) is measured from. Crane's
-/// group is the process: every Browser and worker in it reads the same two
-/// clocks, and a process is a superset of each group that can communicate.
+/// group is the browser: every Browser and worker of it reads the same two
+/// clocks, and it is a superset of each group that can communicate.
 /// It is estimated once, at process start (`estimateAtProcessStart`, from
 /// Performance's installHooks), and every reader on every thread after gets
 /// that value. A process that never started (a unit test without
-/// crane.Process) gets a fresh estimate per call, stored nowhere.
+/// crane.Process) gets a fresh estimate per call, stored nowhere. Pages with a
+/// process each have the estimate of their browser's process
+/// (`clock.Source.unix_epoch`, GitHub #691): each process's own differs from the
+/// next one's by what lay between its two readings, and by every step of the
+/// wall clock since, so a page could be told the time of an event in its service
+/// worker that lay before the page's own fetch of it.
 ///
 /// Before (lane flaky2), each Performance object made its own estimate from a
 /// fresh wall and monotonic reading. A thread preempted between the two reads
@@ -271,14 +276,14 @@ pub fn estimatedMonotonicTimeOfUnixEpoch() clock.Nanoseconds {
     return process_estimated_epoch.get() orelse estimateEpoch();
 }
 
-/// The estimated monotonic time of the Unix epoch on `source`: the
-/// process's one estimate for the process's clocks; for a Browser's own
+/// The estimated monotonic time of the Unix epoch on `source`: its browser's
+/// one estimate for the process's clocks; for a Browser's own
 /// clocks (a virtual clock, which keeps its wall time a fixed offset from
 /// its monotonic time) the same steps on them - exact, since nothing moves
 /// between the two readings - so its time origins are measured on the
 /// clocks its performance.now() reads.
 pub fn estimatedMonotonicTimeOfUnixEpochOn(source: clock.Source) clock.Nanoseconds {
-    if (source.isProcess()) return estimatedMonotonicTimeOfUnixEpoch();
+    if (source.isProcess()) return source.unix_epoch orelse estimatedMonotonicTimeOfUnixEpoch();
     return coarsen.coarsenTime(source.monotonicTime() - source.wallTime(), false);
 }
 
@@ -407,4 +412,20 @@ test "a time origin made from a coarse moment stands for its unsafe moment" {
     const origin = TimeOrigin.initWithOrigin(std.time.ns_per_s, 0, false);
     try testing.expectEqual(@as(clock.Nanoseconds, 0), origin.relativeFetchTime(std.time.ns_per_s));
     try testing.expectEqual(@as(clock.Nanoseconds, 125_000), origin.relativeFetchTime(std.time.ns_per_s + 1));
+}
+
+test "the pages of a browser's processes are measured from its estimate of the Unix epoch, a Browser with clocks of its own from its own" {
+    const given: clock.Source = .{ .unix_epoch = 125_000 };
+    try testing.expectEqual(@as(clock.Nanoseconds, 125_000), estimatedMonotonicTimeOfUnixEpochOn(given));
+    try testing.expectEqual(@as(clock.Nanoseconds, 125_000), TimeOrigin.initOn(given, false).estimated_epoch);
+    const Clocks = struct {
+        fn monotonicNow(_: ?*anyopaque) callconv(.c) u64 {
+            return 3 * std.time.ns_per_s;
+        }
+        fn wallNow(_: ?*anyopaque) callconv(.c) i64 {
+            return std.time.ns_per_s;
+        }
+    };
+    const own: clock.Source = .{ .monotonic_now = Clocks.monotonicNow, .wall_now = Clocks.wallNow, .unix_epoch = 125_000 };
+    try testing.expectEqual(@as(clock.Nanoseconds, 2 * std.time.ns_per_s), estimatedMonotonicTimeOfUnixEpochOn(own));
 }

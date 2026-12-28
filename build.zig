@@ -12461,6 +12461,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         devtools_mod.addImport("runtime", runtime_mod);
         devtools_mod.addImport("engine", engine_mod);
         devtools_mod.addImport("fetch", fetch_mod);
+        devtools_mod.addImport("hr_time", hr_time_mod); // the browser's estimate of the Unix epoch, for its pages' processes (GitHub #691)
         devtools_mod.addImport("infra", infra_mod);
         devtools_mod.addImport("css", css_mod); // the encoding that a style sheet names (body_text.zig)
         devtools_mod.addImport("url", url_mod); // the MCP server's validateUrl (lane mcp1)

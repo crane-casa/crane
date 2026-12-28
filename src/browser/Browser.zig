@@ -262,6 +262,11 @@ pub const BrowserConfig = struct {
     /// its window agent's script reaches its memory limit the process ends at
     /// once, with this status.
     exit_when_crashed: ?u8 = null,
+    /// HR-Time's estimated monotonic time of the Unix epoch, which every
+    /// `performance.timeOrigin` is measured from, in nanoseconds: a page's process
+    /// is given its browser's, one for all the pages and workers that can speak to
+    /// each other (GitHub #691). Null, the default: this process's own.
+    unix_epoch: ?i64 = null,
     /// Whether the Browser's realms expose the testing APIs - the TestUtils
     /// Standard's TestUtils namespace, TestUtils.gc() (GitHub #601). Off by
     /// default: the Standard's section 3 lets them be enabled only "in
@@ -653,6 +658,7 @@ pub const Browser = struct {
             error.Busy => error.ProfileInUse,
             else => err,
         };
+        scope.existing(@import("html").platform_state.PlatformState).?.unix_epoch = config.unix_epoch;
         // One that a newer Crane used may be in a form that this one does not know:
         // error.ProfileTooNew, before a store of it is opened (GitHub #1699).
         if (config.profile == null) if (config.profile_dir) |dir| try @import("profile_stores.zig").claim(allocator, dir);

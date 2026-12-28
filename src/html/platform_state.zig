@@ -31,6 +31,8 @@ pub const PlatformState = struct {
     /// (dom.layout_source; protocol 6.9 setLayoutSource): handed to the
     /// platform when it lays out, and kept until the platform has ended.
     layout_source: ?dom.layout_source.Source = null,
+    /// BrowserConfig.unix_epoch.
+    unix_epoch: ?i64 = null,
 
     pub fn init(allocator: std.mem.Allocator) PlatformState {
         return .{ .allocator = allocator };
@@ -201,6 +203,15 @@ pub fn tabOf(realm: runtime.Context) platform.TabId {
 pub fn clockOf(realm: runtime.Context) platform.BrowserClock {
     if (!realm.isWindow()) return .real;
     return browserClockOf(realm);
+}
+
+/// HR-Time's estimated monotonic time of the Unix epoch for every realm of `realm`'s
+/// Browser, a worker's too, where that was given one: a page's process is given its
+/// browser's (GitHub #691).
+pub fn unixEpochOf(realm: runtime.Context) ?i64 {
+    const scope = realm.browserScope() orelse return null;
+    const state = scope.existing(PlatformState) orelse return null;
+    return state.unix_epoch;
 }
 
 /// The clock of `realm`'s Browser, whatever kind of realm it is: for a
