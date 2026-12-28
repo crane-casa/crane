@@ -1188,6 +1188,58 @@ pub const Drawn = struct {
         return .{ .text = .same(shown), .style = style, .lines = line[0..1] };
     }
 
+    /// The same of a text whose letters may go both ways (UAX #9), in a line that begins at its right side if `is_turned`.
+    pub fn writtenBothWays(shown: []const u8, style: *const LayoutStyle, x: f64, y: f64, is_turned: bool, scratch: Allocator) Allocator.Error!Drawn {
+        var characters: std.ArrayList(bidi.Character) = .empty;
+        var places: std.ArrayList([2]usize) = .empty;
+        var turns = is_turned;
+        var at: usize = 0;
+        while (at < shown.len) {
+            const from = at;
+            const cp = text_metrics.decoded(shown, &at);
+            turns = turns or bidi.turns(cp);
+            // (A mark stays with the letter that it stands on.)
+            while (at < shown.len) {
+                var next_at = at;
+                if (!text_metrics.isZeroWidth(text_metrics.decoded(shown, &next_at))) break;
+                at = next_at;
+            }
+            try characters.append(scratch, .of(cp));
+            try places.append(scratch, .{ from, at });
+        }
+        if (!turns) return written(shown, style, x, y, scratch);
+        const levels = try scratch.alloc(bidi.Level, characters.items.len);
+        try bidi.resolve(scratch, characters.items, @intFromBool(is_turned), levels);
+        const order = try scratch.alloc(u32, levels.len);
+        bidi.reorder(levels, order);
+        const font: Font = .of(style);
+        var lines: std.ArrayList(Line) = .empty;
+        var left = x;
+        var i: usize = 0;
+        while (i < order.len) {
+            // What goes the same way is one text, whose letters join.
+            const first = order[i];
+            var last = first;
+            i += 1;
+            while (i < order.len and levels[order[i]] == levels[first] and (if (levels[first] & 1 == 0) order[i] == last + 1 else order[i] + 1 == last)) : (i += 1) last = order[i];
+            const from = places.items[@min(first, last)][0];
+            const to = places.items[@max(first, last)][1];
+            const wide = font.width(shown[from..to]);
+            try lines.append(scratch, .{
+                .first = @intCast(from),
+                .last = @intCast(to),
+                .left = left,
+                .right = left + wide,
+                .top = y - font.ascent(),
+                .height = font.ascent() + font.descent(),
+                .baseline = font.ascent(),
+                .level = levels[first],
+            });
+            left += wide;
+        }
+        return .{ .text = .same(shown), .style = style, .lines = lines.items };
+    }
+
     /// From where to where on `line` what is from `from` to `to` in the text stands.
     pub fn edgesOn(self: *const Drawn, line: *const Line, from: usize, to: usize) [2]f64 {
         const a = edgeOn(line, self.style, self.text, from);
@@ -1579,45 +1631,6 @@ pub const Cuts = struct {
         try self.ends.append(self.asked.reader.scratch, .{ .text = words, .x = if (is_turned_block) to - end - wide else from + end, .y = baseline });
     }
 };
-
-/// `text` as it is seen, from the left: the letters that run to the left are the other way round (UAX #9), in a line that begins at its right side if `is_turned`.
-pub fn seenFromLeft(text: []const u8, is_turned: bool, scratch: Allocator) Allocator.Error![]const u8 {
-    var characters: std.ArrayList(bidi.Character) = .empty;
-    var places: std.ArrayList([2]usize) = .empty;
-    var turns = is_turned;
-    var at: usize = 0;
-    while (at < text.len) {
-        const from = at;
-        const cp = text_metrics.decoded(text, &at);
-        turns = turns or bidi.turns(cp);
-        // (A mark stays behind the letter that it stands on: L3.)
-        while (at < text.len) {
-            var next = at;
-            if (!text_metrics.isZeroWidth(text_metrics.decoded(text, &next))) break;
-            at = next;
-        }
-        try characters.append(scratch, .of(cp));
-        try places.append(scratch, .{ from, at });
-    }
-    if (!turns) return text;
-    const levels = try scratch.alloc(bidi.Level, characters.items.len);
-    try bidi.resolve(scratch, characters.items, @intFromBool(is_turned), levels);
-    const order = try scratch.alloc(u32, levels.len);
-    bidi.reorder(levels, order);
-    var out: std.ArrayList(u8) = .empty;
-    for (order) |which| {
-        const own = text[places.items[which][0]..places.items[which][1]];
-        var first: usize = 0;
-        const cp = text_metrics.decoded(own, &first);
-        if (levels[which] & 1 == 0) try out.appendSlice(scratch, own) else {
-            var bytes: [4]u8 = undefined;
-            const len = std.unicode.utf8Encode(mirrored(cp), &bytes) catch 0;
-            try out.appendSlice(scratch, bytes[0..len]);
-            try out.appendSlice(scratch, own[first..]);
-        }
-    }
-    return out.items;
-}
 
 /// Whether the letters of `line` run from right to left.
 fn isTurned(line: *const Line) bool {

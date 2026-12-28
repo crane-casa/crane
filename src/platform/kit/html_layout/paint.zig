@@ -1081,7 +1081,8 @@ pub const Painter = struct {
         const place = seenFrom(space, try self.placeOf(index));
         const border = space.sidesIn(f64, self.bordersOf(index));
         const padding = space.sidesIn(f64, self.paddingsOf(index));
-        const is_turned = style.direction == .rtl;
+        // (The item says on which side of it, and the marker in which order its own letters are: `marker-side: match-self`, CSS Lists 3 3.7.)
+        const is_turned = self.tree.get(index).style.direction == .rtl;
         // "The marker box is outside the principal block box" (CSS 2 12.5.1): beside its border, in the three browsers.
         const start = if (is_turned) place.x + place.width else place.x;
         const font: text_metrics.Font = .of(style);
@@ -1090,7 +1091,7 @@ pub const Painter = struct {
         if (text.len == 0) {
             const at: Rect = .{ .x = start, .y = baseline - font.ascent(), .height = font.ascent() + font.descent() };
             // (`whole`: its baseline. APPROXIMATION: a picture is turned with the line, as the signs are.)
-            var what: platform.BoxToPaint = .{ .part = .marker, .box = at, .whole = .{ .x = start, .y = @round(baseline) }, .viewport = self.window() };
+            var what: platform.BoxToPaint = .{ .part = .marker, .box = at, .whole = .{ .x = start, .y = @round(baseline) }, .viewport = self.window(), .side = @intFromBool(is_turned) };
             if (!space.isNone()) {
                 if (space.overIsLast()) {
                     what.box.y = -at.y - at.height;
@@ -1103,7 +1104,7 @@ pub const Painter = struct {
         }
         var look: platform.TextLook = .{};
         if (reader.source.textLook) |ask_look| if (!ask_look(reader.source.context, node, &look)) return;
-        var line: page_text.Drawn = try .written(text, style, if (is_turned) start else start - font.width(text), baseline, self.scratch());
+        var line: page_text.Drawn = try .writtenBothWays(text, style, if (is_turned) start else start - font.width(text), baseline, style.direction == .rtl, self.scratch());
         return self.writeAlong(space, &line, &font, style, &look);
     }
 
@@ -1162,7 +1163,7 @@ pub const Painter = struct {
         const by: f64 = if (box.replaced == .select and !box.style.appearance_none) replaced.drop_down_start else 0;
         const x = if (is_turned) seen.x + seen.width - padding[1] - by - font.width(text) else seen.x + padding[3] + by;
         const style = box.style;
-        var line: page_text.Drawn = try .written(text, style, x, seenFrom(space, place).y + baseline, self.scratch());
+        var line: page_text.Drawn = try .writtenBothWays(text, style, x, seenFrom(space, place).y + baseline, is_turned, self.scratch());
         try self.to.add(.clip_rect, .{ .shape = .{ .rect = rectOf(inside) } });
         try self.writeAlong(space, &line, &font, style, &label.look);
         try self.to.pop();
@@ -1387,7 +1388,7 @@ pub const Painter = struct {
         look.part_count = 0;
         look.emphasis = 0;
         for (cuts.ends.items) |*end| {
-            var line: page_text.Drawn = try .written(try page_text.seenFromLeft(end.text, style.direction == .rtl, self.scratch()), style, end.x, end.y, self.scratch());
+            var line: page_text.Drawn = try .writtenBothWays(end.text, style, end.x, end.y, style.direction == .rtl, self.scratch());
             if (self.is_mask) try self.stencil(space, &line, &font, style) else try self.writeAlong(space, &line, &font, style, &look);
         }
     }

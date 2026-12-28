@@ -224,10 +224,9 @@ fn writeDate(element: *Instance, allocator: Allocator, out: *std.ArrayList(u8)) 
 }
 
 /// The symbol of a ::marker whose style is `it.style`; `inside` its box.
-pub fn marker(it: *const box_picture.Asked, element: *Instance, inside: bool) Error!void {
+pub fn marker(it: *const box_picture.Asked, inside: bool, is_rtl: bool) Error!void {
     const style = it.style;
     if (style.get(.content) == .content) return;
-    const is_rtl = style.keyword(.direction) == .rtl;
     switch (generated_text.Marker.of(style)) {
         .bullet => {
             const value = style.get(.list_style_type);
@@ -237,7 +236,6 @@ pub fn marker(it: *const box_picture.Asked, element: *Instance, inside: bool) Er
         .disclosure => {
             const value = style.get(.list_style_type);
             const is_open = value == .text and std.mem.eql(u8, value.text.bytes, "disclosure-open");
-            _ = element;
             try controls.bullet(it, if (is_open) .open else .closed, inside, is_rtl);
         },
         else => {},

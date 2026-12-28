@@ -415,7 +415,7 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
             try it.decorations(!(asked.pseudo == null and isOnCanvas(asked.source, asked.node, style)));
             if (isChosenRow(asked)) try asked.to.add(.fill_rect, .{ .rect = it.box.border, .paint = .of(.hex(if (style.flags.used_color_scheme == .dark) 0x545454 else 0xCECECE)) });
             // (One that is written, or a picture, the layout has in the box.)
-            if (is_marker) try control_paint.marker(&it, asked.node, true);
+            if (is_marker) try control_paint.marker(&it, true, style.keyword(.direction) == .rtl);
             // (Two sheets: the box's letters go on the second.)
             if (try it.throughLetters()) return 2;
         },
@@ -511,7 +511,7 @@ fn besideItem(asked: *const Asked, it: *const box_picture.Asked) Error!void {
         const content = written.content;
         const items = if (content.alternate) |alternate| content.items[0..alternate] else content.items;
         const em = try box_picture.lengths.of(asked.scratch, it.style.get(.font_size), 0) orelse 16;
-        const goes_left = it.style.keyword(.direction) == .rtl;
+        const goes_left = asked.what.side == 1;
         var x = it.box.border.x;
         for (0..items.len) |i| {
             const image = try pictureIn(asked, it, &items[items.len - 1 - i]) orelse continue;
@@ -534,10 +534,10 @@ fn besideItem(asked: *const Asked, it: *const box_picture.Asked) Error!void {
         const box = it.box.border;
         // (On the baseline, and as far from the item as in Chrome and Safari.)
         const baseline = it.box.whole.y;
-        const x = if (it.style.keyword(.direction) == .rtl) box.x + 7 else box.x - 7 - wide;
+        const x = if (asked.what.side == 1) box.x + 7 else box.x - 7 - wide;
         return image.draw(it, .of(x, baseline - high, wide, high));
     };
-    return control_paint.marker(it, asked.node, false);
+    return control_paint.marker(it, false, asked.what.side == 1);
 }
 
 /// CSS Backgrounds 3 2.11.1: "The background of the root element becomes the background of the canvas", placed by the root's box.

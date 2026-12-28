@@ -3201,7 +3201,7 @@ pub const BoxToPaint = extern struct {
     gaps: ?*const GapLines = null,
     /// Who writes the letters of a drawing, for the source has no fonts. Null: nobody sees them.
     letters: ?*const LetterWriter = null,
-    /// Of an `edge`: 0 the upper one, and on with the clock.
+    /// Of an `edge`: 0 the upper one, and on with the clock. Of a `marker`: 1 for one that stands at the right side of its item, and 0 at the left one.
     side: u8 = 0,
     /// The borders of the box are drawn apart, as its `edge`s and those of its neighbours.
     has_edges: bool = false,
