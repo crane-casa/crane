@@ -326,39 +326,15 @@ pub const NetworkScheduler = struct {
         return self.startJob(allocator, request, route, .{ .stream = client });
     }
 
-    /// Make what a request to come will need of `request`'s server (`NetworkRequest.early`): its connection, or its address. Nobody hears of it, and it does
-    /// not count as in flight; it goes on when this agent ends. Nothing is made where the site is being connected to, or has all the connections that it may.
-    pub fn startEarly(self: *NetworkScheduler, request: *const NetworkRequest) NetworkError!void {
-        const context = request.network orelse return;
+    /// Make what a request to come will need of `request`'s server (`NetworkRequest.early`), by `route`: its connection, or its address. Nobody hears of it, and
+    /// it does not count as in flight; it goes on when this agent ends. Nothing is made where the site is being connected to, or has all the connections that
+    /// it may.
+    pub fn startEarly(self: *NetworkScheduler, request: *const NetworkRequest, route: *const Route) NetworkError!void {
+        const context = route.network orelse return;
+        // The browser's process has the network of a page's.
+        if (context.channel) |far| return far.startEarly(request);
         if (!kit_curl.options.handshakes_observed) return;
-        const port = try self.ensurePort(context.allocator);
-        if (!port.takeEarly(request.early)) return;
-        const ex = self.earlyExchange(context, port, request) catch |err| {
-            _ = port.earlyOf(request.early).fetchSub(1, .monotonic);
-            return err;
-        };
-        const thread = ex.thread;
-        defer ex.release();
-        const found = network_context.connectionGroupOf(&ex.destination_buf, request.url, request.connection_key) orelse return;
-        ex.destination_len = found.len;
-        ex.network = context;
-        if (request.early == .connection and !ex.takeSlot()) return ex.releaseSlot();
-        if (traced) log.debug("{d} early {x} {t} {s}", .{ traceMs(), @intFromPtr(ex), request.early, ex.destination() });
-        thread.submit(ex.retain()) catch {
-            ex.releaseSlot();
-            ex.release();
-            return NetworkError.OutOfMemory;
-        };
-    }
-
-    /// Its end takes one from the port's count (`Exchange.destroy`).
-    fn earlyExchange(self: *NetworkScheduler, context: *NetworkContext, port: *Port, request: *const NetworkRequest) NetworkError!*Exchange {
-        const transfer = try Transfer.create(context.allocator, request, .{});
-        errdefer transfer.destroy();
-        const thread = try self.threadFor(request);
-        const ex = thread.allocator.create(Exchange) catch return NetworkError.OutOfMemory;
-        ex.* = .{ .allocator = thread.allocator, .thread = thread, .port = port.retain(), .streamed = false, .early = request.early, .transfer = transfer };
-        return ex;
+        return (try self.ensurePort(context.allocator)).startEarly(context, request, route);
     }
 
     fn startJob(
@@ -870,6 +846,39 @@ pub const Port = struct {
     /// over it by, as here). Chrome begins three at a time and has the others wait (content's PreconnectManagerImpl, kMaxInflightPreresolves), up to its pool's
     /// 256 sockets; WebKit has no number of its own. Of 43 pages of large sites one names sixteen, the others thirteen at most.
     const max_early = 20;
+
+    /// `NetworkScheduler.startEarly` for whoever has this port: an agent, or the browser's end of a page's process.
+    pub fn startEarly(self: *Port, context: *NetworkContext, request: *const NetworkRequest, route: *const Route) NetworkError!void {
+        if (!kit_curl.options.handshakes_observed) return;
+        if (!self.takeEarly(request.early)) return;
+        const ex = self.earlyExchange(context, request, route) catch |err| {
+            _ = self.earlyOf(request.early).fetchSub(1, .monotonic);
+            return err;
+        };
+        const thread = ex.far.thread;
+        defer ex.release();
+        const found = network_context.connectionGroupOf(&ex.destination_buf, request.url, request.connection_key) orelse return;
+        ex.destination_len = found.len;
+        ex.network = context;
+        if (request.early == .connection and !ex.takeSlot()) return ex.releaseSlot();
+        if (traced) log.debug("{d} early {x} {t} {s}", .{ traceMs(), @intFromPtr(ex), request.early, ex.destination() });
+        thread.submit(ex.retain()) catch {
+            ex.releaseSlot();
+            ex.release();
+            return NetworkError.OutOfMemory;
+        };
+    }
+
+    /// Its end takes one from the port's count (`Exchange.destroy`).
+    fn earlyExchange(self: *Port, context: *NetworkContext, request: *const NetworkRequest, route: *const Route) NetworkError!*Exchange {
+        const transfer = try Transfer.create(context.allocator, request, route, .{});
+        errdefer transfer.destroy();
+        const thread = context.networkThread() orelse return NetworkError.Unknown;
+        const ex = try Exchange.create(thread.allocator, .{ .thread = thread }, self, request, false);
+        ex.early = request.early;
+        ex.transfer = transfer;
+        return ex;
+    }
 
     fn takeEarly(self: *Port, kind: NetworkRequest.Early) bool {
         const count = self.earlyOf(kind);

@@ -18,6 +18,7 @@ const Rig = rig_file.Rig;
 const Heard = rig_file.Heard;
 const HoldServer = @import("netthread1_hold_server.zig").HoldServer;
 const TestServer = @import("test_server.zig").TestServer;
+const KeepAliveServer = @import("keep_alive_server.zig").KeepAliveServer;
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
 /// The page's agent takes what arrives until `reached`.
@@ -93,6 +94,41 @@ test "a page hears its response's head before the body, and the body as it arriv
     try await_("the relay to forget it", rig.relay, nothingUnderWay);
     // What came together is one message: a document's end is not a turn of its loop behind its last bytes.
     try testing.expectEqual(3, rig.browser_end.sent.load(.acquire));
+}
+
+test "a connection that a page asks for ahead is the browser's to make, once for its site, and carries its first request" {
+    if (!@import("kit_curl_share").trust.enabled) return error.SkipZigTest;
+    const server = try KeepAliveServer.start(testing.allocator, 1);
+    defer server.stop();
+    var rig: Rig = undefined;
+    try rig.init(.{});
+    defer rig.deinit();
+    var scheduler: NetworkScheduler = .init(testing.allocator);
+    defer scheduler.deinit();
+    var url_buf: [64]u8 = undefined;
+    var ahead = get(try server.url(&url_buf, "/"));
+    ahead.early = .connection;
+    // (What is no server's address is none here either, and ends nothing.)
+    var wrong = ahead;
+    wrong.url = "file:///etc/passwd";
+    try scheduler.startEarly(&wrong, &rig.route());
+    for (0..2) |_| {
+        try scheduler.startEarly(&ahead, &rig.route());
+        try await_("the connection", server, struct {
+            fn f(s: *KeepAliveServer) bool {
+                return s.accepted.load(.acquire) == 1;
+            }
+        }.f);
+    }
+    try testing.expectEqual(0, server.asked.load(.acquire));
+    try testing.expectEqual(0, scheduler.inFlight());
+    var ended: network.scheduler.StreamClient.Ended = .{ .at_ns = 0, .requests_sent = 0 };
+    var response = try rig.channel.sendAndWait(&get(ahead.url), null, &ended);
+    defer response.deinit();
+    try testing.expectEqual(200, response.status);
+    try testing.expect(response.connection_reused);
+    try testing.expectEqual(1, server.accepted.load(.acquire));
+    try testing.expectEqual(1, server.asked.load(.acquire));
 }
 
 test "a whole answer, and one that a thread waits for" {
