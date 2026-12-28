@@ -44,6 +44,8 @@ pub const Scan = struct {
     is_simple: bool = false,
     /// The changes of all rows of a small one of those. All of them are 0 between two shapes.
     field: []f32 = &.{},
+    /// How many edges begin to be left of a place in a row, and go down, but those that go up (`counted`). All of them are 0 between two rows.
+    counts: []i32 = &.{},
 
     /// A larger one goes row by row: what lies between its sides costs nothing then.
     const most_of_field = 1 << 12;
@@ -91,6 +93,13 @@ pub const Scan = struct {
 
     /// A row is cut in no more pieces than this: many edges in one pixel are seen by nobody one by one, and may not cost more than others.
     const most_cuts = 32;
+    /// More edges than that in one place are not cut at all, and more than that in a row not sorted.
+    const most_exact = 256;
+    const most_sorted = 4096;
+    /// But counted at so many places across each pixel, and at so many heights: as fine as an amount of 255 may be off by 2 for that, which nobody sees beside a row that is exact. Of those that
+    /// are more than can be sorted there are several to each place, and a quarter of the heights will do.
+    const across_pixel = 64;
+    const most_heights = 64;
     /// Edges that cross in less than so much of a row are left as they are.
     const least_piece = 1.0 / 32.0;
 
@@ -105,6 +114,7 @@ pub const Scan = struct {
         self.allocator.free(self.touched);
         self.allocator.free(self.mask);
         self.allocator.free(self.field);
+        self.allocator.free(self.counts);
         self.* = undefined;
     }
 
@@ -149,8 +159,11 @@ pub const Scan = struct {
         if (self.edges.items.len == 0) return;
         const width = self.box.width();
         const height = self.box.height();
-        try self.makeRoom(width);
-        if (self.is_simple and (width + 2) * height <= most_of_field) return self.summed(width + 2, height, sink);
+        try self.makeRoom(width + 2 + pieces_at_once);
+        if (self.is_simple) {
+            const stride = std.mem.alignForward(usize, width + 2, pieces_at_once);
+            if (stride * height <= most_of_field) return self.summed(stride, height, sink);
+        }
         self.active.clearRetainingCapacity();
         const edges = self.edges.items;
         self.begins.clearRetainingCapacity();
@@ -189,8 +202,8 @@ pub const Scan = struct {
                 if (is_straight) while (y + rows < @as(usize, @intFromFloat(end)) and begins[y + rows] == Edge.none) {
                     rows += 1;
                 };
-                try self.piece(rule, top, bottom, active);
-            } else if (active.len <= 8) try self.cut(rule, top, bottom, active) else try self.parted(rule, top, bottom, active);
+                if (active.len <= most_exact) try self.piece(rule, top, bottom, active) else try self.counted(rule, y, active);
+            } else if (active.len <= 8) try self.cut(rule, top, bottom, active) else if (active.len <= most_sorted) try self.parted(rule, top, bottom, active) else try self.counted(rule, y, active);
             self.tell(y, rows, width, sink);
             y += rows;
             // Those that end here go, and the others keep their order.
@@ -204,7 +217,10 @@ pub const Scan = struct {
         }
     }
 
-    /// A small shape that is simple: each edge once, whatever the others are, and then the sums.
+    const pieces_at_once = 4;
+    const Some = @Vector(pieces_at_once, f32);
+
+    /// A small shape that is simple: each edge once, whatever the others are, and then the sums. A row has as many cells as `stride` says, a number of whole pieces.
     fn summed(self: *Scan, stride: usize, height: usize, sink: anytype) Allocator.Error!void {
         if (self.field.len == 0) {
             self.field = try self.allocator.alloc(f32, most_of_field);
@@ -212,38 +228,70 @@ pub const Scan = struct {
         }
         const most = self.width;
         for (self.edges.items) |*edge| {
+            const way: f32 = @floatFromInt(edge.way);
+            const end = edge.at(edge.bottom);
+            // Most are nowhere beside the box, and in one pixel of a row.
+            const is_within = @min(edge.x, end) >= 0 and @max(edge.x, end) <= most;
             var y: usize = @intFromFloat(edge.top);
             var from = edge.top;
             var x = edge.x;
-            const way: f32 = @floatFromInt(edge.way);
             while (from < edge.bottom) : (y += 1) {
                 const to = @min(edge.bottom, @as(f64, @floatFromInt(y + 1)));
                 const next = edge.at(to);
-                _ = added(self.field[y * stride ..][0..stride], most, x, next, way * @as(f32, @floatCast(to - from)));
-                from = to;
-                x = next;
+                const high = way * @as(f32, @floatCast(to - from));
+                const cells = self.field[y * stride ..][0..stride];
+                defer {
+                    from = to;
+                    x = next;
+                }
+                if (is_within) {
+                    const first: usize = @intFromFloat(@min(x, next));
+                    const left: f64 = @floatFromInt(first);
+                    if (@max(x, next) <= left + 1) {
+                        const middle = high * @as(f32, @floatCast((x + next) / 2 - left));
+                        const two = cells[first..][0..2];
+                        two[0] += high - middle;
+                        two[1] += middle;
+                        continue;
+                    }
+                }
+                _ = added(cells, most, x, next, high);
             }
         }
+        const width = self.box.width();
         for (0..height) |row| {
             const cells = self.field[row * stride ..][0..stride];
-            const mask = self.mask[0 .. stride - 2];
-            var sum: f32 = 0;
-            for (cells[0..mask.len], mask) |*cell, *to| {
-                sum += cell.*;
-                cell.* = 0;
-                to.* = amountOf(sum);
+            const mask = self.mask[0..stride];
+            var sum: Some = @splat(0);
+            var any: u32 = 0;
+            var at: usize = 0;
+            while (at < stride) : (at += pieces_at_once) {
+                const none: Some = @splat(0);
+                var some: Some = cells[at..][0..pieces_at_once].*;
+                cells[at..][0..pieces_at_once].* = none;
+                // Each with the one before it, then with the two before those, and with all that came before.
+                some += @shuffle(f32, some, none, [4]i32{ -1, 0, 1, 2 });
+                some += @shuffle(f32, some, none, [4]i32{ -1, -1, 0, 1 });
+                some += sum;
+                sum = @splat(some[pieces_at_once - 1]);
+                const amounts = pixels.bytesOf(pieces_at_once, @abs(some));
+                any |= @bitCast(amounts);
+                mask[at..][0..pieces_at_once].* = amounts;
             }
-            cells[mask.len] = 0;
-            cells[mask.len + 1] = 0;
-            var first: usize = 0;
-            while (first < mask.len and mask[first] == 0) first += 1;
-            var end = mask.len;
-            while (end > first and mask[end - 1] == 0) end -= 1;
-            if (end == first) continue;
+            if (any == 0) continue;
             const y = self.box.top + @as(i32, @intCast(row));
             const left = self.box.left;
             // All that is whole is told at once, where it is worth it.
-            const whole = if (end - first < 24) first else first + (std.mem.indexOfScalar(u8, mask[first..end], 255) orelse 0);
+            if (width < 24) {
+                sink.mask(y, 1, left, mask[0..width]);
+                continue;
+            }
+            var first: usize = 0;
+            while (first < width and mask[first] == 0) first += 1;
+            var end = width;
+            while (end > first and mask[end - 1] == 0) end -= 1;
+            if (end == first) continue;
+            const whole = first + (std.mem.indexOfScalar(u8, mask[first..end], 255) orelse 0);
             var last = whole;
             while (last < end and mask[last] == 255) last += 1;
             if (last - whole < 16) {
@@ -326,6 +374,7 @@ pub const Scan = struct {
 
     /// The edges of `active`, which is a part of them, between `top` and `bottom`, some of which begin or end between the two.
     fn cut(self: *Scan, rule: dl.FillRule, top: f64, bottom: f64, active: []const u32) Allocator.Error!void {
+        if (active.len > most_exact) return self.counted(rule, @intFromFloat(top), active);
         // Nothing to cut: no line of edges in this row has to do with another.
         if (self.chained(rule, top, bottom, active)) return;
         self.cuts.clearRetainingCapacity();
@@ -349,6 +398,58 @@ pub const Scan = struct {
             const from = top + @as(f64, @floatFromInt(i)) / most_cuts;
             try self.piece(rule, from, from + 1.0 / @as(f64, most_cuts), active);
         }
+    }
+
+    /// The row `y` of so many edges that nobody sees one of them: at some heights in it, how many go which way before each place of some to a pixel. The time for it goes with how many there are,
+    /// however they lie, and that is bounded by what a page has the time to draw.
+    fn counted(self: *Scan, rule: dl.FillRule, y: usize, active: []const u32) Allocator.Error!void {
+        const width = self.box.width();
+        const places = width * across_pixel;
+        if (self.counts.len < places + 1) {
+            const more = try self.allocator.alloc(i32, places + 1);
+            @memset(more, 0);
+            self.allocator.free(self.counts);
+            self.counts = more;
+        }
+        const counts = self.counts[0 .. places + 1];
+        const cells = self.cells;
+        const heights: usize = if (active.len <= most_sorted) most_heights else most_heights / 4;
+        const each = 1 / @as(f32, @floatFromInt(across_pixel * heights));
+        for (0..heights) |i| {
+            const at = @as(f64, @floatFromInt(y)) + (@as(f64, @floatFromInt(i)) + 0.5) / @as(f64, @floatFromInt(heights));
+            var first = places;
+            var last: usize = 0;
+            for (active) |index| {
+                const edge = &self.edges.items[index];
+                if (edge.top > at or edge.bottom <= at) continue;
+                const place = @min(places, @as(usize, @intFromFloat(@max(0, @min(edge.at(at), self.width)) * across_pixel + 0.5)));
+                counts[place] += edge.way;
+                first = @min(first, place);
+                last = @max(last, place);
+            }
+            var winding: i32 = 0;
+            var was_inside = false;
+            var place = first;
+            while (place <= last) : (place += 1) {
+                if (counts[place] == 0) {
+                    // Most of them are nothing.
+                    while (place + 16 <= last and @reduce(.Or, @as(@Vector(16, i32), counts[place..][0..16].*)) == 0) place += 16;
+                    if (counts[place] == 0) continue;
+                }
+                winding += counts[place];
+                counts[place] = 0;
+                const is_inside = isInside(winding, rule);
+                if (is_inside == was_inside) continue;
+                was_inside = is_inside;
+                // From here on there is more, or less, by what is right of it in its pixel, and by all of it in the next.
+                const pixel = place / across_pixel;
+                const beside: f32 = @floatFromInt(place % across_pixel);
+                const sign: f32 = if (is_inside) each else -each;
+                cells[pixel] += sign * (across_pixel - beside);
+                cells[pixel + 1] += sign * beside;
+            }
+        }
+        self.touch(0, width);
     }
 
     /// Edges that go on from one another: a side of a shape.
@@ -633,6 +734,54 @@ fn told(polygons: []const []const P, width: i32, height: i32, rule: dl.FillRule)
 
 fn square(x0: f64, y0: f64, x1: f64, y1: f64) [4]P {
     return .{ .{ .x = x0, .y = y0 }, .{ .x = x1, .y = y0 }, .{ .x = x1, .y = y1 }, .{ .x = x0, .y = y1 } };
+}
+
+/// How much of the pixel at `x`, `y` is inside of `points`, of 255, asked at 64 by 64 places in it.
+fn asked(points: []const P, x: usize, y: usize, rule: dl.FillRule) i32 {
+    var inside: u32 = 0;
+    for (0..64) |j| {
+        const at = @as(f64, @floatFromInt(y)) + (@as(f64, @floatFromInt(j)) + 0.5) / 64;
+        // Where each edge is at that height, by the first of the places that is right of it.
+        var changes: [65]i32 = @splat(0);
+        for (points, 0..) |a, k| {
+            const b = points[(k + 1) % points.len];
+            if ((a.y <= at) == (b.y <= at)) continue;
+            const place = (a.x + (b.x - a.x) * (at - a.y) / (b.y - a.y) - @as(f64, @floatFromInt(x))) * 64;
+            changes[@intFromFloat(@ceil(std.math.clamp(place - 0.5, 0, 64)))] += if (a.y < b.y) 1 else -1;
+        }
+        var winding: i32 = 0;
+        for (changes[0..64]) |change| {
+            winding += change;
+            inside += @intFromBool(Scan.isInside(winding, rule));
+        }
+    }
+    return @intCast((inside * 255 + 2048) / 4096);
+}
+
+test "very many edges in a place are counted, and beside a row of fewer, which is exact, nobody sees it" {
+    var prng: std.Random.DefaultPrng = .init(testing.random_seed);
+    const random = prng.random();
+    // Lines from one end of the picture to the other, back and forth: from the fourth row on it has some more, and from there on they are counted. The sides of a box are around them, between pixels.
+    const few = Scan.most_exact - 10;
+    const more = 20;
+    for ([_]dl.FillRule{ .nonzero, .evenodd }) |rule| for ([_]usize{ 0, Scan.most_sorted }) |as_well| {
+        const count = few + more + as_well;
+        const points = try testing.allocator.alloc(P, count + 4);
+        defer testing.allocator.free(points);
+        for (points[0..count], 0..) |*p, i| p.* = .{ .x = 1.5 + random.float(f64) * 6, .y = if (i & 1 != 0) 9 else if (i < more) 4 else -1 };
+        points[count..][0..4].* = .{ .{ .x = 9.53, .y = -1 }, .{ .x = 9.53, .y = 7.47 }, .{ .x = 0.47, .y = 7.47 }, .{ .x = 0.47, .y = -1 } };
+        const picture = try told(&.{points}, 12, 8, rule);
+        for (0..8) |y| for (0..12) |x| {
+            const want = asked(points, x, y, rule);
+            const off = @abs(want - picture.amounts[y * 12 + x]);
+            // The sides of the box go straight down through both kinds of rows; between them is a grey of hundreds of lines in each pixel, where an exact row is cut at no more than 32 heights
+            // and one of thousands is asked at 16.
+            const is_side = y != 7 and (x == 0 or x == 9);
+            if (off <= @as(u32, if (is_side) 3 else if (as_well == 0) 8 else 40)) continue;
+            std.debug.print("{d}, {d}: {d} for {d}, {any}, {d} edges\n", .{ x, y, picture.amounts[y * 12 + x], want, rule, count });
+            return error.TestUnexpectedResult;
+        };
+    };
 }
 
 test "a box that begins and ends within pixels, and one that reaches out of the picture" {

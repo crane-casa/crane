@@ -14,6 +14,7 @@ const testing = std.testing;
 const runtime = @import("runtime");
 const protocol = @import("engine");
 const interfaces = @import("interfaces");
+const Begun = @import("begun.zig").Begun;
 
 const WindowHost = struct {
     fn createGlobalObject(r: runtime.Context, global_this: runtime.JSValue, host: ?*anyopaque) ?*runtime.Instance {
@@ -52,15 +53,11 @@ fn run(realm: runtime.Context, source: []const u8) ![]u8 {
     return protocol.evaluateClassicScriptToString(realm, .{ .utf8 = source }, "", null, testing.allocator, .{ .report = ignoreReport });
 }
 
-/// Kills the agent from a thread of its own once `after_ms` has passed - a
-/// lower bound only: the script it ends runs until it is killed, however
-/// long that takes.
-const Killer = struct {
-    fn run(agent: *protocol.Agent, after_ms: u64) void {
-        std.Io.sleep(std.testing.io, .fromMilliseconds(@intCast(after_ms)), .awake) catch {};
-        protocol.killAgent(agent);
-    }
-};
+/// Kills the agent from a thread of its own, once its script says that it runs.
+fn killWhenBegun(agent: *protocol.Agent, begun: *Begun) void {
+    begun.wait();
+    protocol.killAgent(agent);
+}
 
 test "killAgent from another thread ends a script that never returns, and no script of the agent runs again - resumeScripts included" {
     if (comptime protocol.capabilities.agent_kill == .unsupported) return error.SkipZigTest;
@@ -71,8 +68,10 @@ test "killAgent from another thread ends a script that never returns, and no scr
     defer protocol.destroyWindowRealm(tab, .global_detached);
     try expectRuns(tab, "String(1 + 1)", "2");
 
-    const killer = try std.Thread.spawn(.{}, Killer.run, .{ agent, 50 });
-    const ended = run(tab, "for (;;) {}");
+    var begun: Begun = .{};
+    try begun.define(tab);
+    const killer = try std.Thread.spawn(.{}, killWhenBegun, .{ agent, &begun });
+    const ended = run(tab, "begun(); for (;;) {}");
     killer.join();
     if (ended) |text| {
         testing.allocator.free(text);
@@ -97,10 +96,13 @@ test "killAgent ends a microtask checkpoint whose microtasks queue themselves fo
     // The chain runs in a checkpoint that never ends by itself: every
     // microtask queues the next. The script's own clean up performs it (HTML
     // "clean up after running script": the stack is empty), so the kill must
-    // come while the evaluation runs.
+    // come while the evaluation runs. The first turn is the script's own, and
+    // the second one the checkpoint's.
     try expectRuns(tab, "globalThis.turns = 0; 'ready'", "ready");
-    const killer = try std.Thread.spawn(.{}, Killer.run, .{ agent, 50 });
-    if (run(tab, "(async () => { for (;;) { turns++; await null; } })(); 'queued'")) |text| {
+    var begun: Begun = .{};
+    try begun.define(tab);
+    const killer = try std.Thread.spawn(.{}, killWhenBegun, .{ agent, &begun });
+    if (run(tab, "(async () => { for (;;) { if (++turns === 2) begun(); await null; } })(); 'queued'")) |text| {
         testing.allocator.free(text);
     } else |_| {}
     killer.join();

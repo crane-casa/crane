@@ -150,8 +150,8 @@ fn takeHeapSnapshot(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, respo
         .allocator = ctx.session.allocator,
     };
     defer capture.chunks.deinit(ctx.session.allocator);
-    ctx.session.heap_capture = &capture;
-    defer ctx.session.heap_capture = null;
+    target.heap_capture = &capture;
+    defer target.heap_capture = null;
 
     var r = try ctx.session.client.call(
         "HeapProfiler.takeHeapSnapshot",

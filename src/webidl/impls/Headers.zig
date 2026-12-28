@@ -58,8 +58,9 @@ pub const InternalState = struct {
     guard: HeaderGuard,
     /// `list` sorted and combined, which is what an iteration goes over
     /// (Fetch, "value pairs to iterate over"), as it was when its `changes`
-    /// was `sorted_at`: made once for the steps between two changes.
-    sorted_list: ?HeaderList = null,
+    /// was `sorted_at`: made once for the steps between two changes. OWNED;
+    /// few are gone over, and a pointer is a seventh of a list.
+    sorted_list: ?*HeaderList = null,
     sorted_at: u32 = 0,
     /// If true, we own the header_list and should deinit it.
     /// If false, we're wrapping another object's header_list (e.g., Response/Request)
@@ -82,7 +83,7 @@ pub const InternalState = struct {
     /// wrapper (same_object.Traced), which makes that. The owner's
     /// `cached_headers` is weak: a pair that script drops is collected.
     const Owner = struct {
-        edge: same_object.Traced,
+        edge: same_object.TracedAt(.{ .name = "owner" }) = .{},
     };
 
     /// runtime.VTable.ends_plainly: the list is a Request's or a Response's, or its own and nothing was ever in it, and nobody went over
@@ -124,9 +125,7 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
             .list = args.header_list, // the owner's own list, by reference
             .guard = args.guard,
             .owns_headers = false, // We don't own the headers - Response/Request does
-            .owner = if (engine.hasWrapper(owner)) null else .{
-                .edge = .{ .slot = .{ .name = "owner" } },
-            },
+            .owner = if (engine.hasWrapper(owner)) null else .{},
         };
         // Fails the construction when the edge could not be drawn (lane
         // traceerr1): a Headers that names its owner's list must keep it.
@@ -150,9 +149,7 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
 pub fn deinitOwn(instance: *runtime.Instance) void {
     const internal = Own.get(instance) orelse return;
     // Free cached sorted list if any (we always own this)
-    if (internal.sorted_list) |*sorted| {
-        sorted.deinit();
-    }
+    dropSorted(internal);
     // Only free header_list if we own it
     // When created via initWithHeaderList, we don't own the headers -
     // the Response/Request does and will free them in its deinit
@@ -304,12 +301,23 @@ pub fn call_set(instance: *runtime.Instance, name: runtime.ByteString, value: ru
 /// mSortedList).
 pub fn getEntriesInternal(instance: *runtime.Instance) ?[]const IterableEntry {
     const internal = Own.get(instance) orelse return null;
-    if (internal.sorted_list) |*sorted| {
+    if (internal.sorted_list) |sorted| {
         if (internal.sorted_at == internal.list.changes) return sorted.entries.items;
-        sorted.deinit();
-        internal.sorted_list = null;
+        dropSorted(internal);
     }
-    internal.sorted_list = internal.list.sortAndCombine(internal.allocator) catch return null;
+    const sorted = internal.allocator.create(HeaderList) catch return null;
+    sorted.* = internal.list.sortAndCombine(internal.allocator) catch {
+        internal.allocator.destroy(sorted);
+        return null;
+    };
+    internal.sorted_list = sorted;
     internal.sorted_at = internal.list.changes;
-    return internal.sorted_list.?.entries.items;
+    return sorted.entries.items;
+}
+
+fn dropSorted(internal: *InternalState) void {
+    const sorted = internal.sorted_list orelse return;
+    internal.sorted_list = null;
+    sorted.deinit();
+    internal.allocator.destroy(sorted);
 }

@@ -60,7 +60,7 @@ pub const ObjectStoreMetadata = struct {
     /// Index names
     index_names: std.ArrayListUnmanaged([]const u8),
 
-    fn clone(self: *const ObjectStoreMetadata, allocator: std.mem.Allocator) !ObjectStoreMetadata {
+    pub fn clone(self: *const ObjectStoreMetadata, allocator: std.mem.Allocator) !ObjectStoreMetadata {
         const name = try allocator.dupe(u8, self.name);
         errdefer allocator.free(name);
         const path = if (self.key_path) |value| try allocator.dupe(u8, value) else null;
@@ -79,7 +79,7 @@ pub const ObjectStoreMetadata = struct {
         return .{ .name = name, .key_path = path, .compound_key_path = compound, .auto_increment = self.auto_increment, .key_generator = self.key_generator, .index_names = names, .record_data = data };
     }
 
-    fn deinit(self: *ObjectStoreMetadata, allocator: std.mem.Allocator) void {
+    pub fn deinit(self: *ObjectStoreMetadata, allocator: std.mem.Allocator) void {
         if (self.compound_key_path) |paths| key_path_mod.freePathList(allocator, paths);
         self.record_data.release();
         allocator.free(self.name);
@@ -385,8 +385,10 @@ pub const IDBDatabase = struct {
     }
 
     /// Release a heap-allocated wrapper's owner lease. The final transaction
-    /// releases the allocation if the wrapper was collected first.
+    /// releases the allocation if the wrapper was collected first. It has one
+    /// owner: who has `retain`ed it lets go with `deinit`.
     pub fn releaseHeapOwnership(self: *Self) void {
+        invariant.assert(!self.destroy_on_release, @src());
         self.destroy_on_release = true;
         self.deinit();
     }

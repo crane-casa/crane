@@ -10,6 +10,8 @@
 // build that collects at one in <n> of them by itself, the young generation or everything: it is for the web tests (docs/wpt.md), and each crash
 // that it finds is one a page can meet. In every other build nothing here is compiled, and each name below is V8's own.
 //
+// young_objects.zig makes most wrappers itself, in the room that the young generation has left: v8_Isolate_Place is its place.
+//
 // Each call of V8's below may allocate. Its first argument goes through `collects` (v8_wrapper.cpp, at its end), so the collection comes where the
 // call begins, with what the function has by then in its handles. The other arguments are read after it: what is had by a handle that keeps
 // nothing is read in a line before the call, or there is a fault here that no other build has.

@@ -154,7 +154,8 @@
 //! where null is one that the call does not give (GitHub #928).
 //!
 //! A CONSTRUCTOR is answered so too when its interface is in `plain_constructors`, with no function of the impl's own: the
-//! binding calls the generated `call_constructor` outside its bracket, for a call that gives it strings for strings, integers
+//! binding calls the generated `call_constructor` outside its bracket, for a call that gives it strings for strings, plain arrays of them
+//! for a sequence of what may be one, integers
 //! for numbers and options objects that are plain data - or nothing. An interface is in the list when its steps make the
 //! object, write it, and do nothing else: they run no script, wrap nothing - not `this` either -, keep no value of the
 //! engine's, and one that fails has left nothing. (The generic callback runs them again then, and throws.) One that has a
@@ -500,6 +501,10 @@ pub const plain_constructors = [_][]const u8{
     // Events with options: the ones with a type alone have a `direct_constructor`.
       "UIEvent",   "FocusEvent",  "MouseEvent",       "WheelEvent",    "PointerEvent",
     "KeyboardEvent",   "InputEvent",                "CompositionEvent",     "ProgressEvent",
+    // Of plain texts.
+    "Blob",
+    // Of a text, or of nothing.
+                 "Response",
 };
 
 /// The interfaces whose objects have no state (engines/v8 stateless_objects.zig, GitHub #1013): the constructor steps are to

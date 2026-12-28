@@ -47,7 +47,7 @@ test "LibcurlBackend - GET request" {
         .timeout_ms = 5000,
     };
 
-    var response = try backend.getBackend().send(allocator, &request);
+    var response = try backend.getBackend().send(allocator, &request, &.{});
     defer response.deinit();
 
     try testing.expectEqual(@as(u16, 200), response.status);
@@ -86,7 +86,7 @@ test "LibcurlBackend - HEAD reads no body, even when Content-Length announces on
         .timeout_ms = 5000,
     };
 
-    var response = try backend.getBackend().send(allocator, &request);
+    var response = try backend.getBackend().send(allocator, &request, &.{});
     defer response.deinit();
 
     try testing.expectEqual(@as(u16, 200), response.status);
@@ -121,7 +121,7 @@ test "LibcurlBackend - POST request with body" {
         .timeout_ms = 5000,
     };
 
-    var response = try backend.getBackend().send(allocator, &request);
+    var response = try backend.getBackend().send(allocator, &request, &.{});
     defer response.deinit();
 
     try testing.expectEqual(@as(u16, 200), response.status);
@@ -157,7 +157,7 @@ test "LibcurlBackend - PUT request" {
         .timeout_ms = 5000,
     };
 
-    var response = try backend.getBackend().send(allocator, &request);
+    var response = try backend.getBackend().send(allocator, &request, &.{});
     defer response.deinit();
 
     try testing.expectEqual(@as(u16, 200), response.status);
@@ -188,7 +188,7 @@ test "LibcurlBackend - DELETE request" {
         .timeout_ms = 5000,
     };
 
-    var response = try backend.getBackend().send(allocator, &request);
+    var response = try backend.getBackend().send(allocator, &request, &.{});
     defer response.deinit();
 
     try testing.expectEqual(@as(u16, 200), response.status);
@@ -228,7 +228,7 @@ test "LibcurlBackend - various status codes" {
             .follow_redirects = false, // Don't follow redirects for 301
         };
 
-        var response = try backend.getBackend().send(allocator, &request);
+        var response = try backend.getBackend().send(allocator, &request, &.{});
         defer response.deinit();
 
         try testing.expectEqual(expected_status, response.status);
@@ -267,7 +267,7 @@ test "LibcurlBackend - custom headers are sent" {
         .timeout_ms = 5000,
     };
 
-    var response = try backend.getBackend().send(allocator, &request);
+    var response = try backend.getBackend().send(allocator, &request, &.{});
     defer response.deinit();
 
     try testing.expectEqual(@as(u16, 200), response.status);
@@ -298,7 +298,7 @@ test "LibcurlBackend - response headers are captured" {
         .timeout_ms = 5000,
     };
 
-    var response = try backend.getBackend().send(allocator, &request);
+    var response = try backend.getBackend().send(allocator, &request, &.{});
     defer response.deinit();
 
     try testing.expectEqual(@as(u16, 200), response.status);
@@ -346,7 +346,7 @@ test "LibcurlBackend - request timeout" {
         .timeout_ms = 1000, // 1 second timeout
     };
 
-    const result = backend.getBackend().send(allocator, &request);
+    const result = backend.getBackend().send(allocator, &request, &.{});
     try testing.expectError(NetworkError.RequestTimeout, result);
 }
 
@@ -371,7 +371,7 @@ test "LibcurlBackend - DNS resolution failure" {
         .timeout_ms = 5000,
     };
 
-    const result = backend.getBackend().send(allocator, &request);
+    const result = backend.getBackend().send(allocator, &request, &.{});
     // Should fail with DNS resolution error
     try testing.expectError(NetworkError.DnsResolutionFailed, result);
 }
@@ -437,7 +437,7 @@ test "LibcurlBackend - connection refused" {
         .connect_timeout_ms = 10000,
     };
 
-    const result = backend.getBackend().send(allocator, &request);
+    const result = backend.getBackend().send(allocator, &request, &.{});
     // Should fail with connection error
     try testing.expectError(NetworkError.ConnectionRefused, result);
 }
@@ -471,7 +471,7 @@ test "LibcurlBackend - binary response body" {
         .timeout_ms = 5000,
     };
 
-    var response = try backend.getBackend().send(allocator, &request);
+    var response = try backend.getBackend().send(allocator, &request, &.{});
     defer response.deinit();
 
     try testing.expectEqual(@as(u16, 200), response.status);
@@ -504,7 +504,7 @@ test "LibcurlBackend - empty response body" {
         .timeout_ms = 5000,
     };
 
-    var response = try backend.getBackend().send(allocator, &request);
+    var response = try backend.getBackend().send(allocator, &request, &.{});
     defer response.deinit();
 
     try testing.expectEqual(@as(u16, 204), response.status);
@@ -542,7 +542,7 @@ test "LibcurlBackend - multiple sequential requests" {
             .timeout_ms = 5000,
         };
 
-        var response = try backend.getBackend().send(allocator, &request);
+        var response = try backend.getBackend().send(allocator, &request, &.{});
         defer response.deinit();
 
         try testing.expectEqual(@as(u16, 200), response.status);
@@ -578,7 +578,7 @@ test "ConnectionPool - basic request" {
         .timeout_ms = 5000,
     };
 
-    var response = try pool.send(allocator, &request);
+    var response = try pool.send(allocator, &request, &.{});
     defer response.deinit();
 
     try testing.expectEqual(@as(u16, 200), response.status);
@@ -613,7 +613,7 @@ test "ConnectionPool - multiple requests" {
     // Make multiple requests through the pool
     var i: usize = 0;
     while (i < 3) : (i += 1) {
-        var response = try pool.send(allocator, &request);
+        var response = try pool.send(allocator, &request, &.{});
         defer response.deinit();
         try testing.expectEqual(@as(u16, 200), response.status);
     }

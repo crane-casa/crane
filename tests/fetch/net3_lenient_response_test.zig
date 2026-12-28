@@ -41,7 +41,7 @@ fn fetchRaw(raw: []const u8) !NetworkResponse {
     const request = get(try server.url(&url_buf, "/net3"));
     const backend = try network.LibcurlBackend.init(testing.allocator);
     defer backend.deinit();
-    return backend.getBackend().send(testing.allocator, &request);
+    return backend.getBackend().send(testing.allocator, &request, &.{});
 }
 
 fn header(response: *const NetworkResponse, name: []const u8) ?[]const u8 {

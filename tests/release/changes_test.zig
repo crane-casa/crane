@@ -313,6 +313,45 @@ test "the previous nightly is the newest earlier nightly tag" {
     try testing.expect(changes.previousNightly(&tags, "nightly-2026-12-11") == null);
 }
 
+test "a nightly's changes begin at a release that came out after the nightly before it" {
+    const published = [_]changes.Published{
+        .{ .tag = "libcrane-v9.8.0", .at = 210 },
+        .{ .tag = "v9.8.0", .at = 200 },
+        .{ .tag = "deps-v9.8.0", .at = 190 },
+        .{ .tag = "libcrane-nightly-2026-12-28", .at = 110 },
+        .{ .tag = "nightly-2026-12-28", .at = 100 },
+        .{ .tag = "v9.7.0", .at = 50 },
+        .{ .tag = "nightly-2026-12-27", .at = 40 },
+    };
+    try testing.expectEqualStrings("v9.8.0", changes.releaseSince(&published, "nightly-2026-12-28") orelse "none");
+    // The night after: the nightly before it is newer than the release.
+    const later = [_]changes.Published{.{ .tag = "nightly-2026-12-29", .at = 300 }} ++ published;
+    try testing.expect(changes.releaseSince(&later, "nightly-2026-12-29") == null);
+    // The newest version of two, and no pre-release.
+    const two = [_]changes.Published{ .{ .tag = "v9.8.1-rc.1", .at = 230 }, .{ .tag = "v9.7.1", .at = 220 } } ++ published;
+    try testing.expectEqualStrings("v9.8.0", changes.releaseSince(&two, "nightly-2026-12-28") orelse "none");
+    // Nothing is known of a nightly that the list does not have.
+    try testing.expect(changes.releaseSince(&published, "nightly-2026-12-26") == null);
+}
+
+test "a section that begins at a release says where the changes before it are" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var facts = try sampleFacts(a);
+    facts.nightly_before = "nightly-2026-12-12";
+    facts.prev_tag = "v9.8.0";
+    const text = try changes.section(a, "crane-casa/crane", facts);
+    try testing.expectEqualStrings(
+        \\## Changes since v9.8.0
+        \\
+        \\v9.8.0 came out after nightly-2026-12-12: [its notes](https://github.com/crane-casa/crane/releases/tag/v9.8.0) say what is new up to there.
+        \\
+        \\### Other changes
+        \\
+    , text[0 .. (std.mem.indexOf(u8, text, "### Other changes\n") orelse 0) + "### Other changes\n".len]);
+}
+
 /// The window's git log, in `changes.log_format`: sha, subject, body.
 const window_log = "a1\x1fMerge lane/conc1 e73d8438a (Fixes #208): the default renderer limit is Chrome's figure, so a default context's tabs load side by side in a Profile\x1fFixes #208\n\x1e" ++
     "a2\x1fMerge lane/drain1 2bcb48a00 (Fixes #411, Refs #409): twelve element types keep their state inside the State\x1fCloses #411\nFixes #409\n\x1e" ++

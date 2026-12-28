@@ -120,6 +120,11 @@ fn simulatePressureNotification(session: *Session, arena: std.mem.Allocator, com
     const server: *Server = @ptrCast(@alignCast(session.server));
     for (server.contexts.items) |context| {
         if (context.disposed) continue;
+        if (context.side.remote != null) {
+            // The browser context's Profile tells its pages, as it does of the system's memory.
+            if (context.group() == context) if (context.profile) |profile| profile.simulatePressure(levels[level]);
+            continue;
+        }
         _ = context.host.post(@ptrCast(@constCast(&levels[level])), notify, dropNothing);
     }
     // 3.

@@ -683,9 +683,17 @@ fn fireMessage(manager: *Manager, realm: runtime.Context, global_scope: *runtime
     // 6.2.1. source: a service worker's own global posted it - the
     // ServiceWorker object of its worker here; a client - a new WindowClient
     // or Client representing it.
+    // The environment keeps the first (`RealmEnvironment.keep`); the second is
+    // held until the event has it.
+    var client_hold: ?engine.Owned = null;
+    defer if (client_hold) |hold| hold.release();
     const source = switch (message.source) {
         .service_worker => |info| try environment.workerObject(info),
-        .client => |*info| try environment.clientObject(info),
+        .client => |*info| client: {
+            const made = try environment.clientObject(info);
+            client_hold = made.hold;
+            break :client made.instance;
+        },
     };
     // 6.2.3. destination: the worker's global.
     // 6.2.4. StructuredDeserializeWithTransfer, its transferred ports
