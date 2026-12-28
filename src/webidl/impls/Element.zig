@@ -1493,7 +1493,7 @@ fn clientLength(instance: *runtime.Instance, node: *const dom.NodeBase, comptime
         if (length == .x or length == .y or !isNextToDocument(node)) return 0;
         return lengthOfWindow(instance, node, if (length == .width) .width else .height, .client);
     };
-    return roundedLength(@field(size.client, @tagName(length)) / dom.zoom.used(instance));
+    return @import("html").layout_reads.wholePx(@field(size.client, @tagName(length)));
 }
 
 /// A length of the element's scrolling area, the renderer's; 0 with no box.
@@ -1502,7 +1502,7 @@ fn scrollLength(instance: *runtime.Instance, node: *const dom.NodeBase, comptime
         if (!isNextToDocument(node)) return 0;
         return lengthOfWindow(instance, node, if (length == .width) .width else .height, .scroll);
     };
-    return roundedLength(@field(box, "scroll_" ++ @tagName(length)) / dom.zoom.used(instance));
+    return @import("html").layout_reads.wholePx(@field(box, "scroll_" ++ @tagName(length)) / dom.zoom.usedOf(instance, node));
 }
 
 /// What an element without a box says where it stands for the window: the root element, or in quirks
@@ -1555,11 +1555,6 @@ pub fn direct_clientWidth(element: *const dom.NodeBase) error{AskGeneric}!i32 {
 
 pub fn direct_clientHeight(element: *const dom.NodeBase) error{AskGeneric}!i32 {
     return clientLength(try measured(element), element, .height);
-}
-
-fn roundedLength(value: f64) i32 {
-    if (!std.math.isFinite(value)) return 0;
-    return @intFromFloat(std.math.clamp(@round(value), @as(f64, std.math.minInt(i32)), @as(f64, std.math.maxInt(i32))));
 }
 
 /// CSSOM View 7 currentCSSZoom: "the effective zoom of the element, or 1.0 if the element isn't being rendered".

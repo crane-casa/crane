@@ -212,6 +212,16 @@ pub fn firstOnPage(tree: *const Tree, index: Index) Rect {
 /// answers for offset width and height - the border box's - and its client
 /// box, with nothing else `metrics` reads.
 pub fn sizes(tree: *const Tree, frame: Frame, index: Index) platform.BoxSize {
+    // (A script asks for them in loops, and nearly no page has a space that lies otherwise than the page does.)
+    if (tree.has_turned) return turnedSizes(tree, frame, index);
+    const box = tree.get(index);
+    return .{
+        .offset = .{ .width = box.width, .height = box.height },
+        .client = if (standsForWindow(tree, frame, index)) .{ .width = frame.viewport.width, .height = frame.viewport.height } else ownClientBox(tree, index),
+    };
+}
+
+noinline fn turnedSizes(tree: *const Tree, frame: Frame, index: Index) platform.BoxSize {
     const box = tree.get(index);
     const size: platform.Size = .{ .width = box.width, .height = box.height };
     const space = tree.spaceOf(index);
@@ -414,9 +424,14 @@ fn standsForWindow(tree: *const Tree, frame: Frame, index: Index) callconv(hot) 
 /// That of a fieldset that scrolls begins below its legend, which is no part of what it scrolls (`paddingTop`; Firefox 162 and Safari 27.3. In Chrome 160 it begins at the
 /// border and is as much too high: with less than that to scroll, `scrollHeight` is less than `clientHeight`).
 fn clientBox(tree: *const Tree, index: Index) callconv(hot) Rect {
+    if (tree.has_turned) if (framedClientBox(tree, index)) |own| return own;
+    return ownClientBox(tree, index);
+}
+
+/// The same of a box that has its border itself.
+fn ownClientBox(tree: *const Tree, index: Index) callconv(hot) Rect {
     const box = tree.get(index);
     if (isInline(box)) return .{};
-    if (tree.has_turned) if (framedClientBox(tree, index)) |own| return own;
     const size = tree.sizeOf(index);
     const border = box.edges();
     if (box.replaced == .text_input) return fieldClientBox(box, border);

@@ -231,7 +231,7 @@ pub const Fixture = struct {
     pub fn expectWhole(self: *Fixture) !void {
         const laid_out = self.layout.ensure(TestTree.document) orelse return error.NoLayout;
         try self.expectStylesHeld();
-        if (laid_out.heldBack(self.tree.source(), TestTree.document)) |node| {
+        if (laid_out.heldBack(&self.tree.source(), TestTree.document)) |node| {
             self.dump(TestTree.document.id, 0);
             std.debug.print("after: {s}\nboxes of what node {d} has are kept, and its next change would not be told\n", .{ self.log.items, node.id });
             return error.TestUnexpectedResult;
@@ -1766,9 +1766,10 @@ test "the box generator keeps no map entry for a node it reads where it makes no
         // The body's level generated again meets x where it is now.
         var scratch = std.heap.ArenaAllocator.init(testing.allocator);
         defer scratch.deinit();
+        const src = f.tree.source();
         var builder: root.box_tree.Builder = .{
             .allocator = testing.allocator,
-            .reader = .{ .source = f.tree.source(), .scratch = scratch.allocator() },
+            .reader = .{ .source = &src, .scratch = scratch.allocator() },
             .tree = tree,
         };
         const body_box = tree.of(.{ .id = body }).?;
@@ -1792,9 +1793,10 @@ test "the box generator keeps no map entry for a node it reads where it makes no
     try f.tree.insertBefore(body, text, 0);
     var scratch = std.heap.ArenaAllocator.init(testing.allocator);
     defer scratch.deinit();
+    const src = f.tree.source();
     var builder: root.box_tree.Builder = .{
         .allocator = testing.allocator,
-        .reader = .{ .source = f.tree.source(), .scratch = scratch.allocator() },
+        .reader = .{ .source = &src, .scratch = scratch.allocator() },
         .tree = tree,
     };
     const body_box = tree.of(.{ .id = body }).?;

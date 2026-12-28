@@ -33,6 +33,7 @@ const focus = @import("focus.zig");
 const field_caret = @import("field_caret.zig");
 const navigator_reports = @import("navigator/reported.zig");
 const host_overrides = @import("html_core").window.host_overrides;
+const hot = @import("invariant").hot;
 
 pub const Rect = platform.Rect;
 pub const BoxMetrics = platform.BoxMetrics;
@@ -278,14 +279,64 @@ pub fn boxSize(element: *runtime.Instance) ?platform.BoxSize {
     return boxSizeOf(element, dom.instance_bridge.getNodeBase(element) orelse return null);
 }
 
-/// `boxSize` for who has `element`'s node already (`layoutBoxOf`).
+/// A length in px as a `long`: the nearest, as Blink's HTMLElement::offset* round their LayoutUnit (Element::OffsetLeft and siblings call
+/// AdjustForAbsoluteZoom::AdjustLayoutUnit then Round). Of two that are as near the one that is farther from 0; the last one there is where it goes past that, and 0 for what is no length.
+///
+/// (Not `@round`, a call of some hundred instructions where the processor is any x86-64, which is a tenth of what a read of `offsetWidth` takes.)
+pub fn wholePx(value: f64) callconv(hot) i32 {
+    // (What is no number is less than none.)
+    if (!(@abs(value) < 1 << 31)) return farPx(value);
+    const whole: i64 = @intFromFloat(value);
+    const rest = value - @as(f64, @floatFromInt(whole));
+    return std.math.lossyCast(i32, whole + @intFromBool(rest >= 0.5) - @intFromBool(rest <= -0.5));
+}
+
+noinline fn farPx(value: f64) i32 {
+    if (!std.math.isFinite(value)) return 0;
+    return if (value < 0) std.math.minInt(i32) else std.math.maxInt(i32);
+}
+
+test "a length in whole px is the nearest one" {
+    const slow = struct {
+        fn of(value: f64) i32 {
+            if (!std.math.isFinite(value)) return 0;
+            return @intFromFloat(std.math.clamp(@round(value), @as(f64, std.math.minInt(i32)), @as(f64, std.math.maxInt(i32))));
+        }
+    };
+    const least: f64 = std.math.minInt(i32);
+    const most: f64 = std.math.maxInt(i32);
+    for ([_]f64{ 0, 0.5, 0.49999999999999994, 1.5, 2.5, 7.999, most, most + 0.5, most + 0.4, most + 1, least, least - 0.5, least - 1, 1e300, std.math.inf(f64), std.math.nan(f64), std.math.floatTrueMin(f64) }) |size| {
+        for ([_]f64{ size, -size }) |value| try std.testing.expectEqual(slow.of(value), wholePx(value));
+    }
+    var prng: std.Random.DefaultPrng = .init(std.testing.random_seed);
+    const random = prng.random();
+    for (0..100_000) |i| {
+        const value: f64 = if (i & 1 == 0) @bitCast(random.int(u64)) else @as(f64, @floatFromInt(random.int(i33))) / @as(f64, if (i & 2 == 0) 2 else 64);
+        errdefer std.debug.print("{d}\n", .{value});
+        try std.testing.expectEqual(slow.of(value), wholePx(value));
+    }
+}
+
+/// `boxSize` for who has `element`'s node already (`layoutBoxOf`), in px of the element's own: a `zoom` has one of these as several of the page (dom.zoom).
 pub fn boxSizeOf(element: *runtime.Instance, node: *const dom.NodeBase) ?platform.BoxSize {
     if (platform.capabilities.layout == .unsupported) {
         return null;
     } else {
         const browser, const document = laidOutNode(node, .size) orelse return null;
-        return platform.boxSize(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
+        const size = platform.boxSize(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
+        // (Scripts ask for boxes in loops, and nearly no page has a zoom.)
+        if (dom.node_base.ofState(document.state).documentBitsConst().zoom_laid_out) return ownPx(element, node, size orelse return null);
+        return size;
     }
+}
+
+noinline fn ownPx(element: *runtime.Instance, node: *const dom.NodeBase, size: platform.BoxSize) platform.BoxSize {
+    const zoom = dom.zoom.usedOf(element, node);
+    const client = size.client;
+    return .{
+        .offset = .{ .width = size.offset.width / zoom, .height = size.offset.height / zoom },
+        .client = .{ .x = client.x / zoom, .y = client.y / zoom, .width = client.width / zoom, .height = client.height / zoom },
+    };
 }
 
 /// The element's content box, in its padding box, and its border box's size -

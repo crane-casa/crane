@@ -518,6 +518,8 @@ pub const NodeBase = extern struct {
         /// (dom.style.engine `observeFrame`), as the last update found it: a change of the document's styles is then looked at for it. Not
         /// carried on adopt either.
         frame_animations_heard: bool = false,
+        /// Whether the document's layout read a style with a `zoom` in it or around it (dom.zoom `used`): until it has, a box's own px are those of the page.
+        zoom_laid_out: bool = false,
         /// Whether a static list counts on a tree of the document to keep its nodes (node_holds.TreeLists, which sets the two and
         /// clears them): while none does, an element that leaves its tree is no list's to hold first. Not a fact of the nodes, so not
         /// carried on adopt: the lists hold each of their nodes first (dom.mutation carryDocumentBits).
@@ -538,7 +540,7 @@ pub const NodeBase = extern struct {
         /// ... and whether an outermost svg element did, which gets a `load` with the document's (dom.svg_load_event).
         svg_seen: bool = false,
 
-        _unused: u10 = 0,
+        _unused: u9 = 0,
 
         /// The generic steps' eight facts, as one number (dom.node_steps' `Facts`).
         pub const StepFacts = u8;

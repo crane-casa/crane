@@ -64,6 +64,7 @@ const platform = @import("platform");
 const source_mod = @import("source.zig");
 const replaced_mod = @import("replaced.zig");
 const text_metrics = @import("text_metrics.zig");
+const inline_layout = @import("inline.zig");
 const gaps_mod = @import("gaps.zig");
 const ruby = @import("ruby.zig");
 const first_letter = @import("first_letter.zig");
@@ -1359,6 +1360,18 @@ pub const Tree = struct {
         return &self.boxes.items[index];
     }
 
+    /// The font of what is written in box `index`. (A list with fonts of the page's own is asked each time.)
+    pub fn fontOf(self: *const Tree, index: Index) callconv(hot) text_metrics.Font {
+        const shared: *const StyleStore.Shared = .around(self.get(index).style);
+        return if (shared.style.fonts == null) shared.font else .of(&shared.style);
+    }
+
+    /// `inline.metricsOf` box `index`, in that font.
+    pub fn metricsOf(self: *const Tree, index: Index) callconv(hot) inline_layout.Metrics {
+        const shared: *const StyleStore.Shared = .around(self.get(index).style);
+        return if (shared.style.fonts == null) shared.metrics else inline_layout.metricsOf(&shared.style, .of(&shared.style));
+    }
+
     /// What is known of item `index`; null for one that no container asked yet, and
     /// for any other box. (In a tree that is not to be changed too: it is a
     /// memory, no part of the layout.)
@@ -2497,8 +2510,12 @@ pub const Tree = struct {
     /// `PropagateWritingModeAndDirectionFromBody`) and Firefox (nsIFrame `PropagateWritingModeToSelfAndAncestors`) take both from it.
     pub fn principal(self: *const Tree) Flow {
         if (self.lines_of.node == 0) return self.lines_of.root;
-        const body = self.of(.{ .id = self.lines_of.node }) orelse return self.lines_of.root;
-        return if (self.get(self.root).style.contained or self.get(body).style.contained) self.lines_of.root else self.lines_of.body;
+        return self.principalBy(self.of(.{ .id = self.lines_of.node }) orelse none);
+    }
+
+    /// The same for who has the box of that body.
+    pub fn principalBy(self: *const Tree, body: Index) Flow {
+        return if (body == none or self.get(self.root).style.contained or self.get(body).style.contained) self.lines_of.root else self.lines_of.body;
     }
 
     /// The turned box in box `index`, that holds all that is in it; none where its lines run as those around it.
@@ -2704,9 +2721,22 @@ pub const LevelIterator = struct {
 pub const StyleStore = struct {
     set: std.ArrayHashMapUnmanaged(*Shared, void, Context, true) = .empty,
 
+    /// The style of every box is in one (`Tree.fontOf`).
     pub const Shared = struct {
         style: LayoutStyle,
-        refs: u32,
+        refs: u32 = 1,
+        /// The font of what is written in it, and how far a box of it goes from its baseline: a line asks for both of each box that is on it. (Not where a font is the page's own: `Tree.fontOf`.)
+        font: text_metrics.Font,
+        metrics: inline_layout.Metrics,
+
+        pub fn of(style: *const LayoutStyle) Shared {
+            const font: text_metrics.Font = .of(style);
+            return .{ .style = style.*, .font = font, .metrics = inline_layout.metricsOf(style, font) };
+        }
+
+        fn around(style: *const LayoutStyle) callconv(hot) *const Shared {
+            return @alignCast(@fieldParentPtr("style", style));
+        }
     };
 
     const Context = struct {
@@ -2750,7 +2780,7 @@ pub const StyleStore = struct {
         }
         errdefer self.set.swapRemoveAt(entry.index);
         const shared = try allocator.create(Shared);
-        shared.* = .{ .style = value.*, .refs = 1 };
+        shared.* = .of(value);
         // Its own: the source's are the next style's (LayoutStyle.steps, `grid`).
         shared.style.step_count = 0;
         shared.style.picture_count = 0;
@@ -4515,6 +4545,7 @@ pub fn textOf(tree: *const Tree, reader: source_mod.Reader, index: Index) []cons
         // (A text that is another one since is made again with its boxes: incremental.zig `recheckGeneratedText`.)
         text = text[@min(first, text.len)..@min(last, text.len)];
     }
+    if (tree.text_cuts.count() == 0) return text;
     const cut = tree.text_cuts.getPtr(index) orelse return text;
     return text[@min(cut.from, text.len)..@min(cut.to, text.len)];
 }
@@ -4534,6 +4565,7 @@ pub fn shownIn(tree: *const Tree, reader: source_mod.Reader, index: Index, style
         const first, const last = betweenPictures(tree, around, index);
         text = text.part(first, last);
     }
+    if (tree.text_cuts.count() == 0) return text;
     const cut = tree.text_cuts.getPtr(index) orelse return text;
     return text.part(cut.from, cut.to);
 }

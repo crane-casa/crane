@@ -450,6 +450,15 @@ pub const Font = struct {
         return self.widthOf(text, true);
     }
 
+    /// `width` of a space: each text of a page with one asks for that.
+    pub fn spaceWidth(self: Font) callconv(hot) f64 {
+        if (self.face.page) |page| if (page.has_words) return self.width(" ");
+        const own = unitsOf(self.face, ' ');
+        if (own == 0) return 0;
+        const all = @as(f64, @floatFromInt(own)) * self.size / units_per_em;
+        return all + self.letter_spacing + self.word_spacing;
+    }
+
     /// The width of `text` where a space is no letter of a pair: Blink measures
     /// the options of a drop-down select word by word (CachingWordShaper), and
     /// no other text of a layout.
@@ -553,15 +562,17 @@ pub const Reading = struct {
         // (What has no width of its own is no letter.)
         if (own == 0) return if (joining.isJoining(self.before)) self.parts(face, cp);
         self.units += @as(i64, own) + face.kerning.between(self.before, cp);
-        if (joining.isJoining(cp)) {
-            self.units += face.joined(self.is_joined, self.before, cp);
-            self.is_joined = joining.joins(self.before, cp);
-        }
         if (self.autospace.any()) self.gaps += @intFromBool(self.autospace.isBetween(self.before, cp));
         // (None that may be joined: CSS Text 3 7.2.1, who "cannot expand text from a cursive script without breaking its cursive connections" applies no spacing "between any pair" of its letters. Chrome 160 and Firefox 162 the same; Safari 27 parts them.)
-        self.letters += @intFromBool(!joining.isJoining(cp));
+        if (joining.isJoining(cp)) self.join(face, cp) else self.letters += 1;
         self.spaces += @intFromBool(cp == ' ' or cp == 0xA0);
         self.before = cp;
+    }
+
+    /// `cp` is a letter of Arabic, which may be joined to the one before it.
+    noinline fn join(self: *Reading, face: *const Face, cp: u21) void {
+        self.units += face.joined(self.is_joined, self.before, cp);
+        self.is_joined = joining.joins(self.before, cp);
     }
 
     /// `cp`, which has no width, is behind a letter of Arabic: a joiner has that joined, and a non-joiner has it not joined to what comes.
