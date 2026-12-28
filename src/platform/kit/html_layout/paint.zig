@@ -1112,7 +1112,6 @@ pub const Painter = struct {
     fn cutOut(self: *Painter, index: Index, opened: u32) Error!void {
         if (opened == 0) return;
         const tree = self.tree;
-        const asked: page_text.Asked = .{ .tree = tree, .frame = self.frame, .reader = self.reader };
         // (The lines are cut off once more when they are written themselves.)
         const kept = self.cuts;
         self.cuts = .{ .asked = kept.asked };
@@ -1123,8 +1122,7 @@ pub const Painter = struct {
             const box = tree.get(at);
             if (box.kind == .text and box.style.visibility == .visible) {
                 const font: text_metrics.Font = .of(box.style);
-                var text: page_text.Drawn = try .of(asked, at);
-                try self.cutText(at, &text);
+                var text = try self.drawnText(at);
                 try self.stencil(self.tree.spaceOf(at), &text, &font, box.style);
             }
             if (box.first_child != box_tree.none) {
@@ -1548,10 +1546,7 @@ pub const Painter = struct {
     // Its letters.
 
     fn letters(self: *Painter, index: Index) Error!void {
-        const asked: page_text.Asked = .{ .tree = self.tree, .frame = self.frame, .reader = self.reader };
-        var text: page_text.Drawn = try .of(asked, index);
-        try self.cutText(index, &text);
-        // (Behind that, which asks for the look of the block.)
+        var text = try self.drawnText(index);
         if (text.takeFirst()) |on_first| {
             var first = on_first;
             self.reader.onLine(self.tree.first_lines.getPtr(self.tree.under.get(index).?.line).?);
@@ -1722,10 +1717,13 @@ pub const Painter = struct {
         return .none;
     }
 
-    /// Takes away what of `text` is behind a "…" (page_text.zig `Cuts`).
-    fn cutText(self: *Painter, index: Index, text: *page_text.Drawn) Error!void {
+    /// The text of box `index` where it is drawn, without what of it is behind a "…" (page_text.zig `Cuts`). Its letters are the source's until that is asked for another text, so they are the last thing
+    /// that is asked for: where the lines are cut off is of all the texts on them.
+    fn drawnText(self: *Painter, index: Index) Error!page_text.Drawn {
         try self.cutLines(index);
-        self.cuts.apply(index, text);
+        var text: page_text.Drawn = try .of(.{ .tree = self.tree, .frame = self.frame, .reader = self.reader }, index);
+        self.cuts.apply(index, &text);
+        return text;
     }
 
     /// The lines that `index` is on are cut off where they are to be, and end with what they end with then, in the letters of their block.
