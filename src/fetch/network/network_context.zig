@@ -1274,6 +1274,9 @@ pub const Keeping = struct {
     /// How long a request waits at most for a connection to its site that is being made ahead of it, before it makes its own (`NetworkThread.awaitEarly`):
     /// as long as Chromium has one wait for a session of HTTP/2 (`NetworkThread.session_wait_ns`).
     early_wait_ns: u64 = 300 * std.time.ns_per_ms,
+    /// How long a WebSocket waits at most for its server while it closes
+    /// (websocket.connection `ClosingWait`).
+    closing_ns: u64 = 20 * std.time.ns_per_s,
 };
 
 /// How long a pool with no transfer is kept: curl's own age past which an
