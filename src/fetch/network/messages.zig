@@ -189,6 +189,7 @@ pub const Request = struct {
     /// That header is a DevTools client's own.
     cookie_given: bool,
     offline: bool,
+    nobodys: bool,
     /// The HTTP cache is the browser's process's too (relay_cache.zig).
     cache: ?NetworkRequest.CacheAsk,
     password_ask: ?NetworkRequest.PasswordAsk,
@@ -222,6 +223,7 @@ pub const Request = struct {
             .cookies = request.cookies,
             .cookie_given = request.cookie_given,
             .offline = request.offline,
+            .nobodys = request.nobodys,
             .cache = request.cache,
             .password_ask = request.password_ask,
             .proxy_password_for = request.proxy_password_for,
@@ -252,6 +254,7 @@ pub const Request = struct {
             .cookies = self.cookies,
             .cookie_given = self.cookie_given,
             .offline = self.offline,
+            .nobodys = self.nobodys,
             .cache = self.cache,
             .password_ask = self.password_ask,
             .proxy_password_for = self.proxy_password_for,
@@ -394,6 +397,7 @@ test "what a request says is what the browser's process hears" {
         .cookies = .{ .is_top_level_navigation = true, .client_has_cross_site_ancestor = false, .initiator = "https://b.test", .url_list = &.{ "https://b.test/", "https://a.test/x" }, .dropped_cross_site = true, .method = "PATCH", .top_level_site = null },
         .cookie_given = true,
         .offline = true,
+        .nobodys = true,
         .cache = .{ .partition = "https://a.test", .mode = .no_cache, .credentialed = true, .may_wait = true, .hold = true },
         .password_ask = .{ .partition = "https://a.test", .realm = "r" },
         .proxy_password_for = 3,

@@ -524,7 +524,7 @@ pub const NetworkRelay = struct {
                 },
             }
         };
-        if (request.offline) return NetworkError.NetworkUnreachable;
+        if (request.offline or (request.nobodys and (try self.context.rules_in_force.conditionsOf(arena, request.url)).offline)) return NetworkError.NetworkUnreachable;
         if (self.context.mayTryAnotherProxy(&its.route)) {
             const copy = try copyOf(arena, &.of(&whole));
             its.again = copy.asked();

@@ -1110,6 +1110,7 @@ pub fn httpNetworkOrCacheFetchStart(
     if (asks_browser) {
         @branchHint(.unlikely);
         network_request.offline = net_cond.offline;
+        network_request.nobodys = isNobodys(request);
         network_request.cache = cacheAskOf(request, options);
         network_request.password_ask = passwordAskOf(request, options, added.items);
     }
@@ -2027,9 +2028,12 @@ pub fn networkConditionsOf(allocator: Allocator, request: *const InternalRequest
 pub fn networkConditionsAt(allocator: Allocator, request: *const InternalRequest, url: []const u8) Allocator.Error!NetworkConditions {
     // One that says of no page and of no worker that it is theirs is held to
     // whatever is in force in its browser context (rules_in_force.zig).
-    const is_somebodys = request.override_snapshot != null or request.user_agent_client != null or request.traversable_for_user_prompts == .traversable;
-    if (!is_somebodys) return if (request.network) |context| context.rules_in_force.conditionsOf(allocator, url) else .{};
+    if (isNobodys(request)) return if (request.network) |context| context.rules_in_force.conditionsOf(allocator, url) else .{};
     return internal_request.resolveNetworkConditions(allocator, userAgentOverrideOf(request).network_rules, url);
+}
+
+fn isNobodys(request: *const InternalRequest) bool {
+    return request.override_snapshot == null and request.user_agent_client == null and request.traversable_for_user_prompts != .traversable;
 }
 
 /// What the connection of `request` may be to: Local Network Access 3.1.1's
@@ -2817,6 +2821,7 @@ fn buildPreflightRequest(allocator: Allocator, request: *InternalRequest) !Netwo
         .max_send_speed_bps = net_cond.upload_bps,
         .owned_values = owned_values,
         .offline = net_cond.offline,
+        .nobodys = isNobodys(request),
         .preflight = preflight_ask,
     };
 }
