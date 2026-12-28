@@ -454,6 +454,20 @@ pub const Server = struct {
         self.leaves.store(true, .release);
     }
 
+    /// Any thread: each page whose script holds its thread now, and still does `navigate_hang_ms` later,
+    /// has it stopped, as a navigation that finds one has (`watchNavigate`).
+    pub fn stopHungScripts(self: *Server) void {
+        _ = self.postTask(HungScriptsTask, .{});
+    }
+
+    const HungScriptsTask = struct {
+        fn run(_: *HungScriptsTask, server: *Server) void {
+            for (server.target_list.items) |target| {
+                if (target.type == .page and target.pending == null and !target.crashed and !target.context.disposed) server.watchNavigate(target);
+            }
+        }
+    };
+
     /// The end of the pages of `context`, a Browser that the server made.
     fn endPagesOf(self: *Server, context: *targets.Context) void {
         if (self.leaves.load(.acquire)) context.host.endsWithProcess();
@@ -472,7 +486,9 @@ pub const Server = struct {
     /// shutdown (`ending_pages`), a renderer the server made is killed first,
     /// so that the wait never waits on its page.
     fn endPagesIfEnding(self: *Server, context: *targets.Context) void {
-        if (context.owned and self.ending_pages.load(.acquire)) self.endPagesOf(context);
+        if (!context.owned or !self.ending_pages.load(.acquire)) return;
+        self.endPagesOf(context);
+        _ = context.host.leaveBehindIfStuck();
     }
 
     /// `stop`'s first check: no in-process link may be open.
