@@ -207,6 +207,11 @@ pub const usage =
     \\                                   Say whether addresses are loopback, local or
     \\                                   public: <ip>:<port>=<space>,<ip>/<bits>=<space>
     \\  --no-startup-window              Do not navigate the initial tab on startup
+    \\  --process-per-tab                Run every tab in a process of its own: what ends
+    \\                                   one tab's process ends no other tab. Being built:
+    \\                                   such tabs do not share their service workers, and
+    \\                                   nothing protects the other tabs yet from a page
+    \\                                   that takes over its process
     \\  --disable-back-forward-cache     Keep no page in the back/forward cache (a
     \\                                   traversal back loads the page again)
     \\  --enable-automation              Tell pages that a program runs the browser:
@@ -322,12 +327,35 @@ pub fn formatNavigationEvent(
 // Live Event Logger (thread-safe across main, browser, and worker threads)
 // ============================================================================
 
+const PageLogSink = if (browser_cli.page_processes_built_in) devtools.renderer_process.LogSink else void;
+
+/// devtools.renderer_process.Hooks.started: a page's process counts its tabs for its crash
+/// report, and logs as this one does, but tells it.
+fn pageProcessStarted(host: *BrowserHost, tells: ?devtools.renderer_process.LogSink) void {
+    browser_cli.countTabsOf(host);
+    const sink = tells orelse return;
+    const allocator = std.heap.c_allocator;
+    // For the process's life.
+    const logger = allocator.create(Logger) catch return;
+    logger.* = .init(allocator, undefined);
+    logger.away = sink;
+    logger.attach(host) catch {};
+}
+
+/// ServerOptions.log: a line of a page's process, in this one.
+fn writePageLog(context: *anyopaque, tab: ?usize, text: []const u8) void {
+    const logger: *Logger = @ptrCast(@alignCast(context));
+    if (tab) |place| logger.logLine("[tab {d}] {s}", .{ place, text }) else logger.emit(text);
+}
+
 pub const Logger = struct {
     allocator: std.mem.Allocator,
     out: *std.Io.Writer,
     mutex: std.Io.Mutex = .init,
     browser: ?*Browser = null,
     attached: bool = false,
+    /// In a page's process (GitHub #691): the browser's writes the lines.
+    away: ?PageLogSink = null,
     nav_statuses: [16]NavStatus = @splat(.{}),
     nav_status_next: usize = 0,
 
@@ -382,6 +410,10 @@ pub const Logger = struct {
 
     pub fn emit(self: *Logger, bytes: []const u8) void {
         if (bytes.len == 0) return;
+        if (comptime browser_cli.page_processes_built_in) if (self.away) |away| {
+            const tab = if (self.browser) |b| b.hostTraversableId() orelse 0 else 0;
+            return away.say(away.context, tab, bytes);
+        };
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
         self.out.writeAll(bytes) catch {};
@@ -532,13 +564,15 @@ pub fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: br
     defer if (default_profile) |p| options.ending.ofProfile(p);
     const config = browser_cli.browserConfigWith(options, if (proxy_rules) |*rules| rules else null, default_profile);
 
-    const host = BrowserHost.start(allocator, config) catch |err| return browser_cli.couldNotStart(allocator, "crane", options, err, err_out);
-    defer host.stop();
+    // Every page in a process of its own: this one runs none.
+    const processes = options.process_per_tab;
+    const own_host: ?*BrowserHost = if (processes) null else BrowserHost.start(allocator, config) catch |err| return browser_cli.couldNotStart(allocator, "crane", options, err, err_out);
+    defer if (own_host) |host| host.stop();
     // The crash log entry's Context line (queue 270): how this process was
     // started - the CLI (which serves CDP and MCP on its default ports), or
     // asked for MCP or CDP by name - and its open tabs.
     crash_handler.setEntry(if (options.mcp_port_explicit and options.mcp_port != null) .mcp else if (options.remote_debugging_pipe or options.remote_debugging_port_explicit) .cdp else .cli);
-    browser_cli.countTabsOf(host);
+    if (own_host) |host| browser_cli.countTabsOf(host);
 
     var logger = Logger.init(allocator, err_out);
 
@@ -566,7 +600,7 @@ pub fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: br
     if (comptime devtools.enabled) {
         const need_devtools = options.remote_debugging_port != null or
             options.remote_debugging_pipe or
-            options.mcp_port != null;
+            options.mcp_port != null or processes;
         if (need_devtools) {
             const dt_server = devtools.Server.start(allocator, .{
                 .port = options.remote_debugging_port,
@@ -574,7 +608,10 @@ pub fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: br
                 .allowed_origins = origins,
                 .user_data_dir = options.user_data_dir,
                 .user_agent = options.user_agent orelse "",
-                .default_host = host,
+                .default_host = own_host,
+                .page_processes = if (processes) .{ .keeps_one_ready = true, .started = options.page_process } else null,
+                .first_window = browser_cli.firstWindow(&options),
+                .log = if (processes) .{ .context = &logger, .write = writePageLog } else null,
                 .context_config = config,
                 .default_profile = default_profile,
                 .renderer_limit = options.renderer_process_limit,
@@ -626,13 +663,15 @@ pub fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: br
         logger.emit(banner_buf.written());
     }
 
-    try logger.attach(host);
-    defer logger.detach(host);
-
-    browser_cli.openFirstWindow(host, options) catch {
-        logger.logLine("crane: failed to open {s}\n", .{options.url});
-        return 1;
-    };
+    if (own_host) |host| {
+        try logger.attach(host);
+        browser_cli.openFirstWindow(host, options) catch {
+            logger.detach(host);
+            logger.logLine("crane: failed to open {s}\n", .{options.url});
+            return 1;
+        };
+    }
+    defer if (own_host) |host| logger.detach(host);
 
     // Until a signal or Browser.close asks for the end.
     end.wait();
@@ -648,10 +687,10 @@ pub fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: br
         dt_server_opt = null;
     }
     if (options.ending == .with_the_process) {
-        host.endsWithProcess();
+        if (own_host) |host| host.endsWithProcess();
         if (comptime devtools.enabled) if (servers.devtools) |s| s.endsWithProcess();
     }
-    stopServing(&logger, host, &servers);
+    stopServing(&logger, own_host, &servers);
     // The rest of the end is the defers': the logger lets go of the
     // Browser, then the Browser stops.
     return 0;
@@ -693,12 +732,12 @@ pub const Servers = if (devtools.enabled) struct {
 /// (BrowserHost.stop), which return at once too. Under a page that
 /// saturated its Browser's thread this took 16-42 s, each stop command
 /// queued behind the page's tasks (GH #161).
-pub fn stopServing(logger: *Logger, host: *BrowserHost, servers: *Servers) void {
-    host.endPages();
+pub fn stopServing(logger: *Logger, host: ?*BrowserHost, servers: *Servers) void {
+    if (host) |h| h.endPages();
     if (comptime devtools.enabled) {
         if (servers.devtools) |s| s.endPages();
     }
-    _ = host.leaveBehindIfStuck();
+    if (host) |h| _ = h.leaveBehindIfStuck();
     if (comptime devtools.enabled) {
         if (servers.mcp) |h| {
             h.stop();
@@ -807,11 +846,20 @@ fn smokeHotCheck(allocator: std.mem.Allocator) void {
     @call(.never_inline, Bytes.append, .{ &bytes, 'x' }) catch {};
 }
 
+/// Whether every page of this run is a process of its own (`Options.process_per_tab`): asked before
+/// the options are parsed, for the engine's first step comes before the process's first thread.
+fn pagesAreElsewhere(args: std.process.Args) bool {
+    if (comptime !browser_cli.page_processes_built_in) return false;
+    var each = args.iterate();
+    while (each.next()) |arg| if (std.mem.eql(u8, arg, "--process-per-tab")) return true;
+    return false;
+}
+
 pub fn main(init: std.process.Init) !u8 {
     _ = platform.attachSignalStack();
     crash_handler.installSignalHandlers(build_info);
     platform.initializeBeforeThreadCreation();
-    engine.initializeBeforeThreadCreation();
+    if (!pagesAreElsewhere(init.minimal.args)) engine.initializeBeforeThreadCreation();
 
     const io = init.io;
     var stderr_buffer: [1024]u8 = undefined;
@@ -835,6 +883,17 @@ pub fn main(init: std.process.Init) !u8 {
         .client = build_info.name ++ "/" ++ build_info.version,
         .environ = init.environ_map,
         .io = io,
+    };
+    // A page's process, which the browser's started (GitHub #691): this program again,
+    // told nothing here. It ends with the browser, or with its page.
+    if (comptime browser_cli.page_processes_built_in) if (rest.len == 1 and std.mem.eql(u8, rest[0], devtools.renderer_process.argument)) {
+        crash_handler.setEntry(.page);
+        browser_cli.setUpCrashLogOf(.page, init.arena.allocator(), logDirectoryName(channel), reports);
+        devtools.renderer_process.main(std.heap.c_allocator, .{ .started = pageProcessStarted }) catch |err| {
+            try err_out.print("crane: {s} is for crane itself to start: {t}\n", .{ devtools.renderer_process.argument, err });
+            try err_out.flush();
+            return 2;
+        };
     };
     // `crane crash-reports on|off|status|show`.
     if (rest.len > 0 and std.mem.eql(u8, rest[0], "crash-reports")) {
@@ -932,7 +991,12 @@ pub fn main(init: std.process.Init) !u8 {
     // starts with it - never a file found beside it or in the current
     // directory, which may be any build's. A build that carries none says
     // why when the process starts.
-    var process = try browser_mod.Process.init(.{});
+    // Where every page has a process of its own the first one's starts beside this one's, which
+    // has no engine to start.
+    if (comptime browser_cli.page_processes_built_in) if (options.process_per_tab) {
+        options.page_process = devtools.remote_renderer.Program.startProcess(.{}) catch null;
+    };
+    var process = try browser_mod.Process.init(.{ .runs_pages = !options.process_per_tab });
     defer process.deinit();
     if (options.opensSecurePage()) process.expectSecureConnection();
 

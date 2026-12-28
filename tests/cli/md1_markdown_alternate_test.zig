@@ -12,6 +12,9 @@ const testing = std.testing;
 const crane = @import("crane");
 const cli = crane.browser_cli;
 const Site = @import("md1_site.zig").Site;
+const dump_run = @import("dump_run.zig");
+const both_ways = dump_run.both_ways;
+const runDump = dump_run.runDump;
 
 fn pageLinking(comptime href: []const u8, comptime link_type: []const u8) []const u8 {
     return "<!doctype html><html lang=\"en\"><head><title>Doc</title><link rel=\"alternate\" type=\"" ++ link_type ++ "\" href=\"" ++ href ++ "\"></head>" ++
@@ -19,26 +22,6 @@ fn pageLinking(comptime href: []const u8, comptime link_type: []const u8) []cons
 }
 const doc_md = "# Doc\n\nServed as *Markdown*, as it is.\n";
 const converted = "# Converted\n\nFrom the DOM.\n";
-
-const Run = struct {
-    code: u8,
-    out: std.Io.Writer.Allocating,
-    err: std.Io.Writer.Allocating,
-
-    fn deinit(self: *Run) void {
-        self.out.deinit();
-        self.err.deinit();
-    }
-};
-
-fn runDump(args: []const []const u8) !Run {
-    var bad: []const u8 = "";
-    const options = try cli.parse(args, &bad);
-    var run: Run = .{ .code = 0, .out = .init(testing.allocator), .err = .init(testing.allocator) };
-    errdefer run.deinit();
-    run.code = try cli.runDump(testing.allocator, "crane", options, &run.out.writer, &run.err.writer);
-    return run;
-}
 
 test "--html-markdown-alternate parses as a dump flag" {
     var bad: []const u8 = "";
@@ -73,31 +56,32 @@ test "--html-markdown-alternate prints the linked Markdown as served - text/mark
     defer testing.allocator.free(html_only);
 
     // Without the flag: the page, converted; its alternate is not fetched.
-    {
-        var run = try runDump(&.{ "--html-dump=markdown", doc });
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=markdown", doc });
         defer run.deinit();
         try testing.expectEqualStrings(converted, run.out.written());
         try testing.expectEqual(@as(u32, 0), site.count("/doc.md"));
     }
     // text/markdown: the file as served, byte for byte.
-    {
-        var run = try runDump(&.{ "--html-dump=markdown", "--html-markdown-alternate", doc });
+    for (both_ways) |processes| {
+        const before = site.count("/doc.md");
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--html-markdown-alternate", doc });
         defer run.deinit();
         try testing.expectEqual(@as(u8, 0), run.code);
         try testing.expectEqualStrings(doc_md, run.out.written());
         try testing.expectEqualStrings("", run.err.written());
-        try testing.expectEqual(@as(u32, 1), site.count("/doc.md"));
+        try testing.expectEqual(before + 1, site.count("/doc.md"));
     }
     // text/plain: its text.
-    {
-        var run = try runDump(&.{ "--html-dump=markdown", "--html-markdown-alternate", plain });
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--html-markdown-alternate", plain });
         defer run.deinit();
         try testing.expectEqualStrings("Plain *notes*.\n", run.out.written());
     }
     // An alternate that does not load as either: the page converted, and
     // stderr says why.
-    {
-        var run = try runDump(&.{ "--html-dump=markdown", "--html-markdown-alternate", broken });
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--html-markdown-alternate", broken });
         defer run.deinit();
         try testing.expectEqual(@as(u8, 0), run.code);
         try testing.expectEqualStrings(converted, run.out.written());
@@ -106,16 +90,16 @@ test "--html-markdown-alternate prints the linked Markdown as served - text/mark
         try testing.expectEqualStrings(want, run.err.written());
     }
     // No Markdown alternate: converted, quietly.
-    {
-        var run = try runDump(&.{ "--html-dump=markdown", "--html-markdown-alternate", html_only });
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--html-markdown-alternate", html_only });
         defer run.deinit();
         try testing.expectEqualStrings(converted, run.out.written());
         try testing.expectEqualStrings("", run.err.written());
         try testing.expectEqual(@as(u32, 0), site.count("/fr"));
     }
     // --json says where the Markdown came from; the links are the page's.
-    {
-        var run = try runDump(&.{ "--html-dump=markdown,links", "--json", "--html-markdown-alternate", doc, html_only });
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=markdown,links", "--json", "--html-markdown-alternate", doc, html_only });
         defer run.deinit();
         var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, run.out.written(), "\n"), '\n');
         const first = try std.json.parseFromSlice(std.json.Value, testing.allocator, lines.next().?, .{});

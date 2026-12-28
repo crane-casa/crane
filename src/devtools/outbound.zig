@@ -30,6 +30,9 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const dom = @import("dom");
+const runtime = @import("runtime");
+const NetworkRequest = @import("fetch").network.NetworkRequest;
 
 fn futexIo() std.Io {
     return std.Io.Threaded.global_single_threaded.io();
@@ -393,6 +396,43 @@ pub const SessionLink = struct {
     holds: std.atomic.Value(u32) = .init(0),
     hold_lock: std.Io.Mutex = .init,
     held: std.ArrayListUnmanaged([]u8) = .empty,
+    /// The navigations of the client's among them, as they came: Chrome's browser carries those
+    /// out, and a page that goes before it has answered one takes none with it
+    /// (Server.rendererCrashed). OWNED, under the same lock.
+    navigations: std.ArrayListUnmanaged(Navigation) = .empty,
+    /// In a page's process (GitHub #691): what is sent goes to the browser's, which has
+    /// the connection. Null: `outbound` takes it.
+    away: ?Away = null,
+    /// A page half's, while it is attached (`speakFor`): its Browser's, and that one's thread, to
+    /// which alone it is there as long as it is set. BORROWED.
+    speaks_for: std.atomic.Value(?*runtime.BrowserScope) = .init(null),
+    speaks_on: std.Thread.Id = undefined,
+
+    const Navigation = struct { id: i64, raw: []u8 };
+
+    /// The other process, and what it knows this session by.
+    pub const Away = struct {
+        context: *anyopaque,
+        line: u64,
+        /// BORROWED for the call. Any thread.
+        say: *const fn (context: *anyopaque, line: u64, message: []const u8) void,
+        /// The other process answers Network.getCookies `command` for `urls`: the cookies
+        /// are there. BORROWED for the call.
+        cookies_of: *const fn (context: *anyopaque, line: u64, command: i64, urls: []const []const u8, top_level_url: ?[]const u8) void,
+        /// `say`, of the event of a request that is held, which the jar's cookies go with: the
+        /// other process has them (paused_cookies.zig). BORROWED for the call.
+        say_paused: *const fn (context: *anyopaque, line: u64, message: []const u8, waiting: *const NetworkRequest) void,
+        /// The other process has the network, and tells the session what goes over it.
+        hears_network: *const fn (context: *anyopaque, line: u64, hears: bool) void,
+        /// `hold` and `letGo`: the other process knows whether the session has sessions on workers, and holds
+        /// what this one says from here on.
+        hold: *const fn (context: *anyopaque, line: u64, holds: bool) void,
+    };
+
+    /// The session's Network domain was enabled, or disabled.
+    pub fn hearNetwork(self: *const SessionLink, hears: bool) void {
+        if (self.away) |away| away.hears_network(away.context, away.line, hears);
+    }
 
     pub fn create(allocator: Allocator, outbound: *Outbound, session_id: []const u8) Allocator.Error!*SessionLink {
         std.debug.assert(session_id.len <= 32);
@@ -411,6 +451,8 @@ pub const SessionLink = struct {
     pub fn release(self: *SessionLink) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
         self.expected.deinit(self.allocator);
+        for (self.navigations.items) |navigation| self.allocator.free(navigation.raw);
+        self.navigations.deinit(self.allocator);
         for (self.held.items) |message| self.allocator.free(message);
         self.held.deinit(self.allocator);
         self.outbound.release();
@@ -421,13 +463,38 @@ pub const SessionLink = struct {
         return self.id_buffer[0..self.id_len];
     }
 
+    /// The Browser's thread: what is sent from here on is what a page of `scope`'s Browser says or
+    /// does; null: no more, before that Browser ends.
+    pub fn speakFor(self: *SessionLink, scope: ?*runtime.BrowserScope) void {
+        if (scope != null) self.speaks_on = std.Thread.getCurrentId();
+        self.speaks_for.store(scope, .release);
+    }
+
     /// Send `message` (OWNED, allocated with `allocator`) unless the
     /// session has ended. A tracking link forgets the id a response answers
     /// (`expected`); an ended link forgets nothing.
     pub fn send(self: *SessionLink, message: []u8) void {
+        self.sendAbout(message, null);
+    }
+
+    /// `send` of a Fetch.requestPaused, whose request is `waiting`.
+    pub fn sendPaused(self: *SessionLink, message: []u8, waiting: *const NetworkRequest) void {
+        // (In one process they are in the event.)
+        self.sendAbout(message, if (waiting.cookies != null) waiting else null);
+    }
+
+    fn sendAbout(self: *SessionLink, message: []u8, waiting: ?*const NetworkRequest) void {
         if (self.ended.load(.acquire)) {
             self.allocator.free(message);
             return;
+        }
+        // Who hears it may ask a page of another thread, or of another process, for what this one has
+        // written to localStorage by now, and its task may go on for long. (Chrome's and Safari's
+        // pages send each write as it is made, Firefox's once the task ends.)
+        if (self.speaks_for.load(.acquire)) |scope| if (self.speaks_on == std.Thread.getCurrentId()) dom.storage_checkpoint.flushIn(scope);
+        if (self.away) |away| {
+            defer self.allocator.free(message);
+            return if (waiting) |request| away.say_paused(away.context, away.line, message, request) else away.say(away.context, away.line, message);
         }
         if (self.tracks) if (responseId(message)) |id| self.answered(id);
         if (self.holds.load(.acquire) != 0 and self.keep(message)) return;
@@ -439,6 +506,7 @@ pub const SessionLink = struct {
     /// what the one says of a commit comes before what the other says of the new page
     /// (GitHub #1967). Once for each such news.
     pub fn hold(self: *SessionLink) void {
+        if (self.away) |away| return away.hold(away.context, away.line, true);
         std.Io.Threaded.mutexLockUncancelable(&self.hold_lock);
         defer std.Io.Threaded.mutexUnlock(&self.hold_lock);
         _ = self.holds.fetchAdd(1, .acq_rel);
@@ -446,6 +514,7 @@ pub const SessionLink = struct {
 
     /// `hold` is over: with the last one what has waited goes out. Any thread.
     pub fn letGo(self: *SessionLink) void {
+        if (self.away) |away| return away.hold(away.context, away.line, false);
         std.Io.Threaded.mutexLockUncancelable(&self.hold_lock);
         defer std.Io.Threaded.mutexUnlock(&self.hold_lock);
         const holds = self.holds.load(.monotonic);
@@ -486,10 +555,35 @@ pub const SessionLink = struct {
         return true;
     }
 
+    /// `expect`, for `raw`, which starts a navigation. (With no memory for it a crash leaves it as
+    /// it leaves the rest.)
+    pub fn expectNavigation(self: *SessionLink, id: i64, raw: []const u8) void {
+        if (!self.expect(id) or !self.tracks) return;
+        std.Io.Threaded.mutexLockUncancelable(&self.expect_lock);
+        defer std.Io.Threaded.mutexUnlock(&self.expect_lock);
+        const copy = self.allocator.dupe(u8, raw) catch return;
+        self.navigations.append(self.allocator, .{ .id = id, .raw = copy }) catch self.allocator.free(copy);
+    }
+
+    /// The first navigation that has no answer yet, as it came: the caller's (`allocator`).
+    pub fn takeNavigation(self: *SessionLink) ?[]u8 {
+        std.Io.Threaded.mutexLockUncancelable(&self.expect_lock);
+        defer std.Io.Threaded.mutexUnlock(&self.expect_lock);
+        if (self.navigations.items.len == 0) return null;
+        const navigation = self.navigations.orderedRemove(0);
+        if (std.mem.indexOfScalar(i64, self.expected.items, navigation.id)) |i| _ = self.expected.orderedRemove(i);
+        return navigation.raw;
+    }
+
     /// `id`'s answer will not come through this link (it went elsewhere).
     pub fn answered(self: *SessionLink, id: i64) void {
         std.Io.Threaded.mutexLockUncancelable(&self.expect_lock);
         defer std.Io.Threaded.mutexUnlock(&self.expect_lock);
+        for (self.navigations.items, 0..) |navigation, i| if (navigation.id == id) {
+            self.allocator.free(navigation.raw);
+            _ = self.navigations.orderedRemove(i);
+            break;
+        };
         for (self.expected.items, 0..) |e, i| if (e == id) {
             _ = self.expected.orderedRemove(i);
             return;
@@ -748,6 +842,18 @@ test "a tracking link forgets each id its response answers, keeps the rest in or
     defer left.deinit(std.testing.allocator);
     try link.takeExpected(std.testing.allocator, &left);
     try std.testing.expectEqualSlices(i64, &.{ 3, 5, 6 }, left.items);
+    // A navigation is kept as it came, until it is answered or taken.
+    const again = try SessionLink.create(std.testing.allocator, out, "T");
+    defer again.release();
+    again.tracks = true;
+    for ([_]i64{ 7, 8, 9 }) |id| again.expectNavigation(id, "{\"method\":\"Page.navigate\"}");
+    again.answered(7);
+    const taken_back = again.takeNavigation().?;
+    defer std.testing.allocator.free(taken_back);
+    try std.testing.expectEqualStrings("{\"method\":\"Page.navigate\"}", taken_back);
+    left.clearRetainingCapacity();
+    try again.takeExpected(std.testing.allocator, &left);
+    try std.testing.expectEqualSlices(i64, &.{9}, left.items);
     var taken: std.ArrayList(Item) = .empty;
     defer {
         for (taken.items) |m| std.testing.allocator.free(m.bytes);

@@ -197,6 +197,7 @@ pub fn observerFor(relay: *WorkerRelay) observer.Observer {
         .redirect_received = redirectReceived,
         .served_from_cache = servedFromCache,
         .hears_certificate = hearsCertificate,
+        .watches = watches,
         .request_sent = requestSent,
         .response_head_received = responseHeadReceived,
         .response_received = responseReceived,
@@ -215,13 +216,19 @@ fn relayOf(context: *anyopaque) *WorkerRelay {
     return @ptrCast(@alignCast(context));
 }
 
-fn idPrefix(relay: *const WorkerRelay) u64 {
-    return 100000 + relay.id;
+fn idPrefix(worker: u64) u64 {
+    return 100000 + worker;
 }
 
 /// The Network.RequestId text of the worker's request `id`.
 pub fn requestIdText(relay: *const WorkerRelay, id: u64, buffer: *[48]u8) []const u8 {
-    return std.fmt.bufPrint(buffer, "{d}.{d}", .{ idPrefix(relay), id }) catch "";
+    return requestIdTextFor(relay.id, id, buffer);
+}
+
+/// `requestIdText` for the worker whose relay has the number `worker`, in whichever process it is
+/// (remote_renderer.zig).
+pub fn requestIdTextFor(worker: u64, id: u64, buffer: *[48]u8) []const u8 {
+    return std.fmt.bufPrint(buffer, "{d}.{d}", .{ idPrefix(worker), id }) catch "";
 }
 
 /// The request id `text` names, if `requestIdText` could have printed it for
@@ -231,7 +238,7 @@ pub fn parseRequestId(relay: *const WorkerRelay, text: []const u8) ?u64 {
     if (relay.target_id) |target| if (target.eql(text)) return relay.net.script.id;
     const dot = std.mem.indexOfScalar(u8, text, '.') orelse return null;
     const prefix = std.fmt.parseInt(u64, text[0..dot], 10) catch return null;
-    if (prefix != idPrefix(relay)) return null;
+    if (prefix != idPrefix(relay.id)) return null;
     return std.fmt.parseInt(u64, text[dot + 1 ..], 10) catch null;
 }
 
@@ -644,11 +651,23 @@ fn hearsCertificate(context: *anyopaque, request: *const InternalRequest) bool {
     return isMainScript(relay, request) or sessionsOn(relay, &buffer).len != 0;
 }
 
+/// fetch_observer's `watches`, for whom `extraInfo` tells: a worker's main script is named by
+/// its target (`networkIdOf`), which a request of 0 says.
+fn watches(context: *anyopaque, request: *const InternalRequest) ?fetch.network.NetworkRequest.Watched {
+    const relay = relayOf(context);
+    const main = isMainScript(relay, request);
+    const its_own = relay.kind == .service and !main;
+    // A nested worker's reach no page, and a shared worker's page is not known here.
+    if (!its_own and (relay.kind == .shared or relay.parent != 0)) return null;
+    return .{ .request = if (main) 0 else request.request_id, .tab = if (its_own) 0 else relay.tab, .worker = relay.id };
+}
+
 /// Network.requestWillBeSentExtraInfo: the headers as they went over the
 /// network (fetch_observer's requestSent, the same event).
 fn requestSent(context: *anyopaque, request: *const InternalRequest, network_request: *const fetch.network.NetworkRequest) void {
     const relay = relayOf(context);
     if (relay.net.requests.getPtr(request.request_id)) |info| info.answered.goes(relay.allocator);
+    if (fetch_observer.isToldElsewhere(request)) return;
     const main = isMainScript(relay, request);
     if (relay.kind == .shared and !main) return;
     var arena_state = std.heap.ArenaAllocator.init(relay.allocator);
@@ -675,6 +694,7 @@ fn responseHeadReceived(context: *anyopaque, request: *const InternalRequest, ne
     if (info) |i| i.answered.comes(relay.allocator, network_response);
     if (relay.kind == .shared and !main) return;
     if (info) |i| i.extra_info = true;
+    if (fetch_observer.isToldElsewhere(request)) return;
     var arena_state = std.heap.ArenaAllocator.init(relay.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -1298,9 +1318,9 @@ fn hold(relay: *WorkerRelay, holder: Holder, request: *const InternalRequest, ne
         .network_id = networkIdOf(relay, request, isMainScript(relay, request), &network_buffer),
     }) catch return true;
     switch (holder) {
-        .own => |e| e.session.emit(F.requestPaused, params),
-        .page => |e| e.session.emit(F.requestPaused, params),
-        .browser => |e| e.emit(F.requestPaused, params),
+        .own => |e| fetch_interception.sayPaused(e.session.link, params, network_request),
+        .page => |e| fetch_interception.sayPaused(e.session.link, params, network_request),
+        .browser => |e| fetch_interception.sayPaused(e.link, params, network_request),
     }
     return true;
 }

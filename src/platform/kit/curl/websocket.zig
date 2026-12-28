@@ -41,6 +41,9 @@ const h2 = if (http2) share.websocket_h2 else struct {
 /// send buffer of the same order (lib/ws.c, WS_CHUNK_SIZE x WS_CHUNK_COUNT).
 const max_buffered = 64 * 1024;
 
+/// How long a WebSocket over HTTP/2 is left alone at most (`waits`).
+const h2_look_ms = 100;
+
 /// One read from the connection.
 const read_size = 16 * 1024;
 
@@ -729,6 +732,33 @@ fn buffered(socket: *const Socket) usize {
         n += session.unsent();
     };
     return n;
+}
+
+/// platform.webSocketWaits. While curl connects, what its multi handle waits for;
+/// after that the one connection.
+pub fn waits(handle: *platform.WebSocket, reads: bool, into: []platform.WebSocketWait) ?platform.WebSocketWaits {
+    const socket = Socket.of(handle);
+    if (socket.phase == .connecting) {
+        var some: [8]c.struct_curl_waitfd = undefined;
+        var count: c_uint = 0;
+        if (c.curl_multi_waitfds(socket.multi, &some, some.len, &count) != c.CURLM_OK or count > into.len) return null;
+        for (some[0..count], into[0..count]) |from, *to| to.* = .{ .handle = @intCast(from.fd), .reads = from.events & c.CURL_WAIT_POLLIN != 0, .writes = from.events & c.CURL_WAIT_POLLOUT != 0 };
+        var ms: c_long = -1;
+        if (c.curl_multi_timeout(socket.multi, &ms) != c.CURLM_OK) return null;
+        if (ms < 0 and count == 0) return null;
+        return .{ .count = count, .ms = if (ms < 0) null else std.math.cast(u32, ms) orelse std.math.maxInt(u32) };
+    }
+    const easy = socket.easy orelse return .{};
+    var descriptor: c.curl_socket_t = c.CURL_SOCKET_BAD;
+    if (c.curl_easy_getinfo(easy, c.CURLINFO_ACTIVESOCKET, &descriptor) != c.CURLE_OK or descriptor == c.CURL_SOCKET_BAD or into.len == 0) return null;
+    const writes = buffered(socket) != 0;
+    // (What a frame of HTTP/2's own brought is read with nothing to show for it, and
+    // what came behind it may be in the TLS session, of which the socket says
+    // nothing.)
+    const ms: ?u32 = if (http2 and socket.session != null) h2_look_ms else null;
+    if (!reads and !writes) return .{ .ms = ms };
+    into[0] = .{ .handle = @intCast(descriptor), .reads = reads, .writes = writes };
+    return .{ .count = 1, .ms = ms };
 }
 
 /// Append a frame's bytes for the network: into `out` on HTTP/1.1, into

@@ -586,7 +586,16 @@ const page_closed = "The page was closed before the tool was done.";
 /// What a tool says of a page that crashed, in the call it crashed in and in
 /// every one until it is back (GitHub #831). Crane's own words: Puppeteer's
 /// calls on a crashed page wait for its protocol timeout.
-const page_crashed = "The page crashed: its script ran out of memory. Reload it with navigate_page (type \"reload\"), or open another page.";
+fn pageCrashed(arena: Allocator, page: ?*const session_mod.Page) Allocator.Error![]const u8 {
+    const advice = " Reload it with navigate_page (type \"reload\"), or open another page.";
+    const end: session_mod.End = if (page) |it| it.end else .{};
+    return switch (end.why) {
+        .out_of_memory => "The page crashed: its script ran out of memory." ++ advice,
+        .ended => std.fmt.allocPrint(arena, "The page crashed: the system ended its process (signal {d}), as it does when it is short of memory." ++ advice, .{end.code}),
+        .fault => std.fmt.allocPrint(arena, "The page crashed: its process had a fault (signal {d})." ++ advice, .{end.code}),
+        .exit => std.fmt.allocPrint(arena, "The page crashed: its process ended with code {d}." ++ advice, .{end.code}),
+    };
+}
 
 /// protocol.Handler.call.
 pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: std.json.Value, request: *protocol.Request) anyerror!?protocol.ToolResult {
@@ -692,7 +701,7 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
         error.ToolFailed, error.PageCrashed, error.PageClosed => {
             // Whatever the tool made of it, the crash or the end is why.
             const crashed = err == error.PageCrashed or (page != null and page.?.crashed);
-            const message = if (err == error.PageClosed) page_closed else if (crashed) page_crashed else ctx.failure orelse "Error";
+            const message = if (err == error.PageClosed) page_closed else if (crashed) try pageCrashed(arena, page) else ctx.failure orelse "Error";
             if (ctx.plain) return errorResult(arena, message);
             response.error_message = message;
         },
@@ -703,7 +712,7 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
     // A tool that did what it was asked may have ended by the crash all the same,
     // in a wait for what its action led to (wait.zig).
     if (page) |resolved| if (resolved.crashed and resolved.crashes != crashes and response.error_message == null) {
-        response.error_message = page_crashed;
+        response.error_message = try pageCrashed(arena, resolved);
     };
     if (page) |resolved| if (!resolved.closed and !resolved.crashed and (ctx.used == resolved or !resolved.in_use)) {
         try ctx.use(resolved);

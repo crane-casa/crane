@@ -219,6 +219,27 @@ pub const NetworkMocks = struct {
 /// `Page.new_document`: how far the main frame's newest document has come.
 pub const NewDocument = enum { none, committed, loaded };
 
+/// How a page ended that no client closed, as Target.targetCrashed says it.
+pub const End = struct {
+    why: enum {
+        out_of_memory,
+        /// Somebody else ended its process, by a signal: the system, most often.
+        ended,
+        /// Its process ended by a signal of its own.
+        fault,
+        exit,
+    } = .out_of_memory,
+    /// The signal's number, or the process's exit code.
+    code: i64 = 0,
+
+    fn of(status: []const u8, code: i64) End {
+        if (std.mem.eql(u8, status, "killed")) return .{ .why = .ended, .code = code };
+        // (5: what a page is told to have ended by whose heap is full, whatever its process did.)
+        if (std.mem.eql(u8, status, "crashed")) return .{ .why = if (code == 5) .out_of_memory else .fault, .code = code };
+        return .{ .why = .exit, .code = code };
+    }
+};
+
 pub const Page = struct {
     /// The MCP page id (McpPage.id).
     id: u32,
@@ -251,9 +272,11 @@ pub const Page = struct {
     /// `Crane._craneLoaded` will say when it is over. tools/pages.zig
     /// `awaitStart` has it.
     start: enum { unknown, asked, loads, over } = .over,
-    /// Its renderer crashed, its script out of memory: the browser holds what
+    /// Its page has ended, and not by a client's wish: the browser holds what
     /// it is asked until it is reloaded or navigated (GitHub #831).
     crashed: bool = false,
+    /// Why, while it is `crashed`.
+    end: End = .{},
     /// How often it crashed: whether it did in a call (tools.zig `call`).
     crashes: u32 = 0,
     dialog: ?Dialog = null,
@@ -1175,6 +1198,14 @@ pub const Session = struct {
             if (!same) self.move(&self.pages_state);
             return;
         }
+        // It comes behind Inspector.targetCrashed on the page's session, and it alone says how.
+        if (std.mem.eql(u8, method, "Target.targetCrashed")) {
+            const page = self.pageByTarget(str(p.get("targetId"))) orelse return;
+            page.crashed = true;
+            page.crashes += 1;
+            page.end = .of(str(p.get("status")), if (p.get("errorCode")) |code| if (code == .integer) code.integer else 0 else 0);
+            return;
+        }
         if (std.mem.eql(u8, method, "Target.detachedFromTarget") or std.mem.eql(u8, method, "Target.targetDestroyed")) {
             const target = str(p.get("targetId"));
             const by_session = str(p.get("sessionId"));
@@ -1200,13 +1231,8 @@ pub const Session = struct {
         };
         // A page session's events.
         const page = self.pageBySession(session_id) orelse return;
-        // Told without Inspector.enable, as Chrome tells it; the reload's
-        // comes before its answer.
-        if (std.mem.eql(u8, method, "Inspector.targetCrashed")) {
-            page.crashed = true;
-            page.crashes += 1;
-            return;
-        }
+        // Told without Inspector.enable, as Chrome tells it, and before the
+        // reload's answer.
         if (std.mem.eql(u8, method, "Inspector.targetReloadedAfterCrash")) {
             page.crashed = false;
             page.document_changes += 1;

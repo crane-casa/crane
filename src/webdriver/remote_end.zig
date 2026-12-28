@@ -22,6 +22,7 @@ const runtime = @import("runtime");
 const dom = @import("dom");
 const interfaces = @import("interfaces");
 const browser_mod = @import("browser");
+const cookiestore = @import("cookiestore");
 const protocol = @import("protocol.zig");
 const node_references = @import("node_references.zig");
 const retrieval = @import("retrieval.zig");
@@ -147,6 +148,11 @@ pub fn succeedWith(completion: Completion, json: []const u8) void {
 pub const RemoteEnd = struct {
     allocator: std.mem.Allocator,
     browser: *Browser,
+    /// The cookies, where `browser` has none itself: it is a page's process's, which may not know
+    /// of all of them (BrowserConfig.away, GitHub #691). BORROWED.
+    cookies: ?*cookiestore.CookieJar = null,
+    /// And the permissions, where a client sets them: a page's process grants itself none.
+    permissions: ?*@import("permissions").BrowserStore = null,
     /// The current top-level browsing context, the current browsing context
     /// and its parent (11): browsing context ids, which are window handles.
     top: ?u64 = null,

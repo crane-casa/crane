@@ -346,6 +346,8 @@ pub const Fixture = struct {
     /// Whether the Browser shares its Profile with every renderer of its context; else it
     /// has its state alone, as an embedder's that gives none.
     shares: bool = true,
+    /// Each page has a process of its own (GitHub #691): the server's pages, and none of `host`.
+    own_processes: bool = false,
     /// The server's options of the same names.
     unread_limit: ?usize = null,
     pipe: ?ServerOptions.Pipe = null,
@@ -380,7 +382,8 @@ pub const Fixture = struct {
         self.host = try browser_mod.BrowserHost.start(allocator, own);
         errdefer self.host.stop();
         self.tab = try self.host.createTab(.{});
-        var options: ServerOptions = .{ .port = 0, .pipe = self.pipe, .default_host = self.host, .default_profile = if (self.shares) self.profile else null, .renderer_limit = 2, .context_config = config };
+        var options: ServerOptions = .{ .port = 0, .pipe = self.pipe, .default_host = if (self.own_processes) null else self.host, .default_profile = if (self.shares) self.profile else null, .renderer_limit = 2, .context_config = config };
+        if (self.own_processes) options.page_processes = .{};
         if (@hasField(ServerOptions, "unread_limit")) if (self.unread_limit) |limit| {
             @field(options, "unread_limit") = limit;
         };
@@ -391,6 +394,7 @@ pub const Fixture = struct {
         errdefer self.client.close();
         self.rec = .init(allocator, self.client);
         self.origin = try std.fmt.allocPrint(arena, "http://127.0.0.1:{d}", .{self.site.listener.port()});
+        if (self.own_processes) _ = try self.rec.result(try self.rec.send("Target.createTarget", "{\"url\":\"about:blank\"}", ""));
         const targets = try self.rec.result(try self.rec.send("Target.getTargets", "{}", ""));
         for (targets.object.get("targetInfos").?.array.items) |info| {
             if (std.mem.eql(u8, info.object.get("type").?.string, "page")) self.target = info.object.get("targetId").?.string;

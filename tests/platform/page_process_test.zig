@@ -1,0 +1,198 @@
+//! A process for a page (platform protocol 6.13, GitHub #691): started, spoken to, and ended
+//! in every way that a process ends, by the platform's operations alone.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const testing = std.testing;
+const platform = @import("platform");
+const fixture = @import("page_process_fixture").program;
+
+fn start(what: []const u8) !platform.PageProcess {
+    return platform.startPageProcess(&.{ .program = .from(fixture), .arguments = .from(&.{platform.Str.from(what)}) });
+}
+
+fn say(channel: platform.PageChannel, bytes: []const u8) !void {
+    try testing.expectEqual(bytes.len, try platform.pageChannelWrite(channel, .from(bytes), .empty, true));
+}
+
+/// Until the other end closes.
+fn readAll(channel: platform.PageChannel, buffer: []u8) ![]u8 {
+    var have: usize = 0;
+    while (have < buffer.len) {
+        const got = try platform.pageChannelRead(channel, buffer[have..]);
+        if (got == 0) break;
+        have += got;
+    }
+    return buffer[0..have];
+}
+
+test "what is said to a page's process comes back, a megabyte of it, and its exit status is known" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const process = try start("echo");
+    defer platform.pageChannelClose(process.channel);
+    const said = try testing.allocator.alloc(u8, 1 << 20);
+    defer testing.allocator.free(said);
+    for (said, 0..) |*byte, i| byte.* = @truncate(i *% 31);
+    const Sayer = struct {
+        fn say(channel: platform.PageChannel, bytes: []const u8, taken: *usize) void {
+            taken.* = platform.pageChannelWrite(channel, .from(bytes[0..16]), .from(bytes[16..]), true) catch 0;
+        }
+    };
+    var taken: usize = 0;
+    const sayer: std.Thread = try .spawn(.{}, Sayer.say, .{ process.channel, said, &taken });
+    const heard = try testing.allocator.alloc(u8, said.len);
+    defer testing.allocator.free(heard);
+    try testing.expectEqualSlices(u8, said, try readAll(process.channel, heard));
+    sayer.join();
+    try testing.expectEqual(said.len, taken);
+    // It ends when this end does.
+    platform.pageChannelShutdown(process.channel);
+    try testing.expectEqual(platform.PageProcessEnd{ .how = .exited, .code = 7 }, platform.waitPageProcess(process.id));
+}
+
+test "a page's process that is killed, that aborts or that exits: the channel says it, and then the system says how" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    var buffer: [16]u8 = undefined;
+    {
+        const process = try start("sleep");
+        defer platform.pageChannelClose(process.channel);
+        try testing.expectEqual(2, try platform.pageChannelRead(process.channel, buffer[0..2]));
+        platform.killPageProcess(process.id);
+        try testing.expectEqual(0, try platform.pageChannelRead(process.channel, &buffer));
+        try testing.expectEqual(platform.PageProcessEnd{ .how = .signaled, .code = @intCast(@backingInt(std.c.SIG.KILL)) }, platform.waitPageProcess(process.id));
+        // Nobody hears it any more, and nobody is ended by a signal for saying it.
+        const said = platform.pageChannelWrite(process.channel, .from("to whom?"), .empty, true);
+        try testing.expect(if (said) |_| false else |_| true);
+    }
+    {
+        const process = try start("abort");
+        defer platform.pageChannelClose(process.channel);
+        try testing.expectEqual(0, try platform.pageChannelRead(process.channel, &buffer));
+        try testing.expectEqual(platform.PageProcessEnd{ .how = .signaled, .code = @intCast(@backingInt(std.c.SIG.ABRT)) }, platform.waitPageProcess(process.id));
+    }
+    {
+        const process = try start("");
+        defer platform.pageChannelClose(process.channel);
+        try testing.expectEqual(0, try platform.pageChannelRead(process.channel, &buffer));
+        try testing.expectEqual(platform.PageProcessEnd{ .how = .exited, .code = 3 }, platform.waitPageProcess(process.id));
+    }
+}
+
+test "a page's process has its three and its channel open, and nothing else of the browser's" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    // Another page's channel, which this one must not hold open.
+    const other = try start("sleep");
+    defer platform.pageChannelClose(other.channel);
+    defer _ = platform.waitPageProcess(other.id);
+    defer platform.killPageProcess(other.id);
+    var few: [64]u8 = undefined;
+    try openInOne(&few);
+    // Nor what nobody marked as the browser's alone.
+    var unmarked: [8]std.c.fd_t = undefined;
+    for (&unmarked) |*fd| fd.* = std.c.dup(@intCast(other.channel.handle));
+    defer for (unmarked) |fd| {
+        _ = std.c.close(fd);
+    };
+    var many: [64]u8 = undefined;
+    try openInOne(&many);
+    try testing.expectEqualStrings(&few, &many);
+    try testing.expectEqualStrings("1111", few[0..4]);
+    // (macOS: libmalloc opens one for itself where a test's environment has MallocScribble.)
+    const most: usize = if (builtin.os.tag.isDarwin()) 5 else 4;
+    try testing.expect(std.mem.count(u8, &few, "1") <= most);
+}
+
+/// Which descriptors a page's process has open, a byte for each.
+fn openInOne(open: *[64]u8) !void {
+    const process = try start("open");
+    defer platform.pageChannelClose(process.channel);
+    defer _ = platform.waitPageProcess(process.id);
+    try testing.expectEqual(open.len, (try readAll(process.channel, open)).len);
+}
+
+test "who asks all of the browser's processes to end is answered by the browser: a page's process goes on until its channel closes" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const process = try start("echo");
+    defer platform.pageChannelClose(process.channel);
+    // It has said something, so its start is over.
+    var buffer: [8]u8 = undefined;
+    try say(process.channel, "up");
+    try testing.expectEqual(2, try platform.pageChannelRead(process.channel, buffer[0..2]));
+    // Ctrl-C and Ctrl-\ in a terminal, a terminal that goes away, a service manager.
+    for ([_]std.c.SIG{ .INT, .QUIT, .HUP, .TERM }) |signal| try testing.expectEqual(0, std.c.kill(@intCast(process.id), signal));
+    try say(process.channel, "here");
+    try testing.expectEqualStrings("here", try readAll(process.channel, buffer[0..4]));
+    platform.pageChannelShutdown(process.channel);
+    try testing.expectEqual(platform.PageProcessEnd{ .how = .exited, .code = 7 }, platform.waitPageProcess(process.id));
+}
+
+test "where memory is out, Linux ends a page's process before the browser's" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const process = try start("score");
+    defer platform.pageChannelClose(process.channel);
+    defer _ = platform.waitPageProcess(process.id);
+    var buffer: [16]u8 = undefined;
+    const said = std.mem.trim(u8, try readAll(process.channel, &buffer), "\n");
+    // Never less than what the test's own process says, which the page's began with.
+    try testing.expect(try std.fmt.parseInt(i32, said, 10) >= 300);
+}
+
+test "a page's process has its program's name in the system's lists, and that it is a page's" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const process = try start("name");
+    defer platform.pageChannelClose(process.channel);
+    defer _ = platform.waitPageProcess(process.id);
+    var buffer: [4096]u8 = undefined;
+    try testing.expectEqualStrings("page_proce-page\n" ++ fixture, try readAll(process.channel, &buffer));
+}
+
+test "a browser that was updated while it runs starts its pages from the program that it is" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const folder = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(folder);
+    // As the installer has it: a link to the version that is current.
+    const program = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, fixture, testing.allocator);
+    defer testing.allocator.free(program);
+    try tmp.dir.symLink(testing.io, program, "crane", .{});
+    const link = try std.fs.path.join(testing.allocator, &.{ folder, "crane" });
+    defer testing.allocator.free(link);
+    const process = try platform.startPageProcess(&.{ .program = .from(link), .arguments = .from(&.{platform.Str.from("again")}) });
+    defer platform.pageChannelClose(process.channel);
+    defer _ = platform.waitPageProcess(process.id);
+    var buffer: [32]u8 = undefined;
+    try testing.expectEqual(2, try platform.pageChannelRead(process.channel, buffer[0..2]));
+    try tmp.dir.deleteFile(testing.io, "crane");
+    try tmp.dir.symLink(testing.io, "/usr/bin/false", "crane", .{});
+    try say(process.channel, "go");
+    try testing.expectEqualStrings("same", try readAll(process.channel, &buffer));
+}
+
+test "a program that is not there is an error, and starts nothing" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    try testing.expectError(error.NotFound, platform.startPageProcess(&.{ .program = .from("/nowhere/at/all") }));
+}
+
+test "a write that does not wait takes what there is room for" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const ends = try platform.newPageChannelPair();
+    defer for (ends) |end| platform.pageChannelClose(end);
+    const much = try testing.allocator.alloc(u8, 8 << 20);
+    defer testing.allocator.free(much);
+    @memset(much, 'x');
+    var taken: usize = 0;
+    while (true) {
+        const now = try platform.pageChannelWrite(ends[0], .from(much[0..100]), .from(much[100..]), false);
+        if (now == 0) break;
+        taken += now;
+        try testing.expect(taken < much.len);
+    }
+    try testing.expect(taken > 0);
+    var heard: usize = 0;
+    while (heard < taken) heard += try platform.pageChannelRead(ends[1], much);
+    try testing.expectEqual(taken, heard);
+    try testing.expect(try platform.pageChannelWrite(ends[0], .from("room again"), .empty, false) == 10);
+}

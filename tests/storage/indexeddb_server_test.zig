@@ -120,7 +120,7 @@ test "IndexedDB versionchange reaches another thread's connection, then blocked,
     try std.testing.expect(holder.listener.posted);
 
     // Step 10.4: the connection did not close: blocked. Step 10.5: wait.
-    try std.testing.expect(server.hasConnections(database));
+    try std.testing.expect(server.isBlocked(database, queued.id));
     signal.reset();
     try std.testing.expect(!server.awaitCloses(database, queued.id));
     holder.close_now.store(true, .release);
@@ -352,13 +352,13 @@ test "IndexedDB an execution context's end closes its connections, once their tr
     // frame's stays.
     server.closeEnvironment(&page_context);
     try std.testing.expectEqual(@as(usize, 0), signal.notes);
-    try std.testing.expect(server.hasConnections(database));
+    try std.testing.expect(server.isBlocked(database, queued.id));
     // The frame's context ends: its connection is close-pending - no
     // versionchange reaches it - until its transaction finishes (a realm
     // that runs no task again aborts it).
     server.closeEnvironment(&frame_context);
     try std.testing.expect(server.versionChangeWanted(database, frame.connection_id) == null);
-    try std.testing.expect(server.hasConnections(database));
+    try std.testing.expect(server.isBlocked(database, queued.id));
     try unfinished.abort();
     try std.testing.expectEqual(@as(usize, 1), signal.notes);
     try std.testing.expect(server.awaitCloses(database, queued.id));

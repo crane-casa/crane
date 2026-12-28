@@ -480,7 +480,13 @@ pub fn requestOf(arena: Allocator, request: *const InternalRequest, max_post_dat
 /// those that the client may change (told_headers.zig `isTold`), by name.
 pub fn heldRequestOf(arena: Allocator, request: *const InternalRequest, waiting: *const fetch.network.NetworkRequest) !N.Request {
     var headers: std.json.ObjectMap = .empty;
-    for (waiting.headers) |h| if (fetch.algorithms.told_headers.isTold(request, h.name)) try putHeader(arena, &headers, h.name, h.value);
+    for (waiting.headers) |h| {
+        if (!fetch.algorithms.told_headers.isTold(request, h.name)) continue;
+        // In a page's process the place of the browser's cookies alone, which has no value there:
+        // the browser's puts it into the event (paused_cookies.zig).
+        if (waiting.cookies != null and std.ascii.eqlIgnoreCase(h.name, "Cookie")) continue;
+        try putHeader(arena, &headers, h.name, h.value);
+    }
     sortHeaders(&headers);
     var result = try describedWith(arena, request, headers, network_resources.default_resource_buffer_size);
     const hash = std.mem.indexOfScalar(u8, waiting.url, '#');

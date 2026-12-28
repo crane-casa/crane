@@ -538,7 +538,7 @@ const ConnectionTask = struct {
                     // ED 5.1 step 10.4 / 5.3 step 6: decide after the last
                     // notification. A later close cannot retract the blocked
                     // event that this decision queues.
-                    self.phase = if (self.server.hasConnections(self.database)) .blocked else .wait;
+                    self.phase = if (self.server.isBlocked(self.database, self.entry)) .blocked else .wait;
                 }
             },
             .blocked => {

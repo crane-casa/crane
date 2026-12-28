@@ -2018,7 +2018,8 @@ fn useCraneTestRunner(b: *std.Build, test_exe: *std.Build.Step.Compile, engine: 
     w.print("pub const dom: ?type = {s};\n", .{if (has_dom) "@import(\"dom\")" else "null"}) catch @panic("OOM");
     w.print("pub const runtime: ?type = {s};\n", .{if (has_runtime) "@import(\"runtime\")" else "null"}) catch @panic("OOM");
     const has_engine = root.import_table.get("engine") != null and engine.isLinkedInto(root);
-    w.print("/// The engine, where the executable links it.\n{s}\n", .{if (has_engine) suite_engine_line else "pub const engine: ?type = null;"}) catch @panic("OOM");
+    w.print("/// The engine, where the executable links it and its root imports it.\n{s}\n", .{if (has_engine) suite_engine_line else "pub const engine: ?type = null;"}) catch @panic("OOM");
+    w.print("/// Whether the executable links the engine, whoever imports it.\npub const links_engine = {};\n", .{engine.isLinkedInto(root)}) catch @panic("OOM");
     // Where a check of the engine's own that fails says nothing, the runner does.
     const failed_checks = if (engine.isLinkedInto(root)) engine.failedChecks(b) else null;
     w.writeAll("/// The list of the engine's checks (tools/engine_checks.zig), where it has one.\n") catch @panic("OOM");
@@ -2797,6 +2798,19 @@ fn modulesOfTests(b: *std.Build, launch: *const TestLaunch) std.array_hash_map.A
         }
     }
     return found;
+}
+
+/// tests/support/page_network_rig.zig: a page's process and the browser's as far as their network goes, for the directories whose tests want one (GitHub #691).
+fn pageNetworkRig(b: *std.Build, target: std.Build.ResolvedTarget, graph: CraneModules) *std.Build.Module {
+    return b.createModule(.{
+        .root_source_file = b.path("tests/support/page_network_rig.zig"),
+        .target = target,
+        .imports = &.{
+            .{ .name = "ipc", .module = graph.ipc },
+            .{ .name = "platform", .module = graph.platform },
+            .{ .name = "fetch", .module = graph.fetch },
+        },
+    });
 }
 
 /// Add the `*_test.zig` files under `dir_path` (recursively) to `step`, as ONE
@@ -3974,6 +3988,7 @@ pub fn build(b: *std.Build) void {
     const valid_specs = [_][]const u8{
         "all",
         "process",
+        "ipc",
         "infra",
         "webidl",
         "dom",
@@ -4751,6 +4766,7 @@ pub fn build(b: *std.Build) void {
         };
     }
     const test_process = test_all or (spec_filter != null and std.mem.eql(u8, spec_filter.?, "process"));
+    const test_ipc = test_all or (spec_filter != null and std.mem.eql(u8, spec_filter.?, "ipc"));
     const test_webidl = test_all or (spec_filter != null and std.mem.eql(u8, spec_filter.?, "webidl"));
     const test_dom = test_all or (spec_filter != null and std.mem.eql(u8, spec_filter.?, "dom"));
     const test_selector = test_all or (spec_filter != null and std.mem.eql(u8, spec_filter.?, "selector"));
@@ -4771,6 +4787,12 @@ pub fn build(b: *std.Build) void {
         const process_tests = b.addTest(.{ .root_module = testing_graph.process });
         const run_process_tests = addSuiteRun(b, launch, process_tests, "src-process", null);
         test_step.dependOn(&run_process_tests.step);
+    }
+
+    if (test_ipc) {
+        const ipc_tests = b.addTest(.{ .root_module = testing_graph.ipc });
+        const run_ipc_tests = addSuiteRun(b, launch, ipc_tests, "src-ipc", null);
+        test_step.dependOn(&run_ipc_tests.step);
     }
 
     if (test_infra) {
@@ -4856,6 +4878,10 @@ pub fn build(b: *std.Build) void {
             .{ .name = "enums", .module = testing_graph.enums },
             // tests/dom/hr_time_coarsen_exactness_test.zig: the coarsening grid's exact arithmetic.
             .{ .name = "hr_time", .module = testing_graph.hr_time },
+            // tests/dom/broadcast_away_test.zig: two processes' BroadcastChannels.
+            .{ .name = "ipc", .module = testing_graph.ipc },
+            .{ .name = "platform", .module = testing_graph.platform },
+            .{ .name = "file", .module = testing_graph.file },
         };
         // runs_engine = true: tests/dom/mutation_test.zig calls dom.mutation.insert
         // and .adopt, and src/dom/mutation.zig reaches the NodeList, Range and
@@ -5141,6 +5167,8 @@ pub fn build(b: *std.Build) void {
             .{ .name = "infra", .module = testing_graph.infra },
             .{ .name = "runtime", .module = testing_graph.runtime },
             .{ .name = "platform", .module = testing_graph.platform },
+            // The downloads of a page that is a process of its own (download_channel_test.zig), and its locks (web_locks_away_test.zig).
+            .{ .name = "ipc", .module = testing_graph.ipc },
             // The engine protocol html already reaches, for tests whose host
             // makes an agent and a realm (the worker-thread tests).
             .{ .name = "engine", .module = testing_graph.engine },
@@ -5172,6 +5200,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "host", .module = testing_graph.host },
             .{ .name = "clock", .module = testing_graph.clock },
             .{ .name = "service_worker", .module = testing_graph.service_worker },
+            .{ .name = "ipc", .module = testing_graph.ipc },
             .{ .name = "storage", .module = testing_graph.storage },
             .{ .name = "html", .module = testing_graph.html },
             .{ .name = "html_core", .module = testing_graph.html_core },
@@ -5313,6 +5342,9 @@ pub fn build(b: *std.Build) void {
             // What the platform was built with: its HTTP/2 parts' tests run
             // only where it has HTTP/2 (`http2`), as the platform's code does.
             .{ .name = "platform_options", .module = testing_graph.platform_options },
+            // The network of a page's process, over a channel between two threads.
+            .{ .name = "ipc", .module = testing_graph.ipc },
+            .{ .name = "page_network_rig", .module = pageNetworkRig(b, target, testing_graph) },
         };
         addTestFilesFromDir(b, test_step, "tests/fetch", target, &fetch_imports, false, test_selection) catch |err| {
             std.debug.print("Warning: Failed to add fetch test files: {}\n", .{err});
@@ -5380,6 +5412,9 @@ pub fn build(b: *std.Build) void {
             .{ .name = "fetch", .module = testing_graph.fetch },
             .{ .name = "browser", .module = testing_graph.browser },
             .{ .name = "engine", .module = testing_graph.engine },
+            // WebSockets of a page's process, whose connections the browser's has.
+            .{ .name = "ipc", .module = testing_graph.ipc },
+            .{ .name = "page_network_rig", .module = pageNetworkRig(b, target, testing_graph) },
         };
         addTestFilesFromDir(b, test_step, "tests/websocket", target, &websocket_imports, true, test_selection) catch |err| {
             std.debug.print("Warning: Failed to add websocket test files: {}\n", .{err});
@@ -5448,6 +5483,8 @@ pub fn build(b: *std.Build) void {
             .{ .name = "host", .module = testing_graph.host },
             .{ .name = "clock", .module = testing_graph.clock },
             .{ .name = "permissions", .module = testing_graph.permissions },
+            .{ .name = "ipc", .module = testing_graph.ipc },
+            .{ .name = "platform", .module = testing_graph.platform },
         };
         addTestFilesFromDir(b, test_step, "tests/permissions", target, &permissions_imports, false, test_selection) catch |err| {
             std.debug.print("Warning: Failed to add permissions test files: {}\n", .{err});
@@ -5469,6 +5506,7 @@ pub fn build(b: *std.Build) void {
             // infra.tombstones: the slot counts of storage's long-lived maps.
             .{ .name = "infra", .module = testing_graph.infra },
             .{ .name = "platform", .module = testing_graph.platform },
+            .{ .name = "ipc", .module = testing_graph.ipc },
         };
         if (addTestFilesFromDirCompile(b, test_step, "tests/storage", target, &storage_imports, false, test_selection) catch |err| blk: {
             std.debug.print("Warning: Failed to add storage test files: {}\n", .{err});
@@ -5489,6 +5527,8 @@ pub fn build(b: *std.Build) void {
             .{ .name = "clock", .module = testing_graph.clock },
             .{ .name = "cookiestore", .module = testing_graph.cookiestore },
             .{ .name = "public_suffix", .module = testing_graph.cookiestore.import_table.get("public_suffix").? },
+            .{ .name = "ipc", .module = testing_graph.cookiestore.import_table.get("ipc").? },
+            .{ .name = "platform", .module = testing_graph.platform },
             .{ .name = "interfaces", .module = testing_graph.interfaces },
             .{ .name = "runtime", .module = testing_graph.runtime },
         };
@@ -5699,6 +5739,22 @@ pub fn build(b: *std.Build) void {
                     options.addOptionPath(if (mode == .debug) "debug" else "release_safe", fixture.getEmittedBin());
                 }
                 break :stack_overflow_fixtures options.createModule();
+            } },
+            // page_process_test.zig starts it as a page's process (GitHub #691).
+            .{ .name = "page_process_fixture", .module = page_process_fixture: {
+                const options = b.addOptions();
+                const fixture = b.addExecutable(.{
+                    .name = "page_process_fixture",
+                    .root_module = b.createModule(.{
+                        .root_source_file = b.path("tests/platform/page_process_fixture.zig"),
+                        .target = target,
+                        .optimize = .Debug,
+                        .link_libc = true,
+                        .imports = &.{.{ .name = "platform", .module = testing_graph.platform }},
+                    }),
+                });
+                options.addOptionPath("program", fixture.getEmittedBin());
+                break :page_process_fixture options.createModule();
             } },
         };
         if (addTestFilesFromDirCompile(b, test_step, "tests/platform", target, &platform_imports, false, test_selection) catch |err| blk: {
@@ -7325,6 +7381,10 @@ pub fn build(b: *std.Build) void {
             .{ .name = "html_full", .module = testing_graph.html },
             .{ .name = "dom", .module = testing_graph.dom },
             .{ .name = "browser", .module = testing_graph.browser },
+            // The channel to the browser's end of what pages share, and the platform's stream
+            // under it (browser_side_end.zig).
+            .{ .name = "ipc", .module = testing_graph.ipc },
+            .{ .name = "platform", .module = testing_graph.platform },
             .{ .name = "cookiestore", .module = testing_graph.cookiestore },
             .{ .name = "permissions", .module = testing_graph.permissions },
             .{ .name = "credentials", .module = testing_graph.credentials },
@@ -10467,6 +10527,8 @@ const CraneModules = struct {
     host: *std.Build.Module,
     memory: *std.Build.Module,
     process: *std.Build.Module,
+    /// src/ipc: what the processes of one Crane say to each other.
+    ipc: *std.Build.Module,
     /// src/base/invariant.zig: the checks that name their own site.
     invariant: *std.Build.Module,
     /// src/base/sorting.zig: Crane's own sorts (GitHub #302).
@@ -10606,6 +10668,8 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
         .{ .name = "infra", .module = graph.infra },
         // Browser module for single-isolate WPT execution
         .{ .name = "browser", .module = graph.browser },
+        // The channel to the browser's end of what pages share (browser_side_end.zig)
+        .{ .name = "ipc", .module = graph.ipc },
         // WebIDL module for Optional type wrappers
         .{ .name = "webidl", .module = graph.webidl },
         // Dictionaries module for Event init dictionaries
@@ -11172,6 +11236,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     });
     cookiestore_mod.addImport("clock", clock_mod);
     cookiestore_mod.addImport("host", host_mod);
+    cookiestore_mod.addImport("infra", infra_mod);
 
     // Runtime module (WebIDL runtime infrastructure)
     const runtime_mod = graphModule(b, public, "runtime", .{
@@ -12149,12 +12214,24 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .mimesniff = mimesniff_mod,
     });
     const platform_mod = platform_binding.facade;
+    // What the browser's process and a page's say to each other (src/ipc; GitHub
+    // #691). It imports the platform alone, so whatever has something to say
+    // to another process may import it.
+    const ipc_mod = graphModule(b, public, "ipc", .{
+        .root_source_file = b.path("src/ipc/root.zig"),
+        .target = target,
+    });
+    ipc_mod.addImport("platform", platform_mod);
+    fetch_mod.addImport("ipc", ipc_mod);
+    cookiestore_mod.addImport("ipc", ipc_mod);
+    storage_mod.addImport("ipc", ipc_mod);
     compression_mod.addImport("platform", platform_mod);
     fetch_mod.addImport("platform", platform_mod);
     // A profile directory's HTTP cache commits on storage's commit timer
     // (fetch/cache/persistence.zig).
     fetch_mod.addImport("storage", storage_mod);
     dom_mod.addImport("platform", platform_mod);
+    dom_mod.addImport("ipc", ipc_mod);
     storage_mod.addImport("platform", platform_mod);
     // A scope with no Browser (a unit test's, the standalone one) reserves
     // its heap at its first object with the platform's address space
@@ -12226,6 +12303,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     });
     // Import html_core as a module (not file import) to avoid file ownership conflicts
     html_mod.addImport("html_core", html_core_mod);
+    html_mod.addImport("ipc", ipc_mod); // the downloads and the locks of a page that is a process of its own (GitHub #691)
     // Interface access for script execution files (now in src/html/)
     html_mod.addImport("interfaces", interfaces_mod);
     html_mod.addImport("runtime", runtime_mod);
@@ -12325,6 +12403,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     service_worker_mod.addImport("runtime", runtime_mod);
     service_worker_mod.addImport("engine", engine_mod);
     service_worker_mod.addImport("platform", platform_mod);
+    service_worker_mod.addImport("ipc", ipc_mod);
     service_worker_mod.addImport("html", html_mod);
     service_worker_mod.addImport("html_core", html_core_mod);
     service_worker_mod.addImport("fetch", fetch_mod);
@@ -12363,6 +12442,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
 
     // Add permissions to impls for navigator.permissions implementation
     permissions_mod.addImport("runtime", runtime_mod);
+    permissions_mod.addImport("ipc", ipc_mod);
     impls_mod.addImport("permissions", permissions_mod);
 
     // Credential Management and Web Authentication (src/credentials; lane
@@ -12413,6 +12493,9 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     browser_mod.addImport("html", html_mod);
     // The platform protocol: the Browser's platform state, clock and seed.
     browser_mod.addImport("platform", platform_mod);
+    browser_mod.addImport("permissions", permissions_mod);
+    // A page's process: what the browser keeps of one (page_process.zig).
+    browser_mod.addImport("ipc", ipc_mod);
     // A navigation's URL string is parsed and serialized before it is fetched.
     browser_mod.addImport("basic_parser", url_basic_parser_mod);
     browser_mod.addImport("url_serializer", url_serializer_mod);
@@ -12463,6 +12546,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     });
     if (config.cdp) {
         devtools_mod.addImport("platform", platform_mod);
+        devtools_mod.addImport("ipc", ipc_mod); // the page half of a session in a page's process (GitHub #691)
         devtools_mod.addImport("browser", browser_mod);
         devtools_mod.addImport("html", html_mod);
         // Network.emulateNetworkConditionsByRule's urlPattern (lane mcp4 F1).
@@ -12588,6 +12672,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .host = host_mod,
         .memory = memory_mod,
         .process = process_mod,
+        .ipc = ipc_mod,
         .invariant = invariant_mod,
         .sorting = sorting_mod,
         .calculation = calculation_mod,
