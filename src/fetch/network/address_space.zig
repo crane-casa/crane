@@ -1,9 +1,9 @@
 //! IP address spaces (Local Network Access 2.1): whether an address is this machine's own, one of the network that it is on, or everybody's. What
 //! a page of the public web may ask of the first two is `Reach`'s: a router, a printer and a developer's database answer whoever is inside.
 //!
-//! The address that counts is the one a connection is made to, whatever the name said (5.2 "DNS rebinding"), so the network asks
-//! (curl_backend.zig, before a request goes out on a connection; kit/curl's WebSocket, before the handshake does). Who may reach what is
-//! decided before, on the agent's thread (request_client.zig).
+//! The address that counts is the one a connection is made to, whatever the name said (5.2 "DNS rebinding"), so the network asks: before it
+//! opens a socket to an address, and before a request goes out on a connection, which the pool may have had (curl_backend.zig `mayConnect`,
+//! `beforeEachRequest`; kit/curl's WebSocket the same). Who may reach what is decided before, on the agent's thread (request_client.zig).
 //!
 //! Spec: https://wicg.github.io/local-network-access/
 const std = @import("std");
