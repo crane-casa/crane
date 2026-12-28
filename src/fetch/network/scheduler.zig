@@ -762,8 +762,8 @@ pub const NetworkScheduler = struct {
         }
     }
 
-    /// How much of a body one `data` call hands on at most.
-    const delivery_piece: usize = curl_backend.body_piece;
+    /// How much of a body one `data` call hands on at most: a room of the backend's (`body_piece`), which goes on whole.
+    const delivery_piece: usize = 64 * 1024;
 
     /// Take `job` out of the scheduler and free it, before its last callback
     /// runs: the exchange forgets it, and the agent's reference goes.

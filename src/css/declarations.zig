@@ -745,6 +745,7 @@ pub const DeclarationBlock = struct {
     pub const Seen = struct {
         longhands: Longhands,
         /// The names of the block's custom properties, each its declaration's own, once there are `many`. In the block's allocator.
+        // tombstones: no name is taken out; a block that loses one is read again, which clears it.
         names: Names = .empty,
 
         const Longhands = std.StaticBitSet(Longhand.count);
