@@ -17,6 +17,7 @@ fn run(fixture: *Fixture, comptime each: []const u8) !i64 {
     const source = "globalThis.done = 0; globalThis.failed = ''; (async () => { for (let i = 0; i < 100; i++) { " ++ each ++ " } })().catch((e) => { failed = String(e); }); 'ok'";
     // The first of the realm leaves what the realm keeps of the interfaces.
     var ended: i64 = 0;
+    // counted wait: two rounds, of which the second one counts.
     for (0..2) |_| {
         try fixture.collect();
         const before = try fixture.counter("plain_object_ends");
