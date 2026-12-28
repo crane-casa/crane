@@ -1366,6 +1366,11 @@ pub const Grid = struct {
             if (style_mod.contentSize(style, style.min_height, self.around[1], extra_v)) |height| least = @max(least orelse 0, block.ratioWidth(style, height, extra, extra_v));
             if (style_mod.contentSize(style, style.max_height, self.around[1], extra_v)) |height| largest = @min(largest orelse inf, block.ratioWidth(style, height, extra, extra_v));
         }
+        // ("Definite size ... uses intrinsic-size for the available space": what `contain: size` holds the box to is its size here, CSS Sizing 4 5.1.)
+        if (side.size == null and style.size_containment == .size) {
+            const own = if (s == 0) style.contain_intrinsic_width else style.contain_intrinsic_height;
+            if (own >= 0) largest = @min(largest orelse inf, own);
+        }
         const most = side.size orelse if (largest) |length| @max(length, least orelse 0) else null;
         const room = most orelse least orelse return 1;
         // (One gap less than tracks.)

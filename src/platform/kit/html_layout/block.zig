@@ -3238,7 +3238,8 @@ noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allo
         else
             null;
         out.* = .{
-            .min = replaced.sizeOfItem(box, own, 0, around, extra_h, extra_v, null, given, null)[0],
+            // (But for one that goes along its blocks there, which a line does not press: Chrome 160, Firefox 162 and Safari 27.3.)
+            .min = replaced.sizeOfItem(box, own, if (crossesLines(style)) null else 0, around, extra_h, extra_v, null, given, null)[0],
             .max = replaced.sizeOfItem(box, own, null, around, extra_h, extra_v, null, given, null)[0],
         };
         return true;

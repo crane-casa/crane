@@ -36,7 +36,8 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
     // (One with size containment has none of its own: `containedSize`.)
     const has_ratio = keepsRatio(box.replaced) and style.size_containment == .none;
     var ratio: ?f64 = if (natural.ratio > 0) natural.ratio else if (has_ratio and natural.has_width and natural.has_height and natural.width > 0 and natural.height > 0) natural.width / natural.height else null;
-    if (style.aspect_ratio > 0 and !(style.aspect_ratio_auto and ratio != null and !natural.stands_in)) ratio = style.aspect_ratio;
+    // (The controls of a sound have none that a page says: Chrome 160, Firefox 162 and Safari 27.3.)
+    if (style.aspect_ratio > 0 and box.replaced != .audio and !(style.aspect_ratio_auto and ratio != null and !natural.stands_in)) ratio = style.aspect_ratio;
     // What the ratio relates is the box that box-sizing names where the style says a
     // ratio alone, and else the content box "always" (CSS Sizing 4 4).
     const alone = style.aspect_ratio > 0 and !style.aspect_ratio_auto;
@@ -66,7 +67,12 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
     }
     if (specified_h) |sh| {
         const h = held(sh, least[1], most[1]);
-        const w = if (ratio) |r| (h + edge_v) * r - edge_h else if (natural.has_width) natural.width else 300;
+        var w = if (ratio) |r| (h + edge_v) * r - edge_h else if (natural.has_width) natural.width else 300;
+        // CSS Sizing 4 5.1.1: "the automatic minimum size in the ratio-dependent axis ... is its min-content size", of what is no replaced element by the text, which has none of these controls for one.
+        if (ratio != null and style.min_width.kind == .auto) switch (box.replaced) {
+            .text_input, .date_input, .file, .select, .range => w = @max(w, natural.width),
+            else => {},
+        };
         return .{ held(w, least[0], most[0]), h };
     }
     const r = ratio orelse return .{
@@ -98,6 +104,9 @@ pub fn ownHeight(natural: *const platform.NaturalSize) f64 {
 /// natural size"; Chrome. Firefox takes no limit of the other one into account, and lets a
 /// height have none of these: WPT css-sizing/replaced-max-height-min-content.html).
 noinline fn ofItself(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, cb_height: ?f64, extra_h: f64, extra_v: f64, room: ?f64, axis: usize) f64 {
+    // ("Compressible replaced elements", CSS Sizing 3 5.2.2: one of a part of its place's width needs none of its own. Chrome 160 has it so for other controls too, and Firefox 162 and Safari 27.3 for this
+    // one alone.)
+    if (axis == 0 and box.replaced == .range and box.style.width.has_percent) return 0;
     var style = box.style.*;
     if (axis == 0) {
         style.width = .{};
