@@ -195,14 +195,12 @@ test "news reaches the agent in the order it came: the answer that came first is
     defer scheduler.deinit();
 
     var a_buf: [64]u8 = undefined;
-    var a = get(try server.url(&a_buf, "/a"));
-    a.network = &context;
+    const a = get(try server.url(&a_buf, "/a"));
     var b_buf: [64]u8 = undefined;
-    var b = get(try server.url(&b_buf, "/b"));
-    b.network = &context;
+    const b = get(try server.url(&b_buf, "/b"));
     var order: Order = .{};
-    _ = try scheduler.start(testing.allocator, &a, Order.record, &order);
-    _ = try scheduler.start(testing.allocator, &b, Order.record, &order);
+    _ = try scheduler.start(testing.allocator, &a, &.{ .network = &context }, Order.record, &order);
+    _ = try scheduler.start(testing.allocator, &b, &.{ .network = &context }, Order.record, &order);
     try testing.expect(waitFor(&server, struct {
         fn f(s: *Server) bool {
             return s.arrived.load(.acquire) == 2;
@@ -271,10 +269,9 @@ test "a body its agent does not take stops at the bound, and goes on when the ag
     // together (macOS lets a loopback connection's buffers grow to several
     // MiB each): what the server has written then shows the bound holding.
     var huge_buf: [64]u8 = undefined;
-    var huge = get(try server.url(&huge_buf, "/huge"));
-    huge.network = &context;
+    const huge = get(try server.url(&huge_buf, "/huge"));
     var collect: Collect = .{};
-    const job = try scheduler.startStreaming(testing.allocator, &huge, collect.client());
+    const job = try scheduler.startStreaming(testing.allocator, &huge, &.{ .network = &context }, collect.client());
     // The agent takes nothing: the thread stops reading at the bound.
     try testing.expect(waitFor(job.exchange, struct {
         fn f(ex: *network.scheduler.Exchange) bool {
@@ -363,10 +360,9 @@ test "a streamed body crosses from the network thread to its agent without a cop
     var agent_side: Counting = .{ .parent = testing.allocator };
 
     var stepped_buf: [64]u8 = undefined;
-    var stepped = get(try server.url(&stepped_buf, "/stepped"));
-    stepped.network = &context;
+    const stepped = get(try server.url(&stepped_buf, "/stepped"));
     var collect: Collect = .{};
-    _ = try scheduler.startStreaming(agent_side.allocator(), &stepped, collect.client());
+    _ = try scheduler.startStreaming(agent_side.allocator(), &stepped, &.{ .network = &context }, collect.client());
     // The job is made; from here on the agent's allocator sees nothing more.
     const agent_blocks = agent_side.blocks.load(.acquire);
     const thread_bytes = thread_side.bytes.load(.acquire);
@@ -428,10 +424,9 @@ test "an idle network thread does not spin: no turn while nothing is in flight" 
     defer scheduler.deinit();
 
     var ok_buf: [64]u8 = undefined;
-    var ok = get(try server.url(&ok_buf, "/ok"));
-    ok.network = &context;
+    const ok = get(try server.url(&ok_buf, "/ok"));
     var done: Done = .{};
-    _ = try scheduler.start(testing.allocator, &ok, Done.record, &done);
+    _ = try scheduler.start(testing.allocator, &ok, &.{ .network = &context }, Done.record, &done);
     const deadline = clock.monotonicMillis() + 10_000;
     while (done.calls == 0 and clock.monotonicMillis() < deadline) {
         _ = scheduler.pump();
@@ -486,11 +481,10 @@ test "an agent that ends with bodies arriving, then its Browser's network, leave
         var context = network.NetworkContext.init(testing.allocator);
         var scheduler = NetworkScheduler.init(testing.allocator);
         var big_buf: [64]u8 = undefined;
-        var big = get(try server.url(&big_buf, "/big"));
-        big.network = &context;
+        const big = get(try server.url(&big_buf, "/big"));
         var streams: [3]Stream = @splat(.{});
         var jobs: [3]*NetworkScheduler.Job = undefined;
-        for (&streams, &jobs) |*s, *j| j.* = try scheduler.startStreaming(testing.allocator, &big, s.client());
+        for (&streams, &jobs) |*s, *j| j.* = try scheduler.startStreaming(testing.allocator, &big, &.{ .network = &context }, s.client());
         switch (point) {
             0 => {
                 const deadline = clock.monotonicMillis() + 10_000;

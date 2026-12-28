@@ -64,6 +64,10 @@ pub const CookieChangeListeners = struct {
     /// - and how: one hearer of it each.
     jar: ?*cookiestore.CookieJar = null,
     hearer: cookiestore.jar.Hearer = .{ .hook = .{ .callback = &jarChanged } },
+    /// What was posted to a loop and has not run there. Under `posted_mutex`, which is taken
+    /// last, and with no other step under it.
+    posted: std.ArrayListUnmanaged(*Delivery) = .empty,
+    posted_mutex: std.Io.Mutex = .init,
 
     const Entry = struct {
         listener: *runtime.Instance,
@@ -92,6 +96,8 @@ pub const CookieChangeListeners = struct {
         self.jar = null;
         for (self.entries.items) |entry| if (entry.sink) |sink| sink.release();
         self.entries.deinit(self.allocator);
+        // Every loop has ended, and dropped what it had.
+        self.posted.deinit(self.allocator);
     }
 
     /// The listeners of the Browser `realm` belongs to, made on first use;
@@ -147,6 +153,9 @@ pub const CookieChangeListeners = struct {
             .sink = sink,
             .deliver = deliver,
         });
+        // (The browser's process, which may be told so, never waits for this one: the lock
+        // may be held across it.)
+        if (self.entries.items.len == 1) if (self.jar) |jar| jar.wantsChanges(true);
     }
 
     /// `listener` hears nothing more; a delivery already posted finds it
@@ -154,6 +163,7 @@ pub const CookieChangeListeners = struct {
     pub fn unlisten(self: *CookieChangeListeners, listener: *runtime.Instance) void {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        if (self.entries.items.len == 0) return;
         var i: usize = 0;
         while (i < self.entries.items.len) {
             const entry = self.entries.items[i];
@@ -164,7 +174,49 @@ pub const CookieChangeListeners = struct {
                 i += 1;
             }
         }
-        if (self.entries.items.len == 0) self.entries.clearAndFree(self.allocator);
+        if (self.entries.items.len != 0) return;
+        self.entries.clearAndFree(self.allocator);
+        if (self.jar) |jar| jar.wantsChanges(false);
+    }
+
+    fn notePosted(self: *CookieChangeListeners, delivery: *Delivery) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.posted_mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.posted_mutex);
+        // (No memory: it is told by its task alone.)
+        self.posted.append(self.allocator, delivery) catch {};
+    }
+
+    /// `delivery`'s task is here, or never will be: whether it is still to be told.
+    fn takePosted(self: *CookieChangeListeners, delivery: *Delivery) bool {
+        std.Io.Threaded.mutexLockUncancelable(&self.posted_mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.posted_mutex);
+        for (self.posted.items, 0..) |one, i| if (one == delivery) {
+            _ = self.posted.orderedRemove(i);
+            break;
+        };
+        return !delivery.is_told;
+    }
+
+    /// This thread's listeners hear now of the changes that are on their way to its loop from
+    /// other threads, each once. In a page's process the thread that reads the browser's words
+    /// tells every change, this thread's own too (cookiestore/away.zig): whoever has changed
+    /// the jar queues what comes of that behind the change's event so, as where the jar tells
+    /// him at once.
+    pub fn catchUp(self: *CookieChangeListeners) void {
+        const here = std.Thread.getCurrentId();
+        while (true) {
+            const next = next: {
+                std.Io.Threaded.mutexLockUncancelable(&self.posted_mutex);
+                defer std.Io.Threaded.mutexUnlock(&self.posted_mutex);
+                for (self.posted.items) |one| if (one.thread == here and !one.is_told) {
+                    one.is_told = true;
+                    break :next one;
+                };
+                return;
+            };
+            // (Its task, which frees it, is this thread's to run.)
+            next.tell();
+        }
     }
 
     /// Whether `listener`, as it was at `generation`, still hears changes.
@@ -202,6 +254,7 @@ pub const CookieChangeListeners = struct {
                 // `post` drops a task it cannot take - its loop has ended.
                 const sink = entry.sink orelse continue;
                 const delivery = Delivery.create(self, entry, change_type, cookie) catch continue;
+                self.notePosted(delivery);
                 _ = sink.post(.{ .run = Delivery.run, .drop = Delivery.drop, .data = delivery, .source = .internal });
             }
             // Step 2: the service worker registrations, told under the lock
@@ -224,6 +277,10 @@ const Delivery = struct {
     listeners: *CookieChangeListeners,
     listener: *runtime.Instance,
     generation: u64,
+    /// The listener's.
+    thread: std.Thread.Id,
+    /// Told before its task ran (`CookieChangeListeners.catchUp`).
+    is_told: bool = false,
     deliver: Deliver,
     change_type: ChangeType,
     /// OWNED: a copy.
@@ -236,6 +293,7 @@ const Delivery = struct {
             .listeners = listeners,
             .listener = entry.listener,
             .generation = entry.generation,
+            .thread = entry.thread,
             .deliver = entry.deliver,
             .change_type = change_type,
             .cookie = try cookie.clone(listeners.allocator),
@@ -252,6 +310,10 @@ const Delivery = struct {
     fn run(data: ?*anyopaque) void {
         const self: *Delivery = @ptrCast(@alignCast(data.?));
         defer self.destroy();
+        if (self.listeners.takePosted(self)) self.tell();
+    }
+
+    fn tell(self: *const Delivery) void {
         if (!self.listeners.isListening(self.listener, self.generation)) return;
         self.deliver(self.listener, self.change_type, &self.cookie);
     }
@@ -259,6 +321,7 @@ const Delivery = struct {
     /// Never to run: any thread.
     fn drop(data: ?*anyopaque) void {
         const self: *Delivery = @ptrCast(@alignCast(data.?));
+        _ = self.listeners.takePosted(self);
         self.destroy();
     }
 };

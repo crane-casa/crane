@@ -27,10 +27,6 @@ const state = dom.user_activation_state;
 /// (the spec asks for "at most a few seconds").
 pub const transient_activation_duration_ms: f64 = 5000;
 
-/// The most windows one notification or consumption visits: a page deeper or
-/// wider than this has the rest left out.
-const max_windows = 256;
-
 /// `window`'s browsing context, when it is some live context's active window.
 fn browsingContextOf(window: *Instance) ?*BrowsingContext {
     return dom.browser_state.browsingContextOf(window);
@@ -47,21 +43,20 @@ pub fn notifyActivation(document: *Instance) void {
     // Step 1: "Assert: document is fully active." A document with no window
     // or browsing context is not, and nothing is activated.
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
-    var windows: [max_windows]*Instance = undefined;
-    var count: usize = 0;
-    // Step 2: "Let windows be « document's relevant global object »."
-    windows[count] = window;
-    count += 1;
+    // "The current high resolution time", read once: every window here is
+    // of document's Browser, whose clock the timestamps are on
+    // (dom.user_activation_state.currentTime).
+    const now = state.currentTime(window);
+    // Step 2: "Let windows be « document's relevant global object »." Step 5
+    // is run for each window as it is found: it runs no script and ends no
+    // navigable, so there is no list of them that would have to have room.
+    activate(window, now);
     if (browsingContextOf(window)) |context| {
         // Step 3: "Extend windows with the active window of each of
         // document's ancestor navigables."
         var ancestor = context.parent;
         while (ancestor) |parent| : (ancestor = parent.parent) {
-            if (count == max_windows) break;
-            if (activeWindowOf(parent)) |w| {
-                windows[count] = w;
-                count += 1;
-            }
+            if (activeWindowOf(parent)) |w| activate(w, now);
         }
         // Step 4: "Extend windows with the active window of each of
         // document's descendant navigables, filtered to include only those
@@ -76,28 +71,21 @@ pub fn notifyActivation(document: *Instance) void {
         for (descendants.items) |descendant| {
             if (descendant == context or descendant.orphaned) continue;
             if (!activeDocumentSameOrigin(descendant, document)) continue;
-            if (count == max_windows) break;
-            if (activeWindowOf(descendant)) |w| {
-                windows[count] = w;
-                count += 1;
-            }
+            if (activeWindowOf(descendant)) |w| activate(w, now);
         }
     }
-    // Step 5: "For each window in windows:"
-    // "The current high resolution time", read once: every window here is
-    // of document's Browser, whose clock the timestamps are on
-    // (dom.user_activation_state.currentTime).
-    const now = state.currentTime(window);
-    for (windows[0..count]) |w| {
-        // 5.1. "Set window's last activation timestamp to the current high
-        // resolution time."
-        var timestamps = state.get(w);
-        timestamps.last_activation = now;
-        state.set(w, timestamps);
-        // 5.2. "Notify the close watcher manager about user activation given
-        // window."
-        close_watchers.notifyUserActivation(w);
-    }
+}
+
+/// Step 5: "For each window in windows:"
+fn activate(window: *Instance, now: f64) void {
+    // 5.1. "Set window's last activation timestamp to the current high
+    // resolution time."
+    var timestamps = state.get(window);
+    timestamps.last_activation = now;
+    state.set(window, timestamps);
+    // 5.2. "Notify the close watcher manager about user activation given
+    // window."
+    close_watchers.notifyUserActivation(window);
 }
 
 /// Step 4's filter: whether `descendant`'s active document's origin is same
@@ -316,8 +304,8 @@ pub fn sandboxBlocksNavigation(source_document: ?*Instance, target: *const Brows
 /// allow-top-navigation and its parent is allowed.
 fn framebustingAllowed(context: *BrowsingContext, top: *BrowsingContext) bool {
     var current = context;
-    var depth: usize = 0;
-    while (depth < max_windows) : (depth += 1) {
+    // (A page whose frames are nested deeper than this is refused.)
+    for (0..256) |_| {
         const parent = current.parent orelse return true;
         if (current == top) return true;
         if (sameOriginDomainWith(current, top)) return true;
@@ -390,12 +378,12 @@ fn isTransient(timestamps: state.Timestamps, now: f64) bool {
     return now >= timestamps.last_activation and now < timestamps.last_activation + transient_activation_duration_ms;
 }
 
-/// The active windows of the inclusive descendant navigables of the
-/// top-level traversable of `window`'s navigable, into `out`; how many.
-/// Steps 1-4 of both consumption algorithms.
-fn windowsOfTop(window: *Instance, out: []*Instance) usize {
+/// `then` for the active window of each inclusive descendant navigable of the
+/// top-level traversable of `window`'s navigable: steps 1-4 of both
+/// consumption algorithms, and step 5 as each is found (`notifyActivation`).
+fn forWindowsOfTop(window: *Instance, comptime then: fn (window: *Instance) void) void {
     // Step 1: "If W's navigable is null, then return."
-    const context = browsingContextOf(window) orelse return 0;
+    const context = browsingContextOf(window) orelse return;
     // Step 2: "Let top be W's navigable's top-level traversable."
     const top = context.getTop();
     // Step 3: "Let navigables be the inclusive descendant navigables of
@@ -406,43 +394,38 @@ fn windowsOfTop(window: *Instance, out: []*Instance) usize {
     var navigables: std.ArrayListUnmanaged(*BrowsingContext) = .empty;
     defer navigables.deinit(allocator);
     top.collectDescendants(allocator, &navigables) catch {};
-    var count: usize = 0;
     for (navigables.items) |navigable| {
-        if (navigable.orphaned or count == out.len) continue;
-        if (activeWindowOf(navigable)) |w| {
-            out[count] = w;
-            count += 1;
-        }
+        if (navigable.orphaned) continue;
+        if (activeWindowOf(navigable)) |w| then(w);
     }
-    return count;
 }
 
 /// HTML 6.4.2 "consume user activation" given `window`.
 pub fn consume(window: *Instance) void {
-    var windows: [max_windows]*Instance = undefined;
-    const count = windowsOfTop(window, &windows);
-    // Step 5: "For each window in windows, if window's last activation
-    // timestamp is not positive infinity, then set window's last activation
-    // timestamp to negative infinity."
-    for (windows[0..count]) |w| {
-        var timestamps = state.get(w);
-        if (std.math.isPositiveInf(timestamps.last_activation)) continue;
-        timestamps.last_activation = -std.math.inf(f64);
-        state.set(w, timestamps);
-    }
+    forWindowsOfTop(window, struct {
+        // Step 5: "For each window in windows, if window's last activation
+        // timestamp is not positive infinity, then set window's last activation
+        // timestamp to negative infinity."
+        fn then(w: *Instance) void {
+            var timestamps = state.get(w);
+            if (std.math.isPositiveInf(timestamps.last_activation)) return;
+            timestamps.last_activation = -std.math.inf(f64);
+            state.set(w, timestamps);
+        }
+    }.then);
 }
 
 /// HTML 6.4.2 "consume history-action user activation" given `window`.
 pub fn consumeHistoryAction(window: *Instance) void {
-    var windows: [max_windows]*Instance = undefined;
-    const count = windowsOfTop(window, &windows);
-    // Step 5: "For each window in windows, set window's last history-action
-    // activation timestamp to window's last activation timestamp."
-    for (windows[0..count]) |w| {
-        var timestamps = state.get(w);
-        timestamps.last_history_action_activation = timestamps.last_activation;
-        state.set(w, timestamps);
-    }
+    forWindowsOfTop(window, struct {
+        // Step 5: "For each window in windows, set window's last history-action
+        // activation timestamp to window's last activation timestamp."
+        fn then(w: *Instance) void {
+            var timestamps = state.get(w);
+            timestamps.last_history_action_activation = timestamps.last_activation;
+            state.set(w, timestamps);
+        }
+    }.then);
 }
 
 test "sticky and transient activation from the timestamps" {

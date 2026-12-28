@@ -8,6 +8,7 @@
 //!   where the connection goes on, no context is left behind and the next new_page with the same name works.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const devtools = @import("devtools");
 const Harness = @import("mcp1_harness.zig").Harness;
 
@@ -62,7 +63,7 @@ const new_page = "{\"url\":\"about:blank\",\"isolatedContext\":\"own\"}";
 /// How many browser contexts there are beside the default one. (The server's own thread takes what nobody waits for: it is kept from the answer.)
 fn contexts(h: *Harness) !usize {
     defer h.letGo();
-    var answer = try h.hold().client.call("Target.getBrowserContexts", "{}", "", 5000);
+    var answer = try h.hold().client.call("Target.getBrowserContexts", "{}", "", give_up.default_ms);
     defer answer.deinit();
     return (answer.result() orelse return error.NoContexts).object.get("browserContextIds").?.array.items.len;
 }

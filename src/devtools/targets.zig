@@ -96,6 +96,9 @@ pub const Context = struct {
     /// its page targets stay listed as crashed (`Target.crashed`) until
     /// closed. No new tab is placed on it (Server.placeTab).
     crashed: bool = false,
+    /// Its process stands in for one that went before it had begun (Server.beginsAgain), and has made no
+    /// tab yet.
+    began_again: bool = false,
     /// While crashed (GH #420): the crashed Browser's cookies (browser_side.
     /// CrashKeep.jar) - its Profile's, BORROWED, or a copy of its own,
     /// OWNED when `crash_jar_owned`, which the Browser that replaces it
@@ -111,6 +114,9 @@ pub const Context = struct {
     /// needs its Browser - revives it (Server.reviveRenderer). The context's
     /// web state is its Profile's, which outlives it.
     retired: bool = false,
+    /// Its process is one of a site's shared workers (html.worker_processes, whose number for it
+    /// this is), which takes no tab and ends when they have; 0: no such one.
+    workers: u64 = 0,
 
     /// The context's first renderer, which keeps the context's own state.
     pub fn group(self: *Context) *Context {
@@ -204,6 +210,16 @@ pub const Target = struct {
     /// and Browser.getWindowForTarget answer from while crashed, and the
     /// reload restores. OWNED (the server's allocator).
     crash_tab: ?@import("browser_side.zig").CrashKeep.Tab = null,
+    /// What the browser had its page's process ended for, once it has (Server.endPage; GitHub
+    /// #691): its client asked for that, and hears of no crash.
+    ended_for: ?EndedFor = null,
+
+    pub const EndedFor = enum {
+        /// The tab goes somewhere else, or loads its page again.
+        navigation,
+        /// The tab closes.
+        closing,
+    };
 };
 
 /// A page target made before its tab (GH #130, lane cdpworker1).
@@ -220,6 +236,9 @@ pub const Target = struct {
 /// Devtools thread only.
 pub const PendingTab = struct {
     queue: std.ArrayListUnmanaged(Queued) = .empty,
+    /// It is made again after a crash (Server.tabAgain): what navigates it was taken from the page
+    /// before, and is not carried on to a third.
+    again: bool = false,
 
     pub const Queued = struct {
         /// Null only for a `revive` whose session went: the tab is let go
@@ -384,6 +403,9 @@ pub const Session = struct {
     /// ends with it, and whether it hears of downloads. Devtools thread; OWNED.
     download_contexts: std.ArrayListUnmanaged(ids.Token) = .empty,
     download_events: bool = false,
+    /// Of a session of the browser target, in a page's process (renderer_process.zig): where it holds
+    /// requests there. BORROWED for the command.
+    holds: ?*const @import("fetch_interception.zig").BrowserHolds = null,
     /// The server this session belongs to (for handlers).
     server: *anyopaque,
 

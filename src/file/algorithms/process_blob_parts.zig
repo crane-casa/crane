@@ -27,7 +27,7 @@ const line_endings = @import("line_endings.zig");
 /// Per spec: typedef (Blob or BufferSource or USVString) BlobPart;
 pub const BlobPart = union(enum) {
     /// Another Blob
-    blob: *const BlobData,
+    blob: *BlobData,
     /// Raw bytes (ArrayBuffer or ArrayBufferView)
     buffer: []const u8,
     /// String (will be UTF-8 encoded)
@@ -69,9 +69,10 @@ pub fn processBlobPartsToData(
     }
 
     if (!has_file) {
+        if (parts.len == 1 and parts[0] == .blob) return BlobData.initPart(allocator, parts[0].blob, 0, parts[0].blob.storage.memory.bytes.len, mime_type);
         const bytes = try processBlobParts(allocator, parts, options);
-        defer allocator.free(bytes);
-        return BlobData.init(allocator, bytes, mime_type);
+        errdefer allocator.free(bytes);
+        return BlobData.initTaking(allocator, bytes, mime_type);
     }
 
     var out_parts: std.ArrayListUnmanaged(Part) = .empty;

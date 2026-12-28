@@ -494,6 +494,9 @@ pub const Construction = struct {
         };
         self.receiver_taken.* = true;
         if (self.in_world) return;
+        if (instance.vtable.kept_answer != null) if (@import("context_manager.zig").getEntry(self.constructor_context)) |entry| {
+            @import("kept_answers.zig").keep(entry, self.isolate, self.constructor_context, instance, self.receiver.?);
+        };
         if (self.constructor.plain) @import("plain_object_wrap.zig").learnConstructor(cache, instance, self.info, self.isolate);
         if (self.constructor.makes_nodes_directly) @import("plain_node_wrap.zig").learnConstructor(cache, instance, self.info, self.isolate);
     }

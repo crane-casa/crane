@@ -46,19 +46,27 @@ pub const Change = struct {
     /// No storage event: the receiving Browser's cached copy of the area
     /// reloads (UserAgentStorage.Change.reload; GH #413, #413-5b).
     reload: bool = false,
+    /// No storage event: a page's process's own writes have been applied
+    /// (UserAgentStorage.Change.written; GitHub #691).
+    written: u64 = 0,
 
     fn create(allocator: Allocator, from: *const UserAgentStorage.Change) !*Change {
         const self = try allocator.create(Change);
         errdefer allocator.destroy(self);
         var storage_key = try from.storage_key.clone(allocator);
         errdefer storage_key.deinit();
-        self.* = .{ .allocator = allocator, .storage_key = storage_key, .reload = from.reload };
+        self.* = .{ .allocator = allocator, .storage_key = storage_key, .reload = from.reload, .written = from.written };
         errdefer self.freeParts();
         if (from.key) |v| self.key = try allocator.dupe(u8, v);
         if (from.old_value) |v| self.old_value = try allocator.dupe(u8, v);
         if (from.new_value) |v| self.new_value = try allocator.dupe(u8, v);
         self.url = try allocator.dupe(u8, from.url);
         return self;
+    }
+
+    /// BORROWED.
+    pub fn told(self: *const Change) UserAgentStorage.Change {
+        return .{ .key = self.key, .old_value = self.old_value, .new_value = self.new_value, .url = self.url, .storage_key = self.storage_key, .reload = self.reload, .written = self.written };
     }
 
     fn freeParts(self: *Change) void {
@@ -124,6 +132,91 @@ pub fn clearLocal(user_agent_storage: *UserAgentStorage, storage_key: storage.St
     if (!cleared) return;
     const change: Change = .{ .allocator = user_agent_storage.allocator, .storage_key = storage_key };
     if (here) |scope| if (fire_steps.get()) |steps| steps(scope, &change);
+}
+
+// ============================================================================
+// A host that looks into web storage (CDP's DOMStorage domain; GitHub #714)
+// ============================================================================
+
+pub const Kind = @import("html_core").web_storage.StorageType;
+pub const StorageKey = storage.StorageKey;
+
+/// A change of a storage area that a Browser's pages have, whoever made it.
+pub const Heard = struct {
+    kind: Kind,
+    /// The tab whose session storage it is. A local storage is every tab's.
+    tab: u64 = 0,
+    storage_key: storage.StorageKey,
+    /// Null, and both values: every item went.
+    key: ?[]const u8 = null,
+    old_value: ?[]const u8 = null,
+    new_value: ?[]const u8 = null,
+};
+
+/// `heard` runs in the write, on the Browser's window thread: it runs no script and writes
+/// nothing. What it is told is BORROWED.
+pub const Listener = struct {
+    context: *anyopaque,
+    heard: *const fn (context: *anyopaque, change: *const Heard) void,
+};
+
+/// A Browser's listeners, a supplement of its scope. Its window thread's.
+pub const Listeners = struct {
+    pub const scope_slot: runtime.BrowserScope.Slot = .storage_listeners;
+
+    allocator: Allocator,
+    items: std.ArrayListUnmanaged(Listener) = .empty,
+
+    pub fn init(allocator: Allocator) Listeners {
+        return .{ .allocator = allocator };
+    }
+
+    pub fn deinit(self: *Listeners) void {
+        self.items.deinit(self.allocator);
+    }
+
+    pub fn add(self: *Listeners, listener: Listener) Allocator.Error!void {
+        try self.items.append(self.allocator, listener);
+    }
+
+    pub fn remove(self: *Listeners, context: *anyopaque) void {
+        for (self.items.items, 0..) |listener, i| if (listener.context == context) {
+            _ = self.items.orderedRemove(i);
+            return;
+        };
+    }
+};
+
+/// The Storage implementation's: `change` is `scope`'s listeners' to hear.
+pub fn tell(scope: *runtime.BrowserScope, change: Heard) void {
+    const listeners = scope.existing(Listeners) orelse return;
+    for (listeners.items.items) |listener| listener.heard(listener.context, &change);
+}
+
+pub const Write = union(enum) {
+    set: struct { key: []const u8, value: []const u8 },
+    remove: []const u8,
+    clear,
+};
+
+pub const WriteError = error{ QuotaExceededError, SecurityError, OutOfMemory };
+
+/// The Storage implementation's step for `write`.
+pub const WriteFor = *const fn (window: *runtime.Instance, kind: Kind, change: Write) WriteError!void;
+
+var write_steps: Hook(?WriteFor) = .init(null);
+
+/// The Storage implementation's `installHooks`, at process start.
+pub fn installWrite(steps: WriteFor) void {
+    write_steps.install(steps);
+}
+
+/// The user's change of `window`'s storage area, made by a host and by no document: every
+/// Window that has the area hears of it (the storage event), `window` among them. In
+/// `window`'s realm.
+pub fn write(window: *runtime.Instance, kind: Kind, change: Write) WriteError!void {
+    const steps = write_steps.get() orelse return error.SecurityError;
+    return steps(window, kind, change);
 }
 
 /// One Browser's hearer of its Profile's shared local storage: a supplement
@@ -204,6 +297,19 @@ const Posted = struct {
         allocator.destroy(self);
     }
 };
+
+/// `window` shows a document from now on. In a page's process the browser's says what the pages
+/// of other processes write to its local storage, whether its script reads that or not
+/// (storage.LocalStorageChannel.hear); in one process every Browser hears every area. On its
+/// Browser's window thread.
+pub fn hearFor(window: *runtime.Instance) void {
+    const scope = window.ctx.browser_scope orelse return;
+    const areas = scope.existing(UserAgentStorage) orelse return;
+    const away = areas.away orelse return;
+    const key = (@import("global_settings.zig").storageKeyOf(window) catch return) orelse return;
+    // (No memory for it: its windows hear nothing of the others'.)
+    away.hear(key) catch {};
+}
 
 /// `realm`'s Browser's own hearer of its Profile's shared storage (its
 /// Relay's), or null: its cached areas' (storage.CachedAreas.bind), whose

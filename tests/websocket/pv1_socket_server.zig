@@ -9,9 +9,15 @@ pub const Server = struct {
     close_code: std.atomic.Value(u16) = .init(0),
     ended: std.atomic.Value(bool) = .init(false),
     failure: ?anyerror = null,
+    /// A Close frame has its answer. Without one the server waits for the end of the connection.
+    answers_close: bool = true,
 
     pub fn start(self: *Server) !void {
-        self.* = .{ .listener = try LoopbackListener.open(.{}) };
+        return self.startThat(true);
+    }
+
+    pub fn startThat(self: *Server, answers_close: bool) !void {
+        self.* = .{ .listener = try LoopbackListener.open(.{}), .answers_close = answers_close };
         errdefer self.listener.close();
         self.thread = try std.Thread.spawn(.{}, serve, .{self});
     }
@@ -78,6 +84,10 @@ pub const Server = struct {
             const opcode = first & 0xf;
             if (opcode != 1 and opcode != 8) return error.UnexpectedTestOpcode;
             if (opcode == 8) self.close_code.store(if (len >= 2) std.mem.readInt(u16, payload[0..2], .big) else 1005, .release);
+            if (opcode == 8 and !self.answers_close) {
+                _ = reader.interface.takeByte() catch return;
+                return error.UnexpectedTestFrame;
+            }
             // A disappearing Browser can close TCP before reading our echo.
             writer.interface.writeAll(&.{ first, @intCast(len) }) catch |err| {
                 if (opcode == 8) return;

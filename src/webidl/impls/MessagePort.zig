@@ -445,6 +445,7 @@ fn postMessageSteps(source: *runtime.Instance, message: runtime.JSValue, transfe
     // port (closed, or shipped - its end is another port's) has none.
     const end: ?*End = if (internal.detached) null else internal.end;
     const has_target = if (end) |e| e.state().entangled else false;
+    if (has_target) dom.storage_checkpoint.flushBeforeTelling(source.ctx);
     // The message is its channel's memory (port_channels' header; lane
     // conc1 B6a-1, [ruling conc1-45]): a Profile's heap when this Browser
     // shares one - its receiver may read it after this Browser ended -

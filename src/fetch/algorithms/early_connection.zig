@@ -53,7 +53,7 @@ pub fn start(allocator: Allocator, request: *InternalRequest, fetches: *AgentFet
     var asked = try http_fetch.buildNetworkRequest(allocator, request, &.{});
     defer http_fetch.freeNetworkRequest(allocator, asked);
     asked.early = early;
-    try fetches.scheduler.startEarly(&asked);
+    try fetches.scheduler.startEarly(&asked, &http_fetch.routeOf(request));
 }
 
 fn schemeOf(url: []const u8) []const u8 {

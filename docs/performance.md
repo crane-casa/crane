@@ -2565,6 +2565,27 @@ both in the one drained window, at the quiet bars:
 Its last line, `DAILY CHECK: within` or `DAILY CHECK: ALERT - <what>`, goes into the round's events line; an alert is
 an ALERT event (the round is still published). Its out is `~/crane-perf/linux/<round>/daily-check.txt`.
 
+**Before an alert is read as a loss, look at the row launch by launch.** The check compares the middles of five
+launches a side, and a row whose launches have two levels ("Why time and instructions are read level against level")
+moves its middle by the whole gap when one more launch meets the high one. Three rows of round 32L did, and builds
+before have two levels there as well:
+
+| Row | Main thread's instructions, low and high | Launches on the high level, tip and control | Middle, tip over control |
+| :--- | :--- | :--- | :--- |
+| `query.get-elements-by-name-large` | 42 and 53 million | 3 and 1 of 5 | 1.247 |
+| `query.xpath-id` | 32 and 36 million | 3 and 0 of 5 | 1.115 |
+| `exceptions.construct` | 369 and 412 million | 4 and 2 of 5 | 1.118 |
+
+The launches are in the round's `journal.jsonl` (`counters`, `main_thread_instructions`), and the rounds before show
+whether the level is new. `perf_bench count` of the two builds prints each side's spread beside the ratio: a spread of
+.05 or more is a row to read by its levels, and there `get-elements-by-name-large` read 0.998. Where both levels stand
+where they stood, what is left to ask is how often a build meets the high one, and five launches do not say it. Over
+that round and a confirm of eight launches it was chance for `get-elements-by-name-large` (4 of 13 launches, 4 of 13
+before) and for `exceptions.construct` (8 and 7 of 13), and not for `xpath-id` (6 and 0 of 13). **Cycles that rise
+over the same instructions** are another case (`dom.small-tree-used`, 1.242 in that round): the same build read 158
+million cycles there in one round and 141 in the next, so such a row goes to a confirm before anybody searches for a
+commit. There it stood: 1.229, no launch near the other build's.
+
 **The browser comparison** reads drained wall time and memory first, then instructions and cycles ("The Linux
 series", item 1): instructions summed over a multi-process browser's set charge it for parallel work a page never waits
 for (round 14L: Crane against Chrome read 1.96x in instructions, 1.62x in cycles and 2.07x in wall time). The page gives

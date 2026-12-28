@@ -149,8 +149,11 @@ test "conformance: the bound platform matches every operation" {
     // compactStore (6.6: a store gives back the room of its log; GitHub #1902);
     // 295 since readTrustAnchorsAhead (6.7: macOS's roots before a handshake
     // needs them; GitHub #1985); 296 since textGlyphs (6.9: the letters of a
-    // canvas's text; GitHub #717).
-    try testing.expectEqual(@as(usize, 296), count);
+    // canvas's text; GitHub #717); 305 since a page's process is started,
+    // spoken to and ended (startPageProcess and the eight around it; GitHub
+    // #691); 306 since webSocketWaits (6.7: what a thread that sleeps on more
+    // than one connection waits for; GitHub #691).
+    try testing.expectEqual(@as(usize, 306), count);
 }
 
 test "conformance: every operation of the bound platform compiles, whether or not anything calls it" {

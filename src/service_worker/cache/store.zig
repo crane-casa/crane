@@ -83,6 +83,7 @@ const sorting = @import("sorting");
 const platform = @import("platform");
 const storage_mod = @import("storage");
 const records = @import("records.zig");
+const CacheChannel = @import("away.zig").CacheChannel;
 
 pub const Entry = records.Entry;
 pub const StoredRequest = records.StoredRequest;
@@ -168,6 +169,12 @@ pub const Storage = struct {
     /// Browser with a profile directory (`attachProfile`, before any realm).
     /// Null: they run on the caller's thread.
     sequence: ?*storage_mod.StorageSequence = null,
+    /// The Browser is a page's process's: the caches are the browser's process's, and
+    /// every operation is asked for there (away.zig; `CacheChannel.serve`, before any
+    /// realm). What is counted here is this process's own Cache objects.
+    away: ?*CacheChannel = null,
+    /// Then: how often each cache that `handles` counts was opened.
+    opens: std.AutoArrayHashMapUnmanaged(u64, u32) = .empty,
     /// The storage key that was asked for last, and the name under which the
     /// store has its map (`keptName`): a page's next operation does not look
     /// again. OWNED.
@@ -183,6 +190,7 @@ pub const Storage = struct {
     /// data goes with the Browser's platform state (or stays on disk).
     pub fn deinit(self: *Storage) void {
         self.handles.deinit(self.allocator);
+        self.opens.deinit(self.allocator);
         self.doomed.deinit(self.allocator);
         self.lists.deinit(self.allocator);
         for (self.names.values()) |name| self.allocator.free(name);
@@ -203,19 +211,45 @@ pub const Storage = struct {
     pub fn retain(self: *Storage, cache: u64) Allocator.Error!void {
         self.lock();
         defer self.unlock();
-        const entry = try self.handles.getOrPut(self.allocator, cache);
+        try addTo(&self.handles, self.allocator, cache);
+    }
+
+    fn addTo(counts: *std.AutoHashMapUnmanaged(u64, u32), allocator: Allocator, cache: u64) Allocator.Error!void {
+        const entry = try counts.getOrPut(allocator, cache);
         if (!entry.found_existing) entry.value_ptr.* = 0;
         entry.value_ptr.* += 1;
+    }
+
+    /// `retain` of a cache that the browser's process has just opened for this one (`away`),
+    /// and holds for it until it hears of the last `release`.
+    pub fn retainOpened(self: *Storage, cache: u64) Allocator.Error!void {
+        self.lock();
+        defer self.unlock();
+        try self.opens.ensureUnusedCapacity(self.allocator, 1);
+        try addTo(&self.handles, self.allocator, cache);
+        const opens = self.opens.getOrPutAssumeCapacity(cache);
+        if (!opens.found_existing) opens.value_ptr.* = 0;
+        opens.value_ptr.* += 1;
     }
 
     /// A Cache object that represented `cache` has gone. Any thread; touches
     /// no store (the next operation removes a doomed cache's entries).
     pub fn release(self: *Storage, cache: u64) void {
-        self.lock();
-        defer self.unlock();
-        const count = self.handles.getPtr(cache) orelse return;
-        count.* -= 1;
-        if (count.* == 0) _ = self.handles.remove(cache);
+        return self.releaseMany(cache, 1);
+    }
+
+    /// `many` of them.
+    pub fn releaseMany(self: *Storage, cache: u64, many: u32) void {
+        const opens = opens: {
+            self.lock();
+            defer self.unlock();
+            const count = self.handles.getPtr(cache) orelse return;
+            count.* -= many;
+            if (count.* != 0) return;
+            _ = self.handles.remove(cache);
+            break :opens (self.opens.fetchSwapRemove(cache) orelse return).value;
+        };
+        self.away.?.letGo(cache, opens);
     }
 
     fn isHeld(self: *const Storage, cache: u64) bool {

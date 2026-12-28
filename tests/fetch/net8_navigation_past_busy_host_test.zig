@@ -106,12 +106,12 @@ const Rig = struct {
 
     /// A request the server holds until `release`: an image that hangs.
     fn hold(self: *Rig) !NetworkRequest {
-        return .{ .url = try self.server.url(&self.hold_buf, "/hold"), .method = "GET", .headers = &.{}, .body = null, .network = &self.context };
+        return .{ .url = try self.server.url(&self.hold_buf, "/hold"), .method = "GET", .headers = &.{}, .body = null };
     }
 
     /// A request the server counts as it arrives and answers at once.
     fn mark(self: *Rig) !NetworkRequest {
-        return .{ .url = try self.server.url(&self.mark_buf, "/mark"), .method = "GET", .headers = &.{}, .body = null, .network = &self.context };
+        return .{ .url = try self.server.url(&self.mark_buf, "/mark"), .method = "GET", .headers = &.{}, .body = null };
     }
 };
 
@@ -140,17 +140,17 @@ test "a top-level navigation's request reaches a destination whose six connectio
 
     var outcomes: [six + 2]Outcome = @splat(.{});
     const hold = try rig.hold();
-    for (outcomes[0..six]) |*o| _ = try rig.scheduler.start(testing.allocator, &hold, Outcome.record, o);
+    for (outcomes[0..six]) |*o| _ = try rig.scheduler.start(testing.allocator, &hold, &.{ .network = &rig.context }, Outcome.record, o);
     try testing.expect(waitFor(&rig.server.holds, six));
 
     // An ordinary request waits for one of the six.
     const plain = try rig.mark();
-    _ = try rig.scheduler.start(testing.allocator, &plain, Outcome.record, &outcomes[six]);
+    _ = try rig.scheduler.start(testing.allocator, &plain, &.{ .network = &rig.context }, Outcome.record, &outcomes[six]);
     try testing.expectEqual(@as(usize, 1), rig.scheduler.waitingForSlot());
 
     // The navigation's goes out on a spare connection, the six still held.
     const navigation = topLevelNavigation(try rig.mark());
-    _ = try rig.scheduler.start(testing.allocator, &navigation, Outcome.record, &outcomes[six + 1]);
+    _ = try rig.scheduler.start(testing.allocator, &navigation, &.{ .network = &rig.context }, Outcome.record, &outcomes[six + 1]);
     const reached = waitFor(&rig.server.marks, 1);
     const ordinary_waited = rig.scheduler.waitingForSlot() == 1;
     try testing.expectEqual(@as(u32, six), rig.server.holds.load(.acquire));
@@ -171,12 +171,12 @@ test "a child navigable's navigation waits for one of its destination's six like
 
     var outcomes: [six + 1]Outcome = @splat(.{});
     const hold = try rig.hold();
-    for (outcomes[0..six]) |*o| _ = try rig.scheduler.start(testing.allocator, &hold, Outcome.record, o);
+    for (outcomes[0..six]) |*o| _ = try rig.scheduler.start(testing.allocator, &hold, &.{ .network = &rig.context }, Outcome.record, o);
     try testing.expect(waitFor(&rig.server.holds, six));
 
     // An iframe's navigation: no spare connection for it.
     const frame = childNavigation(try rig.mark());
-    _ = try rig.scheduler.start(testing.allocator, &frame, Outcome.record, &outcomes[six]);
+    _ = try rig.scheduler.start(testing.allocator, &frame, &.{ .network = &rig.context }, Outcome.record, &outcomes[six]);
     try testing.expectEqual(@as(usize, 1), rig.scheduler.waitingForSlot());
     try testing.expectEqual(@as(u32, 0), rig.server.marks.load(.acquire));
 
@@ -196,17 +196,17 @@ test "a destination never has more than nine transfers: three navigations take t
 
     var outcomes: [six + spares + 1]Outcome = @splat(.{});
     const hold = try rig.hold();
-    for (outcomes[0..six]) |*o| _ = try rig.scheduler.start(testing.allocator, &hold, Outcome.record, o);
+    for (outcomes[0..six]) |*o| _ = try rig.scheduler.start(testing.allocator, &hold, &.{ .network = &rig.context }, Outcome.record, o);
     try testing.expect(waitFor(&rig.server.holds, six));
 
     // Three navigations that hang too: each on a spare connection.
     const hanging_navigation = topLevelNavigation(try rig.hold());
-    for (outcomes[six..][0..spares]) |*o| _ = try rig.scheduler.start(testing.allocator, &hanging_navigation, Outcome.record, o);
+    for (outcomes[six..][0..spares]) |*o| _ = try rig.scheduler.start(testing.allocator, &hanging_navigation, &.{ .network = &rig.context }, Outcome.record, o);
     const spares_used = waitFor(&rig.server.holds, six + spares);
 
     // A fourth navigation: nine are in flight, so it waits.
     const navigation = topLevelNavigation(try rig.mark());
-    _ = try rig.scheduler.start(testing.allocator, &navigation, Outcome.record, &outcomes[six + spares]);
+    _ = try rig.scheduler.start(testing.allocator, &navigation, &.{ .network = &rig.context }, Outcome.record, &outcomes[six + spares]);
     const fourth_waited = rig.scheduler.waitingForSlot() == 1;
     const marks_while_nine = rig.server.marks.load(.acquire);
 

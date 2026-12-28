@@ -59,16 +59,15 @@ const Outcome = struct {
 const top_a = "http://a.test";
 const top_b = "http://b.test";
 
-/// A GET of `url` for `network`, under the connection key of a request whose
+/// A GET of `url` under the connection key of a request whose
 /// client's top-level site is `partition` and whose includeCredentials is
 /// `credentials`.
-fn get(url: []const u8, context: *network.NetworkContext, partition: ?[]const u8, credentials: bool) NetworkRequest {
+fn get(url: []const u8, partition: ?[]const u8, credentials: bool) NetworkRequest {
     return .{
         .url = url,
         .method = "GET",
         .headers = &.{},
         .body = null,
-        .network = context,
         .connection_key = .{ .partition = partition, .credentials = credentials },
     };
 }
@@ -84,10 +83,10 @@ fn pumpUntil(scheduler: *NetworkScheduler, done: *const fn (*anyopaque) bool, ct
     }
 }
 
-/// One request to its end; its outcome.
-fn run(scheduler: *NetworkScheduler, request: *const NetworkRequest) !Outcome {
+/// One request on `context`'s connections to its end; its outcome.
+fn run(scheduler: *NetworkScheduler, context: *network.NetworkContext, request: *const NetworkRequest) !Outcome {
     var outcome: Outcome = .{};
-    _ = try scheduler.start(testing.allocator, request, Outcome.record, &outcome);
+    _ = try scheduler.start(testing.allocator, request, &.{ .network = context }, Outcome.record, &outcome);
     try pumpUntil(scheduler, Outcome.done, &outcome);
     try testing.expectEqual(@as(usize, 1), outcome.calls);
     try testing.expectEqual(@as(?NetworkError, null), outcome.err);
@@ -125,17 +124,17 @@ test "a credentialed and an anonymous request to one host never share a connecti
 
     var url_buf: [256]u8 = undefined;
     const url = try server.url(&url_buf, "/mark");
-    const credentialed = get(url, &context, top_a, true);
-    const anonymous = get(url, &context, top_a, false);
+    const credentialed = get(url, top_a, true);
+    const anonymous = get(url, top_a, false);
 
     // The credentialed request opens a connection; the anonymous one, with
     // that connection idle in the pool, must not take it (obtain a
     // connection step 1.2: credentials is part of what a connection is).
-    try testing.expectEqual(@as(?bool, false), (try run(&scheduler, &credentialed)).connection_reused);
-    try testing.expectEqual(@as(?bool, false), (try run(&scheduler, &anonymous)).connection_reused);
+    try testing.expectEqual(@as(?bool, false), (try run(&scheduler, &context, &credentialed)).connection_reused);
+    try testing.expectEqual(@as(?bool, false), (try run(&scheduler, &context, &anonymous)).connection_reused);
     // Each reuses its own (step 1.3).
-    try testing.expectEqual(@as(?bool, true), (try run(&scheduler, &credentialed)).connection_reused);
-    try testing.expectEqual(@as(?bool, true), (try run(&scheduler, &anonymous)).connection_reused);
+    try testing.expectEqual(@as(?bool, true), (try run(&scheduler, &context, &credentialed)).connection_reused);
+    try testing.expectEqual(@as(?bool, true), (try run(&scheduler, &context, &anonymous)).connection_reused);
 }
 
 test "two top-level sites' requests to one third-party host never share a connection" {
@@ -154,19 +153,19 @@ test "two top-level sites' requests to one third-party host never share a connec
     // The server is a third party to both top-level sites: a.test's
     // connection, idle, is never b.test's, whatever the credentials.
     for ([_]bool{ false, true }) |credentials| {
-        const from_a = get(url, &context, top_a, credentials);
-        const from_b = get(url, &context, top_b, credentials);
-        try testing.expectEqual(@as(?bool, false), (try run(&scheduler, &from_a)).connection_reused);
-        try testing.expectEqual(@as(?bool, false), (try run(&scheduler, &from_b)).connection_reused);
-        try testing.expectEqual(@as(?bool, true), (try run(&scheduler, &from_a)).connection_reused);
-        try testing.expectEqual(@as(?bool, true), (try run(&scheduler, &from_b)).connection_reused);
+        const from_a = get(url, top_a, credentials);
+        const from_b = get(url, top_b, credentials);
+        try testing.expectEqual(@as(?bool, false), (try run(&scheduler, &context, &from_a)).connection_reused);
+        try testing.expectEqual(@as(?bool, false), (try run(&scheduler, &context, &from_b)).connection_reused);
+        try testing.expectEqual(@as(?bool, true), (try run(&scheduler, &context, &from_a)).connection_reused);
+        try testing.expectEqual(@as(?bool, true), (try run(&scheduler, &context, &from_b)).connection_reused);
     }
     // A request with no client has no network partition key (Fetch 2.7
     // "determine the network partition key" step 3): its connections are
     // no top-level site's either.
-    const keyless = get(url, &context, null, false);
-    try testing.expectEqual(@as(?bool, false), (try run(&scheduler, &keyless)).connection_reused);
-    try testing.expectEqual(@as(?bool, true), (try run(&scheduler, &keyless)).connection_reused);
+    const keyless = get(url, null, false);
+    try testing.expectEqual(@as(?bool, false), (try run(&scheduler, &context, &keyless)).connection_reused);
+    try testing.expectEqual(@as(?bool, true), (try run(&scheduler, &context, &keyless)).connection_reused);
 }
 
 test "requests under one key keep reusing one connection" {
@@ -181,9 +180,9 @@ test "requests under one key keep reusing one connection" {
     defer scheduler.deinit();
 
     var url_buf: [256]u8 = undefined;
-    const request = get(try server.url(&url_buf, "/mark"), &context, top_a, true);
-    try testing.expectEqual(@as(?bool, false), (try run(&scheduler, &request)).connection_reused);
-    for (0..5) |_| try testing.expectEqual(@as(?bool, true), (try run(&scheduler, &request)).connection_reused);
+    const request = get(try server.url(&url_buf, "/mark"), top_a, true);
+    try testing.expectEqual(@as(?bool, false), (try run(&scheduler, &context, &request)).connection_reused);
+    for (0..5) |_| try testing.expectEqual(@as(?bool, true), (try run(&scheduler, &context, &request)).connection_reused);
     // One connection reached the server for all six.
     try testing.expectEqual(@as(u32, 1), server.live.load(.acquire));
 }
@@ -202,20 +201,20 @@ test "six held connections of one key hold back no request of another key" {
     var url_buf: [256]u8 = undefined;
     const url = try server.url(&url_buf, "/hold");
     // a.test's six anonymous connections to the host, all held.
-    const held = get(url, &context, top_a, false);
+    const held = get(url, top_a, false);
     var outcomes: [9]Outcome = @splat(.{});
-    for (outcomes[0..6]) |*outcome| _ = try scheduler.start(testing.allocator, &held, Outcome.record, outcome);
+    for (outcomes[0..6]) |*outcome| _ = try scheduler.start(testing.allocator, &held, &.{ .network = &context }, Outcome.record, outcome);
     try testing.expectEqual(@as(u32, 6), try waitForHolds(&server, 6));
     // A seventh of that key waits for one of them (the six per destination,
     // network_context.max_connections_per_host)...
-    _ = try scheduler.start(testing.allocator, &held, Outcome.record, &outcomes[6]);
+    _ = try scheduler.start(testing.allocator, &held, &.{ .network = &context }, Outcome.record, &outcomes[6]);
     try testing.expectEqual(@as(usize, 1), scheduler.waitingForSlot());
     // ...but a.test's credentialed request and b.test's anonymous one are
     // other keys, with six of their own: both reach the server now.
-    const credentialed = get(url, &context, top_a, true);
-    const other_site = get(url, &context, top_b, false);
-    _ = try scheduler.start(testing.allocator, &credentialed, Outcome.record, &outcomes[7]);
-    _ = try scheduler.start(testing.allocator, &other_site, Outcome.record, &outcomes[8]);
+    const credentialed = get(url, top_a, true);
+    const other_site = get(url, top_b, false);
+    _ = try scheduler.start(testing.allocator, &credentialed, &.{ .network = &context }, Outcome.record, &outcomes[7]);
+    _ = try scheduler.start(testing.allocator, &other_site, &.{ .network = &context }, Outcome.record, &outcomes[8]);
     try testing.expectEqual(@as(usize, 1), scheduler.waitingForSlot());
     try testing.expectEqual(@as(u32, 8), try waitForHolds(&server, 8));
 
@@ -242,22 +241,22 @@ test "a top-level navigation's three spare connections are its own key's" {
 
     var url_buf: [256]u8 = undefined;
     const url = try server.url(&url_buf, "/hold");
-    const held = get(url, &context, top_a, true);
-    var urgent = get(url, &context, top_a, true);
+    const held = get(url, top_a, true);
+    var urgent = get(url, top_a, true);
     urgent.urgent_start = true;
-    var urgent_elsewhere = get(url, &context, top_b, true);
+    var urgent_elsewhere = get(url, top_b, true);
     urgent_elsewhere.urgent_start = true;
 
     // a.test's six, then its three spares past them (GH #523): all nine in
     // flight; a tenth urgent transfer of the key waits.
     var outcomes: [11]Outcome = @splat(.{});
-    for (outcomes[0..6]) |*outcome| _ = try scheduler.start(testing.allocator, &held, Outcome.record, outcome);
-    for (outcomes[6..9]) |*outcome| _ = try scheduler.start(testing.allocator, &urgent, Outcome.record, outcome);
+    for (outcomes[0..6]) |*outcome| _ = try scheduler.start(testing.allocator, &held, &.{ .network = &context }, Outcome.record, outcome);
+    for (outcomes[6..9]) |*outcome| _ = try scheduler.start(testing.allocator, &urgent, &.{ .network = &context }, Outcome.record, outcome);
     try testing.expectEqual(@as(u32, 9), try waitForHolds(&server, 9));
-    _ = try scheduler.start(testing.allocator, &urgent, Outcome.record, &outcomes[9]);
+    _ = try scheduler.start(testing.allocator, &urgent, &.{ .network = &context }, Outcome.record, &outcomes[9]);
     try testing.expectEqual(@as(usize, 1), scheduler.waitingForSlot());
     // b.test's navigation to the host spends none of a.test's spares.
-    _ = try scheduler.start(testing.allocator, &urgent_elsewhere, Outcome.record, &outcomes[10]);
+    _ = try scheduler.start(testing.allocator, &urgent_elsewhere, &.{ .network = &context }, Outcome.record, &outcomes[10]);
     try testing.expectEqual(@as(usize, 1), scheduler.waitingForSlot());
     try testing.expectEqual(@as(u32, 10), try waitForHolds(&server, 10));
 
@@ -295,9 +294,9 @@ test "HTTP/2 known for one key's connections lifts no other key's six" {
     try testing.expect(!context.multiplexes(b));
 
     // b.test's transfers to the same host keep their six: the seventh waits.
-    const from_b = get(url, &context, top_b, false);
+    const from_b = get(url, top_b, false);
     var outcomes: [7]Outcome = @splat(.{});
-    for (&outcomes) |*outcome| _ = try scheduler.start(testing.allocator, &from_b, Outcome.record, outcome);
+    for (&outcomes) |*outcome| _ = try scheduler.start(testing.allocator, &from_b, &.{ .network = &context }, Outcome.record, outcome);
     try testing.expectEqual(@as(u32, 6), try waitForHolds(&server, 6));
     try testing.expectEqual(@as(usize, 1), scheduler.waitingForSlot());
 

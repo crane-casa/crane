@@ -31,8 +31,8 @@ pub fn deinit(instance: *runtime.Instance) void {
 
 /// `view` - § 4.8.3: Return this.[[view]]. The IDL type is `Uint8Array?`
 /// (the view is always the Uint8Array ReadableByteStreamControllerGetBYOBRequest
-/// constructs), which binds as a JSValue. The request traces its view
-/// (js.slot.view): a read of the slot goes back, handed to the binding.
+/// constructs), which binds as a JSValue: a hold of it goes back, handed to
+/// the binding.
 pub fn get_view(instance: *runtime.Instance) anyerror!?runtime.JSValue {
     const request = srd.byobRequestOf(instance) orelse return error.TypeError;
     const view = srd.viewOf(request) orelse return null;

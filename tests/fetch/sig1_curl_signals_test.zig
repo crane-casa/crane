@@ -148,7 +148,7 @@ test "a fetch transfer's handle asks curl for no signals: no SIGALRM handler is 
     const before = disposition(.ALRM);
 
     const request = get("http://127.0.0.1:1/");
-    const transfer = try network.Transfer.create(testing.allocator, &request, .{});
+    const transfer = try network.Transfer.create(testing.allocator, &request, &.{}, .{});
     defer transfer.destroy();
     var resolve_probe: Probe = .{ .sig = .ALRM };
     var socket_probe: Probe = .{ .sig = .PIPE };
