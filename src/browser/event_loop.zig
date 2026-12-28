@@ -1676,7 +1676,7 @@ pub const EventLoop = struct {
     }
 
     /// `agentKilled` inside a task.
-    inline fn isKilled(self: *const Self) bool {
+    fn isKilled(self: *const Self) bool {
         const flag = self.agent_killed orelse return false;
         return flag.load(.acquire);
     }
