@@ -328,7 +328,10 @@ pub const Placed = struct {
     /// `image`, so placed, where `shape` is.
     pub fn paint(self: *const Placed, asked: *const Asked, image: *const Image, shape: shapes.Edge) Error!void {
         const to = asked.to;
-        const t = &self.tile;
+        // (A drawing that is there once is on whole pixels, as that of an `<img>` in the same place is.)
+        const is_one_drawing = self.step[0] == 0 and self.step[1] == 0 and image.* == .picture and image.picture.what == .drawing;
+        const tile = if (is_one_drawing) shapes.onPixels(self.tile, asked.zoom) else self.tile;
+        const t = &tile;
         const s = &shape.rect;
         const covers = t.x <= s.x and t.y <= s.y and t.x + t.width >= s.x + s.width and t.y + t.height >= s.y + s.height;
         // (One that covers all is there once, however often it would be repeated; one colour is the same everywhere.)
