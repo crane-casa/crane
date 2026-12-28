@@ -64,6 +64,8 @@ const pages = [_]struct { []const u8, []const Pixel }{
     // What a closed details shows all the same, as its ::details-content says so.
     .{ "<style>summary { display: block; height: 20px } details::details-content { content-visibility: visible; background: #00ff00 }</style><details><summary></summary><div style='height: 30px'></div></details>", &.{ .{ 10, 10, 0xFFFFFF }, .{ 10, 35, 0x00FF00 }, .{ 10, 55, 0xFFFFFF } } },
     .{ "<style>summary { display: none } details { font: 40px/40px monospace } details::details-content { color: #0000ff }</style><details open><summary></summary>\u{2588}</details>", &.{.{ 10, 20, 0x0000FF }} },
+    // A line of an inline box is over what reaches down to it from the line above, of its own text too, and a picture in it is on its line.
+    .{ "<span style='font: 40px/40px monospace; padding: 20px 0; background: #00ff00; color: #ff0000'>\u{2588}<i style='display: inline-block; width: 40px; height: 30px; background: #0000ff'></i><br>&nbsp;&nbsp;&nbsp;</span>", &.{ .{ 10, 8, 0xFF0000 }, .{ 10, 33, 0x00FF00 }, .{ 50, 8, 0x0000FF }, .{ 50, 25, 0x00FF00 } } },
     // An animation that waits makes a layer of its element, which is over what is positioned before it.
     .{ "<style>@keyframes k { from, to { transform: none } }</style><div style='position: absolute; width: 60px; height: 20px; background: #ff0000'></div><div style='width: 30px; height: 20px; background: #0000ff; animation: k 100s 100s paused'></div>", &.{ .{ 10, 10, 0x0000FF }, .{ 45, 10, 0xFF0000 } } },
     // A header of a table is there again in the next column.
