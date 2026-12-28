@@ -82,7 +82,7 @@ fn noteTerminate(manager: *Manager, _: manager_mod.Started) void {
     harness.is_stopping = true;
 }
 
-fn fakeFetch(manager: *Manager, plan: *const registry.FetchPlan) registry.FetchOutcome {
+fn fakeFetch(manager: *Manager, plan: *const registry.FetchPlan) ?registry.FetchOutcome {
     var outcome: registry.FetchOutcome = .{ .has_updated_resources = true, .checked_network = true };
     const allocator = manager.allocator;
     const url = allocator.dupe(u8, plan.script_url) catch return .{ .failure = .network };

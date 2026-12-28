@@ -14,14 +14,23 @@ pub const State = Interface.State;
 pub const ImplError = error{ TypeError, RangeError, InvalidState, OutOfMemory };
 
 pub const InternalState = struct {
+    /// In the object's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
     /// Its transform.
     pub const traced_fields = js.fieldsOf(&.{js.slot.transform_stream});
-    allocator: std.mem.Allocator,
     transform: ?*runtime.Instance = null,
     enc: *const encoding.Encoding = encoding.UTF_8,
     fatal: bool = false,
     ignore_bom: bool = false,
+
+    /// runtime.VTable.ends_plainly: the transform is an edge, which is its wrapper's, and the codec is the transform's.
+    pub fn endsPlainly(_: anytype) bool {
+        comptime runtime.endKnowsFields(InternalState, &.{ "transform", "enc", "fatal", "ignore_bom" });
+        return true;
+    }
 };
+
+const Own = runtime.OwnState(State, InternalState);
 
 pub fn installHooks() void {
     st.installGenericTransform(&transformOf);
@@ -29,14 +38,11 @@ pub fn installHooks() void {
 }
 
 fn transformOf(instance: *runtime.Instance) ?*runtime.Instance {
-    const state = instance.stateAs(State) orelse return null;
-    const internal = state.own._internal orelse return null;
-    return internal.transform;
+    return (Own.get(instance) orelse return null).transform;
 }
 
 fn decoderProps(instance: *runtime.Instance) ?@import("dom").text_stream.DecoderProps {
-    const state = instance.stateAs(State) orelse return null;
-    const internal = state.own._internal orelse return null;
+    const internal = Own.get(instance) orelse return null;
     return .{
         .whatwg_name = internal.enc.whatwg_name,
         .fatal = internal.fatal,
@@ -47,23 +53,17 @@ fn decoderProps(instance: *runtime.Instance) ?@import("dom").text_stream.Decoder
 pub fn init(allocator: std.mem.Allocator, comptime StateType: type, vtable: *const runtime.VTable, ctx: runtime.Context) !*runtime.Instance {
     const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
     errdefer runtime.Instance.deinit(instance);
-    const internal = try allocator.create(InternalState);
-    internal.* = .{ .allocator = allocator };
-    instance.getState(StateType).own._internal = internal;
+    (try Own.create(instance)).* = .{};
     return instance;
 }
 
 pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
     // [[transform]] is a traced edge, which dies with this object's wrapper;
     // one made natively and freed unwrapped (dom.text_stream) ends the edge
     // still waiting for a wrapper.
     engine.forgetTracedChild(instance, js.slot.transform_stream);
-    if (state.own._internal) |internal| {
-        // Codec state belongs to the transform's controller, not this wrapper.
-        internal.allocator.destroy(internal);
-        state.own._internal = null;
-    }
+    // (The codec is the transform's controller's.)
+    Own.remove(instance);
 }
 
 pub fn call_constructor(instance: *runtime.Instance, label: webidl.Opt(runtime.DOMString), options: webidl.Opt(dictionaries.TextDecoderOptions)) !void {
@@ -76,7 +76,7 @@ pub fn call_constructor(instance: *runtime.Instance, label: webidl.Opt(runtime.D
     const opts = if (options.wasPassed()) options.getValue() else dictionaries.TextDecoderOptions{};
     const fatal = opts.fatal orelse false;
     const ignore_bom = opts.ignoreBOM orelse false;
-    const internal = instance.getState(State).own._internal.?;
+    const internal = Own.get(instance).?;
     internal.enc = enc;
     internal.fatal = fatal;
     internal.ignore_bom = ignore_bom;

@@ -985,7 +985,17 @@ pub const FetchJob = struct {
     pub fn requestSentAgain(self: *FetchJob) void {
         if (self.network_request_is_preflight) return;
         if (self.cache_transaction) |*transaction| transaction.requestSent();
+        self.askForCertificate();
         self.letWatch(true);
+    }
+
+    /// The waiting request brings its server's certificate, where somebody hears of it.
+    fn askForCertificate(self: *FetchJob) void {
+        const request = if (self.network_request) |*r| r else return;
+        const watched = self.watchedRequest() orelse return;
+        const o = self.observer() orelse return;
+        const hears = o.hears_certificate orelse return;
+        request.tells_certificate = hears(o.context, watched);
     }
 
     /// DevTools' part of the browser's process hears of the waiting request, if a session
@@ -1008,6 +1018,7 @@ pub const FetchJob = struct {
         // response (cache Transaction.requestSent) - after a DevTools hold
         // at the request stage, which the driver has asked by now.
         if (!self.network_request_is_preflight) if (self.cache_transaction) |*transaction| transaction.requestSent();
+        self.askForCertificate();
         self.letWatch(false);
         const request = if (self.network_request) |*r| r else return;
         const watched = self.watchedRequest() orelse return;
@@ -2557,12 +2568,16 @@ pub const FetchJob = struct {
             // Crane's response does not carry (response.redirect_taint,
             // above).
             if (!opaque_response and navigation_status_visible) {
-                if (@import("../internal/mime.zig").extractMimeType(self.allocator, &response.header_list) catch null) |mime_type| {
+                const mime = @import("../internal/mime.zig");
+                const mimesniff = @import("mimesniff");
+                if (mime.plainEssence(&response.header_list)) |essence| {
+                    facts.content_type = self.allocator.dupe(u8, mimesniff.minimizeEssence(essence)) catch null;
+                } else if (mime.extractMimeType(self.allocator, &response.header_list) catch null) |mime_type| {
                     var parsed = mime_type;
                     defer parsed.deinit();
-                    facts.content_type = @import("mimesniff").minimizeSupportedMimeType(self.allocator, &parsed) catch null;
-                    if (facts.content_type) |c| facts.body_info.content_type = c;
+                    facts.content_type = mimesniff.minimizeSupportedMimeType(self.allocator, &parsed) catch null;
                 }
+                if (facts.content_type) |c| facts.body_info.content_type = c;
             }
         } else {
             // A navigation whose response is redirect-tainted: no response

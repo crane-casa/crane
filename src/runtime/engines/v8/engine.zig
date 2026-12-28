@@ -337,8 +337,12 @@ pub fn v8StructuredDeserialize(realm: runtime.Context, bytes: []const u8) Engine
     var host: serializable_objects.Host = .{ .realm = realm, .for_storage = false, .allocator = realm.allocator };
     // A forStorage record holds no WebAssembly.Module: no agent cluster to
     // compare.
+    var owed: @import("kept_answers.zig").Owed = undefined;
+    owed.begin(entered.isolate, realm.allocator);
+    defer owed.end();
     const value = ffi.v8_Value_DeserializeWithTransfer_CrossIsolate(bytes.ptr, bytes.len, &no_buffers, 0, &code, host.hostObjectSteps()) orelse
         return EngineError.DataCloneError;
+    owed.pay(entered.isolate);
     return .{ .handle = .{ .ptr = value } };
 }
 
@@ -378,22 +382,7 @@ pub fn v8CreateArrayBuffer(
     bytes: []const u8,
 ) EngineError!*anyopaque {
     _ = engine_ctx;
-    const isolate = ffi.v8_Isolate_GetCurrent() orelse
-        return EngineError.OperationFailed;
-
-    // Create a new ArrayBuffer with the specified length
-    const array_buffer = ffi.v8_ArrayBuffer_New(isolate, bytes.len) orelse
-        return EngineError.OperationFailed;
-
-    // Copy the bytes into the ArrayBuffer's backing store
-    if (bytes.len > 0) {
-        const data = ffi.v8_ArrayBuffer_Data(array_buffer) orelse
-            return EngineError.OperationFailed;
-        const dest: [*]u8 = @ptrCast(data);
-        @memcpy(dest[0..bytes.len], bytes);
-    }
-
-    return @ptrCast(array_buffer);
+    return @ptrCast(ffi.v8_ArrayBuffer_OfBytes(bytes.ptr, bytes.len) orelse return EngineError.OperationFailed);
 }
 
 // ============================================================================

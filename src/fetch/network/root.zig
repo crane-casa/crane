@@ -67,6 +67,7 @@ pub const NetworkBackend = backend.NetworkBackend;
 pub const NetworkRequest = backend.NetworkRequest;
 pub const Route = backend.Route;
 pub const NetworkResponse = backend.NetworkResponse;
+pub const Certificate = backend.Certificate;
 pub const NetworkError = backend.NetworkError;
 pub const MockBackend = backend.MockBackend;
 pub const HttpVersion = backend.HttpVersion;

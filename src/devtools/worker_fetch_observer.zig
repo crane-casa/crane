@@ -109,6 +109,8 @@ const Info = struct {
     /// The current hop's response came over the network (its ExtraInfo
     /// went).
     extra_info: bool = false,
+    /// What the network has said of the current hop.
+    answered: events.Answered = .{},
     /// responseReceived went; bytes before it are announced with it.
     response_seen: bool = false,
     pending_data: u64 = 0,
@@ -128,6 +130,7 @@ const Info = struct {
     fn deinit(self: *Info, allocator: Allocator) void {
         if (self.redirect) |*r| r.deinit(allocator);
         self.redirect = null;
+        self.answered.forget(allocator);
     }
 };
 
@@ -193,6 +196,7 @@ pub fn observerFor(relay: *WorkerRelay) observer.Observer {
         .will_send_request = willSendRequest,
         .redirect_received = redirectReceived,
         .served_from_cache = servedFromCache,
+        .hears_certificate = hearsCertificate,
         .watches = watches,
         .hears_preflight = hearsPreflight,
         .request_sent = requestSent,
@@ -322,7 +326,7 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
             .wallTime = events.wallSeconds(),
             .initiator = .{ .type = .script },
             .redirectHasExtraInfo = redirect_extra_info,
-            .redirectResponse = if (redirect) |*r| r.toResponse(0) else null,
+            .redirectResponse = if (redirect) |*r| r.toResponse() else null,
             .type = networkTypeOf(relay, request),
             .hasUserGesture = request.user_activation,
         });
@@ -532,7 +536,7 @@ pub fn tellScript(relay: *WorkerRelay) void {
             .loaderId = "",
             .timestamp = events.monotonicSeconds(),
             .type = .Script,
-            .response = head.toResponse(0),
+            .response = head.toResponse(),
             .hasExtraInfo = has_extra_info,
         });
         if (script.failed) {
@@ -639,7 +643,8 @@ fn webSocket(context: *anyopaque, id: u64, _: *anyopaque, event: observer.WebSoc
 fn redirectReceived(context: *anyopaque, request: *const InternalRequest, response: *const InternalResponse) void {
     const relay = relayOf(context);
     const info = relay.net.requests.getPtr(request.request_id) orelse return;
-    const head = events.Head.of(relay.allocator, response) catch return;
+    var head = events.Head.of(relay.allocator, response) catch return;
+    head.connection = info.answered.take();
     if (info.redirect) |*old| old.deinit(relay.allocator);
     info.redirect = head;
     info.redirect_extra_info = info.extra_info;
@@ -653,6 +658,12 @@ fn servedFromCache(context: *anyopaque, request: *const InternalRequest) void {
     while (sessions.next()) |s| {
         s.emit(N.requestServedFromCache, .{ .requestId = requestIdText(relay, request.request_id, &id_buffer) });
     }
+}
+
+/// Whether a session hears of the answer to `request`: the worker's, or its page's of its script.
+fn hearsCertificate(context: *anyopaque, request: *const InternalRequest) bool {
+    const relay = relayOf(context);
+    return isMainScript(relay, request) or !sessionsOn(relay).isEmpty();
 }
 
 /// fetch_observer's `watches`, for whom `extraInfo` tells: a worker's main script is named by
@@ -680,8 +691,9 @@ fn hearsPreflight(context: *anyopaque, _: *const InternalRequest) bool {
 /// Network.requestWillBeSentExtraInfo: the headers as they went over the
 /// network (fetch_observer's requestSent, the same event).
 fn requestSent(context: *anyopaque, request: *const InternalRequest, network_request: *const fetch.network.NetworkRequest) void {
-    if (fetch_observer.isToldElsewhere(request)) return;
     const relay = relayOf(context);
+    if (relay.net.requests.getPtr(request.request_id)) |info| info.answered.goes(relay.allocator);
+    if (fetch_observer.isToldElsewhere(request)) return;
     const main = isMainScript(relay, request);
     if (relay.kind == .shared and !main) return;
     var arena_state = std.heap.ArenaAllocator.init(relay.allocator);
@@ -704,8 +716,10 @@ fn requestSent(context: *anyopaque, request: *const InternalRequest, network_req
 fn responseHeadReceived(context: *anyopaque, request: *const InternalRequest, network_response: *const fetch.network.NetworkResponse) void {
     const relay = relayOf(context);
     const main = isMainScript(relay, request);
+    const info = relay.net.requests.getPtr(request.request_id);
+    if (info) |i| i.answered.comes(relay.allocator, network_response);
     if (relay.kind == .shared and !main) return;
-    if (relay.net.requests.getPtr(request.request_id)) |info| info.extra_info = true;
+    if (info) |i| i.extra_info = true;
     if (fetch_observer.isToldElsewhere(request)) return;
     var arena_state = std.heap.ArenaAllocator.init(relay.allocator);
     defer arena_state.deinit();
@@ -747,7 +761,12 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
         // For the sessions that will wait for the worker, if there are any.
         const script = &relay.net.script;
         if (info) |i| script.extra_info = i.extra_info;
-        if (relay.willBeHeld() and script.head == null) script.head = events.Head.of(relay.allocator, response) catch null;
+        if (relay.willBeHeld() and script.head == null) {
+            script.head = events.Head.of(relay.allocator, response) catch null;
+            if (info) |i| if (script.head) |*head| {
+                head.connection = i.answered.take();
+            };
+        }
         return;
     }
     const preflight = request.preflight_of != null;
@@ -755,6 +774,7 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
     if (sessions.isEmpty() and !preflight) return;
     var head = events.Head.answering(relay.allocator, request, response) catch return;
     defer head.deinit(relay.allocator);
+    if (info) |i| head.connection = i.answered.take();
     var id_buffer: [48]u8 = undefined;
     const request_id = requestIdText(relay, request.request_id, &id_buffer);
     // A shared worker's request has no ExtraInfo (result-chrome-4.txt).
@@ -764,7 +784,7 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
         .loaderId = "",
         .timestamp = events.monotonicSeconds(),
         .type = events.answeredTypeOf(request),
-        .response = head.toResponse(0),
+        .response = head.toResponse(),
         .hasExtraInfo = has_extra_info,
     });
     const pending = if (info) |i| i.pending_data else 0;
@@ -778,7 +798,7 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
             .loaderId = "",
             .timestamp = events.monotonicSeconds(),
             .type = networkTypeOf(relay, request),
-            .response = head.toResponse(0),
+            .response = head.toResponse(),
             .hasExtraInfo = has_extra_info,
         });
         if (pending > 0) s.emit(N.dataReceived, .{ .requestId = request_id, .timestamp = events.monotonicSeconds(), .dataLength = @intCast(pending), .encodedDataLength = 0 });
@@ -816,10 +836,11 @@ fn eventSourceMessage(context: *anyopaque, _: *const InternalRequest, message: *
 
 fn loadingFinished(context: *anyopaque, request: *const InternalRequest, encoded_length: u64) void {
     const relay = relayOf(context);
+    const head_size: u64 = if (relay.net.requests.getPtr(request.request_id)) |info| info.answered.head_size else 0;
     endRequest(relay, request.request_id);
     relay.holds.table.forget(request.request_id);
     if (isMainScript(relay, request)) {
-        relay.net.script.encoded_length = encoded_length;
+        relay.net.script.encoded_length = head_size + encoded_length;
         return;
     }
     var id_buffer: [48]u8 = undefined;
@@ -828,7 +849,7 @@ fn loadingFinished(context: *anyopaque, request: *const InternalRequest, encoded
         .timestamp = events.monotonicSeconds(),
         .encodedDataLength = 0,
     });
-    const reported_length: u64 = if (events.isStaticData(request)) 0 else encoded_length;
+    const reported_length: u64 = if (events.isStaticData(request)) 0 else head_size + encoded_length;
     var sessions = sessionsOn(relay);
     while (sessions.next()) |s| {
         if (s.network.resources) |*res| res.finished(request.request_id);

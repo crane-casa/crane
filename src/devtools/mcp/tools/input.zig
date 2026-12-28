@@ -112,20 +112,20 @@ const Locator = struct {
     /// `.timed_out` once the timeout has passed on the clock; `.interrupted`
     /// when a dialog opened.
     fn next(self: Locator, ctx: *Context, page: *Page) !Next {
-        if (interrupted(ctx, page)) return .interrupted;
+        if (interrupted(page)) return .interrupted;
         const now = self.clock.nowMs();
         if (now >= self.deadline_ms) return .timed_out;
         const until = platform.monotonicMillis() + @min(retry_delay_ms, self.deadline_ms - now);
         while (platform.monotonicMillis() < until) {
-            _ = try ctx.session.client.pump(10 * std.time.ns_per_ms);
-            if (interrupted(ctx, page)) return .interrupted;
+            try ctx.session.pause(std.math.maxInt(u64));
+            if (interrupted(page)) return .interrupted;
         }
         return .again;
     }
 
-    fn interrupted(ctx: *Context, page: *Page) bool {
-        if (page.dialog != null) return true;
-        if (ctx.session.watch) |w| return w.dialog_detected or w.aborted;
+    fn interrupted(page: *const Page) bool {
+        if (page.standsIn() != null) return true;
+        if (page.watch) |w| return w.dialog_detected or w.aborted;
         return false;
     }
 };
@@ -231,7 +231,7 @@ fn clickAt(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
         try response.line("Successfully clicked at the coordinates", .{});
     }
     response.wait_result = result.forResponse();
-    if (include_snapshot and target.dialog == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
+    if (include_snapshot and target.standsIn() == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
 }
 
 // ============================================================================
@@ -306,7 +306,7 @@ fn click(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Respo
         .role = target_info.role,
         .dbl_click = dbl_click,
     });
-    if (result.dialog_detected or target.dialog != null) {
+    if (result.dialog_detected or target.standsIn() != null) {
         if (dbl_click) {
             try response.line("The element was double clicked and it opened a dialog.", .{});
         } else {
@@ -318,7 +318,7 @@ fn click(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Respo
         try response.line("Successfully clicked on the element", .{});
     }
     response.wait_result = result.forResponse();
-    if (include_snapshot and target.dialog == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
+    if (include_snapshot and target.standsIn() == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
 }
 
 const NativeOption = enum { selected, disabled, not_native };
@@ -399,13 +399,13 @@ fn hover(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Respo
     };
 
     const result = try wait.afterAction(ctx, target, .{}, Hover{ .page = target, .uid = uid, .element = element });
-    if (result.dialog_detected or target.dialog != null) {
+    if (result.dialog_detected or target.standsIn() != null) {
         try response.line("The element was hovered and it opened a dialog.", .{});
     } else {
         try response.line("Successfully hovered over the element", .{});
     }
     response.wait_result = result.forResponse();
-    if (include_snapshot and target.dialog == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
+    if (include_snapshot and target.standsIn() == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
 }
 
 // ============================================================================
@@ -441,8 +441,8 @@ fn drag(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Respon
                 else => return err,
             };
             // chrome-devtools-mcp pauses 50 ms between drag and drop.
-            var waited: u32 = 0;
-            while (waited < 50) : (waited += 10) _ = try c.session.client.pump(10 * std.time.ns_per_ms);
+            const until = platform.monotonicMillis() + 50;
+            while (platform.monotonicMillis() < until) try c.session.pause(std.math.maxInt(u64));
             const drop_params = try std.fmt.allocPrint(c.arena, "{{\"toObjectId\":{f}}}", .{std.json.fmt(to_id, .{})});
             callElementAction(c, self.page, null, "Input._craneDragDrop", drop_params) catch |err| switch (err) {
                 error.DialogAborted => return,
@@ -454,7 +454,7 @@ fn drag(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Respon
     const result = try wait.afterAction(ctx, target, .{}, Drag{ .page = target, .from = from_el, .to = to_el });
     try response.line("Successfully dragged an element", .{});
     response.wait_result = result.forResponse();
-    if (include_snapshot and target.dialog == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
+    if (include_snapshot and target.standsIn() == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
 }
 
 // ============================================================================
@@ -478,13 +478,13 @@ fn fill(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Respon
     };
 
     const result = try wait.afterAction(ctx, target, .{}, Fill{ .page = target, .uid = uid, .value = value });
-    if (result.dialog_detected or target.dialog != null) {
+    if (result.dialog_detected or target.standsIn() != null) {
         try response.line("The element was filled out and it opened a dialog.", .{});
     } else {
         try response.line("Successfully filled out the element", .{});
     }
     response.wait_result = result.forResponse();
-    if (include_snapshot and target.dialog == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
+    if (include_snapshot and target.standsIn() == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
 }
 
 fn fillForm(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Response) anyerror!void {
@@ -507,7 +507,7 @@ fn fillForm(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Re
                 const uid = registry.stringArg(item.object, "uid") orelse "";
                 const value = registry.stringArg(item.object, "value") orelse "";
                 const opened_dialog = try fillOne(c, self.page, uid, value);
-                if (opened_dialog or self.page.dialog != null) {
+                if (opened_dialog or self.page.standsIn() != null) {
                     self.dialog_uid.* = uid;
                     self.has_remaining.* = (i + 1 < self.items.len);
                     return;
@@ -532,7 +532,7 @@ fn fillForm(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Re
         try response.line("Successfully filled out the form", .{});
     }
     response.wait_result = result.forResponse();
-    if (include_snapshot and target.dialog == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
+    if (include_snapshot and target.standsIn() == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
 }
 
 /// Fill one element (`chrome-devtools-mcp` `fillFormElements` + Puppeteer
@@ -589,7 +589,7 @@ fn fillOne(ctx: *Context, page: *Page, uid: []const u8, raw_value: []const u8) !
     const locator = Locator.start(ctx, page, extra_ms);
     while (true) {
         switch (try fillAttempt(ctx, page, uid, element, object_id, context_id, value, toggle)) {
-            .done => return dialogOpened(ctx, page),
+            .done => return dialogOpened(page),
             .dialog => return true,
             .not_yet => {},
         }
@@ -708,9 +708,9 @@ fn fillAttempt(
     return .not_yet;
 }
 
-fn dialogOpened(ctx: *Context, page: *Page) bool {
-    if (page.dialog != null) return true;
-    if (ctx.session.watch) |w| if (w.dialog_detected) return true;
+fn dialogOpened(page: *const Page) bool {
+    if (page.standsIn() != null) return true;
+    if (page.watch) |w| if (w.dialog_detected) return true;
     return false;
 }
 
@@ -948,7 +948,7 @@ fn uploadFile(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *
         try uploadViaFileChooser(ctx, target, element, files.items);
     }
 
-    if ((registry.boolArg(args, "includeSnapshot") orelse false) and target.dialog == null) {
+    if ((registry.boolArg(args, "includeSnapshot") orelse false) and target.standsIn() == null) {
         response.snapshot = try snapshot_tools.capture(ctx, target, false);
     }
     try response.line("File uploaded from {s}.", .{try std.mem.join(ctx.arena, ", ", files.items)});
@@ -969,9 +969,8 @@ fn uploadViaFileChooser(ctx: *Context, page: *Page, element: elements.Element, f
     }
 
     var fc_wait: session_mod.FileChooserWait = .{ .session_id = page.session_id };
-    const previous = ctx.session.file_chooser;
-    ctx.session.file_chooser = &fc_wait;
-    defer ctx.session.file_chooser = previous;
+    page.file_chooser = &fc_wait;
+    defer page.file_chooser = null;
 
     // Click the element to trigger the file chooser.
     const click_params = try std.fmt.allocPrint(ctx.arena, "{{\"objectId\":{f},\"clickCount\":1,\"checkEnabled\":true}}", .{std.json.fmt(object_id, .{})});
@@ -1118,7 +1117,7 @@ fn pressKey(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Re
     try names.writer.writeAll(keys[0].input);
     try response.line("Successfully pressed key: {s}", .{names.written()});
     response.wait_result = result.forResponse();
-    if (include_snapshot and target.dialog == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
+    if (include_snapshot and target.standsIn() == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
 }
 
 fn typeText(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Response) anyerror!void {
@@ -1179,7 +1178,7 @@ fn failInteract(ctx: *Context, uid: ?[]const u8, reason: []const u8) error{ToolF
 /// Invoke a local-only element action on `domains/input.zig`, aborting
 /// immediately if a JS dialog opens during the event dispatch.
 fn callElementAction(ctx: *Context, page: *Page, uid: ?[]const u8, method: []const u8, params: []const u8) !void {
-    var r = if (ctx.session.watch) |w|
+    var r = if (page.watch) |w|
         ctx.session.client.callOrAbort(method, params, page.session_id, session_mod.command_timeout_ms, &w.aborted) catch |err| switch (err) {
             error.Aborted, error.DialogOpen => return error.DialogAborted,
             else => return err,
@@ -1203,7 +1202,7 @@ const Acted = enum { acted, not_rendered };
 /// element with no box yet (try again), a failure naming why for any other
 /// refusal.
 fn elementAction(ctx: *Context, page: *Page, uid: []const u8, method: []const u8, params: []const u8) !Acted {
-    var r = if (ctx.session.watch) |w|
+    var r = if (page.watch) |w|
         ctx.session.client.callOrAbort(method, params, page.session_id, session_mod.command_timeout_ms, &w.aborted) catch |err| switch (err) {
             error.Aborted, error.DialogOpen => return error.DialogAborted,
             else => return err,
@@ -1225,7 +1224,7 @@ fn callOnString(ctx: *Context, page: *Page, context_id: i64, declaration: []cons
     try params.writer.print("{{\"functionDeclaration\":{f},\"executionContextId\":{d},\"arguments\":[{s}", .{ std.json.fmt(declaration, .{}), context_id, argument });
     if (extra_string) |s| try params.writer.print(",{{\"value\":{f}}}", .{std.json.fmt(s, .{})});
     try params.writer.writeAll("],\"returnByValue\":true,\"awaitPromise\":true,\"userGesture\":true}");
-    var r = if (ctx.session.watch) |w|
+    var r = if (page.watch) |w|
         ctx.session.client.callOrAbort("Runtime.callFunctionOn", params.written(), page.session_id, session_mod.command_timeout_ms, &w.aborted) catch |err| switch (err) {
             error.Aborted, error.DialogOpen => return error.DialogAborted,
             else => return err,
@@ -1283,7 +1282,7 @@ fn send(ctx: *Context, page: *Page, method: []const u8, params: []const u8) !voi
 }
 
 fn sendInterruptible(ctx: *Context, page: *Page, method: []const u8, params: []const u8) !void {
-    var r = if (ctx.session.watch) |w|
+    var r = if (page.watch) |w|
         ctx.session.client.callOrAbort(method, params, page.session_id, session_mod.command_timeout_ms, &w.aborted) catch |err| switch (err) {
             error.Aborted, error.DialogOpen => return error.DialogAborted,
             else => return err,

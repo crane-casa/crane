@@ -7,6 +7,7 @@ const testing = std.testing;
 const browser_mod = @import("browser");
 const devtools = @import("devtools");
 const mcp = devtools.mcp;
+const give_up = @import("give_up");
 const page_ways = @import("page_ways.zig");
 
 const LeakChecked = @import("root").poisoning.DebugAllocator(.{ .thread_safe = true });
@@ -146,7 +147,7 @@ pub const Harness = struct {
         defer self.letGo();
         const page = session.pages.items[0];
         const params = try std.fmt.allocPrint(self.arena.allocator(), "{{\"expression\":{f}}}", .{std.json.fmt(expression, .{})});
-        var response = try session.client.call("Runtime.evaluate", params, page.session_id, 5000);
+        var response = try session.client.call("Runtime.evaluate", params, page.session_id, give_up.default_ms);
         defer response.deinit();
         if (response.result() == null) return error.EvaluateFailed;
     }

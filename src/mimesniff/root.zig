@@ -26,6 +26,7 @@ pub const parseMimeTypeFromString = mime_type.parseMimeTypeFromString;
 pub const serializeMimeType = mime_type.serializeMimeType;
 pub const serializeMimeTypeToBytes = mime_type.serializeMimeTypeToBytes;
 pub const minimizeSupportedMimeType = mime_type.minimizeSupportedMimeType;
+pub const minimizeEssence = mime_type.minimizeEssence;
 pub const isValidMimeTypeString = mime_type.isValidMimeTypeString;
 pub const isValidMimeTypeWithNoParameters = mime_type.isValidMimeTypeWithNoParameters;
 

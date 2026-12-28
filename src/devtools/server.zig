@@ -44,6 +44,7 @@ const memory_domain = @import("domains/memory.zig");
 const storage_domain = @import("domains/storage.zig");
 const permissions_domain = @import("domains/permissions.zig");
 const downloads_domain = @import("domains/downloads.zig");
+const document_watch = @import("domains/document_watch.zig");
 const protocol = @import("protocol/root.zig");
 const params_reader = @import("params.zig");
 const PageSession = @import("page_session.zig").PageSession;
@@ -2063,6 +2064,21 @@ pub const Server = struct {
     pub fn begin(self: *Server, session: *targets.Session, target: *targets.Target) void {
         if (session.kind == .page) self.attachPage(session, target);
         if (session.kind == .worker) self.attachWorker(session, target);
+        for (self.target_list.items) |t| if (t.dialog != null and isHeldBy(session, t)) session.emit(document_watch.Held, .{ .by = t.id.slice() });
+    }
+
+    /// Whether `session` is one of the MCP server's on a page that stands while a dialog of `target`, another page of the same thread, is open.
+    fn isHeldBy(session: *const targets.Session, target: *const targets.Target) bool {
+        const its = session.target orelse return false;
+        return session.kind == .page and session.link.is_local and its.context == target.context and its.tab != target.tab;
+    }
+
+    /// The dialog of `target` has opened, or has closed: the MCP server hears it for each other page of that thread, which answers nothing
+    /// meanwhile. A client of the protocol has no word for that, and hears of the dialog on its own page. Said here and not on the thread
+    /// itself: that stands before it has taken in a page that came just before the dialog, and hears of none that comes behind it.
+    fn tellHeld(self: *Server, target: *const targets.Target) void {
+        const by: ?[]const u8 = if (target.dialog != null) target.id.slice() else null;
+        for (self.sessions.items) |s| if (isHeldBy(s, target)) s.emit(document_watch.Held, .{ .by = by });
     }
 
     /// Target.attachToBrowserTarget: another browser session on `parent`'s
@@ -2906,6 +2922,16 @@ pub const Server = struct {
                 return remote.crash();
             };
         }
+        // What nothing here takes is refused without the page, which may stand in a dialog.
+        if (session.kind == .page and !dispatch.handles(page_domains.Handlers, command.method)) return dispatch.sendNotFound(session.link, &command);
+        // Input for a tab whose own dialog is open.
+        if (session.kind == .page and held_commands.isInputOfADialog(command.method)) {
+            if (session.target) |t| if (t.dialog != null) {
+                if (!dispatch.paramsDecode(page_domains.Handlers, arena, &command)) return dispatch.sendError(session.link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", null);
+                const reply: dispatch.Reply(protocol.Inspector.disable) = .{ .link = session.link.retain(), .id = command.id };
+                return reply.okRaw("{}");
+            };
+        }
         // Page.getNavigationHistory of a page that has a process: the browser has its tab's history, and
         // Chrome's answers this one from it too (PageHandler::GetNavigationHistory), whatever the
         // page does.
@@ -2924,6 +2950,17 @@ pub const Server = struct {
         // two: a page that asks its user without end is never past it).
         if (session.kind == .page and startsNavigation(command.method)) {
             if (session.target) |t| if (t.pending == null) self.watchNavigate(t);
+        }
+        // Page.stopLoading: answered here, whatever the page's thread stands in - a loop, a dialog, a
+        // breakpoint - as Chrome's browser process answers it (PageHandler::StopLoading; Chrome 160
+        // in all three). The page carries it out behind what the session has asked of it before:
+        // what the client asks next finds it stopped.
+        if (session.kind == .page and std.mem.eql(u8, command.method, protocol.Page.stopLoading.method)) {
+            if (session.target) |t| if (t.pending == null and session.page != null) {
+                browser_target.StopLoadingTask.post(t.context.side, t.tab);
+                const reply: dispatch.Reply(protocol.Page.stopLoading) = .{ .link = session.link.retain(), .id = command.id };
+                return reply.ok(.{});
+            };
         }
         if (session.kind == .page and std.mem.eql(u8, command.method, protocol.Page.close.method)) {
             if (session.target) |t| if (t.pending == null and session.page != null) return self.closePage(session, t, command.id);
@@ -2996,24 +3033,20 @@ pub const Server = struct {
     /// answers itself (content/browser/devtools/protocol/page_handler.cc:
     /// PageHandler::Navigate, Reload, NavigateToHistoryEntry).
     fn startsNavigation(method: []const u8) bool {
-        return std.mem.eql(u8, method, protocol.Page.navigate.method) or
-            std.mem.eql(u8, method, protocol.Page.reload.method) or
-            std.mem.eql(u8, method, protocol.Page.navigateToHistoryEntry.method);
+        return held_commands.navigates(method);
     }
 
-    /// Whether the page's session answers `command` from what it keeps itself:
-    /// a page that stands in a dialog does not hold it up. The history, which
-    /// Chrome's browser process answers too (PageHandler::GetNavigationHistory),
-    /// and the scripts for the next documents, which a client brings before it
-    /// takes the page elsewhere and takes back when it is there. Chrome's page
-    /// answers the first of the two after the dialog.
+    /// Whether a page that stands in a dialog does not hold `command` up
+    /// (held_commands.goesBesideDialogs): the history among them, which a client asks for
+    /// before it goes back, and the scripts for the next documents, which it brings before it
+    /// takes the page elsewhere and takes back when it is there. Chrome's page answers the
+    /// first of these two after the dialog.
     fn goesBesideDialogs(command: *const json_rpc.Command) bool {
         if (std.mem.eql(u8, command.method, protocol.Page.addScriptToEvaluateOnNewDocument.method)) {
             // It may have to run in the document that is there: that one waits.
             return command.params != .object or command.params.object.get("runImmediately") == null;
         }
-        return std.mem.eql(u8, command.method, protocol.Page.getNavigationHistory.method) or
-            std.mem.eql(u8, command.method, protocol.Page.removeScriptToEvaluateOnNewDocument.method);
+        return held_commands.goesBesideDialogs(command.method);
     }
 
     fn answerDialog(self: *Server, session: *targets.Session, arena: Allocator, command: *const json_rpc.Command) void {
@@ -3118,9 +3151,11 @@ pub const Server = struct {
             },
             .dialog_opening => |e| if (self.pageTargetOf(context, e.tab)) |t| {
                 t.dialog = e.answer;
+                self.tellHeld(t);
             },
             .dialog_closed => |e| if (self.pageTargetOf(context, e.tab)) |t| {
                 t.dialog = null;
+                self.tellHeld(t);
             },
             .download => |change| downloads_domain.changed(self, context, change),
             .crashed => |keep| self.rendererCrashed(context, keep),
@@ -4527,6 +4562,22 @@ pub const LocalLink = struct {
             self.connection.outbound.wait(timeout_ns);
             waited = true;
         }
+    }
+
+    /// The moment, for `awaitMessage`. From any thread.
+    pub fn now(self: *LocalLink) u32 {
+        return self.connection.outbound.wake.load(.acquire);
+    }
+
+    /// Until the server has sent something that nobody has taken, or `wake` was called since `moment`, or for `timeout_ns`. From any thread;
+    /// it may return for nothing.
+    pub fn awaitMessage(self: *LocalLink, moment: u32, timeout_ns: u64) void {
+        self.connection.outbound.waitSince(moment, timeout_ns);
+    }
+
+    /// Whoever is in `awaitMessage` returns from it.
+    pub fn wake(self: *LocalLink) void {
+        self.connection.outbound.wakeAll();
     }
 
     /// `outbound.Outbound.listen` of what the server sends.

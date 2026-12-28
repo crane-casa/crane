@@ -199,6 +199,7 @@ pub const McpServer = struct {
         self.roots_timeout_ms = options.roots_timeout_ms;
         self.clock = options.clock;
         session.watcher = &self.watcher;
+        session.turns = self.watcher.turns();
         try self.watcher.start();
         errdefer self.watcher.stop();
         // A client's first message attaches it to the pages. URL rules hold from

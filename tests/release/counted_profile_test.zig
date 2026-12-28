@@ -8,6 +8,7 @@
 const std = @import("std");
 const testing = std.testing;
 const fixtures = @import("release_fixtures");
+const symbols = @import("object_symbols.zig");
 
 /// Paths of files that build.zig made. "": this build's target has no program
 /// that is optimized as one at its link, or runs elsewhere.
@@ -128,6 +129,18 @@ test "a program that is optimized with a profile computes what it did, and its c
     try testing.expect(std.mem.indexOf(u8, refused.stderr, "index out of bounds: index 1000, len 1000") != null);
 }
 
+test "a program that is optimized as one has the system's memcpy, and none of its own" {
+    // Zig's are compiled for the target's oldest processor; the system's C library chooses for the one that it runs on (GitHub #1220).
+    if (program.len == 0) return error.SkipZigTest;
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const file = try std.Io.Dir.cwd().readFileAllocOptions(testing.io, program, arena, .limited(16 << 20), .@"8", null);
+    // The reader reads: the function that the program has under a name of its own.
+    try testing.expectEqualStrings("counted_step ", try symbols.definedIn(arena, file, &.{ "counted_step", "no such function" }));
+    try testing.expectEqualStrings("", try symbols.definedIn(arena, file, &.{ "memcpy", "memmove", "memset", "memcmp", "bcmp", "strlen" }));
+}
+
 test "a library's C code calls a function that the program hides, and hands over its arguments as it knows them" {
     if (program.len == 0) return error.SkipZigTest;
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -163,7 +176,7 @@ test "what a program runs until it rests stands in front, then what it runs with
     const other = try functionAt(file, "counted_library_unasked");
     try testing.expect(rest[0] <= other and other < rest[1]);
     // What the compiler brings itself, and where the program begins.
-    for ([_][]const u8{ "memcpy", "_start" }) |name| {
+    for ([_][]const u8{ "__udivti3", "_start" }) |name| {
         errdefer std.debug.print("{s} does not stand in front\n", .{name});
         const at = try functionAt(file, name);
         try testing.expect(start[0] <= at and at < start[1]);

@@ -178,6 +178,7 @@ pub const young_nodes = @import("young_nodes.zig");
 
 // What V8's inspector says, as JSON text (GitHub #845).
 pub const inspector_json = @import("inspector_json.zig");
+pub const inspector_own_script = @import("inspector_own_script.zig");
 /// V8's page pool, a build option of this adapter (-Dv8-memory-pool-timeout-s).
 pub const memory_pool = @import("memory_pool.zig");
 /// How far a heap may grow until its next full collection, a build option of

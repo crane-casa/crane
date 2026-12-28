@@ -57,6 +57,7 @@ const isolate_templates = @import("isolate_templates.zig");
 const protocol_agents = @import("protocol_agents.zig");
 const realm_entry = @import("realm_entry.zig");
 const inspector_json = @import("inspector_json.zig");
+const inspector_own_script = @import("inspector_own_script.zig");
 const inspector_breakpoints = @import("inspector_breakpoints.zig");
 const Breakpoints = inspector_breakpoints.Breakpoints;
 
@@ -389,6 +390,8 @@ fn onSend(host: ?*anyopaque, bytes: [*]const u8, length: usize) callconv(.c) voi
         return;
     };
     if (is_ended and std.mem.indexOf(u8, json.items, cut_off) != null) return;
+    const own = ffi.v8_KeptAnswers_ScriptId(session.inspector.isolate);
+    if (own != 0) inspector_own_script.hide(&json, own);
     // Before the host hears the answer: the session's state, which it may ask for then, has the change.
     if (session.changing) |command| if (command.hear(allocator, json.items)) {
         session.changing = null;

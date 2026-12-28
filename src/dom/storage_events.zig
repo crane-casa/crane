@@ -141,6 +141,91 @@ pub fn clearLocal(user_agent_storage: *UserAgentStorage, storage_key: storage.St
     if (here) |scope| if (fire_steps.get()) |steps| steps(scope, &change);
 }
 
+// ============================================================================
+// A host that looks into web storage (CDP's DOMStorage domain; GitHub #714)
+// ============================================================================
+
+pub const Kind = @import("html_core").web_storage.StorageType;
+pub const StorageKey = storage.StorageKey;
+
+/// A change of a storage area that a Browser's pages have, whoever made it.
+pub const Heard = struct {
+    kind: Kind,
+    /// The tab whose session storage it is. A local storage is every tab's.
+    tab: u64 = 0,
+    storage_key: storage.StorageKey,
+    /// Null, and both values: every item went.
+    key: ?[]const u8 = null,
+    old_value: ?[]const u8 = null,
+    new_value: ?[]const u8 = null,
+};
+
+/// `heard` runs in the write, on the Browser's window thread: it runs no script and writes
+/// nothing. What it is told is BORROWED.
+pub const Listener = struct {
+    context: *anyopaque,
+    heard: *const fn (context: *anyopaque, change: *const Heard) void,
+};
+
+/// A Browser's listeners, a supplement of its scope. Its window thread's.
+pub const Listeners = struct {
+    pub const scope_slot: runtime.BrowserScope.Slot = .storage_listeners;
+
+    allocator: Allocator,
+    items: std.ArrayListUnmanaged(Listener) = .empty,
+
+    pub fn init(allocator: Allocator) Listeners {
+        return .{ .allocator = allocator };
+    }
+
+    pub fn deinit(self: *Listeners) void {
+        self.items.deinit(self.allocator);
+    }
+
+    pub fn add(self: *Listeners, listener: Listener) Allocator.Error!void {
+        try self.items.append(self.allocator, listener);
+    }
+
+    pub fn remove(self: *Listeners, context: *anyopaque) void {
+        for (self.items.items, 0..) |listener, i| if (listener.context == context) {
+            _ = self.items.orderedRemove(i);
+            return;
+        };
+    }
+};
+
+/// The Storage implementation's: `change` is `scope`'s listeners' to hear.
+pub fn tell(scope: *runtime.BrowserScope, change: Heard) void {
+    const listeners = scope.existing(Listeners) orelse return;
+    for (listeners.items.items) |listener| listener.heard(listener.context, &change);
+}
+
+pub const Write = union(enum) {
+    set: struct { key: []const u8, value: []const u8 },
+    remove: []const u8,
+    clear,
+};
+
+pub const WriteError = error{ QuotaExceededError, SecurityError, OutOfMemory };
+
+/// The Storage implementation's step for `write`.
+pub const WriteFor = *const fn (window: *runtime.Instance, kind: Kind, change: Write) WriteError!void;
+
+var write_steps: Hook(?WriteFor) = .init(null);
+
+/// The Storage implementation's `installHooks`, at process start.
+pub fn installWrite(steps: WriteFor) void {
+    write_steps.install(steps);
+}
+
+/// The user's change of `window`'s storage area, made by a host and by no document: every
+/// Window that has the area hears of it (the storage event), `window` among them. In
+/// `window`'s realm.
+pub fn write(window: *runtime.Instance, kind: Kind, change: Write) WriteError!void {
+    const steps = write_steps.get() orelse return error.SecurityError;
+    return steps(window, kind, change);
+}
+
 /// One Browser's hearer of its Profile's shared local storage: a supplement
 /// of the Browser's scope (renderer-owned), hearing from `hearIn` until its
 /// Browser's end.

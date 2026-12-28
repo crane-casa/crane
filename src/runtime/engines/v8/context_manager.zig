@@ -130,6 +130,10 @@ pub const ContextEntry = struct {
     /// (`InterfaceObjects`).
     interface_objects: InterfaceObjects = .{},
 
+    /// The keepers of the interfaces that have an attribute whose answer their objects keep for V8 to read, once the realm has built them
+    /// (kept_answers.zig). OWNED; they go with the realm.
+    kept_answers: std.ArrayListUnmanaged(@import("kept_answers.zig").Keeper) = .empty,
+
     /// The entry is its context's in `Realms.contexts`: set as it goes in,
     /// cleared the moment `removeContextByKey` takes it out - what `get`
     /// answers by not finding it. A context keeps its entry's address in its
@@ -411,6 +415,7 @@ fn endRealms(state: *Realms, queue: ?*runtime.gc.DeferredTeardown) void {
     while (left.next()) |entry| {
         entry.*.freeStaticReceiver();
         entry.*.interface_objects.deinit(entry.*.allocator);
+        @import("kept_answers.zig").end(entry.*);
         state.alloc().destroy(entry.*);
     }
     state.retired.deinit(state.alloc());
@@ -1554,6 +1559,7 @@ fn retireEntry(state: *Realms, entry: *ContextEntry) void {
         entry.global_anchor = null;
     }
     entry.interface_objects.deinit(entry.allocator);
+    @import("kept_answers.zig").end(entry);
     entry.runtime_ctx.clearV8WrapperCacheStorage();
     entry.runtime_ctx.engine_ctx = null;
     entry.runtime_ctx.engine_gone = true;

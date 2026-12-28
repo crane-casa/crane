@@ -969,6 +969,10 @@ pub fn structuredSerializeWithTransfer(_: Context, _: JSValue, _: []const JSValu
 pub fn structuredDeserializeWithTransfer(_: Context, _: []const u8, _: []const []const u8, _: []const *Instance) Error!Owned {
     return error.NotSupported;
 }
+pub fn clonePlainData(_: Context, _: JSValue) Error!?Owned {
+    return null;
+}
+
 pub fn structuredDeserializeWithOptions(_: Context, _: []const u8, _: engine.StructuredDeserializeOptions) Error!Owned {
     return error.NotSupported;
 }

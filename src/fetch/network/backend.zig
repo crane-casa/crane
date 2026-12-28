@@ -222,6 +222,9 @@ pub const NetworkRequest = struct {
     /// every request of its page - and not the cookie jar's
     /// (FetchJob.overrideNetworkRequest).
     cookie_given: bool = false,
+    /// Somebody hears of its answer, and of the server's certificate with it
+    /// (`NetworkResponse.certificate`; Observer.hears_certificate).
+    tells_certificate: bool = false,
     /// It is emulated to have no network (CDP): the HTTP cache of the browser's process
     /// may still answer it. In one process no such request is made.
     offline: bool = false,
@@ -324,6 +327,9 @@ pub const NetworkRequest = struct {
     }
 };
 
+/// What a connection's handshake chose, and what the server's certificate says of it.
+pub const Certificate = @import("kit_curl_share").tls_session.Peer;
+
 /// What the browser adds to a request (`NetworkRequest`), and a page neither
 /// knows nor chooses: by which way it goes, what vouches for the server, and
 /// whose connections it goes out on. A Browser's own requests have the one
@@ -424,6 +430,12 @@ pub const NetworkResponse = struct {
     redirect_time_ms: u64 = 0,
     /// Whether connection was reused from pool
     connection_reused: bool = false,
+    /// The number of its connection, from 0, among those of the network's thread; -1: none.
+    connection_id: i32 = -1,
+    /// How many bytes its head was, status line and all.
+    head_size: u32 = 0,
+    /// Who the server is, where the request `tells_certificate` and there is TLS. OWNED.
+    certificate: ?Certificate = null,
     /// How long the transfer waited for a connection slot before it started
     /// (network_context.max_connections_per_host), in milliseconds: the
     /// times above are after the transfer started, and so after this wait.
@@ -459,6 +471,7 @@ pub const NetworkResponse = struct {
         if (self.remote_ip) |ip| {
             self.allocator.free(ip);
         }
+        if (self.certificate) |*certificate| certificate.deinit(self.allocator);
     }
 };
 

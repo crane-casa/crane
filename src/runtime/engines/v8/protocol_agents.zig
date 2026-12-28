@@ -192,6 +192,11 @@ pub const ReadPathCounts = struct {
     /// its global (`document`, `window`, `self`, `frames`): run only for a
     /// call of the getter itself, never for a property read.
     window_cached_getter_calls: u64 = 0,
+    /// Calls of a getter whose answer its object keeps for the engine to read (kept_answers.zig).
+    kept_answer_getter_calls: u64 = 0,
+    /// The promises that specifications' steps had made with what settles them (protocol.createPromise): one that no page can have is none that is needed
+    /// (tests/v8/sites2_pipe_promises_test.zig).
+    promises_made: u64 = 0,
     /// GitHub #659, #948: the sequence conversions
     /// (protocol_conversions.createSequence; direct_members.answerOfList)
     /// that read an Array by index because its iteration is the default one,
@@ -443,6 +448,8 @@ pub const AgentRecord = struct {
     /// where a test asks that an ordinary read made no such call and that the
     /// call still happens where it must.
     read_path_counts: ReadPathCounts = .{},
+    /// While a clone is read, the objects that have an answer to get after it (kept_answers.zig `Owed`). BORROWED, on the stack of the read.
+    owed_answers: ?*@import("kept_answers.zig").Owed = null,
     /// GitHub #657, #665: the times this record was found in the registry,
     /// under its lock (recordOf, the accessors, `ownRecordOf` off the
     /// isolate's thread). Debug builds only (a test pins that a listener call
@@ -1231,6 +1238,7 @@ const TestHooks = struct {
             @export(&holdScriptStreams, .{ .name = "crane_test_hold_script_streams" });
             @export(&holdScriptStreamEnds, .{ .name = "crane_test_hold_script_stream_ends" });
             @export(&liveScriptStreams, .{ .name = "crane_test_live_script_streams" });
+            @export(&scriptStreamSlots, .{ .name = "crane_test_script_stream_slots" });
         }
     }
 
@@ -1251,6 +1259,11 @@ const TestHooks = struct {
     fn liveScriptStreams(agent: *anyopaque) callconv(.c) usize {
         const record = recordOf(@ptrCast(@alignCast(agent))) orelse return 0;
         return record.script_streams.count;
+    }
+
+    /// How many texts that are all there the process's threads parse at a time.
+    fn scriptStreamSlots() callconv(.c) usize {
+        return @intCast(ffi.v8_ScriptStream_SlotsOfWhole());
     }
 
     fn dropNothing(_: ?*anyopaque) callconv(.c) void {}

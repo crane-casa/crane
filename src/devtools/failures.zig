@@ -32,11 +32,12 @@ pub const Failure = struct {
         // IsCancellation). Playwright does it with the icon of each page.
         if (canceled or is(error_text, .aborted)) return .{ .error_text = comptime NetError.aborted.text(), .canceled = true };
         // One refused by a list, or by a rule of the page's, says why, and names no error (InspectorNetworkAgent::DidBlockRequest).
-        const by_rule: ?N.BlockedReason = if (refused) .inspector else if (refusal) |told| told.blocked else null;
-        if (by_rule) |why| return .{ .error_text = "", .blocked = why };
         // The log hears of no document and of no CORS preflight.
         const document = request.mode == .navigate;
         const logged = !document and request.preflight_of == null;
+        if (refusal) |told| if (told.error_text) |text| if (!refused) return .{ .error_text = text, .blocked = told.blocked, .logged = logged };
+        const by_rule: ?N.BlockedReason = if (refused) .inspector else if (refusal) |told| told.blocked else null;
+        if (by_rule) |why| return .{ .error_text = "", .blocked = why };
         if (is(error_text, .blocked_by_client)) return .{ .error_text = if (document) error_text else error_text_of_client, .blocked = .inspector, .logged = logged };
         if (is(error_text, .blocked_by_response)) return .{ .error_text = error_text, .blocked = .other, .logged = logged };
         // Nor of an answer that was blocked as opaque: a page whose trackers answer pictures with pages would have an error in its log for each

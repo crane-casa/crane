@@ -571,8 +571,8 @@ pub const FetchPlan = struct {
     bypass_http_cache: bool,
     /// Step 21.3's condition for the imported scripts' requests.
     bypass_http_cache_for_imports: bool,
-    /// The job's fetch client (BORROWED: the job outlives the fetch - jobs
-    /// end only on the job thread, which performs it).
+    /// The job's fetch client (BORROWED: the job outlives the fetch - it
+    /// ends once that has, `updateFetched`, or after the job thread).
     fetch_client: ?*anyopaque,
     /// The newest worker's script url and type, and its script resource map,
     /// copied - null when there is none.

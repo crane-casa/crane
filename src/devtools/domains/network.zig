@@ -534,6 +534,8 @@ pub fn clearBrowserCache(session: *PageSession, _: N.clearBrowserCache.Params) !
     return .{};
 }
 
+pub const raw_methods = [_][]const u8{ N.setCookie.method, N.setCookies.method };
+
 /// Network.clearBrowserCache on the session of a page that has a process of its own, on the
 /// devtools thread: its browser context's caches are this process's (GitHub #691).
 pub const DevtoolsThread = struct {
