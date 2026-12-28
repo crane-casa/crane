@@ -34,9 +34,9 @@ const idle_script = "self.addEventListener('message', e => e.source.postMessage(
 /// A script whose evaluation never ends: its worker stays starting.
 const endless_script = "for (;;) {}";
 
-fn tableFetchOf(comptime body: []const u8) fn (*sw.Manager, *const registry.FetchPlan) registry.FetchOutcome {
+fn tableFetchOf(comptime body: []const u8) fn (*sw.Manager, *const registry.FetchPlan) ?registry.FetchOutcome {
     return struct {
-        fn fetch(manager: *sw.Manager, plan: *const registry.FetchPlan) registry.FetchOutcome {
+        fn fetch(manager: *sw.Manager, plan: *const registry.FetchPlan) ?registry.FetchOutcome {
             var outcome: registry.FetchOutcome = .{ .has_updated_resources = true, .checked_network = true };
             const allocator = manager.allocator;
             const url = allocator.dupe(u8, plan.script_url) catch return .{ .failure = .network };
