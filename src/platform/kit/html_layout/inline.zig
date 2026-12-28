@@ -2459,10 +2459,12 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
     // counts for nothing here (CSS Text 3 8.1).
     var indent = indentOf(collector.ctx.tree, index, 0);
     var letters: Collector.Letters = .{};
-    // Behind an indent of less than nothing the words of the first line go on as long as they need no room at all: `run` has them all then, and is less than nothing.
+    // Behind an indent of less than nothing the words, pictures and letters of the first line go on as long as they need no room at all: `run` has them all then,
+    // and is less than nothing. What is seen in part is on that line too, and takes the part.
+    // (By the letter - "Typically, the inline size that would fit around its contents if all soft wrap opportunities within the box were taken", CSS Sizing 3 2.1 -
+    // each would have the box be as wide as it is. A box all of whose words are hidden is 0 wide in all three browsers. So is one with pictures in Firefox 162 and
+    // Safari 27.3; in Chrome 160 it is as wide as the widest of them: docs/deviations.md, GitHub #2127.)
     var is_under = indent < 0;
-    // Whether the line might have ended already behind one of them.
-    var might_end = false;
     // The last thing on the line is a letter that a line may end behind.
     var taken_apart = false;
     // Behind a space that a line may end at: what is before that, and which boxes began since. What ends there, or is empty, stays on the line
@@ -2511,7 +2513,6 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                 if (is_under and run + p.width <= 0) {
                     run += p.width;
                     run_space = trailing_space;
-                    might_end = might_end or p.break_after;
                     continue;
                 }
                 is_under = false;
@@ -2531,11 +2532,6 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                 // (An inline box with nothing in it is on the line too: Safari alone
                 // has one with no edges before the indent. GitHub #1157.)
                 line += indent + p.width;
-                // (What has no room there any more is on the next line.)
-                if (is_under and might_end and (p.kind == .word or p.kind == .atomic) and run + (if (p.kind == .atomic) p.x else p.width) > 0) {
-                    is_under = false;
-                    run = 0;
-                }
                 run += indent;
                 indent = 0;
                 // Where a line ends at a soft hyphen there is room for the hyphen,
@@ -2551,7 +2547,10 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                         var at: usize = p.from;
                         while (at < p.from + p.len) {
                             const len = text.letterAt(at, p.from + p.len);
-                            if (at > p.from) run = 0;
+                            if (at > p.from and !(is_under and run <= 0)) {
+                                is_under = false;
+                                run = 0;
+                            }
                             run += font.width(text.shown[at..][0..len]);
                             out.min = @max(out.min, run);
                             at += len;
@@ -2572,10 +2571,7 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                         run = 0;
                     }
                 }
-                if (is_under and run <= 0) {
-                    might_end = might_end or p.break_after;
-                    continue;
-                }
+                if (is_under and run <= 0) continue;
                 if (p.break_after and !(keeps_pictures and isAtPicture(collector, i))) {
                     is_under = false;
                     out.min = @max(out.min, run + hyphen);
@@ -2604,8 +2600,8 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
     }
     out.max = @max(out.max, line - trailing_space + floats.most);
     out.min = @max(out.min, run - run_space);
-    // "the effective max-content size is floored by the min-content size" (CSS Sizing 3 2.1): an indent of less than nothing makes a line
-    // narrower than a word on it, or than the float beside it. (Chrome 160 the same; Firefox 162 has no such floor.)
+    // "the effective max-content size is floored by the min-content size" (CSS Sizing 3 2.1): an indent of less than nothing makes a line narrower than the float
+    // beside it.
     out.max = @max(out.max, out.min);
     return out;
 }
