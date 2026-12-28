@@ -11,6 +11,7 @@ const canvas_path = @import("canvas_path.zig");
 const character_data = @import("character_data.zig");
 const element_data = @import("element_data.zig");
 const image_sources = @import("image_sources.zig");
+const interfaces = @import("interfaces");
 const layout_source = @import("layout_source.zig");
 const path_length = @import("path_length.zig");
 const selector_matching = @import("selector_matching.zig");
@@ -21,6 +22,7 @@ const svg_lengths = @import("svg_lengths.zig");
 const svg_reflection = @import("svg_reflection.zig");
 const svg_text = @import("svg_text.zig");
 const svg_use_shadow = @import("svg_use_shadow.zig");
+const svg_fragments = @import("svg_fragments.zig");
 const svg_values = @import("svg_values.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
 
@@ -49,6 +51,10 @@ pub const Painter = struct {
     patterns: u32 = 0,
     /// It is in a marker, whose own markers are none.
     in_marker: bool = false,
+    /// The opacity of the elements in a text that its letters are in now (`lettersOf`).
+    seen_through: f64 = 1,
+    /// The clipPath elements that the walk is in.
+    clips: std.ArrayList(*NodeBase) = .empty,
     /// What is drawn is a clip path's: its shapes are black, and have no strokes.
     as_clip: bool = false,
 
@@ -71,10 +77,21 @@ pub const Painter = struct {
         if (place.width <= 0 or place.height <= 0 or !drawing.showsAnything(drawing.svg)) return;
         const clip = try drawing.clipOf(drawing.svg, place);
         if (clip) |own| try to.add(.clip_rect, .{ .shape = .{ .rect = listed(own) } });
-        try self.move(Matrix.identity.translate(place.x, place.y).multiply(try drawing.own(drawing.svg, .svg)));
+        try self.move(Matrix.identity.translate(place.x, place.y).multiply(try magnified(drawing.svg)).multiply(try drawing.own(drawing.svg, .svg)));
         try self.inside(drawing.svg, .svg);
         try to.pop();
         if (clip != null) try to.pop();
+    }
+
+    /// "The document's magnification and panning transform" (5.13.2), `currentScale` and `currentTranslate`, of a page that is a drawing. (Chrome 160 and Safari 27.3 take the second for one in HTML too.)
+    fn magnified(svg: *NodeBase) Error!Matrix {
+        if (svg.parent_node == null or svg.parent_node.?.node_type != NodeBase.DOCUMENT_NODE) return .identity;
+        const element = svg.instance();
+        const scale = interfaces.SVGSVGElement.get_currentScale(element) catch 1;
+        const point = interfaces.SVGSVGElement.get_currentTranslate(element) catch return error.OutOfMemory;
+        const x = interfaces.SVGPoint.get_x(point) catch 0;
+        const y = interfaces.SVGPoint.get_y(point) catch 0;
+        return Matrix.identity.translate(x, y).scale(scale, scale);
     }
 
     /// What is in `node`, each one in its order.
@@ -344,6 +361,7 @@ pub const Painter = struct {
     pub fn sheetOfClip(self: *Painter, node: *NodeBase, value: css.style_values.Value) ?*NodeBase {
         if (value == .keyword or value == .shape) return null;
         const clip = Drawing.referenced(node, value, .clip_path) orelse return null;
+        if (self.isIn(clip)) return null;
         return if (self.isManifold(clip) catch false) clip else null;
     }
 
@@ -351,11 +369,23 @@ pub const Painter = struct {
         const drawing = self.drawing;
         if (try self.isClipped(clip)) return true;
         var child = clip.firstChild();
+        var count: usize = 0;
+        var has_holes = false;
         while (child) |one| : (child = one.next_sibling) {
             const drawn = (try drawing.clipChild(one)) orelse continue;
             if (drawing.kindOf(drawn) == .text or try self.isClipped(one) or one != drawn and try self.isClipped(drawn)) return true;
+            const held = (try drawing.styleOf(drawn)) orelse continue;
+            defer held.release();
+            count += 1;
+            has_holes = has_holes or held.style.keyword(.clip_rule) == .evenodd;
         }
-        return false;
+        // (Each has its own rule, and the hole of one is where another one is.)
+        return has_holes and count > 1;
+    }
+
+    /// Whether the walk is in the clipPath element `clip` already: "a reference to ... itself ... is an error" (Masking 1 6), and that one is as if it were not there.
+    fn isIn(self: *const Painter, clip: *NodeBase) bool {
+        return std.mem.indexOfScalar(*NodeBase, self.clips.items, clip) != null;
     }
 
     fn isClipped(self: *Painter, node: *NodeBase) Error!bool {
@@ -384,8 +414,9 @@ pub const Painter = struct {
     fn clipContents(self: *Painter, clip: *NodeBase, clipped: Drawing.Clipped, depth: u8) Error!void {
         const drawing = self.drawing;
         const to = self.to;
-        // (One may name itself: "an error", which leaves nothing.)
         if (depth == 8) return;
+        try self.clips.append(self.scratch, clip);
+        defer _ = self.clips.pop();
         const matrix = (try drawing.clipMatrix(clipped, clip)) orelse return;
         const own = (try drawing.styleOf(clip)) orelse return;
         defer own.release();
@@ -444,11 +475,10 @@ pub const Painter = struct {
     }
 
     /// A clip by the clipPath element that `value` names (CSS Masking 1 6), as one path: false where it names none. (`sheetOfClip` is for those that are more.)
-    ///
-    /// APPROXIMATION: its children are one outline together, so two that overlap with `clip-rule: evenodd` leave a hole. (Most have one child.)
     pub fn clipElement(self: *Painter, node: *NodeBase, value: css.style_values.Value, clipped: Drawing.Clipped) Error!bool {
         const drawing = self.drawing;
         const clip = Drawing.referenced(node, value, .clip_path) orelse return false;
+        if (self.isIn(clip)) return false;
         var all: canvas_path.Path = .{};
         defer all.deinit(self.scratch);
         var rule: dl.FillRule = .nonzero;
@@ -566,11 +596,26 @@ pub const Painter = struct {
         }
     }
 
+    /// How much is seen of what is in `element`, one of a text's, by the `opacity` of that and of those around it in the text. (APPROXIMATION: each letter is so by itself, and its edge apart from its
+    /// inside, where a group is one picture.)
+    fn opacityIn(self: *Painter, element: *NodeBase) Error!f64 {
+        var out: f64 = 1;
+        var at = element;
+        while (self.drawing.kindOf(at) != .text) : (at = svg_fragments.elementAbove(at) orelse return out) {
+            const held = (try self.drawing.styleOf(at)) orelse continue;
+            defer held.release();
+            out *= std.math.clamp(try box_picture.lengths.number(self.scratch, held.style.get(.opacity)) orelse 1, 0, 1);
+        }
+        return out;
+    }
+
     fn lettersOf(self: *Painter, writer: *const platform.LetterWriter, text: *const svg_text.Text, run: *const svg_text.Text.Run, first: usize, end: usize) Error!void {
         const held = (try self.drawing.styleOf(run.element)) orelse return;
         defer held.release();
         const style = held.style;
         if (style.keyword(.visibility) != .visible) return;
+        self.seen_through = if (self.as_clip) 1 else try self.opacityIn(run.element);
+        defer self.seen_through = 1;
         var ink: platform.LetterWriter.Ink = .{ .fill = try self.paintOf(run.element, style, .fill, .fill_opacity) orelse .of(dl.Color.black.withAlpha(0)), .stroke_first = strokeIsFirst(style) };
         if (try self.paintOf(run.element, style, .stroke, .stroke_opacity)) |with| if (try self.drawing.lineOf(run.element, style)) |line| {
             ink.stroke = with;
@@ -689,7 +734,7 @@ pub const Painter = struct {
     fn paintOf(self: *Painter, node: *NodeBase, style: *const ComputedStyle, comptime which: Longhand, comptime opacity: Longhand) Error!?dl.Paint {
         if (self.as_clip) return if (which == .fill) .of(.black) else null;
         const given = try box_picture.lengths.number(self.scratch, style.get(opacity)) orelse 1;
-        const alpha: f32 = @floatCast(std.math.clamp(given, 0, 1));
+        const alpha: f32 = @floatCast(std.math.clamp(given, 0, 1) * self.seen_through);
         return if (alpha == 0) null else self.paintWith(node, style, which, alpha, .identity);
     }
 
@@ -790,12 +835,14 @@ pub const Painter = struct {
         const fx = if (textIn(chain, "fx") != null) try self.lengthIn(chain, "fx", by_box, size[0], 0) else cx;
         const fy = if (textIn(chain, "fy") != null) try self.lengthIn(chain, "fy", by_box, size[1], 0) else cy;
         const fr = try self.lengthIn(chain, "fr", by_box, diagonal, 0);
+        // (Two circles that are one have the first colour in them and the last one around: Chrome, Firefox and Safari. A canvas paints nothing then.)
+        const is_one = fx == cx and fy == cy and fr == r;
         return .{ .paint = try self.to.gradient(.{
             .kind = .radial,
             .spread = how,
             .from = .{ .x = number(fx), .y = number(fy) },
             .to = .{ .x = number(cx), .y = number(cy) },
-            .from_radius = number(@max(0, fr)),
+            .from_radius = number(@max(0, fr) * @as(f64, if (is_one) 1 - 1e-5 else 1)),
             .to_radius = number(r),
             .premultiplied = .no,
             .matrix = m,
@@ -891,7 +938,8 @@ pub const Painter = struct {
             const text = svg_reflection.text(one.instance(), name, .animated) orelse continue;
             const length = svg_values.parseLength(text) orelse break;
             if (length.unit == .percentage) return length.value / 100 * (if (by_box) 1 else whole);
-            return if (by_box) length.value else svg_lengths.toUserUnits64(length, .{ .element = one.instance() });
+            // (By the box too: an inch is 96 boxes wide.)
+            return svg_lengths.toUserUnits64(length, .{ .element = one.instance() });
         }
         return initial * whole;
     }
