@@ -18,15 +18,15 @@ Each step is a command of the release tool, on the Linux release host ([the tool
 2. `step forks` ([Dependencies](#dependencies-and-their-tags)): every fork that the build or the tests pin has the tag `crane-X.Y.Z`.
 3. `step mirror`: every package of the build is kept as `deps-vX.Y.Z`.
 4. `step hosts`: the frozen releases of V8 and of the toolchain are there, both hosts have the published V8, and the Mac can sign.
-5. `step rehearsal` ([Building and publishing](#building-and-publishing)): the whole release, built, signed and checked, and nothing published. It holds both hosts for about an hour.
+5. `step rehearsal` ([Building and publishing](#building-and-publishing)): the whole release, built, signed and checked, and nothing published: an hour from nothing, 5 minutes out of the caches.
 6. `step numbers` ([README, CHANGELOG and crane-www](#readme-changelog-and-crane-www)): the pages have the numbers that were measured of this code, and nothing is left to fill in.
 7. `step tag` ([Branches and tags](#branches-and-tags)): the branch `X.Y` and the tag `vX.Y.Z`. The version is public.
-8. `step release`: built, signed, checked and published, in about an hour.
+8. `step release`: built, signed, checked and published, in 7 minutes out of the rehearsal's caches.
 9. `step check` ([Verifying a release](#verifying-a-release)): what was published installs and runs where nothing of Crane was before.
 10. `step after` ([After the release](#after-the-release)): the milestone is closed and the branch protected.
 
 - **A step looks before it does anything**, at GitHub and the hosts, and does only what is missing. So one that stopped is started again, at any point, and nothing that is published is ever replaced.
-- **A step is refused until all before it have left their proofs** for the same commit (`~/crane-release-assets/release/vX.Y.Z/<step>.proof` on the host). The proofs of the first five count for a later commit as well when nothing but documents differs (merge_gate's rule, [`tools/docs_paths.zig`](../tools/docs_paths.zig)), and the line of build.zig.zon that says the version: the numbers are measured last, and the commit that fills them in is the one that is released.
+- **A step is refused until all before it have left their proofs** for the same commit (`~/crane-release-assets/release/vX.Y.Z/<step>.proof` on the host). The proofs of the first five count for a later commit as well when nothing but documents differs (merge_gate's rule, [`tools/docs_paths.zig`](../tools/docs_paths.zig)), and the line of build.zig.zon that says the version. **The commit to be tagged is on the branch before the rehearsal all the same:** every program carries its commit's hash, so a commit after it, of documents alone, has the release built anew.
 - **It writes only with `--go`.** `tag` and `release` make the version public. Whether a version goes out is the user's decision, for that version and that commit, on that day: these two say what becomes public and want the commit repeated, `--go=$SHA`.
 - **What GitHub does not answer is "cannot tell"**, which is never done. An open issue of the version is a refusal, and there is no option to go on: each one is closed, or has another milestone, before.
 
@@ -36,16 +36,16 @@ By hand, before and after: the release's own counted profile, the measurements a
 
 ## Preconditions
 
-- **The page hunt ends clean on the checked build of `<sha>`** (tools/page_hunt.zig): on a Linux host, `zig build crane page-hunt -j2` - a Debug crane, which fills freed memory and checks its own rules -, then `./zig-out/bin/page_hunt --crane=./zig-out/bin/crane --out=tmp/page-hunt --runs=360 --jobs=6 --seed=<the date, as 20261226>`. What one run in a hundred meets, 360 runs meet 97 times of 100. Nine pages whose handlers do again what they have just heard of are opened, and left in nine ways: tabs closed at work, ten at once, contexts thrown away, the browser ended. `tmp/page-hunt/report.txt` has each cause once, and how to have it again. A cause without an issue gets one before the tag; one that a release build has too holds the release up.
+- **The page hunt ends clean on the checked build of `<sha>`** (tools/page_hunt.zig): on a Linux host, `zig build crane page-hunt -j2` - a Debug crane, which fills freed memory and checks its own rules -, then `./zig-out/bin/page_hunt --crane=./zig-out/bin/crane --out=tmp/page-hunt --runs=360 --jobs=6 --seed=<the date, as 20261226>`. What one run in a hundred meets, 360 runs meet 97 times of 100. Start it the day before: 0.2.0 waited two hours for what it found that morning. Nine pages whose handlers do again what they have just heard of are opened, and left in nine ways: tabs closed at work, ten at once, contexts thrown away, the browser ended. `tmp/page-hunt/report.txt` has each cause once, and how to have it again. A cause without an issue gets one before the tag; one that a release build has too holds the release up.
 - **The refused keys are Chromium's newest** ([how](#the-refused-keys)).
 - **A million damaged pictures of each format** have ended nothing at `<sha>` ([how](#damaged-pictures)).
 - **What is open against each library has been read** since the last release, and nothing in it that a page can reach is left as it is ([the lists](#what-is-open-against-each-library)).
 - **V8 is the newest of its branch:** `crane_release engine-age` says so ([Which V8, and how old](#which-v8-and-how-old)).
 - **Random pages stand where the browsers that agree have them** (GitHub #1540): `zig build random-pages -j2`, then for each `--parts` of 1 to 5 `random_pages --chrome=<binary> --firefox=<binary> --safari=<program> --crane=<the release crane> --font=tests/wpt/fonts/Ahem.ttf --out=<dir> --cases=5000 --seed=<n>`, some seconds each. It ends with 1 where Chrome, Firefox and Safari agree on the boxes of a page and Crane has others, and its report has the smallest page of each kind: each of those has its issue before the release. (`--safari` names a program that shows the page whose path it is given in the WebKit of a Mac, and prints the text of `#said`: the head of tools/random_pages.zig. Without it the check is of the other two alone, and the release notes say so.)
 - **No issue of the milestone `X.Y` is open** (`step green`).
-- **Main is green at `<sha>`:** its Test Suite on GitHub (`step green`; a run of an earlier commit of the release's own counts when documents alone differ, or the version's line of build.zig.zon, because a run takes up to three hours), its merge's gates (`merge_gate` for the last merge), and the release smoke (`zig build crane-release -j2 -Dcpu=apple_m1`, then `crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>'` prints exactly `<html><head></head><body>42</body></html>`; AGENTS.md "The release crane runs before every merge").
-- **Code freeze:** once the last change for the release has merged, the release's own counted profile is recorded on that commit ([The counted profile](#the-counted-profile); 25 minutes on the pool, and an hour of gates for the commit). One commit pins it, gives build.zig.zon the version `X.Y.Z`, and brings the pages of the release with their placeholders. The profile decides how fast the program is, so nothing is measured before it. The first five steps are done at this commit: the rehearsal shows the release's page with the placeholders in it.
-- **Then the release numbers, measured at the release commit:** the release commit `<sha>` is now the head of main, or of the branch `X.Y` where main has gone on, and nothing else goes there until it is tagged. `step numbers` asks for a generation and a round of the release's own commits and leaves main's newer ones alone. The version's line is no exception here: what was measured before it does not count. **Release numbers are always measured at the release commit** (the user, 2026-12-15 5:10 AM ET): a fresh WPT generation of `<sha>` (`zig build wpt-progress -j2`, `gh-pages` pushed) and a fresh performance round of `<sha>` (the performance site), after the freeze and before tagging - never an earlier generation's or round's. For 0.1.0 also the Lightpanda per-area comparison at that generation (the user's 0.1 goal, 2026-10-20). Their numbers fill the `{{GEN_*}}`, `{{LP_*}}` and `{{PERF_*}}` placeholders of README.md, CHANGELOG.md and crane-www in one final docs commit, which is the commit tagged (`step numbers`). WPT subtests are the WPT files' alone: Crane's own tests (`tests/wpt/crane/`) are reported apart and never added to them.
+- **Main is green at `<sha>`:** its Test Suite on GitHub (`step green`; a run of an earlier commit of the release's own counts when documents alone differ, or the version's line of build.zig.zon; for a branch `gh workflow run "Test Suite" --ref X.Y` starts it, and 0.2.0's took 1 h 36 min), its merge's gates (`merge_gate` for the last merge), and the release smoke (`zig build crane-release -j2 -Dcpu=apple_m1`, then `crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>'` prints exactly `<html><head></head><body>42</body></html>`; AGENTS.md "The release crane runs before every merge").
+- **Code freeze:** once the last change for the release has merged, the release's own counted profile is recorded on that commit ([The counted profile](#the-counted-profile); 25 minutes on the pool, and an hour of gates for the commit). One commit pins it, gives build.zig.zon the version `X.Y.Z`, and brings the pages of the release, with placeholders for the numbers in README.md alone (the suite `release` refuses one in CHANGELOG.md). The profile decides how fast the program is, so nothing is measured before it.
+- **Then the release numbers, always measured at the release's own code** (the user, 2026-12-15 5:10 AM ET), never an earlier generation's or round's: that commit is now the head of main, or of the branch `X.Y` where main has gone on. GitHub's Test Suite and a fresh WPT generation (`zig build wpt-progress -j2`, `gh-pages` pushed) come first, side by side. One last commit of documents alone has the generation's numbers in README.md, CHANGELOG.md and crane-www. It goes to the branch at once, all the steps are done at it, and it is the one tagged. While GitHub's run goes on, a performance round is measured on linux-1, its page published, and on linux-2 the signed run is made by hand at that last commit (`crane_release release vX.Y.Z --commit=$SHA --dry-run`: what `step rehearsal` does, which waits for the run). WPT subtests are the WPT files' alone: Crane's own tests (`tests/wpt/crane/`) are reported apart and never added to them.
 - **The list of public suffixes was made anew** before the freeze ([The list of public suffixes](#the-list-of-public-suffixes)); the nightly's log says how old it is.
 
 ## Versions
@@ -66,7 +66,7 @@ By hand, before and after: the release's own counted profile, the measurements a
 
 The channel is chosen when the binary is built (`-Dchannel=release|nightly`, [Channels](#channels)): a nightly keeps its identity - its binary name `crane-nightly`, its date as its `--version`, its profile directory - and states the zon's version everywhere else. The release tool stamps a release with its tag's version and refuses a tag whose version is not the zon's (`targets.releaseVersion`), so a release can only publish the tree that says it is that version.
 
-Between releases main's version is the next one's pre-release: right after tagging `v0.1.0`, main's build.zig.zon goes to `0.2.0-dev` ([ruling rel01-2] R3), and nightlies then state `Crane/0.2`. The `0.1` branch stays `0.1.N`.
+Between releases main's version is the next one's pre-release ([After the release](#after-the-release)), and nightlies state it. The branch `X.Y` stays `X.Y.N`.
 
 ## Dependencies and their tags
 
@@ -189,28 +189,30 @@ What changing real files does not reach is what nobody writes: three million cha
 
 ## Branches and tags
 
-- The release branch `X.Y` (`0.1`), from the release commit (`step tag`); patch releases are cut from it. **Where main has gone on with the next version** (GitHub #2009) the branch comes first: it begins at a commit of main, the version's commit is made on it, and it is pushed when the release begins (`git push origin <sha>:refs/heads/X.Y`). From then on its head is the released commit, and the steps refuse any other. GitHub's Test Suite runs by itself for main alone: `gh workflow run "Test Suite" --ref X.Y` starts it for the branch.
+- The release branch `X.Y` (`0.1`), from the release commit (`step tag`); patch releases are cut from it. **Where main has gone on with the next version** (GitHub #2009) the branch comes first: it begins at a commit of main, the version's commit is made on it, and it is pushed when the release begins (`git push origin <sha>:refs/heads/X.Y`). From then on its head is the released commit, and the steps refuse any other.
 - The release tag `vX.Y.Z`, annotated, on the branch's commit (`step tag`, which looks once more that main is green and no issue is open, and moves no name that is there). The library's release `libcrane-vX.Y.Z` is created by the release tool at the same commit.
 - A patch release `vX.Y.N` is a commit on `X.Y`: fixes are cherry-picked from main (`git cherry-pick -x`), the zon's version bumped to `X.Y.N` in the same branch, gated as main is, then tagged.
 
 ## Building and publishing
 
-The release runs on the Linux release host (linux-1), building the Linux targets there and the macOS targets on **the macOS signing host, macos-2** (its release keychain signs them: [Signing](#signing)). It takes about an hour ([What runs at the same time](#what-runs-at-the-same-time)) and holds both hosts' window queues as the nightly does, so run it outside the nightly (from 2:00 AM) and the daily Linux round after it (linux-1, until about 7:00 AM).
+The release runs on one Linux host from the first step to the last, for its proofs and caches are there: linux-2, while linux-1 measures the round. The macOS targets are built on **the macOS signing host, macos-2** (its release keychain signs them: [Signing](#signing)). Everybody else's builds are kept off both by the pool's no-build list; a host is never closed for a release. It holds both hosts' window queues as the nightly does, so run it outside the nightly (from 2:00 AM).
+
+0.2.0's code was on the branch at 8:02 AM and public at 10:01: the signed run by hand 56 minutes ([what runs at the same time](#what-runs-at-the-same-time)), GitHub's run until 9:39, then all the steps, which came out of the caches.
 
 ### The tool
 
-Built from the release commit into its own prefix, never the nightly's, on linux-1:
+Built from the release commit into its own prefix, never the nightly's (`CRANE_SPARK_SSH=false`: linux-2 gives none of the builds to another host):
 
 ```bash
 export TZ=America/New_York PATH="$HOME/crane-bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 export CRANE_RELEASE_ZIG="$HOME/crane-bin/zig" CRANE_RELEASE_ROOT=/opt/crane CRANE_MAC_HOST=macos-2.local
-export CRANE_CHECK_ARM64=spark-1.local CRANE_CHECK_MAC=macos-3.local
+export CRANE_CHECK_ARM64=spark-1.local CRANE_CHECK_MAC=macos-3.local CRANE_SPARK_SSH=false
 git -C /opt/crane/src fetch --depth 1 origin $SHA && git -C /opt/crane/src reset --hard FETCH_HEAD
 (cd /opt/crane/src && zig build release-tool -j2 --cache-dir "$HOME/crane-release-assets/caches/release-tool" --prefix "$HOME/crane-release-assets/tool-release" --summary line)
 T="$HOME/crane-release-assets/tool-release/bin/crane_release"
 ```
 
-`rehearsal` and `release` run for about an hour: start them so that they outlive the connection (`nohup "$T" step rehearsal vX.Y.Z --commit=$SHA --go > ~/rehearsal.log 2>&1 &`). `"$T" mac-check` asks the signing host alone, in seconds.
+Start `rehearsal` and `release` so that they outlive the connection (`nohup "$T" step rehearsal vX.Y.Z --commit=$SHA --go > ~/rehearsal.log 2>&1 &`). `"$T" mac-check` asks the signing host alone, in seconds.
 
 ### What a run does
 
@@ -257,7 +259,7 @@ From the published files, on machines with nothing of Crane on them: no toolchai
 
 ## README, CHANGELOG and crane-www
 
-- README.md and CHANGELOG.md carry `{{RELEASE_DATE}}`, `{{GEN_*}}`, `{{LP_*}}` and `{{PERF_*}}` placeholders, for the generation (its numbers as `wpt-progress` prints them, which are the results site's), the Lightpanda comparison and the performance round measured at the release commit ([Preconditions](#preconditions)); main fills them in the final docs commit before tagging. A placeholder is `{{NAME}}`, in capitals. `step numbers` names each that is left in any page, and a release with one ends before it builds anything. The pages with placeholders are on a branch of their own until that day: on main a reader would see them.
+- README.md and crane-www carry `{{RELEASE_DATE}}`, `{{GEN_*}}` and `{{PERF_*}}` placeholders, for the generation (its numbers as `wpt-progress` prints them, which are the results site's) and the performance round ([Preconditions](#preconditions)); main fills them in the last commit. A placeholder is `{{NAME}}`, in capitals. `step numbers` names each that is left in any page, and a release with one ends before it builds anything. The pages with placeholders are on a branch of their own until that day: on main a reader would see them.
 - **CHANGELOG.md's section `## [X.Y.Z] - <date>` is the release's page on GitHub** (GitHub #1500), whole: what is new first, then what broke, for a reader who has the release before it. Its links to files of the repository lead to the tag there, and each of its paragraphs is one line there, since GitHub shows every line end of a release's notes. It may have 100,000 characters; GitHub takes 125,000 for the notes, of which the assets and the install text need some thousand. `crane_release changes vX.Y.Z --repo=<checkout>` prints what the page will say, or what is missing; the release and its dry run read it before they build anything.
 - crane-www (`~/projects/crane-www`, its own repository; its README and DESIGN.md say how): the release is drafted on its `release-X.Y` branch with the same placeholders; main fills them, checks `grep -rn '{{' index.html get-started releases sitemap.xml` prints nothing, merges it and publishes the site after the GitHub release exists (its links name the tags), then tags it `vX.Y.Z`.
 
@@ -401,7 +403,7 @@ The last lines are of the list of what runs when: how many of its functions the 
 
 ### The release notes
 
-A release's are its section of CHANGELOG.md ([above](#readme-changelog-and-crane-www)). A nightly's "## Changes since <previous>" section is built at publish time ([`tools/release/changes.zig`](../tools/release/changes.zig), `render`) from the first-parent commits of the window, and the notes are the merge commits' own trailers, written by the integrator at merge time ([docs/agents/working-on-crane.md](agents/working-on-crane.md), "The release note on every merge"):
+A release's are its section of CHANGELOG.md ([above](#readme-changelog-and-crane-www)). A nightly's "## Changes since <previous>" section - the nightly before, or a release that came out after that one - is built at publish time ([`tools/release/changes.zig`](../tools/release/changes.zig), `render`) from the first-parent commits of the window, and the notes are the merge commits' own trailers, written by the integrator at merge time ([docs/agents/working-on-crane.md](agents/working-on-crane.md), "The release note on every merge"):
 
 ```
 Release-note-category: New|Breaking|Performance|Correctness|Fixes|Internal
