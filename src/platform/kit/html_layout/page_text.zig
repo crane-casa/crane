@@ -1428,15 +1428,16 @@ pub const Cuts = struct {
         to: f64,
         cut_end: []const u8,
         clamp_end: []const u8,
+        by_letter: bool,
         /// The floats in the block.
         floats: std.ArrayList(Rect) = .empty,
     };
 
-    pub fn read(self: *Cuts, block: Index, from: f64, to: f64, cut_end: []const u8, clamp_end: []const u8) Allocator.Error!void {
+    pub fn read(self: *Cuts, block: Index, from: f64, to: f64, cut_end: []const u8, clamp_end: []const u8, by_letter: bool) Allocator.Error!void {
         const tree = self.asked.tree;
         const scratch = self.asked.reader.scratch;
         self.ends.clearRetainingCapacity();
-        var how: How = .{ .style = tree.get(block).style, .from = from, .to = to, .cut_end = cut_end, .clamp_end = clamp_end };
+        var how: How = .{ .style = tree.get(block).style, .from = from, .to = to, .cut_end = cut_end, .clamp_end = clamp_end, .by_letter = by_letter };
         var it = tree.children(block);
         while (it.next()) |child| if (tree.get(child).out_of_flow.isFloat()) {
             const box = tree.get(child);
@@ -1640,7 +1641,8 @@ pub const Cuts = struct {
                 least = @min(least, if (is_turned_block) to - left else right - from);
             }
         }
-        const most = if (is_clamped) try self.wrapped(rows, from, to, room, is_turned_block) else @max(room, least);
+        // (After `-webkit-line-clamp` a word may be cut off anywhere, as in Chrome 160, Firefox 162 and Safari 27.3; `line-clamp` ends between two words, as its text has it.)
+        const most = if (is_clamped and !how.by_letter) try self.wrapped(rows, from, to, room, is_turned_block) else @max(room, least);
         var baseline = first.top + first.baseline;
         // (The spaces that end a text are before what comes in the next one.)
         var behind_space: f64 = 0;

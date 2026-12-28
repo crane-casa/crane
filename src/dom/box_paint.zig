@@ -1189,6 +1189,20 @@ fn endOf(keep: Allocator, value: css.style_values.Value, is_turned: bool) Error!
     return (if (is_turned) ends[0] else ends[1] orelse ends[0]) orelse "";
 }
 
+/// Whether what cuts off the lines of `element` is `-webkit-line-clamp`, of it or of what it is in.
+fn clampsAsOfOld(source: *Source, element: *Instance) Error!bool {
+    var at: ?*Instance = element;
+    while (at) |own| : (at = source.elementAround(own)) {
+        const held = (try source.readStyleOf(own, null)) orelse return false;
+        defer held.release();
+        switch (held.style.keyword(.@"continue")) {
+            .normal => {},
+            else => |how| return how == ._webkit_legacy,
+        }
+    }
+    return false;
+}
+
 /// Whether text in `element` is seen by what is behind it alone (`background-clip: text`).
 fn isCutOut(source: *Source, element: *Instance) Error!bool {
     var at: ?*Instance = element;
@@ -1210,6 +1224,7 @@ pub fn textLook(source: *Source, picturing: *Picturing, scratch: Allocator, elem
     const cut_end = try endOf(picturing.keep, style.get(.text_overflow), is_turned);
     if (cut_end.len != 0 and !@import("focus_matching.zig").matchesFocus(element)) out.cut_end = .from(cut_end);
     out.clamp_end = .from(try endOf(picturing.keep, style.get(.block_ellipsis), is_turned));
+    if (out.clamp_end.len != 0) out.clamps_by_letter = try clampsAsOfOld(source, element);
     if (style.keyword(.visibility) == .hidden or style.keyword(.visibility) == .collapse) return false;
     out.color = box_picture.color.used(style, ._webkit_text_fill_color);
     out.stroke = try box_picture.lengths.of(scratch, style.get(._webkit_text_stroke_width), 0) orelse 0;

@@ -2063,7 +2063,7 @@ pub const Painter = struct {
         const place = seenFrom(space, try self.placeOf(block));
         const border = space.sidesIn(f64, self.bordersOf(block));
         const padding = space.sidesIn(f64, self.paddingsOf(block));
-        try cuts.read(block, place.x + border[3] + padding[3], place.x + place.width - border[1] - padding[1], cut_end, clamp_end);
+        try cuts.read(block, place.x + border[3] + padding[3], place.x + place.width - border[1] - padding[1], cut_end, clamp_end, look.clamps_by_letter);
         if (!is_seen or cuts.ends.items.len == 0) return;
         const style = tree.get(block).style;
         const font: text_metrics.Font = .of(style);

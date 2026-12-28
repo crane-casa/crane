@@ -3481,6 +3481,8 @@ pub const TextLook = extern struct {
     /// "…", or words of the page's. Nothing: they end where they are cut. (A block that nobody sees says it as well.)
     cut_end: Str = .empty,
     clamp_end: Str = .empty,
+    /// That last line is cut off behind any letter, and not between two words (`-webkit-line-clamp`).
+    clamps_by_letter: bool = false,
     part_count: u32 = 0,
     /// The language of the text (BCP 47), empty where nothing says it: which of the machine's fonts has its ideographs (`FallbackRequest.language`).
     language: Str = .empty,
