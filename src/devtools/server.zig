@@ -2857,8 +2857,8 @@ pub const Server = struct {
     fn handleTargetEvent(self: *Server, side: *BrowserSide, event: browser_side.TargetEvent) void {
         // Its context may have gone before it.
         if (event == .process_gone) return self.joinRenderer(event.process_gone);
-        const context = self.contextOfSide(side) orelse return dropEvent(event);
-        if (context.disposed) return dropEvent(event);
+        const context = self.contextOfSide(side) orelse return;
+        if (context.disposed) return;
         switch (event) {
             .process_gone => invariant.fail(@src(), "it was handled above"),
             .log => |l| self.writeLog(context, l.tab, l.text),
@@ -2934,7 +2934,6 @@ pub const Server = struct {
         }
     }
 
-    /// An event no context takes: what it carries goes.
     /// A line of a page's (Options.log), which names its tab where there are several.
     fn writeLog(self: *Server, context: *targets.Context, tab: host_bridge.TabId, text: []const u8) void {
         const log_ = self.options.log orelse return;
@@ -2946,13 +2945,6 @@ pub const Server = struct {
             if (t.context == context and t.tab == tab) place = count;
         }
         log_.write(log_.context, if (count > 1 and place != 0) place else null, text);
-    }
-
-    fn dropEvent(event: browser_side.TargetEvent) void {
-        switch (event) {
-            .crashed => |keep| if (keep) |k| k.destroy(),
-            else => {},
-        }
     }
 
     /// The renderer `context` crashed (GH #418: its Browser's window agent
@@ -2977,8 +2969,10 @@ pub const Server = struct {
     /// `crash_held` (GH #420): its page half's link ended before the
     /// Browser's thread posted the crash (browser_side.zig), so the ids it
     /// still awaits are final.
+    ///
+    /// `keep` is the event's: what is taken out of it here is the context's
+    /// and its targets' from then on.
     fn rendererCrashed(self: *Server, context: *targets.Context, keep: ?*browser_side.CrashKeep) void {
-        defer if (keep) |k| k.destroy();
         if (context.crashed) return;
         // A process of shared workers has no tab that comes back: its record is the next one's.
         if (context.workers != 0) {
@@ -4126,17 +4120,7 @@ const TargetEventTask = struct {
     }
 
     pub fn drop(self: *TargetEventTask, allocator: Allocator) void {
-        switch (self.event) {
-            .navigated => |e| {
-                allocator.free(e.url);
-                BrowserSide.letGo(allocator, e.held);
-            },
-            .title_changed => |e| allocator.free(e.title),
-            .log => |l| allocator.free(l.text),
-            .download => |change| change.destroy(),
-            .process_gone => |remote| remote.release(),
-            else => {},
-        }
+        self.event.deinit(allocator);
     }
 };
 
