@@ -1852,7 +1852,7 @@ pub const Midway = struct {
     /// CSS Contain 2 3.2: size containment lays the contents out but sizes the box
     /// as if it had none - its auto height is contain-intrinsic-height (CSS Sizing
     /// 4 5.1), else 0, and that of a list box is of its rows.
-    fn contained(tree: *const Tree, index: Index, contents: f64) f64 {
+    pub fn contained(tree: *const Tree, index: Index, contents: f64) f64 {
         const box = tree.get(index);
         if (!style_mod.holdsHeight(box.style) or box.replaced != .no) return contents;
         const said = box.style.contain_intrinsic_height;

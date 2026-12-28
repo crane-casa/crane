@@ -6418,6 +6418,8 @@ test "random pages that lines of another way had wrong once (GitHub #1431)" {
     try fuzzRoundWith(0x7225ea1c69b18368, 30, .{ .marks = false, .changes = 40 });
     // A list box in a cell whose height a length says: along its rows it scrolls, and only where these go down does it take no room there.
     try expectTurned(0x99afbf667cbab930, 45, .{ .horizontal_tb, .sideways_rl }, .of(.sideways_lr));
+    // A size container whose lines go down is as wide as they are where they have no room, whatever its container's is while it is measured.
+    try fuzzRoundWith(0xae676c3cc0bc3c0, 44, .{ .marks = true, .changes = 40 });
     // How far lines go of which something is trimmed.
     try fuzzRoundWith(0x7adf088503dcaa7c, 51, .{ .marks = false, .changes = 40 });
 }

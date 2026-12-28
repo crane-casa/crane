@@ -77,7 +77,9 @@ pub noinline fn widths(ctx: *block.Context, index: Index) Allocator.Error!block.
         // A cell is asked before its row has a height.)
         const around: [2]?f64 = if (ctx.known.box == index) ctx.known.around else .{ null, if (parent == box_tree.none) tree.page.size(ctx.viewport).height else if (tree.get(index).part() == .cell) null else block.definiteHeight(ctx, parent) };
         const pad = style_mod.paddings(style, around[0] orelse 0);
-        break :held style_mod.clamp(style, try lineWithin(ctx, index, own, around), style.min_height, style.max_height, around[1], style_mod.sizingExtra(style, pad, style.border, false));
+        // (Of one that is as high as if it were empty nothing in it is asked, as `usedHeight` has it when it is laid out.)
+        const wide = if (style_mod.holdsHeight(style)) block.Midway.contained(tree, index, 0) else try lineWithin(ctx, index, own, around);
+        break :held style_mod.clamp(style, wide, style.min_height, style.max_height, around[1], style_mod.sizingExtra(style, pad, style.border, false));
     };
     // (How far its lines go is by what is trimmed of them, which the box around it says that is laid out after this: text_trim.zig.)
     if (tree.has_trims) {
