@@ -137,7 +137,9 @@ pub const Cached = struct {
     /// whose own focus changed - makes its children resolve again too, so
     /// inheritance follows the new value. `base_serial` advances only on a
     /// real style change event (not an animation-only tick), so children know
-    /// whether a parent's resolution is a CSS Transitions style change event.
+    /// whether a parent's resolution is a CSS Transitions style change event -
+    /// and never without `serial`: a change that is none for them would wait
+    /// for the next tick, and pass for one then.
     /// Four u32s occupy the exact same 16 bytes as two u64s.
     serial: u32 = 0,
     base_serial: u32 = 0,

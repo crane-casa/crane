@@ -1084,7 +1084,9 @@ const Flex = struct {
         const record = tree.itemOf(item.box).?;
         var out: Contents = undefined;
         if (across) {
-            out = .{ .least = record.least, .most = record.most, .suggested = record.least };
+            // (A table whose rows go across counts with what its ratio makes of its lines: turned.zig `widths`.)
+            const least_width = if (box.style.aspect_ratio > 0 and block.holdsTable(tree, item.box)) record.most else record.least;
+            out = .{ .least = least_width, .most = record.most, .suggested = least_width };
         } else {
             const height = record.measured.contents;
             const lines: block.Intrinsic = (if (block.crossesLines(box.style)) try turned.linesOf(self.ctx, item.box) else null) orelse block.evenly(height);
@@ -1108,7 +1110,8 @@ const Flex = struct {
         }
         // 9.2 step 3 B, CSS Sizing 4 4.2: from its other size, but no smaller than its
         // contents need.
-        const other = cross orelse if (across) return out else @max(record.measured.width - item.frame_width, least orelse 0);
+        // (Of one whose lines go down that nothing says a width of, the lines came first, and are in `out`.)
+        const other = cross orelse if (across or (least == null and self.goesDown(item))) return out else @max(record.measured.width - item.frame_width, least orelse 0);
         const size = if (across) block.ratioWidth(style, other, item.extra_width, item.extra_height) else block.ratioHeight(style, other, item.extra_width, item.extra_height).?;
         return .{ .least = size, .most = size, .suggested = @max(size, out.suggested) };
     }

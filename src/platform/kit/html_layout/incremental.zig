@@ -465,7 +465,7 @@ const Pass = struct {
         while (text != none and tree.get(text).isWrapper()) text = tree.get(text).first_child;
         if ((content.len > 0) != (text != none)) return true;
         if (text == none) return false;
-        if (saysText(tree, text, content)) return false;
+        if (tree.get(text).saysText(content)) return false;
         // (White space is nothing between the parts of a table.)
         if (tree.get(row).part().isTabular()) return true;
         tree.get(text).cache.width = Box.textHash(content);
@@ -1544,14 +1544,8 @@ const Pass = struct {
         const text = tree.textIn(index);
         if (has_box != (text != null)) return .came_or_went;
         const there = text orelse return .as_before;
-        if (saysText(tree, there, content)) return .as_before;
+        if (tree.get(there).saysText(content)) return .as_before;
         return .{ .other = .{ .box = there, .hash = Box.textHash(content) } };
-    }
-
-    /// Whether text box `text` was made from `content`, all that is written in its pseudo-element. (The bits of the two hashes, not their values: a
-    /// hash compared as a float could be NaN.)
-    fn saysText(tree: *const Tree, text: Index, content: []const u8) bool {
-        return @as(u64, @bitCast(tree.get(text).cache.width)) == @as(u64, @bitCast(Box.textHash(content)));
     }
 
     /// The marker beside the list item of box `index` is as `style` says, null for none, which may be another than it was: its first line is laid

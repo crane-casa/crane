@@ -1218,7 +1218,7 @@ pub fn readsHeight(ctx: *const Context, index: Index) void {
     const style = tree.get(index).style;
     if (!asksForHeight(style) and !style_mod.stretchesDown(style) and
         (style.position != .relative or (!style.inset[top].has_percent and !style.inset[bottom].has_percent)) and
-        (style.height.kind == .length or !crossesLines(style))) return;
+        !(crossesLines(style) and (style.height.kind != .length or style.min_height.kind == .fit_content or style.max_height.kind == .fit_content))) return;
     var at = tree.get(index).parent;
     while (at != box_tree.none) : (at = tree.get(at).parent) {
         const around = tree.get(at);
@@ -1467,8 +1467,8 @@ pub const Midway = struct {
             // CSS Sizing 4 aspect-ratio: an auto width from a definite height
             // through the preferred aspect ratio (the box-sizing box's).
             content_width = ratioWidth(style, known_height.?, extra_h, extra_v);
-            // (Not of one that a grid makes as high as its area: Chrome.)
-            if (hasRatioMinimum(style) and (given_height == null or !tree.get(box.parent).isGridContainer())) {
+            // (Not of one that a grid makes as high as its area, Chrome, but where that is how long its lines are.)
+            if (hasRatioMinimum(style) and (given_height == null or !tree.get(box.parent).isGridContainer() or crossesLines(style))) {
                 content_width = @max(content_width, (try widthsAs(ctx, known)).min);
                 box.flags.shrink = true;
             }
@@ -1488,7 +1488,8 @@ pub const Midway = struct {
             // (incremental.zig lays it out again).
             box.flags.shrink = width_mode == .shrink or isNamed(style.width);
             content_width = if (box.flags.shrink) ofContents(sizes orelse try widthsAs(ctx, known), fill, if (isNamed(style.width)) style.width.kind else .fit_content) else fill;
-            if (style.width.kind != .stretch) content_width = heldByRatio(style, content_width, true, height_basis, extra_h, extra_v);
+            // (Where its lines go down they were held by that, and made this width: turned.zig `widths`.)
+            if (style.width.kind != .stretch and tree.turnedIn(index) == box_tree.none) content_width = heldByRatio(style, content_width, true, height_basis, extra_h, extra_v);
             content_width = within(style, content_width, cb_width, extra_h, sizes, fill);
         }
         // (It is as wide as its columns need, or as its rows do, whatever width it has.)
@@ -2565,6 +2566,7 @@ noinline fn offeredLess(ctx: *Context, child: Index, available: *const Available
         room.first_width = room.width;
         room.first_height = high;
     }
+    try ctx.tree.setTooHigh(ctx.allocator, child, room.width, high);
     try besideFloats(ctx, child, available, floats, offer, high, room);
     return true;
 }
@@ -2590,6 +2592,7 @@ noinline fn heightBefore(ctx: *const Context, child: Index, available: *const Av
     var at = tree.get(child).parent;
     while (at != box_tree.none) : (at = tree.get(at).parent) between += @intFromBool(tree.rooms.contains(at));
     if (between >= most_between) return as_high_as_can_be;
+    if (tree.tooHighFor(child, room.width)) |high| return high;
     const c = tree.get(child);
     if (tree.rooms.get(child)) |kept| if (kept.first_width == room.width and isAsBefore(ctx, child, offer.available, .normal)) {
         room.first_width = kept.first_width;
@@ -2727,6 +2730,8 @@ noinline fn besideFloats(ctx: *Context, child: Index, available: *const Availabl
             const known = heightBefore(ctx, child, available, offer, &room);
             if (known <= offer.reach or !isNarrower(floats, available, offer, known)) break;
             offer.reach = known;
+            // (It may have been too high for the next one too.)
+            if (tree.too_high.count() != 0) is_asked = false;
             continue;
         }
         below = true;
@@ -3348,7 +3353,7 @@ noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allo
 /// (Its contents are measured once: tables may stand in one another.)
 pub fn intrinsicOuter(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
     const box = ctx.tree.get(index);
-    const asks = box.replaced != .no or style_mod.resolve(box.style, box.style.width, null) == null or isHeldByContents(box.style) or
+    const asks = box.replaced != .no or style_mod.resolve(box.style, box.style.width, null) == null or isHeldByContents(box.style) or holdsTable(ctx.tree, index) or
         // (It tells the grid that it is in what its items take, however wide it says that it is.)
         ctx.tree.subgridNumber(index) != 0;
     const sizes: Intrinsic = if (asks) try intrinsicContent(ctx, index) else .{};
@@ -3381,13 +3386,15 @@ noinline fn outerOf(ctx: *const Context, index: Index, sizes: ?*const Intrinsic)
                 .max_content => inner.min = inner.max,
                 else => {},
             }
-            inner = bothByRatio(style, inner, basis, extra, extra_v);
+            if (ctx.tree.turnedIn(index) == box_tree.none) inner = bothByRatio(style, inner, basis, extra, extra_v);
         }
         const held: ?Intrinsic = if (isTable(style))
             tableByRatio(style, sizes.?.*, style_mod.contentSize(style, style.width, null, extra) != null, if (by_ratio != null) definiteHeight(ctx, index) else null, basis, extra, extra_v)
         else if (isHeldByContents(style)) (if (by_ratio) |w| evenly(w) else bothByRatio(style, sizes.?.*, basis, extra, extra_v)) else null;
         inner.min = within(style, inner.min, null, extra, held, 0);
         inner.max = within(style, inner.max, null, extra, held, std.math.inf(f64));
+        // (As wide as its rows make it, whatever width it has: `layoutBlockLevel`.)
+        if (holdsTable(ctx.tree, index)) inner = .{ .min = @max(inner.min, sizes.?.min), .max = @max(inner.max, sizes.?.min) };
     }
     return .{ .min = inner.min + frame + outer_margins, .max = inner.max + frame + outer_margins };
 }

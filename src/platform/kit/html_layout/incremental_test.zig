@@ -260,6 +260,7 @@ pub const Fixture = struct {
         // (Of this layout alone: the next pass is held to it again that every size is said
         // before what it decides is read.)
         defer self.tree.all_told = false;
+        try whole.holdTo(TestTree.document, self.doc());
         const fresh = whole.ensure(TestTree.document) orelse return error.NoLayout;
         if (self.doc().tree.lays_out_skipped) {
             // What is skipped has boxes too, once one was asked for.
@@ -271,7 +272,6 @@ pub const Fixture = struct {
         }
         var message: [512]u8 = undefined;
         if (verify.differs(&self.doc().tree, &fresh.tree, &message)) |difference| {
-            if (root.Layout.goesRound(self.doc())) return error.GoesRound;
             self.dump(TestTree.document.id, 0);
             std.debug.print("INCREMENTAL BOXES\n", .{});
             dumpBoxes(&self.doc().tree, self.doc().tree.root, 0);
@@ -3214,6 +3214,47 @@ test "what moves into a size container has its new style there, and not in the p
     try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
 }
 
+test "a size container that is too high for its room beside a float for what is in it by its own size is told twice how large it is, and is not offered that room again (GitHub #2074)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var float = sized(test_tree.block(), 258, 198);
+    float.float = .left;
+    _ = try f.tree.element(body, "div", float);
+    // (Below that one, and as wide as the page.)
+    float = sized(test_tree.block(), 800, 60);
+    float.float = .left;
+    _ = try f.tree.element(body, "div", float);
+    const above = try f.tree.element(body, "div", sized(test_tree.block(), null, 172));
+    var style = sizeContainer(null);
+    style.display.inner = .flow_root;
+    style.min_height = platform.LayoutLength.fixed(26);
+    const container = try f.tree.element(body, "div", style);
+    var square = test_tree.block();
+    square.aspect_ratio = 1;
+    const inside = try ofContainer(&f, container, 10, square);
+    f.tree.at(inside).style.height = .{};
+    try f.start();
+    try f.expectWhole();
+    try testing.expectEqual(platform.Rect{ .x = 800, .y = 172, .width = 0, .height = 26 }, try f.rect(container));
+    try testing.expectEqual(@as(f64, 0), (try f.rect(inside)).height);
+    // Of the first room, and of none.
+    try testing.expectEqual(@as(u64, 2), f.tree.times_told);
+    // What it is in is laid out again, and nothing in it: it says so without a word.
+    f.inserted(above, try f.tree.element(above, "div", sized(test_tree.block(), null, 5)));
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 0), (try f.rect(container)).width);
+    try testing.expectEqual(@as(u64, 2), f.tree.times_told);
+    // There is room for it from higher up on.
+    f.tree.at(above).style.height = platform.LayoutLength.fixed(100);
+    f.restyled(above);
+    try f.expectWhole();
+    const now = try f.rect(container);
+    try testing.expectEqual([3]f64{ 258, 100, 542 }, [3]f64{ now.x, now.y, now.width });
+    try testing.expectApproxEqAbs(@as(f64, 54.2), now.height, 1e-9);
+    try testing.expectEqual(@as(u64, 3), f.tree.times_told);
+}
+
 test "what moves into a new element of its level, in a document with a size container, has there what was said of what is in it before (GitHub #1366)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -4987,12 +5028,7 @@ const Model = struct {
     paints: bool = false,
 };
 
-/// A round, which ends where its page is one that GitHub #2074 is about: what comes of that is another layout each time until it is closed.
 fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
-    fuzzRoundThrough(seed, version, model) catch |err| return if (err == error.GoesRound) {} else err;
-}
-
-fn fuzzRoundThrough(seed: u64, version: u8, model: Model) !void {
     const inserted_style = model.inserted_style;
     var prng = std.Random.DefaultPrng.init(seed);
     const rand = prng.random();
@@ -5034,7 +5070,6 @@ fn fuzzRoundThrough(seed: u64, version: u8, model: Model) !void {
             };
         }
         f.expectWhole() catch |err| {
-            if (err == error.GoesRound) return err;
             std.debug.print("fuzz round seed 0x{x}, version {d}{s}{s}{s}{s}, at most {d} changes between two reads\n", .{ seed, version, if (inserted_style and version < 4) " (an inserted element restyled)" else "", if (model.marks) ", told as Crane tells" else "", if (model.subgrids) ", with subgrids" else "", if (model.lines) ", with lines beside floats" else "", model.changes });
             return err;
         };
@@ -6551,6 +6586,19 @@ test "fuzz (version 51): boxes whose first or last line ends with its letters, i
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 51, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
+test "fuzz rounds that once differed (versions 34 and 51): the unseen box of a details element that has none itself had the lines of an older style of that (GitHub #1431)" {
+    try fuzzRoundWith(0xcac7cd7147694787, 34, .{ .marks = false, .changes = 3 });
+    try fuzzRoundWith(0xf70659a6a81e7c0, 51, .{ .marks = true, .changes = 40 });
+}
+
+test "a fuzz round that once differed (version 37): how high a vertical box is that has a height and one of `fit-content` at the least was not asked again in the row that it was given (GitHub #1431)" {
+    try fuzzRoundWith(0xf5f73c4490818028, 37, .{ .marks = true, .changes = 40 });
+}
+
+test "a fuzz round that once stopped (version 53): what the lines of a vertical box with a ratio need was asked with no word of who asks, and all around it was laid out once more (GitHub #1431)" {
+    try fuzzRoundWith(0x5d6cb7794f3238c5, 53, .{ .marks = false, .changes = 3 });
+}
+
 test "a fuzz round that once differed (version 53): how wide a vertical table is was kept with no word of the room that it was asked in, and was read in another (GitHub #1431)" {
     try fuzzRoundWith(0xc6306e9253113d21, 53, .{});
 }
@@ -6567,9 +6615,8 @@ test "a fuzz round that once differed (version 47): the vertical item of a colum
     try fuzzRoundWith(0xd8fcb20ae2251d68, 47, .{ .marks = true, .changes = 3 });
 }
 
-test "the fuzz round that GitHub #2074 is about (version 31): a size container beside a float goes round to the limit, and is another one than in the whole layout" {
-    // (Once that is repaired this is a round like any other, and `error.GoesRound` has no use.)
-    try testing.expectError(error.GoesRound, fuzzRoundThrough(0xda89ff64000f9c0b, 31, .{ .marks = true }));
+test "a fuzz round that once differed (version 31): a size container beside a float went round to the limit of a pass, and was another one than in the whole layout (GitHub #2074)" {
+    try fuzzRoundWith(0xda89ff64000f9c0b, 31, .{ .marks = true });
 }
 
 test "fuzz (version 34): fieldsets and legends in one another and in anything else: every box is where the whole layout has it (GitHub #1432)" {
