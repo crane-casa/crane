@@ -48,7 +48,13 @@ pub fn make(arena: Allocator, io: Io, asked: Asked) !void {
     var more: std.ArrayList([]const u8) = .empty;
     for (asked.data) |name| try more.append(arena, try textAt(arena, io, given, asked.directory, name));
     const text = try main.argumentsFor(arena, given, &asks, more.items);
-    const said = try fromOneThatStays(arena, io, place, given, text) orelse try main.once(arena, io, given, try std.mem.concat(arena, u8, &.{ place.arguments, ".once" }), text);
+    var again: usize = 0;
+    const said = while (true) : (again += 1) {
+        const since = try main.clock(arena, io, asked.directory);
+        const said = try fromOneThatStays(arena, io, place, given, text) orelse try main.once(arena, io, given, try std.mem.concat(arena, u8, &.{ place.arguments, ".once" }), text);
+        // Each file is what it was when the compiler began to read, so `sum` is of what it read.
+        if (!try main.savedMeanwhile(io, said.inputs, since, again)) break said;
+    };
     const cache = main.directoryOf(given, "--cache-dir") orelse main.fail("the compiler was given no --cache-dir", .{});
     const made = try std.fs.path.join(arena, &.{ cache, "o", said.made orelse main.fail("the compiler did not say where its program is", .{}), main.directoryOf(given, "--name") orelse main.fail("the program has no --name", .{}) });
     Io.Dir.cwd().deleteFile(io, asked.out) catch |err| if (err != error.FileNotFound) return err;

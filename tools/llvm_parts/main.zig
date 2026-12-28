@@ -169,8 +169,15 @@ pub fn main(init: std.process.Init) !void {
     try addModules(arena, io, &argv, &shared, &own);
     const out = std.fs.path.dirname(parts.items[0]) orelse ".";
     const whole = try std.fs.path.join(arena, &.{ out, "whole.bc" });
-    const stayed = if (stay_in) |where| try analyseByOneThatStays(arena, io, argv.items, where) else null;
-    var inputs = if (stayed) |answer| answer.inputs else try analyse(arena, io, argv.items, whole);
+    var again: usize = 0;
+    var stayed: ?Stayed = null;
+    var inputs: []const []const u8 = &.{};
+    while (true) : (again += 1) {
+        const since = try clock(arena, io, out);
+        stayed = if (stay_in) |where| try analyseByOneThatStays(arena, io, argv.items, where) else null;
+        inputs = if (stayed) |answer| answer.inputs else try analyse(arena, io, argv.items, whole);
+        if (!try savedMeanwhile(io, inputs, since, again)) break;
+    }
     const padded = if (stayed) |answer| answer.text else readPadded(arena, io, whole) catch |first| again: {
         // The compiler has the result of this in its cache, from a run that ended
         // before its parts were written, and then it writes no file.
@@ -229,6 +236,28 @@ fn addModules(arena: Allocator, io: Io, argv: *std.ArrayList([]const u8), shared
     const modules = try own.modules(arena, io, argv.items, below);
     if (modules.len == 0) fail("{s} has no module", .{path});
     try argv.insertSlice(arena, 2, try program.arguments(arena, modules[0]));
+}
+
+/// The time of the file system that `directory` is in.
+pub fn clock(arena: Allocator, io: Io, directory: []const u8) !i96 {
+    const path = try std.fs.path.join(arena, &.{ directory, ".now" });
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "" });
+    defer Io.Dir.cwd().deleteFile(io, path) catch {};
+    return (try Io.Dir.cwd().statFile(io, path, .{})).mtime.nanoseconds;
+}
+
+/// Whether one of `files`, which a compiler has read since then, was saved since then: perhaps after
+/// it was read. The build looks at them when this program ends, and would take what comes of the old
+/// text for what comes of the new one, now and each time after. So the compiler looks again, and that
+/// is said; `again`: how often it did.
+pub fn savedMeanwhile(io: Io, files: []const []const u8, since: i96, again: usize) !bool {
+    const path = for (files) |path| {
+        const stat = Io.Dir.cwd().statFile(io, path, .{}) catch |err| if (err == error.FileNotFound) break path else return err;
+        if (stat.mtime.nanoseconds >= since) break path;
+    } else return false;
+    if (again == 5) fail("{s} is saved each time that the compiler reads it", .{path});
+    std.debug.print("llvm_parts: {s} was saved while the compiler read the program, which it does again\n", .{path});
+    return true;
 }
 
 /// More than this many beside each other wait for the memory.
@@ -630,6 +659,24 @@ test "a path of the compiler's message is below the directory that it was told" 
     try testing.expectEqualStrings("src/a.zig", paths[0]);
     try testing.expectEqualStrings("/zig/lib/std/std.zig", paths[1]);
     try testing.expectEqualStrings("/cache/o/1/options.zig", paths[2]);
+}
+
+test "a file that is saved while the compiler reads it is read again" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const here = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    const files = [_][]const u8{try std.fs.path.join(arena, &.{ here, "a.zig" })};
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = "one" });
+    const saved = (try tmp.dir.statFile(io, "a.zig", .{})).mtime.nanoseconds;
+    try testing.expect(!try savedMeanwhile(io, &files, saved + 1, 0));
+    try testing.expect(try savedMeanwhile(io, &files, saved, 0));
+    try tmp.dir.deleteFile(io, "a.zig");
+    try testing.expect(try savedMeanwhile(io, &files, saved + 1, 0));
+    try testing.expect(try clock(arena, io, here) >= saved);
 }
 
 test "an object goes that no build took for a week, and nothing else" {
