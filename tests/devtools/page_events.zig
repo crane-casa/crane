@@ -133,8 +133,10 @@ pub const Site = struct {
     }
 
     fn answer(self: *Site, stream: std.Io.net.Stream) !void {
-        var input: [8192]u8 = undefined;
-        var reader = stream.reader(std.testing.io, &input);
+        // (No head that a test asks with is longer.)
+        const input = try self.allocator.alloc(u8, 96 * 1024);
+        defer self.allocator.free(input);
+        var reader = stream.reader(std.testing.io, input);
         while (std.mem.indexOf(u8, reader.interface.buffered(), "\r\n\r\n") == null) try reader.interface.fillMore();
         const head_len = std.mem.indexOf(u8, reader.interface.buffered(), "\r\n\r\n").? + 4;
         const head = try self.allocator.dupe(u8, reader.interface.buffered()[0..head_len]);
