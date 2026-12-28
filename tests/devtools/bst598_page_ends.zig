@@ -58,7 +58,7 @@ pub const Two = struct {
         self.origin = try std.fmt.allocPrint(arena, "http://127.0.0.1:{d}", .{self.site.listener.port()});
         self.profile = try browser.Profile.create(allocator, .{});
         errdefer self.profile.release();
-        self.server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = .{ .arguments = &.{ "--type=page", "--ends-on-purpose" } }, .default_profile = self.profile, .renderer_limit = self.processes, .context_config = .{ .js_memory_limit = memory_limit, .unix_epoch = self.unix_epoch } });
+        self.server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = @import("page_ways.zig").program(true, .{ .arguments = &.{ "--type=page", "--ends-on-purpose" } }), .default_profile = self.profile, .renderer_limit = self.processes, .context_config = .{ .js_memory_limit = memory_limit, .unix_epoch = self.unix_epoch } });
         errdefer self.server.stop();
         self.mine = try self.connect();
         errdefer self.mine.close();

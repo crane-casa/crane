@@ -262,8 +262,10 @@ var looked_into_by: ?[]const u8 = null;
 /// A test's browser started this very program as a page's process (GitHub #691,
 /// devtools.renderer_process): it runs no test, and ends with the browser.
 fn bePageProcess(environ: std.process.Environ) noreturn {
-    // (Nor does a program with no engine: src/webdriver's own tests have devtools among their roots.)
-    if (comptime suite.links_engine) inline for (suite.roots) |root| if (comptime std.mem.eql(u8, root[0], "src/devtools/")) {
+    // (Nor does a program with no engine: src/webdriver's own tests have devtools among their roots. Nor one that is built with every page in
+    // the one process, GitHub #2149.)
+    const built_in = comptime suite.links_engine and if (suite.platform) |platform| platform.capabilities.page_processes != .unsupported else false;
+    if (built_in) inline for (suite.roots) |root| if (comptime std.mem.eql(u8, root[0], "src/devtools/")) {
         // hasdecl: the devtools module of a build without CDP has none of it.
         if (comptime @hasDecl(root[1], "renderer_process")) {
             startEngineOnce(environ);

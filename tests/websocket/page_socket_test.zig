@@ -185,6 +185,7 @@ fn noneOpen(relay: *network.NetworkRelay) !bool {
 }
 
 test "messages of every length go to the server and come back whole, in their order, and the close is a clean one" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var peer: Peer = .{ .listener = undefined };
     try peer.start();
     defer peer.stop();
@@ -221,6 +222,7 @@ test "messages of every length go to the server and come back whole, in their or
 }
 
 test "a server that says goodbye and goes at once has closed cleanly, though the page comes to it later" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var peer: Peer = .{ .listener = undefined, .leaves = true };
     try peer.start();
     defer peer.stop();
@@ -244,6 +246,7 @@ test "a server that says goodbye and goes at once has closed cleanly, though the
 }
 
 test "a page that lets its socket go, and a page's process that goes, end the server's connection" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var peer: Peer = .{ .listener = undefined };
     try peer.start();
     defer peer.stop();
@@ -273,6 +276,7 @@ test "a page that lets its socket go, and a page's process that goes, end the se
 }
 
 test "a refused handshake says why, and its text is the one that was on the wire" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var peer: Peer = .{ .listener = undefined, .refuses = true };
     try peer.start();
     defer peer.stop();
@@ -299,6 +303,7 @@ test "a refused handshake says why, and its text is the one that was on the wire
 }
 
 test "a server that does not read holds the page back, and neither process has more of its messages than the bound" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var peer: Peer = .{ .listener = undefined, .is_deaf = .init(true) };
     try peer.start();
     defer peer.stop();
@@ -335,6 +340,7 @@ test "a server that does not read holds the page back, and neither process has m
 }
 
 test "messages that a page does not read wait at the server, and all of them arrive once it does" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     const count = 4000;
     var peer: Peer = .{ .listener = undefined, .greetings = count, .greeting_len = 5000 };
     try peer.start();
@@ -356,6 +362,7 @@ test "messages that a page does not read wait at the server, and all of them arr
 }
 
 test "of two sockets to one host the second is made once the first is open (RFC 6455 4.1)" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var peer: Peer = .{ .listener = undefined, .may_answer = .init(false) };
     try peer.start();
     defer peer.stop();
@@ -390,6 +397,7 @@ test "of two sockets to one host the second is made once the first is open (RFC 
 }
 
 test "a socket that says nothing wakes nobody" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var peer: Peer = .{ .listener = undefined };
     try peer.start();
     defer peer.stop();
@@ -421,6 +429,7 @@ fn channelIsOver(channel: *ipc.Channel) !bool {
 }
 
 test "what no page's process says of a socket ends it, and a socket that may not be opened is over at once" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     const good: messages.Socket.Open = .{ .id = 1, .url = "ws://127.0.0.1:1/", .headers = &.{}, .user_agent = "", .reach = .{ .local = true, .loopback = true, .named = .none }, .gate = null, .cookies = null, .keeps_text = false };
     const big = try testing.allocator.alloc(u8, 1024 * 1024 + 1);
     defer testing.allocator.free(big);

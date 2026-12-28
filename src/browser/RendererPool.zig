@@ -143,6 +143,7 @@ test "place: an idle renderer first, then a new one under the limit, then the fe
 }
 
 test "processLimitOf: what this machine has room for when none is given" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     try std.testing.expectEqual(processCap(platform.pageProcessRoom()), processLimitOf(null));
     try std.testing.expectEqual(@as(u32, 1), processLimitOf(0));
     try std.testing.expectEqual(@as(u32, 1000), processLimitOf(1000));

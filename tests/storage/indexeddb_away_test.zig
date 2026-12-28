@@ -198,6 +198,7 @@ const Side = struct {
 };
 
 test "two pages' processes and the browser's own have one IndexedDB, whose versions they raise in turn" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var home = idb.IDBServer.init(testing.allocator);
     defer home.deinit();
     var one: Page = undefined;
@@ -232,6 +233,7 @@ test "two pages' processes and the browser's own have one IndexedDB, whose versi
 }
 
 test "a transaction reads another process's records in pieces, both ways, through its own changes" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var home = idb.IDBServer.init(testing.allocator);
     defer home.deinit();
     var one: Page = undefined;
@@ -295,6 +297,7 @@ test "a transaction reads another process's records in pieces, both ways, throug
 }
 
 test "a page's process that is killed leaves nothing of its transaction, and the next page's goes on" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var home = idb.IDBServer.init(testing.allocator);
     defer home.deinit();
     var one: Page = undefined;
@@ -352,6 +355,7 @@ test "a page's process that is killed leaves nothing of its transaction, and the
 }
 
 test "a page's process that is killed as it waits, or in an upgrade, is out of the way" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var home = idb.IDBServer.init(testing.allocator);
     defer home.deinit();
     var other: Page = undefined;
@@ -400,6 +404,7 @@ test "a page's process that is killed as it waits, or in an upgrade, is out of t
 }
 
 test "a page's process that says what no such process says is ended, and the others go on" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var home = idb.IDBServer.init(testing.allocator);
     defer home.deinit();
     var other: Page = undefined;
@@ -493,6 +498,7 @@ test "a page's process that says what no such process says is ended, and the oth
 }
 
 test "a database whose name is longer than a message is one database to every page" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var home = idb.IDBServer.init(testing.allocator);
     defer home.deinit();
     var one: Page = undefined;
@@ -511,6 +517,7 @@ test "a database whose name is longer than a message is one database to every pa
 }
 
 test "databases that are cleared are gone for every page, whose connections close by force" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var home = idb.IDBServer.init(testing.allocator);
     defer home.deinit();
     var one: Page = undefined;
@@ -565,6 +572,7 @@ const Order = struct {
 };
 
 test "a page hears that its transaction is written before the next one of the same store starts" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var home = idb.IDBServer.init(testing.allocator);
     defer home.deinit();
     var one: Page = undefined;
@@ -596,6 +604,7 @@ test "a page hears that its transaction is written before the next one of the sa
 }
 
 test "a request is blocked by a connection that closes once it has heard versionchange, however soon" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var home = idb.IDBServer.init(testing.allocator);
     defer home.deinit();
     var one: Page = undefined;
