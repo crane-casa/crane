@@ -62,8 +62,6 @@ pub const LocalLink = @import("server.zig").LocalLink;
 pub const mcp = @import("mcp/root.zig");
 /// What a WebDriver session asks of a page (src/webdriver/session.zig).
 pub const crane_webdriver = @import("domains/crane_webdriver.zig");
-/// A message as `std.json.Value`.
-pub const json_value = @import("json_value.zig");
 /// Host C ABI MCP exports (`crane_browser_start_mcp`, `crane_browser_stop_mcp`,
 /// `crane_mcp_info_free`; include/crane.h).
 pub const capi = mcp.http.capi;
