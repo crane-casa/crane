@@ -698,6 +698,7 @@ pub fn stopServing(logger: *Logger, host: *BrowserHost, servers: *Servers) void 
     if (comptime devtools.enabled) {
         if (servers.devtools) |s| s.endPages();
     }
+    _ = host.leaveBehindIfStuck();
     if (comptime devtools.enabled) {
         if (servers.mcp) |h| {
             h.stop();
@@ -933,6 +934,7 @@ pub fn main(init: std.process.Init) !u8 {
     // why when the process starts.
     var process = try browser_mod.Process.init(.{});
     defer process.deinit();
+    if (options.opensSecurePage()) process.expectSecureConnection();
 
     if (options.smoke_crash_script) {
         crash_handler.setEntry(.cli);

@@ -85,6 +85,15 @@ const Page = struct {
         }
     }
 
+    /// Turn the loop until no fetch of the agent is under way.
+    fn turnUntilIdle(self: *Page) !void {
+        const waiting: give_up.Deadline = .default();
+        while (self.fetches().inFlight() != 0) {
+            if (!waiting.on("the end of every fetch")) return error.FetchNeverEnded;
+            _ = try self.browser.runEventLoopBlocking(20);
+        }
+    }
+
     /// A new AbortController's signal, held by the page's script as
     /// `globalThis.ka2Controller`.
     fn signal(self: *Page) !*runtime.Instance {
@@ -176,9 +185,9 @@ test "a deferred fetch whose activateAfter comes is sent while its page stands" 
             try std.testing.expectEqual(@as(u32, 1), page.server.count("/ka2/after"));
             try std.testing.expect(activated.value);
             try std.testing.expectEqual(@as(usize, 0), (try page.group()).deferred.count());
-            // The page's end has nothing left to send.
+            // The page's end has nothing left to send: what it sends is under way when the navigation returns, and nothing is.
             try page.browser.navigate("about:blank", .window);
-            try page.turnUntilCount("/ka2/after", 2);
+            try page.turnUntilIdle();
             try std.testing.expectEqual(@as(u32, 1), page.server.count("/ka2/after"));
         }
     }.body);

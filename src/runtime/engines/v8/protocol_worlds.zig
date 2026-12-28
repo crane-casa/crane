@@ -79,7 +79,6 @@ const interface_bindings = @import("interface_bindings.zig");
 const shared_array_buffer_exposure = @import("shared_array_buffer_exposure.zig");
 const node_wrappers = @import("node_wrappers.zig");
 const WrapperCache = @import("wrapper_cache.zig").WrapperCache;
-const namespaces = @import("namespaces");
 
 const Context = engine.Context;
 const WorldId = engine.WorldId;
@@ -428,14 +427,17 @@ fn makeWorldRealm(worlds: *AgentWorlds, main: Context, facts: protocol_realms.Wi
     defer if (reused_proxy) |proxy| ffi.v8_Object_Dispose(proxy);
 
     // The context, as createWindowRealm makes one.
+    var restored = false;
     const context: *ffi.Context = blk: {
         if (facts.from_snapshot and @import("protocol.zig").capabilities.restores_snapshots != .unsupported) {
+            const index = @backingInt(protocol_realms.WindowContext.of(main.secure_context));
             // [window_agent_microtask_queues] The main realm's window
             // agent's queue: a world's jobs are its Window's agent's.
             const made = if (reused_proxy) |proxy|
-                ffi.v8_Context_NewFromSnapshotWithGlobal(isolate, proxy, facts.microtask_queue)
+                ffi.v8_Context_NewFromSnapshotWithGlobal(isolate, index, proxy, facts.microtask_queue)
             else
-                ffi.v8_Context_NewFromSnapshot(isolate, facts.microtask_queue);
+                ffi.v8_Context_NewFromSnapshot(isolate, index, facts.microtask_queue);
+            restored = made != null;
             if (made) |c| break :blk c;
         }
         const global_template = ffi.v8_FunctionTemplate_InstanceTemplate(protocol_realms.windowTemplate(isolate));
@@ -490,8 +492,8 @@ fn makeWorldRealm(worlds: *AgentWorlds, main: Context, facts: protocol_realms.Wi
     // Kept after the realm ends (runtime.ContextData.world).
     realm.world = world;
 
-    interface_bindings.installConditionalConstructs(.Window, context);
-    interface_bindings.registerNamespacesGeneric(namespaces, isolate, context);
+    if (!restored) interface_bindings.installConditionalConstructs(.Window, context);
+    interface_bindings.installNamespaces(isolate, context);
     shared_array_buffer_exposure.apply(isolate, context, facts.cross_origin_isolated);
 
     // The main realm's Window, bound to this global (BORROWED by the

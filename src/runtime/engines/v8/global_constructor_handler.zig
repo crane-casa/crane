@@ -60,6 +60,7 @@ pub fn lazyConstructGetter(
     const context = @import("realm_global.zig").receiverRealm(isolate, holder, .native) orelse return;
     defer v8.v8_Context_Dispose(context);
 
+    @import("isolate_templates.zig").countConstruct(isolate);
     const index = v8.v8_PropertyCallbackInfo_DataInt32(info, -1);
     const made = if (index >= 0)
         interface_bindings.makeConstruct(index, isolate, context)

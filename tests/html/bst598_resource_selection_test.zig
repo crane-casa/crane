@@ -97,7 +97,7 @@ test "a sheet and a face have the elements looked at that they are for, and no s
     try helpers.onFreshThread(countReads);
 }
 
-/// 3,000 elements get a colour, more than a list is kept of, so that each is looked at for its images; the page has one.
+/// 3,000 elements get a cursor, which may have an image, more than a list is kept of, so that each is looked at for its images; the page has one.
 fn imagesOfAll() !void {
     const page = try helpers.Page.open();
     defer page.close();
@@ -105,7 +105,7 @@ fn imagesOfAll() !void {
     try page.run("page(5, 4); document.head.innerHTML = '<style>.pic { background-image: url(data:image/gif;base64,R0lGODlhAQABAAAAACw=) }</style>';");
     for (0..3) |_| try page.settle();
     const before = try readsOf(page);
-    try page.run("globalThis.many = [...document.body.querySelectorAll('*')]; for (const e of many) e.style.color = 'red';");
+    try page.run("globalThis.many = [...document.body.querySelectorAll('*')]; for (const e of many) e.style.cursor = 'pointer';");
     for (0..3) |_| try page.settle();
     const reads = try readsOf(page) - before;
     if (reads > 3_100) std.debug.print("{d} styles read for the images of 3,006 elements, of which one has one\n", .{reads});

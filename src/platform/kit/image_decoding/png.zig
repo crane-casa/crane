@@ -43,6 +43,7 @@ const std = @import("std");
 const invariant = @import("invariant");
 const platform = @import("platform");
 const inflate = @import("kit_inflate");
+const hot = invariant.hot;
 
 const ImageError = platform.ImageError;
 
@@ -495,40 +496,91 @@ fn moveDown(to: []u8, from: []const u8) void {
 }
 
 /// `unfilter` for the filters that read the pixel to the left, of an image
-/// whose pixel has `bpp` bytes: a pixel at a time.
+/// whose pixel has `bpp` bytes, 3 or 4: a pixel at a time, as four bytes in one
+/// register either way.
 fn unfilterPixels(comptime bpp: usize, comptime filter: u8, line: []u8, filtered: []const u8, previous: ?[]const u8) void {
-    const Pixel = @Vector(bpp, u8);
+    // One scanline is whole pixels.
+    const to = pixelsOf(bpp, line);
+    const from = pixelsOf(bpp, filtered);
+    if (previous) |up| {
+        unfilterUnder(bpp, filter, to, from, pixelsOf(bpp, up));
+    } else {
+        var a: Pixel = @splat(0);
+        for (to, from) |*x, *filt| {
+            a = load(bpp, filt) +% switch (filter) {
+                // With nothing above it Paeth's is the one to the left.
+                1, 4 => a,
+                else => half(a, @splat(0)),
+            };
+            store(bpp, x, a);
+        }
+    }
+}
+
+const Pixel = @Vector(4, u8);
+
+fn pixelsOf(comptime bpp: usize, bytes: anytype) (if (@TypeOf(bytes) == []u8) [][bpp]u8 else []const [bpp]u8) {
+    return @as(if (@TypeOf(bytes) == []u8) [*][bpp]u8 else [*]const [bpp]u8, @ptrCast(bytes.ptr))[0 .. bytes.len / bpp];
+}
+
+fn load(comptime bpp: usize, from: *const [bpp]u8) callconv(hot) Pixel {
+    if (bpp == 4) return from.*;
+    const two: *align(1) const u16 = @ptrCast(from[0..2]);
+    return @bitCast(@as(u32, two.*) | @as(u32, from[2]) << 16);
+}
+
+fn store(comptime bpp: usize, to: *[bpp]u8, pixel: Pixel) callconv(hot) void {
+    if (bpp == 4) {
+        to.* = pixel;
+        return;
+    }
+    const all: u32 = @bitCast(pixel);
+    const two: *align(1) u16 = @ptrCast(to[0..2]);
+    two.* = @truncate(all);
+    to[2] = @truncate(all >> 16);
+}
+
+/// floor((a + b) / 2) of each byte: the processors' own mean goes up, and is one
+/// too many where just one of the two is odd.
+fn half(a: Pixel, b: Pixel) callconv(hot) Pixel {
+    const Wide = @Vector(4, u16);
+    const up: Pixel = @truncate((@as(Wide, a) +% @as(Wide, b) +% @as(Wide, @splat(1))) >> @splat(1));
+    return up -% ((a ^ b) & @as(Pixel, @splat(1)));
+}
+
+fn unfilterUnder(comptime bpp: usize, comptime filter: u8, to: [][bpp]u8, from: []const [bpp]u8, above: []const [bpp]u8) void {
     var a: Pixel = @splat(0);
     var c: Pixel = @splat(0);
-    // One scanline is whole pixels.
-    for (0..line.len / bpp) |i| {
-        const b: Pixel = if (previous) |up| up[i * bpp ..][0..bpp].* else @splat(0);
-        a = @as(Pixel, filtered[i * bpp ..][0..bpp].*) +% switch (filter) {
+    for (to, from, above) |*x, *filt, *up| {
+        const own = load(bpp, filt);
+        const b = load(bpp, up);
+        a = own +% switch (filter) {
             1 => a,
-            // floor((a + b) / 2) without a ninth bit.
-            3 => (a & b) +% ((a ^ b) >> @splat(1)),
-            else => paethPixel(bpp, a, b, c),
+            3 => half(a, b),
+            else => paethPixel(a, b, c),
         };
         c = b;
-        line[i * bpp ..][0..bpp].* = a;
+        store(bpp, x, a);
     }
 }
 
 /// `paeth` of each byte of a pixel.
-fn paethPixel(comptime bpp: usize, a: @Vector(bpp, u8), b: @Vector(bpp, u8), c: @Vector(bpp, u8)) @Vector(bpp, u8) {
-    const Wide = @Vector(bpp, i16);
+fn paethPixel(a: Pixel, b: Pixel, c: Pixel) callconv(hot) Pixel {
+    const Wide = @Vector(4, i16);
     const wide_a: Wide = a;
     const wide_b: Wide = b;
     const wide_c: Wide = c;
-    // p - a, p - b and p - c, where p is a + b - c.
-    const from_a = wide_b - wide_c;
-    const from_b = wide_a - wide_c;
-    const from_c = from_a + from_b;
-    const pa = @max(from_a, -from_a);
-    const pb = @max(from_b, -from_b);
-    const pc = @max(from_c, -from_c);
+    // p - a, p - b and p - c, where p is a + b - c. (None of these can go over.)
+    const from_a = wide_b -% wide_c;
+    const from_b = wide_a -% wide_c;
+    const from_c = from_a +% from_b;
+    const pa = @max(from_a, -%from_a);
+    const pb = @max(from_b, -%from_b);
+    const pc = @max(from_c, -%from_c);
     // a where its distance is the least, then b, then c.
-    return @select(u8, pa <= @min(pb, pc), a, @select(u8, pb <= pc, b, c));
+    const least = @min(pa, pb, pc);
+    const picked = @select(i16, least == pa, wide_a, @select(i16, least == pb, wide_b, wide_c));
+    return @truncate(@as(@Vector(4, u16), @bitCast(picked)));
 }
 
 /// 9.4's PaethPredictor.

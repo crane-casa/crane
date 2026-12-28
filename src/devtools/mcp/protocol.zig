@@ -89,8 +89,9 @@ pub const Request = struct {
 pub const Handler = struct {
     context: *anyopaque,
     /// tools/list's `tools` array, as JSON text (the enabled tools' copied
-    /// definitions).
-    tools_json: []const u8,
+    /// definitions). Asked for each time that a client does, and good for as
+    /// long as the server.
+    list: *const fn (context: *anyopaque) anyerror![]const u8,
     /// Run tool `name` with `arguments` (an object); null: no such tool.
     /// Allocations in `arena` live until the answer is written.
     /// error.Cancelled: the client does not wait for it any more.
@@ -417,10 +418,12 @@ pub const Protocol = struct {
     }
 
     fn toolsList(self: *Protocol, arena: Allocator, id: json.Value, modern: bool) Allocator.Error![]u8 {
+        // What a server has compiled in fails for memory alone.
+        const tools = self.handler.list(self.handler.context) catch return error.OutOfMemory;
         const body = if (modern)
-            try std.fmt.allocPrint(arena, "{{\"resultType\":\"complete\",\"tools\":{s},\"ttlMs\":300000,\"cacheScope\":\"public\"}}", .{self.handler.tools_json})
+            try std.fmt.allocPrint(arena, "{{\"resultType\":\"complete\",\"tools\":{s},\"ttlMs\":300000,\"cacheScope\":\"public\"}}", .{tools})
         else
-            try std.fmt.allocPrint(arena, "{{\"tools\":{s}}}", .{self.handler.tools_json});
+            try std.fmt.allocPrint(arena, "{{\"tools\":{s}}}", .{tools});
         return resultMessage(arena, id, body);
     }
 
@@ -690,6 +693,10 @@ const Echo = struct {
         if (std.mem.eql(u8, text, "fail")) return error.SomethingBroke;
         return .{ .content = try arena.dupe(Content, &.{.{ .text = text }}) };
     }
+
+    fn list(_: *anyopaque) anyerror![]const u8 {
+        return "[{\"name\":\"echo\",\"inputSchema\":{\"type\":\"object\"}}]";
+    }
 };
 
 /// A fixture server. Its version is one no Crane release has soon (9.8.7,
@@ -698,7 +705,7 @@ const Echo = struct {
 /// server.zig's `server_version`.
 fn testProtocol(dummy: *u8) Protocol {
     return .{
-        .handler = .{ .context = dummy, .tools_json = "[{\"name\":\"echo\",\"inputSchema\":{\"type\":\"object\"}}]", .call = Echo.call },
+        .handler = .{ .context = dummy, .list = Echo.list, .call = Echo.call },
         .info = .{ .name = "crane", .version = "9.8.7" },
     };
 }
