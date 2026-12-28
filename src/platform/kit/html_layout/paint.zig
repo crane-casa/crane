@@ -413,7 +413,7 @@ pub const Painter = struct {
     fn one(self: *Painter, index: Index) Error!void {
         const box = self.tree.get(index);
         if (self.tree.isSuppressed(index)) return;
-        if (box.style.top_layer and box.replaced != .no and box.kind != .text) try self.backdropBehind(index);
+        if (box.style.top_layer and (box.replaced != .no or box.style.content_visibility_hidden) and box.kind != .text) try self.backdropBehind(index);
         // (What is not seen itself may have something in it that is, which is another box.)
         const is_group = box.kind != .text and box.style.stacks;
         if (box.style.visibility != .visible and !is_group) return;
@@ -456,7 +456,7 @@ pub const Painter = struct {
         if (try self.ask(index, .has_outline, nowhere, .{ .whole = nowhere }) != 0) try self.outlines.append(self.scratch(), .{ .box = index, .layer = self.layerAround(index) });
     }
 
-    /// The ::backdrop of replaced box `index` in the top layer, which has no boxes in it as others have (`img[popover]`, a video in fullscreen).
+    /// The ::backdrop of box `index` in the top layer, which has no boxes in it as others have (`img[popover]`, a video in fullscreen, `content-visibility: hidden`).
     ///
     /// APPROXIMATION: it is as large as the window, whatever the page says of its place, and no pointer meets it.
     noinline fn backdropBehind(self: *Painter, index: Index) Error!void {

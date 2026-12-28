@@ -12044,12 +12044,12 @@ pub fn visitFontRules(document: *runtime.Instance, callback: anytype) !void {
     }
 }
 
-/// `visit(context, rule)` for each @font-feature-values rule of the document's sheets that holds, in their order. (Of a shadow tree's: APPROXIMATION, none.)
-pub fn visitFeatureValues(document: *runtime.Instance, context: *anyopaque, visit: *const fn (context: *anyopaque, rule: *style_rules.Rule) void) anyerror!void {
+/// `visit(context, rule, layer)` for each @font-feature-values rule of the document's sheets that holds, in their order, and how strong its cascade layer is. (Of a shadow tree's: APPROXIMATION, none.)
+pub fn visitFeatureValues(document: *runtime.Instance, context: *anyopaque, visit: *const fn (context: *anyopaque, rule: *style_rules.Rule, layer: u16) void) anyerror!void {
     const engine = hooks.engineOf(document) orelse return;
     const active = try engine.ensureActive(document);
-    for (active.sheets.items) |sheet| for (sheet.contents.feature_rules.items) |entry| {
-        if (sheet.contents.conditionHolds(entry.condition, &active.media)) visit(context, entry.rule);
+    for (active.sheets.items) |*sheet| for (sheet.contents.feature_rules.items) |entry| {
+        if (sheet.contents.conditionHolds(entry.condition, &active.media)) visit(context, entry.rule, if (entry.layer) |own| sheet.layer_order[own] else sheet.import_layer orelse css.cascade.unlayered);
     };
 }
 
