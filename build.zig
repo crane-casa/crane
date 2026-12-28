@@ -7015,7 +7015,11 @@ pub fn build(b: *std.Build) void {
         // ID where the platform gives one, which a crash log entry's
         // `Images:` line names and crash_handler_test.zig reads back from the
         // file. The install step is never run: nothing installs a fixture.
-        for (crash_fixtures) |fixture| platform_build.installDebugInfo(b, fixture, b.addInstallArtifact(fixture, .{}));
+        for (crash_fixtures) |fixture| {
+            platform_build.installDebugInfo(b, fixture, b.addInstallArtifact(fixture, .{}));
+            // And the C library as a shipped program has it.
+            systemRuntime(b, fixture);
+        }
         // The report fixture (lane cli3): the crash handler, the crash log
         // and the opt-in reporter wired as the front ends wire them, on the
         // testing platform, whose host requests reach loopback servers only.

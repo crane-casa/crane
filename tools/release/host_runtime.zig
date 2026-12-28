@@ -34,7 +34,8 @@ pub const c_library = [_][]const u8{
 const export_function = "pub inline fn symbol(comptime func: *const anyopaque, comptime name: []const u8) void {\n";
 
 /// The root file for hosts, of the toolchain's `text`. OWNED. An error where a toolchain has another way to export, which then has to be looked at.
-pub fn forHosts(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
+pub fn forHosts(allocator: std.mem.Allocator, text: []const u8, os: std.Target.Os.Tag) ![]u8 {
+    _ = os;
     const at = std.mem.indexOf(u8, text, export_function) orelse return error.NoExportFunction;
     const inside = at + export_function.len;
     if (std.mem.indexOf(u8, text[inside..], export_function) != null) return error.TwoExportFunctions;
@@ -52,5 +53,5 @@ pub fn main(init: std.process.Init) !void {
     if (args.len != 3) return error.Usage;
     const cwd = std.Io.Dir.cwd();
     const text = try cwd.readFileAlloc(init.io, args[1], arena, .limited(1 << 20));
-    try cwd.writeFile(init.io, .{ .sub_path = args[2], .data = try forHosts(arena, text) });
+    try cwd.writeFile(init.io, .{ .sub_path = args[2], .data = try forHosts(arena, text, .linux) });
 }
