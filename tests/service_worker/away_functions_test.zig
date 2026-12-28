@@ -19,12 +19,14 @@ const pages = [_][]const u8{
     "giveHere",
 };
 
-/// Called in the browser's process alone: by the end of a page's channel there (away.zig, `ServiceWorkerRelay`), its cookies, `Clear-Site-Data` and tests.
+/// Called in the browser's process alone: by the end of a page's channel there (away.zig, `ServiceWorkerRelay`), by the thread that runs the registry's jobs (run.zig), its
+/// cookies, `Clear-Site-Data` and tests.
 const browsers = [_][]const u8{
     "adoptScope",       "useProcesses",        "forgetProcesses", "clearStorageKey",     "match",           "registrationsOf",
     "registrationInfo", "registrationCount",   "runningCount",    "environmentKeys",     "controllerOf",    "terminateRunning",
     "decideFetch",      "updateIfStale",       "windowDataLost",  "workerOfEnvironment", "isOfOrigin",      "originOfWorker",
     "clientSource",     "environmentOfClient", "workerOfOp",      "reservedFacts",       "controllerFacts", "reservedFactsNow",
+    "jobFetches",       "fetched",
 };
 
 const functions = names: {
