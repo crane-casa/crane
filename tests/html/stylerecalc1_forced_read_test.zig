@@ -1307,7 +1307,8 @@ test "an attribute nothing but selectors reads reaches its element and the selec
 /// :has() names its anchor's type (div, fieldset): an untyped one makes
 /// every element an anchor, the form among them, and its walk re-resolved
 /// the form whatever the form-owner row said (the drop-one probe a-form
-/// passed). Crane has
+/// passed). The first SVG link has no href, or its xlink:href would say
+/// nothing of whether it is one. Crane has
 /// no cellpadding hint yet (GitHub #238): the table rows' cellpadding has
 /// no reader to find.
 const attribute_oracle_setup =
@@ -1369,7 +1370,7 @@ const attribute_oracle_setup =
     \\<font>f<span>s</span></font><hr><br><canvas>c</canvas><pre>p</pre>
     \\<div contenteditable="false"><span>e</span><b>b</b></div><div popover><span>p</span></div>
     \\<div id="host"></div>
-    \\<svg id="sv"><g><rect width="5" height="5"></rect><text>t</text><path d="M0 0"></path></g><a href="#z"><text>l</text></a><use href="#g"></use></svg>`;
+    \\<svg id="sv"><g><rect width="5" height="5"></rect><text>t</text><path d="M0 0"></path></g><a><text>n</text></a><a href="#z"><text>l</text></a><use href="#g"></use></svg>`;
     \\const root = document.getElementById('host').attachShadow({ mode: 'open' });
     \\root.innerHTML = '<style>slot[name=s1] { color: rgb(30, 0, 0); } slot:not([name]) { color: rgb(30, 1, 0); }</style><slot name="s1"><i>fallback</i></slot><slot></slot><b part="p1">p</b><span exportparts="p1">e</span>';
     \\document.getElementById('host').innerHTML = '<span slot="s1">a</span><span>b</span>';
