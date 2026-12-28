@@ -147,14 +147,11 @@ pub const SizeKeyword = enum(u4) {
     }
 };
 
-/// What the animations of an element make of its box (`ComputedStyle.about`).
+/// What the animations of an element make of its box (`ComputedStyle.about`): the one that what is fixed in it stands in, as one with a `transform` does, and as one with a `filter`.
 pub const Animated = packed struct(u8) {
-    /// A stacking context.
-    stacks: bool = false,
-    /// The box that what is fixed in it stands in, as one with a `transform` does, and as one with a `filter`.
     moves: bool = false,
     filters: bool = false,
-    _: u5 = 0,
+    _: u6 = 0,
 
     pub fn any(self: Animated) bool {
         return self != Animated{};

@@ -123,7 +123,7 @@ fn isIn(element: *runtime.Instance, document: *runtime.Instance) bool {
 /// Whether an effect moves numbers of a custom property in `document`: a face that its elements come to need by one
 /// (`font-weight: var(--w)`) is asked for when something else touches them, and no selection is held to it.
 pub fn numbersMove(document: *runtime.Instance) bool {
-    var effects = effect_stack.applying(document.ctx, &movesNumbers) orelse return false;
+    var effects = effect_stack.applying(document.ctx, &movesNumbers, false) orelse return false;
     while (effects.next()) |effect| if (isIn(effect.targetElement() orelse continue, document)) return true;
     return false;
 }
@@ -182,7 +182,7 @@ pub fn isDue(document: *runtime.Instance) bool {
         if (known.animated.elements.count() != 0) return true;
     }
     const fonts = if (state) |known| known.font_interested else false;
-    var effects = effect_stack.applying(document.ctx, &mayBring) orelse return false;
+    var effects = effect_stack.applying(document.ctx, &mayBring, false) orelse return false;
     while (effects.next()) |effect| if (concerns(effect, document, fonts)) return true;
     return false;
 }
@@ -199,7 +199,7 @@ pub fn look(state: *State) Allocator.Error!void {
         one.applies = false;
         one.now = 0;
     }
-    if (effect_stack.applying(state.document.ctx, &mayBring)) |all| {
+    if (effect_stack.applying(state.document.ctx, &mayBring, false)) |all| {
         var effects = all;
         while (effects.next()) |effect| {
             if (!concerns(effect, state.document, state.font_interested)) continue;

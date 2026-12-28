@@ -136,7 +136,7 @@ pub const Painter = struct {
         var first: std.ArrayList(Held) = .empty;
         if (self.isolated.contains(root)) try first.append(self.scratch(), .{ .kind = .isolation, .box = root });
         const its = self.tree.get(root).style;
-        if (self.tree.sheets == null and its.stacks and !its.clip_path and self.tree.get(root).node.id != 0 and (!self.tree.any_moved or self.matrices().around(root, .own) == null)) try first.append(self.scratch(), .{ .kind = .group, .box = root });
+        if (self.tree.sheets == null and self.tree.isLayered(root) and !its.clip_path and self.tree.get(root).node.id != 0 and (!self.tree.any_moved or self.matrices().around(root, .own) == null)) try first.append(self.scratch(), .{ .kind = .group, .box = root });
         if (first.items.len != 0) try self.open(first.items);
         if (self.tree.sheets) |sheets| {
             const read = try sheets_mod.inReadingOrder(self.tree, self.scratch(), order);
@@ -742,7 +742,7 @@ pub const Painter = struct {
         if (self.tree.isSuppressed(index)) return;
         if (box.style.top_layer and (box.replaced != .no or box.style.content_visibility_hidden) and box.kind != .text) try self.backdropBehind(index);
         // (What is not seen itself may have something in it that is, which is another box.)
-        const is_group = box.kind != .text and box.style.stacks;
+        const is_group = self.tree.isLayered(index);
         // (Nor has a drawing to be, for what is in it: each shape says it of itself.)
         const has_shapes = box.replaced == .svg and box.kind != .text;
         if (box.style.visibility != .visible and !is_group and !has_shapes) return;
@@ -1363,7 +1363,7 @@ pub const Painter = struct {
                 }
                 try out.append(allocator, .{ .kind = .transform, .box = outer });
             }
-            if ((box.style.stacks or box.out_of_flow.isPositioned()) and box.node.id != 0) {
+            if ((tree.isLayered(outer) or box.out_of_flow.isPositioned()) and box.node.id != 0) {
                 if (box.holdsFixed()) {
                     try out.appendSlice(allocator, loose.items);
                     loose.clearRetainingCapacity();

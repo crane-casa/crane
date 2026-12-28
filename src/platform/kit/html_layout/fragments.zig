@@ -314,14 +314,14 @@ fn basisOf(tree: *const Tree, viewport: platform.Size, index: Index) Basis {
         return .{ .width = room.width, .height = room.height };
     }
     // What it was laid out in; an inline box keeps none.
-    if (!isInline(box)) return .{ .width = box.cache.width, .height = given(box.cache.height) };
+    if (!isInline(box)) return .{ .width = box.cache.width, .height = block.heightAround(box) };
     const around = tree.frameOf(index);
     if (around == box_tree.none) return .{ .width = tree.page.size(viewport).width, .height = tree.page.size(viewport).height };
     const container = tree.get(around);
     const content = contentBox(tree, around);
     const definite: ?f64 = if (container.kind == .anonymous_block)
-        given(container.cache.height)
-    else if (!style_mod.isAuto(container.style, container.style.height, given(container.cache.height)) or (container.out_of_flow.isPositioned() and fillsDown(tree, viewport, around)))
+        block.heightAround(container)
+    else if (!style_mod.isAuto(container.style, container.style.height, block.heightAround(container)) or (container.out_of_flow.isPositioned() and fillsDown(tree, viewport, around)))
         content.height
     else
         null;
@@ -329,10 +329,6 @@ fn basisOf(tree: *const Tree, viewport: platform.Size, index: Index) Basis {
 }
 
 /// A height that a layout cache keeps, where it has one.
-fn given(height: f64) ?f64 {
-    return if (std.math.isNan(height)) null else height;
-}
-
 /// Whether the insets of an absolutely positioned box make its height.
 fn fillsDown(tree: *const Tree, viewport: platform.Size, index: Index) bool {
     const style = tree.get(index).style;

@@ -7,11 +7,13 @@
 //!
 //! The narrower of the two has its letters apart, so that it is as wide as the other (4.3, `Breaker.spreadOut`), or stands where `ruby-align` says.
 //!
-//! APPROXIMATION: a small text is never on the text beside its own ("ruby-overhang"). A tree with such boxes is made as a whole for every change of it.
+//! A small text that is wider than what it is over goes over the text beside that a little (`Over`; 5.1, `ruby-overhang`). A tree with such boxes is made as a whole for every change of it.
 
 const std = @import("std");
+const block_layout = @import("block.zig");
 const box_tree = @import("box_tree.zig");
 const inline_layout = @import("inline.zig");
+const justified = @import("justified.zig");
 const text_metrics = @import("text_metrics.zig");
 const platform = @import("platform");
 
@@ -55,6 +57,68 @@ pub fn baseOf(tree: *const box_tree.Tree, index: Index) ?Index {
     while (it.next()) |child| if (tree.get(child).kind == .anonymous_block and tree.get(child).style.line_if_empty) return child;
     return null;
 }
+
+/// How far the small text of a column goes beyond what it is over, on the side where the line begins and on the other, and so may be over what is there.
+///
+/// "Whether, how much, and under which conditions to overhang are determined by the UA" (5.1, `auto`): half a letter of the small text over other text that is no larger than what it is over, so in Chrome
+/// 160 and Safari 27.3 (JIS X 4051's rule for kana; Firefox 162 has no overhang). With `spaces` it "must not overlap adjacent boxes, except over adjacent spaces", as far as those go, which Chrome alone has.
+pub const Over = struct {
+    before: f64,
+    behind: f64,
+    spaces: bool,
+    /// The font size of what it is over.
+    size: f64,
+
+    /// Of column `index`; null for a box that is none, and for one whose small text is not wider.
+    pub fn of(ctx: *block_layout.Context, index: Index) Allocator.Error!?Over {
+        const tree = ctx.tree;
+        const base = baseOf(tree, index) orelse return null;
+        var most: f64 = 0;
+        var half: f64 = 0;
+        var it = tree.children(index);
+        while (it.next()) |child| if (child != base) {
+            const wide = (try block_layout.intrinsicContent(ctx, child)).max;
+            if (wide <= most) continue;
+            most = wide;
+            half = tree.get(child).style.font_size / 2;
+        };
+        const room = most - (try block_layout.intrinsicContent(ctx, base)).max;
+        if (!(room > 0)) return null;
+        const style = tree.get(base).style;
+        const both: [2]f64 = switch (style.ruby_align) {
+            .start => .{ 0, room },
+            .center => @splat(room / 2),
+            .space_around => @splat(room / 2 / @as(f64, @floatFromInt(placesIn(ctx, base) + 1))),
+            // (What it is over is as wide as it then: Chrome 160.)
+            .space_between => return null,
+        };
+        const limit = if (style.ruby_over_spaces) room else half;
+        return .{ .before = @min(both[0], limit), .behind = @min(both[1], limit), .spaces = style.ruby_over_spaces, .size = style.font_size };
+    }
+
+    /// In how many places the letters in `base` are apart where they have more room than they need (inline.zig `Breaker.spreadOut`).
+    fn placesIn(ctx: *const block_layout.Context, base: Index) usize {
+        const tree = ctx.tree;
+        var count: usize = 0;
+        var before: u21 = 0;
+        var at = tree.get(base).first_child;
+        while (at != box_tree.none) : (at = tree.following(at, base)) {
+            if (tree.get(at).kind != .text) continue;
+            const text = box_tree.shownOf(tree, ctx.reader, at).shown;
+            var i: usize = 0;
+            while (i < text.len) {
+                const letter = text[i..][0..text_metrics.letterLength(text[i..])];
+                const first, const last = text_metrics.ends(letter);
+                if (first != 0) {
+                    if (before != 0) count += @intFromBool(justified.isPlace(.auto, before, first));
+                    before = last;
+                }
+                i += letter.len;
+            }
+        }
+        return count;
+    }
+};
 
 const Kind = enum { base, bases, note, notes, white, other };
 

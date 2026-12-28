@@ -101,6 +101,19 @@ pub const Timeline = struct {
 // ============================================================================
 
 pub const Effect = struct {
+    pub const Layer = struct {
+        of: u64 = std.math.maxInt(u64),
+        /// A stacking context.
+        stacks: bool = false,
+        /// What holds the fixed boxes in it, as one with a `transform` does, and as one with a `filter`.
+        moves: bool = false,
+        filters: bool = false,
+
+        pub fn holds(self: *const Layer) bool {
+            return self.moves or self.filters;
+        }
+    };
+
     allocator: Allocator,
     /// Back link to its own instance.
     instance: *runtime.Instance,
@@ -126,8 +139,8 @@ pub const Effect = struct {
     /// target, a composition, a timing, a state (`Animation.settle`,
     /// `registry.effectChanged`). What the time alone moves is its `place`.
     given: u64 = 0,
-    /// Whether it is on a property that makes a stacking context, as it was when that number was `given`'s (effect_stack.zig `makesLayer`).
-    layer: struct { of: u64 = std.math.maxInt(u64), makes: bool = false } = .{},
+    /// What the properties that it is on make of the box of its element, as they were when that number was `given`'s (effect_stack.zig `madeBy`).
+    layer: Layer = .{},
     /// Its `place` that was told last: when it was given something, or in a
     /// frame (`Animation.timeMoved`).
     seen_at: Place = .{},

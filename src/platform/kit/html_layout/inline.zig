@@ -90,6 +90,9 @@ pub const Piece = struct {
     /// Of the start of a box that has its edges on each line (LayoutStyle.frames_each_piece): how wide the one at its end is, for which a line that ends in the box has to have room; of its end that
     /// much less than nothing (`Breaker.breakTo`).
     hyphen: f32 = 0,
+    /// So much less wide it is for the small text of a ruby: that goes over it from what is behind it, or it is that ruby's column, and what is behind it stands under it (ruby.zig `Over`). Not where a
+    /// line ends with it.
+    gives: f32 = 0,
     /// Behind it, where a line might end as well, is a place for more room (`Breaker.spreadOut`); or it got some behind its last letter (`Breaker.justify`).
     may_stretch: bool = false,
     /// A letter of a word that is too long for a line, or the last one of an
@@ -160,6 +163,8 @@ pub const Collector = struct {
     around: Index = box_tree.none,
     /// The last letter, or space, that text which comes next may be a pair with, and its piece (`joins`).
     letter: ?LastLetter = null,
+    /// The last piece is the column of a ruby, but for edges, and so far its small text may go over the text that comes next.
+    over: ?struct { piece: usize, by: f64, spaces: bool, size: f64 } = null,
     /// The last piece whose last letter stands closer to the space behind it than its advance says, and by how much (`endsLine`).
     beside_space: ?struct { piece: usize, by: f64 } = null,
     /// What is before the text that comes next, for where a line may end: the
@@ -185,10 +190,14 @@ pub const Collector = struct {
         switch (piece.kind) {
             .word, .space => {},
             .open, .close => invariant.fail(@src(), "the edge of an inline box is `emitEdge`'s"),
-            .atomic, .out_of_flow, .word_break => self.letter = null,
+            .atomic, .out_of_flow, .word_break => {
+                self.letter = null;
+                if (piece.kind != .out_of_flow) self.over = null;
+            },
             .forced_break, .block => {
                 self.last = null;
                 self.letter = null;
+                self.over = null;
                 self.place = .{};
             },
         }
@@ -376,6 +385,92 @@ pub const Collector = struct {
         try self.emit(.{ .kind = .atomic, .box = child, .width = a.width + a.margin[left] + a.margin[right] });
         self.stands(parent);
         self.after_space = false;
+        if (self.ctx.tree.has_rubies) try self.goesOver(child);
+    }
+
+    /// The last piece is atomic inline `child`: if it is the column of a ruby, its small text may be over the text beside it.
+    noinline fn goesOver(self: *Collector, child: Index) Allocator.Error!void {
+        self.over = null;
+        const own = (try ruby.Over.of(self.ctx, child)) orelse return;
+        const at = self.pieces.items.len - 1;
+        if (own.behind > 0) self.over = .{ .piece = at, .by = own.behind, .spaces = own.spaces, .size = own.size };
+        var i = at;
+        while (i != 0) {
+            i -= 1;
+            switch (self.pieces.items[i].kind) {
+                .open, .close => continue,
+                .word, .space => {},
+                else => return,
+            }
+            const by = self.roomFor(own.before, i, own.spaces, own.size, .before);
+            self.pieces.items[i].width -= by;
+            self.pieces.items[i].gives = @floatCast(by);
+            return;
+        }
+    }
+
+    /// The text has come that is behind the ruby of `over`: its pieces begin with number `from`.
+    noinline fn comesUnder(self: *Collector, from: usize) void {
+        const over = self.over.?;
+        if (from == self.pieces.items.len) return;
+        self.over = null;
+        const by = self.roomFor(over.by, from, over.spaces, over.size, .behind);
+        const piece = &self.pieces.items[over.piece];
+        piece.width -= by;
+        // (Where the widths of what is in the block are asked for: its least one.)
+        piece.x -= by;
+        piece.gives = @floatCast(by);
+    }
+
+    /// How much of `wanted` there is in the pieces of one text beside a ruby, from number `first` on away from it, for its small text to go over: in letters no larger than `size`, or in spaces alone,
+    /// and in the empty half of a bracket.
+    fn roomFor(self: *Collector, wanted: f64, first: usize, only_spaces: bool, size: f64, side: enum { before, behind }) f64 {
+        const tree = self.ctx.tree;
+        const index = self.pieces.items[first].box;
+        const style = tree.get(index).style;
+        if (!(wanted > 0) or style.font_size > size) return 0;
+        const font = tree.fontOf(index);
+        const all = box_tree.shownForLines(tree, self.ctx.reader, index).shown;
+        var room: f64 = 0;
+        var i = first;
+        while (room < wanted) {
+            const piece = &self.pieces.items[i];
+            if (piece.box != index or piece.kind != .word and piece.kind != .space) break;
+            if (!only_spaces or piece.kind == .space) room += piece.width else {
+                const shown = all[piece.from..][0..piece.len];
+                var at: usize = if (side == .before) shown.len else 0;
+                while (at != if (side == .before) 0 else shown.len) {
+                    var from = at;
+                    if (side == .before) {
+                        from -= 1;
+                        while (from != 0 and shown[from] & 0xC0 == 0x80) from -= 1;
+                        at = from;
+                    }
+                    var end = from;
+                    const letter = text_metrics.decoded(shown, &end);
+                    if (side == .behind) at = end;
+                    const wide = font.width(shown[from..end]);
+                    if (letter == 0xA0) {
+                        room += wide;
+                        continue;
+                    }
+                    return @min(wanted, room + wide * emptyPartOf(letter, side == .before));
+                }
+            }
+            if (side == .before and i == 0 or side == .behind and i + 1 == self.pieces.items.len) break;
+            if (side == .before) i -= 1 else i += 1;
+        }
+        return @min(wanted, room);
+    }
+
+    /// Which part of a sign as wide as an ideograph is a space, at its end or at its beginning (CSS Ruby 1 5.1): half of a bracket or a stop, and a quarter of a dot in the middle.
+    fn emptyPartOf(letter: u21, at_its_end: bool) f64 {
+        return switch (letter) {
+            0x3001, 0x3002, 0x3009, 0x300B, 0x300D, 0x300F, 0x3011, 0x3015, 0x3017, 0x3019, 0x301B, 0x301E, 0x301F, 0xFF09, 0xFF0C, 0xFF0E, 0xFF3D, 0xFF5D, 0xFF60 => if (at_its_end) 0.5 else 0,
+            0x3008, 0x300A, 0x300C, 0x300E, 0x3010, 0x3014, 0x3016, 0x3018, 0x301A, 0x301D, 0xFF08, 0xFF3B, 0xFF5B, 0xFF5F => if (at_its_end) 0 else 0.5,
+            0x30FB, 0xFF1A, 0xFF1B => 0.25,
+            else => 0,
+        };
     }
 
     /// Atomic inline `child` comes next: whether a line may end before it.
@@ -457,6 +552,8 @@ pub const Collector = struct {
     /// White-space processing, segmentation and the widths of one text box, all as its letters are read, once: most of a page's text is words of
     /// ASCII with a space behind each, and nothing asks what a line's end is in one (`Reading.addWord`).
     fn text(self: *Collector, index: Index) Allocator.Error!void {
+        const begun = self.pieces.items.len;
+        defer if (self.over != null) self.comesUnder(begun);
         const box = self.ctx.tree.get(index);
         const style = box.style;
         // Read from the source (borrowed until its next read: nothing below
@@ -2192,7 +2289,8 @@ const Breaker = struct {
                             in_word = true;
                             if (p.splits) last_split = i;
                             if (p.break_after) {
-                                if (p.hyphen != 0 and x + p.hyphen + edges > band_right + grain) last_hyphen = i else if (isBetter(pieces, last_break, p)) last_break = i;
+                                const more = if (p.hyphen != 0) p.hyphen else p.gives;
+                                if (more != 0 and x + more + edges > band_right + grain) last_hyphen = i else if (isBetter(pieces, last_break, p)) last_break = i;
                                 in_word = false;
                             }
                         },
@@ -2222,6 +2320,7 @@ const Breaker = struct {
             const last_word: ?usize = if (hyphenated) end - 1 else null;
             const unhyphenated = last.width;
             if (hyphenated or end < pieces.len and last.kind == .word and last.break_after and last.hyphen < 0) last.width += last.hyphen;
+            if (end < pieces.len) last.width += last.gives;
             // (An empty box can be what has no room on it.)
             end = @min(self.endOfBoxes(pieces, end, next, band_right), without);
             // (It was for the choice of its end alone.)
@@ -3511,7 +3610,7 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                     }
                 }
                 if (p.break_after and !(keeps_pictures and isAtPicture(collector, i))) {
-                    out.min = @max(out.min, run + hyphen);
+                    out.min = @max(out.min, run + hyphen + p.gives);
                     run = frames;
                 }
             },
@@ -3620,6 +3719,7 @@ noinline fn flattenMeasured(collector: *Collector, child: Index, parent: Index, 
         .atomic => {
             collector.stands(parent);
             collector.after_space = false;
+            if (collector.ctx.tree.has_rubies) try collector.goesOver(child);
         },
         .block => collector.after_space = true,
         else => {},
