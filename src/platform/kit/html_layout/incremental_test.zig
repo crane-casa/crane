@@ -29,10 +29,6 @@ pub const Fixture = struct {
     /// child list, or a text, that it said it reads again anyway, no more until
     /// it has (GitHub #1125). Off, of every change.
     marks: bool = false,
-    /// It is told what changes in a select that is in no document, which Crane tells
-    /// nobody yet: the select has its old label when it comes back (GitHub #512's
-    /// lane found it; TODO with that fixed: always).
-    tells_options: bool = false,
     /// How many changes it was told of none of, and of all that were made.
     held_back: usize = 0,
     changed: usize = 0,
@@ -116,7 +112,7 @@ pub const Fixture = struct {
     fn tell(self: *Fixture, node: u64, reason: platform.InvalidationReason, child: u64) void {
         if (self.elsewhere) return self.note("(in another document) ", .{});
         const n = self.tree.at(node);
-        if (self.marks and n.kind == .element and !n.styled and !self.tree.isIn(node) and !(self.tells_options and self.inSelect(node))) return self.note("(new) ", .{});
+        if (self.marks and n.kind == .element and !n.styled and !self.tree.isIn(node) and !self.inSelect(node)) return self.note("(new) ", .{});
         const of_node = switch (reason) {
             .tree, .inserted, .removed => n.kind != .text and n.kind != .document,
             .text => n.kind == .text,
@@ -4967,7 +4963,6 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
     var f = try Fixture.init();
     defer f.deinit();
     f.marks = model.marks;
-    f.tells_options = version >= 26;
     f.tree.draws = version >= 29;
     defer if (model.held_back) |count| {
         count.* += f.held_back;
@@ -6523,6 +6518,10 @@ test "a fuzz round that once stopped (version 53): what the lines of a vertical 
 
 test "a fuzz round that once differed (version 34): the rows of a vertical table that says its width went by how wide it became, and not by what it says (GitHub #1431)" {
     try fuzzRoundWith(0xc87029077806293d, 34, .{ .marks = true, .changes = 40 });
+}
+
+test "a fuzz round that once differed (version 21): a text that went into an option of a select in no document was told in the later versions alone" {
+    try fuzzRoundWith(0xae87b170ffd30198, 21, .{ .marks = true, .changes = 40 });
 }
 
 test "a fuzz round that once differed (version 53): how wide a vertical table is was kept with no word of the room that it was asked in, and was read in another (GitHub #1431)" {
