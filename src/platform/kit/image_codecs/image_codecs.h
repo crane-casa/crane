@@ -29,7 +29,7 @@ void crane_jpeg_close(struct crane_jpeg *);
 struct crane_svg;
 struct crane_svg_styles;
 /* Read with its styles (svg_styles.h), of which there may be sheets, and in no more than so many steps. The size, and the ratio of a drawing that gives none: 0 with
- * no viewBox, and less than 0 for one that gives a size. */
+ * no viewBox, and less than 0 for one that gives a size (svg.zig `Drawing.ratio`). */
 struct crane_svg *crane_svg_open(struct crane_svg_styles *, int, const unsigned char *, size_t, double, double *, double *, double *, int *);
 /* Onto width x height x 4 bytes that are 0, and in no more than so many steps, those of the reading among them. What is there is no picture unless the answer is
  * CRANE_COMPLETE. */

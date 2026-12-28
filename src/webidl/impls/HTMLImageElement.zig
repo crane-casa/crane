@@ -792,7 +792,8 @@ fn shownSize(instance: *runtime.Instance) ?dom.image_sources.Picture {
     const internal = getInternal(instance) orelse return null;
     if (internal.current.state != .completely_available) return null;
     const image = internal.current.image orelse return null;
-    if (image.width == 0 or image.height == 0) return null;
+    // (Of what an img element represents: a drawing that says of itself that it is 0 wide has a box all the same, which a page may make larger.)
+    if (!image.vector and (image.width == 0 or image.height == 0)) return null;
     return naturalSize(instance, image);
 }
 

@@ -383,7 +383,7 @@ pub const Picture = struct {
     /// ... as a layout asks for it. One with neither a size nor a ratio is as wide as the default and as high, but nothing holds the two together.
     pub fn natural(self: Picture) platform.NaturalSize {
         if (!self.sizeless) return switch (self.lacks) {
-            .nothing => .{ .has_width = true, .has_height = true, .width = self.width, .height = self.height },
+            .nothing => .{ .has_width = true, .has_height = true, .width = self.width, .height = self.height, .ratio = if (self.width > 0 and self.height > 0) 0 else self.ratio },
             .width => .{ .has_height = true, .height = self.height },
             .height => .{ .has_width = true, .width = self.width },
         };

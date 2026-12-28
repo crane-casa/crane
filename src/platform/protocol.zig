@@ -4470,7 +4470,7 @@ pub const ImageMetadata = extern struct {
     /// The file gives no size of its own - an SVG with neither a `width` nor a `height` (GitHub #1277) - and the two are the default ones,
     /// 300 by 150 CSS pixels held to `ratio`. A layout makes such a picture as wide as its place (CSS 2 10.3.2), and no density divides it.
     sizeless: bool = false,
-    /// ... and the ratio of width and height that it has all the same, its `viewBox`'s; 0 with none, and for every other picture.
+    /// ... and the ratio of width and height that it has all the same, its `viewBox`'s; 0 with none, and for every other picture but an SVG one of whose two sizes is 0, which have none.
     ratio: f64 = 0,
     /// The one of the two that an SVG says nothing of, where it says the other and has no ratio: that is the default one, and as large as the place of the picture asks for.
     lacks: Lacks = .nothing,

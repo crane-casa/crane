@@ -73,7 +73,7 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
         held(if (natural.has_width) natural.width else 300, least[0], most[0]),
         held(if (natural.has_height) natural.height else 150, least[1], most[1]),
     };
-    const w: f64, const h: f64 = if (natural.has_width) .{ natural.width + edge_h, (natural.width + edge_h) / r } else if (natural.has_height) .{ (natural.height + edge_v) * r, natural.height + edge_v } else around: {
+    const w: f64, const h: f64 = if (natural.has_width) .{ natural.width + edge_h, if (natural.has_height and natural.height > 0 and natural.width <= 0) natural.height + edge_v else (natural.width + edge_h) / r } else if (natural.has_height) .{ (natural.height + edge_v) * r, natural.height + edge_v } else around: {
         // CSS 2 10.3.2's suggestion: as wide as a block that is not replaced, if
         // that does not depend on it. Where it does it asks for nothing, but a
         // percentage of it for the default width (Chrome 160 and Firefox 162:
