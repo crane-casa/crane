@@ -685,6 +685,12 @@ capital of the letter in a smaller size, where `font-synthesis-small-caps` lets 
 `as_written` where that is `none`. `without_kerning` is `font-kerning: none` for the installed fonts, whose pairs the renderer
 has itself. A renderer that reads none of them shows upright and small letters as any others, which are as wide as they are.
 
+**Emoji** (GitHub #2087). An emoji of several characters - a family, a flag, a hand with its colour - is one letter where a font
+has one for all of them, and as wide as that. One that is a picture by default (UTS #51, `Emoji_Presentation`) is in the
+machine's font of emoji (`FallbackRequest.in_colours`) before any built-in one, and in a font of the page's own before that. A
+selector says how it is to look, U+FE0E as text and U+FE0F in colours: then it is in the first font of the page's own that has it
+so (`LayoutFace.has_colours`: `CBDT`, `sbix` or `COLR`), wherever that is in the list, as in Chrome and Firefox.
+
 **A page's own fonts** (GitHub #514). `LayoutStyle.fonts` has the faces that the page loaded (`@font-face`, `FontFace`) and that
 the style's list of families names, in the order in which a character looks for one that has it. Crane does CSS's part: which
 rule's face a style gets by its weight, width and slant (CSS Fonts 4 5.2), that a family of the page's hides an installed one
