@@ -690,7 +690,12 @@ test "the browser says 20 MB to a page's process that does not read yet, and doe
         try testing.expect(two.browser.send(.network, piece));
     }
     try testing.expect(two.browser.send(.network, "the last"));
-    try testing.expect(two.browser.waiting_bytes > 10 << 20);
+    {
+        // (The thread that writes them has begun.)
+        lock(&two.browser.sending);
+        defer unlock(&two.browser.sending);
+        try testing.expect(two.browser.waiting_bytes > 10 << 20);
+    }
     try two.run();
     defer two.deinit();
     echo.waitBytes((20 << 20) + "the last".len);
