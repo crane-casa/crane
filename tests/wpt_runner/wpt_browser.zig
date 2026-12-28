@@ -404,6 +404,7 @@ pub const WptBrowser = struct {
         if (self.resume_js) |js| self.allocator.free(js);
         self.allocator.free(self.wpt_root);
         const downloads: ?[]u8 = if (self.profile.scope.existing(html.downloads.Store)) |store| if (store.temporary) |folder| self.allocator.dupe(u8, folder) catch null else null else null;
+        if (self.side_end) |end| end.close();
         self.browser.deinit();
         if (self.worker_homes) |homes| homes.stop();
         if (self.side_end) |end| end.stop();

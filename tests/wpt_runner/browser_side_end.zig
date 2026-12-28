@@ -24,7 +24,8 @@ pub const BrowserSideEnd = struct {
     relays: Relays,
     page: *ipc.Channel,
     other: *ipc.Channel,
-    threads: [2]std.Thread,
+    /// Null: joined.
+    threads: ?[2]std.Thread,
 
     /// `config` for the Browser at the other end, as the one of a page's process has it
     /// (devtools/renderer_messages.zig Settings.config).
@@ -58,20 +59,27 @@ pub const BrowserSideEnd = struct {
         errdefer relays.destroy();
         const away: Away = try .create(allocator, page);
         errdefer away.destroy();
-        self.* = .{ .allocator = allocator, .away = away, .relays = relays, .page = page, .other = other, .threads = undefined };
-        self.threads[0] = try .spawn(.{}, ipc.Channel.run, .{other});
+        const answers: std.Thread = try .spawn(.{}, ipc.Channel.run, .{other});
         errdefer {
             other.close();
-            self.threads[0].join();
+            answers.join();
         }
-        self.threads[1] = try .spawn(.{}, ipc.Channel.run, .{page});
+        self.* = .{ .allocator = allocator, .away = away, .relays = relays, .page = page, .other = other, .threads = .{ answers, try .spawn(.{}, ipc.Channel.run, .{page}) } };
         return self;
     }
 
-    /// Once the Browser that asks has ended.
-    pub fn stop(self: *BrowserSideEnd) void {
+    /// The Browser that asks can end: nothing is heard for it any more, and what it asks from here on has no answer. A page's process ends
+    /// so too: its channel is over before anything of its Browser is (devtools/renderer_process.zig `live`), for what hears there uses what
+    /// that Browser has.
+    pub fn close(self: *BrowserSideEnd) void {
         self.page.close();
-        for (self.threads) |thread| thread.join();
+        for (self.threads orelse return) |thread| thread.join();
+        self.threads = null;
+    }
+
+    /// Once the Browser that asks has ended, which is behind `close`; or where there was none.
+    pub fn stop(self: *BrowserSideEnd) void {
+        self.close();
         self.away.destroy();
         self.relays.destroy();
         self.page.release();
@@ -115,6 +123,7 @@ pub const WorkerHomes = struct {
             config.first_page = false;
             const host = try browser.BrowserHost.start(its.allocator, config);
             defer host.stop();
+            defer side.close();
             // False: whoever asked has gone.
             if (!self.processes.began(self.number, side.relays.shared_workers)) return;
             while (self.ends.load(.acquire) == 0) futexIo().futexWaitTimeout(u32, &self.ends.raw, 0, .none) catch {};
