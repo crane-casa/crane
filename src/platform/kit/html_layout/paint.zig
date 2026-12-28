@@ -718,7 +718,7 @@ pub const Painter = struct {
             }
             if (part == .box and box.part() != .none) {
                 if (box.part() == .cell and try self.hidesEmpty(index)) return;
-                if (try self.behindCells(index, place)) {
+                if (try self.behindCells(index, &.{place})) {
                     try self.cutOut(index, try self.ask(index, part, place, .{ .whole = place }));
                     return self.to.pop();
                 }
@@ -729,7 +729,9 @@ pub const Painter = struct {
         const space = self.tree.spaceOf(index);
         const on_lines = box.kind == .inline_box;
         var pieces = try fragments.placesOf(self.tree, self.frame, index, self.scratch());
+        const is_behind = part == .box and box.part() != .none and try self.behindCells(index, pieces);
         for (pieces) |*piece| piece.* = seenFrom(space, piece.*);
+        if (self.tree.captions.contains(index)) pieces = try self.withoutCaptions(index, space, pieces);
         var shown = if (on_lines) self.tree.shownFragments(index).len else pieces.len;
         var behind: []const u32 = &.{};
         if (on_lines and self.tree.line_areas.count() != 0 and self.tree.line_areas.contains(index)) {
@@ -774,6 +776,7 @@ pub const Painter = struct {
             } else if (i == on_first.count) self.reader.onLine(null);
             try self.cutOut(index, try self.ask(index, part, space.rect(piece), .{ .whole = space.rect(if (box.style.frames_each_piece) piece else whole), .begins = box.style.frames_each_piece or i == sides[@intFromBool(goes_back)], .ends = box.style.frames_each_piece or i == sides[@intFromBool(!goes_back)], .on_lines = on_lines != space.crosses }));
         }
+        if (is_behind) try self.to.pop();
     }
 
     /// Whether cell `index` has nothing in it, and shows nothing for that: "no borders or backgrounds are drawn around/behind empty cells" (CSS 2 17.6.1.1), whose borders do not collapse.
@@ -793,7 +796,9 @@ pub const Painter = struct {
 
     /// A background of a row, a column or a group of them, which is at `place`, is seen behind its cells, and not between them (CSS 2 17.5.1: "the background of the table shows through" there): the
     /// clip is opened. False for a box that has none, and for any other.
-    fn behindCells(self: *Painter, index: Index, place: Rect) Error!bool {
+    ///
+    /// `places`: its pieces.
+    fn behindCells(self: *Painter, index: Index, places: []const Rect) Error!bool {
         const tree = self.tree;
         const part = tree.get(index).part();
         const of_columns = part == .column or part == .column_group;
@@ -803,7 +808,6 @@ pub const Painter = struct {
         const within = if (of_columns) tree.tableOf(index) orelse return false else index;
         // As the table's lines have them.
         const space = self.linesIn(within);
-        const own = seenFrom(space, place);
         var cells: std.ArrayList(Rect) = .empty;
         var at = tree.get(within).first_child;
         while (at != box_tree.none) {
@@ -813,12 +817,15 @@ pub const Painter = struct {
                     at = box.first_child;
                     continue;
                 },
-                .cell => {
-                    const cell = try self.placeOf(at);
+                .cell => if (!try self.hidesEmpty(at)) for (try fragments.placesOf(tree, self.frame, at, self.scratch())) |cell| {
                     const its = seenFrom(space, cell);
                     // (A cell is of the columns that it begins in.)
                     const begins = if (tree.get(within).style.direction == .rtl) its.x + its.width - 0.5 else its.x + 0.5;
-                    if ((!of_columns or begins > own.x and begins < own.x + own.width) and !try self.hidesEmpty(at)) try cells.append(self.scratch(), cell);
+                    const is_in = for (places) |place| {
+                        const own = seenFrom(space, place);
+                        if (begins > own.x and begins < own.x + own.width) break true;
+                    } else !of_columns;
+                    if (is_in) try cells.append(self.scratch(), cell);
                 },
                 else => {},
             }
@@ -840,6 +847,37 @@ pub const Painter = struct {
         }
         try self.to.add(.clip_path, .{ .path = try self.to.endPath() });
         return true;
+    }
+
+    /// `pieces` of table `index` but for its captions: its border and its background are around its rows (CSS Tables 3 2).
+    noinline fn withoutCaptions(self: *Painter, index: Index, space: Turn, pieces: []Rect) Error![]Rect {
+        const tree = self.tree;
+        var it = tree.children(index);
+        while (it.next()) |child| {
+            const caption = tree.get(child);
+            if (caption.part() != .caption) continue;
+            const is_below = caption.style.caption_bottom;
+            const own = try fragments.placesOf(tree, self.frame, child, self.scratch());
+            for (own, 0..) |place, n| {
+                const its = seenFrom(space, place);
+                for (pieces) |*piece| {
+                    if (its.x + its.width / 2 < piece.x or its.x + its.width / 2 > piece.x + piece.width or its.y > piece.y + piece.height + 0.5 or its.y + its.height < piece.y - 0.5) continue;
+                    const ends = piece.y + piece.height;
+                    if (is_below) {
+                        piece.height = @max(0, @min(ends, its.y - if (n == 0) caption.margin[0] else 0) - piece.y);
+                    } else {
+                        piece.y = @min(ends, @max(piece.y, its.y + its.height + if (n + 1 == own.len) caption.margin[2] else 0));
+                        piece.height = ends - piece.y;
+                    }
+                }
+            }
+        }
+        var count: usize = 0;
+        for (pieces) |piece| if (piece.height > 0) {
+            pieces[count] = piece;
+            count += 1;
+        };
+        return pieces[0..count];
     }
 
     /// Which of an inline box's pieces has its left side, and which its right one: "the left edge of the leftmost box on the first line" that it is on, and the right one of the rightmost on its last line, or the
