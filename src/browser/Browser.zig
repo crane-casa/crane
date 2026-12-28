@@ -1747,6 +1747,13 @@ pub const Browser = struct {
         return count;
     }
 
+    /// `traversableIds`, each of them, OWNED.
+    pub fn everyTraversableId(self: *Browser, allocator: std.mem.Allocator) std.mem.Allocator.Error![]u64 {
+        const ids = try allocator.alloc(u64, self.traversableIds(&.{}));
+        invariant.assert(self.traversableIds(ids) == ids.len, @src());
+        return ids;
+    }
+
     /// Free what `traversables` returned.
     pub fn freeTraversables(allocator: std.mem.Allocator, list: []TraversableInfo) void {
         for (list) |info| {
@@ -2690,9 +2697,9 @@ pub const Browser = struct {
             if (bc.is_closed or bc.active_window == null) return error.NoSuchTab;
             try list.append(allocator, try navigableInfoOf(allocator, bc, max_depth));
         } else {
-            var ids: [256]u64 = undefined;
-            const count = @min(self.traversableIds(&ids), ids.len);
-            for (ids[0..count]) |id| {
+            const ids = try self.everyTraversableId(allocator);
+            defer allocator.free(ids);
+            for (ids) |id| {
                 const bc = self.openTraversable(id) orelse continue;
                 try list.append(allocator, try navigableInfoOf(allocator, bc, max_depth));
             }

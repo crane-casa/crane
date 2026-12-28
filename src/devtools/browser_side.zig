@@ -38,6 +38,7 @@ const invariant = @import("invariant");
 const host_bridge = @import("host_bridge.zig");
 const page_domains = @import("domains/page_domains.zig");
 const PageSession = @import("page_session.zig").PageSession;
+const WalkedList = @import("walked_list.zig").WalkedList;
 const SessionLink = @import("outbound.zig").SessionLink;
 const fetch_observer = @import("fetch_observer.zig");
 const contexts = @import("contexts.zig");
@@ -322,7 +323,7 @@ pub const BrowserSide = struct {
     context_id: [32]u8,
     sink: TargetSink,
     /// Browser thread only: the attached page sessions.
-    sessions: std.ArrayList(*PageSession) = .empty,
+    sessions: WalkedList(*PageSession) = .{},
     browser: ?*host_bridge.Browser = null,
     listening: bool = false,
     /// Whether the client asked for new tabs to wait for the debugger
@@ -606,12 +607,11 @@ pub const BrowserSide = struct {
         }
         // The devtools thread ends the sessions on the workers of the page that was left, and says so first (GitHub #1967).
         const held: []*SessionLink = if (milestone.event == .committed) self.holdForWorkers(milestone.navigable_id) else &.{};
-        // A handler may detach its session (a tab's close); walk a copy.
-        var copy: [64]*PageSession = undefined;
-        const count = @min(self.sessions.items.len, copy.len);
-        @memcpy(copy[0..count], self.sessions.items[0..count]);
-        for (copy[0..count]) |session| {
-            if (!self.stillAttached(session)) continue;
+        // (A handler may detach its session: a tab's close.)
+        var walk: WalkedList(*PageSession).Walk = undefined;
+        self.sessions.begin(&walk);
+        defer walk.over();
+        while (walk.next()) |session| {
             inline for (@typeInfo(page_domains.Handlers).@"struct".decl_names) |name| {
                 const H = @field(page_domains.Handlers, name);
                 if (comptime @hasDecl(H, "onNavigation")) H.onNavigation(session, milestone);
@@ -729,11 +729,6 @@ pub const BrowserSide = struct {
             self.postTitle(bc.id, title.asSlice());
             return;
         }
-    }
-
-    fn stillAttached(self: *BrowserSide, session: *PageSession) bool {
-        for (self.sessions.items) |s| if (s == session) return true;
-        return false;
     }
 
     /// The attached sessions on `tab`, into `out`; returns how many.

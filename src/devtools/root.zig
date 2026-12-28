@@ -47,6 +47,8 @@ pub const dom_events = @import("dom_events.zig");
 pub const css_source = @import("css_source.zig");
 /// What the browser holds of a tab whose page has a process of its own (GitHub #691).
 pub const held_tab = @import("held_tab.zig");
+/// The lists of sessions that are told of something one after another.
+pub const walked_list = @import("walked_list.zig");
 
 /// A renderer that is a process of its own (GitHub #691): the browser's half, and the
 /// page's process itself.

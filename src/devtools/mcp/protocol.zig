@@ -129,10 +129,7 @@ pub const ServerInfo = struct {
 };
 
 /// One entry of a client's roots/list answer.
-pub const RootEntry = struct {
-    uri: []const u8,
-    name: []const u8 = "",
-};
+pub const RootEntry = @import("paths.zig").Root;
 
 /// Where the client's roots go (the path policy's client roots).
 pub const RootsHooks = struct {
@@ -197,7 +194,7 @@ pub const Protocol = struct {
         const method_value = object.get("method") orelse {
             // A response or something else a client sent: nothing to answer.
             if (has_id and (object.get("result") != null or object.get("error") != null)) {
-                self.response(id, object.get("result"));
+                self.response(arena, id, object.get("result"));
                 return null;
             }
             return try errorMessage(arena, id, .invalid_request, "Invalid Request", null);
@@ -248,7 +245,7 @@ pub const Protocol = struct {
     /// A response the client sent: a roots/list answer gives the client's
     /// roots (a failed one changes nothing, as #updateRoots logs and moves
     /// on).
-    fn response(self: *Protocol, id: json.Value, result: ?json.Value) void {
+    fn response(self: *Protocol, arena: Allocator, id: json.Value, result: ?json.Value) void {
         if (id != .integer) return;
         var ours = false;
         for (&self.pending_roots) |*slot| if (slot.* == id.integer) {
@@ -261,10 +258,10 @@ pub const Protocol = struct {
         if (value != .object) return;
         const list = value.object.get("roots") orelse return;
         if (list != .array) return;
-        var entries: [64]RootEntry = undefined;
+        const entries = arena.alloc(RootEntry, list.array.items.len) catch return;
         var count: usize = 0;
         for (list.array.items) |item| {
-            if (item != .object or count == entries.len) continue;
+            if (item != .object) continue;
             const uri = item.object.get("uri") orelse continue;
             if (uri != .string) continue;
             const name: []const u8 = if (item.object.get("name")) |n| (if (n == .string) n.string else "") else "";

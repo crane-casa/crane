@@ -17,6 +17,7 @@ const runtime = @import("runtime");
 const inspector_probes = @import("dom").inspector_probes;
 const BrowserSide = @import("browser_side.zig").BrowserSide;
 const PageSession = @import("page_session.zig").PageSession;
+const WalkedList = @import("walked_list.zig").WalkedList;
 const dom_domain = @import("domains/dom.zig");
 const accessibility_domain = @import("domains/accessibility.zig");
 const css_domain = @import("domains/css.zig");
@@ -31,7 +32,7 @@ pub fn enabledAgentCount() u32 {
 /// The Browser's DOM agents: the sessions whose DOM domain is enabled, in
 /// the order it was enabled. Browser thread only.
 pub const Agents = struct {
-    sessions: std.ArrayListUnmanaged(*PageSession) = .empty,
+    sessions: WalkedList(*PageSession) = .{},
 
     pub fn deinit(self: *Agents, allocator: std.mem.Allocator) void {
         std.debug.assert(self.sessions.items.len == 0);
@@ -49,11 +50,7 @@ pub fn register(side: *BrowserSide, session: *PageSession) std.mem.Allocator.Err
 /// `session`'s DOM agent was disabled, or its session is ending
 /// (RemoveInspectorDOMAgent).
 pub fn unregister(side: *BrowserSide, session: *PageSession) void {
-    for (side.dom_agents.sessions.items, 0..) |s, i| if (s == session) {
-        _ = side.dom_agents.sessions.orderedRemove(i);
-        inspector_probes.agentDisabled();
-        return;
-    };
+    if (side.dom_agents.sessions.remove(session)) inspector_probes.agentDisabled();
 }
 
 /// `session`'s Accessibility agent was enabled: it hears the same probes
@@ -67,11 +64,7 @@ pub fn registerAccessibility(side: *BrowserSide, session: *PageSession) std.mem.
 
 /// `session`'s Accessibility agent was disabled, or its session is ending.
 pub fn unregisterAccessibility(side: *BrowserSide, session: *PageSession) void {
-    for (side.ax_agents.sessions.items, 0..) |s, i| if (s == session) {
-        _ = side.ax_agents.sessions.orderedRemove(i);
-        inspector_probes.agentDisabled();
-        return;
-    };
+    if (side.ax_agents.sessions.remove(session)) inspector_probes.agentDisabled();
 }
 
 /// `session`'s DOMSnapshot agent was enabled: it hears the insertion and
@@ -86,11 +79,7 @@ pub fn registerSnapshot(side: *BrowserSide, session: *PageSession) std.mem.Alloc
 /// `session`'s DOMSnapshot agent was disabled, or its session is ending
 /// (RemoveInspectorDOMSnapshotAgent).
 pub fn unregisterSnapshot(side: *BrowserSide, session: *PageSession) void {
-    for (side.snapshot_agents.sessions.items, 0..) |s, i| if (s == session) {
-        _ = side.snapshot_agents.sessions.orderedRemove(i);
-        inspector_probes.agentDisabled();
-        return;
-    };
+    if (side.snapshot_agents.sessions.remove(session)) inspector_probes.agentDisabled();
 }
 
 /// `session` watches its page's documents (domains/document_watch.zig), behind
@@ -102,11 +91,7 @@ pub fn registerWatch(side: *BrowserSide, session: *PageSession) std.mem.Allocato
 
 /// It watches no more, or ends.
 pub fn unregisterWatch(side: *BrowserSide, session: *PageSession) void {
-    for (side.watching.sessions.items, 0..) |s, i| if (s == session) {
-        _ = side.watching.sessions.orderedRemove(i);
-        inspector_probes.agentDisabled();
-        return;
-    };
+    if (side.watching.sessions.remove(session)) inspector_probes.agentDisabled();
 }
 
 /// One of the Browser's documents is no longer what it was.
@@ -156,15 +141,15 @@ const vtable: inspector_probes.VTable = .{
 
 /// Whether a CSS agent of the Browser forces `which` on `element`.
 fn forcePseudoState(context: *anyopaque, element: *runtime.Instance, which: inspector_probes.ForcedPseudo) bool {
-    var buffer: [max_agents]*PageSession = undefined;
-    for (agentsOf(context, &buffer)) |session| if (css_domain.forcesPseudoState(session, element, which)) return true;
+    const side: *BrowserSide = @ptrCast(@alignCast(context));
+    for (side.dom_agents.sessions.items) |session| if (css_domain.forcesPseudoState(session, element, which)) return true;
     return false;
 }
 
 /// Whether a CSS agent of the Browser keeps `element` in its starting style.
 fn forceStartingStyle(context: *anyopaque, element: *runtime.Instance) bool {
-    var buffer: [max_agents]*PageSession = undefined;
-    for (agentsOf(context, &buffer)) |session| if (css_domain.forcesStartingStyle(session, element)) return true;
+    const side: *BrowserSide = @ptrCast(@alignCast(context));
+    for (side.dom_agents.sessions.items) |session| if (css_domain.forcesStartingStyle(session, element)) return true;
     return false;
 }
 
@@ -180,95 +165,71 @@ fn titleMayHaveChanged(context: *anyopaque, document: *runtime.Instance) void {
     side.documentTitleMayHaveChanged(document);
 }
 
-/// The agents a probe goes to: a copy, so that an agent's handler may
-/// change the list (none does today).
-fn agentsOf(context: *anyopaque, buffer: []*PageSession) []*PageSession {
+/// `tell`, with `arguments` behind the session, for each of the agents `which` of the Browser whose sink's `context` this is. An agent's handler may change the list
+/// (none does today).
+inline fn tellEach(context: *anyopaque, comptime which: []const u8, comptime tell: anytype, arguments: anytype) void {
     const side: *BrowserSide = @ptrCast(@alignCast(context));
-    const sessions = side.dom_agents.sessions.items;
-    const n = @min(sessions.len, buffer.len);
-    @memcpy(buffer[0..n], sessions[0..n]);
-    return buffer[0..n];
+    const agents = &@field(side, which).sessions;
+    if (agents.items.len == 0) return;
+    var walk: WalkedList(*PageSession).Walk = undefined;
+    agents.begin(&walk);
+    defer walk.over();
+    while (walk.next()) |session| @call(.auto, tell, .{session} ++ arguments);
 }
-
-/// The Accessibility agents a probe goes to, a copy as `agentsOf`'s.
-fn axAgentsOf(context: *anyopaque, buffer: []*PageSession) []*PageSession {
-    const side: *BrowserSide = @ptrCast(@alignCast(context));
-    const sessions = side.ax_agents.sessions.items;
-    const n = @min(sessions.len, buffer.len);
-    @memcpy(buffer[0..n], sessions[0..n]);
-    return buffer[0..n];
-}
-
-/// The DOMSnapshot agents a probe goes to, a copy as `agentsOf`'s.
-fn snapshotAgentsOf(context: *anyopaque, buffer: []*PageSession) []*PageSession {
-    const side: *BrowserSide = @ptrCast(@alignCast(context));
-    const sessions = side.snapshot_agents.sessions.items;
-    const n = @min(sessions.len, buffer.len);
-    @memcpy(buffer[0..n], sessions[0..n]);
-    return buffer[0..n];
-}
-
-const max_agents = 64;
 
 fn didInsertDOMNode(context: *anyopaque, node: *runtime.Instance) void {
-    var buffer: [max_agents]*PageSession = undefined;
-    for (agentsOf(context, &buffer)) |session| dom_domain.didInsertDOMNode(session, node);
-    for (axAgentsOf(context, &buffer)) |session| accessibility_domain.didInsertDOMNode(session, node);
-    for (snapshotAgentsOf(context, &buffer)) |session| dom_snapshot_domain.didInsertDOMNode(session, node);
+    tellEach(context, "dom_agents", dom_domain.didInsertDOMNode, .{node});
+    tellEach(context, "ax_agents", accessibility_domain.didInsertDOMNode, .{node});
+    tellEach(context, "snapshot_agents", dom_snapshot_domain.didInsertDOMNode, .{node});
     changed(context);
 }
 
 fn willRemoveDOMNode(context: *anyopaque, node: *runtime.Instance) void {
-    var buffer: [max_agents]*PageSession = undefined;
-    for (agentsOf(context, &buffer)) |session| dom_domain.willRemoveDOMNode(session, node);
-    for (axAgentsOf(context, &buffer)) |session| accessibility_domain.willRemoveDOMNode(session, node);
+    tellEach(context, "dom_agents", dom_domain.willRemoveDOMNode, .{node});
+    tellEach(context, "ax_agents", accessibility_domain.willRemoveDOMNode, .{node});
     changed(context);
 }
 
 fn didModifyDOMAttr(context: *anyopaque, element: *runtime.Instance, name: inspector_probes.AttributeName, value: ?[]const u8) void {
-    var buffer: [max_agents]*PageSession = undefined;
-    for (agentsOf(context, &buffer)) |session| dom_domain.didModifyDOMAttr(session, element, name, value);
-    for (axAgentsOf(context, &buffer)) |session| accessibility_domain.didModifyDOMAttr(session, element, name, value);
+    tellEach(context, "dom_agents", dom_domain.didModifyDOMAttr, .{ element, name, value });
+    tellEach(context, "ax_agents", accessibility_domain.didModifyDOMAttr, .{ element, name, value });
     changed(context);
 }
 
 fn characterDataModified(context: *anyopaque, node: *runtime.Instance) void {
-    var buffer: [max_agents]*PageSession = undefined;
-    for (agentsOf(context, &buffer)) |session| dom_domain.characterDataModified(session, node);
-    for (axAgentsOf(context, &buffer)) |session| accessibility_domain.characterDataModified(session, node);
-    for (snapshotAgentsOf(context, &buffer)) |session| dom_snapshot_domain.characterDataModified(session, node);
+    tellEach(context, "dom_agents", dom_domain.characterDataModified, .{node});
+    tellEach(context, "ax_agents", accessibility_domain.characterDataModified, .{node});
+    tellEach(context, "snapshot_agents", dom_snapshot_domain.characterDataModified, .{node});
     changed(context);
 }
 
 fn didInvalidateStyleAttr(context: *anyopaque, element: *runtime.Instance) void {
-    var buffer: [max_agents]*PageSession = undefined;
-    for (agentsOf(context, &buffer)) |session| dom_domain.didInvalidateStyleAttr(session, element);
-    for (axAgentsOf(context, &buffer)) |session| accessibility_domain.didInvalidateStyleAttr(session, element);
-    for (agentsOf(context, &buffer)) |session| css_domain.inlineStyleMayHaveChanged(session, element);
+    tellEach(context, "dom_agents", dom_domain.didInvalidateStyleAttr, .{element});
+    tellEach(context, "ax_agents", accessibility_domain.didInvalidateStyleAttr, .{element});
+    tellEach(context, "dom_agents", css_domain.inlineStyleMayHaveChanged, .{element});
     changed(context);
 }
 
+/// Inside "attach a shadow root": what it pushes resolves no style.
+fn pushShadowRoot(session: *PageSession, host: *runtime.Instance, root: *runtime.Instance) void {
+    session.states.DOM.in_probe = true;
+    defer session.states.DOM.in_probe = false;
+    dom_domain.didPushShadowRoot(session, host, root);
+}
+
 fn didPushShadowRoot(context: *anyopaque, host: *runtime.Instance, root: *runtime.Instance) void {
-    var buffer: [max_agents]*PageSession = undefined;
-    for (agentsOf(context, &buffer)) |session| {
-        // Inside "attach a shadow root": what it pushes resolves no style.
-        session.states.DOM.in_probe = true;
-        defer session.states.DOM.in_probe = false;
-        dom_domain.didPushShadowRoot(session, host, root);
-    }
-    for (axAgentsOf(context, &buffer)) |session| accessibility_domain.didPushShadowRoot(session, host, root);
+    tellEach(context, "dom_agents", pushShadowRoot, .{ host, root });
+    tellEach(context, "ax_agents", accessibility_domain.didPushShadowRoot, .{ host, root });
     changed(context);
 }
 
 fn topLayerElementsChanged(context: *anyopaque, document: *runtime.Instance) void {
-    var buffer: [max_agents]*PageSession = undefined;
-    for (agentsOf(context, &buffer)) |session| dom_domain.topLayerElementsChanged(session, document);
-    for (axAgentsOf(context, &buffer)) |session| accessibility_domain.topLayerElementsChanged(session, document);
+    tellEach(context, "dom_agents", dom_domain.topLayerElementsChanged, .{document});
+    tellEach(context, "ax_agents", accessibility_domain.topLayerElementsChanged, .{document});
 }
 
 fn nodeCreated(context: *anyopaque, node: *runtime.Instance) void {
-    var buffer: [max_agents]*PageSession = undefined;
-    for (agentsOf(context, &buffer)) |session| dom_domain.nodeCreated(session, node);
+    tellEach(context, "dom_agents", dom_domain.nodeCreated, .{node});
 }
 
 fn recordsNewNodes(context: *anyopaque) bool {
@@ -279,23 +240,22 @@ fn recordsNewNodes(context: *anyopaque) bool {
 }
 
 fn slotAssignmentChanged(context: *anyopaque, slot: *runtime.Instance) void {
-    var buffer: [max_agents]*PageSession = undefined;
-    for (agentsOf(context, &buffer)) |session| dom_domain.slotAssignmentChanged(session, slot);
-    for (axAgentsOf(context, &buffer)) |session| accessibility_domain.slotAssignmentChanged(session, slot);
+    tellEach(context, "dom_agents", dom_domain.slotAssignmentChanged, .{slot});
+    tellEach(context, "ax_agents", accessibility_domain.slotAssignmentChanged, .{slot});
 }
 
 fn flushSlotDistribution(context: *anyopaque, node: *runtime.Instance, flatten: bool) void {
-    var buffer: [max_agents]*PageSession = undefined;
-    for (agentsOf(context, &buffer)) |session| dom_domain.flushSlotDistribution(session, node, flatten);
+    tellEach(context, "dom_agents", dom_domain.flushSlotDistribution, .{ node, flatten });
+}
+
+fn updateRendering(session: *PageSession, document: *runtime.Instance) void {
+    dom_domain.renderingUpdated(session, document);
+    // The CSS agent's pending notifications (it needs the DOM agent).
+    css_domain.renderingUpdated(session, document);
 }
 
 fn renderingUpdated(context: *anyopaque, document: *runtime.Instance) void {
-    var buffer: [max_agents]*PageSession = undefined;
-    for (agentsOf(context, &buffer)) |session| {
-        dom_domain.renderingUpdated(session, document);
-        // The CSS agent's pending notifications (it needs the DOM agent).
-        css_domain.renderingUpdated(session, document);
-    }
+    tellEach(context, "dom_agents", updateRendering, .{document});
     const side: *BrowserSide = @ptrCast(@alignCast(context));
     for (side.watching.sessions.items) |session| document_watch.renderingUpdated(session);
 }
@@ -303,17 +263,14 @@ fn renderingUpdated(context: *anyopaque, document: *runtime.Instance) void {
 /// A focused area or a control's value changed: the Accessibility agents'
 /// only (the DOM domain has no event for either).
 fn focusedAreaChanged(context: *anyopaque, document: *runtime.Instance) void {
-    var buffer: [max_agents]*PageSession = undefined;
-    for (axAgentsOf(context, &buffer)) |session| accessibility_domain.focusedAreaChanged(session, document);
+    tellEach(context, "ax_agents", accessibility_domain.focusedAreaChanged, .{document});
 }
 
 fn controlValueChanged(context: *anyopaque, element: *runtime.Instance) void {
-    var buffer: [max_agents]*PageSession = undefined;
-    for (axAgentsOf(context, &buffer)) |session| accessibility_domain.controlValueChanged(session, element);
+    tellEach(context, "ax_agents", accessibility_domain.controlValueChanged, .{element});
     changed(context);
 }
 
 fn didModifyAdoptedStyleSheets(context: *anyopaque, owner: *runtime.Instance) void {
-    var buffer: [max_agents]*PageSession = undefined;
-    for (agentsOf(context, &buffer)) |session| dom_domain.didModifyAdoptedStyleSheets(session, owner);
+    tellEach(context, "dom_agents", dom_domain.didModifyAdoptedStyleSheets, .{owner});
 }
