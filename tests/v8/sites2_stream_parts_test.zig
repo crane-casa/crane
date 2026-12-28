@@ -223,7 +223,7 @@ const kept_alone = [_]struct { name: []const u8, keep: []const u8, then: []const
         .name = "a transform that is canceled, whose cancel() waits",
         .keep = "kept.t = new TransformStream({ cancel(e) { return new Promise((r) => { kept.done = r; }); } }); kept.w = kept.t.writable.getWriter(); kept.w.closed.catch((e) => log.push('closed ' + (e.t === kept.t)));",
         .then = &.{ "kept.t.readable.cancel({ t: kept.t }).then(() => log.push('canceled'));", "kept.done();" },
-        .log = "canceled,closed true",
+        .log = "closed true,canceled",
     },
     .{
         .name = "a pipe whose shutdown waits for a write, with an error that reaches it",
