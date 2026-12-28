@@ -946,7 +946,8 @@ pub const List = struct {
         while (it.next()) |child| if (tree.get(child).inFlow()) try items.append(self.scratch, child);
         sorting.stable(Index, items.items, tree, struct {
             fn lessThan(in: *Tree, a: Index, b: Index) bool {
-                return in.get(a).style.order < in.get(b).style.order;
+                const one, const other = .{ in.get(a).style, in.get(b).style };
+                return if (in.get(in.get(a).parent).style.is_webkit_box) one.box_order < other.box_order else one.order < other.order;
             }
         }.lessThan);
         // Where a box is along the lines, and across them.

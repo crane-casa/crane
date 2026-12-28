@@ -2438,6 +2438,8 @@ pub const LayoutStyle = extern struct {
     /// `-webkit-box-flex`: how much it grows and shrinks in a `-webkit-box`, where it does neither if nothing is said.
     box_flex: f32 = 0,
     order: i32 = 0,
+    /// `-webkit-box-ordinal-group`: its `order` there.
+    box_order: i32 = 1,
     flex_basis: LayoutLength = .{},
     /// A multi-column container (CSS Multi-column Layout 1 3): how many columns it has at the most, and how wide each is at the least, in px. 0 and not a
     /// number are `auto`, which both are in any other box. Its `column_gap` is 1em where that is `normal`.
