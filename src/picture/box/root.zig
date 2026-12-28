@@ -41,11 +41,11 @@ pub const lines = @import("lines.zig");
 pub const Filters = struct {
     context: ?*const anyopaque = null,
     /// What the element behind `reference` does; null: it names none.
-    find: *const fn (context: ?*const anyopaque, reference: *const css.style_values.Value, to: *dl.Builder) Error!?dl.Filter,
+    find: *const fn (context: ?*const anyopaque, reference: *const css.style_values.Value, is_tainted: bool, to: *dl.Builder) Error!?dl.Filter,
 
     pub const none: Filters = .{ .find = noFilter };
 
-    fn noFilter(_: ?*const anyopaque, _: *const css.style_values.Value, _: *dl.Builder) Error!?dl.Filter {
+    fn noFilter(_: ?*const anyopaque, _: *const css.style_values.Value, _: bool, _: *dl.Builder) Error!?dl.Filter {
         return null;
     }
 };

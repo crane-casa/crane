@@ -88,6 +88,8 @@ pub const Painter = struct {
             defer held.release();
             const own = try drawing.ownWith(child, kind, held.style);
             if (own.invert() == null) continue;
+            // (What a filter puts there is seen of nothing that has no shape.)
+            if (held.style.get(.filter) == .filter and try self.isNothing(child, kind)) continue;
             var opened: u32 = 0;
             if (!own.isIdentity()) {
                 try self.move(own);
@@ -108,6 +110,16 @@ pub const Painter = struct {
             if (is_masked) try self.cutByMask(child);
             for (0..opened) |_| try to.pop();
         }
+    }
+
+    /// Whether `node` is a shape that is not rendered: "a computed value of zero for either dimension disables rendering of the element" (SVG 2 10), and so does a path or a row of points without any.
+    fn isNothing(self: *Painter, node: *NodeBase, kind: svg_geometry.Kind) Error!bool {
+        if (kind.hasChildren() or kind.isText()) return false;
+        const box = ((try self.drawing.bounds(node, .identity, .{})) orelse return true).rect();
+        return switch (kind) {
+            .rect, .circle, .ellipse, .image => box.width <= 0 or box.height <= 0,
+            else => box.width <= 0 and box.height <= 0,
+        };
     }
 
     fn move(self: *Painter, m: Matrix) Error!void {
@@ -154,12 +166,12 @@ pub const Painter = struct {
         /// (`group` only opens.)
         fn nothing(_: *const anyopaque, _: *dl.Builder) box_picture.Error!void {}
 
-        fn find(context: ?*const anyopaque, reference: *const css.style_values.Value, to: *dl.Builder) box_picture.Error!?dl.Filter {
+        fn find(context: ?*const anyopaque, reference: *const css.style_values.Value, is_tainted: bool, to: *dl.Builder) box_picture.Error!?dl.Filter {
             const self: *const OfOne = @ptrCast(@alignCast(context.?));
-            return self.made(reference, to) catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
+            return self.made(reference, is_tainted, to) catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
         }
 
-        fn made(self: *const OfOne, reference: *const css.style_values.Value, to: *dl.Builder) Error!?dl.Filter {
+        fn made(self: *const OfOne, reference: *const css.style_values.Value, is_tainted: bool, to: *dl.Builder) Error!?dl.Filter {
             const filter = Drawing.referenced(self.node, reference.*, .filter) orelse return null;
             const drawing = self.painter.drawing;
             const box: Rect = if (try drawing.bounds(self.node, .identity, .{})) |own| own.rect() else .{};
@@ -170,6 +182,7 @@ pub const Painter = struct {
                 .to = to,
                 .scratch = self.painter.scratch,
                 .picturing = self.painter.picturing,
+                .source_is_tainted = is_tainted,
             }, filter);
         }
     };

@@ -97,10 +97,12 @@ pub fn modeOf(keyword: Keyword) dl.Mode {
 pub fn filtersOf(asked: *const Asked, value: Value) Error!dl.Range {
     if (value != .filter) return .{};
     var out: std.ArrayList(dl.Filter) = .empty;
+    // Whether what comes out has the colour of the text (Filter Effects 1 15.1): a link's says whether somebody was there.
+    var is_tainted = false;
     for (value.filter.items) |*item| {
         if (item.* == .reference) {
             // 5: "A url reference to a non-existent or non-filter element" and all that stands beside it do nothing.
-            try out.append(asked.scratch, try asked.filters.find(asked.filters.context, &item.reference, asked.to) orelse return .{});
+            try out.append(asked.scratch, try asked.filters.find(asked.filters.context, &item.reference, is_tainted, asked.to) orelse return .{});
             continue;
         }
         const function = &item.function;
@@ -114,6 +116,7 @@ pub fn filtersOf(asked: *const Asked, value: Value) Error!dl.Range {
                 const shadow = &function.argument.shadow;
                 var numbers: [20]f32 = @splat(0);
                 for (shadow.lengths[0..shadow.count], numbers[0..shadow.count]) |length, *to| to.* = @floatCast(try lengths.of(asked.scratch, length, 0) orelse 0);
+                if (if (shadow.color) |own| own.containsCurrentColor() else true) is_tainted = true;
                 const color = if (shadow.color) |own| try colors.within(asked.scratch, asked.style, own) else colors.used(asked.style, .color);
                 numbers[4..8].* = .{ color.red, color.green, color.blue, color.alpha };
                 try out.append(asked.scratch, .{ .kind = .drop_shadow, .numbers = numbers });

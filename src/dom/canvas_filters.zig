@@ -46,7 +46,7 @@ const Asked = struct {
     scratch: std.mem.Allocator,
     is_tainted: *bool,
 
-    fn made(context: ?*const anyopaque, reference: *const css.style_values.Value, to: *dl.Builder) box_picture.Error!?dl.Filter {
+    fn made(context: ?*const anyopaque, reference: *const css.style_values.Value, source_is_tainted: bool, to: *dl.Builder) box_picture.Error!?dl.Filter {
         const self: *const Asked = @ptrCast(@alignCast(context.?));
         const filter = svg_geometry.Drawing.referenced(self.node, reference.*, .filter) orelse return null;
         return svg_filter.make(&.{
@@ -58,6 +58,7 @@ const Asked = struct {
             // (No feImage has a picture here: nothing brings one for a drawing that is made at once.)
             .picturing = null,
             .is_tainted = self.is_tainted,
+            .source_is_tainted = source_is_tainted,
         }, filter) catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
     }
 };

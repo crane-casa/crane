@@ -280,7 +280,7 @@ pub const Asked = struct {
     }
 
     /// What a `filter` element that the box's style names does to it: in coordinates that begin in the corner of its border box, as in Chrome, Firefox and Safari.
-    fn findFilter(context: ?*const anyopaque, reference: *const css.style_values.Value, to: *dl.Builder) box_picture.Error!?dl.Filter {
+    fn findFilter(context: ?*const anyopaque, reference: *const css.style_values.Value, is_tainted: bool, to: *dl.Builder) box_picture.Error!?dl.Filter {
         const self: *const Asked = @ptrCast(@alignCast(context.?));
         const node = bridge.getNodeBase(self.node) orelse return null;
         const filter = svg_geometry.Drawing.referenced(node, reference.*, .filter) orelse return null;
@@ -293,6 +293,7 @@ pub const Asked = struct {
             .to = to,
             .scratch = self.scratch,
             .picturing = self.picturing,
+            .source_is_tainted = is_tainted,
         }, filter) catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
     }
 
