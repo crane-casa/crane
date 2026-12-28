@@ -2446,6 +2446,8 @@ pub const LayoutStyle = extern struct {
     break_before: ColumnBreak = .auto,
     break_after: ColumnBreak = .auto,
     avoids_break: bool = false,
+    /// `box-decoration-break: clone`: each piece of the box, on a line or in a column, has its margin, its border and its padding on all sides (CSS Fragmentation 3 5.4).
+    frames_each_piece: bool = false,
     orphans: u16 = 2,
     widows: u16 = 2,
     /// `border-spacing` of a table, in px: between two columns, and between two rows.

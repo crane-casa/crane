@@ -505,7 +505,7 @@ pub const Painter = struct {
             if (in_first) |on_first| if (i == 0) {
                 self.reader.onLine(self.tree.first_lines.getPtr(on_first.line).?);
             } else if (i == on_first.count) self.reader.onLine(null);
-            try self.cutOut(index, try self.ask(index, part, space.rect(piece), .{ .whole = space.rect(whole), .begins = i == sides[@intFromBool(goes_back)], .ends = i == sides[@intFromBool(!goes_back)], .on_lines = on_lines != space.crosses }));
+            try self.cutOut(index, try self.ask(index, part, space.rect(piece), .{ .whole = space.rect(if (box.style.frames_each_piece) piece else whole), .begins = box.style.frames_each_piece or i == sides[@intFromBool(goes_back)], .ends = box.style.frames_each_piece or i == sides[@intFromBool(!goes_back)], .on_lines = on_lines != space.crosses }));
         }
     }
 

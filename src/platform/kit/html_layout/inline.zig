@@ -83,6 +83,9 @@ pub const Piece = struct {
     avoided: u8 = 0,
     /// How wide the hyphen is that is seen behind this word where a line ends at it:
     /// it ends with a soft one (CSS Text 3 5.3). The line has to have room for that.
+    ///
+    /// Of the start of a box that has its edges on each line (LayoutStyle.frames_each_piece): how wide the one at its end is, for which a line that ends in the box has to have room; of its end that
+    /// much less than nothing (`Breaker.breakTo`).
     hyphen: f32 = 0,
     /// Behind it, where a line might end as well, is a place for more room (`Breaker.spreadOut`).
     may_stretch: bool = false,
@@ -164,6 +167,8 @@ pub const Collector = struct {
     turns: bool = false,
     /// `line_order.resolve`'s.
     paragraphs: std.ArrayList(line_order.Paragraph) = .empty,
+    /// An inline box with an edge has it on each of its lines.
+    has_frames: bool = false,
 
     fn emit(self: *Collector, piece: Piece) Allocator.Error!void {
         try self.append(piece);
@@ -191,6 +196,19 @@ pub const Collector = struct {
             .normal, .embed, .bidi_override => style.vertical_align.kind != .baseline or style.vertical_align.baseline != .auto,
         };
         if (apart or edge[0] != 0 or edge[1] != 0 or edge[2] != 0) self.letter = null;
+        if (style.frames_each_piece) self.keepsEdges(kind, style);
+    }
+
+    /// The last piece is an edge of a box that has both on each of its lines. (`x`: how wide the two are, for `widthsOf`.)
+    noinline fn keepsEdges(self: *Collector, kind: PieceKind, style: *const LayoutStyle) void {
+        const margins = style_mod.margins(style, self.container_width);
+        const paddings = style_mod.paddings(style, self.container_width);
+        var edges: [2]f64 = undefined;
+        for (&edges, [2]usize{ startOf(style), endOf(style) }) |*edge, side| edge.* = (margins[side] orelse 0) + style.border[side] + paddings[side];
+        const piece = &self.pieces.items[self.pieces.items.len - 1];
+        piece.hyphen = @floatCast(if (kind == .open) edges[1] else -edges[1]);
+        piece.x = edges[0] + edges[1];
+        self.has_frames = self.has_frames or edges[0] != 0 or edges[1] != 0;
     }
 
     /// The last piece is a word, a space or an atomic inline of box `parent`.
@@ -1241,6 +1259,8 @@ const Breaker = struct {
     trims: text_trim.Sides = .{},
     /// The inline boxes open at the end of the lines so far.
     open: std.ArrayList(Index) = .empty,
+    /// Some inline box has its edges on each of its lines (`Collector.has_frames`).
+    has_frames: bool = false,
     lines: std.ArrayList(Line) = .empty,
     /// The first one's.
     indent: f64 = 0,
@@ -1297,6 +1317,7 @@ const Breaker = struct {
             .stack = .{ .at_top = !top_separated },
             .parent_top = parent_top,
             .paragraphs = collector.paragraphs.items,
+            .has_frames = collector.has_frames,
         };
         try self.lines.ensureTotalCapacity(self.allocator, 4);
     }
@@ -1308,6 +1329,7 @@ const Breaker = struct {
         self.strut = metricsOf(style, Font.of(style));
         self.tabs = Font.of(style).tabsOf(style);
         self.has_block = collector.has_block;
+        self.has_frames = collector.has_frames;
         self.paragraphs = collector.paragraphs.items;
     }
 
@@ -1362,7 +1384,7 @@ const Breaker = struct {
             if (self.first) |first| first.set(self.ctx.tree, false);
             // The text of a control is asked for its lines, and for nothing else.
             if (self.ctx.lines_of_text) |out| try keepLines(&self.ctx.tree.given_text.?, pieces, lines, out) else {
-                try keepFragments(self.ctx, self.allocator, try spansOf(tree, self.allocator, pieces, lines), lines, cut, self.first);
+                try keepFragments(self.ctx, self.allocator, try spansOf(tree, self.allocator, pieces, lines, self.has_frames), lines, cut, self.first);
             }
         }
         if (cut < lines.len) for (pieces[lines[cut].start..]) |*p| switch (p.kind) {
@@ -1510,7 +1532,7 @@ const Breaker = struct {
                 if (p.break_after) break;
                 width += p.width;
             },
-            .open, .close => width += p.width,
+            .open, .close => width += p.width + p.hyphen,
             .forced_break, .block, .word_break => break,
             .out_of_flow => {},
         };
@@ -1544,11 +1566,11 @@ const Breaker = struct {
                 .open => {
                     if (spaced and begun == 0) apart = true;
                     begun += 1;
-                    x += p.width;
+                    x += p.width + p.hyphen;
                 },
                 .close => {
                     begun -|= 1;
-                    x += p.width;
+                    x += p.width + p.hyphen;
                 },
                 .word_break => apart = false,
                 .out_of_flow => {},
@@ -1770,7 +1792,10 @@ const Breaker = struct {
         var indents = start == 0;
         while (start < pieces.len and pieces[start].kind != .block and self.lines.items.len < self.most) {
             const narrow = if (self.lines.items.len >= self.narrow_from) self.narrow else 0;
-            const from = if (indents) self.indent else 0;
+            const indent = if (indents) self.indent else 0;
+            // The edges of the boxes that the line begins in and that have them on each of their lines: it begins behind the first ones, and has room for the others.
+            const frames = if (self.has_frames) framesOf(self.ctx.tree, self.open.items) else [2]f64{ 0, 0 };
+            const from = indent + frames[0];
             var band_left: f64 = undefined;
             var band_right: f64 = undefined;
             var end: usize = pieces.len;
@@ -1789,7 +1814,7 @@ const Breaker = struct {
                 band_left, band_right = self.band(y, height);
                 band_right -= narrow;
                 floats_wait = false;
-                var x: f64 = band_left + from;
+                var x: f64 = band_left + from + frames[1];
                 var has_content = false;
                 var last_break: ?usize = null;
                 // The last letter of a long word that the line may end with.
@@ -1847,8 +1872,9 @@ const Breaker = struct {
                         },
                         .open, .close => {
                             p.x = x;
-                            x += p.width;
-                            if (p.width != 0) {
+                            const width = p.width + p.hyphen;
+                            x += width;
+                            if (width != 0) {
                                 spaces = 0;
                                 if (!opened.hanging) {
                                     if (p.kind == .open) opened.wide = true;
@@ -1978,7 +2004,13 @@ const Breaker = struct {
                 }
             }
             // Re-measure the line's pieces up to `end` (a break moved some).
-            var line: Line = .{ .start = start, .end = end, .width = measure(on_line, band_left + from), .left = band_left, .room = band_right - band_left, .indent = from, .top = y, .hyphenated = last_word, .emptied = emptied };
+            var line: Line = .{ .start = start, .end = end, .width = measure(on_line, band_left + from), .left = band_left, .room = band_right - band_left, .indent = indent, .top = y, .hyphenated = last_word, .emptied = emptied };
+            if (self.has_frames) {
+                line.width += frames[1];
+                for (on_line) |*p| if (p.kind == .open or p.kind == .close) {
+                    line.width += p.hyphen;
+                };
+            }
             // (The end of the text is as a line break in it.)
             const wrapped = end < pieces.len and last.kind != .forced_break and pieces[end].kind != .block;
             if (behindLine(on_line)) |behind| if (wrapped or behind[1] or line.width > band_right) self.hang(&line, on_line, band_left + from, behind[0], wrapped or behind[1]);
@@ -2570,6 +2602,17 @@ pub fn placePositioned(ctx: *block.Context, index: Index, width: f64, pieces: []
     try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = block.startSide(tree.get(index).style, width), .y = y, .aligns = true, .height = line.height });
 }
 
+/// How wide those of the inline boxes `open` are together at their start, and at their end, that have their edges on each line (LayoutStyle.frames_each_piece).
+noinline fn framesOf(tree: *const Tree, open: []const Index) [2]f64 {
+    var out: [2]f64 = @splat(0);
+    for (open) |index| {
+        const box = tree.get(index);
+        if (!box.style.frames_each_piece) continue;
+        for (&out, [2]usize{ startOf(box.style), endOf(box.style) }) |*width, side| width.* += box.margin[side] + box.border()[side] + box.padding[side];
+    }
+    return out;
+}
+
 /// What an inline box or a text has of a line, from its left to its right.
 pub const Span = struct {
     box: Index,
@@ -2590,7 +2633,7 @@ pub const Span = struct {
 /// An inline box goes from where the line has come to as it begins, or where the line begins, to where the line has come to as it ends: over the
 /// margins, borders and paddings of the boxes in it, of which a negative one takes back what is before it (Gecko's nsLineLayout::EndSpan, Blink's
 /// InlineLayoutStateStack::ComputeInlinePositions).
-fn spansOf(tree: *const Tree, scratch: Allocator, pieces: []const Piece, lines: []const Line) Allocator.Error![]Span {
+fn spansOf(tree: *const Tree, scratch: Allocator, pieces: []const Piece, lines: []const Line, has_frames: bool) Allocator.Error![]Span {
     // Per line, a span per box: [first x, last x] - and which boxes were
     // open at its start.
     var spans: std.ArrayList(Span) = .empty;
@@ -2622,6 +2665,33 @@ fn spansOf(tree: *const Tree, scratch: Allocator, pieces: []const Piece, lines: 
             }
             continue;
         }
+        if (has_frames) {
+            var x = pieces[line.start].x - framesOf(tree, open_boxes.items)[0];
+            for (open.items) |si| {
+                const b = tree.get(spans.items[si].box);
+                const is_framed = b.style.frames_each_piece;
+                spans.items[si].x0 = x + if (is_framed) b.margin[left] else 0;
+                if (is_framed) x += b.margin[left] + b.border()[left] + b.padding[left];
+                spans.items[si].x1 = x;
+            }
+        }
+        defer if (has_frames) {
+            const last = &pieces[line.end - 1];
+            var x = last.x + if (last.skipped or last.kind == .forced_break) 0 else last.width;
+            var k = open.items.len;
+            var is_wider = false;
+            while (k > 0) {
+                k -= 1;
+                const span = &spans.items[open.items[k]];
+                const b = tree.get(span.box);
+                if (b.style.frames_each_piece) {
+                    x += b.padding[right] + b.border()[right];
+                    span.x1 = x;
+                    x += b.margin[right];
+                    is_wider = true;
+                } else if (is_wider) span.x1 = x;
+            }
+        };
         var text_span: ?usize = null;
         for (pieces[line.start..line.end], line.start..) |p, i| {
             switch (p.kind) {
@@ -2877,6 +2947,8 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
     var line: f64 = 0;
     // Since the last place where a line may break.
     var run: f64 = 0;
+    // The edges of the boxes that this is in and that have theirs on each of their lines, on both sides (`Collector.keepsEdges`).
+    var frames: f64 = 0;
     var at_line_start = true;
     // The space that ends the line, and the run: it hangs.
     var trailing_space: f64 = 0;
@@ -2899,7 +2971,7 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
         if (taken_apart and p.kind != .close) {
             if (p.kind != .space) {
                 out.min = @max(out.min, run);
-                run = 0;
+                run = frames;
             }
             taken_apart = false;
         }
@@ -2913,10 +2985,10 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                 indent = 0;
                 out.max = @max(out.max, line - trailing_space + floats.most);
                 floats = .{};
-                line = 0;
+                line = frames;
                 trailing_space = 0;
                 out.min = @max(out.min, run - run_space);
-                run = 0;
+                run = frames;
                 run_space = 0;
                 before_space = null;
                 at_line_start = true;
@@ -2935,9 +3007,9 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                 if (p.break_after) {
                     const before = run - run_space;
                     out.min = @max(out.min, before);
-                    if (before != 0 or before_space == null) before_space = before;
+                    if (before != frames or before_space == null) before_space = before;
                     begun = 0;
-                    run = 0;
+                    run = frames;
                     run_space = 0;
                 } else {
                     run += width;
@@ -2947,7 +3019,7 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
             .word, .atomic, .open, .close => {
                 // (An inline box with nothing in it is on the line too: Safari alone
                 // has one with no edges before the indent. GitHub #1157.)
-                const width = if (p.tab) tabs.widthAt(line + indent) else p.width;
+                const width = if (p.tab) tabs.widthAt(line + indent) else if (p.kind == .open or p.kind == .close) p.width + p.hyphen else p.width;
                 line += indent + width;
                 run += indent;
                 indent = 0;
@@ -2964,14 +3036,15 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                         var at: usize = p.from;
                         while (at < p.from + p.len) {
                             const len = text.letterAt(at, p.from + p.len);
-                            if (at > p.from) run = 0;
+                            if (at > p.from) run = frames;
                             run += font.width(text.shown[at..][0..len]);
                             out.min = @max(out.min, run);
                             at += len;
                         }
                     } else run += width;
                     taken_apart = p.splits and style.overflow_wrap == .anywhere;
-                } else run += if (p.kind == .atomic) p.x else p.width;
+                } else run += if (p.kind == .atomic) p.x else width;
+                if (p.x != 0 and (p.kind == .open or p.kind == .close)) frames += if (p.kind == .open) p.x else -p.x;
                 if (p.kind == .word or p.kind == .atomic) {
                     at_line_start = false;
                     trailing_space = 0;
@@ -2982,17 +3055,17 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                     if (begun == 0) {
                         before_space = before + run;
                         out.min = @max(out.min, before + run);
-                        run = 0;
+                        run = frames;
                     }
                 }
                 if (p.break_after and !(keeps_pictures and isAtPicture(collector, i))) {
                     out.min = @max(out.min, run + hyphen);
-                    run = 0;
+                    run = frames;
                 }
             },
             .word_break => {
                 out.min = @max(out.min, run - run_space);
-                run = 0;
+                run = frames;
                 run_space = 0;
                 before_space = null;
             },

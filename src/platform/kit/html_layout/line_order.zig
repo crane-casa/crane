@@ -346,11 +346,14 @@ pub const Placing = struct {
         self.leaves.clearRetainingCapacity();
         self.marks.clearRetainingCapacity();
         self.boxes.clearRetainingCapacity();
-        for (self.open.items) |box| try self.boxes.put(self.scratch, box, .{ .first_leaf = 0 });
+        for (self.open.items) |box| {
+            const has_frame = self.ctx.tree.get(box).style.frames_each_piece;
+            try self.boxes.put(self.scratch, box, .{ .begins = has_frame, .ends = has_frame, .first_leaf = 0 });
+        }
         for (self.pieces[own.start..own.end], own.start..) |*piece, i| switch (piece.kind) {
             .open => {
                 try self.mark(piece);
-                try self.boxes.put(self.scratch, piece.box, .{ .begins = true, .first_leaf = self.leaves.items.len });
+                try self.boxes.put(self.scratch, piece.box, .{ .begins = true, .ends = self.ctx.tree.get(piece.box).style.frames_each_piece, .first_leaf = self.leaves.items.len });
                 try self.open.append(self.scratch, piece.box);
             },
             .close => {
