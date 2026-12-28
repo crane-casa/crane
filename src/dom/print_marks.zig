@@ -50,9 +50,8 @@ pub const Marks = struct {
         const hash = std.mem.indexOfScalar(u8, url, '#') orelse return null;
         const own = self.address orelse own: {
             const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return null;
-            var url_of = interfaces.Document.get_URL(document) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else null;
-            defer url_of.deinit(element.ctx.allocator);
-            const all = url_of.asSlice();
+            const all = interfaces.Document.get_URL(document) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else null;
+            defer element.ctx.allocator.free(all);
             self.address = try self.keep.dupe(u8, all[0 .. std.mem.indexOfScalar(u8, all, '#') orelse all.len]);
             break :own self.address.?;
         };

@@ -56,6 +56,10 @@ pub const Painter = struct {
     /// Those that are to be painted yet (`outlinesBefore`), the ones of the innermost layer last.
     /// The blocks whose contents are not painted yet (`replacedBefore`).
     replaced_blocks: std.ArrayList(Outlined) = .empty,
+    /// The markers beside list items that are not painted yet (`markersBefore`), by the flow that they are in, those of the innermost one last.
+    markers: std.ArrayList(Markers) = .empty,
+    /// Of each box how many stand before it in the tree, once a marker waits.
+    places_in_tree: []const u32 = &.{},
     outlines: std.ArrayList(Outlined) = .empty,
     /// Writes the letters, on the same list.
     text: text_writer.Writer,
@@ -68,6 +72,9 @@ pub const Painter = struct {
 
     /// A box with an outline, and the one whose layer it is painted in.
     const Outlined = struct { box: Index, layer: Index };
+
+    /// The first `done` of `items` are painted.
+    const Markers = struct { flow: Index, items: std.ArrayList(Index) = .empty, done: usize = 0 };
 
     const Held = struct {
         kind: Kind,
@@ -112,6 +119,7 @@ pub const Painter = struct {
             for (order, 0..) |_, at| try self.oneOf(order, at, &last);
         }
         try self.replacedBefore(null);
+        try self.markersBefore(null);
         try self.outlinesBefore(null);
         try self.close(0);
     }
@@ -121,6 +129,7 @@ pub const Painter = struct {
     fn oneOf(self: *Painter, order: []const Index, at: usize, last: *const LastCells) Error!void {
         const index = order[at];
         try self.replacedBefore(index);
+        try self.markersBefore(index);
         try self.outlinesBefore(index);
         try self.one(index);
         // The borders that two cells share are over the backgrounds of both, and under what is in them.
@@ -161,17 +170,19 @@ pub const Painter = struct {
                 if (other.box != many.box) break;
             } else break;
             try self.replacedBefore(order[at]);
+            try self.markersBefore(order[at]);
             try self.outlinesBefore(order[at]);
             // (What waits for its turn behind all of these is on no sheet more than once.)
-            const waiting = .{ self.replaced_blocks, self.outlines };
-            defer self.replaced_blocks, self.outlines = waiting;
-            self.replaced_blocks, self.outlines = .{ .empty, .empty };
+            const waiting = .{ self.replaced_blocks, self.markers, self.outlines };
+            defer self.replaced_blocks, self.markers, self.outlines = waiting;
+            self.replaced_blocks, self.markers, self.outlines = .{ .empty, .empty, .empty };
             defer self.copy = null;
             for (0..many.count) |n| {
                 self.copy = copies.one(many, @intCast(n));
                 for (at..end) |k| try self.oneOf(order, k, last);
                 if (n != 0 and many.down != null) try self.edgesOfHeader(many.box);
                 try self.replacedBefore(null);
+                try self.markersBefore(null);
                 try self.outlinesBefore(null);
                 try self.close(0);
             }
@@ -256,11 +267,75 @@ pub const Painter = struct {
         }
     }
 
+    /// The marker beside a list item is painted with the texts, over the backgrounds of the blocks behind the item, as in Chrome, Firefox and Safari; and right before what stands behind the item in the
+    /// tree, so that who reads the texts as they were painted, as the readers of a document do, has it before those of the item. `next` is painted now; null: nothing more is.
+    fn markersBefore(self: *Painter, next: ?Index) Error!void {
+        while (self.markers.items.len != 0) {
+            const last = &self.markers.items[self.markers.items.len - 1];
+            const place = place: {
+                const index = next orelse break :place std.math.maxInt(u32);
+                // (Those of a flow that is painted are all of them.)
+                if (!self.isBefore(index, last.flow)) break :place std.math.maxInt(u32);
+                if (!isOnLine(self.tree.get(index)) or self.flowAround(index) != last.flow) return;
+                break :place self.places_in_tree[index];
+            };
+            while (last.done < last.items.items.len) : (last.done += 1) {
+                const item = last.items.items[last.done];
+                if (self.places_in_tree[item] > place) return;
+                try self.markerOf(item);
+            }
+            _ = self.markers.pop();
+        }
+    }
+
+    fn markerWaits(self: *Painter, index: Index) Error!void {
+        if (self.places_in_tree.len == 0) self.places_in_tree = try placesInTree(self.tree, self.scratch());
+        const flow = self.flowAround(index);
+        const all = &self.markers;
+        if (all.items.len == 0 or all.items[all.items.len - 1].flow != flow) try all.append(self.scratch(), .{ .flow = flow });
+        try all.items[all.items.len - 1].items.append(self.scratch(), index);
+    }
+
+    fn placesInTree(tree: *const Tree, allocator: Allocator) Allocator.Error![]const u32 {
+        const out = try allocator.alloc(u32, tree.boxes.items.len);
+        var at = tree.root;
+        var count: u32 = 0;
+        while (true) {
+            out[at] = count;
+            count += 1;
+            if (tree.get(at).first_child != box_tree.none) {
+                at = tree.get(at).first_child;
+                continue;
+            }
+            while (tree.get(at).next_sibling == box_tree.none) {
+                at = tree.get(at).parent;
+                if (at == box_tree.none) return out;
+            }
+            at = tree.get(at).next_sibling;
+        }
+    }
+
+    /// The box around `index`, or itself, whose backgrounds, floats and lines are painted one after the other: what is in one is painted at one place in that around it (hit_test.zig `Flow`).
+    fn flowAround(self: *const Painter, index: Index) Index {
+        const tree = self.tree;
+        // (An inline-block is on the line of the flow that it is in.)
+        var at = if (tree.get(index).kind == .atomic_inline) tree.get(index).parent else index;
+        while (tree.get(at).parent != box_tree.none) : (at = tree.get(at).parent) {
+            const box = tree.get(at);
+            if (box.kind == .atomic_inline or box.style.top_layer or box.out_of_flow.isFloat() or hit_test.isItem(tree, box) or hit_test.layerOf(tree, at) != null) break;
+        }
+        return at;
+    }
+
+    fn isOnLine(box: *const box_tree.Box) bool {
+        return box.kind == .text or box.kind == .inline_box or box.kind == .atomic_inline;
+    }
+
     /// Whether `index` is a text of `layer`, or something else on a line of it, and in no float.
     fn isInFront(self: *const Painter, index: Index, layer: Index) bool {
         const tree = self.tree;
         const box = tree.get(index);
-        if (box.kind != .text and box.kind != .inline_box and box.kind != .atomic_inline) return false;
+        if (!isOnLine(box)) return false;
         var at = index;
         while (at != layer and at != box_tree.none) : (at = tree.get(at).parent) {
             if (tree.get(at).out_of_flow.isFloat() or hit_test.layerOf(tree, at) != null) return false;
@@ -398,17 +473,7 @@ pub const Painter = struct {
         if (box.style.display.box == .contents) return;
         try self.decorate(index, .box);
         if (self.tree.sheets != null and box.node_kind == .element) try self.leads(index);
-        if (box.style.display.list_item) {
-            // (It is in the item, whose clip leaves nothing of one that stands beside it.)
-            if (scroll_mod.shows(self.tree, index, self.tree.sizeOf(index)) != null and box.parent != box_tree.none) {
-                const held = try self.under(index);
-                const all = try self.scratch().alloc(Held, held.len + 1);
-                @memcpy(all[0..held.len], held);
-                all[held.len] = .{ .kind = .clip, .box = index };
-                try self.open(all);
-            }
-            try self.marker(index);
-        }
+        if (box.style.display.list_item) try self.markerWaits(index);
         if (box.style.has_rules or self.tree.has_columns and self.tree.columns.contains(index)) try self.rules(index);
         if (box.replaced != .no) {
             const waits = box.out_of_flow == .no and box.isBlockLevel() and hit_test.layerOf(self.tree, index) == null and box.parent != box_tree.none and !self.tree.get(box.parent).isItemContainer();
@@ -937,7 +1002,7 @@ pub const Painter = struct {
     // What stands beside a list item, and in a control.
 
     /// The marker that stands outside of list item `index`, which has no box (box_tree.zig): on the baseline of the item's first line, up to where that begins.
-    fn marker(self: *Painter, index: Index) Error!void {
+    fn markerOf(self: *Painter, index: Index) Error!void {
         const reader = self.reader;
         const ask_marker = reader.source.markerOf orelse return;
         const node = ask_marker(reader.source.context, self.tree.get(index).node);
@@ -945,6 +1010,10 @@ pub const Painter = struct {
         const style = try self.scratch().create(platform.LayoutStyle);
         style.* = .{};
         if (!reader.style(node, style) or style.list_style_position != .outside or style.display.box == .none) return;
+        const held = try self.under(index);
+        // (It is in the item, whose clip leaves nothing of one that stands beside it.)
+        const is_clipped = scroll_mod.shows(self.tree, index, self.tree.sizeOf(index)) != null and self.tree.get(index).parent != box_tree.none;
+        try self.open(if (is_clipped) try std.mem.concat(self.scratch(), Held, &.{ held, &.{.{ .kind = .clip, .box = index }} }) else held);
         // All of it as the item's lines have it.
         const space = self.linesIn(index);
         const place = seenFrom(space, try self.placeOf(index));
