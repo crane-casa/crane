@@ -1406,6 +1406,8 @@ const Breaker = struct {
     /// which the first one's may be a part of.
     stack: block.Stack,
     parent_top: *box_tree.Strut,
+    /// That margin without any of theirs.
+    own_top: box_tree.Strut,
     /// The first line that a line-clamp container cuts off: that one and all after it.
     cut: ?usize = null,
     /// The directions that the lines run in, where some letters run the other way (`Collector.turns`).
@@ -1448,8 +1450,9 @@ const Breaker = struct {
             .marker = tree.markerOn(index),
             .has_block = collector.has_block,
             .indents = .of(tree, index, collector.container_width),
-            .stack = .{ .at_top = !top_separated },
+            .stack = .{ .at_top = !top_separated, .trimming_start = style.margin_trim_block_start },
             .parent_top = parent_top,
+            .own_top = parent_top.*,
             .paragraphs = collector.paragraphs.items,
             .has_frames = collector.has_frames,
             .mixes_fonts = collector.mixes_fonts,
@@ -1548,6 +1551,7 @@ const Breaker = struct {
         const tree = self.ctx.tree;
         const cut = self.cut orelse lines.len;
         const in_flow = holdsMore(pieces);
+        if (collector.has_block and tree.get(index).style.margin_trim_block_end) self.trimEnd(pieces);
         // One that is on a line and was met on none stands at the corner of its container, over what is there.
         if (builtin.mode == .debug) for (pieces) |*p| if (self.isWaitingFloat(p)) std.debug.panic("html_layout: a float that was put nowhere", .{});
         if (collector.turns) {
@@ -1575,7 +1579,9 @@ const Breaker = struct {
             .out_of_flow => if (tree.get(p.box).out_of_flow.isFloat()) try tree.suppressed.put(self.ctx.allocator, p.box, 0),
             .word, .space, .open, .close, .forced_break, .word_break => {},
         };
-        if (collector.has_block) self.result.flow = self.stack.finish();
+        if (collector.has_block) {
+            self.result.flow = self.stack.finish();
+        }
         if (tree.has_columns) try self.keepBoxes(pieces);
     }
 
@@ -2263,6 +2269,7 @@ const Breaker = struct {
                 self.stack.held = false;
                 self.stack.at_top = false;
                 self.stack.collapses_through = false;
+                self.stack.trimming_start = false;
             }
             indents = indents and emptied;
             if (!emptied) self.behind_break = last.kind == .forced_break;
@@ -2286,6 +2293,22 @@ const Breaker = struct {
         try block.placeChild(self.ctx, child, &available, self.parent_top, &self.stack);
         self.available.bfc_y = available.bfc_y;
         return self.blockPlaced(child, at);
+    }
+
+    /// `margin-trim: block-end`: "the block-end margin of its last block-level child" is discarded and those that are one with it (CSS Box 4 3.3.1), also where the
+    /// blocks are in an inline box, as in Chrome 160 and Safari 27.3; Firefox 162 has no margin-trim. Those behind the last one with content have no room below it then.
+    noinline fn trimEnd(self: *Breaker, pieces: []const Piece) void {
+        self.stack.trimEnd(self.parent_top, self.own_top);
+        if (self.stack.at_top) return;
+        var at = self.lines.items.len;
+        while (at > 0) : (at -= 1) {
+            const line = &self.lines.items[at - 1];
+            if (!line.block) break;
+            const child = self.ctx.tree.get(pieces[line.start].box);
+            if (!child.flags.collapses_through) break;
+            child.y = self.stack.cursor;
+            line.top = child.y;
+        }
     }
 
     /// `child` has its place: its line.

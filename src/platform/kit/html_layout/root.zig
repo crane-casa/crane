@@ -929,7 +929,8 @@ pub const Layout = struct {
         const at = if (framed == box_tree.none) index else framed;
         const own = tree.get(at);
         const border = own.border();
-        const all = whole(tree, at);
+        // (A box around one whose lines go down says how large that is: one that knows nothing of what is in it is less wide than its legend, which stands out of it.)
+        const all = tree.spaceOf(at).size(tree.spaceOf(index).size(whole(tree, index)));
         // (As large as it is on the page, whichever way the lines there run.)
         const size = tree.spaceOf(at).size(.{
             .width = all.width - border[style.left] - border[style.right] - own.padding[style.left] - own.padding[style.right],
