@@ -22,8 +22,8 @@ pub const Harness = struct {
     options: mcp.server.Options = .{},
     /// The browser the server drives.
     config: browser_mod.BrowserConfig = .{},
-    /// With `.processes` there is no `host` (`browserHost`), and `profile` is the browser context's.
-    way: page_ways.Way = page_ways.of_fixtures,
+    /// With `.processes` there is no `host` (`browserHost`), and `profile` is the browser context's. Null: as the run has them.
+    way: ?page_ways.Way = null,
     /// The test ends those processes itself, by signals (tests/test_runner/runner.zig).
     ends_on_purpose: bool = false,
     profile: *browser_mod.Profile = undefined,
@@ -31,8 +31,9 @@ pub const Harness = struct {
     pub fn start(self: *Harness) !void {
         const allocator = self.gpa.allocator();
         self.arena = .init(allocator);
+        if (self.way == null) self.way = page_ways.ofFixtures();
         // The host's first page is the one page there is.
-        switch (self.way) {
+        switch (self.way.?) {
             .threads => {
                 self.host = try browser_mod.BrowserHost.start(allocator, self.config);
                 self.server = try devtools.Server.start(allocator, .{ .default_host = self.host });
@@ -49,7 +50,7 @@ pub const Harness = struct {
     pub fn stop(self: *Harness) void {
         self.mcp_server.destroy();
         self.server.stop();
-        switch (self.way) {
+        switch (self.way.?) {
             .threads => self.host.stop(),
             .processes => self.profile.release(),
         }

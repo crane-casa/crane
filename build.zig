@@ -391,6 +391,11 @@ const TestLaunch = struct {
     /// a test that reads an answer after a fixed time fails with it every time
     /// (GitHub #1447).
     held_loop: ?u32,
+    /// -Dpage-processes: the page-processes variant - the remote end's tests
+    /// have a process for each page, those whose fixture can and that look
+    /// into no Browser of their own (tests/devtools/page_ways.zig; GitHub
+    /// #691).
+    page_processes: bool,
     /// -Dstrip-tests: every test executable `addSuiteRun` runs is built
     /// without debug information, but for the few whose root another program
     /// imports and the few that read their own (stripTests). Two thirds of such
@@ -670,6 +675,7 @@ fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
         }
     }
     const held_loop = addHeldLoop(b, run, launch, test_exe);
+    if (launch.page_processes) run.addArg("--child-env=CRANE_TEST_PAGE_PROCESSES=1");
     addGroupArgs(b, run, launch, groups, many_browsers, true);
     // A variant's TEMPORARY report-only row: every verdict printed and
     // recorded, the step passes (`VariantMode`).
@@ -700,12 +706,13 @@ fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
     // Relative to the repository root, where tests open their fixtures. A
     // variant's results, and a filtered run's, beside the suite's own, never
     // over them:
-    // tmp/test-launch/<name>[.tsan][.many-browsers][.held-loop][.filtered].jsonl
+    // tmp/test-launch/<name>[.tsan][.many-browsers][.held-loop][.page-processes][.filtered].jsonl
     // (the timings stay the plain full run's).
-    const variant = b.fmt("{s}{s}{s}{s}", .{
+    const variant = b.fmt("{s}{s}{s}{s}{s}", .{
         if (launch.sanitize_thread) ".tsan" else "",
         if (many_browsers) ".many-browsers" else "",
         if (held_loop) ".held-loop" else "",
+        if (launch.page_processes) ".page-processes" else "",
         if (launch.filters.len != 0) ".filtered" else "",
     });
     run.addArg(b.fmt("--out=tmp/test-launch/{s}{s}.jsonl", .{ name, variant }));
@@ -4250,6 +4257,7 @@ pub fn build(b: *std.Build) void {
         const strip_tests = b.option(bool, "strip-tests", "Build every test executable without debug information: a third of the size and less memory to compile; a failure's trace has no line numbers: build its file alone with them, -Dtest-file=<file> -Dstrip-tests=false (not with -Dsanitize-thread; default: true for a Debug build of every target but x86-64 with ELF files, where the compiler has a back end of its own; else false)") orelse (debug_through_llvm and !sanitize_thread_option);
         const many_browsers = b.option(bool, "many-browsers", "The many-Browsers variant: every test runs beside a second, busy Browser on another thread of its process (suites that link the engine)") orelse false;
         const held_loop = b.option(u32, "held-loop", "The held-loop variant: each call that turns a Browser's event loop loses its own time before its first turn, this many milliseconds at most, as on a machine that has none to spare (500 finds every test that reads an answer after a fixed time; suites with a Browser)");
+        const page_processes = b.option(bool, "page-processes", "The page-processes variant: the remote end's tests have a process for each page, those that look into no Browser of their own") orelse false;
         const test_log_level = b.option(std.log.Level, "test-log-level", "The test executables' log level: compiled and printed while a test runs (default: compiled at info, printed at warn; debug for a local diagnosis)");
         // The CRANE_POISON_FREES switch the launcher reads for libc's
         // scribbling in every test child (child.zig, `malloc_scribble`), as
@@ -4468,6 +4476,7 @@ pub fn build(b: *std.Build) void {
             .symbolizer = symbolizer,
             .many_browsers = many_browsers,
             .held_loop = held_loop,
+            .page_processes = page_processes,
             .strip_tests = strip_tests,
             .log_level = test_log_level,
             .engine = &engine,
@@ -5213,11 +5222,7 @@ pub fn build(b: *std.Build) void {
         if (spec_filter == null or std.mem.eql(u8, spec_filter.?, "all") or std.mem.eql(u8, spec_filter.?, "devtools")) {
             const devtools_tests = addModuleTestWithEngine(b, testing_graph.devtools, target, tests_engine_link);
             test_step.dependOn(&addSuiteRun(b, launch, devtools_tests, "src-devtools", null).step);
-            // In which way the tests' browsers have their pages, where the fixture can have both (tests/devtools/page_ways.zig).
-            const page_ways_options = b.addOptions();
-            page_ways_options.addOption(bool, "processes", b.option(bool, "page-processes", "Run the remote end's tests with a process for each page, those that look into no Browser of their own (GitHub #691)") orelse false);
             const devtools_imports = [_]std.Build.Module.Import{
-                .{ .name = "page_ways_options", .module = page_ways_options.createModule() },
                 .{ .name = "devtools", .module = testing_graph.devtools },
                 .{ .name = "browser", .module = testing_graph.browser },
                 .{ .name = "engine", .module = testing_graph.engine },

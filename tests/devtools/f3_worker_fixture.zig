@@ -57,7 +57,7 @@ pub const Fixture = struct {
     /// the server does not own: the console's); a client on the browser
     /// target that discovers targets and has a flat session on the page.
     pub fn open(allocator: std.mem.Allocator, options: Options) !Fixture {
-        if (page_ways.of_fixtures == .processes) return openInProcesses(allocator, options);
+        if (page_ways.ofFixtures() == .processes) return openInProcesses(allocator, options);
         const site = try site_mod.Site.start(allocator);
         errdefer site.stop();
         const host = try BrowserHost.start(allocator, .{ .platform = .{ .virtual_clock = options.virtual_clock }, .js_memory_limit = options.js_memory_limit });

@@ -210,7 +210,7 @@ pub const Fixture = struct {
     pub fn start(allocator: Allocator) !*Fixture {
         const self = try allocator.create(Fixture);
         errdefer allocator.destroy(self);
-        const own_processes = page_ways.of_fixtures == .processes;
+        const own_processes = page_ways.ofFixtures() == .processes;
         const host: ?*BrowserHost = if (own_processes) null else try .start(allocator, .{});
         errdefer if (host) |h| h.stop();
         const profile: ?*browser_mod.Profile = if (own_processes) try .create(allocator, .{}) else null;

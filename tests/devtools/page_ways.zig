@@ -9,9 +9,11 @@ pub const Way = enum {
     processes,
 };
 
-/// The way of the fixtures that can have both: with `-Dspec=devtools -Dpage-processes`, in processes. A test that asks its own
-/// Browser something is skipped there (`inside`).
-pub const of_fixtures: Way = if (@import("page_ways_options").processes and platform.capabilities.page_processes != .unsupported) .processes else .threads;
+/// The way of the fixtures that can have both, where their test names none: in processes with -Dpage-processes (tests/AGENTS.md
+/// "The variants"). A test that asks its own Browser something is skipped there (`inside`).
+pub fn ofFixtures() Way {
+    return if (@import("root").pages_have_processes and platform.capabilities.page_processes != .unsupported) .processes else .threads;
+}
 
 /// The Browser that the pages are in, for a test that looks into it.
 pub fn inside(comptime Host: type, host: ?*Host) error{SkipZigTest}!*Host {

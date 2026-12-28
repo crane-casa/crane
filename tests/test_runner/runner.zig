@@ -40,6 +40,11 @@
 //! has none to spare. The runner keeps the number (`held_loop_ms`), and the
 //! Browser of a test build asks for it (GitHub #1447).
 //!
+//! The page-processes variant (CRANE_TEST_PAGE_PROCESSES=1; build.zig
+//! -Dpage-processes): the remote end's tests have a process for each page
+//! (`pages_have_processes`, which tests/devtools/page_ways.zig asks for; GitHub
+//! #691).
+//!
 //! Not a test file: build.zig copies this directory beside the suite's
 //! generated `suite.zig` and points the executable's `test_runner` here.
 
@@ -239,6 +244,7 @@ pub fn main(init: std.process.Init.Minimal) void {
     state.configure(init.environ);
     configureNeighbour(init.environ);
     configureHeldLoop(init.environ);
+    pages_have_processes = init.environ.getPosix("CRANE_TEST_PAGE_PROCESSES") != null;
 
     if (listen) {
         return mainServer(init) catch |err| panic("internal test runner failure: {t}", .{err});
@@ -246,6 +252,9 @@ pub fn main(init: std.process.Init.Minimal) void {
         return mainTerminal(init);
     }
 }
+
+/// The page-processes variant (the file comment says what it is).
+pub var pages_have_processes = false;
 
 /// In a page's process: the name of the socket where the test waits that may look into it (page_look.zig).
 var looked_into_by: ?[]const u8 = null;
