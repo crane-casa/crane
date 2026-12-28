@@ -36,6 +36,8 @@ pub const Source = @import("pictures.zig").Source;
 pub const Layer = sheets.How;
 pub const Pixel = pixels.Pixel;
 pub const Player = @import("list.zig").Player;
+/// Lists for the tests of who draws them.
+pub const random_lists = @import("random_lists.zig");
 
 /// Which part of a list, and how large.
 pub const Area = struct {

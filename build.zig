@@ -3563,10 +3563,11 @@ const picture_parts = [_]struct { name: []const u8, root: []const u8, imports: [
     .{ .name = "glyphs", .root = "src/picture/glyphs/root.zig", .imports = &.{"display_list"} },
     .{ .name = "plain", .root = "src/picture/plain/root.zig", .imports = &.{ "sorting", "display_list", "glyphs" } },
     .{ .name = "raster", .root = "src/picture/raster/root.zig", .imports = &.{ "sorting", "display_list", "glyphs", "plain" } },
+    .{ .name = "pdf", .root = "src/picture/pdf/root.zig", .imports = &.{ "sorting", "display_list", "glyphs", "plain", "raster" } },
     .{ .name = "png_writer", .root = "src/platform/kit/image_encoding/png.zig", .imports = &.{"sorting"} },
     .{ .name = "font_advances", .root = "src/platform/kit/html_layout/font_advances.zig" },
     .{ .name = "built_in_faces", .root = "tools/fonts/make_built_in_faces.zig", .imports = &.{ "glyphs", "font_advances" } },
-    .{ .name = "picture_judge", .root = "tools/picture_judge/main.zig", .imports = &.{ "display_list", "plain", "png_writer" } },
+    .{ .name = "picture_judge", .root = "tools/picture_judge/main.zig", .imports = &.{ "display_list", "plain", "raster", "pdf", "png_writer" } },
 };
 
 fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, invariant: *std.Build.Module, box_picture: *std.Build.Module) void {
