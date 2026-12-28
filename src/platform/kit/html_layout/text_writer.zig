@@ -325,7 +325,7 @@ pub const Writer = struct {
                 if (middle) |own| own.turn(&all.items[all.items.len - 1]);
                 continue;
             }
-            const may_be_emoji = if (first.character < 0x80) i < row.len and emoji.isKey(first.character) and (row[i].character > 0x80 or !isBeside(first, &row[i])) else emoji.isPicture(first.character) or emoji.isRegion(first.character);
+            const may_be_emoji = if (first.character < 0x80) i < row.len and emoji.isKey(first.character) and (row[i].character > 0x80 or !isBeside(first, &row[i])) else emoji.hasTwoLooks(first.character) or emoji.isRegion(first.character);
             if (may_be_emoji) if (try self.emojiAt(first, owner, font)) |found| {
                 const end = first.shown.ptr + found.length;
                 while (i < row.len and @intFromPtr(row[i].shown.ptr) > @intFromPtr(first.shown.ptr) and @intFromPtr(row[i].shown.ptr) < @intFromPtr(end)) i += 1;
@@ -411,7 +411,8 @@ pub const Writer = struct {
             if (!sequence.takes(first.character, text_metrics.decoded(whole, &next))) break;
             end = next;
         }
-        const all: []const u21 = if (sequence.count == 0) &.{first.character} else sequence.slice();
+        var room: [3]u21 = undefined;
+        const all = emoji.said(font.face.how.emojis(), if (sequence.count == 0) &.{first.character} else sequence.slice(), &room);
         if (font.face.page) |page| if (all.len == 1) {
             // (As any other letter of a font of the page's own.)
             if (owner == .page) return null;

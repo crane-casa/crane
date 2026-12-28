@@ -2312,6 +2312,8 @@ pub const LayoutStyle = extern struct {
     /// `font-variant-caps`: which letters are shown as small capitals where a font has none of its own (`LayoutFace.has_small_capitals`), which are its capitals in a smaller size then (CSS Fonts 4
     /// 6.6). `font-synthesis-small-caps: none` says that they stay as they are.
     capitals: Capitals = .as_written,
+    /// `font-variant-emoji`: whether a character that is an emoji and a letter of a text is shown as the one or the other, where the text says nothing of it (UTS #51's variation selectors).
+    emojis: Emojis = .normal,
     /// `font-kerning: none`: nothing stands between two letters of an installed font beside their advances. (Of a font of the page's own its `FontAdvances` say that already.)
     without_kerning: bool = false,
     white_space_collapse: WhiteSpaceCollapse = .collapse,
@@ -2662,6 +2664,8 @@ pub const LayoutStyle = extern struct {
     pub const Overflow = enum(u8) { visible = 0, hidden = 1, clip = 2, scroll = 3, auto = 4 };
     pub const BoxVisibility = enum(u8) { visible = 0, hidden = 1, collapse = 2 };
     pub const Letters = enum(u8) { along_lines = 0, mixed = 1, upright = 2 };
+    /// `normal`: as the font has them. `text`, `emoji`: as if each had U+FE0E behind it, or U+FE0F. `unicode`: the one or the other, whichever Unicode says is its own look (CSS Fonts 4 6.12).
+    pub const Emojis = enum(u8) { normal = 0, text = 1, emoji = 2, unicode = 3 };
     /// `small` are the small letters (`small-caps`, `petite-caps`), `all` those and the capitals (`all-small-caps`, `all-petite-caps`), `large` the capitals alone (`unicase`).
     pub const Capitals = enum(u8) { as_written = 0, small = 1, all = 2, large = 3 };
     pub const TextAlign = enum(u8) { start = 0, end = 1, left = 2, right = 3, center = 4, justify = 5, match_parent = 6 };

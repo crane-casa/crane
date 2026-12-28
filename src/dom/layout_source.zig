@@ -3055,7 +3055,7 @@ pub const layout_longhands = [_]Longhand{
     .text_box_trim,           .text_box_edge,             .tab_size,                  .hyphenate_character,
     .text_autospace,          .white_space_trim,          .wrap_inside,               .zoom,
     .grid_lanes_direction,    .grid_lanes_pack,           .fit_tolerance,             .column_rule_style,
-    .row_rule_style,          .font_synthesis_small_caps,
+    .row_rule_style,          .font_synthesis_small_caps, .font_variant_emoji,
 } ++ longhands_of_own_fonts;
 
 /// What a font of the page's own goes by, beside what every text does (style/layout_fonts.zig).
@@ -3374,6 +3374,8 @@ fn fillFont(computed: Read, out: *LayoutStyle) void {
     };
     const caps = computed.get(.font_variant_caps);
     if (caps == .text and computed.keyword(.font_synthesis_small_caps) != .none) out.capitals = capitalsOf(caps.text.bytes);
+    const emojis = computed.get(.font_variant_emoji);
+    if (emojis == .text) out.emojis = std.meta.stringToEnum(LayoutStyle.Emojis, emojis.text.bytes) orelse .normal;
     out.without_kerning = computed.keyword(.font_kerning) == .none;
     out.letter_spacing = spacingOf(computed.get(.letter_spacing), out.font_size);
     out.word_spacing = spacingOf(computed.get(.word_spacing), out.font_size);
