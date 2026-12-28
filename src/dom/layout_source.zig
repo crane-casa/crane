@@ -2173,7 +2173,7 @@ fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision)
     var sheets: u64 = 0;
     if (engine) |e| {
         sheets = e.sheetsForLayout(document);
-        e.layoutAsks();
+        if (bridge.getNodeBase(document)) |base| e.layoutAsks(base);
         mix = combine(mix, e.styleTreeVersionFrom(version));
     } else {
         // No style engine: no change is narrowed.
@@ -2217,7 +2217,11 @@ fn pulledInputs(context: ?*anyopaque, id: LayoutNode) callconv(.c) u64 {
     const resolved = source.resolveId(id) orelse return 0;
     const engine = style_hooks.engineOf(resolved.node);
     const version = refcount.treeVersion(resolved.node) orelse 0;
-    const inputs = combine(pulledFrom(source, engine, if (engine) |e| e.sheets_version else 0), if (engine) |e| e.styleTreeVersionFrom(version) else version);
+    var inputs = combine(pulledFrom(source, engine, if (engine) |e| e.sheets_version else 0), if (engine) |e| e.styleTreeVersionFrom(version) else version);
+    // (Nor is this: elements that the layout was not told of yet, as no update of the styles came since.)
+    if (engine) |e| if (e.untold() != 0) {
+        inputs = combine(inputs, e.untold());
+    };
     // Not an input of any box: `revision` asks what it moved.
     return if (browser_state.existingNavigablesIn(source.scope)) |navigables| combine(inputs, navigables.animated) else inputs;
 }
