@@ -1250,7 +1250,7 @@ const Walk = struct {
         const before = .{ if (here.column < runner.tallies.items.len) runner.tallies.items[here.column] else Runner.Tally{}, runner.used };
         const floats = runner.floats.items.len;
         const endless = runner.endless;
-        defer runner.endless = endless;
+        errdefer runner.endless = endless;
         if (unit.how == .inside and runner.list.tree.get(self.units[unit.parent].box).style.frames_each_piece) try runner.knowsEnd(unit.parent, here);
         // "Fragmentation does not occur" in what a box clips below its end: what is there is seen nowhere. (So in Chrome 160, Firefox 162 and Safari 27.3.)
         if (unit.how == .inside) {
@@ -1269,6 +1269,8 @@ const Walk = struct {
             }
             if (one.broke) all.breaks(here, here, one.appeal, one.lack);
         }
+        // (The columns that are chosen from now are those around what is clipped, and have an end.)
+        runner.endless = endless;
         if (all.broke and runner.steps < runner.most_steps and (here.y >= height - tiny or runner.isBetter(self.early, .{ .unit = self.i, .appeal = all.appeal }))) {
             if (self.choose(here, height)) |choice| {
                 // (What was in the columns behind this one is not, nor do the floats in it end where they did.)

@@ -9513,3 +9513,17 @@ test "the first line in each column is trimmed, and the last one there, of a con
         },
     });
 }
+
+test "a column ends where it does before a box that clips what is below a float (GitHub #1431)" {
+    // `p` is Chrome 160, and `b` Firefox 162: that has a piece of `o` at the end of the first column too, and `p` as high as the second one. Chrome has `b`
+    // beside the float that it is to be below. Safari 27.3 was not asked.
+    try test_page.expectPieces(&.{
+        .{
+            .what = "in it, and behind it",
+            .page =
+            \\<div t=c style="columns:3;column-gap:0;width:300px;height:100px;column-fill:auto"><div t=p><div t=f style="float:left;width:10px;height:250px"></div><div t=a style="height:100px"></div><div t=o style="overflow-y:clip;height:0"><div t=b style="clear:left;height:5px"></div></div></div></div>
+            ,
+            .browser = "c=0,0,300,100 | p=0,0,100,100 + 100,0,100,0 + 200,0,100,0 | f=0,0,10,100 + 100,0,10,100 + 200,0,10,50 | a=0,0,100,100 | o=100,0,100,0 + 200,0,100,0 | b=200,50,100,5",
+        },
+    });
+}
