@@ -205,6 +205,7 @@ pub fn installHooks() void {
         .start = &startLive,
         .update_owner_document = &updateOwnerDocument,
         .points = &livePoints,
+        .next_in = &nextIn,
         .set_start = &setStartBoundary,
         .set_end = &setEndBoundary,
         .set_start_offset = &setStartOffset,
@@ -2046,6 +2047,39 @@ fn livePoints(instance: *runtime.Instance) ?range_boundaries.LivePoints {
         .end_offset = internal.end_offset,
         .selected = internal.selection != null,
     };
+}
+
+/// dom.range_boundaries: the walk goes on to the next range with an end in one of `nodes`. (Every link on a document's list is a Range's: `joinDocument`.)
+fn nextIn(walk: *document_internals.LiveObjects.Walk, nodes: []const *runtime.Instance) ?*runtime.Instance {
+    return switch (nodes.len) {
+        0 => null,
+        inline 1...range_boundaries.Places.most => |n| nextInOf(n, walk, nodes[0..n]),
+        else => unreachable,
+    };
+}
+
+/// A page can have thousands of ranges that are gone by here: the walk's place is written once, and a range that starts and ends in one node, as nearly all do, is
+/// compared once.
+noinline fn nextInOf(comptime n: usize, walk: *document_internals.LiveObjects.Walk, nodes: *const [n]*runtime.Instance) ?*runtime.Instance {
+    const at = nodes.*;
+    var next = walk.next;
+    while (next) |link| {
+        next = link.next;
+        const internal: *const InternalState = @alignCast(@fieldParentPtr("link", link));
+        const start = internal.startNode();
+        const end = internal.endNode();
+        const is_there = here: {
+            inline for (at) |node| if (start == node) break :here true;
+            if (start != end) inline for (at) |node| if (end == node) break :here true;
+            break :here false;
+        };
+        if (!is_there) continue;
+        walk.next = next;
+        dom.work_counts.add(.live_visits);
+        return link.entry;
+    }
+    walk.next = null;
+    return null;
 }
 
 /// dom.range_boundaries: set the start boundary point (a live-range step).
