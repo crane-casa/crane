@@ -438,7 +438,9 @@ pub const Style = struct {
             return;
         }
         if (eql(u8, name, "text-orientation")) {
-            out.letters = if (eql(u8, value, "sideways")) .along_lines else try keyword(LayoutStyle.Letters, value);
+            // (After `writing-mode`: in the other modes it says nothing.)
+            const is_vertical = out.writing_mode == .vertical_rl or out.writing_mode == .vertical_lr;
+            out.letters = if (!is_vertical or eql(u8, value, "sideways")) .along_lines else try keyword(LayoutStyle.Letters, value);
             return;
         }
         if (eql(u8, name, "text-combine-upright")) {
