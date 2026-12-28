@@ -192,13 +192,14 @@ pub const Inspector = struct {
     pub fn register(self: *Inspector, info: RegisterInfo) Error!c_int {
         if (self.ended) return error.OperationFailed;
         const realm = info.realm;
+        // First: who hears that a realm has its context now may make it known (WindowRealmOptions.engine_made).
+        const engine_ctx = realm.engineContext() orelse return error.OperationFailed;
         if (self.registeredOf(realm)) |known| {
             if (known.group == info.group) return known.id;
             self.forget(known);
         }
         const list = realm_finalizers.listOf(realm);
         if (list) |l| if (l.ended) return error.OperationFailed;
-        const engine_ctx = realm.engine_ctx orelse return error.OperationFailed;
         const context: *ffi.Context = @ptrCast(@alignCast(engine_ctx));
         const registered = try self.allocator.create(Registered);
         errdefer self.allocator.destroy(registered);
@@ -287,6 +288,7 @@ fn unlinkRegistered(registered: *Registered) void {
 /// realm with no wrapper cache (a context a test made by hand, one already
 /// retired), which has no count.
 pub fn mayBeRegistered(realm: Context) bool {
+    if (realm.waitsForEngine()) return false;
     const list = realm_finalizers.listOf(realm) orelse return true;
     const cache = cacheOfList(list);
     if (cache.inspector_registrations == 0) return false;

@@ -3505,7 +3505,7 @@ fn forgetFetch(self: *ClassicScriptFetch) void {
 
 fn fetchAlive(context: *anyopaque) bool {
     const self: *ClassicScriptFetch = @ptrCast(@alignCast(context));
-    return !self.cancel_requested and self.realm.engine_ctx != null;
+    return !self.cancel_requested and self.realm.hasEngine();
 }
 
 /// The element's realm ended with the fetch in flight, and the fetch was
@@ -3636,7 +3636,7 @@ fn runFetchedTask(data: ?*anyopaque) void {
     if (self.cancel_requested) return;
     if (!self.elementIsLive() or !self.documentIsLive()) return;
     // A realm retired by a navigation runs none of its tasks.
-    if (self.realm.engine_ctx == null) return;
+    if (!self.realm.hasEngine()) return;
     engine.runTaskInRealm(self.element.ctx, fetchedSteps, self) catch return;
     ending = .settled;
 }

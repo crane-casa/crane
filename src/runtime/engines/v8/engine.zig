@@ -205,7 +205,7 @@ pub const EnteredRealm = struct {
 /// Enter `realm`: its isolate - recorded on the realm, which a worker realm on
 /// this thread needs, else the current one - then a HandleScope and its context.
 pub fn enterRealm(realm: runtime.Context) EngineError!EnteredRealm {
-    const engine_ctx = realm.engine_ctx orelse return EngineError.OperationFailed;
+    const engine_ctx = realm.engineContext() orelse return EngineError.OperationFailed;
     const context: *ffi.Context = @ptrCast(@alignCast(engine_ctx));
     const current = ffi.v8_Isolate_GetCurrent();
     // The realm's own agent - a worker realm's is never the page's - as the

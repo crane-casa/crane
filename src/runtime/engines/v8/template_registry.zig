@@ -326,6 +326,7 @@ pub fn wrapInstanceAsV8Object(
     // destructor run and its slot returned - at its own realm's end (lane
     // winslot1, E3). conversions.instanceToV8Checked answers null for it.
     if (interface_name.len == "Window".len and std.mem.eql(u8, interface_name, "Window")) {
+        _ = instance.ctx.engineContext();
         const bound_global = @import("dom").window_globals.boundGlobal(instance) orelse return error.WindowHasNoGlobal;
         return @ptrCast(bound_global);
     }
