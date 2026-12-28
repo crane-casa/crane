@@ -2429,6 +2429,8 @@ pub const LayoutStyle = extern struct {
     justify_self: LayoutAlign = .{ .position = .auto },
     flex_grow: f32 = 0,
     flex_shrink: f32 = 1,
+    /// `-webkit-box-flex`: how much it grows and shrinks in a `-webkit-box`, where it does neither if nothing is said.
+    box_flex: f32 = 0,
     order: i32 = 0,
     flex_basis: LayoutLength = .{},
     /// A multi-column container (CSS Multi-column Layout 1 3): how many columns it has at the most, and how wide each is at the least, in px. 0 and not a

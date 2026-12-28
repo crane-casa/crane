@@ -759,14 +759,15 @@ const Flex = struct {
     fn describe(self: *const Flex, index: Index) Item {
         const box = self.ctx.tree.get(index);
         const style = box.style;
+        const container = self.ctx.tree.get(self.index).style;
         const basis = self.width orelse 0;
         const pad = style_mod.paddings(style, basis);
         const border = box.border();
         var item: Item = .{
             .box = index,
             .order = style.order,
-            .grow = style.flex_grow,
-            .shrink = style.flex_shrink,
+            .grow = if (container.is_webkit_box) style.box_flex else style.flex_grow,
+            .shrink = if (container.is_webkit_box) style.box_flex else style.flex_shrink,
             .margin = undefined,
             .auto = undefined,
             .frame_width = pad[left] + pad[right] + border[left] + border[right],

@@ -287,6 +287,8 @@ fn keyOf(box: *const Box, width: f64, text: *const Text) u64 {
 /// as high as its baseline is made of (replaced.zig).
 fn styleOf(box: *const Box) platform.LayoutStyle {
     var style = box_tree.anonymousStyle(box.style);
+    // (`dir=auto` has each paragraph of a text area run as its own first letter says, HTML 15.3.6.)
+    if (box.style.unicode_bidi == .plaintext) style.unicode_bidi = .plaintext;
     if (box.replaced == .text_input) {
         style.white_space_collapse = .preserve;
         style.text_wrap_mode = .nowrap;

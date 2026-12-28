@@ -413,6 +413,7 @@ pub const Painter = struct {
     fn one(self: *Painter, index: Index) Error!void {
         const box = self.tree.get(index);
         if (self.tree.isSuppressed(index)) return;
+        if (box.style.top_layer and box.replaced != .no and box.kind != .text) try self.backdropBehind(index);
         // (What is not seen itself may have something in it that is, which is another box.)
         const is_group = box.kind != .text and box.style.stacks;
         if (box.style.visibility != .visible and !is_group) return;
@@ -453,6 +454,22 @@ pub const Painter = struct {
         if (box.part() == .column or box.part() == .column_group) return;
         const nowhere: Rect = .{};
         if (try self.ask(index, .has_outline, nowhere, .{ .whole = nowhere }) != 0) try self.outlines.append(self.scratch(), .{ .box = index, .layer = self.layerAround(index) });
+    }
+
+    /// The ::backdrop of replaced box `index` in the top layer, which has no boxes in it as others have (`img[popover]`, a video in fullscreen).
+    ///
+    /// APPROXIMATION: it is as large as the window, whatever the page says of its place, and no pointer meets it.
+    noinline fn backdropBehind(self: *Painter, index: Index) Error!void {
+        for (try self.reader.children(self.tree.get(index).node)) |child| {
+            if (self.reader.kind(child) != .backdrop) continue;
+            var values: platform.LayoutStyle = .{};
+            if (!self.reader.style(child, &values) or values.display.box == .none or values.visibility != .visible) continue;
+            // (It is beside the element, whose own transform and opacity it has no part in.)
+            try self.close(0);
+            const window_: Rect = .{ .width = self.frame.viewport.width, .height = self.frame.viewport.height };
+            const opened = try self.askOf(child, .{ .part = .box, .box = window_, .whole = window_, .viewport = window_ });
+            for (0..opened) |_| try self.to.pop();
+        }
     }
 
     /// The backgrounds of the ::first-line of the blocks whose first line box `index` is on, under all that is on it: it is the first box there that is painted.
@@ -1185,16 +1202,19 @@ pub const Painter = struct {
         // It is seen in the padding box alone.
         const inside: Rect = .{ .x = place.x + border[3], .y = place.y + border[0], .width = place.width - border[1] - border[3], .height = place.height - border[0] - border[2] };
         const asked: control_text.Asked = .{ .doc = self.doc, .allocator = self.doc_allocator, .src = source.*, .index = index };
-        if (control_text.isControl(box)) {
+        const is_field = control_text.isControl(box);
+        var label: platform.ControlLabel = .{};
+        const has_label = if (source.controlLabel) |ask_label| ask_label(source.context, box.node, &label) else false;
+        // (A text area's own text is its hint while it has no other, for how high that is: so the hint is asked for first.)
+        if (is_field and !(has_label and label.hint != null)) {
             var look: platform.TextLook = .{};
             if (source.textLook) |ask_look| if (!ask_look(source.context, box.node, &look)) return;
             if (try asked.shown(self.frame, self.scratch())) |shown| return self.fieldLines(index, inside, &shown, &look);
+            if (has_label and !source.controlLabel.?(source.context, box.node, &label)) return;
         }
-        const ask_label = source.controlLabel orelse return;
-        var label: platform.ControlLabel = .{};
-        if (!ask_label(source.context, box.node, &label)) return;
+        if (!has_label) return;
         const text = try self.scratch().dupe(u8, label.text.slice());
-        if (label.hint) |*values| if (control_text.isControl(box)) return self.fieldLines(index, inside, &try asked.hint(self.frame, self.scratch(), text, values), &label.look);
+        if (label.hint) |*values| if (is_field) return self.fieldLines(index, inside, &try asked.hint(self.frame, self.scratch(), text, values), &label.look);
         const font: text_metrics.Font = .of(box.style);
         const space = self.linesOfControl(index);
         const seen = seenFrom(space, inside);
