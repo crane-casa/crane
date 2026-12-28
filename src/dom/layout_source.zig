@@ -1665,6 +1665,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     const effects: Effects = .of(held.style, resolved.pseudo == .none and isDocumentElement(resolved.node));
     out.holds = effects.holds;
     out.stacks = effects.stacks;
+    out.blends = effects.blends;
     // It is an item as one with a `z-index` of 0, which says nothing of a box that is none.
     if (effects.will_be_layered) out.z_index_auto = false;
     out.transformed = effects.transformed;
@@ -2985,7 +2986,7 @@ pub const transform_longhands = [_]Longhand{ .transform, .translate, .rotate, .s
 
 /// What a layout hears of `effect_longhands`, as flags of LayoutStyle: what they make of an element's box, whatever is laid out. (dom.
 /// containing_block asks the same.)
-pub const Effects = packed struct(u14) {
+pub const Effects = packed struct(u15) {
     holds: platform.LayoutStyle.Holds = .nothing,
     stacks: bool = false,
     transformed: bool = false,
@@ -2994,6 +2995,7 @@ pub const Effects = packed struct(u14) {
     clips: bool = false,
     /// Will have a `z-index`: of the boxes that it applies to only an item of a flex or grid container makes a stacking context by that (CSS Flexbox 1 5.4).
     will_be_layered: bool = false,
+    blends: bool = false,
 
     /// `is_root`: a filter of the document element holds nothing ("except if the element it applies to is a document root element", Filter
     /// Effects 1 5).
@@ -3017,6 +3019,7 @@ pub const Effects = packed struct(u14) {
             .preserves_3d = in_space and !is_one_picture and isKeyword(style_values, .clip, .auto),
             .hides_back = isKeyword(style_values, .backface_visibility, .hidden),
             .clips = clips,
+            .blends = !isKeyword(style_values, .mix_blend_mode, .normal),
         };
         const will = style_values.get(.will_change);
         if (will == .text) {

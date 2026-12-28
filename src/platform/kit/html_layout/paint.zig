@@ -62,6 +62,8 @@ pub const Painter = struct {
     /// (CSS 2 9.2.1.1, E.2). `layer`: what they are in.
     parted: std.ArrayList(Parted) = .empty,
     last_within: std.AutoHashMapUnmanaged(Index, usize) = .empty,
+    /// The stacking contexts with something in them that has a `mix-blend-mode`, by their boxes.
+    isolated: std.AutoHashMapUnmanaged(Index, void) = .empty,
     /// Writes the letters, on the same list.
     text: text_writer.Writer,
     cuts: page_text.Cuts,
@@ -86,6 +88,8 @@ pub const Painter = struct {
             transform,
             /// An opacity, a filter, a clip path.
             group,
+            /// A stacking context with something in it that is mixed with what is under it there, and with nothing beyond (`isolated`).
+            isolation,
             /// Its overflow.
             clip,
         };
@@ -104,6 +108,9 @@ pub const Painter = struct {
         if (self.tree.root == box_tree.none) return;
         const order = try self.byDepth(given);
         const root = self.tree.root;
+        try self.findIsolated(order);
+        // (The background of the canvas is the root element's.)
+        if (self.isolated.contains(root)) try self.open(&.{.{ .kind = .isolation, .box = root }});
         _ = try self.ask(root, .canvas, self.canvas, .{ .whole = try self.placeOf(root) });
         var ends = try self.tableEnds(order);
         try self.lastWithin(order);
@@ -118,6 +125,20 @@ pub const Painter = struct {
         try self.replacedBefore(null);
         try self.outlinesBefore(null);
         try self.close(0);
+    }
+
+    /// Compositing 1 3.2: "Everything in CSS that creates a stacking context must be considered an 'isolated' group", and the page's is one. It is a sheet of its own only where something in it is
+    /// mixed: there it is seen what that is mixed with.
+    fn findIsolated(self: *Painter, order: []const Index) Error!void {
+        const tree = self.tree;
+        if (!tree.any_blends) return;
+        for (order) |index| {
+            const box = tree.get(index);
+            if (box.kind == .text or !box.style.blends or box.style.top_layer) continue;
+            var at = box.parent;
+            while (at != box_tree.none and tree.get(at).parent != box_tree.none and !hit_test.isStackingContext(tree, at)) at = tree.get(at).parent;
+            if (at != box_tree.none) try self.isolated.put(self.scratch(), at, {});
+        }
     }
 
     /// `order` with the boxes of each 3D rendering context from the farthest to the nearest: "the final value of the accumulated transforms of the elements is used to compute a depth", by which the planes
@@ -897,6 +918,9 @@ pub const Painter = struct {
         }
         var out: std.ArrayList(Held) = .empty;
         var loose: std.ArrayList(Held) = .empty;
+        const has_isolated = self.isolated.count() != 0;
+        const outermost = around.getLast();
+        if (has_isolated and tree.get(outermost).parent == box_tree.none and self.isolated.contains(outermost)) try out.append(allocator, .{ .kind = .isolation, .box = outermost });
         while (around.pop()) |outer| {
             const box = tree.get(outer);
             // (A text has the style of its element, which is around it.)
@@ -918,6 +942,7 @@ pub const Painter = struct {
                 }
                 try out.append(allocator, .{ .kind = .group, .box = outer });
             }
+            if (has_isolated and tree.get(outer).parent != box_tree.none and self.isolated.contains(outer)) try out.append(allocator, .{ .kind = .isolation, .box = outer });
             if (outer == index) continue;
             if (std.mem.indexOfScalar(Index, clips.items, outer) != null) try loose.append(allocator, .{ .kind = .clip, .box = outer });
         }
@@ -951,6 +976,7 @@ pub const Painter = struct {
                     const place = try self.placeOf(index);
                     held.opened = try self.ask(index, .group, place, .{ .whole = place });
                 },
+                .isolation => try self.to.add(.layer, .{ .bounds = .of(-1e6, -1e6, 2e6, 2e6) }),
                 .clip => try self.addClip(index),
             }
             try self.held.append(self.scratch(), held);

@@ -1101,6 +1101,8 @@ pub const Tree = struct {
     has_clip_paths: bool = false,
     /// A transformed box was: only then does a read ask where a box is seen.
     any_moved: bool = false,
+    /// Some box was once mixed with what is under it.
+    any_blends: bool = false,
     /// What says where (moved.zig): the document's, for as long as it is laid out.
     moves: ?*moved_mod.Moves = null,
     /// Those there are, in the order that `paint_order` has them.
@@ -1302,6 +1304,7 @@ pub const Tree = struct {
         self.has_top_layer = false;
         self.has_clip_paths = false;
         self.any_moved = false;
+        self.any_blends = false;
         self.containers = 0;
         self.waiting.clearRetainingCapacity();
         self.unsaid.clearRetainingCapacity();
@@ -3416,6 +3419,7 @@ pub const Builder = struct {
         if (style.top_layer) self.tree.has_top_layer = true;
         if (style.clip_path) self.tree.has_clip_paths = true;
         if (style.transformed) self.tree.any_moved = true;
+        if (style.blends) self.tree.any_blends = true;
         if (out_of_flow == .fixed) {
             self.tree.has_fixed = true;
             if (!style.top_layer and self.tree.holderOfFixed(parent) != none) {

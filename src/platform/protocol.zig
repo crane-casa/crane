@@ -2498,6 +2498,8 @@ pub const LayoutStyle = extern struct {
     /// above what is in the flow (CSS 2 Appendix E, step 8). An inline box too. One
     /// that holds what is positioned in it (`holds`, containment) is another.
     stacks: bool = false,
+    /// It is mixed with what is under it in its stacking context, which is a picture of its own by that (Compositing 1 3.1).
+    blends: bool = false,
     /// The box, or what is in it, is somewhere else than the layout has it:
     /// `LayoutSource.transform` says where. A layout does not read more of it: the
     /// matrix is asked for by who asks where the box is.

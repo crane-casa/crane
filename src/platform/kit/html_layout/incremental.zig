@@ -1914,6 +1914,7 @@ const Pass = struct {
         try self.restyleLevel(index, old, new, !moves_only);
         if (old.z_index != new.z_index or old.z_index_auto != new.z_index_auto or old.stacks != new.stacks or old.holds != new.holds or old.order != new.order or old.display.inner != new.display.inner) self.paint_order_stale = true;
         if (new.clip_path) tree.has_clip_paths = true;
+        if (new.blends) tree.any_blends = true;
         try tree.hearColumns(self.allocator, index, new);
         if (columns.asksFor(old)) tree.containers_moved = true;
         if (old.transformed or new.transformed) {
