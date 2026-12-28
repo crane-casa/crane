@@ -835,7 +835,7 @@ fn dispatchFetch(manager: *Manager, started: manager_mod.Started, fetch_dispatch
     worker_host.postServiceTask(manager.allocator, link, handle, .{ .run = FetchTask.run, .drop = FetchTask.drop, .data = task });
 }
 
-/// "If task is discarded, set handleFetchFailed to true": a network error,
+/// "If task is discarded, set handleFetchFailed to true" (`FetchDispatch.fail`),
 /// and the event reported done.
 fn fetchLost(fetch_dispatch: *manager_mod.FetchDispatch, done: fetch_event.FetchDone) void {
     fetch_dispatch.fail();

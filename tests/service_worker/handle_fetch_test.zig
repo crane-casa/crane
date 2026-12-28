@@ -848,3 +848,28 @@ test "Handle Fetch step 13.3.4: a race-network-and-fetch-handler rule's GET is h
     manager.removeEnvironment(fixture.page_environment);
     manager.removeEnvironment(fixture.sw_environment);
 }
+
+test "a fetch whose service worker has gone: the network's if it had not said that it answers, a document's whatever it had said, and none is sent twice that may be sent only once" {
+    const Destination = fetch.internal.Destination;
+    const Answer = std.meta.Tag(fetch.internal.service_worker_fetch.Call.Answer);
+    // respondWith() was not called, was called, or nobody knows, for its process has gone.
+    const network: Answer, const fails: Answer = .{ .fallback, .network_error };
+    for ([_]struct { []const u8, Destination, [3]Answer }{
+        .{ "GET", .document, .{ network, network, network } },
+        .{ "HEAD", .iframe, .{ network, network, network } },
+        .{ "POST", .document, .{ network, fails, fails } },
+        .{ "GET", .empty, .{ network, fails, network } },
+        .{ "GET", .worker, .{ network, fails, network } },
+        .{ "DELETE", .empty, .{ network, fails, fails } },
+    }) |case| {
+        const method, const destination, const expected = case;
+        errdefer std.debug.print("{s} {t}\n", .{ method, destination });
+        const request = try InternalRequest.init(testing.allocator, "https://example.com/data.txt");
+        defer request.deinit();
+        request.destination = destination;
+        try request.setMethod(method);
+        for (expected, [_]manager_mod.RespondWith{ .not_called, .called, .unknown }) |answer, respond_with| {
+            try testing.expectEqual(answer, std.meta.activeTag(manager_mod.answerOfNobody(.of(request), respond_with)));
+        }
+    }
+}

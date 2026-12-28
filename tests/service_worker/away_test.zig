@@ -126,6 +126,7 @@ const Process = struct {
     threads: [2]std.Thread,
     sink: *runtime.TaskSink,
     realm: Realm = .{},
+    has_ended: bool = false,
     /// What its workers were given to do (a home's).
     mutex: std.Io.Mutex = .init,
     fetches: std.ArrayListUnmanaged(Kept) = .empty,
@@ -166,8 +167,10 @@ const Process = struct {
         for (&self.threads, channels) |*thread, channel| thread.* = try .spawn(.{}, ipc.Channel.run, .{channel});
     }
 
-    /// It goes, as one that crashes does.
+    /// It goes, as one that crashes does; once.
     fn end(self: *Process) void {
+        if (self.has_ended) return;
+        self.has_ended = true;
         self.channels[1].close();
         for (self.threads) |thread| thread.join();
         self.relay.destroy();
@@ -558,16 +561,21 @@ test "a request, or an answer, with more headers than a message has room for is 
     try all.browser.expectNoFetch();
 }
 
-test "a home that goes fails the fetches that it was to answer, and a page that goes takes its own back" {
+test "a home that goes leaves the fetches that it was to answer to the network, but one that it may have sent, and a page that goes takes its own back" {
     var all: All = undefined;
     try all.start();
     defer all.stop();
     _ = try controlled(&all.browser, &all.page, &all.home);
     const request = try get("/asked");
     defer request.deinit();
-    // One that has no answer yet, and one with half its body.
+    const posted = try post("/posted", "one");
+    defer posted.deinit();
+    // Two that have no answer yet, and one with half its body.
     const waiting_for = try ask(&all.page, request);
     defer waiting_for.release();
+    (try all.home.nextFetch()).dispatch.destroy();
+    const waiting_too = try ask(&all.page, posted);
+    defer waiting_too.release();
     (try all.home.nextFetch()).dispatch.destroy();
     const half = try ask(&all.page, request);
     defer half.release();
@@ -582,8 +590,22 @@ test "a home that goes fails the fetches that it was to answer, and a page that 
     defer answer.body.?.release();
     all.home.end();
     try testing.expectError(error.NetworkError, answer.body.?.collect(allocator, std.math.maxInt(u32), null));
-    try testing.expect(try answerTo(waiting_for) == .network_error);
+    // (Nobody can say of the second one whether its worker has sent it.)
+    try testing.expectEqual(.fallback, std.meta.activeTag(try answerTo(waiting_for)));
+    try testing.expectEqual(.network_error, std.meta.activeTag(try answerTo(waiting_too)));
     try all.page.expectNoFetch();
+
+    // No process comes for the next two: no worker has had them.
+    const lost = [2]*service_worker_fetch.Call{ try ask(&all.page, request), try ask(&all.page, posted) };
+    defer for (lost) |call| call.release();
+    const asked: give_up.Deadline = .default();
+    while (all.browser.asked.load(.acquire) == 0) try asked.check("a home to be asked for");
+    // (The Manager has both by now, before it hears of that.)
+    try all.page.settle();
+    all.browser.homes.failed(all.browser.asked.swap(0, .acq_rel));
+    for (lost) |call| try testing.expectEqual(.fallback, std.meta.activeTag(try answerTo(call)));
+    try all.page.expectNoFetch();
+    try all.browser.expectNoFetch();
 
     // The next one has a worker in a new home; and the page goes with it under way.
     try all.home.init(&all.browser);

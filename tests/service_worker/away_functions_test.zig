@@ -24,7 +24,7 @@ const browsers = [_][]const u8{
     "adoptScope",       "useProcesses",        "forgetProcesses", "clearStorageKey",     "match",           "registrationsOf",
     "registrationInfo", "registrationCount",   "runningCount",    "environmentKeys",     "controllerOf",    "terminateRunning",
     "decideFetch",      "updateIfStale",       "windowDataLost",  "workerOfEnvironment", "isOfOrigin",      "originOfWorker",
-    "clientSource",     "environmentOfClient", "workerOfOp",      "reservedFacts",       "controllerFacts",
+    "clientSource",     "environmentOfClient", "workerOfOp",      "reservedFacts",       "controllerFacts", "reservedFactsNow",
 };
 
 const functions = names: {

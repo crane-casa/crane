@@ -208,7 +208,8 @@ fn stopServer(server: *devtools.Server, stopped: *std.atomic.Value(bool)) void {
     stopped.store(true, .release);
 }
 
-fn expectStops(comptime transport: enum { socket, pipe, pipe_of_sockets }) !void {
+/// `shut_socket`: a client that says that it has nothing more to say, and keeps its socket (Node's `socket.end()`).
+fn expectStops(comptime transport: enum { socket, shut_socket, pipe, pipe_of_sockets }) !void {
     var gpa: LeakChecked = .init;
     defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
     const allocator = gpa.allocator();
@@ -219,7 +220,7 @@ fn expectStops(comptime transport: enum { socket, pipe, pipe_of_sockets }) !void
     defer host.stop();
     _ = try host.createTab(.{});
     const pipes: ?Pipes = switch (transport) {
-        .socket => null,
+        .socket, .shut_socket => null,
         .pipe => try .open(.pipe),
         .pipe_of_sockets => try .open(.sockets),
     };
@@ -237,6 +238,11 @@ fn expectStops(comptime transport: enum { socket, pipe, pipe_of_sockets }) !void
     var other: Client = try .over(arena, reads, target);
     const making: give_up.Deadline = .default();
     while (!std.mem.eql(u8, "2", other.get("Runtime.evaluate", "{\"expression\":\"String(self.made)\"}", "result.result.value") catch "none")) try making.check("two answers");
+    if (transport == .shut_socket) {
+        try client.socket.transport.socket.shutdown(testing.io, .send);
+        // (Meanwhile the server hears of it.)
+        try testing.expectEqualStrings("2", try other.get("Runtime.evaluate", "{\"expression\":\"String(self.made)\"}", "result.result.value"));
+    }
 
     var stopped: std.atomic.Value(bool) = .init(false);
     const stopping = try std.Thread.spawn(.{}, stopServer, .{ server, &stopped });
@@ -252,6 +258,7 @@ fn expectStops(comptime transport: enum { socket, pipe, pipe_of_sockets }) !void
 
 test "the browser's end does not wait for a client that does not read" {
     try expectStops(.socket);
+    try expectStops(.shut_socket);
     try expectStops(.pipe);
     try expectStops(.pipe_of_sockets);
 }

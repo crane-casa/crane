@@ -142,9 +142,7 @@ test "a process that went before its page began is no crash: another one takes i
     try third.open("/plain");
     const waiting: give_up.Deadline = .default();
     const ready = while (true) {
-        // (Once the devtools thread has answered it has nothing to do, and changes none.)
-        _ = try third.rec.result(try third.rec.send("Browser.getVersion", "{}", ""));
-        if (two.server.ready) |ready| break ready.process.runs;
+        if (try two.find(.ready)) |process| break process;
         if (!waiting.on("a process that waits ready")) return error.NoneReady;
     };
     @import("platform").killPageProcess(ready);

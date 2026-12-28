@@ -108,6 +108,8 @@ pub const ServiceWorkerProcesses = struct {
         message: []u8,
         pieces: std.ArrayListUnmanaged(Piece) = .empty,
         kept: usize = 0,
+        /// What it is, should its worker go without an answer.
+        left: manager_mod.LeftFetch,
         /// Which of the two bodies may still come.
         has_request_body: bool,
         has_answer_body: bool = false,
@@ -179,6 +181,10 @@ pub const ServiceWorkerProcesses = struct {
     }
 
     pub fn remove(self: *ServiceWorkerProcesses, relay: *ServiceWorkerRelay) void {
+        // (Before that of the homes: `answerOfNobody` reads the registry.)
+        const manager = self.manager.?;
+        manager.lock();
+        defer manager.unlock();
         const homes = self.homes.?;
         homes.lock();
         defer homes.unlock();
@@ -187,20 +193,20 @@ pub const ServiceWorkerProcesses = struct {
         // Its workers have ended with it, and the Manager knows before anybody hears of that whose next fetch is for the next run (Registry.workerStopping):
         // each is `ended` as soon as its home is no more.
         for (self.runs.values()) |run| if (homes.homes.get(run.home)) |home| if (home.relay == relay.shared) {
-            self.manager.?.report(.{ .stopping = .{ .worker = run.worker } });
+            manager.report(.{ .stopping = .{ .worker = run.worker } });
         };
-        // Its fetches go; and those that a worker in it was to answer fail.
+        // Its fetches go; and those that a worker in it was to answer have none that does.
         var i = self.fetches.count();
         while (i > 0) {
             i -= 1;
-            const between = self.fetches.values()[i];
+            const between = &self.fetches.values()[i];
             if (between.asker != number and between.home != number) continue;
             const its = self.fetches.keys()[i];
             if (between.asker == number) {
                 if (self.relays.get(between.home)) |home| home.tell(.{ .fetch_cancelled = .{ .asks = false, .number = its } });
             } else if (self.relays.get(between.asker)) |asker| {
                 const name: messages.FetchName = .{ .asks = true, .number = between.asked_as };
-                if (!between.is_answered) asker.tell(.{ .fetch_answer = .{ .number = between.asked_as, .reserved = null, .answer = .network_error } });
+                if (!between.is_answered) self.answerOfNobody(asker, between, .unknown);
                 if (between.has_answer_body) asker.tell(.{ .body = .{ .of = name, .bytes = "", .end = .errored } });
                 if (between.has_request_body) asker.tell(.{ .fetch_cancelled = name });
             }
@@ -276,6 +282,19 @@ pub const ServiceWorkerProcesses = struct {
     // Fetches between two processes
     // ------------------------------------------------------------------
 
+    /// Both locks held: `asker` hears that no service worker answers `between` any more.
+    fn answerOfNobody(self: *ServiceWorkerProcesses, asker: *ServiceWorkerRelay, between: *const Between, respond_with: manager_mod.RespondWith) void {
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        const answer: away_fetch.WireAnswer = switch (manager_mod.answerOfNobody(between.left, respond_with)) {
+            .fallback => .fallback,
+            else => .network_error,
+        };
+        // (The document that the network's answer makes is a client of the registration's all the same.)
+        const facts = if (between.reserved != 0) self.manager.?.reservedFactsNow(arena.allocator(), between.reserved) catch null else null;
+        asker.tell(.{ .fetch_answer = .{ .number = between.asked_as, .reserved = facts, .answer = answer } });
+    }
+
     fn dropFetch(self: *ServiceWorkerProcesses, number: u64) void {
         var gone = self.fetches.fetchSwapRemove(number) orelse return;
         _ = self.asked.swapRemove(.{ .process = gone.value.asker, .number = gone.value.asked_as });
@@ -320,6 +339,7 @@ pub const ServiceWorkerProcesses = struct {
             .asked_as = asked.number,
             .reserved = reserved,
             .message = kept,
+            .left = .of(dispatch.request),
             .has_request_body = new.request.body == .parts or new.request.body == .stream,
         });
         failing.* = .{ .allocator = manager.allocator, .processes = self, .number = number };
@@ -339,6 +359,7 @@ pub const ServiceWorkerProcesses = struct {
         processes: ?*ServiceWorkerProcesses,
         number: u64,
 
+        /// `FetchDispatch.fail`, under the Manager's lock; or `drop`, which has none.
         fn answered(context: *anyopaque, value: Call.Answer) void {
             const self: *Failing = @ptrCast(@alignCast(context));
             fetch.internal.service_worker_fetch.freeAnswer(value);
@@ -349,9 +370,9 @@ pub const ServiceWorkerProcesses = struct {
             homes.lock();
             defer homes.unlock();
             _ = processes.failing.swapRemove(number);
-            const between = processes.fetches.get(number) orelse return;
+            const between = processes.fetches.getPtr(number) orelse return;
             if (processes.relays.get(between.asker)) |asker| {
-                asker.tell(.{ .fetch_answer = .{ .number = between.asked_as, .reserved = null, .answer = .network_error } });
+                if (value == .fallback) processes.answerOfNobody(asker, between, .not_called) else asker.tell(.{ .fetch_answer = .{ .number = between.asked_as, .reserved = null, .answer = .network_error } });
                 if (between.has_request_body) asker.tell(.{ .fetch_cancelled = .{ .asks = true, .number = between.asked_as } });
             }
             processes.dropFetch(number);

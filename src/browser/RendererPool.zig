@@ -76,9 +76,9 @@ pub fn limitOf(requested: ?u32) u32 {
 /// that it asks for.
 pub const max_processes: u32 = 2048;
 
-/// What a page's process costs beside what its pages cost in any process, in bytes, and a small page with it:
-/// 5.1 MB on Linux and less than 3 as a copy (docs/research/a-process-for-each-page.md, "Memory").
-const page_process_bytes: u64 = if (platform.capabilities.page_process_copies == .unsupported) 6 << 20 else 3 << 20;
+/// What a page's process costs, and a small page in it, in bytes: less than 3 MB on Linux, where it is a copy, and 8.5 on
+/// macOS (docs/research/a-process-for-each-page.md, "What it costs").
+const page_process_bytes: u64 = if (platform.capabilities.page_process_copies == .unsupported) 9 << 20 else 3 << 20;
 
 /// `limitOf` where each renderer is a process of its own (GitHub #691), and all contexts' together: a page that
 /// shares its process is lost with it, waits for it, and leaves its memory there when it closes. So each has one,
