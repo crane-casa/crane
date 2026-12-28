@@ -471,6 +471,14 @@ pub const VTable = struct {
     /// anchor, and the walk for a node that holds nodes.
     trace_held_nodes: ?*const fn (*Instance, *@import("engine").Tracer) void = null,
 
+    /// The object an instance of this type goes with (`lifetime.rootOf`), for a
+    /// type some of whose instances are a part of another object: a stream's
+    /// controller, the reader a pipe took for itself. Null - the default - for a
+    /// type whose instances are nobody's part. `buildVTable` fills it at comptime
+    /// from a `pub fn rootOf(instance)` on an InternalState
+    /// (`lifetime.rootFinderOf`).
+    root_of: ?*const fn (*Instance) *Instance = null,
+
     /// How many of its traced edges a wrapper of this type has a place for
     /// (engine.TracedSlot.field, `lifetime.tracedFieldsOf`).
     traced_fields: u8 = 0,

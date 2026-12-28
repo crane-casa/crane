@@ -91,6 +91,8 @@ pub fn buildVTable(comptime delegates_ptr: anytype, comptime name: []const u8, c
         .counted = @import("lifetime.zig").countedOf(State),
         // The nodes it holds for script, traced (the wrapper redesign's P6).
         .trace_held_nodes = @import("lifetime.zig").heldNodesOf(State),
+        // The object that one of its instances is a part of.
+        .root_of = @import("lifetime.zig").rootFinderOf(State),
         // The places its wrappers have for its traced edges.
         .traced_fields = comptime @import("lifetime.zig").tracedFieldsOf(State),
         // Its DOM steps by kind (dom.node_steps; lane ins653).
