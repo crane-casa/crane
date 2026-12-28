@@ -261,11 +261,13 @@ const RendererProcess = struct {
         const side = try BrowserSide.create(self.allocator, host, start.token, start.context_id, .{ .context = self, .post = postEvent });
         side.own_token = start.own_token;
         self.side = side;
-        // The names that it gives to its workers' targets are its own.
+        // Its workers' targets are named by a half that no page's has: a tab's number is one of the first, and theirs are counted from 1.
         self.fetches = try .create(self.allocator, start.own_token);
         // The browser's session holds the requests of pages in several processes.
         self.fetches.?.next_job.store(start.first_id, .monotonic);
         self.door = try .create(self.allocator, .{ .context = self, .post = postWorkerEvent }, start.token, self.fetches.?);
+        // Its workers' numbers too, which their requests are named by.
+        self.door.?.next_id = start.first_id;
         side.worker_door = self.door.?.retain();
         try host.openWorkerDoor(self.door.?.htmlDoor());
         try browser_side.InstallTask.post(side);

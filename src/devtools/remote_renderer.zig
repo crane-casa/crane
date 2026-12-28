@@ -1061,7 +1061,7 @@ pub const RemoteRenderer = struct {
     fn workerCreated(self: *RemoteRenderer, w: anytype) ipc.wire.Error!void {
         // Its target has a name of this process's (BrowserFetch.freshToken), and none that is another's.
         const target_id = ids.Token.parse(&w.target_id) orelse return error.Malformed;
-        if (target_id.high() != self.token) return error.Malformed;
+        if (target_id.high() != self.token or !self.gave(w.worker)) return error.Malformed;
         // Its context is going.
         const door = self.side.worker_door orelse return;
         {
