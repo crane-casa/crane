@@ -1391,7 +1391,9 @@ fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_buil
         if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing or makers.contains(step)) continue;
         const program = step.cast(std.Build.Step.Compile) orelse continue;
         if (program.kind != .exe and program.kind != .@"test" and !(program.kind == .lib and program.linkage == .static)) continue;
-        if (isDebugThroughLlvm(graph, engine, program)) programs.append(b.allocator, program) catch @panic("OOM");
+        // With a compiler that stays the small test programs are made so too: LLVM took most of the time
+        // that one of them needs.
+        if (isDebugThroughLlvm(graph, engine, program) or (stay and program.kind == .@"test" and isDebugOfLlvm(graph, program))) programs.append(b.allocator, program) catch @panic("OOM");
     }
     // The most that was seen on any system in December 2026, and a fifth more: of the analysis,
     // of LLVM on the largest of four parts, and on that of 64. The build says so when a step took
@@ -1421,10 +1423,15 @@ fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_buil
 /// Whether LLVM makes the code of `program`, a Debug one with the whole browser in it.
 fn isDebugThroughLlvm(graph: *ModuleGraph, engine: *const engine_build.Engine, program: *std.Build.Step.Compile) bool {
     const root = program.root_module;
+    return isDebugOfLlvm(graph, program) and engine.isLinkedInto(root) and graph.moduleAt(root, "src/dom/root.zig") != null;
+}
+
+/// The same of any Debug program.
+fn isDebugOfLlvm(graph: *ModuleGraph, program: *std.Build.Step.Compile) bool {
+    const root = program.root_module;
     return program.generated_bin != .none and program.expect_errors == null and
         (root.optimize orelse .debug) == .debug and
-        (threadCheckedModule(graph, root) != null or program_in_parts.byLlvm(program)) and
-        engine.isLinkedInto(root) and graph.moduleAt(root, "src/dom/root.zig") != null;
+        (threadCheckedModule(graph, root) != null or program_in_parts.byLlvm(program));
 }
 
 /// Fails `check` with the names of the Debug programs and libraries that LLVM still makes in
