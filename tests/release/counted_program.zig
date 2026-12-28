@@ -29,6 +29,10 @@ pub fn main(init: std.process.Init) !u8 {
     // A length that the optimizer cannot know.
     var len: usize = numbers.len;
     std.mem.doNotOptimizeAway(&len);
+    // A division that the compiler brings a function for (compiler_rt's __udivti3).
+    var wide: u128 = numbers.len;
+    std.mem.doNotOptimizeAway(&wide);
+    if (wide / len != 1) return 2;
     if (args.len == 2 and std.mem.eql(u8, args[1], "library")) {
         try std.Io.File.stdout().writeStreamingAll(init.io, try std.fmt.bufPrint(&line, "{d} {d}\n", .{ counted_library(&numbers, @intCast(len)), step(len, &numbers[len - 1], 1) }));
         return 0;

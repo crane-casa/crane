@@ -64,9 +64,6 @@ const name_field: c_int = @intFromBool(@import("v8").young_objects.enabled);
 const Fields = struct {
     owner: []const u8,
     children: []const ?[]const u8,
-    /// It keeps a value beside its edges - a BYOB request its view - which is
-    /// a private property: its wrapper is off its template's map for that.
-    keeps_value: bool = false,
 };
 
 test "a stream's edges are fields of its wrapper, which stays as its template made it" {
@@ -94,13 +91,14 @@ test "a stream's edges are fields of its wrapper, which stays as its template ma
     const expected = [_]Fields{
         .{ .owner = "rs", .children = &.{ "rc", "reader" } },
         .{ .owner = "rc", .children = &.{ "rs", null } },
-        .{ .owner = "reader", .children = &.{"rs"} },
+        // (The second one of a reader's and a writer's is a pipe's, to each other.)
+        .{ .owner = "reader", .children = &.{ "rs", null } },
         .{ .owner = "bytes", .children = &.{ "bc", "byob" } },
         .{ .owner = "bc", .children = &.{ "bytes", null, "request" } },
-        .{ .owner = "byob", .children = &.{"bytes"} },
-        .{ .owner = "request", .children = &.{"bc"}, .keeps_value = true },
+        .{ .owner = "byob", .children = &.{ "bytes", null } },
+        .{ .owner = "request", .children = &.{"bc"} },
         .{ .owner = "ws", .children = &.{ "wc", "writer" } },
-        .{ .owner = "writer", .children = &.{"ws"} },
+        .{ .owner = "writer", .children = &.{ "ws", null } },
         .{ .owner = "ts", .children = &.{ "tc", "ts.readable", "ts.writable" } },
         .{ .owner = "tc", .children = &.{"ts"} },
     };
@@ -112,7 +110,7 @@ test "a stream's edges are fields of its wrapper, which stays as its template ma
         // one's too: the record says which it is. One that has no anchor yet is
         // held by a weak handle whatever its wrapper is like.
         const cell: *Cell = @ptrCast(@alignCast(wrapper));
-        if (count == @as(c_int, @intCast(object.children.len)) + name_field and (cell.bits.named or cell.bits.weak_handle == object.keeps_value)) continue;
+        if (count == @as(c_int, @intCast(object.children.len)) + name_field and (cell.bits.named or !cell.bits.weak_handle)) continue;
         wrong = true;
         std.debug.print("{s}: {d} fields (expected {d}), held by {s}\n", .{ object.owner, count, object.children.len + @as(usize, @intCast(name_field)), if (cell.bits.weak_handle) "a weak handle" else "a traced reference" });
     }

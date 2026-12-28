@@ -139,7 +139,7 @@ pub const BlobURLChannel = struct {
             errdefer allocator.free(storage_key);
             const whole = try bytes.toOwnedSlice(allocator);
             errdefer allocator.free(whole);
-            return .{ .blob = try .initTaking(allocator, whole, its.mime_type), .storage_key = storage_key, .origin_nonce = its.key.origin_nonce };
+            return .{ .blob = try .initTakingWithType(allocator, whole, its.mime_type), .storage_key = storage_key, .origin_nonce = its.key.origin_nonce };
         }
     }
 

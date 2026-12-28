@@ -38,7 +38,7 @@ const Part = blob_internals.Part;
 /// Per spec, if contentType is null, the new blob's type is empty (not inherited).
 pub fn sliceBlob(
     allocator: std.mem.Allocator,
-    blob: *const BlobData,
+    blob: *BlobData,
     start: ?i64,
     end: ?i64,
     content_type: ?[]const u8,
@@ -110,10 +110,10 @@ pub fn sliceBlob(
     }
 
     switch (blob.storage) {
-        .memory => |mem| {
+        .memory => {
             const rs: usize = @intCast(relative_start);
             const sp: usize = @intCast(span);
-            return BlobData.init(allocator, mem.bytes[rs..][0..sp], relative_content_type);
+            return BlobData.initPart(allocator, blob, rs, sp, relative_content_type);
         },
         .parts => |parts| {
             var new_parts: std.ArrayListUnmanaged(Part) = .empty;
@@ -170,7 +170,7 @@ pub fn sliceBlob(
             if (!has_file) {
                 const total: usize = @intCast(span);
                 const flat = try allocator.alloc(u8, total);
-                defer allocator.free(flat);
+                errdefer allocator.free(flat);
                 var cursor: usize = 0;
                 for (new_parts.items) |part| {
                     const b = part.bytes;
@@ -178,8 +178,9 @@ pub fn sliceBlob(
                     cursor += b.len;
                     if (b.len > 0) allocator.free(@constCast(b));
                 }
-                new_parts.deinit(allocator);
-                return BlobData.init(allocator, flat, relative_content_type);
+                // (They have been given back: nothing of them is left to a failure.)
+                new_parts.clearAndFree(allocator);
+                return BlobData.initTaking(allocator, flat, relative_content_type);
             }
 
             const owned = try new_parts.toOwnedSlice(allocator);

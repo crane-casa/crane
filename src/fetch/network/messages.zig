@@ -327,7 +327,7 @@ pub const Head = struct {
     pretransfer_time_ms: f64,
     redirect_time_ms: u64,
     connection_reused: bool,
-    connection_id: i64,
+    connection_id: i32,
     head_size: u32,
     certificate: ?backend.Certificate,
     queue_wait_ms: f64,
