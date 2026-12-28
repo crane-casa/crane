@@ -125,6 +125,15 @@ fn ticksOf(scratch: Allocator, element: *Instance, least: f64, most: f64) Error!
     return ticks.items;
 }
 
+/// What a recording with `controls` is started with (HTML 4.8.11.13), while it stands still.
+pub fn player(it: *const box_picture.Asked, element: *Instance) Error!void {
+    const data = element_data.of(element) orelse return;
+    const is_video = data.name.is(.html, "video");
+    if (!is_video and !data.name.is(.html, "audio") or a11y.attribute(element, "controls") == null) return;
+    if (is_video and !(interfaces.HTMLMediaElement.get_paused(element) catch true)) return;
+    try controls.player(it, is_video);
+}
+
 fn isListBox(element: *Instance) bool {
     const data = element_data.of(element) orelse return false;
     return @import("selector_matching.zig").selectKindOf(data) == .list_box;

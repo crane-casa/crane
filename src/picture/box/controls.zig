@@ -192,6 +192,36 @@ pub fn slider(asked: *const Asked, given: f64, ticks: []const f64, state: State)
     try shapes.fill(asked.to, .{ .rect = way.part(area, along, (wide - thumb) / 2, thumb, thumb), .radii = @splat(.{ .x = thumb / 2, .y = thumb / 2 }) }, .of(palette.accent));
 }
 
+/// What a recording is started with: a bar with a sign and a line for how far it is, or over a video the sign alone, in its middle. (Each browser has its own; the bar is about Chrome's, the sign in the
+/// middle Firefox's and Safari's.)
+pub fn player(asked: *const Asked, is_video: bool) Error!void {
+    const area = (try shapes.Shapes.of(asked)).content.rect;
+    const small = @min(area.width, area.height);
+    if (small < 12) return;
+    const to = asked.to;
+    const is_dark = asked.style.flags.used_color_scheme == .dark;
+    var middle: dl.Point = .{ .x = area.x + area.width / 2, .y = area.y + area.height / 2 };
+    const half = if (is_video) @min(30, small / 3) else small / 2;
+    const sign: dl.Color = if (is_video or is_dark) .white else .hex(0x5F6368);
+    if (is_video) {
+        try shapes.fill(to, .{ .rect = .of(middle.x - half, middle.y - half, 2 * half, 2 * half), .radii = @splat(.{ .x = half, .y = half }) }, .of(dl.Color.black.withAlpha(0.55)));
+    } else {
+        try shapes.fill(to, .{ .rect = area, .radii = @splat(.{ .x = half, .y = half }) }, .of(.hex(if (is_dark) 0x3C4043 else 0xF1F3F4)));
+        const line = @max(2, @round(small / 14));
+        const from = area.x + 2 * half;
+        const long = area.width - 3 * half;
+        if (long > 0) try shapes.fill(to, .{ .rect = .of(from, middle.y - line / 2, long, line), .radii = @splat(.{ .x = line / 2, .y = line / 2 }) }, .of(.hex(if (is_dark) 0x8A8D91 else 0xBDC1C6)));
+        middle.x = area.x + half;
+    }
+    const s = half * 0.42;
+    try to.beginPath();
+    try to.moveTo(middle.x - 0.7 * s, middle.y - s);
+    try to.lineTo(middle.x + s, middle.y);
+    try to.lineTo(middle.x - 0.7 * s, middle.y + s);
+    try to.close();
+    try to.add(.fill_path, .{ .path = try to.endPath(), .paint = .of(sign) });
+}
+
 /// How far something has come: 0 to 1, or null where nobody knows.
 pub fn progress(asked: *const Asked, given: ?f64) Error!void {
     if (!asked.is_native) return plainBar(asked, given, 1, .hex(0x808080), .hex(0x008000));

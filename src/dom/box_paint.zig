@@ -579,6 +579,7 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
         },
         .contents => if (control) |kind| try control_paint.contents(&it, asked.node, kind) else {
             try contents(asked, style);
+            if (asked.pseudo == null) try control_paint.player(&it, asked.node);
             if (asked.pseudo == null) try highlighted(asked);
         },
         .marker => try besideItem(asked, &it),
