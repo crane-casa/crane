@@ -82,11 +82,17 @@ pub const Stream = struct {
         self.transform_promise.deinit();
     }
 
-    /// runtime.VTable.ends_plainly: nothing waits for a promise of its algorithms. (An edge is its wrapper's, and goes with that.)
+    /// runtime.VTable.ends_plainly: no promise of its algorithms keeps a reason or another promise. (An edge is its wrapper's, and goes with that.)
     pub fn endsPlainly(state: anytype) bool {
         comptime runtime.endKnowsFields(Stream, &.{ "allocator", "backpressure", "controller", "readable", "writable", "backpressure_change_promise", "start_promise", "write_promise", "write_wait", "transform_promise", "detached" });
         const self: *const Stream = &state._embedded;
-        return self.backpressure_change_promise.holdsNothing() and self.start_promise.holdsNothing() and self.write_promise.holdsNothing() and self.transform_promise.holdsNothing();
+        return self.backpressure_change_promise.result == null and self.start_promise.result == null and self.write_promise.result == null and self.transform_promise.result == null;
+    }
+
+    /// The room of the steps that wait for one: a stream that has ended mostly has those of its readable side's last pull, which nothing will let run.
+    pub fn letGo(state: anytype) void {
+        const self: *Stream = &state._embedded;
+        self.deinit();
     }
 };
 

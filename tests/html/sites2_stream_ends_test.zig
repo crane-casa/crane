@@ -1,5 +1,6 @@
 //! A stream that has ended, its controller, its reader and its writer hold nothing: they end with nothing run for them, as other small objects do
-//! (runtime.VTable.ends_plainly; node650_plain_ends_test.zig). `body.pipeThrough(new TextDecoderStream())`, read to its end, is thirteen objects.
+//! (runtime.VTable.ends_plainly; node650_plain_ends_test.zig). `body.pipeThrough(new TextDecoderStream())`, read to its end, is thirteen objects, and all of
+//! them but the Response end so.
 //!
 //! A Debug build runs the destruction chain beside every plain end, and stops at one that gives anything back.
 //!
@@ -38,6 +39,7 @@ fn run(fixture: *Fixture, comptime each: []const u8) !i64 {
     return ended;
 }
 
+/// What it is, the statements, and how many objects of it hold nothing when they are done. (A Response with a body does: that goes with it.)
 const Case = struct { []const u8, []const u8, i64 };
 
 test "streams that have ended hold nothing" {
@@ -47,8 +49,8 @@ test "streams that have ended hold nothing" {
     const read = "let t = ''; for (let c; !(c = await r.read()).done;) t += c.value; if (t === 'x') done++;";
     var wrong: usize = 0;
     inline for ([_]Case{
-        .{ "a body through a decoder", "const r = new Response('x').body.pipeThrough(new TextDecoderStream()).getReader(); " ++ read, 13 },
-        .{ "a body", "const r = new Response('x').body.getReader(); let n = 0; for (let c; !(c = await r.read()).done;) n += c.value.length; if (n === 1) done++;", 4 },
+        .{ "a body through a decoder", "const r = new Response('x').body.pipeThrough(new TextDecoderStream()).getReader(); " ++ read, 12 },
+        .{ "a body", "const r = new Response('x').body.getReader(); let n = 0; for (let c; !(c = await r.read()).done;) n += c.value.length; if (n === 1) done++;", 3 },
         .{ "script's own stream", "const r = new ReadableStream({ start(c) { c.enqueue('x'); c.close(); } }).getReader(); " ++ read, 3 },
         .{ "script's own sink", "const s = new WritableStream({ write(c) { if (c === 'x') done++; } }), w = s.getWriter(); w.write('x'); await w.close();", 3 },
         .{ "script's own transform", "const t = new TransformStream(), w = t.writable.getWriter(), r = t.readable.getReader(); w.write('x'); w.close(); let s = ''; for (let c; !(c = await r.read()).done;) s += c.value; if (s === 'x') done++;", 8 },
