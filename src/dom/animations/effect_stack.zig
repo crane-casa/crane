@@ -83,6 +83,9 @@ pub const TargetIndex = struct {
     given: std.ArrayListUnmanaged(model.Link) = .empty,
     /// Something else has moved, or may have: every target is built again.
     whole: bool = true,
+    /// The Browser's activity epoch (runtime.BrowserScope.activity_epoch) when every target was built. The timeline of a document that is
+    /// not fully active has no time, so none of its effects applies, and nothing is said of each of them.
+    activity: u64 = 0,
 
     pub const Key = struct { address: usize, generation: u64 };
 
@@ -298,6 +301,7 @@ fn current(registry: *registry_mod.Registry) ?*TargetIndex {
     index.begin();
     for (registry.animations.items) |link| {
         const instance = link.get() orelse continue;
+        index.activity = activityOf(instance);
         const animation = hooks.animationOf(instance) orelse continue;
         const effect = animation.effectModel() orelse continue;
         if (!isIndexed(registry, animation, effect)) continue;
@@ -325,19 +329,26 @@ fn current(registry: *registry_mod.Registry) ?*TargetIndex {
     return index;
 }
 
+/// The activity epoch of `instance`'s Browser, which is that of every animation of its tab.
+fn activityOf(instance: *const runtime.Instance) u64 {
+    return if (instance.ctx.browserScope()) |scope| scope.activityEpoch() else 0;
+}
+
 /// `current` for the targets of the effects that were given something, where nothing else has moved. False, and the index is as it
-/// may be, where one of them cannot be told of by itself.
+/// may be, where one of them cannot be told of by itself, or where a page has gone or come since every target was built.
 fn buildGiven(registry: *registry_mod.Registry, index: *TargetIndex) Allocator.Error!bool {
     errdefer index.moved();
     for (index.given.items) |given| {
-        const effect = hooks.effectOf(given.get() orelse return false) orelse return false;
+        const instance = given.get() orelse return false;
+        if (activityOf(instance) != index.activity) return false;
+        const effect = hooks.effectOf(instance) orelse return false;
         const animation = effect.animationModel() orelse return false;
         const key = keyOf(effect.targetElement() orelse return false);
         const had = if (index.map.getPtr(key)) |stack| had: {
-            // Out of its place, and with it what was collected since.
+            // Out of its place, and with it what was collected since: an effect, or its animation alone, where a script holds the effect.
             var kept: usize = 0;
             for (stack.effects.items) |link| {
-                if (link.instance == effect.instance or link.get() == null) continue;
+                if (link.instance == effect.instance or liveEffect(link) == null) continue;
                 stack.effects.items[kept] = link;
                 kept += 1;
             }
