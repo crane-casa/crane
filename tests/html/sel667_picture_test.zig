@@ -271,7 +271,7 @@ fn joinedLetters() !void {
         "<b>\u{62A}</b><b>\u{641}</b><i><b>\u{627}</b></i><b>\u{62D}</b>\u{629}",
         "<b>\u{62A}</b><b style=\"margin-left: 1px\">\u{641}</b>\u{627}\u{62D}\u{629}",
     }) |*out, *length, word| {
-        const write = try std.fmt.allocPrint(allocator, "document.documentElement.innerHTML = `<head><style>b, i {{ font: inherit }}</style></head><body style=\"margin: 0; direction: rtl; width: 200px\"><p style=\"margin: 0; font: 50px/80px own; float: left\">{s}</p></body>`", .{word});
+        const write = try std.fmt.allocPrint(allocator, "document.documentElement.innerHTML = `<head><style>b, i {{ font: inherit }}</style></head><body style=\"margin: 0\"><p style=\"margin: 0; font: 50px/80px own; direction: rtl; float: left\">{s}</p></body>`", .{word});
         defer allocator.free(write);
         try page.run(write);
         try page.settle();
