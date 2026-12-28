@@ -5944,7 +5944,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                 if (reaches_layout) @import("../layout_source.zig").inheritedChanged(e, entry.node, res.generated);
             }
             if (builtin.mode == .debug) if (known) |*it| {
-                checkKnown(&it.outcome, &state.cached.?, "an element that was read");
+                checkKnown(engine, &it.outcome, &state.cached.?, "an element that was read");
                 Known.noteKnown(engine);
             };
         }
@@ -6027,7 +6027,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
     };
     const cached = try pseudoStyle(&res, element, node, state, p, &animation_reader, &generation);
     if (builtin.mode == .debug) if (known) |*outcome| {
-        checkKnown(outcome, cached, p);
+        checkKnown(engine, outcome, cached, p);
         Known.noteKnown(engine);
     };
     return cached.style;
@@ -6754,8 +6754,8 @@ noinline fn keepPseudoOutcome(res: *const Resolution, name: []const u8, state: *
 }
 
 /// Debug builds: an element that would have taken `known` was resolved the full way, and has `cached`: the same came of it.
-fn checkKnown(known: *const restyle_memo.Outcome, cached: *const element_style.Cached, whose: []const u8) void {
-    const difference = if (known.style == cached.style) null else matched_properties_cache.differenceBetween(std.heap.page_allocator, known.style, cached.style) catch null;
+fn checkKnown(engine: *const StyleEngine, known: *const restyle_memo.Outcome, cached: *const element_style.Cached, whose: []const u8) void {
+    const difference = if (known.style == cached.style) null else matched_properties_cache.differenceBetween(engine.allocator, known.style, cached.style) catch null;
     if (difference == null and known.generated == cached.generated and known.rendered == cached.rendered) return;
     if (difference) |d| switch (d) {
         .longhand => |l| std.debug.print("{s}: {t} differs\n", .{ whose, l }),
@@ -11885,7 +11885,7 @@ const UpdateWalk = struct {
         const state = element_style.existingOfNode(node) orelse return .{};
         const cached = if (state.cached) |*cached| cached.* else return .{};
         if (builtin.mode == .debug) if (known) |*it| {
-            checkKnown(&it.outcome, &cached, "an element");
+            checkKnown(self.reader.?.prepared.?.engine, &it.outcome, &cached, "an element");
             Known.noteKnown(self.reader.?.prepared.?.engine);
         };
         // What its pseudo-elements' styles hang on is known as far as its own does.
@@ -11937,7 +11937,7 @@ const UpdateWalk = struct {
                 continue;
             };
             if (builtin.mode == .debug) if (known) |*outcome| if (state.pseudoCached(n)) |now| {
-                checkKnown(outcome, &now.cached, n);
+                checkKnown(self.reader.?.prepared.?.engine, outcome, &now.cached, n);
                 Known.noteKnown(self.reader.?.prepared.?.engine);
             };
         }
