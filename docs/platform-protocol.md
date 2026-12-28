@@ -690,6 +690,7 @@ has one for all of them, and as wide as that. One that is a picture by default (
 machine's font of emoji (`FallbackRequest.in_colours`) before any built-in one, and in a font of the page's own before that. A
 selector says how it is to look, U+FE0E as text and U+FE0F in colours: then it is in the first font of the page's own that has it
 so (`LayoutFace.has_colours`: `CBDT`, `sbix` or `COLR`), wherever that is in the list, as in Chrome and Firefox.
+`LayoutStyle.emojis` (`font-variant-emoji`) is as if the text had such a selector behind each of them that has none.
 
 **A page's own fonts** (GitHub #514). `LayoutStyle.fonts` has the faces that the page loaded (`@font-face`, `FontFace`) and that
 the style's list of families names, in the order in which a character looks for one that has it. Crane does CSS's part: which

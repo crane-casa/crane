@@ -105,12 +105,16 @@ pub const Face = struct {
         apart,
         /// They run from right to left, letters that go the other way too (font_kerning.zig `backwards`). (Of one of the page's own fonts: APPROXIMATION, as any other text.)
         backwards,
+        /// Those that are emoji too are the one or the other (emoji.zig `said`).
+        emojis_as_text,
+        emojis_as_pictures,
+        emojis_by_themselves,
 
         /// How the letters of a text in `style` are, whose font is one of the page's own or not.
         fn of(style: *const platform.LayoutStyle, is_of_page: bool) How {
             if (style.letters == .upright) return .upright;
             return switch (style.capitals) {
-                .as_written => if (style.without_kerning and !is_of_page) .apart else if (style.unicode_bidi != .normal and !is_of_page) .ofOrder(style) else .as_it_is,
+                .as_written => if (style.emojis != .normal) .ofEmojis(style.emojis) else if (style.without_kerning and !is_of_page) .apart else if (style.unicode_bidi != .normal and !is_of_page) .ofOrder(style) else .as_it_is,
                 .small => .small_capitals,
                 .all => .all_small_capitals,
                 .large => .large_as_small,
@@ -122,9 +126,27 @@ pub const Face = struct {
             return if (is_forced and style.direction == .rtl) .backwards else .as_it_is;
         }
 
+        fn ofEmojis(how: platform.LayoutStyle.Emojis) How {
+            return switch (how) {
+                .normal => .as_it_is,
+                .text => .emojis_as_text,
+                .emoji => .emojis_as_pictures,
+                .unicode => .emojis_by_themselves,
+            };
+        }
+
+        pub fn emojis(self: How) platform.LayoutStyle.Emojis {
+            return switch (self) {
+                .emojis_as_text => .text,
+                .emojis_as_pictures => .emoji,
+                .emojis_by_themselves => .unicode,
+                else => .normal,
+            };
+        }
+
         pub fn capitals(self: How) platform.LayoutStyle.Capitals {
             return switch (self) {
-                .as_it_is, .upright, .apart, .backwards => .as_written,
+                .as_it_is, .upright, .apart, .backwards, .emojis_as_text, .emojis_as_pictures, .emojis_by_themselves => .as_written,
                 .small_capitals => .small,
                 .all_small_capitals => .all,
                 .large_as_small => .large,
@@ -161,6 +183,7 @@ pub const Face = struct {
         if (how.capitals() != .as_written) if (base.page) |page| if (page.hasSmallCapitals('a')) {
             out.kerning = base.kerning;
         };
+        if (how.emojis() != .normal) out.kerning = base.kerning;
         for (&out.advances, 0x20..) |*own, character| own.* = unitsShown(base, how, @intCast(character));
         for (&out.letters, 0..) |*own, byte| if (own.* != 0) {
             own.* = out.advances[byte - 0x20];
@@ -172,6 +195,11 @@ pub const Face = struct {
     fn unitsShown(base: *const Face, how: How, character: u21) u16 {
         const own = unitsOf(base, character);
         if (how == .upright) return if (own == 0) 0 else 2048;
+        if (how.emojis() != .normal) {
+            if (!emoji.hasTwoLooks(character)) return own;
+            var room: [3]u21 = undefined;
+            return unitsOfEmoji(base, emoji.said(how.emojis(), &.{character}, &room)) orelse own;
+        }
         const capital = capitals.shownAs(how.capitals(), character) orelse return own;
         if (base.page) |page| if (page.hasSmallCapitals(character)) return own;
         return @intFromFloat(@round(capitals.scale * @as(f64, @floatFromInt(unitsOf(base, capital)))));
@@ -998,7 +1026,10 @@ fn unitsAsText(face: *const Face, cp: u21) u16 {
 
 /// How wide the one letter is that a text in `face` has for the characters `all` of an emoji (emoji.zig); null where they are not one there.
 noinline fn unitsOfEmoji(face: *const Face, all: []const u21) ?u16 {
-    if (face.base) |base| return if (face.how == .upright) 2048 else unitsOfEmoji(base, all);
+    if (face.base) |base| {
+        var room: [3]u21 = undefined;
+        return if (face.how == .upright) 2048 else unitsOfEmoji(base, emoji.said(face.how.emojis(), all, &room));
+    }
     if (face.page) |page| {
         // (APPROXIMATION: that a page's own font which has each of them has a letter for all, as wide as that for the first.)
         return switch (page.ofEmoji(all)) {
