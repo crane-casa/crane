@@ -633,7 +633,7 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
             try pages.emulateFocus(&ctx, resolved);
             try logpoints.initUniverse(session, resolved);
             // Of a page that goes meanwhile, the tool's own first command says so.
-            logpoint_tools.syncSourceMaps(&ctx, resolved) catch |err| if (err != error.PageCrashed and err != error.PageClosed) return err;
+            logpoint_tools.syncSourceMaps(&ctx, resolved) catch |err| if (err != error.PageCrashed and err != error.PageClosed and err != error.DialogOpen) return err;
         }
         if (tool.set_page) response.page = resolved;
         response.routed_page = resolved;
@@ -644,6 +644,13 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
     }
     const crashes = if (page) |resolved| resolved.crashes else 0;
     tool.run(&ctx, arguments.object, page, &response) catch |err| switch (err) {
+        // It opened one that the tool does not answer: whoever called has to.
+        error.DialogOpen => if (page) |resolved| {
+            response.page = resolved;
+            response.error_message = if (resolved.dialog) |d| try std.fmt.allocPrint(arena, "A dialog is open ({s}: {s}).", .{ d.type, d.message }) else "A dialog was open.";
+        } else {
+            response.error_message = "A dialog is open: handle_dialog answers it.";
+        },
         error.ToolFailed, error.PageCrashed, error.PageClosed => {
             // Whatever the tool made of it, the crash or the end is why.
             const crashed = err == error.PageCrashed or (page != null and page.?.crashed);
