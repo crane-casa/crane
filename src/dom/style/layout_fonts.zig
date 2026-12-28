@@ -588,7 +588,8 @@ const Moved = struct {
         defer self.set.allocator.free(axes.settings);
         const features = font_features.of(self.set.allocator, style) catch return true;
         defer self.set.allocator.free(features);
-        const entry = entryOf(self.set, .{ .view = view, .axes = axes, .ligatures = takesLigatures(style), .features = features, .style = style }) catch return true;
+        // (The narrow letters of a combined text are others when the fonts are.)
+        const entry = entryOf(self.set, .{ .view = view, .axes = axes, .ligatures = takesLigatures(style), .features = features, .combines = false, .style = style }) catch return true;
         return entry.changed == self.set.fonts_version;
     }
 };
