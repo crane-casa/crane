@@ -936,10 +936,27 @@ fn isOptional(comptime Argument: type) bool {
     return @typeInfo(Argument) == .@"struct" and @hasField(Argument, "was_passed") and @hasField(Argument, "value");
 }
 
-/// Whether the parameter type `Value` is a union that has a `USVString` (argument_unions.zig names its members).
+/// Whether the parameter type `Value` is a union that has a `USVString` (argument_unions.zig names its members), or a nullable one, or one with such a union among
+/// its members, as the body of a Response is.
 fn takesText(comptime Value: type) bool {
-    const info = @typeInfo(Value);
-    return info == .@"union" and @hasField(Value, "usvstring") and @FieldType(Value, "usvstring") == runtime.USVString;
+    return switch (@typeInfo(Value)) {
+        .optional => |nullable| takesText(nullable.child),
+        .@"union" => |members| for (members.field_names, members.field_types) |name, Member| {
+            if (std.mem.eql(u8, name, "usvstring") and Member == runtime.USVString or @typeInfo(Member) == .@"union" and takesText(Member)) break true;
+        } else false,
+        else => false,
+    };
+}
+
+/// What `text` is as the parameter type `Value`, which `takesText`: of a String a union's member is the one of the strings (WebIDL 3.2.25 step 14).
+fn ofText(comptime Value: type, text: []const u8) Value {
+    if (comptime @typeInfo(Value) == .optional) return ofText(@typeInfo(Value).optional.child, text);
+    const members = @typeInfo(Value).@"union";
+    inline for (members.field_names, members.field_types) |name, Member| {
+        if (comptime std.mem.eql(u8, name, "usvstring") and Member == runtime.USVString) return @unionInit(Value, name, text);
+        if (comptime @typeInfo(Member) == .@"union" and takesText(Member)) return @unionInit(Value, name, ofText(Member, text));
+    }
+    comptime unreachable;
 }
 
 /// Room for what a constructor's dictionary parameters read: `Parameters` are its `call_constructor`'s.
@@ -974,8 +991,8 @@ inline fn plainArguments(comptime Parameters: type, info: *const ffi.FunctionCal
             else if (comptime Value == runtime.DOMString)
                 .initInterned((string_caches.textArgument(isolate, info, at - 1) orelse return false).bytes())
             else if (comptime takesText(Value) or conversions.takesPairs(Value)) member: {
-                // Of a String the union's member is the one of the strings (WebIDL 3.2.25 step 14), and ASCII needs no conversion.
-                if (comptime takesText(Value)) if (string_caches.textArgument(isolate, info, at - 1)) |text| break :member if (text.isAscii()) .{ .usvstring = text.bytes() } else return false;
+                // ASCII needs no conversion.
+                if (comptime takesText(Value)) if (string_caches.textArgument(isolate, info, at - 1)) |text| break :member if (text.isAscii()) ofText(Value, text.bytes()) else return false;
                 // Of an Object it is the one of the sequences, or the record (step 11), read in one go. The only argument: the pairs are lent
                 // until the next such read, and reading them may collect, as a dictionary's read may.
                 if (comptime !conversions.takesPairs(Value)) return false;
