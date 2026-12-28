@@ -100,3 +100,14 @@ test "an implicit default namespace excludes the featureless host from every com
     thread.join();
     if (result) |err| return err;
 }
+
+test "a string that the end of its line broke off names no namespace (CSS Syntax 3 4.3.5; WPT css/css-namespaces/syntax-013.xml)" {
+    const record = try dom.style.SheetRecord.create(std.testing.allocator, "@namespace \"fail;\n ; t { color: red }", .{});
+    defer {
+        record.detach();
+        record.unref();
+    }
+    const list = try record.rulesWith(.{ .allocator = std.testing.allocator });
+    try std.testing.expectEqual(@as(usize, 1), list.items.len);
+    try std.testing.expect(list.items[0].data == .style);
+}
