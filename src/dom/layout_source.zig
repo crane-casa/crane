@@ -1665,6 +1665,8 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     const effects: Effects = .of(held.style, resolved.pseudo == .none and isDocumentElement(resolved.node));
     out.holds = effects.holds;
     out.stacks = effects.stacks;
+    // It is an item as one with a `z-index` of 0, which says nothing of a box that is none.
+    if (effects.will_be_layered) out.z_index_auto = false;
     out.transformed = effects.transformed;
     // (An `overflow` of `clip` too, in Chrome 160 and Firefox 162; the text says other than visible or clip.)
     out.preserves_3d = effects.preserves_3d and out.overflow_x == .visible and out.overflow_y == .visible and !out.paint_containment;
@@ -2983,13 +2985,15 @@ pub const transform_longhands = [_]Longhand{ .transform, .translate, .rotate, .s
 
 /// What a layout hears of `effect_longhands`, as flags of LayoutStyle: what they make of an element's box, whatever is laid out. (dom.
 /// containing_block asks the same.)
-pub const Effects = packed struct(u13) {
+pub const Effects = packed struct(u14) {
     holds: platform.LayoutStyle.Holds = .nothing,
     stacks: bool = false,
     transformed: bool = false,
     preserves_3d: bool = false,
     hides_back: bool = false,
     clips: bool = false,
+    /// Will have a `z-index`: of the boxes that it applies to only an item of a flex or grid container makes a stacking context by that (CSS Flexbox 1 5.4).
+    will_be_layered: bool = false,
 
     /// `is_root`: a filter of the document element holds nothing ("except if the element it applies to is a document root element", Filter
     /// Effects 1 5).
@@ -3049,8 +3053,9 @@ pub const Effects = packed struct(u13) {
             },
             .mix_blend_mode, .isolation, .clip_path, .mask_image, .view_transition_name => self.stacks = true,
             // (Of a box that `z-index` applies to.)
-            .z_index => if (!style_values.get(.position).isKeyword(.static)) {
-                self.stacks = true;
+            .z_index => {
+                self.will_be_layered = true;
+                if (!style_values.get(.position).isKeyword(.static)) self.stacks = true;
             },
             else => {},
         }
