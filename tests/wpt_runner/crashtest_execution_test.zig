@@ -440,6 +440,7 @@ test "settleForHandleGate: a shared worker in its extended lifetime is closed be
     defer wb.deinit();
     // The clean reading the runner takes before its first file.
     _ = wb.settleForHandleGate(null);
+    const agents = WptBrowser.counter("live_agents") orelse return error.NoCounter;
 
     const page = "https://settle.test/page.html";
     try wb.browser.navigateWithOptions(page, .window, .{ .skip_load = true });
@@ -459,11 +460,13 @@ test "settleForHandleGate: a shared worker in its extended lifetime is closed be
     try waitForScript(wb, "globalThis.state === 'pong:ping'");
 
     const shared = wb.browser.scope.existing(@import("html_full").worker_host.SharedWorkerManager) orelse return error.NoSharedWorkers;
-    const settle = wb.settleForHandleGate(null);
+    const settle = wb.settleForHandleGate(agents);
     try testing.expect(!settle.pending_work);
+    // The worker's agent has ended. (Its entry with the manager goes on the
+    // Profile's own thread, behind that, and nothing here waits for it.)
     try testing.expect(settle.settled);
+    try testing.expectEqual(@as(u64, 0), settle.extra_agents);
     // The orphan's timers were cleared and their records freed with them (the
     // test's allocator reports a record left behind as a leak).
     try testing.expectEqual(@as(usize, 0), shared.extended_timers.items.len);
-    try testing.expectEqual(@as(usize, 0), shared.entries.items.len);
 }
