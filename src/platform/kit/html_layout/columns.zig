@@ -477,6 +477,8 @@ pub const Filling = struct {
     at_fold: u32 = 0,
     lack: f64 = inf,
     is_empty: bool = false,
+    /// `Folded.low`.
+    low: Place = .{ .row = column_units.across },
     appeal: column_units.Appeal = .perfect,
     /// And where what of it is in each of them begins, from the corner of its content box.
     corners: []const Point = &.{},
@@ -982,7 +984,7 @@ pub const Filling = struct {
         @memset(self.runner.taken, 0);
         const kept = self.tree.columns.getPtr(self.index).?;
         const y = try self.all(&kept.contents, null);
-        return .{ .folds = self.at_fold, .y = y, .lack = self.lack, .appeal = if (self.is_empty) .last_resort else self.appeal };
+        return .{ .folds = self.at_fold, .y = y, .lack = self.lack, .appeal = if (self.is_empty) .last_resort else self.appeal, .low = self.low };
     }
 
     /// How high all of them are: as high as `known` says, or for who does not know it yet by
@@ -998,6 +1000,7 @@ pub const Filling = struct {
         self.lack = inf;
         self.is_empty = false;
         self.appeal = .perfect;
+        self.low = .{ .row = column_units.across };
         self.tallest = 0;
         var is_below_across = false;
         var first = main.first;
@@ -1109,6 +1112,7 @@ pub const Filling = struct {
         };
         runner.places[i] = runner.places[flow.first];
         runner.ends[i] = out.end;
+        self.low = self.low.later(runner.far[flow.first]);
         if (here.column == 0 and out.broke) {
             self.lack = @min(self.lack, out.lack);
             self.appeal = self.appeal.worst(out.appeal);
@@ -1314,8 +1318,9 @@ pub const Filling = struct {
 };
 
 /// What of a container is in columns of another: in how many more than the first, how far down it goes in the last of them, what that first one lacks for
-/// all of it, and how good the place is where what is in it is parted there: the worst one where nothing has room.
-pub const Folded = struct { folds: u32, y: f64, lack: f64, appeal: column_units.Appeal };
+/// all of it, and how good the place is where what is in it is parted there: the worst one where nothing has room. `low`: how far what is in a box across it
+/// goes that goes over its end.
+pub const Folded = struct { folds: u32, y: f64, lack: f64, appeal: column_units.Appeal, low: Place };
 
 /// How often a height is tried, and in how many columns of another a container may go on.
 const most_tries = 200;

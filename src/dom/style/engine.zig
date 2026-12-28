@@ -10540,7 +10540,7 @@ const SpecificityOverride = enum { zero };
 /// A shadow tree's rules that can match its host: those filed with no key
 /// (a featureless host has no id, class or type to file them under).
 fn matchHostRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, host: *runtime.Instance, contents: *const Contents, pseudo: ?[]const u8, base: css.cascade.Source, active_sheet: *const ActiveSheet) Error!void {
-    const candidates = if (pseudo != null) contents.buckets.pseudo.items else contents.buckets.universal.items;
+    const candidates = if (pseudo) |name| contents.pseudoRules(name) else contents.buckets.universal.items;
     // The sheet applies to the host's shadow tree: its implicit scope is
     // found there (the host, featureless), not in the host's own tree.
     var subject: ScopeRoot = undefined;

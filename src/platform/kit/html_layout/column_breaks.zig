@@ -1255,6 +1255,12 @@ const Walk = struct {
         at.y = if (out.folds == 0) here.y + out.y else frames[0] + out.y;
         runner.ends[i] = at;
         try runner.fill(at);
+        // (The container has a piece in each column that something in it is in, with no height where it has ended.)
+        if (out.low.column > out.folds) {
+            const low: Place = .{ .row = here.row, .column = here.column + out.low.column };
+            try runner.fill(low);
+            runner.reaches(unit.parent, low);
+        }
         self.at = at;
         self.y = unit.bottom;
         if (out.folds != 0) {
