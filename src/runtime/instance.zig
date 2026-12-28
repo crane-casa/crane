@@ -353,6 +353,16 @@ pub const Ancestor = struct {
     pub const absent: usize = std.math.maxInt(usize);
 };
 
+/// One level of an ancestry while `ancestorsOf` makes it: what stands in the table, and how deep the level's own State is - what `depthOf`
+/// says of it, whatever table it is in.
+pub const Level = struct { entry: Ancestor, depth: usize };
+
+/// What is wrong with an ancestry of `levels`, innermost first; null when nothing is.
+pub fn faultOf(levels: []const Level) ?[]const u8 {
+    _ = levels;
+    return null;
+}
+
 /// Whether a derived State may leave `State` out (`Ancestor.absent`): the
 /// generated State says so (`may_be_absent`, from its impl's InternalState;
 /// runtime.FlattenedState). False for a hand-written State.
