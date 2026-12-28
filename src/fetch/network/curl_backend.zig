@@ -2205,8 +2205,9 @@ test "LibcurlBackend - no buffer of a body that is handed on as it comes grows o
     var ctx = LibcurlBackend.CallbackContext.init(allocator, &aborted);
     defer ctx.deinit();
     ctx.handed_on = true;
-    var written: [300_000]u8 = undefined;
-    for (&written, 0..) |*byte, i| byte.* = @truncate(i *% 31 +% i / 251);
+    const written = try allocator.alloc(u8, 300_000);
+    defer allocator.free(written);
+    for (written, 0..) |*byte, i| byte.* = @truncate(i *% 31 +% i / 251);
     var at: usize = 0;
     var step: usize = 1;
     var held: ?[*]u8 = null;
@@ -2226,7 +2227,7 @@ test "LibcurlBackend - no buffer of a body that is handed on as it comes grows o
         try all.appendSlice(allocator, buffer.items);
     }
     try all.appendSlice(allocator, ctx.response_body.items);
-    try std.testing.expectEqualSlices(u8, &written, all.items);
+    try std.testing.expectEqualSlices(u8, written, all.items);
 }
 
 test "LibcurlBackend - parseHeaders frees the header it was making when an allocation fails" {
