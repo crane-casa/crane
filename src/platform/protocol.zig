@@ -3138,7 +3138,21 @@ pub const LayoutSource = extern struct {
 };
 
 /// What is printed on of a sheet of paper, in px, and how far apart that of two is in a list (`printList`).
-pub const PrintSheet = extern struct { width: f64, height: f64, gap: f64 };
+pub const PrintSheet = extern struct {
+    width: f64,
+    height: f64,
+    gap: f64,
+    /// How much larger the sheets may be than they are for a page that is wider: all of it is printed so much smaller then.
+    most: f64 = 1,
+
+    /// `times` as large.
+    pub fn larger(self: PrintSheet, times: f64) PrintSheet {
+        return .{ .width = self.width * times, .height = self.height * times, .gap = self.gap * times };
+    }
+};
+
+/// How many sheets there are, 0 where nothing is written, and how much larger they are than was asked (`PrintSheet.most`).
+pub const PrintedSheets = extern struct { count: u32 = 0, times: f64 = 1 };
 
 /// A box, or one piece of it, that is to be seen (LayoutSource.paint). Everything in it is where the display list has it: in the viewport's coordinates, without what a transform does.
 pub const BoxToPaint = extern struct {
@@ -3691,11 +3705,11 @@ pub inline fn displayList(browser: *BrowserPlatform, document: LayoutNode, canva
     return impl.displayList(browser, document, canvas, to);
 }
 
-/// What there is to be seen of `document` on sheets of paper, written into `to`: how many of them, and 0 where nothing is written (`displayList`). What is printed on of sheet `n` is
-/// `sheet.width` wide and `sheet.height` high, and begins at 0 across and at `n * (sheet.height + sheet.gap)` down; a box that sticks out of that is in the gap, and what is seen on every sheet is in
+/// What there is to be seen of `document` on sheets of paper, written into `to` (`displayList`): how many of them. What is printed on of sheet `n` is
+/// `sheet.width` wide and `sheet.height` high, and begins at 0 across and at `n * (sheet.height + sheet.gap)` down, or all of that as many times larger as the answer says; a box that sticks out of that is in the gap, and what is seen on every sheet is in
 /// the list as often. The document is laid out for that alone, in a window as large as what is printed on, with the styles and the pictures that its source has now: who asks says before
 /// that its media are those of paper.
-pub inline fn printList(browser: *BrowserPlatform, document: LayoutNode, sheet: PrintSheet, to: *display_list.Builder) Error!u32 {
+pub inline fn printList(browser: *BrowserPlatform, document: LayoutNode, sheet: PrintSheet, to: *display_list.Builder) Error!PrintedSheets {
     comptime gate(.layout, "printList");
     return impl.printList(browser, document, sheet, to);
 }

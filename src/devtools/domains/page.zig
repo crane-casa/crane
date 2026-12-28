@@ -1131,6 +1131,80 @@ pub fn captureScreenshot(session: *PageSession, params: P.captureScreenshot.Para
     return .{ .data = encoder.encode(try arena.alloc(u8, encoder.calcSize(file.len)), file) };
 }
 
+/// The page on paper as a PDF file (GitHub #717): PrintHandler of Chrome 160, whose words these are (components/printing/browser/print_to_pdf/pdf_print_utils.cc), asked of it one by one.
+///
+/// The document has no tags yet, whatever `generateTaggedPDF` says, and no headers and footers: a client that asks for these is told so.
+pub fn printToPDF(session: *PageSession, params: P.printToPDF.Params) !P.printToPDF.Result {
+    const browser = session.browser orelse return session.fail("Printing is not available");
+    const arena = session.arena orelse return error.OutOfMemory;
+    const page_print = @import("browser").page_print;
+    var request: page_print.Request = .{ .has_backgrounds = params.printBackground orelse false, .has_outline = params.generateDocumentOutline orelse false };
+    if (params.scale) |scale| {
+        if (!(scale >= 0.1 and scale <= 2)) return session.failWithCode(.invalid_params, "scale is outside of [0.1 - 2] range");
+        request.scale = scale;
+    }
+    if (params.paperWidth) |width| {
+        if (!(width > 0)) return session.failWithCode(.invalid_params, "paper width is zero or negative");
+        request.width = width;
+    }
+    if (params.paperHeight) |height| {
+        if (!(height > 0)) return session.failWithCode(.invalid_params, "paper height is zero or negative");
+        request.height = height;
+    }
+    inline for (.{ params.marginTop, params.marginRight, params.marginBottom, params.marginLeft }, &request.margins, .{ "top", "right", "bottom", "left" }) |asked, *margin, side| if (asked) |own| {
+        if (!(own >= 0)) return session.failWithCode(.invalid_params, side ++ " margin is negative");
+        margin.* = own;
+    };
+    if (params.landscape orelse false) std.mem.swap(f64, &request.width, &request.height);
+    if (params.displayHeaderFooter orelse false) return session.fail("Headers and footers are not supported yet");
+    const most = 200;
+    if (request.width > most or request.height > most) return session.fail("Printing failed");
+    if (request.sheet() == null) return session.failWithCode(.invalid_params, "invalid print parameters: content area is empty");
+    request.ranges = try pageRanges(session, arena, params.pageRanges orelse "");
+    const file = page_print.ofTraversable(browser, session.tab, session.allocator, request) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.NoSheet => return session.fail("Page range exceeds page count"),
+        else => {
+            log.warn("not printed: {t}", .{err});
+            return session.fail("Printing failed");
+        },
+    };
+    if ((params.transferMode orelse .ReturnAsBase64) == .ReturnAsStream) {
+        const side = session.side orelse {
+            session.allocator.free(file);
+            return session.fail("Printing failed");
+        };
+        defer session.allocator.free(file);
+        const handle = try side.streams.add(side.allocator, session.tab, try side.allocator.dupe(u8, file));
+        return .{ .data = "", .stream = try std.fmt.allocPrint(arena, "{d}", .{handle}) };
+    }
+    defer session.allocator.free(file);
+    const encoder = std.base64.standard.Encoder;
+    return .{ .data = encoder.encode(try arena.alloc(u8, encoder.calcSize(file.len)), file) };
+}
+
+/// `text`, "1-5, 8, 11-13", as it is asked for: `-3` begins with the first sheet, and `10-` ends with the last.
+fn pageRanges(session: *PageSession, arena: Allocator, text: []const u8) ![]const @import("browser").page_print.Request.Range {
+    const wrong = "Page range syntax error";
+    var out: std.ArrayList(@import("browser").page_print.Request.Range) = .empty;
+    var parts = std.mem.splitScalar(u8, text, ',');
+    while (parts.next()) |part| {
+        const own = std.mem.trim(u8, part, " ");
+        if (own.len == 0) continue;
+        const dash = std.mem.indexOfScalar(u8, own, '-');
+        const first = std.mem.trim(u8, own[0 .. dash orelse own.len], " ");
+        const from: u32 = if (first.len == 0) 1 else std.fmt.parseInt(u32, first, 10) catch return session.fail(wrong);
+        const to: u32 = if (dash) |at| to: {
+            const last = std.mem.trim(u8, own[at + 1 ..], " ");
+            if (last.len == 0) break :to std.math.maxInt(u32);
+            break :to std.fmt.parseInt(u32, last, 10) catch return session.fail(wrong);
+        } else from;
+        if (from == 0 or from > to) return session.fail("Page range is invalid (start > end)");
+        try out.append(arena, .{ .from = from, .to = to });
+    }
+    return out.items;
+}
+
 pub fn startScreencast(session: *PageSession, params: P.startScreencast.Params) !P.startScreencast.Result {
     _ = params;
     return session.fail("Screencast is not supported without a renderer");

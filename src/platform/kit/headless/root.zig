@@ -162,9 +162,9 @@ pub fn displayList(browser: *BrowserPlatform, document: LayoutNode, canvas: plat
     return false;
 }
 
-pub fn printList(browser: *BrowserPlatform, document: LayoutNode, sheet: platform.PrintSheet, to: *platform.display_list.Builder) Error!u32 {
+pub fn printList(browser: *BrowserPlatform, document: LayoutNode, sheet: platform.PrintSheet, to: *platform.display_list.Builder) Error!platform.PrintedSheets {
     _ = .{ browser, document, sheet, to };
-    return 0;
+    return .{};
 }
 
 pub fn textBoxes(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: std.mem.Allocator) Error![]platform.TextBox {

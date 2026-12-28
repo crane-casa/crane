@@ -35,7 +35,7 @@ pub const Marks = struct {
         if (what.begins and depth == 0) {
             if (attribute(element, "id")) |id| if (id.len != 0) try to.place(id, at);
             if (data.name.is(.html, "a")) if (attribute(element, "name")) |name| if (name.len != 0) try to.place(name, at);
-            if (levelOf(data.name)) |level| try self.heading(scratch, element, level, at);
+            if (levelOf(data.name)) |level| try self.heading(element, level, at);
         }
         if (box.width <= 0 or box.height <= 0) return;
         const is_link = data.name.is(.html, "a") or data.name.is(.html, "area") or data.name.is(.svg, "a");
@@ -59,7 +59,7 @@ pub const Marks = struct {
         return try std.fmt.allocPrint(scratch, "#{s}", .{name});
     }
 
-    fn heading(self: *Marks, scratch: Allocator, element: *Instance, level: u32, at: dl.Point) Allocator.Error!void {
+    fn heading(self: *Marks, element: *Instance, level: u32, at: dl.Point) Allocator.Error!void {
         var all = (interfaces.Node.get_textContent(element) catch return error.OutOfMemory) orelse return;
         defer all.deinit(element.ctx.allocator);
         var text: std.ArrayList(u8) = .empty;

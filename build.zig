@@ -3613,7 +3613,7 @@ fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
 
 /// Give every module reachable from `roots` the parts of a page's picture (`picture_parts`), which `of` has in fields of their names.
 fn importPicture(b: *std.Build, roots: []const *std.Build.Module, of: anytype) void {
-    inline for (.{ "display_list", "glyphs", "plain", "raster" }) |name| importInEveryModule(b, roots, name, @field(of, name));
+    inline for (.{ "display_list", "glyphs", "plain", "raster", "pdf" }) |name| importInEveryModule(b, roots, name, @field(of, name));
 }
 
 /// tools/release/steps.zig: a release's steps in their order, which take from tools/docs_paths.zig what a document is.
@@ -11047,6 +11047,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     const glyphs_mod = graphModule(b, public, "glyphs", .{ .root_source_file = b.path("src/picture/glyphs/root.zig"), .target = target });
     const plain_mod = graphModule(b, public, "plain", .{ .root_source_file = b.path("src/picture/plain/root.zig"), .target = target });
     const raster_mod = graphModule(b, public, "raster", .{ .root_source_file = b.path("src/picture/raster/root.zig"), .target = target });
+    const pdf_mod = graphModule(b, public, "pdf", .{ .root_source_file = b.path("src/picture/pdf/root.zig"), .target = target });
     // (What is seen of a box, from its computed style: Crane's own side of it, and so none of the platform's modules has it.)
     const box_picture_mod = graphModule(b, public, "box_picture", .{ .root_source_file = b.path("src/picture/box/root.zig"), .target = target });
 
@@ -12487,7 +12488,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // before the impls share their imports, so each impl has them too.
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "sorting", sorting_mod);
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "calculation", calculation_mod);
-    importPicture(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, &.{ .display_list = display_list_mod, .glyphs = glyphs_mod, .plain = plain_mod, .raster = raster_mod });
+    importPicture(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, &.{ .display_list = display_list_mod, .glyphs = glyphs_mod, .plain = plain_mod, .raster = raster_mod, .pdf = pdf_mod });
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "invariant", invariant_mod);
 
     // Last: every import the impls share is known, so each impl becomes a

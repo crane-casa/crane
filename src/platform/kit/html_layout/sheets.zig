@@ -16,6 +16,7 @@
 const std = @import("std");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
+const fragments = @import("fragments.zig");
 
 const Allocator = std.mem.Allocator;
 const Index = box_tree.Index;
@@ -64,6 +65,11 @@ pub const Sheets = struct {
     pub fn keepTall(self: *Sheets, index: Index, first: u32, last: u32) Allocator.Error!void {
         try self.tall.put(self.allocator, index, .{ .first = first, .more = last - first });
         self.uses(last);
+    }
+
+    /// How far to the right anything goes that is on a sheet: how wide a window would have to be that shows all of it.
+    pub fn reach(self: *const Sheets, tree: *Tree) f64 {
+        return @max(self.width, fragments.scrollingArea(tree, self.container)[0]);
     }
 
     /// What is printed on of sheet `n`, as the lines of the page have it.

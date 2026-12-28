@@ -302,6 +302,11 @@ fn buildMediaValues(instance: *runtime.Instance, window: *runtime.Instance, scri
             .reduce => .reduce,
         };
     };
+    // A page that is printed is on paper, with all of its frames, whatever the host says of the screen (html.page_print).
+    if (@import("dom").browser_state.browsingContextOf(window)) |bc| if (bc.getTop().printing) |area| {
+        values.media_type = .print;
+        if (bc.parent == null) values.width, values.height = .{ area.width, area.height };
+    };
     // CSS Color Adjustment 1 section 5.1 "get emulated forced colors theme
     // data": the document's node navigable's top-level traversable's. Not
     // "none": forced colors mode is active with that theme's section 5.2

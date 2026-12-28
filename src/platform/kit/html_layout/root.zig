@@ -1193,14 +1193,14 @@ pub const Layout = struct {
         painter.page(doc.tree.paint_order.?) catch return error.OutOfMemory;
     }
 
-    /// Protocol 6.9 printList (sheets.zig): how many sheets of paper `document` is on, whose list `to` has then; 0 where nothing is written.
+    /// Protocol 6.9 printList (sheets.zig).
     ///
     /// The layout is one of its own, with styles as the source has them now, and the one that scripts ask of stays as it is.
-    pub fn printList(self: *Layout, document: LayoutNode, sheet: platform.PrintSheet, to: *platform.display_list.Builder) platform.Error!u32 {
-        const src = self.source orelse return 0;
-        if (document.id == 0 or src.paint == null) return 0;
+    pub fn printList(self: *Layout, document: LayoutNode, sheet: platform.PrintSheet, to: *platform.display_list.Builder) platform.Error!platform.PrintedSheets {
+        const src = self.source orelse return .{};
+        if (document.id == 0 or src.paint == null) return .{};
         const seen = self.layoutOf(document) orelse return error.OutOfMemory;
-        if (seen.in_pass) return 0;
+        if (seen.in_pass) return .{};
         const allocator = self.allocator;
         var its: sheets.Sheets = .{ .width = sheet.width, .height = sheet.height, .gap = sheet.gap, .allocator = allocator };
         defer its.deinit();
@@ -1211,12 +1211,23 @@ pub const Layout = struct {
         doc.tree.sheets = &its;
         // (Nobody is to lay out the same document meanwhile: `ensure`.)
         seen.in_pass = true;
-        const made = self.pass(doc, src, document, source.revision(src, document));
+        defer seen.in_pass = false;
+        var out: platform.PrintedSheets = .{ .count = 1 };
+        while (true) {
+            _ = self.pass(doc, src, document, source.revision(src, document));
+            if (doc.revision == null) return error.OutOfMemory;
+            if (doc.tree.root == box_tree.none) return out;
+            // A page that is wider than the paper is laid out once more, on larger sheets.
+            const width = its.reach(&doc.tree) / sheet.width;
+            if (out.times != 1 or !(sheet.most > 1) or width <= 1 + 1e-6) break;
+            out.times = @min(width, sheet.most);
+            its.width, its.height, its.gap = .{ sheet.width * out.times, sheet.height * out.times, sheet.gap * out.times };
+            doc.revision = null;
+        }
         seen.in_pass = false;
-        if (made == null) return error.OutOfMemory;
-        if (doc.tree.root == box_tree.none) return 1;
-        try self.paintInto(document, doc, .{ .width = sheet.width, .height = sheet.height }, to);
-        return its.count;
+        try self.paintInto(document, doc, .{ .width = its.width, .height = its.height }, to);
+        out.count = its.count;
+        return out;
     }
 
     /// Protocol 6.9 boxSize: `layoutBox`'s sizes alone (fragments.sizes):
@@ -1591,7 +1602,7 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
             return layoutOf(browser).displayList(document, canvas, to);
         }
 
-        pub fn printList(browser: *BrowserPlatform, document: LayoutNode, sheet: platform.PrintSheet, to: *platform.display_list.Builder) platform.Error!u32 {
+        pub fn printList(browser: *BrowserPlatform, document: LayoutNode, sheet: platform.PrintSheet, to: *platform.display_list.Builder) platform.Error!platform.PrintedSheets {
             return layoutOf(browser).printList(document, sheet, to);
         }
 

@@ -39,7 +39,7 @@ const Printed = struct {
     }
 
     /// What is seen of each box with a name, in the order of painting: `name=sheet:x,y,width,height`, and how many sheets there are at the end.
-    fn say(self: *Printed, out: *std.Io.Writer) !void {
+    fn say(self: *Printed, out: *std.Io.Writer, on: platform.PrintSheet) !void {
         const page = &self.page;
         names = page.names.items;
         defer names = &.{};
@@ -48,13 +48,14 @@ const Printed = struct {
         page.layout.setSource(source);
         var builder: platform.display_list.Builder = .init(testing.allocator);
         defer builder.deinit();
-        const count = try page.layout.printList(TestTree.document, sheet, &builder);
-        var list = try builder.finish(.{ .x = 200, .y = @floatFromInt(120 * count) });
+        const made = try page.layout.printList(TestTree.document, on, &builder);
+        var list = try builder.finish(.{ .x = 200, .y = @floatFromInt(120 * made.count) });
         defer list.deinit();
         try platform.display_list.check(&list.list);
         var walk: Walk = .{ .list = &list.list, .out = out };
         try walk.all();
-        try out.print("{d}", .{count});
+        try out.print("{d}", .{made.count});
+        if (made.times != 1) try out.print(" x{d}", .{made.times});
     }
 
     const Walk = struct {
@@ -109,11 +110,15 @@ const Printed = struct {
 };
 
 fn expect(html: []const u8, wanted: []const u8) !void {
+    return expectOn(sheet, html, wanted);
+}
+
+fn expectOn(on: platform.PrintSheet, html: []const u8, wanted: []const u8) !void {
     var printed: Printed = try .init(html, "");
     defer printed.deinit();
     var buffer: [4096]u8 = undefined;
     var out: std.Io.Writer = .fixed(&buffer);
-    try printed.say(&out);
+    try printed.say(&out, on);
     testing.expectEqualStrings(wanted, out.buffered()) catch |err| {
         std.debug.print("{s}\n", .{html});
         return err;
@@ -140,6 +145,15 @@ test "a fixed box is on every sheet, and what is higher than one goes on from on
     try expect("<div t=f style=\"position:fixed;top:5px;width:10px;height:10px\"><div t=g style=\"height:5px\"></div></div><div t=a style=\"height:150px\"></div>", "a=0:0,0,200,100 a=1:0,0,200,50 f=0:0,5,10,10 g=0:0,5,10,5 f=1:0,5,10,10 g=1:0,5,10,5 2");
     // Nothing is above it on its first one, and what is behind it stands below its end.
     try expect("<div t=a style=\"height:10px\"></div><div t=b style=\"display:inline-block;width:10px;height:250px;vertical-align:top\"></div><div t=c style=\"height:10px\"></div>", "a=0:0,0,200,10 c=3:0,50,200,10 b=1:0,0,10,100 b=2:0,0,10,100 b=3:0,0,10,50 4");
+}
+
+test "a page that is wider than the paper is on larger sheets, if it may be" {
+    const page = "<div t=a style=\"width:300px;height:10px\"></div><div t=b style=\"height:120px\"></div>";
+    try expect(page, "a=0:0,0,300,10 b=0:0,10,200,90 b=1:0,0,200,30 2");
+    // (The walk of this file knows the first sheet alone then.)
+    var on = sheet;
+    on.most = 2;
+    try expectOn(on, page, "a=0:0,0,300,10 b=0:0,10,300,110 1 x1.5");
 }
 
 test "a scroll container is parted" {

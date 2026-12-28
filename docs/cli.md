@@ -100,6 +100,8 @@ The exit status is 1 when any page failed to load.
 
 `--screenshot[=<file>]` writes a picture of what the window shows, once the page is ready: a PNG, or a JPEG or a WebP where the file's name ends in `.jpg`, `.jpeg` or `.webp`; `screenshot.png` where no file is named. The window's size is `--window-size=<width>,<height>` or `--viewport=<width>x<height>`. Of several URLs the first has its picture. It goes with the dumps or alone. For a whole page, an element or a part, ask a running Crane: `Page.captureScreenshot` over DevTools, `take_screenshot` over MCP.
 
+`--print-to-pdf[=<file>]` writes the page as it is on paper, a PDF: Letter sheets with a centimetre free on each side, backgrounds printed, the page's headings as a table of contents; `output.pdf` where no file is named. Another paper, other margins, some of the sheets: `Page.printToPDF` over DevTools.
+
 ### When and how
 
 | Switch | |
