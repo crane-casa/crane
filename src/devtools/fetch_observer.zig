@@ -120,6 +120,8 @@ pub const RequestInfo = struct {
     /// The current hop's response came over the network
     /// (responseReceivedExtraInfo went: responseReceived's hasExtraInfo).
     extra_info: bool = false,
+    /// What the network has said of the current hop.
+    answered: events.Answered = .{},
     /// responseReceived went; bytes that came before it (main fetch step
     /// 23's whole body) are announced with it.
     response_seen: bool = false,
@@ -133,6 +135,7 @@ pub const RequestInfo = struct {
     fn deinit(self: *RequestInfo, allocator: Allocator) void {
         if (self.redirect) |*r| r.deinit(allocator);
         self.redirect = null;
+        self.answered.forget(allocator);
     }
 };
 
@@ -197,6 +200,7 @@ pub fn observerFor(side: *BrowserSide) observer.Observer {
         .will_send_request = willSendRequest,
         .redirect_received = redirectReceived,
         .served_from_cache = servedFromCache,
+        .hears_certificate = hearsCertificate,
         .request_sent = requestSent,
         .response_head_received = responseHeadReceived,
         .response_received = responseReceived,
@@ -526,7 +530,7 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
             .wallTime = wallSeconds(),
             .initiator = .{ .type = if (request.mode == .navigate or request.is_favicon) .other else if (request.parser_metadata == .parser_inserted) .parser else .script },
             .redirectHasExtraInfo = redirect_extra_info,
-            .redirectResponse = if (redirect) |*r| r.toResponse(0) else null,
+            .redirectResponse = if (redirect) |*r| r.toResponse() else null,
             .type = resourceTypeOf(request),
             .frameId = &frame_buffer,
             .hasUserGesture = request.user_activation,
@@ -538,7 +542,8 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
 fn redirectReceived(context: *anyopaque, request: *const InternalRequest, response: *const InternalResponse) void {
     const side = sideOf(context) orelse return;
     const info = requestInfo(side, request.request_id) orelse return;
-    const head = Head.of(side.allocator, response) catch return;
+    var head = Head.of(side.allocator, response) catch return;
+    head.connection = info.answered.take();
     if (info.redirect) |*old| old.deinit(side.allocator);
     info.redirect = head;
     info.redirect_extra_info = info.extra_info;
@@ -556,6 +561,14 @@ fn servedFromCache(context: *anyopaque, request: *const InternalRequest) void {
     }
 }
 
+/// Whether a session of the request's tab hears of its answer (`Network.responseReceived`, `securityDetails`).
+fn hearsCertificate(context: *anyopaque, request: *const InternalRequest) bool {
+    const side = sideOf(context) orelse return false;
+    const who = attributed(side, request) orelse return false;
+    var buffer: [16]*PageSession = undefined;
+    return sessionsWith(side, who.tab, "Network", &buffer).len != 0;
+}
+
 /// Network.requestWillBeSentExtraInfo: the headers as they go over the
 /// network - what HTTP-network-or-cache fetch added (User-Agent,
 /// Accept-Encoding, Accept-Language, Referer, Origin, Sec-Fetch-*, Cookie)
@@ -564,6 +577,7 @@ fn servedFromCache(context: *anyopaque, request: *const InternalRequest) void {
 /// Cookie header carries them).
 fn requestSent(context: *anyopaque, request: *const InternalRequest, network_request: *const fetch.network.NetworkRequest) void {
     const side = sideOf(context) orelse return;
+    if (requestInfo(side, request.request_id)) |info| info.answered.goes(side.allocator);
     const who = attributed(side, request) orelse return;
     var buffer: [16]*PageSession = undefined;
     const sessions = sessionsWith(side, who.tab, "Network", &buffer);
@@ -591,7 +605,10 @@ fn requestSent(context: *anyopaque, request: *const InternalRequest, network_req
 fn responseHeadReceived(context: *anyopaque, request: *const InternalRequest, network_response: *const fetch.network.NetworkResponse) void {
     const side = sideOf(context) orelse return;
     const who = attributed(side, request) orelse return;
-    if (requestInfo(side, request.request_id)) |info| info.extra_info = true;
+    if (requestInfo(side, request.request_id)) |info| {
+        info.extra_info = true;
+        info.answered.comes(side.allocator, network_response);
+    }
     var buffer: [16]*PageSession = undefined;
     const sessions = sessionsWith(side, who.tab, "Network", &buffer);
     if (sessions.len == 0) return;
@@ -648,6 +665,7 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
     if (sessions.len == 0) return;
     var head = Head.answering(side.allocator, request, response) catch return;
     defer head.deinit(side.allocator);
+    if (info) |i| head.connection = i.answered.take();
     var id_buffer: [48]u8 = undefined;
     var loader_buffer: [32]u8 = undefined;
     var frame_buffer: [32]u8 = ids.frameId(side.token, who.frame).text;
@@ -664,7 +682,7 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
             .loaderId = if (preflight) "" else loaderText(s, who.loader, &loader_buffer),
             .timestamp = monotonicSeconds(),
             .type = events.answeredTypeOf(request),
-            .response = head.toResponse(0),
+            .response = head.toResponse(),
             .hasExtraInfo = has_extra_info,
             .frameId = if (preflight) null else &frame_buffer,
         });
@@ -711,11 +729,12 @@ fn eventSourceMessage(context: *anyopaque, request: *const InternalRequest, mess
 fn loadingFinished(context: *anyopaque, request: *const InternalRequest, encoded_length: u64) void {
     const side = sideOf(context) orelse return;
     const who = attributed(side, request) orelse return endRequest(side, request.request_id);
+    const head_size: u64 = if (requestInfo(side, request.request_id)) |info| info.answered.head_size else 0;
     endRequest(side, request.request_id);
     var buffer: [16]*PageSession = undefined;
     var id_buffer: [48]u8 = undefined;
     // Served from Blink's memory cache: nothing came over any wire.
-    const reported_length: u64 = if (isStaticData(request)) 0 else encoded_length;
+    const reported_length: u64 = if (isStaticData(request)) 0 else head_size + encoded_length;
     for (sessionsWith(side, who.tab, "Network", &buffer)) |s| {
         if (s.states.Network.resources) |*res| res.finished(request.request_id);
         s.emit(N.loadingFinished, .{
