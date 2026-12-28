@@ -16,6 +16,8 @@ pub const Site = struct {
     pages: []const Page,
     listener: LoopbackListener,
     thread: std.Thread = undefined,
+    /// "/held" is answered from `release` on.
+    released: std.Io.Event = .unset,
 
     pub fn start(self: *Site, pages: []const Page) !void {
         self.* = .{ .pages = pages, .listener = try .open(.{}) };
@@ -23,7 +25,12 @@ pub const Site = struct {
         self.thread = try .spawn(.{}, serve, .{self});
     }
 
+    pub fn release(self: *Site) void {
+        self.released.set(testing.io);
+    }
+
     pub fn stop(self: *Site) void {
+        self.release();
         self.listener.stop();
         self.thread.join();
         self.listener.close();
@@ -43,6 +50,7 @@ pub const Site = struct {
         var parts = std.mem.tokenizeScalar(u8, reader.interface.buffered(), ' ');
         _ = parts.next() orelse return;
         const path = parts.next() orelse return;
+        if (std.mem.eql(u8, path, "/held")) self.released.waitUncancelable(testing.io);
         var output: [1024]u8 = undefined;
         var writer = stream.writer(testing.io, &output);
         const out = &writer.interface;
@@ -61,6 +69,8 @@ pub const Client = struct {
     sessions: webdriver.SessionManager,
     site: Site,
     id: []const u8 = "",
+    /// What New Session said of it.
+    capabilities: std.json.Value = .null,
 
     /// Where the session's pages are: threads of this program, or processes of their own, each this program again
     /// (tests/test_runner/runner.zig).
@@ -68,6 +78,11 @@ pub const Client = struct {
     pub const forms: []const Form = if (platform.capabilities.page_processes == .unsupported) &.{.threads} else &.{ .threads, .processes };
 
     pub fn start(self: *Client, form: Form, pages: []const Page) !void {
+        return self.startWith(form, pages, "{}");
+    }
+
+    /// A session of the capabilities `always` (JSON).
+    pub fn startWith(self: *Client, form: Form, pages: []const Page, always: []const u8) !void {
         self.arena = .init(testing.allocator);
         errdefer self.arena.deinit();
         self.sessions = .init(testing.allocator);
@@ -75,7 +90,10 @@ pub const Client = struct {
         if (form == .processes) self.sessions.page_processes = .{};
         try self.site.start(pages);
         errdefer self.site.stop();
-        self.id = try self.arena.allocator().dupe(u8, (try self.sessions.createSession()).id);
+        self.id = "";
+        const made = try self.ask(.POST, "/session", try self.format("{{\"capabilities\":{{\"alwaysMatch\":{s}}}}}", .{always}));
+        self.capabilities = made.object.get("value").?.object.get("capabilities") orelse return error.NoSession;
+        self.id = made.object.get("value").?.object.get("sessionId").?.string;
         try self.expect("null", .POST, "/timeouts", try self.format("{{\"pageLoad\":{d},\"script\":{d}}}", .{ give_up.default_ms, give_up.default_ms }));
     }
 
@@ -91,19 +109,18 @@ pub const Client = struct {
 
     /// `method path` with `body` (JSON): the "value" of the answer, as JSON text; an error's is its code.
     pub fn say(self: *Client, method: std.http.Method, path: []const u8, body: []const u8) ![]const u8 {
+        const answer = try self.ask(method, try self.format("/session/{s}{s}", .{ self.id, path }), body);
+        const value = answer.object.get("value") orelse return error.NoValue;
+        if (value == .object) if (value.object.get("stacktrace") != null) return value.object.get("error").?.string;
+        return std.json.Stringify.valueAlloc(self.arena.allocator(), value, .{});
+    }
+
+    /// The whole answer to a command of the server's.
+    pub fn ask(self: *Client, method: std.http.Method, path: []const u8, body: []const u8) !std.json.Value {
         const arena = self.arena.allocator();
-        const answer = try webdriver.commands.handleCommand(.{
-            .allocator = testing.allocator,
-            .sessions = &self.sessions,
-            .method = method,
-            .path = try self.format("/session/{s}{s}", .{ self.id, path }),
-            .body = body,
-        });
+        const answer = try webdriver.commands.handleCommand(.{ .allocator = testing.allocator, .sessions = &self.sessions, .method = method, .path = path, .body = body });
         defer testing.allocator.free(answer.body);
-        const parsed = try std.json.parseFromSliceLeaky(std.json.Value, arena, try arena.dupe(u8, answer.body), .{});
-        const value = parsed.object.get("value") orelse return error.NoValue;
-        if (answer.status != .ok) return value.object.get("error").?.string;
-        return std.json.Stringify.valueAlloc(arena, value, .{});
+        return std.json.parseFromSliceLeaky(std.json.Value, arena, try arena.dupe(u8, answer.body), .{});
     }
 
     pub fn expect(self: *Client, expected: []const u8, method: std.http.Method, path: []const u8, body: []const u8) !void {
