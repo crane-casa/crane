@@ -449,7 +449,7 @@ fn closesOneInItsExtendedLifetime(process_per_tab: bool) !void {
     defer wb.deinit();
     // The clean reading the runner takes before its first file.
     _ = wb.settleForHandleGate(null);
-    const clean = WptBrowser.counter("live_agents");
+    const clean = WptBrowser.counter("live_agents") orelse return error.NoCounter;
 
     const page = "https://settle.test/page.html";
     try wb.browser.navigateWithOptions(page, .window, .{ .skip_load = true });
@@ -474,7 +474,10 @@ fn closesOneInItsExtendedLifetime(process_per_tab: bool) !void {
         settle = wb.settleForHandleGate(clean);
     };
     try testing.expect(!settle.pending_work);
+    // The worker's agent has ended. (Its entry with the manager goes on the
+    // Profile's own thread, behind that, and nothing here waits for it.)
     try testing.expect(settle.settled);
+    try testing.expectEqual(@as(u64, 0), settle.extra_agents);
     if (process_per_tab) {
         const processes = wb.profile.scope.existing(html.worker_processes.WorkerProcesses).?;
         processes.lock();
@@ -485,5 +488,4 @@ fn closesOneInItsExtendedLifetime(process_per_tab: bool) !void {
     // The orphan's timers were cleared and their records freed with them (the
     // test's allocator reports a record left behind as a leak).
     try testing.expectEqual(@as(usize, 0), shared.extended_timers.items.len);
-    try testing.expectEqual(@as(usize, 0), shared.entries.items.len);
 }
