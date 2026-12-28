@@ -629,15 +629,51 @@ fn alignedBeside(tree: *const Tree, box: *const Box, free: f64) ?f64 {
     };
 }
 
-/// The direction of `box`'s containing block (its parent box's, past the inline
-/// boxes it is in; the root's is ltr).
-fn containerDirection(tree: *const Tree, box: *const Box) LayoutStyle.Direction {
+/// How block-level `box` is aligned in the room beside it: by its `justify-self`, and where that is `auto` by the `justify-items` of the box that it is in (CSS Align 3 6.1,
+/// 6.1.1). An inline box has none for it - Safari 27.3 takes that of the block container around then -, and "anonymous block boxes always behave as normal".
+/// (TODO: of a block container whose lines are vertical, GitHub #1431: that is down the page there.)
+fn asksAcross(tree: *const Tree, box: *const Box) platform.LayoutAlign {
+    const own = box.style.justify_self;
+    if (own.position == .normal) return .{};
+    if (own.position == .auto and (box.parent == box_tree.none or tree.get(box.parent).style.justify_items.position == .normal)) return .{};
+    return askedAcross(tree, box);
+}
+
+noinline fn askedAcross(tree: *const Tree, box: *const Box) platform.LayoutAlign {
+    const part = box.part();
+    if (part != .none and part != .table) return .{};
+    if (containerOf(tree, box)) |around| if (around.style.writing_mode != .horizontal_tb) return .{};
+    const own = box.style.justify_self;
+    if (own.position != .auto) return own;
+    const around = tree.get(box.parent);
+    return if (box.kind == .anonymous_block or around.kind == .inline_box) .{} else around.style.justify_items;
+}
+
+/// Whether an automatic width is "equivalent to fit-content" with that (CSS Align 3 6.1.1).
+fn isOfContents(across: platform.LayoutAlign) bool {
+    return across.position != .normal and across.position != .stretch;
+}
+
+/// How much of `free`, the room beside `box` that neither of its margins takes, is to its left where it is aligned as `asked`. Where that is less than nothing it stands over
+/// the side of what it is in, but for one that is to be `safe` (CSS Align 3 4.4).
+noinline fn alignedAcross(tree: *const Tree, box: *const Box, asked: platform.LayoutAlign, free: f64) f64 {
+    const to: Alignment = .of(asked, box.style, .{ .x = 0, .y = 0, .width = 0, .height = 0, .direction = containerDirection(tree, box) }, .across);
+    return along(if (free < 0 and asked.safe) (if (to.from_last) .last else .first) else to.edge, free);
+}
+
+/// What `box` is in, past the inline boxes: its containing block's, where it is in the flow. None is around the root.
+fn containerOf(tree: *const Tree, box: *const Box) ?*const Box {
     var at = box.parent;
     while (at != box_tree.none) : (at = tree.get(at).parent) {
         const parent = tree.get(at);
-        if (parent.kind != .inline_box) return parent.style.direction;
+        if (parent.kind != .inline_box) return parent;
     }
-    return .ltr;
+    return null;
+}
+
+/// The direction of that; the root's is ltr.
+fn containerDirection(tree: *const Tree, box: *const Box) LayoutStyle.Direction {
+    return if (containerOf(tree, box)) |around| around.style.direction else .ltr;
 }
 
 /// CSS Sizing 4 aspect-ratio for a non-replaced box: the content width that an
@@ -1246,8 +1282,11 @@ pub const Midway = struct {
         const stretched = if (placing) |p| p.width else null;
         const room = stretched orelse if (placing) |p| p.room else beside orelse cb_width;
         const fill = @max(0, room - (margins[left] orelse 0) - (margins[right] orelse 0) - frame_h);
-        if (style_mod.stretches(style)) {
-            style = try stretchedStyle(ctx, index, offered, fill + extra_h, frame_v, extra_v);
+        const across: platform.LayoutAlign = if (mode == .normal and box.out_of_flow == .no) asksAcross(tree, box) else .{};
+        // One that is to `stretch` is as wide as there is room for it, a table and a picture too, and with automatic margins (as in Chrome 160: docs/deviations.md).
+        const is_stretched = across.position == .stretch and style.width.kind == .auto;
+        if (is_stretched or style_mod.stretches(style)) {
+            style = try stretchedStyle(ctx, index, offered, fill + extra_h, frame_v, extra_v, is_stretched);
             if (style_mod.stretchesDown(box.style)) tree.stretches_down = true;
         }
         level.style = style;
@@ -1306,9 +1345,10 @@ pub const Midway = struct {
             // 'inline-size' is 'auto', then the used value is the fit-content inline size"
             // (HTML 15.5.3), but between two insets (Chrome and Firefox); and a list box's, of
             // which the text says nothing, in all three browsers. And so is that
-            // of a flex container whose lines are vertical: it is how high the lines
-            // make it, its "block size" (CSS Writing Modes 4 7.3).
-            const of_contents = box.html_role.isButton() or box.html_role == .list_box or (box.isFlexContainer() and style.writing_mode != .horizontal_tb);
+            // of a flex or a grid container whose lines are vertical: it is how high the lines,
+            // or the rows, make it, its "block size" (CSS Writing Modes 4 7.3); and of what is aligned
+            // in the room beside it.
+            const of_contents = isOfContents(across) or box.html_role.isButton() or box.html_role == .list_box or (box.isItemContainer() and style.writing_mode != .horizontal_tb);
             const width_mode: WidthMode = if (part == .table) .shrink else if (stretched != null) .normal else if (of_contents) .shrink else mode;
             // From its content: a change inside it may change its width
             // (incremental.zig lays it out again).
@@ -1351,7 +1391,7 @@ pub const Midway = struct {
             if (automatic and left_over >= 0) {
                 if (margins[left] == null) box.margin[left] = if (margins[right] == null) left_over / 2 else left_over;
                 if (margins[right] == null) box.margin[right] = rest - box.margin[left];
-            } else if (if (automatic) null else alignedBeside(tree, box, left_over)) |before| {
+            } else if (if (automatic) null else if (across.position != .normal) alignedAcross(tree, box, across, left_over) else alignedBeside(tree, box, left_over)) |before| {
                 box.margin[left] += before;
                 box.margin[right] = rest - box.margin[left];
             } else if (containerDirection(tree, box) == .rtl) {
@@ -1768,10 +1808,11 @@ pub fn belowTop(style: *const LayoutStyle, free: f64) f64 {
 /// nothing in ConstraintSpace::BlockAxisStretchMarginStrut), Servo's layout beside them; Gecko
 /// has `-moz-available` in nsIFrame::ComputeISizeValue. Here the box is laid out as if its style
 /// said the length: everything that reads a size after this reads that one.
-noinline fn stretchedStyle(ctx: *Context, index: Index, available: *const Available, width: f64, frame_v: f64, extra_v: f64) Allocator.Error!*const LayoutStyle {
+noinline fn stretchedStyle(ctx: *Context, index: Index, available: *const Available, width: f64, frame_v: f64, extra_v: f64, is_stretched: bool) Allocator.Error!*const LayoutStyle {
     const box = ctx.tree.get(index);
     const out = try ctx.allocator.create(LayoutStyle);
     out.* = box.style.*;
+    if (is_stretched) out.width = .fixed(width);
     for ([_]*LayoutLength{ &out.width, &out.min_width, &out.max_width }) |size| if (size.kind == .stretch) {
         size.* = .fixed(width);
     };
@@ -2557,7 +2598,8 @@ fn leastWidth(ctx: *Context, child: Index, available: *const Available) Allocato
     const extra_v = style_mod.sizingExtra(style, pad, border, false);
     if (box.replaced != .no) {
         // (As wide as there is room for it, wherever that is.)
-        if (style.width.kind == .stretch) return frame;
+        const across = asksAcross(ctx.tree, box);
+        if (style.width.kind == .stretch or (style.width.kind == .auto and across.position == .stretch)) return frame;
         const own = try ctx.tree.naturalOf(ctx.reader, child);
         // (One with a ratio and no size fits wherever there is room for its frame, as a block
         // whose width is automatic, and is as wide as that room. So it is in Chrome 160; in
@@ -2566,7 +2608,7 @@ fn leastWidth(ctx: *Context, child: Index, available: *const Available) Allocato
     }
     const height: ?f64 = if (style_mod.contentSize(style, style.height, available.height, extra_v)) |h| style_mod.clamp(style, h, style.min_height, style.max_height, available.height, extra_v) else null;
     const own = style_mod.contentSize(style, style.width, available.width, extra_h);
-    const asks = isHeldByContents(style) or (own == null and (isNamed(style.width) or isTable(style)));
+    const asks = isHeldByContents(style) or (own == null and (isNamed(style.width) or isTable(style) or (isOfContents(asksAcross(ctx.tree, box)) and (style.aspect_ratio <= 0 or height == null))));
     const sizes: ?Intrinsic = if (asks) try widthsAs(ctx, .{ .box = child, .height = height, .quirk_height = height }) else null;
     const width = own orelse if (sizes) |of| (if (style.width.kind == .max_content) of.max else of.min) else if (style.aspect_ratio > 0 and height != null) ratioWidth(style, height.?, extra_h, extra_v) else 0;
     return frame + within(style, width, available.width, extra_h, sizes, width);
@@ -3098,6 +3140,8 @@ noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allo
     if (!style_mod.holdsWidth(style)) return false;
     const width = if (style.contain_intrinsic_width < 0) list_box.beside(box) else style.contain_intrinsic_width;
     out.* = .{ .min = width, .max = width };
+    // (The columns of an empty one are as many and as wide all the same.)
+    if (style.contain_intrinsic_width < 0 and columns.asksFor(style)) columns.widen(ctx.tree, index, out);
     return true;
 }
 

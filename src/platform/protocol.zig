@@ -2365,14 +2365,15 @@ pub const LayoutStyle = extern struct {
     justify_content: LayoutAlign = .{},
     align_content: LayoutAlign = .{},
     align_items: LayoutAlign = .{},
-    /// What `justify_self: auto` is of a positioned child without insets.
+    /// What `justify_self: auto` is of a block in it, and of a positioned child without insets.
     justify_items: LayoutAlign = .{},
     column_gap: LayoutLength = LayoutLength.fixed(0),
     row_gap: LayoutLength = LayoutLength.fixed(0),
     /// What an item says to its container (CSS Flexbox 1 7.2, 8.3; CSS Display 4
     /// 4.1), whatever the box is in: who lays it out as anything else reads none of
     /// it. `flex_basis` alone may be `.content`. The first two are an absolutely
-    /// positioned box's too, in its containing block (CSS Position 3 4.3).
+    /// positioned box's too, in its containing block (CSS Position 3 4.3), and
+    /// `justify_self` is a block's, in the room beside it (CSS Align 3 6.1.1).
     align_self: LayoutAlign = .{ .position = .auto },
     justify_self: LayoutAlign = .{ .position = .auto },
     flex_grow: f32 = 0,
