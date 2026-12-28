@@ -46,8 +46,7 @@ pub fn deinit(instance: *runtime.Instance) void {
 ///
 /// A negative sw or sh flips the rectangle's corner, as Blink, Gecko and
 /// WebKit do (the spec's step 4 initializes the ImageData with sw and sh as
-/// given). The bitmap is sRGB, so no colour space conversion is made; a
-/// display-p3 ImageData gets the sRGB values (not modelled, stated).
+/// given).
 pub fn call_getImageData(instance: *runtime.Instance, sx: i32, sy: i32, sw: i32, sh: i32, settings: webidl.Opt(dictionaries.ImageDataSettings)) anyerror!*runtime.Instance {
     const bitmap = dom.image_sources.outputBitmap(instance) orelse return error.InvalidStateError;
     // 1. If either sw or sh is zero, throw an "IndexSizeError" DOMException.
@@ -67,39 +66,11 @@ pub fn call_getImageData(instance: *runtime.Instance, sx: i32, sy: i32, sw: i32,
     if (given.colorSpace == null) given.colorSpace = contextColorSpace(instance);
     const image_data = try newImageData(instance, width, height, given);
     errdefer interfaces.ImageData.deinit(image_data);
-    // 5-7. Its pixels: the bitmap's in the source rectangle, unpremultiplied,
-    //      transparent black outside the bitmap.
-    const pixels = try instance.ctx.allocator.alloc(u8, @as(usize, width) * height * 4);
-    defer instance.ctx.allocator.free(pixels);
-    @memset(pixels, 0);
-    for (0..height) |row| {
-        const y = top + @as(i64, @intCast(row));
-        if (y < 0 or y >= bitmap.height) continue;
-        for (0..width) |column| {
-            const x = left + @as(i64, @intCast(column));
-            if (x < 0 or x >= bitmap.width) continue;
-            const from: usize = @intCast((y * bitmap.width + x) * 4);
-            const p = bitmap.pixels[from..][0..4];
-            const to = (row * width + column) * 4;
-            pixels[to..][0..4].* = .{
-                dom.image_sources.unpremultiply(p[0], p[3]),
-                dom.image_sources.unpremultiply(p[1], p[3]),
-                dom.image_sources.unpremultiply(p[2], p[3]),
-                p[3],
-            };
-        }
-    }
-    const data_union = try interfaces.ImageData.get_data(image_data);
-    defer switch (data_union) {
-        .uint8clamped_array, .float16array => |array| engine.releaseValue(.{ .value = array }),
-    };
-    const data = switch (data_union) {
-        .uint8clamped_array => |array| array,
-        // An rgba-float16 ImageData cannot be made yet (ImageData.zig).
-        .float16array => return error.NotSupportedError,
-    };
-    const realm = engine.currentRealm() orelse instance.ctx;
-    try engine.writeIntoArrayBufferView(realm, data, pixels, 0);
+    // 5-7. Its pixels: the bitmap's in the source rectangle, not multiplied by their alpha and in the ImageData's colour space; transparent black outside the
+    //      bitmap.
+    const numbers = try Numbers.of(engine.currentRealm() orelse instance.ctx, image_data);
+    defer numbers.end();
+    try bitmap.read(left, top, width, numbers.data, numbers.space);
     // 8. Return imageData.
     return image_data;
 }
@@ -112,9 +83,7 @@ pub fn call_getImageData(instance: *runtime.Instance, sx: i32, sy: i32, sw: i32,
 /// this's color space. 4. Initialize the image data of newImageData to
 /// transparent black. 5. Return newImageData."
 ///
-/// A context's color space here is always "srgb" (its settings' colorSpace
-/// is not modelled); settings["colorSpace"] set to it when absent is the
-/// defaultColorSpace step. The ImageData is made in the current realm.
+/// The ImageData is made in the current realm.
 pub fn call_createImageData(instance: *runtime.Instance, sw: i32, sh: i32, settings: webidl.Opt(dictionaries.ImageDataSettings)) anyerror!*runtime.Instance {
     // Step 1.
     if (sw == 0 or sh == 0) return error.IndexSizeError;
@@ -181,22 +150,10 @@ pub fn call_putImageData__1(instance: *runtime.Instance, imageData: *runtime.Ins
 fn putPixels(instance: *runtime.Instance, image_data: *runtime.Instance, dx: i32, dy: i32, given_dirty_x: i32, given_dirty_y: i32, given_dirty_width: i32, given_dirty_height: i32) anyerror!void {
     const bitmap = dom.image_sources.outputBitmap(instance) orelse return error.InvalidStateError;
     const realm = engine.currentRealm() orelse instance.ctx;
-    const data_union = try interfaces.ImageData.get_data(image_data);
-    defer switch (data_union) {
-        .uint8clamped_array, .float16array => |array| engine.releaseValue(.{ .value = array }),
-    };
-    const data = switch (data_union) {
-        .uint8clamped_array => |array| array,
-        .float16array => return error.NotSupportedError,
-    };
     // 1-2. If imageData's data's [[ViewedArrayBuffer]] is detached, throw an
     //      "InvalidStateError" DOMException.
-    const description = engine.describeArrayBufferView(realm, data) orelse return error.InvalidStateError;
-    if (description.detached) return error.InvalidStateError;
-    const buffer = try engine.getViewedArrayBuffer(realm, data);
-    defer buffer.release();
-    const bytes = engine.borrowArrayBufferBytes(realm, buffer.value) orelse return error.InvalidStateError;
-    const source = bytes[description.byte_offset..][0..description.byte_length];
+    const numbers = try Numbers.of(realm, image_data);
+    defer numbers.end();
     const width: i64 = try interfaces.ImageData.get_width(image_data);
     const height: i64 = try interfaces.ImageData.get_height(image_data);
     var dirty_x: i64 = given_dirty_x;
@@ -226,31 +183,45 @@ fn putPixels(instance: *runtime.Instance, image_data: *runtime.Instance, dx: i32
     if (dirty_y + dirty_height > height) dirty_height = height - dirty_y;
     // 6. Nothing left: return.
     if (dirty_width <= 0 or dirty_height <= 0) return;
-    // 7. Each pixel (x, y) of the dirty rectangle to (dx + x, dy + y).
-    const opaque_bitmap = if (dom.canvas_2d.stateOf(instance)) |state| !state.settings.alpha else false;
-    const onto = bitmap.drawable();
-    var y = dirty_y;
-    while (y < dirty_y + dirty_height) : (y += 1) {
-        const ty = dy + y;
-        if (ty < 0 or ty >= bitmap.height) continue;
-        var x = dirty_x;
-        while (x < dirty_x + dirty_width) : (x += 1) {
-            const tx = dx + x;
-            if (tx < 0 or tx >= bitmap.width) continue;
-            const from: usize = @intCast((y * width + x) * 4);
-            if (from + 4 > source.len) continue;
-            const p = source[from..][0..4];
-            const to: usize = @intCast((ty * bitmap.width + tx) * 4);
-            // A context whose alpha is false keeps every pixel opaque:
-            // "the putImageData() method effectively ignores every fourth
-            // byte in its input" (4.12.5.1.2).
-            const alpha = if (opaque_bitmap) 255 else p[3];
-            onto[to..][0..4].* = .{
-                dom.image_sources.premultiply(p[0], alpha),
-                dom.image_sources.premultiply(p[1], alpha),
-                dom.image_sources.premultiply(p[2], alpha),
-                alpha,
-            };
-        }
-    }
+    // 7. Each pixel (x, y) of the dirty rectangle to (dx + x, dy + y): those that are on the bitmap.
+    const first_x = @max(dirty_x, -@as(i64, dx));
+    const first_y = @max(dirty_y, -@as(i64, dy));
+    const end_x = @min(dirty_x + dirty_width, @as(i64, bitmap.width) - dx);
+    const end_y = @min(dirty_y + dirty_height, @as(i64, bitmap.height) - dy);
+    if (first_x >= end_x or first_y >= end_y) return;
+    // (A page can make the array that it gave the ImageData shorter.)
+    if (numbers.data.len() < @as(usize, @intCast((end_y - 1) * width + end_x))) return;
+    return bitmap.write(numbers.data, numbers.space, @intCast(first_y * width + first_x), @intCast(width), @intCast(first_x + dx), @intCast(first_y + dy), @intCast(end_x - first_x), @intCast(end_y - first_y));
 }
+
+/// An ImageData's numbers, lent until script runs next.
+const Numbers = struct {
+    data: dom.canvas_colors.Data,
+    space: dom.canvas_colors.Space,
+    array: runtime.JSValue,
+    buffer: engine.Owned,
+
+    fn of(realm: runtime.Context, image_data: *runtime.Instance) !Numbers {
+        const array, const is_halves = switch (try interfaces.ImageData.get_data(image_data)) {
+            .uint8clamped_array => |array| .{ array, false },
+            .float16array => |array| .{ array, true },
+        };
+        errdefer engine.releaseValue(.{ .value = array });
+        const view = engine.describeArrayBufferView(realm, array) orelse return error.InvalidStateError;
+        if (view.detached) return error.InvalidStateError;
+        const buffer = try engine.getViewedArrayBuffer(realm, array);
+        errdefer buffer.release();
+        const bytes = engine.borrowArrayBufferBytes(realm, buffer.value) orelse return error.InvalidStateError;
+        return .{
+            .data = .of(bytes[view.byte_offset..][0..view.byte_length], is_halves),
+            .space = dom.canvas_colors.spaceOf(try interfaces.ImageData.get_colorSpace(image_data)),
+            .array = array,
+            .buffer = buffer,
+        };
+    }
+
+    fn end(self: *const Numbers) void {
+        self.buffer.release();
+        engine.releaseValue(.{ .value = self.array });
+    }
+};

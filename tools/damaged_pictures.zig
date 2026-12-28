@@ -237,7 +237,7 @@ fn through(gpa: Allocator, format: Format, changed: []const u8, stage: *damage.S
         }
     };
     Seen.at(state, .header);
-    const result = try damage.twice(gpa, format, bytes, damage.page_limits, stage, fillHeap);
+    const result = try damage.twice(gpa, format, bytes, damage.limitsOf(bytes), stage, fillHeap);
     Seen.at(state, .none);
     return result;
 }
@@ -249,7 +249,7 @@ fn once(io: Io, arena: Allocator, options: Options) !void {
     var stage: damage.Stage = .none;
     const base = maxResident();
     const before = now(io);
-    const result = damage.twice(std.heap.c_allocator, format, bytes, damage.page_limits, &stage, fillHeap) catch |err| {
+    const result = damage.twice(std.heap.c_allocator, format, bytes, damage.limitsOf(bytes), &stage, fillHeap) catch |err| {
         std.debug.print("{t} at {t}\n", .{ err, stage });
         std.process.exit(3);
     };

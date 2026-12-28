@@ -14,6 +14,7 @@
 # its reason is the `// traced-edges: to-node: <why>` line above the slot.
 src/dom/animations/model.zig Animation.setEffect traceChild 1 | the effect is a generation Link (Link.get answers null once it is freed), so a lost edge never reads a freed effect
 src/dom/animations/model.zig Animation.setTimeline traceChild 1 | the timeline is a generation Link (Link.get answers null once it is freed), so a lost edge never reads a freed timeline
+src/dom/context_canvas.zig ContextCanvas to_node 1 | the canvas keeps its context, by an edge that is a strong hold while it has no wrapper: a count back is a cycle
 src/dom/event_dispatch.zig EventState.keepRelatedTargetWith traceChild 1 | the related target is named by a generation KeptInstance (read as gone once it is freed), so a lost edge never reads a freed object
 src/dom/node_holds.zig keepMemberOf keepOpaqueRoot 1 | a member that is not a node is named with its slab generation (MemberHold.get answers null once it is freed), and a node member is held and walked, so a lost edge never reads a freed member
 src/dom/style/objects.zig keepFrom traceChild 1 | CSSOM and Typed OM objects are named by their models and by each other only through generation links (ObjectLink, InstanceLink), so a lost edge loses identity, never reads a freed object
@@ -26,7 +27,6 @@ src/html/geolocation.zig GeolocationSlot.setCache traceChild 1 | the cached posi
 src/runtime/engines/v8/wrapper_cache.zig keepOpaqueRoot traceChild 1 | engine.keepOpaqueRoot's one caller, node_holds.keepMemberOf, names a member that is not a node only by its slab generation (MemberHold.get answers null once it is freed), so a lost edge never reads a freed member
 src/webidl/impls/Attr.zig element_slot to_node 1 | the element keeps its Attr nodes, by an edge that is a strong hold while it has no wrapper: a count back is a cycle
 src/webidl/impls/Attr.zig keepElement traceChild 1 | the element is read only through liveElement, which checks its slab generation, so a lost edge reads as no element, never a freed one
-src/webidl/impls/CanvasRenderingContext2D.zig InternalState to_node 1 | the canvas keeps its context, by an edge that is a strong hold while it has no wrapper: a count back is a cycle
 src/webidl/impls/Document.zig setDefaultView traceChild 1 | a document with a default view is never freed by its wrapper (wrapper_cache engineHoldsWrapper, document_internals.hasDefaultView), and the default-view rule holds the wrapper, so a lost edge frees nothing
 src/webidl/impls/Document.zig setDefaultView.window_slot to_node 1 | drawn once for each document a window shows, whose wrapper the window keeps by a counted keep beside it (`window_kept`)
 src/webidl/impls/Element.zig attrSlot to_node 1 | drawn once for each Attr node script asks an element for, which keeps the element by an edge of its own

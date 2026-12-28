@@ -16,7 +16,6 @@ const callbacks = @import("callbacks");
 const webidl = @import("webidl");
 const OffscreenCanvasRenderingContext2D = interfaces.OffscreenCanvasRenderingContext2D;
 const dom = @import("dom");
-const same_object = dom.same_object;
 
 pub const State = OffscreenCanvasRenderingContext2D.State;
 
@@ -41,8 +40,7 @@ pub const InternalState = struct {
     /// The associated OffscreenCanvas object, kept for as long as this
     /// context's wrapper lives (`canvas` keeps answering it), as the canvas
     /// element's 2D context keeps its canvas.
-    canvas: ?same_object.Link = null,
-    canvas_edge: same_object.Traced = .{ .slot = .{ .name = "canvas" } },
+    canvas: dom.ContextCanvas = .{},
 };
 
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
@@ -74,8 +72,7 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     // The edge before the state is the instance's (lane traceerr1): a
     // failure is undone by the errdefers above alone.
     if (comptime @hasField(@TypeOf(args), "offscreen_canvas")) {
-        try internal.canvas_edge.hold(instance, args.offscreen_canvas);
-        internal.canvas = same_object.Link.to(args.offscreen_canvas);
+        try internal.canvas.hold(instance, args.offscreen_canvas);
     }
     instance.getState(State).own._internal = internal;
 }
@@ -91,7 +88,7 @@ fn setBitmapDimensions(context: *dom.canvas_2d.Context2D, width: u64, height: u6
     const fits = width <= std.math.maxInt(u32) and height <= std.math.maxInt(u32) and
         (std.math.mul(u64, width, height) catch std.math.maxInt(u64)) <= dom.canvas_2d.max_bitmap_pixels;
     if (!fits) return context.bitmap.resize(0, 0);
-    try context.bitmap.resize(@intCast(width), @intCast(height));
+    context.bitmap.resize(@intCast(width), @intCast(height));
     // Transparent black - opaque black when the context's alpha is false.
     context.clearBitmap();
 }
@@ -102,7 +99,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
     state.own._internal = null;
     // The edge to the canvas goes with this context; the canvas itself is
     // not touched (the collector may have freed it first).
-    internal.canvas_edge.release(instance);
+    internal.canvas.release(instance);
     internal.context.deinit();
     internal.allocator.destroy(internal);
 }
@@ -126,7 +123,5 @@ fn resize(instance: *runtime.Instance, width: u64, height: u64) anyerror!void {
 /// Getter for canvas: "the associated OffscreenCanvas object".
 pub fn get_canvas(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const canvas = internal.canvas orelse return error.InvalidStateError;
-    if (!canvas.isLive()) return error.InvalidStateError;
-    return canvas.instance;
+    return internal.canvas.get() orelse error.InvalidStateError;
 }

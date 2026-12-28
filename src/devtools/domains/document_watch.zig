@@ -33,8 +33,20 @@ pub const Changed = struct {
 
 pub const What = enum { changes, content };
 
+/// Another question of the MCP server's (GitHub #2067): does the tab load, and when does it no more? `Crane._craneTellLoaded`, local-only too,
+/// says whether it does (`loading`), a page that is on its way to it and one whose load is not over; where it does, `Crane._craneLoaded` follows,
+/// once. It is never held (PageSession.holds): that a page has not come yet is what it is asked for.
+pub const tell_loaded = "Crane._craneTellLoaded";
+
+pub const Loaded = struct {
+    pub const method = "Crane._craneLoaded";
+    pub const Params = struct {};
+};
+
 pub const State = struct {
     on: std.EnumSet(What) = .empty,
+    /// `Crane._craneLoaded` is owed.
+    tells_loaded: bool = false,
     /// The timers that are armed.
     notices: std.EnumArray(What, ?*Notice) = .initFill(null),
     /// Of the Markdown that the client knows.
@@ -52,6 +64,14 @@ pub fn watch(session: *PageSession, on: std.EnumSet(What)) std.mem.Allocator.Err
     if (on.contains(.content) and !state.on.contains(.content)) state.content_hash = contentHash(session) orelse 0;
     state.on = on;
     for (std.enums.values(What)) |what| if (!on.contains(what)) disarm(state, what);
+}
+
+/// page.zig: the session's tab loads nothing any more.
+pub fn stoppedLoading(session: *PageSession) void {
+    const state = &session.states.Crane;
+    if (!state.tells_loaded) return;
+    state.tells_loaded = false;
+    session.emit(Loaded, .{});
 }
 
 /// The session ends.

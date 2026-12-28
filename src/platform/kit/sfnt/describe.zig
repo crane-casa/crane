@@ -11,6 +11,7 @@
 //!   sCapHeight when above 0; else the outline top of 'x' (U+0078) and 'H'
 //!   (U+0048), measured from TrueType outlines only (a CFF outline is not
 //!   measured here: absent); else absent;
+//! - the hanging and the ideographic-under baseline: BASE's;
 //! - advances: the cmap's glyph for U+0030 and U+6C34, then hmtx, and vmtx
 //!   when the face has vertical metrics - never synthesized.
 
@@ -73,6 +74,10 @@ pub fn metrics(face: tables.Checked) Error!platform.FontMetrics {
     if (tables.glyphFor(face, 0x6C34)) |glyph| {
         m.ideographic_advance = .of(@floatFromInt(tables.advance(face.hmtx, face.hhea.num_metrics, glyph)));
         if (face.vertical) |v| m.ideographic_vertical_advance = .of(@floatFromInt(tables.advance(v.vmtx, v.header.num_metrics, glyph)));
+    }
+    if (face.base) |base| {
+        if (tables.baseline(base, "hang")) |y| m.hanging_baseline = .of(@floatFromInt(y));
+        if (tables.baseline(base, "ideo")) |y| m.ideographic_baseline = .of(@floatFromInt(y));
     }
     return m;
 }
