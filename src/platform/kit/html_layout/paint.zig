@@ -39,6 +39,7 @@ const dl = platform.display_list;
 const Allocator = std.mem.Allocator;
 const Box = box_tree.Box;
 const Index = box_tree.Index;
+const joining = @import("glyphs").joining;
 const Rect = platform.Rect;
 const Tree = box_tree.Tree;
 const Error = error{ OutOfMemory, TooLarge };
@@ -1671,6 +1672,12 @@ pub const Painter = struct {
         const node = self.whoSays(index);
         if (self.reader.source.textLook) |ask_look| if (!ask_look(self.reader.source.context, node, &look)) return;
         if (look.line_count != 0) try self.linesByOwner(index, &look);
+        if (joining.isJoining(endOf(text.text.shown, false)) or joining.isJoining(endOf(text.text.shown, true))) {
+            // (The text of a pseudo-element is there until the next one is read.)
+            text.text.shown = try self.scratch().dupe(u8, text.text.shown);
+            self.text.beside = self.lettersBeside(index, text.text.shown);
+        }
+        defer self.text.beside = .{ 0, 0 };
         const start = self.tree.startOf(index);
         if (look.part_count != 0 and start != 0) {
             // (They are of all of the text, of which this box shows a part.)
@@ -1775,6 +1782,89 @@ pub const Painter = struct {
         const own = inline_layout.metricsOf(box.style, .of(box.style));
         const place = inline_layout.alignOf(self.tree, index, own.above, own.below);
         return if (place.from == .baseline) place.shift else null;
+    }
+
+    /// The letters of other elements that stand right before `shown`, the text of box `index`, and right behind it, where one at that end of it may be joined to them: the layout has them joined
+    /// (inline.zig `Collector.letter`, `emitEdge`).
+    fn lettersBeside(self: *const Painter, index: Index, shown: []const u8) [2]u21 {
+        if (shown.len == 0) return .{ 0, 0 };
+        var out: [2]u21 = .{ 0, 0 };
+        for (&out, [_]bool{ false, true }) |*letter, is_behind| {
+            if (joining.isJoining(endOf(shown, is_behind))) letter.* = self.letterBeside(index, is_behind);
+        }
+        return out;
+    }
+
+    /// The first character of `shown`, or its last one, that is no mark; 0 for none.
+    fn endOf(shown: []const u8, is_last: bool) u21 {
+        if (!is_last) {
+            var at: usize = 0;
+            while (at < shown.len) {
+                const character = text_metrics.decoded(shown, &at);
+                if (!joining.isTransparent(character)) return character;
+            }
+            return 0;
+        }
+        var from = shown.len;
+        while (from != 0) {
+            from -= 1;
+            while (from != 0 and shown[from] & 0xC0 == 0x80) from -= 1;
+            var end = from;
+            const character = text_metrics.decoded(shown, &end);
+            if (!joining.isTransparent(character)) return character;
+        }
+        return 0;
+    }
+
+    fn letterBeside(self: *const Painter, index: Index, is_behind: bool) u21 {
+        const tree = self.tree;
+        const font = tree.fontOf(index);
+        var at = index;
+        while (true) {
+            var next = self.neighbor(at, is_behind);
+            if (next == box_tree.none) {
+                const parent = tree.get(at).parent;
+                if (parent == box_tree.none or tree.get(parent).kind != .inline_box or partsLetters(tree.get(parent))) return 0;
+                at = parent;
+                continue;
+            }
+            while (tree.get(next).kind == .inline_box) {
+                const box = tree.get(next);
+                if (partsLetters(box)) return 0;
+                next = if (is_behind) box.first_child else box.last_child;
+                if (next == box_tree.none) return 0;
+            }
+            if (tree.get(next).kind != .text) return 0;
+            const other = tree.fontOf(next);
+            if (other.face != font.face or other.size != font.size) return 0;
+            const text = box_tree.shownOf(tree, self.reader, next);
+            if (text.shown.len != 0) return endOf(text.shown, !is_behind);
+            at = next;
+        }
+    }
+
+    /// The sibling before box `at`, or the one behind it.
+    fn neighbor(self: *const Painter, at: Index, is_behind: bool) Index {
+        const box = self.tree.get(at);
+        if (is_behind) return box.next_sibling;
+        if (box.parent == box_tree.none) return box_tree.none;
+        var before: Index = box_tree.none;
+        var child = self.tree.get(box.parent).first_child;
+        while (child != at and child != box_tree.none) : (child = self.tree.get(child).next_sibling) before = child;
+        return before;
+    }
+
+    /// Whether the letters on both sides of an edge of inline box `box` are shaped by themselves (inline.zig `emitEdge`).
+    fn partsLetters(box: *const box_tree.Box) bool {
+        const style = box.style;
+        switch (style.unicode_bidi) {
+            .isolate, .isolate_override, .plaintext => return true,
+            .normal, .embed, .bidi_override => if (style.vertical_align.kind != .baseline or style.vertical_align.baseline != .auto) return true,
+        }
+        for (box.margin, box.border(), box.padding, 0..) |margin, border, padding, side| if (side % 2 == 1) {
+            if (margin != 0 or border != 0 or padding != 0) return true;
+        };
+        return false;
     }
 
     /// Whether text box `index` is the first one with letters of `around`, or the last one. What is around a block begins and ends in it anew: a line is propagated to the inline boxes that

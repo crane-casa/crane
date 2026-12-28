@@ -43,6 +43,7 @@ const ruby = @import("ruby.zig");
 const columns = @import("columns.zig");
 const first_line = @import("first_line.zig");
 const style_mod = @import("style.zig");
+const joining = @import("glyphs").joining;
 const text_metrics = @import("text_metrics.zig");
 
 const Box = box_tree.Box;
@@ -158,7 +159,7 @@ pub const Collector = struct {
     last: ?usize = null,
     around: Index = box_tree.none,
     /// The last letter, or space, that text which comes next may be a pair with, and its piece (`joins`).
-    letter: ?struct { cp: u21, piece: usize, face: *const text_metrics.Face, size: f64 } = null,
+    letter: ?struct { cp: u21, is_joined: bool, piece: usize, face: *const text_metrics.Face, size: f64 } = null,
     /// The last piece whose last letter stands closer to the space behind it than its advance says, and by how much (`endsLine`).
     beside_space: ?struct { piece: usize, by: f64 } = null,
     /// What is before the text that comes next, for where a line may end: the
@@ -472,6 +473,7 @@ pub const Collector = struct {
         // A text is shaped as one through the elements that it is in, as far as its font goes (Blink's InlineNode::ShapeText).
         if (self.letter) |last| if (last.face == face and last.size == font.size) {
             it.word.before = last.cp;
+            it.word.is_joined = last.is_joined;
             it.ended = last.piece;
         };
         var i: usize = 0;
@@ -587,7 +589,7 @@ pub const Collector = struct {
         }
         if (it.start != null) try self.wordEnds(&it, data, data.len, false, self.hyphenBehind(&it));
         self.settle(&it, data);
-        if (it.word.before != 0) self.letter = .{ .cp = it.word.before, .piece = it.ended, .face = face, .size = font.size };
+        if (it.word.before != 0) self.letter = .{ .cp = it.word.before, .is_joined = it.word.is_joined, .piece = it.ended, .face = face, .size = font.size };
         if (it.stands) {
             self.last = it.ended;
             self.around = box.parent;
@@ -693,6 +695,7 @@ pub const Collector = struct {
             piece.width += it.font.size / 8;
             if (piece.kind == .word and piece.hyphen == 0) piece.hyphen = @floatCast(-it.font.size / 8);
         }
+        if (cp >= 0x600 and joining.isJoining(cp)) it.word.begins_joined = joining.joins(it.word.before, cp);
         it.word.before = 0;
     }
 
@@ -712,7 +715,7 @@ pub const Collector = struct {
         it.start = null;
         it.ended = self.pieces.items.len - 1;
         it.stands = true;
-        it.word = .{ .before = it.word.before, .autospace = it.word.autospace };
+        it.word = .{ .before = it.word.before, .is_joined = it.word.is_joined, .autospace = it.word.autospace };
         self.after_space = false;
     }
 

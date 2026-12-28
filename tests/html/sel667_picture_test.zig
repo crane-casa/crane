@@ -236,3 +236,51 @@ fn broughtFonts() !void {
 test "a drawing that is a file has the letters of the font that it brings with it, and asks for no other" {
     try helpers.onFreshThread(broughtFonts);
 }
+
+fn joinedLetters() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    if (comptime platform.capabilities.font_decoding == .unsupported) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    const allocator = testing.allocator;
+    const bytes = std.Io.Dir.cwd().readFileAlloc(testing.io, "tests/wpt/fonts/noto/NotoNaskhArabic-regular.woff2", allocator, .limited(1 << 20)) catch return error.SkipZigTest;
+    defer allocator.free(bytes);
+    const encoder = std.base64.standard.Encoder;
+    const text = try allocator.alloc(u8, encoder.calcSize(bytes.len));
+    defer allocator.free(text);
+    const load = try std.fmt.allocPrint(allocator, "globalThis.said = 'not loaded'; new FontFace('own', 'url(data:font/woff2;base64,{s})').load().then((font) => {{ document.fonts.add(font); said = 'loaded'; }}, (e) => {{ said = String(e); }})", .{encoder.encode(text, bytes)});
+    defer allocator.free(load);
+    try page.run(load);
+    try page.settle();
+    const said = try page.evaluate("said");
+    defer allocator.free(said);
+    try testing.expectEqualStrings("loaded", said);
+    const area: platform.Rect = .{ .width = width, .height = height };
+    var seen: [3][]u8 = @splat(&.{});
+    defer for (seen) |one| allocator.free(one);
+    var wide: [3][]const u8 = @splat(&.{});
+    defer for (wide) |one| allocator.free(one);
+    for (&seen, &wide, [_][]const u8{
+        "\u{62A}\u{641}\u{627}\u{62D}\u{629}",
+        "<b>\u{62A}</b><b>\u{641}</b><i><b>\u{627}</b></i><b>\u{62D}</b>\u{629}",
+        "<b>\u{62A}</b><b style=\"margin-left: 1px\">\u{641}</b>\u{627}\u{62D}\u{629}",
+    }) |*out, *length, word| {
+        const write = try std.fmt.allocPrint(allocator, "document.documentElement.innerHTML = `<head><style>b, i {{ font: inherit }}</style></head><body style=\"margin: 0; direction: rtl; width: 200px\"><p style=\"margin: 0; font: 50px/80px own; float: left\">{s}</p></body>`", .{word});
+        defer allocator.free(write);
+        try page.run(write);
+        try page.settle();
+        length.* = try page.evaluate("document.querySelector('p').getBoundingClientRect().width.toFixed(1)");
+        var picture = (try html.page_picture.of(try documentOf(page), area, allocator)) orelse return error.NoPicture;
+        defer picture.deinit();
+        out.* = try html.page_picture.pixels(&picture, area, 1, .white, allocator);
+    }
+    try testing.expect(!std.mem.allEqual(u8, seen[0], 0xFF));
+    try testing.expectEqualStrings(wide[0], wide[1]);
+    try testing.expectEqualSlices(u8, seen[0], seen[1]);
+    // One that has a margin is not joined over it.
+    try testing.expect(!std.mem.eql(u8, seen[0], seen[2]));
+}
+
+test "letters that are joined are so through the elements that they are in, as wide and as they look (CSS Text 3 7.3)" {
+    try helpers.onFreshThread(joinedLetters);
+}

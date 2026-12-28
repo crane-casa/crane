@@ -39,6 +39,9 @@ pub const Writer = struct {
     forms: std.AutoHashMapUnmanaged(*const Font, glyphs.joining.Forms) = .empty,
     /// The text that is written now, and what it is taken for where nobody says its language (`languageByLetters`).
     shown: []const u8 = "",
+    /// The letters that stand right before it and behind it, in other elements of its line, of the same font: "text shaping must not be broken across inline box boundaries when there is no effective
+    /// change in formatting" (CSS Text 3 7.3). 0: none.
+    beside: [2]u21 = .{ 0, 0 },
     guess: []const u8 = "zh-Hans",
     has_guessed: bool = false,
     /// The pictures of the list that are letters, by font and letter; null for one that nobody could read.
@@ -560,13 +563,13 @@ pub const Writer = struct {
             var end = from;
             const character = text_metrics.decoded(whole, &end);
             if (!joining.isTransparent(character)) break character;
-        } else 0;
+        } else if (whole.ptr == self.shown.ptr) self.beside[0] else 0;
         var end = begins;
         _ = text_metrics.decoded(whole, &end);
         const after = while (end < whole.len) {
             const character = text_metrics.decoded(whole, &end);
             if (!joining.isTransparent(character)) break character;
-        } else 0;
+        } else if (whole.ptr == self.shown.ptr) self.beside[1] else 0;
         return .of(joining.joins(before, own), joining.joins(own, after));
     }
 
