@@ -17,6 +17,8 @@
 //! text: the program gets one with the path of a copy that stays where it is, and `keep` makes the
 //! copy, for all programs of the build. The program does not wait for it: who runs it does.
 //!
+//! That linker takes more of the static libraries than others do: libraries.zig.
+//!
 //! What such a program is not: one that a debugger or a trace can say the lines of. It has the names
 //! of its functions, and the lines of a change are not in it (Zig 0.17.1).
 
@@ -25,6 +27,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const main = @import("main.zig");
 const stay = @import("stay.zig");
+const libraries = @import("libraries.zig");
 
 pub const Asked = struct {
     /// The compiler, its command, and its arguments with the program's modules and all that is linked.
@@ -40,26 +43,61 @@ pub const Asked = struct {
 const asks = [_][]const u8{ "-fno-llvm", "-fno-lld", "-fnew-linker", "-fincremental", "--listen=-" };
 
 /// Makes the program.
-pub fn make(arena: Allocator, io: Io, asked: Asked) !void {
+pub fn make(arena: Allocator, io: Io, by_build: Asked) !void {
+    try Io.Dir.cwd().createDirPath(io, by_build.directory);
+    var asked = by_build;
+    asked.given = try libraries.withoutTwins(arena, io, asked.directory, by_build.given);
     const given = asked.given;
-    const here = try std.process.currentPathAlloc(io, arena);
-    const place: stay.Place = try .of(arena, asked.directory, try main.nameOf(arena, io, here, try std.mem.concat(arena, []const u8, &.{ given, asked.data })));
-    try Io.Dir.cwd().createDirPath(io, asked.directory);
     var more: std.ArrayList([]const u8) = .empty;
     for (asked.data) |name| try more.append(arena, try textAt(arena, io, given, asked.directory, name));
-    const text = try main.argumentsFor(arena, given, &asks, more.items);
-    var again: usize = 0;
-    const said = while (true) : (again += 1) {
-        const since = try main.clock(arena, io, asked.directory);
-        const said = try fromOneThatStays(arena, io, place, given, text) orelse try main.once(arena, io, given, try std.mem.concat(arena, u8, &.{ place.arguments, ".once" }), text);
-        // Each file is what it was when the compiler began to read, so `sum` is of what it read.
-        if (!try main.savedMeanwhile(io, said.inputs, since, again)) break said;
+    // The names that this program lacks, of the build before.
+    const first = try placeFor(arena, io, asked, &.{});
+    const listed = try std.mem.concat(arena, u8, &.{ first.base, ".unused" });
+    var names: []const []const u8 = &.{};
+    if (Io.Dir.cwd().readFileAlloc(io, listed, arena, .limited(1 << 20))) |text| {
+        names = try linesOf(arena, text);
+    } else |err| if (err != error.FileNotFound) return err;
+    const said = while (true) {
+        const place = try placeFor(arena, io, asked, names);
+        const beside: []const []const u8 = if (names.len > 0) &.{try objectOf(arena, io, given, try std.mem.concat(arena, u8, &.{ place.base, ".unused" }), try libraries.sourceOf(arena, names))} else &.{};
+        const said = try update(arena, io, asked, place, try main.argumentsFor(arena, given, &asks, try std.mem.concat(arena, []const u8, &.{ more.items, beside })));
+        if (!said.wrong()) break said;
+        const lacks = try libraries.lacking(arena, said.errors) orelse &.{};
+        if (lacks.len == 0 or !try libraries.askedFor(arena, io, given, lacks)) _ = try said.orEnd(io);
+        // Its libraries are what they were when it began, so one that has the names begins anew.
+        stay.finish(io, place.socket);
+        names = try std.mem.concat(arena, []const u8, &.{ names, lacks });
+        try Io.Dir.cwd().writeFile(io, .{ .sub_path = listed, .data = try std.mem.join(arena, "\n", names) });
+        std.debug.print("llvm_parts: {s} is linked once more, with {d} names that only unused members of its libraries ask for\n", .{ main.directoryOf(given, "--name") orelse "the program", names.len });
     };
     const cache = main.directoryOf(given, "--cache-dir") orelse main.fail("the compiler was given no --cache-dir", .{});
     const made = try std.fs.path.join(arena, &.{ cache, "o", said.made orelse main.fail("the compiler did not say where its program is", .{}), main.directoryOf(given, "--name") orelse main.fail("the program has no --name", .{}) });
     Io.Dir.cwd().deleteFile(io, asked.out) catch |err| if (err != error.FileNotFound) return err;
     try Io.Dir.cwd().hardLink(made, .cwd(), asked.out, io, .{});
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = asked.sum, .data = &try sumOfFiles(arena, io, said.inputs) });
+}
+
+fn placeFor(arena: Allocator, io: Io, asked: Asked, names: []const []const u8) !stay.Place {
+    const here = try std.process.currentPathAlloc(io, arena);
+    return .of(arena, asked.directory, try main.nameOf(arena, io, here, try std.mem.concat(arena, []const u8, &.{ asked.given, asked.data, names })));
+}
+
+pub fn linesOf(arena: Allocator, text: []const u8) ![]const []const u8 {
+    var lines: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.tokenizeScalar(u8, text, '\n');
+    while (it.next()) |line| try lines.append(arena, line);
+    return lines.items;
+}
+
+/// What the compiler with the arguments `text` says of the files as they are now.
+fn update(arena: Allocator, io: Io, asked: Asked, place: stay.Place, text: []const u8) !main.Said {
+    var again: usize = 0;
+    while (true) : (again += 1) {
+        const since = try main.clock(arena, io, asked.directory);
+        const said = try fromOneThatStays(arena, io, place, asked.given, text) orelse try main.once(arena, io, asked.given, try std.mem.concat(arena, u8, &.{ place.arguments, ".once" }), text);
+        // Each file is what it was when the compiler began to read, so `Asked.sum` is of what it read.
+        if (said.wrong() or !try main.savedMeanwhile(io, said.inputs, since, again)) return said;
+    }
 }
 
 /// Has what is in `file` at the place that the text `name` of the programs says.
@@ -87,8 +125,8 @@ fn fromOneThatStays(arena: Allocator, io: Io, place: stay.Place, given: []const 
     defer stream.close(io);
     var buffer: [1 << 16]u8 = undefined;
     var reader = stream.reader(io, &buffer);
-    const said = main.hear(arena, io, &reader.interface, given) catch |err| if (err == error.ReadFailed) return null else return err;
-    if (said.wrong) std.process.exit(1);
+    const said = main.hear(arena, &reader.interface, given) catch |err| if (err == error.ReadFailed) return null else return err;
+    if (said.wrong()) return said;
     if (said.all and said.inputs.len > 0 and said.made != null) return said;
     std.debug.print("llvm_parts: the compiler that stayed has ended; the program is made from nothing\n", .{});
     return null;
@@ -96,13 +134,18 @@ fn fromOneThatStays(arena: Allocator, io: Io, place: stay.Place, given: []const 
 
 /// The object in which the text `name` is the path of what `keep` has for it.
 fn textAt(arena: Allocator, io: Io, given: []const []const u8, stay_in: []const u8, name: []const u8) ![]const u8 {
-    const object = try std.fs.path.join(arena, &.{ stay_in, try std.mem.concat(arena, u8, &.{ name, ".o" }) });
-    if (Io.Dir.cwd().access(io, object, .{})) |_| return object else |err| if (err != error.FileNotFound) return err;
-    const source = try std.fs.path.join(arena, &.{ stay_in, try std.mem.concat(arena, u8, &.{ name, ".zig" }) });
     const path = try std.fs.path.join(arena, &.{ try Io.Dir.cwd().realPathFileAlloc(io, stay_in, arena), std.fs.path.basename(try placeOf(arena, stay_in, name)) });
+    return objectOf(arena, io, given, try std.fs.path.join(arena, &.{ stay_in, name }), try sourceOf(arena, name, path));
+}
+
+/// `<base>.o`, of that Zig source, which is always the same for one base.
+fn objectOf(arena: Allocator, io: Io, given: []const []const u8, base: []const u8, text: []const u8) ![]const u8 {
+    const object = try std.mem.concat(arena, u8, &.{ base, ".o" });
+    if (Io.Dir.cwd().access(io, object, .{})) |_| return object else |err| if (err != error.FileNotFound) return err;
+    const source = try std.mem.concat(arena, u8, &.{ base, ".zig" });
     // Another program's may be making it.
     const beside = try std.fmt.allocPrint(arena, "{s}.{x}", .{ object, std.mem.readInt(u64, main.sumOf(try std.mem.join(arena, "\x00", given))[0..8], .little) });
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = source, .data = try sourceOf(arena, name, path) });
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = source, .data = text });
     var command: std.ArrayList([]const u8) = .empty;
     try command.appendSlice(arena, &.{ given[0], "build-obj", "-fstrip", "-Osmall", source, try std.fmt.allocPrint(arena, "-femit-bin={s}", .{beside}) });
     for ([_][]const u8{ "--cache-dir", "--global-cache-dir", "--zig-lib-dir" }) |flag| if (main.directoryOf(given, flag)) |directory| try command.appendSlice(arena, &.{ flag, directory });
@@ -118,7 +161,7 @@ fn sourceOf(arena: Allocator, name: []const u8, path: []const u8) ![]const u8 {
 }
 
 /// Of the files' names, sizes and times: another one whenever the program may be another one.
-fn sumOfFiles(arena: Allocator, io: Io, files: []const []const u8) ![32]u8 {
+pub fn sumOfFiles(arena: Allocator, io: Io, files: []const []const u8) ![32]u8 {
     var text: std.Io.Writer.Allocating = .init(arena);
     for (files) |path| {
         const stat = Io.Dir.cwd().statFile(io, path, .{}) catch |err| {

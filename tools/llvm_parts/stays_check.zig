@@ -7,7 +7,8 @@
 //!
 //! Where the compiler makes the machine code of a Debug program itself, the one that stays patches
 //! the program too (patched.zig). There the program is run after each edit, and one that was made
-//! from nothing: both have to say the same.
+//! from nothing: both have to say the same. It is linked with two libraries of which it needs nothing.
+//! They have a member that is the same, and it asks for what nobody has (libraries.zig).
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -17,6 +18,16 @@ const Allocator = std.mem.Allocator;
 /// The parts of the small program that is edited. Most have only functions of the standard
 /// library in them.
 const parts = 12;
+
+const unused_text =
+    \\extern fn nobody_has_this() void;
+    \\export fn nobody_calls_this() void {
+    \\    nobody_has_this();
+    \\}
+    \\
+;
+
+const unused = [_][]const u8{ "libunused.a", "libtwin.a" };
 
 /// Said, or each compiler asks the core that it runs on, and a machine may have two kinds of them.
 const cpu = "baseline";
@@ -109,6 +120,7 @@ pub fn run(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: [
     const stay_in = try std.fs.path.join(arena, &.{ work, "stay" });
     defer end(arena, io, stay_in) catch {};
     const patches = builtin.cpu.arch == .x86_64 and builtin.object_format == .elf;
+    if (patches) try makeUnused(arena, io, work, argv);
     var before: [parts][]const u8 = @splat("");
     for (edits, 0..) |edit, number| {
         try write(arena, io, work, "main.zig", edit.main);
@@ -124,7 +136,10 @@ pub fn run(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: [
             if ((patched == null) != edit.wrong or (whole == null) != edit.wrong) return try std.fmt.allocPrint(arena, "after \"{s}\" the program is there where it should not be, or is not", .{edit.said});
             if (!edit.wrong and !std.mem.eql(u8, patched.?, whole.?)) return try std.fmt.allocPrint(arena, "after \"{s}\" the program that was patched says \"{s}\", and one from nothing \"{s}\"", .{ edit.said, patched.?, whole.? });
         }
-        if (edit.wrong) continue;
+        if (edit.wrong) {
+            try forget(arena, io, work, number);
+            continue;
+        }
         var others: usize = 0;
         for (stayed.?.sums, fresh.?.sums, &before, 0..) |a, b, *last, part| {
             if (!std.mem.eql(u8, a, b)) return try std.fmt.allocPrint(arena, "after \"{s}\" part {d} of the compiler that stays is not that of one from nothing: {s}/{{stayed,fresh}}-{d}/part{d}.bc", .{ edit.said, part, work, number, part });
@@ -135,9 +150,14 @@ pub fn run(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: [
         // A part that says what it said before is neither made nor compared again (known.zig).
         if (stayed.?.made != others) return try std.fmt.allocPrint(arena, "after \"{s}\" {d} parts were made again, and {d} are others", .{ edit.said, stayed.?.made, others });
         try said.print(arena, "llvm_parts: {s}: {d} of {d} parts for LLVM\n", .{ edit.said, others, parts });
-        for ([_][]const u8{ "stayed", "fresh" }) |who| try Io.Dir.cwd().deleteTree(io, try std.fmt.allocPrint(arena, "{s}/{s}-{d}", .{ work, who, number }));
+        try forget(arena, io, work, number);
     }
     return null;
+}
+
+/// What the two made of one edit stays only when it is not right.
+fn forget(arena: Allocator, io: Io, work: []const u8, number: usize) !void {
+    for ([_][]const u8{ "stayed", "fresh" }) |who| try Io.Dir.cwd().deleteTree(io, try std.fmt.allocPrint(arena, "{s}/{s}-{d}", .{ work, who, number }));
 }
 
 fn write(arena: Allocator, io: Io, work: []const u8, name: []const u8, text: []const u8) !void {
@@ -146,6 +166,16 @@ fn write(arena: Allocator, io: Io, work: []const u8, name: []const u8, text: []c
     const beside = try std.mem.concat(arena, u8, &.{ path, ".new" });
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = beside, .data = text });
     try Io.Dir.rename(.cwd(), beside, .cwd(), path, io);
+}
+
+fn makeUnused(arena: Allocator, io: Io, work: []const u8, argv: []const []const u8) !void {
+    try write(arena, io, work, "unused.zig", unused_text);
+    for (unused) |name| {
+        const made = try std.process.run(arena, io, .{ .argv = &.{ argv[0], "build-lib", "-fstrip", "-Osmall", "-mcpu", cpu, try std.fmt.allocPrint(arena, "-femit-bin={s}/{s}", .{ work, name }), try std.fmt.allocPrint(arena, "{s}/unused.zig", .{work}), "--cache-dir", try std.fs.path.join(arena, &.{ work, "cache" }), "--global-cache-dir", argv[2], "--zig-lib-dir", argv[1] } });
+        if (made.term == .exited and made.term.exited == 0) continue;
+        std.debug.print("{s}", .{made.stderr});
+        return error.NoLibrary;
+    }
 }
 
 /// The parts' sums, and how many of them were written now.
@@ -201,7 +231,7 @@ fn says(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: []co
         "--",
     });
     const cache = try std.fs.path.join(arena, &.{ if (stay_in != null) work else out, "cache" });
-    try command.appendSlice(arena, &.{ argv[0], "build-exe", "-Odebug", "-mcpu", cpu, try std.fmt.allocPrint(arena, "-Mroot={s}/main.zig", .{work}), "--name", "patched", "--cache-dir", cache, "--global-cache-dir", argv[2], "--build-root", work, "--zig-lib-dir", argv[1] });
+    try command.appendSlice(arena, &.{ argv[0], "build-exe", "-Odebug", "-mcpu", cpu, try std.fs.path.join(arena, &.{ work, unused[0] }), try std.fs.path.join(arena, &.{ work, unused[1] }), try std.fmt.allocPrint(arena, "-Mroot={s}/main.zig", .{work}), "--name", "patched", "--cache-dir", cache, "--global-cache-dir", argv[2], "--build-root", work, "--zig-lib-dir", argv[1] });
     if (stay_in == null) try command.append(arena, try std.mem.concat(arena, u8, &.{ "-femit-bin=", program }));
     const made = try std.process.run(arena, io, .{ .argv = command.items });
     if (made.term != .exited) return error.ToolEnded;

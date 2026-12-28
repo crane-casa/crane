@@ -454,11 +454,12 @@ const Described = struct {
 
 /// Runs the compiler to its file at `whole`. The files that it read.
 fn analyse(arena: Allocator, io: Io, given: []const []const u8, whole: []const u8) ![]const []const u8 {
-    return (try once(arena, io, given, try std.fmt.allocPrint(arena, "{s}.arguments", .{whole}), try argumentsFor(arena, given, &forLlvm(try writesTo(arena, whole)), &.{}))).inputs;
+    const listed = try std.fmt.allocPrint(arena, "{s}.arguments", .{whole});
+    const said = try once(arena, io, given, listed, try argumentsFor(arena, given, &forLlvm(try writesTo(arena, whole)), &.{}));
+    return (try said.orEnd(io)).inputs;
 }
 
-/// Runs a compiler with the arguments `text`, which it reads at `listed`, for one update, and ends
-/// with its errors.
+/// What a compiler with the arguments `text`, which it reads at `listed`, says in one update.
 pub fn once(arena: Allocator, io: Io, given: []const []const u8, listed: []const u8, text: []const u8) !Said {
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = listed, .data = text });
     defer Io.Dir.cwd().deleteFile(io, listed) catch {};
@@ -472,9 +473,9 @@ pub fn once(arena: Allocator, io: Io, given: []const []const u8, listed: []const
     }
     var buffer: [1 << 16]u8 = undefined;
     var reader = child.stdout.?.readerStreaming(io, &buffer);
-    const said = try hear(arena, io, &reader.interface, given);
+    const said = try hear(arena, &reader.interface, given);
     const term = try child.wait(io);
-    if (said.wrong) std.process.exit(1);
+    if (said.wrong()) return said;
     if (term != .exited or term.exited != 0) fail("the compiler ended with {f}", .{term});
     if (said.inputs.len == 0) fail("the compiler did not say what it read", .{});
     return said;
@@ -506,9 +507,25 @@ fn writesTo(arena: Allocator, whole: []const u8) ![]const u8 {
 
 /// The compiler's messages of one update, up to its end or that of the stream. `made`: the name of the
 /// directory that its program is in, below that of its cache.
-pub const Said = struct { inputs: []const []const u8 = &.{}, made: ?[]const u8 = null, wrong: bool = false, all: bool = false };
+pub const Said = struct {
+    inputs: []const []const u8 = &.{},
+    made: ?[]const u8 = null,
+    errors: std.zig.ErrorBundle = .empty,
+    all: bool = false,
 
-pub fn hear(arena: Allocator, io: Io, reader: *Io.Reader, given: []const []const u8) !Said {
+    pub fn wrong(self: Said) bool {
+        return self.errors.errorMessageCount() > 0;
+    }
+
+    /// Ends this process with the compiler's words when it found an error.
+    pub fn orEnd(self: Said, io: Io) !Said {
+        if (!self.wrong()) return self;
+        try self.errors.renderToStderr(io, .{}, .auto);
+        std.process.exit(1);
+    }
+};
+
+pub fn hear(arena: Allocator, reader: *Io.Reader, given: []const []const u8) !Said {
     var said: Said = .{};
     while (!said.all) {
         const header = reader.takeStruct(Server.Message.Header, .little) catch |err| switch (err) {
@@ -523,10 +540,7 @@ pub fn hear(arena: Allocator, io: Io, reader: *Io.Reader, given: []const []const
             // The last of an update's, empty or not.
             .error_bundle => {
                 said.all = true;
-                const errors = try Server.allocErrorBundle(arena, body);
-                if (errors.errorMessageCount() == 0) continue;
-                try errors.renderToStderr(io, .{}, .auto);
-                said.wrong = true;
+                said.errors = try Server.allocErrorBundle(arena, body);
             },
             .file_system_inputs => said.inputs = try pathsOf(arena, body, given),
             .emit_digest => {
@@ -554,8 +568,7 @@ fn analyseByOneThatStays(arena: Allocator, io: Io, given: []const []const u8, di
     defer stream.close(io);
     var buffer: [1 << 16]u8 = undefined;
     var reader = stream.reader(io, &buffer);
-    const said = hear(arena, io, &reader.interface, given) catch |err| if (err == error.ReadFailed) return null else return err;
-    if (said.wrong) std.process.exit(1);
+    const said = try (hear(arena, &reader.interface, given) catch |err| if (err == error.ReadFailed) return null else return err).orEnd(io);
     if (!said.all or said.inputs.len == 0) {
         std.debug.print("llvm_parts: the compiler that stayed has ended; the program is analysed from nothing\n", .{});
         return null;
@@ -631,6 +644,8 @@ test {
     _ = reports;
     _ = stay;
     _ = patched;
+    _ = @import("libraries.zig");
+    _ = @import("archive.zig");
     _ = @import("sums.zig");
     _ = @import("known.zig");
 }
