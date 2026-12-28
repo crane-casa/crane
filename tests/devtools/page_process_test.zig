@@ -68,6 +68,19 @@ const Fixture = struct {
         }
     }
 
+    /// Every page answers: what the processes had to say of their start has been heard, that of the tab
+    /// which the server starts with as well.
+    fn pagesAnswer(self: *Fixture) !void {
+        const listed = try send(self.client, "Target.getTargets", "{}", "");
+        defer listed.deinit();
+        for (cdp.at(listed.value, "result.targetInfos").?.array.items) |info| {
+            if (!std.mem.eql(u8, cdp.stringAt(info, "type").?, "page")) continue;
+            const session = try attach(self.client, self.allocator, cdp.stringAt(info, "targetId").?);
+            defer self.allocator.free(session);
+            (try send(self.client, "Runtime.evaluate", "{\"expression\":\"1\"}", session)).deinit();
+        }
+    }
+
     fn stop(self: *Fixture) void {
         self.client.close();
         self.server.stop();
@@ -973,6 +986,8 @@ test "the system's memory runs short: the browser tells its pages, and lets the 
     defer fixture.stop();
     const tab = try Tab.open(fixture.client, testing.allocator);
     defer tab.deinit();
+    // (A page that stands only behind the word of the shortage has a process wait behind it again.)
+    try fixture.pagesAnswer();
     // Nothing else holds it: a page that is told collects it.
     try tab.expect(fixture.client, "globalThis.weak = new WeakRef({}), 'held'", "held");
     _ = try fixture.waitsReady();
