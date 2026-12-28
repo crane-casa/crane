@@ -24,19 +24,22 @@ pub const Lines = struct {
     /// How long the main axis is.
     main: f64,
     lines: []const One,
-    /// The items, in the order in which they are placed.
+    /// The items, in the order in which they are placed, and what is free above each and below it in its line, where that goes across.
     items: []const Index,
+    beside: []const [2]f64,
 
     pub const One = struct { first: usize, count: usize, from: f64, to: f64 };
 
     pub fn deinit(self: *const Lines, allocator: Allocator) void {
         allocator.free(self.lines);
         allocator.free(self.items);
+        allocator.free(self.beside);
     }
 };
 
-/// Which cells an item of a grid has: its tracks on side 0 and side 1. In lanes (lanes.zig) it has all of the one track on their side, and there it goes from `at` to `to`.
-pub const Cell = struct { first: [2]u32, last: [2]u32, at: f64 = 0, to: f64 = 0 };
+/// Which cells item `box` of a grid has: its tracks on side 0 and side 1. In lanes (lanes.zig) it has all of the one track on their side, and there it goes from `at` to `to`; in a grid these are what
+/// is free above it and below it in its rows.
+pub const Cell = struct { box: Index, first: [2]u32, last: [2]u32, at: f64 = 0, to: f64 = 0 };
 
 const Interval = [2]f64;
 
@@ -45,8 +48,10 @@ pub const Finder = struct {
     tree: *const Tree,
     /// Where the content box begins on the page.
     origin: [2]f64,
-    /// Which piece of the box is asked of, where it is in several columns of another container.
+    /// Which piece of the box is asked of, where it is in several columns of another container; where all of them are, from the corner of the box, and how wide its edges are there.
     piece: usize = 0,
+    pieces: []const platform.Rect = &.{},
+    edges: [4]f64 = @splat(0),
     lines: std.ArrayList(Line) = .empty,
     parts: std.ArrayList(Part) = .empty,
 
@@ -108,42 +113,164 @@ pub const Finder = struct {
     }
 
     // ------------------------------------------------------------------------------------------------------------------------------------
+    // In columns of another container: "row gaps should be suppressed if [they are] split across fragmentainer breaks or [are] the last content before a break" (CSS Gap Decorations 1 3.1)
+    // ------------------------------------------------------------------------------------------------------------------------------------
+
+    /// A place in one of the pieces, from the top of what is in that.
+    const Spot = struct { piece: usize, y: f64 };
+
+    /// Where a row begins, and where it ends.
+    const Span = struct {
+        from: Spot,
+        to: Spot,
+
+        fn cover(self: *?Span, other: Span) void {
+            const own = &(self.* orelse {
+                self.* = other;
+                return;
+            });
+            if (isBefore(other.from, own.from)) own.from = other.from;
+            if (isBefore(own.to, other.to)) own.to = other.to;
+        }
+
+        fn isBefore(a: Spot, b: Spot) bool {
+            return if (a.piece != b.piece) a.piece < b.piece else a.y < b.y;
+        }
+    };
+
+    fn inPieces(self: *const Finder) bool {
+        return self.pieces.len > 1;
+    }
+
+    /// How high what is in piece `k` may be.
+    fn heightOf(self: *const Finder, k: usize) f64 {
+        return self.pieces[k].height - (if (k == 0) self.edges[0] else 0) - (if (k + 1 == self.pieces.len) self.edges[2] else 0);
+    }
+
+    /// The piece that a point is in, or that is the nearest one, from the corner of the box.
+    fn spotAt(self: *const Finder, x: f64, y: f64) Spot {
+        var best: usize = 0;
+        var least = std.math.inf(f64);
+        for (self.pieces, 0..) |*piece, k| {
+            const far = @max(0, piece.x - x, x - piece.x - piece.width) + @max(0, piece.y - y, y - piece.y - piece.height);
+            if (far >= least) continue;
+            best = k;
+            least = far;
+        }
+        return .{ .piece = best, .y = y - self.pieces[best].y - if (best == 0) self.edges[0] else 0 };
+    }
+
+    /// Where box `index` is, with `above` it and `below`.
+    fn spanOf(self: *const Finder, index: Index, above: f64, below: f64) Span {
+        const box = self.tree.get(index);
+        const x = self.edges[3] + box.x;
+        const y = self.edges[0] + box.y;
+        const own = self.tree.piecesOf(index) orelse &[_]platform.Rect{.{ .width = box.width, .height = box.height }};
+        const first = &own[0];
+        const last = &own[own.len - 1];
+        var out: Span = .{ .from = self.spotAt(x + first.x + first.width / 2, y + first.y), .to = self.spotAt(x + last.x + last.width / 2, y + last.y + last.height) };
+        out.from.y = @max(0, out.from.y - above);
+        out.to.y += below;
+        return out;
+    }
+
+    /// The rows that nothing is in are below those before them: `known` has the others, and `rows` where all would be in one piece.
+    fn spansOf(self: *const Finder, rows: []const Interval, known: []const ?Span) Allocator.Error![]Span {
+        const all = try self.allocator.alloc(Span, rows.len);
+        for (rows, known, all, 0..) |row, own, *to, i| {
+            to.* = own orelse unknown: {
+                var from: Spot = if (i == 0) .{ .piece = 0, .y = row[0] } else .{ .piece = all[i - 1].to.piece, .y = all[i - 1].to.y + row[0] - rows[i - 1][1] };
+                // (What is left of a gap behind a break is not there.)
+                if (from.y >= self.heightOf(from.piece) and from.piece + 1 < self.pieces.len) from = .{ .piece = from.piece + 1, .y = 0 };
+                var end: Spot = .{ .piece = from.piece, .y = from.y + row[1] - row[0] };
+                while (end.piece + 1 < self.pieces.len and end.y > self.heightOf(end.piece)) end = .{ .piece = end.piece + 1, .y = end.y - self.heightOf(end.piece) };
+                break :unknown .{ .from = from, .to = end };
+            };
+        }
+        return all;
+    }
+
+    /// What of a row is in the piece that is asked of.
+    fn seen(self: *const Finder, span: *const Span) ?Interval {
+        const k = self.piece;
+        if (k < span.from.piece or k > span.to.piece) return null;
+        const from = if (k == span.from.piece) span.from.y else 0;
+        return .{ from, @max(from, if (k == span.to.piece) span.to.y else self.heightOf(k)) };
+    }
+
+    /// The gap between two rows, if both sides of it are in that piece.
+    fn gapSeen(self: *const Finder, a: *const Span, b: *const Span) ?Interval {
+        return if (a.to.piece == self.piece and b.from.piece == self.piece) .{ @min(a.to.y, b.from.y), @max(a.to.y, b.from.y) } else null;
+    }
+
+    // ------------------------------------------------------------------------------------------------------------------------------------
 
     fn ofFlex(self: *Finder, index: Index, kept: *const Lines) Allocator.Error!void {
         const axes = kept.axes;
         const main_side: usize = if (axes.across) 0 else 1;
         const cross_side = main_side ^ 1;
         _ = index;
+        const in_pieces = self.inPieces();
+        // Where the lines are, from the top down or from the left, and in pieces what is seen there of each.
+        const places = try self.allocator.alloc(?Interval, kept.lines.len);
+        for (places, kept.lines) |*to, *line| to.* = .{ line.from, line.to };
+        var spans: []Span = &.{};
+        if (in_pieces and axes.across) {
+            const known = try self.allocator.alloc(?Span, kept.lines.len);
+            const rows = try self.allocator.alloc(Interval, kept.lines.len);
+            for (kept.lines, known, rows) |*line, *own, *row| {
+                own.* = null;
+                row.* = .{ line.from, line.to };
+                for (kept.items[line.first..][0..line.count], kept.beside[line.first..][0..line.count]) |item, free| Span.cover(own, self.spanOf(item, free[0], free[1]));
+            }
+            spans = try self.spansOf(rows, known);
+            for (places, spans) |*to, *span| to.* = self.seen(span);
+        }
         // Between two items of a line, in all of its height.
         const between = try self.allocator.alloc([]Interval, kept.lines.len);
         var total: usize = 0;
         for (kept.lines) |*line| total += line.count -| 1;
         var at: usize = 0;
         for (kept.lines, between, 0..) |*line, *own, k| {
-            own.* = try self.allocator.alloc(Interval, line.count -| 1);
-            for (own.*, line.first..) |*interval, i| {
-                interval.* = betweenTwo(self.marginBox(kept.items[i], main_side), self.marginBox(kept.items[i + 1], main_side));
+            var found: std.ArrayList(Interval) = .empty;
+            defer own.* = found.items;
+            const here = places[k] orelse {
+                at += line.count -| 1;
+                continue;
+            };
+            for (line.first..line.first + (line.count -| 1)) |i| {
+                defer at += 1;
+                const interval = if (in_pieces and !axes.across) gap: {
+                    const one = self.spanOf(kept.items[i], self.tree.get(kept.items[i]).margin[0], self.tree.get(kept.items[i]).margin[2]);
+                    const other = self.spanOf(kept.items[i + 1], self.tree.get(kept.items[i + 1]).margin[0], self.tree.get(kept.items[i + 1]).margin[2]);
+                    break :gap self.gapSeen(if (Span.isBefore(one.from, other.from)) &one else &other, if (Span.isBefore(one.from, other.from)) &other else &one) orelse continue;
+                } else betweenTwo(self.marginBox(kept.items[i], main_side), self.marginBox(kept.items[i + 1], main_side));
+                try found.append(self.allocator, interval);
                 const first = self.parts.items.len;
-                try self.parts.append(self.allocator, self.part(cross_side, .{ line.from, line.to }, axes.cross_start_far));
-                const gap = try self.add(main_side, axes.across, at, total, interval.*, first);
-                at += 1;
-                for ([_]?*const Lines.One{ if (k > 0) &kept.lines[k - 1] else null, if (k + 1 < kept.lines.len) &kept.lines[k + 1] else null }) |beside| if (beside) |other| {
-                    const junction = self.moved(cross_side, betweenTwo(.{ line.from, line.to }, .{ other.from, other.to }));
-                    if ((other.from < line.from) != axes.cross_start_far) gap.before = junction else gap.behind = junction;
+                try self.parts.append(self.allocator, self.part(cross_side, here, axes.cross_start_far));
+                const gap = try self.add(main_side, axes.across, at, total, interval, first);
+                for ([_]?usize{ if (k > 0) k - 1 else null, if (k + 1 < kept.lines.len) k + 1 else null }) |beside| if (beside) |n| if (places[n]) |other| {
+                    if (spans.len != 0 and self.gapSeen(&spans[@min(k, n)], &spans[@max(k, n)]) == null and self.gapSeen(&spans[@max(k, n)], &spans[@min(k, n)]) == null) continue;
+                    const junction = self.moved(cross_side, betweenTwo(here, other));
+                    if ((other[0] < here[0]) != axes.cross_start_far) gap.before = junction else gap.behind = junction;
                 };
             }
         }
         // Between two lines, all along them.
         if (kept.lines.len < 2) return;
         for (0..kept.lines.len - 1) |k| {
-            const one = &kept.lines[k];
-            const other = &kept.lines[k + 1];
+            const is_back = kept.lines[k + 1].from < kept.lines[k].from;
+            const across = if (spans.len != 0)
+                self.gapSeen(&spans[if (is_back) k + 1 else k], &spans[if (is_back) k else k + 1]) orelse continue
+            else
+                betweenTwo(places[k].?, places[k + 1].?);
             var meets: std.ArrayList(Interval) = .empty;
             try meets.appendSlice(self.allocator, between[k]);
             try meets.appendSlice(self.allocator, between[k + 1]);
             const first = self.parts.items.len;
-            try self.partsBetween(main_side, .{ 0, kept.main }, try joined(meets.items), axes.main_start_far);
-            _ = try self.add(cross_side, !axes.across, k, kept.lines.len - 1, betweenTwo(.{ one.from, one.to }, .{ other.from, other.to }), first);
+            const all: Interval = .{ 0, if (in_pieces and !axes.across) self.heightOf(self.piece) else kept.main };
+            try self.partsBetween(main_side, all, try joined(meets.items), axes.main_start_far);
+            _ = try self.add(cross_side, !axes.across, k, kept.lines.len - 1, across, first);
         }
     }
 
@@ -237,6 +364,32 @@ pub const Finder = struct {
                 return cells.owners[if (cells.side == 0) j * cells.wide + i else i * cells.wide + j];
             }
         };
+        // (Of a grid in pieces: where its rows are, and what of each is in this one.)
+        var spans: []Span = &.{};
+        const seen_rows = try self.allocator.alloc(?Interval, tracks[1].len);
+        for (seen_rows, tracks[1]) |*to, track| to.* = track;
+        if (self.inPieces()) {
+            const known = try self.allocator.alloc(?Span, tracks[1].len);
+            @memset(known, null);
+            for (kept.cells) |*cell| {
+                const from = places[1][cell.first[1]];
+                const to = places[1][cell.last[1]];
+                if (to <= from) continue;
+                const span = self.spanOf(cell.box, cell.at, cell.to);
+                if (to == from + 1) Span.cover(&known[from], span);
+            }
+            // (One in several rows says where the first one begins and the last one ends, and those between are below one another.)
+            for (kept.cells) |*cell| {
+                const from = places[1][cell.first[1]];
+                const to = places[1][cell.last[1]];
+                if (to <= from + 1 or known[from] != null) continue;
+                const span = self.spanOf(cell.box, cell.at, cell.to);
+                const high = tracks[1][from][1] - tracks[1][from][0];
+                known[from] = .{ .from = span.from, .to = .{ .piece = span.from.piece, .y = @min(span.from.y + high, @max(span.from.y, self.heightOf(span.from.piece))) } };
+            }
+            spans = try self.spansOf(tracks[1], known);
+            for (seen_rows, spans) |*to, *span| to.* = self.seen(span);
+        }
         for (0..2) |side| {
             const own = tracks[side];
             const other = tracks[side ^ 1];
@@ -244,17 +397,20 @@ pub const Finder = struct {
             if (own.len < 2) continue;
             for (0..own.len - 1) |i| {
                 const first = self.parts.items.len;
-                for (other, 0..) |track, j| {
+                const across = if (side == 0 or spans.len == 0) betweenTwo(own[i], own[i + 1]) else self.gapSeen(&spans[i], &spans[i + 1]) orelse continue;
+                for (other, 0..) |whole, j| {
+                    const track = if (side == 0) seen_rows[j] orelse continue else whole;
                     var one = self.part(side ^ 1, track, kept.sides[side ^ 1].far);
                     const near = cells.at(i, j);
                     const far = cells.at(i + 1, j);
                     one.is_covered = near != 0 and near == far;
                     one.has_near = near != 0;
                     one.has_far = far != 0;
-                    one.is_flanked = j + 1 < other.len and near != 0 and far != 0 and near == cells.at(i, j + 1) and far == cells.at(i + 1, j + 1);
+                    one.is_flanked = j + 1 < other.len and (side == 1 or seen_rows[j + 1] != null) and near != 0 and far != 0 and near == cells.at(i, j + 1) and far == cells.at(i + 1, j + 1);
                     try self.parts.append(self.allocator, one);
                 }
-                _ = try self.add(side, kept.sides[side].axis == .columns, i, own.len - 1, betweenTwo(own[i], own[i + 1]), first);
+                if (self.parts.items.len == first) continue;
+                _ = try self.add(side, kept.sides[side].axis == .columns, i, own.len - 1, across, first);
             }
         }
     }

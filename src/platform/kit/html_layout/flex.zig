@@ -1737,8 +1737,14 @@ const Flex = struct {
         }
         const items = try allocator.alloc(Index, self.items.len);
         errdefer allocator.free(items);
+        const beside = try allocator.alloc([2]f64, self.items.len);
+        errdefer allocator.free(beside);
         for (items, self.items) |*to, *item| to.* = item.box;
-        try self.ctx.tree.keepFlexLines(allocator, self.index, .{ .axes = self.axes, .main = self.main, .lines = lines, .items = items });
+        for (lines) |*line| for (items[line.first..][0..line.count], beside[line.first..][0..line.count]) |item, *free| {
+            const box = self.ctx.tree.get(item);
+            free.* = .{ box.y - line.from, line.to - box.y - box.height };
+        };
+        try self.ctx.tree.keepFlexLines(allocator, self.index, .{ .axes = self.axes, .main = self.main, .lines = lines, .items = items, .beside = beside });
     }
 
     /// 8.5: the one that items of its first line share, else that of the first item

@@ -343,25 +343,29 @@ pub const Painter = struct {
             .height = @max(0, seen.height - border[0] - border[2] - box.padding[0] - box.padding[2]),
         };
         // In the columns of another container each piece of it has its own.
-        const pieces = if (self.tree.columns.contains(index)) self.tree.piecesOf(index) else null;
-        const found = try self.gapsIn(index, at, space, 0);
-        if (found == null and pieces == null) return;
-        if (scroll_mod.shows(self.tree, own, self.tree.sizeOf(own)) != null) {
-            const held = try self.under(own);
-            const all = try self.scratch().alloc(Held, held.len + 1);
-            @memcpy(all[0..held.len], held);
-            all[held.len] = .{ .kind = .clip, .box = own };
-            try self.open(all);
+        const in_pieces = self.tree.columns.contains(index) or self.tree.flex_lines.contains(index) or self.tree.grid_lines.contains(index);
+        const pieces = (if (in_pieces) self.tree.piecesOf(index) else null) orelse &[_]Rect{.{}};
+        var is_open = false;
+        for (pieces, 0..) |*piece, n| {
+            const its: Rect = if (pieces.len == 1) at else .{ .x = at.x + piece.x, .y = (if (n == 0) at.y else seen.y) + piece.y, .width = at.width, .height = piece.height };
+            var found = try self.gapsIn(index, its, space, n, pieces) orelse continue;
+            if (!is_open and scroll_mod.shows(self.tree, own, self.tree.sizeOf(own)) != null) {
+                const held = try self.under(own);
+                const all = try self.scratch().alloc(Held, held.len + 1);
+                @memcpy(all[0..held.len], held);
+                all[held.len] = .{ .kind = .clip, .box = own };
+                try self.open(all);
+            }
+            is_open = true;
+            try self.askRules(own, space.rect(its), &found);
         }
-        if (found) |*its| try self.askRules(own, space.rect(at), its);
-        if (pieces) |all| for (all[1..], 1..) |*piece, n| {
-            const its: Rect = .{ .x = at.x + piece.x - all[0].x, .y = seen.y + piece.y - all[0].y, .width = at.width, .height = piece.height };
-            if (try self.gapsIn(index, its, space, n)) |*other| try self.askRules(own, space.rect(its), other);
-        };
     }
 
-    fn gapsIn(self: *Painter, index: Index, at: Rect, space: Turn, piece: usize) Error!?platform.GapLines {
-        var finder: gaps.Finder = .{ .allocator = self.scratch(), .tree = self.tree, .origin = .{ at.x, at.y }, .piece = piece };
+    fn gapsIn(self: *Painter, index: Index, at: Rect, space: Turn, piece: usize, pieces: []const Rect) Error!?platform.GapLines {
+        const box = self.tree.get(index);
+        var edges = box.border();
+        for (&edges, box.padding) |*edge, own| edge.* += own;
+        var finder: gaps.Finder = .{ .allocator = self.scratch(), .tree = self.tree, .origin = .{ at.x, at.y }, .piece = piece, .pieces = pieces, .edges = edges };
         var found = try finder.of(index) orelse return null;
         if (!space.isNone()) finder.turn(&found, space);
         return found;

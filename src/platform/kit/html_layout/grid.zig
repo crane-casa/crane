@@ -2681,8 +2681,16 @@ pub const Grid = struct {
         }
         if (self.style.has_rules) {
             const cells = try allocator.alloc(gaps_mod.Cell, self.items.len);
-            for (cells, self.items) |*to, *item| to.* = .{ .first = item.first, .last = item.last, .at = item.at, .to = item.at + @max(0, item.long) };
+            for (cells, self.items) |*to, *item| to.* = .{ .box = item.box, .first = item.first, .last = item.last, .at = item.at, .to = item.at + @max(0, item.long) };
             kept.cells = cells;
+            if (self.lanes == null) for (cells, self.items) |*to, *item| {
+                const box = tree.get(item.box);
+                const rows = &self.sides[1];
+                const high = self.areaOf(item, 1);
+                const from = rows.tracks[item.first[1]].at;
+                to.at = box.y - if (rows.far) rows.size.? - from - high else from;
+                to.to = high - to.at - box.height;
+            };
             if (self.lanes) |*lanes| {
                 kept.lanes = lanes.side;
                 kept.gap = self.sides[lanes.side ^ 1].gap;
