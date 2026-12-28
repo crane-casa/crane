@@ -4155,12 +4155,16 @@ pub const Builder = struct {
     /// none (inline.zig). Before that the parts of a table have what they stand in.
     pub fn fixupLevel(self: *Builder, index: Index) Allocator.Error!void {
         const tree = self.tree;
-        const box = tree.get(index);
+        var box = tree.get(index);
         if (box.kind == .text or box.kind == .line_break or box.replaced != .no) return;
         if (tree.isFieldset(index)) tree.raiseLegend(index);
         if (box.part().isTabular()) return self.fixupTable(index);
-        if (tree.has_rubies and box.kind != .anonymous_block and box.style.display.box == .normal and box.style.display.inner == .ruby and box.node.id != 0) try ruby.arrange(self, index);
-        if (tree.has_rubies and box.node.id != 0 and !ruby.isOf(&box.style.display)) try ruby.wrap(self, index);
+        if (tree.has_rubies and box.node.id != 0) {
+            const display = &box.style.display;
+            if (!ruby.isOf(display)) try ruby.wrap(self, index) else if (box.kind != .anonymous_block and display.box == .normal) try ruby.arrange(self, index);
+            // (The new boxes may have moved all of them.)
+            box = tree.get(index);
+        }
         if (tree.has_run_ins and box.isFrame() and !box.isItemContainer()) try self.runIn(index);
         try self.fixupKinds(index);
     }
