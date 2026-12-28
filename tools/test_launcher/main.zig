@@ -102,6 +102,10 @@ const Args = struct {
     /// characters), or in a grouped executable its name without its group's
     /// prefix. None: every test.
     filters: []const []const u8 = &.{},
+    /// `--own=NAME`: the tests of the program's own file, NAME.zig, are run, and those of the files that it imports are left to the programs
+    /// of theirs (GitHub #2043: some ran in twelve). That each such file has one is `zig build check-src-tests`' to say, which asks the same
+    /// programs for their `--list` with the same `--own` (tools/src_test_reach.zig).
+    own: ?[]const u8 = null,
     /// `--filter-note=PATH`: where the run writes how many tests the patterns
     /// took (filter.zig `Note`).
     filter_note: ?[]const u8 = null,
@@ -213,6 +217,9 @@ const Args = struct {
             } else if (value(arg, "--filter=")) |v| {
                 if (v.len == 0) return error.EmptyFilter;
                 try filters.append(arena, v);
+            } else if (value(arg, "--own=")) |v| {
+                if (v.len == 0) return error.EmptyOwn;
+                a.own = v;
             } else if (value(arg, "--out=")) |v| {
                 a.out = v;
             } else if (value(arg, "--timings=")) |v| {
@@ -573,6 +580,23 @@ test "args: how long the held loop holds a call at most, and that a hold of no t
     try std.testing.expectError(error.HeldLoopWithoutTime, Args.parse(arena, &.{ "x", "--held-loop=0" }));
 }
 
+/// Whether the test `name` is one of the file `own`.zig, the program's root.
+fn isOf(own: []const u8, name: []const u8) bool {
+    return std.mem.startsWith(u8, name, own) and name.len > own.len and name[own.len] == '.';
+}
+
+test "a program's own file: its tests, and not those of the files that it imports" {
+    try std.testing.expect(isOf("config", "config.test.every folder is named"));
+    try std.testing.expect(isOf("config", "config.Table.test.a row"));
+    try std.testing.expect(!isOf("config", "configurations.test.agree"));
+    try std.testing.expect(!isOf("config", "manifest.test.config.zig is read"));
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const args = try Args.parse(arena_state.allocator(), &.{ "x", "--own=config", "--list" });
+    try std.testing.expectEqualStrings("config", args.own.?);
+    try std.testing.expectError(error.EmptyOwn, Args.parse(arena_state.allocator(), &.{ "x", "--own=" }));
+}
+
 test "args: groups keep their own batch size, and plain prefixes are listed" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
@@ -832,6 +856,8 @@ pub fn main(init: std.process.Init) !void {
     // What the filter took (all, unfiltered), as the build runner lists it.
     var listed: std.ArrayList(u32) = .empty;
 
+    var others: usize = 0;
+
     var selected: std.ArrayList(u32) = .empty;
     const is_selected = try arena.alloc(bool, md.names.len);
     @memset(is_selected, false);
@@ -850,6 +876,10 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     for (md.names, md.expects_panic, group_of, 0..) |n, panics, g, i| {
+        if (args.own) |own| if (!isOf(own, n)) {
+            others += 1;
+            continue;
+        };
         if (!filter.selects(n, if (g == 0) null else args.groups[g - 1].prefix)) continue;
         try listed.append(arena, @intCast(i));
         if (panics) continue;
@@ -863,6 +893,9 @@ pub fn main(init: std.process.Init) !void {
         try selected.append(arena, @intCast(i));
         is_selected[i] = true;
     }
+
+    if (args.own) |own| if (others == md.names.len and others != 0)
+        launcherFailure(out, "{s} has no test of its own file, {s}.zig, which --own names", .{ name, exe, own });
 
     if (args.list) {
         for (selected.items) |i| try out.print("{s}\n", .{md.names[i]});
@@ -995,6 +1028,7 @@ pub fn main(init: std.process.Init) !void {
     for (args.plain) |p| try replay_groups.writer.print(" --plain={s}", .{p});
     // The same selection: the plan's batches are made from the selected tests.
     for (args.filters) |f| try replay_groups.writer.print(" '--filter={s}'", .{f});
+    if (args.own) |own| try replay_groups.writer.print(" --own={s}", .{own});
     const replay = try std.fmt.allocPrint(arena, "test_launcher {s} --seed=0x{x} --batch={d}{s}{s}{s}{s}", .{
         exe,                                                    seed,                                               args.batch,              if (args.shuffle) "" else " --no-shuffle",
         if (args.sanitize_thread) " --sanitize-thread" else "", if (args.many_browsers) " --many-browsers" else "", replay_groups.written(),
@@ -1023,7 +1057,7 @@ pub fn main(init: std.process.Init) !void {
         session = try server_mod.Session.init(gpa, io, md.names, md.expects_panic, is_selected, &run, seed);
         session.report_only = args.report_only;
         session.results = args.out;
-        if (filter.active()) session.listed = listed.items;
+        if (filter.active() or args.own != null) session.listed = listed.items;
         defer session.deinit(gpa);
         var stdin_buf: [4096]u8 = undefined;
         var stdin_reader = Io.File.stdin().readerStreaming(io, &stdin_buf);
@@ -1066,6 +1100,7 @@ pub fn main(init: std.process.Init) !void {
         Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = said.written() }) catch |err|
             launcherFailure(out, "could not write {s}: {f}", .{ name, path, child_mod.FmtError{ .err = err } });
     }
+    if (others != 0) try note.writer.print("{d} tests of the files that it imports are left to their own programs; ", .{others});
     if (filter.active()) {
         try filter.writeNote(&note.writer, listed.items.len, md.names.len);
         try note.writer.writeAll(if (listed.items.len == 0) "" else "; ");
