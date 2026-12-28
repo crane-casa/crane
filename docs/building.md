@@ -107,7 +107,7 @@ What a crash or a failed test says then has no names, and a line of it says whic
 
 ### The C libraries, sixteen files at a time
 
-What the compiler does for a small C file is mostly to read the headers. So the files of BoringSSL, mbedTLS, curl, libwebp and dav1d are compiled in units: a file that includes sixteen of them is compiled as one (`inUnits` in [`src/platform/kit/kit_build.zig`](../src/platform/kit/kit_build.zig)). Some stand alone, in a list beside each library: a file that gives a name of its own to another thing than a file before it, and one that says to the system's headers what it wants of them, by a macro before the first one.
+What the compiler does for a small C file is mostly to read the headers. So the files of BoringSSL, mbedTLS, curl, libwebp and dav1d are compiled in units: a file that includes sixteen of them is compiled as one (`inUnits` in [`src/platform/kit/kit_build.zig`](../src/platform/kit/kit_build.zig)). That is for a build without optimization. A release compiles them one by one: its functions would be copied into those of their unit, and it would be another program. Some files stand alone, in a list beside each library: a file that gives a name of its own to another thing than a file before it, and one that says to the system's headers what it wants of them, by a macro before the first one.
 
 A new version of a library may bring one more of either. The first kind does not compile, and the error names it. The second kind compiles and gets other functions than it asks for, without a word, so `zig build check-c-files`, one of the lints, looks for it.
 

@@ -499,10 +499,12 @@ pub const one_by_one = [_][]const u8{
     "nasm",
 };
 
-/// Whether a library that is compiled in this mode has its files in units (`inUnits`).
+/// Whether a library that is compiled in this mode has its files in units (`inUnits`):
+/// a Debug build's. In an optimized one the functions of a unit are copied into each
+/// other, which makes another program of it, with 3.6 percent more code in the picture
+/// decoder. The program that ships is changed for its own sake or not at all.
 pub fn hasUnits(mode: std.builtin.OptimizeMode) bool {
-    _ = mode;
-    return true;
+    return mode == .debug;
 }
 
 /// Has the C and C++ files of `library` compiled in units. A unit is a file that
