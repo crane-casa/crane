@@ -55,7 +55,7 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
     const id = dom.layout_source.nodeId(document);
     var keep: std.heap.ArenaAllocator = .init(allocator);
     errdefer keep.deinit();
-    var picturing: dom.box_paint.Picturing = .{ .keep = keep.allocator(), .drawing_host = &layout_reads.drawing_host, .documentIn = &focus.contentDocumentOf };
+    var picturing: dom.box_paint.Picturing = .{ .keep = keep.allocator(), .drawing_host = &layout_reads.drawing_host, .browser = browser, .documentIn = &focus.contentDocumentOf };
     var marks: dom.print_marks.Marks = .{ .keep = keep.allocator(), .has_backgrounds = false };
     if (asked == .paper) {
         marks.has_backgrounds = asked.paper.has_backgrounds;

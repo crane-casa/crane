@@ -14,6 +14,7 @@ const bridge = @import("instance_bridge.zig");
 const canvas_path = @import("canvas_path.zig");
 const clip_shapes = @import("clip_shapes.zig");
 const control_paint = @import("control_paint.zig");
+const descendant_elements = @import("descendant_elements.zig");
 const element_data = @import("element_data.zig");
 const highlight_paint = @import("highlight_paint.zig");
 const html_pseudo_classes = @import("html_pseudo_classes.zig");
@@ -27,6 +28,7 @@ const generated_pictures = @import("style/generated_pictures.zig");
 const generated_text = @import("style/generated_text.zig");
 const available_images = @import("style/available_images.zig");
 const resource_loading = @import("style/resource_loading.zig");
+const refcount = @import("refcount.zig");
 const style_engine = @import("style/engine.zig");
 const svg_fragments = @import("svg_fragments.zig");
 const svg_resources = @import("style/svg_resources.zig");
@@ -52,6 +54,8 @@ pub const Picturing = struct {
     keep: Allocator,
     /// Whom a drawing asks how wide its letters are.
     drawing_host: *const svg_geometry.Host,
+    /// Who lays out the drawings that have HTML in them; null: nobody, and it is not seen.
+    browser: ?*platform.BrowserPlatform = null,
     /// The document that a frame shows; null for none.
     documentIn: *const fn (container: *Instance) ?*Instance,
     /// How deep the page that is being painted is in others.
@@ -82,7 +86,10 @@ pub const Picturing = struct {
 
     /// Lets go of the documents that it read.
     pub fn deinit(self: *Picturing) void {
-        for (self.drawings.values()) |file| file.document.release();
+        for (self.drawings.values()) |file| {
+            if (platform.capabilities.layout != .unsupported) if (file.page_size != null) if (self.browser) |browser| if (file.document.get()) |document| platform.discardLayout(browser, layout_source.nodeId(document));
+            file.document.release();
+        }
         var named = self.named.valueIterator();
         while (named.next()) |file| file.*.document.release();
         var pictures = self.brought.valueIterator();
@@ -168,6 +175,8 @@ pub const Picturing = struct {
         owner: *Instance,
         is_read: bool = false,
         document: node_holds.RefHold = .{},
+        /// Of one with a foreignObject, whose HTML has a layout: how large it is laid out, as a page that is a drawing.
+        page_size: ?platform.Size = null,
 
         /// Its svg element; null for a file of something else.
         fn root(self: *const DrawingFile) ?*NodeBase {
@@ -184,9 +193,32 @@ pub const Picturing = struct {
             const document = self.document.get() orelse return;
             @import("svg_use_shadow.zig").buildNow(document);
             target(context);
+            defer self.asPage(document) catch {};
             if (@import("style/engine.zig").hasFontRules(document)) if (@import("interfaces").Document.get_fonts(document)) |fonts| {
                 if (@import("style/hooks.zig").fontSetOf(fonts)) |set| set.takeBrought() catch {};
             } else |_| {};
+        }
+
+        /// A drawing with a foreignObject is laid out as a page. (SVG 2 2.6.4: it "must behave as if" nothing but `data:` addresses could be loaded, so its images are those that it brings.)
+        fn asPage(self: *DrawingFile, document: *Instance) !void {
+            const node = bridge.getNodeBase(document) orelse return;
+            if (platform.capabilities.layout == .unsupported or !node.documentBits().foreign_objects_seen) return;
+            const natural = layout_source.drawingsSize((self.root() orelse return).instance());
+            // (One that says no size is laid out in the default object size, CSS Images 3 5.1, and drawn as large as its place.)
+            const width = if (natural.has_width) natural.width else if (natural.has_height and natural.ratio > 0) natural.height * natural.ratio else 300;
+            const height = if (natural.has_height) natural.height else if (natural.ratio > 0) width / natural.ratio else 150;
+            if (!(width > 0 and height > 0)) return;
+            try style_engine.setPicture(document, .{ .width = width, .height = height }, documentOf(self.owner) orelse self.owner);
+            _ = refcount.watchLayout(document);
+            var at = descendant_elements.elementAfter(node, node);
+            while (at) |element| : (at = descendant_elements.elementAfter(element, node)) {
+                const data = element_data.ofNode(element) orelse continue;
+                if (!data.name.is(.html, "img")) continue;
+                const address = try document.ctx.allocator.dupe(u8, attributeOf(data, "src"));
+                defer document.ctx.allocator.free(address);
+                if (std.ascii.startsWithIgnoreCase(address, "data:")) try interfaces.HTMLImageElement.set_src(element.instance(), address);
+            }
+            self.page_size = .{ .width = width, .height = height };
         }
 
         /// HTML 7.4.6.3: the element that the fragment of the picture's URL names is this document's target (`:target`), where nobody navigates to it.
@@ -224,6 +256,16 @@ pub const Picturing = struct {
         const root = file.root() orelse return;
         // 8.6: "A value of zero disables rendering of the element."
         if (svg_reflection.text(root.instance(), "viewBox", .animated)) |given| if (svg_values.parseViewBox(given)) |box| if (box.width == 0 or box.height == 0) return;
+        if (file.page_size) |size| if (self.browser) |browser| if (file.document.get()) |document| {
+            if (self.depth == 64) return;
+            self.depth += 1;
+            defer self.depth -= 1;
+            try to.add(.clip_rect, .{ .shape = .{ .rect = at } });
+            try to.add(.transform, .{ .a = number(at.width / size.width), .b = 0, .c = 0, .d = number(at.height / size.height), .e = at.x, .f = at.y });
+            _ = platform.displayList(browser, layout_source.nodeId(document), .{ .width = size.width, .height = size.height }, to) catch return error.OutOfMemory;
+            try to.pop();
+            return to.pop();
+        };
         const as_stored = self.as_stored;
         self.as_stored = false;
         defer self.as_stored = as_stored;
