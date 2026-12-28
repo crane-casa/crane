@@ -1464,6 +1464,54 @@ test "a subgrid has the tracks of the grid that it is in, and what is in it make
     });
 }
 
+test "a subgrid whose lines cross those of the grid around has its rows along the columns there, or its columns along the rows (CSS Grid 2 9)" {
+    // (Chrome 160, and Firefox 162 and Safari 27.3 but where it says so; the reference tests are css/css-grid/subgrid/orthogonal-writing-mode-*.html.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "its rows are the columns, and make them as wide as they need",
+            .page =
+            \\<div t=g style="display:grid;justify-content:start;grid-template-columns:auto auto"><div t=s style="display:grid;writing-mode:vertical-lr;grid-template-rows:subgrid;grid-column:span 2;padding-left:5px;border-right:3px solid"><div t=a style="width:30px;height:10px"></div><div t=b style="width:40px;height:10px"></div></div></div>
+            ,
+            .browser = "g=0,0,400,10 | s=0,0,78,10 | a=5,0,30,10 | b=35,0,40,10",
+        },
+        .{
+            .what = "the first of its rows is at the right",
+            .page =
+            \\<div t=g style="display:grid;justify-content:start;grid-template-columns:auto auto"><div t=s style="display:grid;writing-mode:vertical-rl;grid-template-rows:subgrid;grid-column:span 2;padding-left:5px"><div t=a style="width:30px;height:10px"></div><div t=b style="width:40px;height:10px"></div></div></div>
+            ,
+            .browser = "g=0,0,400,10 | s=0,0,75,10 | a=45,0,30,10 | b=5,0,40,10",
+        },
+        .{
+            .what = "its columns are the rows, and make them as high as they need (Safari 27.3 has the lower one 2 px further down)",
+            .page =
+            \\<div t=g style="display:grid;justify-content:start;grid-template-columns:100px;row-gap:4px"><div t=s style="display:grid;writing-mode:vertical-lr;grid-template-columns:subgrid;grid-row:span 2;padding-top:5px"><div t=a style="width:10px;height:30px"></div><div t=b style="width:10px;height:40px"></div></div></div>
+            ,
+            .browser = "g=0,0,400,79 | s=0,0,100,79 | a=0,5,10,30 | b=0,39,10,40",
+        },
+        .{
+            .what = "beside a tall item and a subgrid whose lines go as those around, the rows are as high as each of the three needs",
+            .page =
+            \\<div t=g style="display:grid;justify-content:start;grid-template-columns:20px 50px 50px"><div t=c style="height:25px"></div><div t=s style="display:grid;writing-mode:vertical-rl;grid-template-columns:subgrid;grid-row:span 2"><div t=a style="width:10px;height:10px"></div><div t=b style="width:10px;height:40px"></div></div><div t=u style="display:grid;grid-template-rows:subgrid;grid-row:span 2"><div t=d style="height:30px"></div><div t=e></div></div></div>
+            ,
+            .browser = "g=0,0,400,70 | c=0,0,20,25 | s=20,0,50,70 | a=60,0,10,10 | b=60,30,10,40 | u=70,0,50,70 | d=70,0,50,30 | e=70,30,50,40",
+        },
+        .{
+            .what = "the names of the columns are those of its rows",
+            .page =
+            \\<div t=g style="display:grid;justify-content:start;grid-template-columns:20px [x] 30px [y] 40px [z] 50px"><div t=s style="display:grid;writing-mode:vertical-rl;grid-template-rows:subgrid [m] [n];grid-column:2/5"><div t=a style="grid-row:z/y;height:10px"></div><div t=b style="grid-row:n;height:10px"></div></div></div>
+            ,
+            .browser = "g=0,0,400,20 | s=20,0,120,20 | a=50,0,40,10 | b=50,10,40,10",
+        },
+        .{
+            .what = "one in one whose lines go across again (Firefox 162 and Safari 27.3 have other gaps there: 103 and 107 px in all)",
+            .page =
+            \\<div t=g style="display:grid;justify-content:start;grid-template-columns:auto auto auto;column-gap:10px"><div t=s style="display:grid;writing-mode:vertical-lr;grid-template-rows:subgrid;grid-column:span 3;row-gap:4px"><div t=u style="display:grid;writing-mode:horizontal-tb;grid-template-columns:subgrid;grid-row:2/4;padding-left:3px"><div t=a style="height:10px;width:30px"></div><div t=b style="height:10px;width:40px"></div></div></div><div t=c style="width:10px;height:10px"></div></div>
+            ,
+            .browser = "g=0,0,400,20 | s=0,0,94,10 | u=17,0,77,10 | a=20,0,30,10 | b=54,0,40,10 | c=0,10,10,10",
+        },
+    });
+}
+
 test "an item that stands by its first line is on one with what does so in the first row of a subgrid beside it, which fills its area (CSS Grid 2 9, 11.6)" {
     // (Chrome 160 and Safari 27.3's WebKit. Firefox 162 lines up the items of the two grids apart: `a` stays where it is.)
     try test_page.expectBrowser(&.{

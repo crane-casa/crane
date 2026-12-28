@@ -424,15 +424,8 @@ textarea { white-space: pre-wrap; }
  * of all three browsers. */
 textarea { overflow-wrap: break-word; }
 
-input:not([type=file i], [type=range i], [type=checkbox i], [type=radio i]) {
- align-content: unsafe center;
-}
-
-button,
-::file-selector-button,
-input:is([type=color i], [type=reset i], [type=button i], [type=submit i]) {
- align-content: center;
-}
+/* 15.5 has `align-content: unsafe center` for fields and `center` for buttons here. Chrome, Firefox and Safari answer `normal` for all of them, and a <button> that is a grid container has its rows at
+ * its top in each: what is in a control is in its middle by the layout (docs/deviations.md). */
 
 /* What 15.5 leaves to the user agent: a control's font, padding, border,
  * colours and margins. In every browser it takes none of them from what is
@@ -636,6 +629,13 @@ details > summary:first-of-type {
 }
 details[open] > summary:first-of-type {
  list-style-type: disclosure-open;
+}
+details::details-content {
+ display: block;
+ content-visibility: hidden;
+}
+details[open]::details-content {
+ content-visibility: visible;
 }
 
 /* 15.5.13 The marquee element */

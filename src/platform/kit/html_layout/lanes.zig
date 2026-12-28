@@ -139,7 +139,7 @@ pub const Lanes = struct {
                     one.takes[0] = grid.takesAcross(&one, one.outer);
                 } else try grid.takesDown(&one);
                 // (What is in a subgrid is there for it.)
-                if (grid.has_subgrids and subgrid.isOn(grid.ctx.tree, grid.ctx.tree.get(item.box), s)) {
+                if (grid.has_subgrids and subgrid.isOn(grid.ctx.tree, item.box, s)) {
                     try out.append(grid.allocator, one);
                     continue;
                 }

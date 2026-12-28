@@ -293,6 +293,30 @@ test "a box says how many columns what is in it is in and how wide they are, and
     try testing.expectEqual([2]u16{ 2, 2 }, [2]u16{ none.orphans, none.widows });
 }
 
+test "a box says whether its first line and its last one are trimmed, and to which edges of the letters, which what is in it goes by too (CSS Inline 3 6; GitHub #1495)" {
+    const page = try Page.open("<!DOCTYPE html><div id=a style=\"text-box: trim-both cap alphabetic\"><p id=p>x</p></div>" ++
+        "<div id=b style=\"text-box-trim: trim-start; text-box-edge: ex\"></div><div id=c style=\"text-box: trim-end alphabetic\"></div>" ++
+        "<div id=d style=\"text-box: text\"></div><div id=e style=\"text-box: ideographic\"></div><div id=f></div>");
+    defer page.close();
+    const Case = struct { []const u8, [2]bool, platform.TextEdge, platform.TextEdge };
+    for ([_]Case{
+        .{ "a", .{ true, true }, .cap, .alphabetic },
+        // The edge is inherited, and the trimming is not.
+        .{ "p", .{ false, false }, .cap, .alphabetic },
+        // "If only one value is specified, both edges are assigned that same keyword if possible; else text is assumed for the missing value."
+        .{ "b", .{ true, false }, .ex, .text },
+        .{ "c", .{ false, true }, .text, .alphabetic },
+        .{ "d", .{ true, true }, .text, .text },
+        .{ "e", .{ true, true }, .ideographic, .ideographic },
+        .{ "f", .{ false, false }, .text, .text },
+    }) |case| {
+        const style = try page.style(try page.id(case[0]));
+        try testing.expectEqual(case[1], [2]bool{ style.text_box_trim_start, style.text_box_trim_end });
+        try testing.expectEqual(case[2], style.text_box_over);
+        try testing.expectEqual(case[3], style.text_box_under);
+    }
+}
+
 test "the revision's tree part moves with a mutation, its document part with a style sheet that reaches all of it, neither with a read" {
     const page = try Page.open("<!doctype html><body><div id=t>x</div></body>");
     defer page.close();

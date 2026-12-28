@@ -46,6 +46,7 @@ pub const GeneralMemory = @import("Browser.zig").GeneralMemory;
 pub const BrowserHost = @import("BrowserHost.zig").BrowserHost;
 /// The web state several Browsers share (lane conc1 B1b): BrowserConfig.profile.
 pub const Profile = @import("Profile.zig").Profile;
+pub const ProfileThread = @import("profile_thread.zig").ProfileThread;
 /// A Profile's Clear-Site-Data handler and its Browsers' list (lane conc1 B5b;
 /// tests read the list).
 pub const clear_site_data = @import("clear_site_data.zig");

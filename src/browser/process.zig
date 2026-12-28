@@ -161,9 +161,14 @@ pub const Process = struct {
         installHooks();
         // The UA style sheet's rule sets, which every Browser reads (dom.style;
         // ruling Q2 of the style design).
-        @import("dom").style.ua_sheet.build();
+        @import("dom").style.ua_sheet.expect();
         process_start.finish(start.taken);
         return .{ .snapshot = start.owned };
+    }
+
+    /// The process opens an https page before long: what its platform trusts is read from now on, on another thread (fetch/network/trust_ahead.zig).
+    pub fn expectSecureConnection(_: *Process) void {
+        @import("fetch").network.trust_ahead.begin();
     }
 
     /// End the process, after its last Browser: the engine forgets the
@@ -242,7 +247,7 @@ fn parseTextAsScript(agent: *anyopaque, source_text: []const u8) error{ NotSuppo
 
 fn scriptStreamBegin(agent: *anyopaque) error{ NotSupported, Busy, OutOfMemory }!*anyopaque {
     // Fetch asks: its request is still open, and looks at each turn.
-    return @ptrCast(try engine.scriptStreamBegin(@ptrCast(agent), null));
+    return @ptrCast(try engine.scriptStreamBegin(@ptrCast(agent), .script, null));
 }
 
 fn scriptStreamPush(_: *anyopaque, stream: *anyopaque, utf8: []const u8) error{OutOfMemory}!void {

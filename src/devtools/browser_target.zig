@@ -206,7 +206,11 @@ const WindowTask = struct {
         // task, which answers and frees it: nothing more to answer or undo
         // here (an errdefer freed it a second time, and the dispatcher
         // answered BrowserGone after the drop's answer).
-        _ = host_bridge.postSessionMessage(side.host, task, run, drop);
+        // What only reads the window is answered beside a page's open dialog.
+        _ = switch (reply) {
+            .get_for_target, .get_bounds => host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop),
+            .set, .set_contents => host_bridge.postSessionMessage(side.host, task, run, drop),
+        };
     }
 
     fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {
@@ -602,25 +606,14 @@ pub const TargetDomain = struct {
         var profile_kept = false;
         defer if (!profile_kept) if (profile) |p| p.release();
         config.profile = profile;
+        // A new context has no tab until the client makes one (Chrome:
+        // TargetHandler::CreateBrowserContext makes an off-the-record profile
+        // with no window - Playwright's newContext, then its createTarget).
+        config.first_page = false;
         const host = host_bridge.BrowserHost.start(server.allocator, config) catch |err| {
             log.warn("devtools: a browser context could not start: {t}", .{err});
             return session.fail("Failed to create browser context");
         };
-        // A new context has no tab until the client makes one (Chrome:
-        // TargetHandler::CreateBrowserContext makes an off-the-record profile
-        // with no window - Playwright's newContext, then its createTarget):
-        // the Browser's own first page closes before the context is known,
-        // so no target of it is ever reported (lane tpg: cdpt_targets'
-        // Playwright launch read that page's attachedToTarget for the one it
-        // created). A Browser lives on with its first page closed (its agent
-        // keeps its isolate entered: protocol_agents createAgent).
-        const CloseFirstPage = struct {
-            fn run(_: ?*anyopaque, b: *host_bridge.Browser) void {
-                const first = b.hostTraversableId() orelse return;
-                b.closeTab(first, .{}) catch |err| log.warn("devtools: a new context's first page did not close: {t}", .{err});
-            }
-        };
-        host.call(null, CloseFirstPage.run) catch {};
         const context = server.addContext(host, true) catch |err| {
             host.stop();
             return err;
@@ -646,14 +639,16 @@ pub const TargetDomain = struct {
         return .{ .browserContextId = context.id.slice() };
     }
 
-    pub fn disposeBrowserContext(session: *Session, params: T.disposeBrowserContext.Params) !T.disposeBrowserContext.Result {
+    pub fn disposeBrowserContext(session: *Session, params: T.disposeBrowserContext.Params, reply: dispatch.Reply(T.disposeBrowserContext)) !void {
         const server = serverOf(session);
         const context = server.findContext(params.browserContextId) orelse return session.fail("Failed to find context with id");
         // The default context's renderer is the server's own once it was
         // revived after a crash (GH #420): asked by identity, not `owned`.
         if (context == server.default_context) return session.fail("Default context cannot be disposed");
         server.disposeContext(context);
-        return .{};
+        // A session of the context's own pages or workers goes with this command.
+        if (server.running_detached) return reply.ok(.{});
+        server.answerWhenEnded(context, reply);
     }
 
     pub fn getBrowserContexts(session: *Session, _: T.getBrowserContexts.Params) !T.getBrowserContexts.Result {

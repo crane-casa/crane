@@ -202,9 +202,10 @@ pub const Group = struct {
     /// In one word with `refs`, so that the header stays three of them.
     about: packed struct(u32) {
         len: u8,
-        /// A number that no other group had, for what remembers one longer than it
-        /// holds it, as its address is given out again (dom/style/
-        /// matched_properties_cache.zig `traceOf`). 0 until it was asked for.
+        /// A number for what remembers a group longer than it holds it, as its
+        /// address is given out again: of what the group was made of, or one that no
+        /// other had (dom/style/matched_properties_cache.zig `numberOwn`, `traceOf`).
+        /// 0 until it has one.
         number: u24 = 0,
     },
     allocator: Allocator,
@@ -492,6 +493,9 @@ pub const ComputedStyle = struct {
     /// these, the number below and the holders) share one: a byte more pads
     /// every style by a word (tests/css/css1_highlight_inheritance_test.zig).
     flags: Flags = .{},
+    /// An animation on a property that makes a stacking context is current or in effect (dom/animations/effect_stack.zig `makesStack`): the element is one whatever value the property has now. Not
+    /// inherited, and no value of a property: getComputedStyle() answers nothing of it.
+    animated_stack: bool = false,
     /// What the computed font-size comes from, and inherits with it: a byte in
     /// the same words.
     font_size_origin: FontSizeOrigin = .{},

@@ -2683,20 +2683,20 @@ const UsedFonts = struct {
         if (node.is_shadow_host) if (@import("../tree_helpers.zig").shadowRootForHost(node)) |shadow| try self.selectTextsIn(selection, shadow);
         if (@import("../slot_helpers.zig").slotState(node)) |slot| for (slot.assigned_nodes.items) |link| {
             const assigned = link.get() orelse continue;
-            if (assigned.node_type == NodeBase.TEXT_NODE) try self.selectNode(selection, assigned);
+            if (assigned.isText()) try self.selectNode(selection, assigned);
         };
     }
 
     fn selectTextsIn(self: *UsedFonts, selection: ?*ResourceSelection, parent: *NodeBase) !void {
         var child = parent.firstChild();
-        while (child) |node| : (child = node.next_sibling) if (node.node_type == NodeBase.TEXT_NODE) try self.selectNode(selection, node);
+        while (child) |node| : (child = node.next_sibling) if (node.isText()) try self.selectNode(selection, node);
     }
 
     /// The faces that the text `node`, or the element `node` for what it generates and for its value, needs.
     fn selectNode(self: *UsedFonts, selection: ?*ResourceSelection, node: *NodeBase) !void {
         if (!node.is_connected) return;
         const instance: *runtime.Instance = @ptrCast(@alignCast(@import("../instance_bridge.zig").getInstance(node) orelse return));
-        if (node.node_type == NodeBase.TEXT_NODE) {
+        if (node.isText()) {
             const text = @import("../character_data.zig").dataOf(instance) orelse return;
             if (text.len == 0) return;
             const held = (try @import("engine.zig").fontStyleForText(selection, node)) orelse return;
@@ -2928,7 +2928,14 @@ pub fn selectUsedFonts(set: *Set, selection: ?*ResourceSelection, which: Which) 
     }
     errdefer if (!which.auditing) set.named.forget(set.allocator);
     var walk: ShadowIncludingWalk = .init(root);
-    while (walk.next()) |node| try selector.selectNode(selection, node);
+    while (walk.next()) |node| {
+        // No text is shown in what is not shown itself, and no style is made there for the asking (resource_loading.selectResourcesIn).
+        if (node.node_type == NodeBase.ELEMENT_NODE and !try @import("engine.zig").showsTexts(selection, node)) {
+            walk.passOver(node);
+            continue;
+        }
+        try selector.selectNode(selection, node);
+    }
 }
 
 /// The faces that `text` in `style` needs, where it is in no node: a canvas's text asks for them when it is measured or drawn (HTML 4.12.5.1.4: a font that is not
@@ -3527,6 +3534,33 @@ pub const Set = struct {
             }
         }
         self.reconciled = rules;
+    }
+
+    /// The fonts that the document's rules bring with them, at an address that is their data, are there at once, and no other is asked for: a drawing that is a picture loads nothing (SVG 2, "secure
+    /// static mode"), and nobody waits for it. (A font that has more than one source has the first of these that is one.)
+    pub fn takeBrought(self: *Set) !void {
+        if (platform.capabilities.font_decoding == .unsupported) return;
+        try self.reconcile();
+        const hold = engine.holdTeardowns(self.realm);
+        defer hold.release();
+        for (self.members.items) |member| {
+            if (!member.face.isLive()) continue;
+            const face = hooks.fontFaceOf(member.face.instance) orelse continue;
+            if (face.status != .unloaded or face.retired) continue;
+            var sources = (try parseSources(self.allocator, face.getDescriptor("src"))) orelse continue;
+            defer sources.deinit();
+            for (sources.items) |*source| {
+                const address = std.mem.trim(u8, source.value, " \t\n\r\x0C");
+                if (source.kind != .url or !std.ascii.startsWithIgnoreCase(address, "data:")) continue;
+                var read = (fetch.algorithms.processDataUrl(self.allocator, address) catch continue) orelse continue;
+                defer read.deinit();
+                var font: ?*LoadedFont = null;
+                defer if (font) |its| its.release();
+                if (try readFontData(self.allocator, read.body, "", &font) != .valid) continue;
+                try face.succeed(font);
+                break;
+            }
+        }
     }
 
     /// The @font-face rules that a document's own sheets have, each once and held, in the order of the sheets.

@@ -26,6 +26,11 @@ pub fn systemTrustAnchors(allocator: std.mem.Allocator, browser: ?*platform.Brow
     system_trust.bundleTrustAnchors(allocator, sink);
 }
 
+/// Nothing: the bundle is read and parsed in a millisecond.
+pub fn readTrustAnchorsAhead() ?platform.Thread {
+    return null;
+}
+
 const Port = struct {
     allocator: std.mem.Allocator,
     /// Bumped by every wake; a wait sleeps only while it is unchanged.

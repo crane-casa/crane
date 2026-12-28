@@ -75,7 +75,6 @@ const subgrid_mod = @import("subgrid.zig");
 const columns_mod = @import("columns.zig");
 const sheets_mod = @import("sheets.zig");
 const Sheets = sheets_mod.Sheets;
-const text_trim = @import("text_trim.zig");
 const Few = @import("few.zig").Few;
 const date_fields = replaced_mod.date_fields;
 const style_mod = @import("style.zig");
@@ -331,6 +330,17 @@ pub const More = packed struct(u8) {
     sized: bool = false,
 };
 
+/// The sides at which the first and the last line of a box end with their letters (`text-box-trim`, CSS Inline 3 6.2).
+pub const Trims = packed struct(u8) {
+    start: bool = false,
+    end: bool = false,
+    _: u6 = 0,
+
+    pub fn any(self: Trims) bool {
+        return self.start or self.end;
+    }
+};
+
 /// Which of the baselines of what is in a box is its own (CSS Align 3 9.1).
 pub const AskedBaseline = enum(u2) {
     first,
@@ -452,7 +462,7 @@ pub const Box = struct {
 
     /// Whether it is a box of nobody around some of an element's children, which are of the element's level all the same.
     pub fn isWrapper(self: *const Box) bool {
-        return self.node.id == 0 and self.node_kind == .none;
+        return self.node.id == 0 and self.node_kind == .none or self.node_kind == .details_content;
     }
 
     /// What it is of a table (CSS Tables 3 2.1).
@@ -849,15 +859,19 @@ pub const Item = struct {
         available_height: f64 = nan,
         height: f64 = nan,
         definite: bool = false,
+        /// It was laid out for good, as where that line is asks; the question: whether that is asked (`Flex.isByItsLine`).
+        placed: bool = false,
         /// Which of its lines it was asked for.
         asked: AskedBaseline = .first,
         width: f64 = nan,
         /// Where that line is then, where its lines go down (`Tree.baselineOf`).
         baseline: f64 = nan,
+        /// `Tree.subgridNumber`.
+        tracks: u64 = 0,
 
         /// Whether it answers what `question` asks, which has no width in it.
         pub fn isOf(self: *const Across, question: *const Across) bool {
-            return self.height == question.height and self.definite == question.definite and self.asked == question.asked and self.available_width == question.available_width and same(self.available_height, question.available_height);
+            return self.height == question.height and self.definite == question.definite and self.asked == question.asked and (self.placed or !question.placed) and self.available_width == question.available_width and same(self.available_height, question.available_height) and self.tracks == question.tracks;
         }
     };
 
@@ -1001,9 +1015,6 @@ pub const Tree = struct {
     /// across, has them looked for.
     columns: std.AutoArrayHashMapUnmanaged(Index, columns_mod.Kept) = .empty,
     has_columns: bool = false,
-    /// What of each box is trimmed (text_trim.zig), in a tree that has `text-box-trim` anywhere: nothing for one that is not in it.
-    trims: std.AutoArrayHashMapUnmanaged(Index, text_trim.Sides) = .empty,
-    has_trims: bool = false,
     /// Some box is a run-in (`Builder.runIn`): it may stand in a box that its element is not in, so such a tree is made as a whole for every change.
     has_run_ins: bool = false,
     /// Some box is a ruby: the boxes in it are in columns of nobody (ruby.zig), and so is such a tree.
@@ -1026,6 +1037,8 @@ pub const Tree = struct {
     /// memory).
     pieces: std.AutoArrayHashMapUnmanaged(Index, columns_mod.Pieces) = .empty,
     line_places: std.AutoArrayHashMapUnmanaged(Index, []const platform.Point) = .empty,
+    /// The headers and the footers of tables that are said again in other columns, and how far from itself each time (columns.zig `Moving.repeats`).
+    repeats: std.AutoArrayHashMapUnmanaged(Index, []const platform.Point) = .empty,
     /// The containers whose contents are in their columns, as they were moved there: one before those in it.
     shared: std.ArrayList(Index) = .empty,
     /// `columns.Pieces.reach` is of the boxes as they are.
@@ -1072,6 +1085,9 @@ pub const Tree = struct {
     /// The room between floats of each box that was laid out in one (block.zig
     /// `besideFloats`; `Flags.beside_floats`): it is laid out again when that is another one.
     rooms: std.AutoArrayHashMapUnmanaged(Index, RoomBeside) = .empty,
+    /// The boxes whose first line, or whose last one, a box around them has end with its letters (`Flags.beside_floats` of each): laid out again where that asks
+    /// for something else, or for nothing.
+    trimmed: std.AutoArrayHashMapUnmanaged(Index, Trims) = .empty,
     /// The rectangle of an inline box without the lines that the blocks in it
     /// have to themselves, for one that has such a line (`Flags.block_line`):
     /// there it has no box of its own (CSS 2 9.2.1.1), though its rectangle and
@@ -1234,6 +1250,7 @@ pub const Tree = struct {
         self.content_shifts.deinit(allocator);
         self.legend_rooms.deinit(allocator);
         self.rooms.deinit(allocator);
+        self.trimmed.deinit(allocator);
         self.line_areas.deinit(allocator);
         for (self.block_rows.values()) |rows| allocator.free(rows);
         self.block_rows.deinit(allocator);
@@ -1257,9 +1274,9 @@ pub const Tree = struct {
         self.line_boxes.deinit(allocator);
         self.pieces.deinit(allocator);
         self.line_places.deinit(allocator);
+        self.repeats.deinit(allocator);
         self.shared.deinit(allocator);
         self.across.deinit(allocator);
-        self.trims.deinit(allocator);
         self.text_cuts.deinit(allocator);
         self.dropFirstLines(allocator);
         self.first_lines.deinit(allocator);
@@ -1309,6 +1326,7 @@ pub const Tree = struct {
         self.content_shifts.clearRetainingCapacity();
         self.legend_rooms.clearRetainingCapacity();
         self.rooms.clearRetainingCapacity();
+        self.trimmed.clearRetainingCapacity();
         self.line_areas.clearRetainingCapacity();
         for (self.block_rows.values()) |rows| allocator.free(rows);
         self.block_rows.clearRetainingCapacity();
@@ -1340,7 +1358,6 @@ pub const Tree = struct {
         self.flex_lines.clearRetainingCapacity();
         for (self.subgrids.values()) |*kept| kept.deinit(allocator);
         self.subgrids.clearRetainingCapacity();
-        self.trims.clearRetainingCapacity();
         self.text_cuts.clearRetainingCapacity();
         self.dropFirstLines(allocator);
         self.has_first_lines = false;
@@ -1367,6 +1384,8 @@ pub const Tree = struct {
         self.invalidatePaintOrder(allocator);
         self.control = null;
         self.root = none;
+        // (A page whose root element has no box is laid out with nothing, and may go round once more.)
+        self.viewport_body = none;
     }
 
     pub fn get(self: *const Tree, index: Index) *Box {
@@ -1383,6 +1402,26 @@ pub const Tree = struct {
     pub fn metricsOf(self: *const Tree, index: Index) callconv(hot) inline_layout.Metrics {
         const shared: *const StyleStore.Shared = .around(self.get(index).style);
         return if (shared.style.fonts == null) shared.metrics else inline_layout.metricsOf(&shared.style, .of(&shared.style));
+    }
+
+    /// Debug builds, and the tests: what is kept by a box's place has a place in it where no box is - none that was laid out last, or one that is gone, whose
+    /// place the next box takes. The name of the field, null where there is none. (GitHub #2054: the body whose overflow the viewport had was asked for among
+    /// no boxes.)
+    pub fn strayPlace(self: *const Tree) ?[]const u8 {
+        for ([_]Index{ self.root, self.viewport_body, if (self.control) |control| control.index else none }) |index| if (index != none and !self.isBox(index)) return "one box";
+        for (self.shared.items) |index| if (!self.isBox(index)) return "shared";
+        const by_place = .{
+            "line_tops",      "grid_lines",   "columns",     "line_boxes", "pieces",     "line_places", "across",   "answers", "offsets",    "content_ends",
+            "content_shifts", "legend_rooms", "rooms",       "trimmed",    "line_areas", "suppressed",  "naturals", "sticky",  "positioned", "markers",
+            "spans",          "collapsing",   "node_styles", "captions",   "drawings",
+        };
+        inline for (by_place) |name| for (@field(self, name).keys()) |index| if (!self.isBox(index)) return name;
+        for (self.by_node.values()) |index| if (!self.isBox(index)) return "by_node";
+        return null;
+    }
+
+    fn isBox(self: *const Tree, index: Index) bool {
+        return index < self.boxes.items.len and !self.boxes.items[index].flags.free;
     }
 
     /// What is known of item `index`; null for one that no container asked yet, and
@@ -1553,7 +1592,7 @@ pub const Tree = struct {
         var at = index;
         while (at != none) : (at = self.get(at).parent) {
             const node = self.get(at).node;
-            if (node.id != 0) return node.id;
+            if (node.id != 0 and !self.get(at).isWrapper()) return node.id;
         }
         return 0;
     }
@@ -1730,7 +1769,10 @@ pub const Tree = struct {
         if (box.html_role == .fieldset or box.html_role == .turned) _ = self.legend_rooms.swapRemove(index);
         if (box.kind == .text and self.text_cuts.count() != 0) _ = self.text_cuts.swapRemove(index);
         if (self.hasArranged() and arranges(box.style)) self.arranged +%= 1;
-        if (box.flags.beside_floats) _ = self.rooms.swapRemove(index);
+        if (box.flags.beside_floats) {
+            _ = self.rooms.swapRemove(index);
+            _ = self.trimmed.swapRemove(index);
+        }
         // `keepItem` made room.
         if (self.itemOf(index) != null) {
             self.free_items.appendAssumeCapacity(box.fragment_start - 1);
@@ -1763,6 +1805,10 @@ pub const Tree = struct {
         // own box goes or its next static position replaces it.
         self.fragment_garbage += box.fragment_count;
         if (self.root == index) self.root = none;
+        // (It is measured before each read of its scroll sizes, and so is nobody's answer. But no place of a box that is gone is kept: `strayPlace`.)
+        if (self.control) |control| if (control.index == index) {
+            self.control = null;
+        };
         box.* = .{ .node = .none, .node_kind = .none, .kind = .text, .style = undefined, .flags = .{ .free = true } };
         // `add` made room for every slot.
         self.free.appendAssumeCapacity(index);
@@ -1951,7 +1997,7 @@ pub const Tree = struct {
     /// What `index` was told as a subgrid, as a number; 0 for one that is none.
     pub fn subgridNumber(self: *const Tree, index: Index) callconv(hot) u64 {
         if (self.subgrids.count() == 0) return 0;
-        return if (self.subgrids.getPtr(index)) |kept| kept.number() else 0;
+        return if (self.subgrids.getPtr(subgrid_mod.Inside.of(self, index).box)) |kept| kept.number() else 0;
     }
 
     /// `flex_lines` of `index`, which the tree has from here on.
@@ -1965,10 +2011,6 @@ pub const Tree = struct {
         for (self.first_lines.values()) |*kept| kept.deinit(self, allocator);
         self.first_lines.clearRetainingCapacity();
         self.under.clearRetainingCapacity();
-    }
-
-    pub fn setTrims(self: *Tree, allocator: Allocator, index: Index, sides: text_trim.Sides) Allocator.Error!void {
-        if (sides.start or sides.end) try self.trims.put(allocator, index, sides) else _ = self.trims.swapRemove(index);
     }
 
     /// Whether what is in a box with `style` is parted or put elsewhere once all of it has its boxes: for its ::first-letter, for its ::first-line, or in a ruby.
@@ -2004,7 +2046,6 @@ pub const Tree = struct {
             self.has_columns = true;
             self.containers_moved = true;
         }
-        if (style.text_box.trims_start or style.text_box.trims_end) self.has_trims = true;
         if (style.display.box == .normal and style.display.outer == .run_in) self.has_run_ins = true;
         if (arranges(style)) {
             self.arranged +%= 1;
@@ -2027,6 +2068,7 @@ pub const Tree = struct {
         self.line_boxes.clearRetainingCapacity();
         self.pieces.clearRetainingCapacity();
         self.line_places.clearRetainingCapacity();
+        self.repeats.clearRetainingCapacity();
         self.shared.clearRetainingCapacity();
         self.across.clearRetainingCapacity();
     }
@@ -2352,6 +2394,15 @@ pub const Tree = struct {
     /// `rooms` of `index`; null for a box that stands beside no float.
     pub fn setRoom(self: *Tree, allocator: Allocator, index: Index, room: ?RoomBeside) Allocator.Error!void {
         if (room) |one| try self.rooms.put(allocator, index, one) else _ = self.rooms.swapRemove(index);
+    }
+
+    /// `trimmed` of `index`: nothing for any other box.
+    pub fn trimsOf(self: *const Tree, index: Index) Trims {
+        return if (self.trimmed.count() == 0) .{} else self.trimmed.get(index) orelse .{};
+    }
+
+    pub fn setTrimmed(self: *Tree, allocator: Allocator, index: Index, trims: Trims) Allocator.Error!void {
+        if (trims.any()) try self.trimmed.put(allocator, index, trims) else _ = self.trimmed.swapRemove(index);
     }
 
     /// The rendered legend of fieldset `index` goes before all that is before it: "that element is expected to be the first child box" (HTML 15.3.12).
@@ -3770,6 +3821,8 @@ pub const Builder = struct {
         contents: enum { no, to_enter, entered } = .no,
         /// ... after the line for a legend, of an element that has no summary.
         legend: bool = false,
+        /// The node of ::details-content, if it has a style (LayoutStyle.details_own).
+        holder: LayoutNode = .none,
 
         fn end(self: Run, builder: *Builder) void {
             if (self.contents == .entered) builder.depth -= 1;
@@ -3853,8 +3906,9 @@ pub const Builder = struct {
     /// The two are the items of a details that is a flex or a grid container, and its parent's children where its `display` is
     /// `contents`, as in Chrome, Firefox and Safari.
     fn detailsRuns(self: *Builder, outer: *std.ArrayList(Run), run: *Run) Allocator.Error!void {
-        const children = run.children;
         const style = run.style;
+        var holder: LayoutNode = .none;
+        const children = if (style.details_own) try self.withoutHolder(run.children, &holder) else run.children;
         const parts = try self.reader.scratch.alloc(LayoutNode, children.len);
         // ::marker and ::before stand first, ::after last (LayoutSource.children).
         var first: usize = 0;
@@ -3880,9 +3934,68 @@ pub const Builder = struct {
         try outer.ensureUnusedCapacity(self.reader.scratch, 2);
         // The last to end holds the style.
         outer.appendAssumeCapacity(.{ .parent = run.parent, .style = style, .children = children[last..], .holds = run.holds });
-        outer.appendAssumeCapacity(.{ .parent = run.parent, .style = style, .children = if (skipped) &.{} else contents, .contents = .to_enter, .legend = summary == null });
+        outer.appendAssumeCapacity(.{ .parent = run.parent, .style = style, .children = if (skipped) &.{} else contents, .contents = .to_enter, .legend = summary == null, .holder = holder });
         run.holds = false;
         run.children = parts[0..first];
+    }
+
+    /// `children` but for the ::details-content among them, which goes to `holder`.
+    noinline fn withoutHolder(self: *Builder, children: []const LayoutNode, holder: *LayoutNode) Allocator.Error![]const LayoutNode {
+        for (children, 0..) |child, i| {
+            if (self.reader.kind(child) != .details_content) continue;
+            holder.* = child;
+            return std.mem.concat(self.reader.scratch, LayoutNode, &.{ children[0..i], children[i + 1 ..] });
+        }
+        return children;
+    }
+
+    /// `enterContents`, of contents whose box has a style of its own, `run.holder`'s: none is made where that has `display: none` or `contents`.
+    noinline fn enterHolder(self: *Builder, run: *Run) Allocator.Error!void {
+        run.contents = .entered;
+        self.depth += 1;
+        const read = (try self.styleOf(run.holder)) orelse return self.skipRest(run);
+        switch (read.display.box) {
+            .none => {
+                self.tree.styles.release(self.allocator, read);
+                return self.skipRest(run);
+            },
+            .contents => {
+                run.style = try self.placed(read);
+                run.holds = true;
+                return;
+            },
+            else => {},
+        }
+        // (Its lines run as those of the element do. TODO: a `writing-mode` that a page says for it alone.)
+        defer self.tree.styles.release(self.allocator, read);
+        var own = read.*;
+        turn_mod.turnStyle(&own, self.space);
+        own.writing_mode = .horizontal_tb;
+        const style = try self.tree.styles.intern(self.allocator, &own);
+        const kind, var out_of_flow = kindOf(style, .no, .other, run.parent == none or !self.tree.get(run.parent).isItemContainer());
+        if (out_of_flow == .fixed) {
+            self.tree.has_fixed = true;
+            if (self.tree.holderOfFixed(run.parent) != none) {
+                out_of_flow = .fixed_held;
+                self.tree.has_fixed_held = true;
+            }
+        }
+        if (style.clip_path) self.tree.has_clip_paths = true;
+        if (style.transformed) self.tree.any_moved = true;
+        if (style.blends) self.tree.any_blends = true;
+        const box = try self.append(run.parent, .{ .node = run.holder, .node_kind = .details_content, .kind = kind, .style = style, .out_of_flow = out_of_flow });
+        try self.tree.hearColumns(self.allocator, box, style);
+        if (style.position == .sticky) try self.tree.sticky.put(self.allocator, box, {});
+        if (self.offered) |offered| if (offered.holds(run.parent)) try offered.inner.append(self.reader.scratch, box);
+        run.parent = box;
+        run.style = style;
+        if (self.tree.skips(style)) return self.skipRest(run);
+    }
+
+    /// Nothing in `run` has a box.
+    fn skipRest(self: *Builder, run: *Run) void {
+        for (run.children) |child| self.noBox(child);
+        run.children = &.{};
     }
 
     /// The box of a details element's contents, `run`'s, made after what comes before it.
@@ -3891,10 +4004,14 @@ pub const Builder = struct {
         if (run.legend) {
             var legend = anonymousStyle(style);
             legend.line_if_empty = true;
+            legend.writing_mode = .horizontal_tb;
             const legend_style = try self.tree.styles.intern(self.allocator, &legend);
             _ = try self.append(run.parent, .{ .node = .none, .node_kind = .none, .kind = .block, .style = legend_style });
         }
+        if (run.holder.id != 0) return self.enterHolder(run);
         var contents = anonymousStyle(style);
+        // (Of an element with no box, whose lines may run otherwise than those here: nothing turns in its two boxes, as nothing does in a table's.)
+        contents.writing_mode = .horizontal_tb;
         if (!style.details_open) {
             contents.content_visibility_hidden = true;
             contents.size_containment = .size;
@@ -4037,16 +4154,9 @@ pub const Builder = struct {
                             met.* = .{ .style = try self.placed(style), .kind = kind };
                             return .contents;
                         }
-                        // What a pseudo-element writes stands in the element, and it has no box itself: it is one on a line that nothing is seen of.
+                        // (`Reader.standsAlone`.)
                         if (kind == .before or kind == .after) {
-                            var value = anonymousStyle(style);
-                            value.display = style.display;
-                            value.display.outer = .inline_;
-                            value.pictures = style.pictures;
-                            value.picture_count = style.picture_count;
-                            const kept = try self.tree.styles.intern(self.allocator, &value);
-                            self.tree.styles.release(self.allocator, style);
-                            met.* = .{ .style = kept, .kind = kind };
+                            met.* = .{ .style = style, .kind = kind };
                             return .box;
                         }
                         self.tree.styles.release(self.allocator, style);
@@ -4071,7 +4181,7 @@ pub const Builder = struct {
                 met.* = .{ .style = style, .kind = kind };
                 return .box;
             },
-            .document, .none, .first_letter => {},
+            .document, .none, .first_letter, .details_content => {},
         }
         return .passed;
     }
@@ -4693,9 +4803,10 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.border_collapse = parent.border_collapse;
     style.border_spacing = parent.border_spacing;
     style.caption_bottom = parent.caption_bottom;
-    style.text_box = .{ .over = parent.text_box.over, .under = parent.text_box.under };
     style.orphans = parent.orphans;
     style.widows = parent.widows;
     style.space = parent.space;
+    style.text_box_over = parent.text_box_over;
+    style.text_box_under = parent.text_box_under;
     return style;
 }

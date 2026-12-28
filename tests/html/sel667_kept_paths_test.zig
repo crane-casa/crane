@@ -16,6 +16,11 @@ const testing = std.testing;
 const dom = @import("dom");
 const helpers = @import("edges_node_holders_helpers.zig");
 
+fn rareOf(page: helpers.Page) !*dom.style.engine.StyleEngine.Rare {
+    const engine = dom.style.engine.engineOf(page.browser.current_context.?.document_instance.?) orelse return error.NoStyleEngine;
+    return engine.rare orelse error.NoRareState;
+}
+
 fn sharedMatches(page: helpers.Page) !usize {
     if (comptime builtin.mode != .debug) return error.SkipZigTest;
     const engine = dom.style.engine.engineOf(page.browser.current_context.?.document_instance.?) orelse return error.NoStyleEngine;
@@ -74,6 +79,7 @@ test "an element that comes or changes takes the answers of one like it, for as 
 }
 
 fn fewRules() !void {
+    if (comptime builtin.mode != .debug) return error.SkipZigTest;
     const page = try helpers.Page.open();
     defer page.close();
     try check(page,
@@ -81,15 +87,17 @@ fn fewRules() !void {
         \\document.body.innerHTML = '<main><section><ul>' + '<li class=row><b>x</b></li>'.repeat(60) + '</ul></section></main>'; globalThis.list = document.querySelector('ul');
         \\document.body.innerText;
     );
-    // One read after each change, and a restyle of two elements: each is matched. (A walk of the whole page has its 60 rows share.)
-    try shares(page, "for (const row of list.children) { row.className = 'row on'; if (getComputedStyle(row).color !== 'rgb(4, 5, 6)') return 'on'; }", 0, 0);
+    // One read after each change, and a restyle of two elements: but for the first ones, each takes what came of that of the row before
+    // (restyle_memo.zig, GitHub #1983), and no rules' answers. (A walk of the whole page has its 60 rows share.)
+    (try rareOf(page)).takes_known = true;
+    try shares(page, "for (const row of list.children) { row.className = 'row on'; if (getComputedStyle(row).color !== 'rgb(4, 5, 6)') return 'on'; }", 0, 4);
     try check(page, "document.body.innerText;");
-    try shares(page, "for (const row of list.children) { row.className = 'row'; document.body.innerText; if (getComputedStyle(row.firstChild).order !== '0') return 'off'; }", 0, 0);
+    try shares(page, "for (const row of list.children) { row.className = 'row'; document.body.innerText; if (getComputedStyle(row.firstChild).order !== '0') return 'off'; }", 0, 4);
     // A script that goes on from one to the next with nothing changed has a walk's reader (sel667_script_reads_test.zig), and shares.
     try shares(page, "document.documentElement.style.color = 'red'; list.className = 'other'; for (const row of list.children) if (getComputedStyle(row.firstChild).order !== '0') return 'each';", 0, 120);
 }
 
-test "one element in a page with few rules is matched, and no path is looked for" {
+test "one element in a page with few rules takes no other's answers, but what came of the one before it" {
     try helpers.onFreshThread(fewRules);
 }
 

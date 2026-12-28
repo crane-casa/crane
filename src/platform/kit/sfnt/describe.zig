@@ -39,6 +39,7 @@ pub fn metrics(face: tables.Checked) Error!platform.FontMetrics {
         .zero_vertical_advance = .{},
         .ideographic_advance = .{},
         .ideographic_vertical_advance = .{},
+        .has_colours = face.has_colours,
     };
     if (os2.selection & (1 << 7) != 0) {
         m.ascent = @floatFromInt(os2.typo_ascender);

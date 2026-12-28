@@ -49,7 +49,7 @@ pub fn kindOf(element: *Instance) ?Kind {
 
 /// Whether the page leaves its look to the browser (CSS UI 4 7.2: a "devolvable widget" is none once the page says something of its background or its borders).
 pub fn isNative(element: *Instance, style: *const ComputedStyle, kind: Kind) bool {
-    if (!hasParts(style)) return false;
+    if (!hasParts(style, kind)) return false;
     return switch (kind) {
         .checkbox, .radio, .range => true,
         // (`menulist-button` is a drop-down box in a frame of the page's, and says nothing of any other control.)
@@ -57,10 +57,10 @@ pub fn isNative(element: *Instance, style: *const ComputedStyle, kind: Kind) boo
     };
 }
 
-/// Whether the parts of it that the browser draws are there, whatever frame they are in.
-fn hasParts(style: *const ComputedStyle) bool {
+/// Whether the parts of it that the browser draws are there, whatever frame they are in. (`base-select` says something of a select alone, and is `auto` for any other: CSS Forms 1.)
+fn hasParts(style: *const ComputedStyle, kind: Kind) bool {
     const value = style.keyword(.appearance);
-    return value != .none and value != .base_select;
+    return value != .none and (value != .base_select or kind != .select);
 }
 
 pub fn isDisabled(element: *Instance) bool {
@@ -91,7 +91,7 @@ pub fn contents(it: *const box_picture.Asked, element: *Instance, kind: Kind) Er
             const text = value.asSlice();
             if (text.len == 7 and text[0] == '#') if (std.fmt.parseInt(u24, text[1..], 16)) |rgb| try controls.swatch(it, .hex(rgb)) else |_| {};
         },
-        .select => if (hasParts(it.style) and !isListBox(element)) try controls.arrow(it, it.style.keyword(.direction) == .rtl, is_disabled),
+        .select => if (hasParts(it.style, kind) and !isListBox(element)) try controls.arrow(it, it.style.keyword(.direction) == .rtl, is_disabled),
         .area => if (it.style.keyword(.resize) != .none) try controls.grip(it),
         else => {},
     }

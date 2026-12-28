@@ -207,6 +207,31 @@ pub fn snapped(from: f64, to: f64) struct { f64, f64 } {
     return .{ first, if (last == first and to - from > 1.0 / 16.0) first + 1 else last };
 }
 
+/// The two sides of a hole in what has its own at `outer`, at the nearest whole pixels too. One less than a pixel wide closes, as whatever is around it has whole pixels already, and
+/// one that has a side of what it is in has that wherever it went.
+pub fn holeSnapped(outer: [2]f64, inner: [2]f64) struct { f64, f64 } {
+    const from, const to = snapped(outer[0], outer[1]);
+    const first = if (@abs(inner[0] - outer[0]) < 1.0 / 1024.0) from else std.math.clamp(@floor(inner[0] + 0.5), from, to);
+    const last = if (@abs(inner[1] - outer[1]) < 1.0 / 1024.0) to else std.math.clamp(@floor(inner[1] + 0.5), from, to);
+    return .{ first, @max(first, last) };
+}
+
+test "a hole on whole pixels is inside of what it is in" {
+    const testing = std.testing;
+    for ([_]struct { [2]f64, [2]f64, [2]f64 }{
+        // A box 1/4 px high below a line of 1 px, and between two of them.
+        .{ .{ 0, 1.25 }, .{ 1, 1.25 }, .{ 1, 1 } },
+        .{ .{ 0, 2.25 }, .{ 1, 1.25 }, .{ 1, 1 } },
+        .{ .{ 0.4, 2.65 }, .{ 1.4, 1.65 }, .{ 1, 2 } },
+        // One that has no line above it nor below it.
+        .{ .{ 7, 7.25 }, .{ 7, 7.25 }, .{ 7, 8 } },
+        .{ .{ 0.5, 10.5 }, .{ 2.5, 8.5 }, .{ 3, 9 } },
+    }) |row| {
+        const from, const to = holeSnapped(row[0], row[1]);
+        try testing.expectEqual(row[2], [2]f64{ from, to });
+    }
+}
+
 test "boxes and matrices" {
     const testing = std.testing;
     const m = Matrix.of(.{ .a = 0, .b = 2, .c = -2, .d = 0, .e = 10, .f = 4 });

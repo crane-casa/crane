@@ -311,14 +311,15 @@ pub fn said(arena: std.mem.Allocator, file: []const u8) error{OutOfMemory}!image
     return if (read.end == .invalid) .nothing else .{ .icc = room[0..read.len] };
 }
 
-/// The picture's Exif data (11.3.4.5); null where it has none. The chunk stands anywhere, behind the image data too, whose bytes are not looked at. (Chrome 160,
-/// Firefox 162 and Safari 27.3 turn it by one there as well; the older way, Exif in a text chunk, is no browser's.)
+/// The picture's Exif data (11.3.4.5); null where it has none. (By the text the chunk may stand behind the image data too. Chrome 160 and Firefox 162 turn no picture by one there, nor is it to be
+/// by css-images/image-orientation/image-orientation-exif-png-2.html, for who shows a picture as it comes has it turned from its first row on. The older way, Exif in a text chunk, is no browser's.)
 pub fn exif(file: []const u8) ?[]const u8 {
     var at: usize = signature.len;
     while (at + 12 <= file.len) {
         const length = std.mem.readInt(u32, file[at..][0..4], .big);
         if (file.len - at - 12 < length) return null;
         if (std.mem.eql(u8, file[at + 4 ..][0..4], "eXIf")) return file[at + 8 ..][0..length];
+        if (std.mem.eql(u8, file[at + 4 ..][0..4], "IDAT")) return null;
         at += 12 + @as(usize, length);
     }
     return null;

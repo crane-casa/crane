@@ -229,7 +229,7 @@ pub fn decodeFont(allocator: std.mem.Allocator, bytes: platform.Bytes, postscrip
         .vertical = own.zero_vertical_advance.present or own.ideographic_vertical_advance.present or hasTable(ct_font, "vhea"),
     }) catch own;
     // (CoreText says nothing of the other baselines, which the font may.)
-    inline for (.{ "hanging_baseline", "ideographic_baseline", "ideographic_over_baseline", "ideographic_ink_over", "ideographic_ink_under", "mathematical_baseline", "alphabetic_baseline" }) |name| @field(font.metrics, name) = @field(own, name);
+    inline for (.{ "hanging_baseline", "ideographic_baseline", "ideographic_over_baseline", "ideographic_ink_over", "ideographic_ink_under", "mathematical_baseline", "alphabetic_baseline", "has_colours" }) |name| @field(font.metrics, name) = @field(own, name);
     return font;
 }
 
@@ -424,8 +424,11 @@ pub fn systemFont(allocator: std.mem.Allocator, keyword: platform.SystemFontKeyw
 // Chrome 160 and Safari 27 take their answers from too). A font of its own that nobody else can read is passed over: PingFang's outlines are in `hvgl`, a table of Apple's, since macOS 15, and the
 // emoji are pictures; what comes after them in the list is taken, and at last whatever is in the directories.
 
+// page-allocator: of an arena that grows by whole pages: the names and the first tables of the machine's fonts, once in a process
+const pages = std.heap.page_allocator;
+
 // process-wide: the fonts of the machine, which are the same for every Browser and thread, and stay mapped for as long as the process (kit/font_files); behind its own lock
-var library: font_files.Library = .init(std.heap.page_allocator);
+var library: font_files.Library = .init(pages);
 
 // process-wide: CoreText's order for each kind of a text (`Order`), asked once; under `library`'s lock
 var orders: [Order.count]?[]const *const font_files.Face = @splat(null);
@@ -525,7 +528,7 @@ fn faceAt(url: CFTypeRef, name: CFTypeRef) std.mem.Allocator.Error!?*const font_
 /// `Library.Source.first`: under its lock.
 fn byCoreText(_: *font_files.Library, asked: *const font_files.Asked) std.mem.Allocator.Error!?*const font_files.Face {
     const order: Order = .{ .is_bold = asked.is_bold, .has_serifs = asked.has_serifs, .country = asked.written };
-    for (try order.list()) |face| if (face.has(asked.character)) return face;
+    for (try order.list()) |face| if (face.facts.has_colours == asked.in_colours and face.has(asked.character)) return face;
     const base = order.font() orelse return null;
     defer CFRelease(base);
     var bytes: [4]u8 = undefined;
@@ -538,5 +541,5 @@ fn byCoreText(_: *font_files.Library, asked: *const font_files.Asked) std.mem.Al
     const name = CTFontCopyAttribute(font, kCTFontNameAttribute) orelse return null;
     defer CFRelease(name);
     const face = (try faceAt(url, name)) orelse return null;
-    return if (face.has(asked.character)) face else null;
+    return if (face.has(asked.character) and (face.facts.has_colours or !asked.in_colours)) face else null;
 }

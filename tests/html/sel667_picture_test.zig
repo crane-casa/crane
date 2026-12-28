@@ -59,6 +59,14 @@ const pages = [_]struct { []const u8, []const Pixel }{
     // The letters that a pseudo-element has are its own.
     .{ "<style>p { margin: 0; color: #ff0000; font: 40px/50px sans-serif } p::before { content: '\u{2588}'; color: #008000 } p::after { content: '\u{2588}' }</style><p></p>", &.{ .{ 12, 25, 0x008000 }, .{ 42, 25, 0xFF0000 } } },
     .{ "<ul style='margin: 0; padding-left: 40px; font: 40px/50px sans-serif'><li>&nbsp;</ul>", &.{ .{ 8, 25, 0xFFFFFF }, .{ 18, 27, 0x000000 }, .{ 35, 25, 0xFFFFFF } } },
+    // A picture that a mask names by one of its elements has that as its target.
+    .{ "<div style='width: 60px; height: 60px; background: #ff0000; mask-image: url(\"data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 6 6%22><style>rect { display: none } rect:target { display: inline }</style><rect id=%22a%22 width=%223%22 height=%226%22/></svg>#a\")'></div>", &.{ .{ 10, 30, 0xFF0000 }, .{ 45, 30, 0xFFFFFF } } },
+    // What a closed details shows all the same, as its ::details-content says so.
+    .{ "<style>summary { display: block; height: 20px } details::details-content { content-visibility: visible; background: #00ff00 }</style><details><summary></summary><div style='height: 30px'></div></details>", &.{ .{ 10, 10, 0xFFFFFF }, .{ 10, 35, 0x00FF00 }, .{ 10, 55, 0xFFFFFF } } },
+    // An animation that waits makes a layer of its element, which is over what is positioned before it.
+    .{ "<style>@keyframes k { from, to { transform: none } }</style><div style='position: absolute; width: 60px; height: 20px; background: #ff0000'></div><div style='width: 30px; height: 20px; background: #0000ff; animation: k 100s 100s'></div>", &.{ .{ 10, 10, 0x0000FF }, .{ 45, 10, 0xFF0000 } } },
+    // A header of a table is there again in the next column.
+    .{ "<div style='columns: 2; column-gap: 0; column-fill: auto; width: 100px; height: 60px'><table style='border-spacing: 0; width: 50px'><thead><tr><td style='padding: 0; height: 10px; background: #ff0000'></thead><tr><td style='padding: 0; height: 50px; background: #0000ff'><tr><td style='padding: 0; height: 40px; background: #00ff00'></table></div>", &.{ .{ 10, 5, 0xFF0000 }, .{ 10, 30, 0x0000FF }, .{ 60, 5, 0xFF0000 }, .{ 60, 30, 0x00FF00 } } },
 };
 
 fn everyPage() !void {
@@ -119,4 +127,41 @@ fn letters() !void {
 
 test "a page's picture has its text as letters of a font" {
     try helpers.onFreshThread(letters);
+}
+
+fn broughtFonts() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    if (comptime platform.capabilities.font_decoding == .unsupported) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    const allocator = testing.allocator;
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(testing.io, "tests/platform/fixtures/fonts/inter-headline.ttf", allocator, .limited(1 << 20));
+    defer allocator.free(bytes);
+    const encoder = std.base64.standard.Encoder;
+    const text = try allocator.alloc(u8, encoder.calcSize(bytes.len));
+    defer allocator.free(text);
+    const area: platform.Rect = .{ .width = width, .height = height };
+    var seen: [3][]u8 = @splat(&.{});
+    defer for (seen) |one| allocator.free(one);
+    // With no font, with one that is none, and with its own.
+    for (&seen, [_][]const u8{ "", "AAAA", encoder.encode(text, bytes) }) |*out, font| {
+        const write = try std.fmt.allocPrint(allocator,
+            \\document.documentElement.innerHTML = '<head></head><body style="margin: 0"></body>'; globalThis.drawing = new Image; document.body.append(drawing);
+            \\drawing.src = 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><style>@font-face {{ font-family: own; src: url(nowhere.woff), url(data:font/ttf;base64,{s}) }}</style><text y="60" font-size="40" font-family="own, monospace">three</text></svg>`);
+        , .{font});
+        defer allocator.free(write);
+        try page.run(write);
+        try page.settle();
+        var picture = (try html.page_picture.of(try documentOf(page), area, allocator)) orelse return error.NoPicture;
+        defer picture.deinit();
+        out.* = try html.page_picture.pixels(&picture, area, 1, .white, allocator);
+    }
+    // (There is a text at all.)
+    try testing.expect(!std.mem.allEqual(u8, seen[0], 0xFF));
+    try testing.expectEqualSlices(u8, seen[0], seen[1]);
+    try testing.expect(!std.mem.eql(u8, seen[0], seen[2]));
+}
+
+test "a drawing that is a file has the letters of the font that it brings with it, and asks for no other" {
+    try helpers.onFreshThread(broughtFonts);
 }

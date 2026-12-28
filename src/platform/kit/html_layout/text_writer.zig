@@ -11,6 +11,7 @@ const page_text = @import("page_text.zig");
 const text_metrics = @import("text_metrics.zig");
 const upright = @import("upright.zig");
 const capitals = @import("capitals.zig");
+const emoji = @import("emoji.zig");
 const machine_fonts = @import("machine_fonts.zig");
 const TextLine = @import("inline.zig").TextLine;
 
@@ -39,6 +40,9 @@ pub const Writer = struct {
     /// The text that is written now, and what it is taken for where nobody says its language (`languageByLetters`).
     shown: []const u8 = "",
     guess: []const u8 = "zh-Hans",
+    has_guessed: bool = false,
+    /// The pictures of the list that are letters, by font and letter; null for one that nobody could read.
+    pictures: std.AutoHashMapUnmanaged(struct { u32, u16 }, ?u32) = .empty,
     /// Of one line that goes on under some letters, and of one letter.
     gaps: std.ArrayList([2]f64) = .empty,
     outline: glyphs.Outline = .{},
@@ -67,12 +71,16 @@ pub const Writer = struct {
         return self.writePlaced(text.lines, placed, font, style, look);
     }
 
-    /// A text with parts in another look: each has its letters, on what the painter has put there before (paint.zig `highlighted`).
+    /// A text with parts in another look: each has its letters, on what the painter has put there before (paint.zig `highlighted`). The text's own lines go on under all of it, and through it over all, and
+    /// those of a part lie on them (CSS Pseudo-Elements 4 3.6; Chrome 160, Firefox 162 and Safari 27.3).
     noinline fn writeParts(self: *Writer, text: *const page_text.Drawn, placed: []const Placed, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
         const parts = look.parts.?[0..look.part_count];
         var own: std.ArrayList(Placed) = .empty;
-        var others: std.ArrayList(Placed) = .empty;
-        for (0..parts.len + 1) |i| {
+        const is_turned = style.direction == .rtl;
+        try self.linesOf(look, text.lines, placed, font, is_turned, false);
+        for (0..parts.len + 1) |n| {
+            // (First what is in no part.)
+            const i = if (n == 0) parts.len else n - 1;
             own.clearRetainingCapacity();
             var at: usize = 0;
             for (placed) |*letter| {
@@ -85,8 +93,8 @@ pub const Writer = struct {
                 if (part == i) try own.append(self.scratch, letter.*);
             }
             if (i == parts.len) {
-                others = own;
-                break;
+                try self.lettersOf(try self.scratch.dupe(Placed, own.items), font, style, look);
+                continue;
             }
             // (The lines of the part are where its background is.)
             const rows = try self.scratch.dupe(TextLine, text.lines);
@@ -99,13 +107,19 @@ pub const Writer = struct {
             const letters = try self.scratch.dupe(Placed, own.items);
             try self.writePlaced(rows, letters, font, style, &parts[i].look);
         }
-        // The text's own lines go on under all of it.
-        try self.writePlaced(text.lines, others.items, font, style, look);
+        try self.linesOf(look, text.lines, placed, font, is_turned, true);
     }
 
     fn writePlaced(self: *Writer, rows: []const TextLine, placed: []const Placed, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
         const is_turned = style.direction == .rtl;
         try self.linesOf(look, rows, placed, font, is_turned, false);
+        try self.lettersOf(placed, font, style, look);
+        // CSS Text Decoration 3 2.1: "line-through ... drawn over text", and the others below it.
+        try self.linesOf(look, rows, placed, font, is_turned, true);
+    }
+
+    /// The letters alone, with their shadows and the marks at them.
+    fn lettersOf(self: *Writer, placed: []const Placed, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
         if (look.shadows) |shadows| {
             var i = look.shadow_count;
             while (i != 0) {
@@ -117,14 +131,12 @@ pub const Writer = struct {
                     const sigma = number(shadow.blur / 2);
                     try self.to.add(.layer, .{ .bounds = everywhere, .filters = try self.to.filtersOf(&.{.{ .kind = .blur, .numbers = .{ sigma, sigma } ++ @as([18]f32, @splat(0)) }}) });
                 }
-                try self.drawLetters(placed, &.{ .fill = .of(shadow.color) }, .{ .x = shadow.x, .y = shadow.y });
+                try self.shadeLetters(placed, &.{ .fill = .of(shadow.color) }, .{ .x = shadow.x, .y = shadow.y });
                 if (blurs) try self.to.pop();
             }
         }
         if (look.color.alpha != 0 or look.stroke > 0) try self.drawLetters(placed, &inkOf(look), .{});
         if (look.emphasis != 0 and look.emphasis_color.alpha != 0) try self.emphasize(placed, font, style, look);
-        // CSS Text Decoration 3 2.1: "line-through ... drawn over text", and the others below it.
-        try self.linesOf(look, rows, placed, font, is_turned, true);
     }
 
     /// CSS Text Decoration 4 3: a mark over each letter, or under it, in the middle and outside of what the font takes of the line: half as large as the letter is. (The line has room for them: inline.zig `metricsOf`.)
@@ -193,10 +205,19 @@ pub const Writer = struct {
         level: f64,
         /// It stands upright on a line that goes down: `x` and `y` are as the page has them, and not as the line has.
         is_upright: bool = false,
+        /// Which colours it has, where its font has palettes; null: those of the first one.
+        palette: ?*const platform.LayoutPalette = null,
         /// How many spaces are before it in the text, and behind the last one: nobody draws those, but who copies the text wants them.
         spaces: u16 = 0,
         spaces_behind: u16 = 0,
     };
+
+    /// What `look` says of the colours of a font of the page's.
+    fn paletteOf(look: *const platform.TextLook, face: *const platform.LayoutFace) ?*const platform.LayoutPalette {
+        const all = look.palettes orelse return null;
+        for (all[0..look.palette_count]) |*own| if (own.family.len == 0 or std.ascii.eqlIgnoreCase(own.family.slice(), face.family)) return own;
+        return null;
+    }
 
     /// What a letter is moved by on a line that goes by its middle (`Font.central`), where its place says where that is: a line that goes down with letters of Han in it (CSS Writing Modes 4 4.3).
     const Middle = struct {
@@ -236,6 +257,7 @@ pub const Writer = struct {
         var row: std.ArrayList(page_text.Drawn.Letter) = .empty;
         var line: usize = 0;
         self.shown = text.text.shown;
+        self.has_guessed = false;
         if (text.lines.len != 0) if (text.lines[0].under) |under| {
             self.shown = under.text.shown;
         };
@@ -303,6 +325,19 @@ pub const Writer = struct {
                 if (middle) |own| own.turn(&all.items[all.items.len - 1]);
                 continue;
             }
+            const may_be_emoji = if (first.character < 0x80) i < row.len and emoji.isKey(first.character) and (row[i].character > 0x80 or !isBeside(first, &row[i])) else emoji.isPicture(first.character) or emoji.isRegion(first.character);
+            if (may_be_emoji) if (try self.emojiAt(first, owner, font)) |found| {
+                const end = first.shown.ptr + found.length;
+                while (i < row.len and @intFromPtr(row[i].shown.ptr) > @intFromPtr(first.shown.ptr) and @intFromPtr(row[i].shown.ptr) < @intFromPtr(end)) i += 1;
+                var placed: Placed = .{ .font = found.font, .drawing = .{ .index = found.font.index }, .id = found.glyph, .size = font.size * found.scale, .x = first.x, .y = first.y, .character = first.character, .shown = first.shown.ptr[0..found.length], .line = line, .along = first.x, .level = first.y };
+                if (found.face) |face| placed.palette = paletteOf(look, face);
+                if (middle) |own| own.stand(&placed, found.font.file.advanceOf(found.glyph) * placed.size, font.advance(first.character));
+                try all.append(self.scratch, placed);
+                base = null;
+                under = null;
+                joined_at = null;
+                continue;
+            };
             const its, var glyph = try self.glyphOf(owner, style, look, character) orelse {
                 if (character == 0xA0 or character >= 0x2000 and character <= 0x200A or character == 0x3000) blanks +|= first.spaces +| 1;
                 continue;
@@ -340,6 +375,7 @@ pub const Writer = struct {
             };
             const scale: f64 = if (owner == .page) owner.page.scale else 1;
             var placed: Placed = .{ .font = its.font, .drawing = its.drawing, .id = glyph, .size = size * scale, .x = x, .y = first.y, .character = first.character, .shown = shown, .line = line, .along = x, .level = first.y, .spaces = first.spaces +| blanks };
+            if (owner == .page and its.font.file.has_colours) placed.palette = paletteOf(look, owner.page);
             blanks = 0;
             if (middle) |own| if (is_upright) own.stand(&placed, its.font.file.advanceOf(glyph) * placed.size, font.advance(first.character)) else own.turn(&placed);
             const is_mark = stands != .no or page_text.Drawn.isMark(first.character);
@@ -360,6 +396,73 @@ pub const Writer = struct {
             }
             try all.append(self.scratch, placed);
         }
+    }
+
+    const Found = struct { font: *const Font, glyph: u16, scale: f64 = 1, length: usize, face: ?*const platform.LayoutFace = null };
+
+    /// The one letter for the emoji that `first` begins in its text (emoji.zig), whose first character `owner` has; null where nothing of it is in colours.
+    noinline fn emojiAt(self: *Writer, first: *const page_text.Drawn.Letter, owner: Owner, font: *const text_metrics.Font) Error!?Found {
+        var sequence: emoji.Sequence = .{};
+        const whole = self.textAround(first.shown);
+        const begins = @intFromPtr(first.shown.ptr) - @intFromPtr(whole.ptr);
+        var end = begins + first.shown.len;
+        while (end < whole.len) {
+            var next = end;
+            if (!sequence.takes(first.character, text_metrics.decoded(whole, &next))) break;
+            end = next;
+        }
+        const all: []const u21 = if (sequence.count == 0) &.{first.character} else sequence.slice();
+        if (font.face.page) |page| if (all.len == 1) {
+            // (As any other letter of a font of the page's own.)
+            if (owner == .page) return null;
+        } else switch (page.ofEmoji(all)) {
+            .alone => return null,
+            .page => |own| {
+                const its = try self.pageFont(own) orelse return null;
+                const glyph = emoji.glyphOf(&its.file, all) orelse if (all.len == 2) its.file.glyphOf(all[0]) else return null;
+                return .{ .font = its, .glyph = glyph, .scale = own.scale, .length = end - begins, .face = own };
+            },
+            .none => {},
+        };
+        if (!emoji.isInColours(all)) return null;
+        const its = try self.emojiFont(all[0]) orelse return null;
+        return .{ .font = its, .glyph = emoji.glyphOf(&its.file, all) orelse return null, .length = end - begins };
+    }
+
+    /// The number in the list of the picture `file`, which `font` has for `glyph`; null where it is none.
+    noinline fn pictureOfLetter(self: *Writer, font: *const Font, glyph: u16, file: []const u8) Error!?u32 {
+        const entry = try self.pictures.getOrPut(self.scratch, .{ font.index, glyph });
+        if (entry.found_existing) return entry.value_ptr.*;
+        entry.value_ptr.* = null;
+        if (comptime platform.capabilities.image_decoding == .unsupported) return null;
+        const most = glyphs.coloured.most_pixels;
+        const keeping = try self.to.keeping();
+        // (Its bytes are as strange as the rest of the font.)
+        const its = platform.decodeImage(keeping, .from("image/png"), .from(file), .{ .max_dimension = most, .max_pixels = most * most }) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return null,
+        };
+        const pixels = its.pixels.slice();
+        if (pixels.len < @as(usize, its.width) * its.height * 4 or pixels.len == 0) return null;
+        const own = try self.to.picture(.{ .width = its.width, .height = its.height, .pixels = pixels });
+        self.pictures.getPtr(.{ font.index, glyph }).?.* = own;
+        return own;
+    }
+
+    /// The font of the machine that has `character` in colours.
+    fn emojiFont(self: *Writer, character: u21) Error!?*const Font {
+        const known = try self.of_machine.getOrPut(self.scratch, @as(u64, character) | 1 << 63);
+        if (known.found_existing) return known.value_ptr.*;
+        known.value_ptr.* = null;
+        const own = try self.openMachineFont(&.{ .character = character, .in_colours = true });
+        self.of_machine.getPtr(@as(u64, character) | 1 << 63).?.* = own;
+        return own;
+    }
+
+    /// The text that `shown` is in. (A letter that somebody writes by itself is in none.)
+    fn textAround(self: *const Writer, shown: []const u8) []const u8 {
+        const from = @intFromPtr(shown.ptr);
+        return if (from >= @intFromPtr(self.shown.ptr) and from < @intFromPtr(self.shown.ptr) + self.shown.len) self.shown else shown;
     }
 
     /// An "i" gives up its dot for what stands over it, and a "j".
@@ -428,8 +531,7 @@ pub const Writer = struct {
     fn formOf(self: *const Writer, row: []const page_text.Drawn.Letter, at: usize) glyphs.joining.Form {
         const joining = glyphs.joining;
         const own = row[at].character;
-        // (A letter that somebody writes by itself is in no text.)
-        const whole = if (@intFromPtr(row[at].shown.ptr) >= @intFromPtr(self.shown.ptr) and @intFromPtr(row[at].shown.ptr) < @intFromPtr(self.shown.ptr) + self.shown.len) self.shown else row[at].shown;
+        const whole = self.textAround(row[at].shown);
         const begins = @intFromPtr(row[at].shown.ptr) - @intFromPtr(whole.ptr);
         var from = begins;
         const before = while (from != 0) {
@@ -518,7 +620,16 @@ pub const Writer = struct {
 
     /// `by` is as the page has it.
     pub fn drawLetters(self: *Writer, placed: []const Placed, ink: *const Ink, by: platform.Point) Error!void {
-        var run: Run = .{ .writer = self, .ink = ink };
+        return self.runOf(.{ .writer = self, .ink = ink }, placed, by);
+    }
+
+    /// Those of a shadow: all in its colour.
+    fn shadeLetters(self: *Writer, placed: []const Placed, ink: *const Ink, by: platform.Point) Error!void {
+        return self.runOf(.{ .writer = self, .ink = ink, .is_shadow = true }, placed, by);
+    }
+
+    fn runOf(self: *Writer, empty: Run, placed: []const Placed, by: platform.Point) Error!void {
+        var run = empty;
         const along: platform.Point = switch (self.lies) {
             .level => by,
             .down => .{ .x = by.y, .y = -by.x },
@@ -718,7 +829,9 @@ pub const Writer = struct {
                 var drawing = its.drawing;
                 if (!look.may_embolden) drawing.embolden = 0;
                 if (!look.may_lean) drawing.slant = 0;
-                return .{ .{ .font = its, .drawing = drawing }, its.file.glyphOf(character) };
+                const glyph = its.file.glyphOf(character);
+                // (page_fonts.zig `fill`.)
+                return .{ .{ .font = its, .drawing = drawing }, if (glyph == 0 and character == 0x2011) its.file.glyphOf(0x2010) else glyph };
             },
             .installed => |face| {
                 // (Nobody sees a space, which a font may have as a letter without a line, or not at all: that of ideographs is in no font here.)
@@ -734,7 +847,7 @@ pub const Writer = struct {
                 }
                 if (try self.machineFont(face, style, look, character)) |found| return found;
                 // The frame that a font has for what it has not, so that somebody sees that there is a letter: all three browsers have one.
-                machine_fonts.tellNone(character);
+                machine_fonts.tellNone(&self.files.told, character);
                 const its = try self.builtInFont(.dejavu_sans);
                 return .{ .{ .font = its, .drawing = .{ .index = its.index } }, 0 };
             },
@@ -791,6 +904,8 @@ pub const Writer = struct {
     /// The language that a text without one is taken for, by its letters: kana are Japanese and Hangul is Korean. What has ideographs alone is as the last text was that had one of those, and
     /// Chinese before that.
     fn languageByLetters(self: *Writer) []const u8 {
+        if (self.has_guessed) return self.guess;
+        self.has_guessed = true;
         var at: usize = 0;
         while (at < self.shown.len) switch (text_metrics.decoded(self.shown, &at)) {
             0x3040...0x30FF, 0x31F0...0x31FF => {
@@ -803,7 +918,6 @@ pub const Writer = struct {
             },
             else => {},
         };
-        self.shown = "";
         return self.guess;
     }
 
@@ -930,7 +1044,7 @@ pub const Writer = struct {
         own.white_space_collapse = .preserve;
         own.text_wrap_mode = .nowrap;
         const font: text_metrics.Font = .of(&own);
-        var letters: page_text.Drawn = try .written(text, &own, 0, 0, self.scratch);
+        var letters: page_text.Drawn = try .writtenBothWays(text, &own, 0, 0, own.direction == .rtl, self.scratch);
         const ink: Ink = if (outline > 0) .{ .fill = .of(.{ .alpha = 0 }), .stroke = paint, .stroke_width = outline } else .{ .fill = paint };
         try self.drawLetters(try self.placeLetters(&letters, &font, &own, &.{}), &ink, .{});
     }
@@ -947,6 +1061,8 @@ pub const Writer = struct {
         var run: Run = .{ .writer = self, .ink = ink };
         for (all) |*letter| {
             const shown = letter.text.slice();
+            self.shown = shown;
+            self.has_guessed = false;
             const turns = letter.turn != 0;
             if (turns) {
                 try run.end();
@@ -992,6 +1108,8 @@ pub const Writer = struct {
     const Run = struct {
         writer: *Writer,
         ink: *const Ink,
+        /// The letters are in `ink` whatever colours their font has them in.
+        is_shadow: bool = false,
         size: f64 = 0,
         line: usize = 0,
         is_upright: bool = false,
@@ -1002,10 +1120,111 @@ pub const Writer = struct {
         fn addPlaced(self: *Run, letter: *const Placed, by: platform.Point) Error!void {
             const x = letter.x + by.x;
             const y = letter.y + by.y;
-            if (letter.font != null) return self.add(letter, .{ .id = letter.id, .x = number(x), .y = number(y) });
+            if (letter.font) |its| {
+                if (its.file.has_colours) if (try self.inColours(letter, x, y)) return;
+                return self.add(letter, .{ .id = letter.id, .x = number(x), .y = number(y) });
+            }
             try self.end();
             if (self.ink.fill.color.alpha == 0) return;
             try self.writer.to.add(.fill_rect, .{ .rect = rectOf(.{ .x = x, .y = y - 0.8 * letter.size, .width = letter.size, .height = letter.size }), .paint = self.ink.fill });
+        }
+
+        fn numberOf(palettes: *const glyphs.coloured.Palettes, asked: ?*const platform.LayoutPalette) u16 {
+            const palette = asked orelse return 0;
+            return switch (palette.base) {
+                .light => palettes.forGround(false) orelse 0,
+                .dark => palettes.forGround(true) orelse 0,
+                // 9.2.2: "If the font doesn't have a palette by that number, ... a value of 0" counts.
+                else => if (palette.number < palettes.count) palette.number else 0,
+            };
+        }
+
+        /// The colours of a letter that is a drawing (glyphs/painted.zig).
+        const OwnColours = struct {
+            palettes: ?*const glyphs.coloured.Palettes,
+            which: u16,
+            palette: ?*const platform.LayoutPalette,
+            text: dl.Color,
+
+            fn of(context: *const anyopaque, number_: u16) ?dl.Color {
+                const own: *const OwnColours = @ptrCast(@alignCast(context));
+                if (number_ == glyphs.coloured.Layer.of_text) return own.text;
+                return overridden(own.palette, number_) orelse (own.palettes orelse return null).colourOf(own.which, number_);
+            }
+        };
+
+        /// 9.2.3: the last one that is said of a colour counts.
+        fn overridden(asked: ?*const platform.LayoutPalette, number_: u16) ?dl.Color {
+            const palette = asked orelse return null;
+            const colours = palette.colours orelse return null;
+            var i = palette.colour_count;
+            while (i != 0) {
+                i -= 1;
+                if (colours[i].number == number_) return colours[i].color;
+            }
+            return null;
+        }
+
+        /// Draws `letter` in the colours that its font has it in (glyphs/coloured.zig); false where that has none.
+        noinline fn inColours(self: *Run, letter: *const Placed, x: f64, y: f64) Error!bool {
+            const writer = self.writer;
+            const to = writer.to;
+            const font = letter.font.?;
+            const file = &font.file;
+            const is_painted = glyphs.painted.has(file, letter.id);
+            const layers = if (is_painted) null else glyphs.coloured.layersOf(file, letter.id);
+            const picture = if (is_painted) null else if (layers == null) glyphs.coloured.pictureOf(file, letter.id, number(2 * letter.size)) orelse return false else null;
+            try self.end();
+            const alpha = self.ink.fill.color.alpha;
+            if (alpha == 0) return true;
+            if (letter.is_upright) try to.add(.transform, .{ .a = 0, .b = -1, .c = 1, .d = 0, .e = 0, .f = 0 });
+            const at: dl.Builder.Glyph = .{ .id = letter.id, .x = number(x), .y = number(y) };
+            // The letter of the text, which nobody sees: whoever reads the list finds it, and a PDF has it as one of its text.
+            var run: dl.GlyphRun = .{ .font = font.index, .size = number(letter.size), .glyphs = try to.glyphsOf(&.{at}), .text = try to.textOf(letter.shown), .paint = .of(dl.Color.black.withAlpha(0)) };
+            if (!self.is_shadow) try to.add(.glyphs, run);
+            // A shadow has the letter's alpha, and its own colour.
+            const shade = self.ink.fill.color;
+            const silhouette: dl.Filter = .{ .kind = .color_matrix, .numbers = .{ 0, 0, 0, 0, shade.red, 0, 0, 0, 0, shade.green, 0, 0, 0, 0, shade.blue, 0, 0, 0, alpha, 0 } };
+            if (is_painted) {
+                const palettes = glyphs.coloured.Palettes.of(file);
+                const colours: OwnColours = .{ .palettes = if (palettes) |*own| own else null, .which = if (palettes) |*own| numberOf(own, letter.palette) else 0, .palette = letter.palette, .text = shade.withAlpha(1) };
+                const is_apart = self.is_shadow or alpha < 1;
+                if (is_apart) try to.add(.layer, .{ .bounds = everywhere, .opacity = if (self.is_shadow) 1 else alpha, .filters = if (self.is_shadow) try to.filtersOf(&.{silhouette}) else .{} });
+                _ = try glyphs.painted.write(writer.scratch, file, letter.id, number(letter.size), .{ .x = number(x), .y = number(y) }, .{ .context = &colours, .of = OwnColours.of }, to);
+                if (is_apart) try to.pop();
+            } else if (picture) |its| {
+                if (try writer.pictureOfLetter(font, letter.id, its.file)) |found| {
+                    if (self.is_shadow) try to.add(.layer, .{ .bounds = everywhere, .filters = try to.filtersOf(&.{silhouette}) });
+                    const size = to.images.items[found];
+                    try to.add(.image, .{
+                        .image = found,
+                        .source = .of(0, 0, @floatFromInt(size.width), @floatFromInt(size.height)),
+                        .target = rectOf(.{ .x = x + its.left * letter.size, .y = y - its.top * letter.size, .width = its.width * letter.size, .height = its.height * letter.size }),
+                        .edges = .exact,
+                        .opacity = if (self.is_shadow) 1 else alpha,
+                    });
+                    if (self.is_shadow) try to.pop();
+                }
+            } else {
+                var each = layers.?;
+                run.text = try to.textOf("");
+                const palettes = glyphs.coloured.Palettes.of(file);
+                const which = if (palettes) |*own| numberOf(own, letter.palette) else 0;
+                while (each.next()) |layer| {
+                    if (layer.glyph >= file.glyph_count) continue;
+                    run.paint = self.ink.fill;
+                    if (!self.is_shadow and layer.colour != glyphs.coloured.Layer.of_text) {
+                        const colour = overridden(letter.palette, layer.colour) orelse (palettes orelse continue).colourOf(which, layer.colour) orelse continue;
+                        run.paint = .of(colour.withAlpha(colour.alpha * alpha));
+                    }
+                    var one = at;
+                    one.id = layer.glyph;
+                    run.glyphs = try to.glyphsOf(&.{one});
+                    try to.add(.glyphs, run);
+                }
+            }
+            if (letter.is_upright) try to.pop();
+            return true;
         }
 
         fn add(self: *Run, letter: *const Placed, glyph: dl.Builder.Glyph) Error!void {
@@ -1057,6 +1276,8 @@ pub const Writer = struct {
 pub const Files = struct {
     allocator: Allocator,
     each: [glyphs.builtin.count]std.atomic.Value(?*const []const u8) = @splat(.init(null)),
+    /// The scripts that somebody was told of who has no font for them: a line of text on standard error for each picture is one too many (machine_fonts.zig `tellNone`).
+    told: std.atomic.Value(u64) = .init(0),
 
     pub fn deinit(self: *Files) void {
         for (&self.each) |*file| if (file.raw) |data| self.free(data);
@@ -1112,4 +1333,44 @@ test "the letters of a canvas's text stand where its measure has them, filled or
     try std.testing.expectEqualStrings("AV  g", made.list.textOf(runs[0].text));
     try std.testing.expectEqual([2]f32{ 0, 3 }, [2]f32{ runs[0].outline, runs[1].outline });
     for (runs) |*run| try std.testing.expectEqual(red, run.paint);
+}
+
+test "an emoji is drawn in the colours of the machine's font, one letter for all of its characters, and is a letter of the text for who reads the list" {
+    const allocator = std.testing.allocator;
+    var files: Files = .{ .allocator = allocator };
+    defer files.deinit();
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const made_fonts = glyphs.made_fonts;
+    machine_fonts.begin(try made_fonts.emoji(arena.allocator(), &try made_fonts.layers(arena.allocator())));
+    defer machine_fonts.end();
+    var to: dl.Builder = .init(allocator);
+    defer to.deinit();
+    const style: platform.LayoutStyle = .{ .font_size = 2048, .font_generic = .sans_serif };
+    const blue: dl.Paint = .of(.{ .blue = 1, .alpha = 0.5 });
+    var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .files = &files };
+    // Letter 8 has two layers, one of them in the text's colour; the one for it with a skin tone has none, and its outline is drawn.
+    try writer.oneLine(&style, "a\u{1F44D}b\u{1F44D}\u{1F3FD}", blue, 0);
+    var made = try to.finish(.{ .x = 1, .y = 1 });
+    defer made.deinit();
+    const list = &made.list;
+    const runs = list.tables.glyphs;
+    try std.testing.expectEqual(6, runs.len);
+    const seen = [_]struct { []const u8, u16, ?dl.Color }{
+        .{ "a", 0, blue.color },
+        .{ "\u{1F44D}", 8, null },
+        .{ "", 1, dl.Color.hex(0x00FF00).withAlpha(0.5 * 128.0 / 255.0) },
+        .{ "", 2, blue.color },
+        .{ "b", 0, blue.color },
+        .{ "\u{1F44D}\u{1F3FD}", 12, blue.color },
+    };
+    const wide = 1024 + 8 * 8;
+    for (seen, runs, [_]f32{ 0, 1139, 1139, 1139, 1139 + wide, 2 * 1139 + wide }) |want, *run, x| {
+        try std.testing.expectEqualStrings(want[0], list.textOf(run.text));
+        const ids = dl.some(list.tables.glyph_ids, run.glyphs);
+        try std.testing.expectEqual(1, ids.len);
+        if (want[1] != 0) try std.testing.expectEqual(want[1], ids[0]);
+        try std.testing.expectEqual(x, dl.some(list.tables.glyph_places, run.glyphs)[0].x);
+        if (want[2]) |colour| try std.testing.expectEqual(colour, run.paint.color) else try std.testing.expectEqual(0, run.paint.color.alpha);
+    }
 }

@@ -78,8 +78,9 @@ Browser (D2), as the testing platform does. Linking one out to the OS
   generic) - a missing or mis-typed operation is a compile error naming it, whether or not anything
   calls it (docs/lessons/architecture-a-forwarding-facade-checks-only-what-gets-called.md). It also
   requires the declarations of section 1.3. Helpers built over operations (`monotonicMillis`,
-  `Stopwatch`) are plain `pub fn`s. In a test build the implementation's functions are compiled whole,
-  so a stub nothing calls still type-checks.
+  `Stopwatch`) are plain `pub fn`s. The contract's own tests compile the implementation's functions
+  whole, once for each platform, so a stub nothing calls still type-checks; a program has the code of
+  what it calls and no more.
 - **`platform` is a leaf.** The facade imports only std, `platform_impl` and `platform_options` - the
   binding's -Dplatform-* choices, a module of each graph's own, since two graphs in one invocation
   differ in them (corrected in step 0: this said `build_options`, which every graph shares). Until
@@ -314,7 +315,7 @@ system state (defaults allowed), console output.
 | `file_urls` | native on macOS, unsupported on iOS (sandbox) | native | native | Fetch 4.3 scheme fetch "file": network error |
 | `system_trust_store` | native on macOS: the trust settings domains' anchors and denials through Security.framework, read as Chrome and Firefox read them (not SecTrust: [ruling tls1-5], 6.7); unsupported on iOS, which has no trust settings API (decision 6 open there) | emulated (the distribution's CA bundle, which carries update-ca-certificates' and update-ca-trust's local roots: no revocation, no NSS database) | emulated (the host's bundle, or a test's fake trust settings per Browser: `platform.adapter.setTrustStore`) | only `extra_trust_anchors_pem` trusted |
 | `http2` / `http3` | native when built with nghttp2 / unsupported | same | same | HTTP-network fetch step 8.3: an HTTP/2-only request is a network error / HTTP/1.1 and 2 only |
-| `brotli` | native (vendored Google Brotli) | native (same) | native (same) | CompressionStream/DecompressionStream reject "brotli"; the static HTTP backend does not advertise or decode br |
+| `brotli` | native (kit/brotli) | native (same) | native (same) | CompressionStream/DecompressionStream reject "brotli"; the static HTTP backend does not advertise or decode br |
 | `deflate_decoding` | native (the zlib build.zig.zon pins, linked by the bundled libcurl); unsupported with -Dsystem-curl | same | same | Fetch's gzip and deflate content codings decode with Zig's std.compress.flate (slower: 1.317x the instructions on a 1 MB body) |
 | `thread_qos` | native | unsupported | as its host OS | default priority |
 | `resident_memory` | native | native | native | diagnostics report nothing |
@@ -401,7 +402,7 @@ today; a lane that implements the capability flips the constant.
 | `joinThread` | `(thread: Thread) void` | any | |
 | `detachThread` | `(thread: Thread) void` | any | The thread releases itself when its entry returns; never joined. For a thread whose end nobody waits for by its handle (a release of the allocator's free memory). |
 | `currentThreadToken` | `() usize` | any | Cheap non-zero token uniquely identifying the calling thread among live threads, stable for the thread's lifetime (Darwin aarch64: `mrs tpidrro_el0 & ~7`, Apple `libpthread` TSD base; Linux/other: `std.Thread.getCurrentId()`). Used on hot allocator paths (`runtime.heap`). |
-| `attachSignalStack` | `() SignalStack` | any | Gives the calling thread an alternate signal stack (POSIX sigaltstack): where the process's fault handler runs when the thread's own stack ran out, so a stack overflow is reported instead of ending the process silently. OWNED until `detachSignalStack`; handle 0 when the thread keeps one it already has (at least as large) or the platform has none. Every `spawnThread` thread has one; this is for a thread the platform did not start - a root's main thread (first statement of `main`; the root sets `std_options.signal_stack_size = null`, because std's own stack is a 256 KB thread-local every thread that touches a thread-local pays for), a host's own threads, and the worker and IndexedDB threads until they move to `spawnThread`. kit/posix maps it with a guard page each side, as Crashpad's `InitializeSignalStackForThread` does; never thread-local storage. A thread nobody attached (the JavaScript engine's own worker threads) has none, as before: a stack overflow there ends the process without a report. |
+| `attachSignalStack` | `() SignalStack` | any | Gives the calling thread an alternate signal stack (POSIX sigaltstack): where the process's fault handler runs when the thread's own stack ran out, so a stack overflow is reported instead of ending the process silently. OWNED until `detachSignalStack`; handle 0 when the thread keeps one it already has (at least as large) or the platform has none. Every `spawnThread` thread has one; this is for a thread the platform did not start - a root's main thread (first statement of `main`; the root sets `std_options.signal_stack_size = null`, because std's own stack is a 256 KB thread-local every thread that touches a thread-local pays for), a host's own threads, and the IndexedDB threads until they move to `spawnThread`. kit/posix maps it with a guard page each side, as Crashpad's `InitializeSignalStackForThread` does; never thread-local storage. A thread nobody attached (the JavaScript engine's own worker threads) has none, as before: a stack overflow there ends the process without a report. |
 | `detachSignalStack` | `(stack: SignalStack) void` | the thread that attached it | Before that thread ends. Handle 0: nothing. |
 
 Mutexes, conditions, futexes, atomics, `std.Thread.yield` and thread ids stay std - synchronisation,
@@ -467,6 +468,7 @@ eviction are Crane's.
 | `openCursor` | `(txn, range: KeyRange, direction: .forward / .reverse) StoreError!*StoreCursor` | same | |
 | `cursorNext` | `(cursor, allocator) StoreError!?KeyValue` | same | OWNED key and value. |
 | `closeCursor` | `(cursor) void` | same | |
+| `compactStore` | `(browser, store: ?*Store, readers: .now / .wait) bool` | one that may write | Give back the room on the disk that a store took to write what it has, and needs no more; null: every store of the profile, opened or not. Commits do so by themselves, but not while a transaction reads that began before them: false then, to be asked again when it is over (`.wait` gives it a tenth of a second). What was committed stays, whenever the process ends. kit/sqlite: a write-ahead log over 8 MB is copied and cut; kit/memory_store has nothing to give back. |
 | `storeSize` | `(store) StoreError!u64` | any | Usage, for Storage 6. |
 
 `StoreError = error{ OutOfMemory, NotFound, Conflict, Corrupt, QuotaExceeded, Io, Closed }`.
@@ -507,6 +509,7 @@ them behind the port; only curl's multi calls are the kit's so far.
 | `receiveWebSocketFrame` | `(socket, buffer: []u8) WebSocketError!WebSocketChunk` | agent | Borrowed bytes in caller's buffer, frame kind, bytes left and fragmentation. WouldBlock/ConnectionLost are distinct. |
 | `closeWebSocket`, `releaseWebSocket` | `(socket, code, reason: Str) void`, `(socket) void` | agent | |
 | `systemTrustAnchors` [system_trust_store] | `(allocator, browser: ?*BrowserPlatform, sink: TrustAnchorSink) void` | ANY | Every certificate the platform's TLS trust store trusts as a root for server authentication (`TrustAnchorKind.trusted`) and every one it denies (`.denied`), DER, BORROWED for the `sink.add` call, all before return. `browser` null: the host's own requests. kit/curl's trust store reads it through the Browser's network context (`fetch.network.platformTrustSource`) once per Browser, at the Browser's first TLS handshake, and builds the Browser's chain: the trusted, then `extra_trust_anchors_pem`, less every denied one; a denied certificate anywhere on a server's chain fails it. darwin: the user, admin and system trust settings domains (Security.framework); linux: the distribution's bundle; Windows (a future platform): the ROOT and Disallowed stores. Unsupported: nothing handed. |
+| `readTrustAnchorsAhead` [system_trust_store] | `() ?Thread` | ANY | Read ahead what takes long to read of that store, on a thread of its own: `systemTrustAnchors` then finds it, or waits for the rest of it. The thread, OWNED until `joinThread`, for the first who asks; null for every other. darwin: the system trust settings domain, 75 to 125 ms and the same for every Browser, which it keeps for the process (kit/curl/system_trust.zig `SystemRoots`); linux: null, its bundle is read in a millisecond. Unsupported: null. Asked by `fetch.network.trust_ahead` for a transfer to an https server, and a program started for an https page. |
 
 WebSockets use the existing owned-timer pump, independently of the not-yet-migrated fetch/event-loop port. Releasing the transport cancels synchronously and cannot deliver a late callback. HTTP/1.1 uses curl's GET/101 handshake and RFC6455 frames. RFC8441 is not implemented yet: browser-equivalent selection needs access to fetch's existing HTTP/2 sessions and their CONNECT settings, which curl's public WebSocket API does not expose. A future HTTP/2 transport returns its real 2xx status, never a synthetic 101.
 
@@ -548,8 +551,9 @@ Crane's Compression Streams layer applies the format's trailing-data policy.
 The caller owns the context until `destroyBrotliDecoder` or
 `destroyBrotliEncoder`. Calls on one context must not overlap; independent
 contexts are safe on different threads. The supplied allocator owns all C
-allocations too. The built-ins use the hash-pinned MIT Google Brotli v1.2.1
-codec in `kit/brotli`, for matching semantics and no OS-version dependency.
+allocations too. The built-ins use `kit/brotli`, for matching semantics and no
+OS-version dependency: a decoder of Crane's own, and the encoder of the
+hash-pinned MIT Google Brotli v1.2.1.
 `-Dplatform-without=brotli` removes it; `-Dplatform-static=brotli` is already the
 default. Fetch's "br" content coding uses the same decoder
 (src/fetch/content_coding/brotli.zig); libcurl decodes no content coding.
@@ -681,6 +685,12 @@ capital of the letter in a smaller size, where `font-synthesis-small-caps` lets 
 `as_written` where that is `none`. `without_kerning` is `font-kerning: none` for the installed fonts, whose pairs the renderer
 has itself. A renderer that reads none of them shows upright and small letters as any others, which are as wide as they are.
 
+**Emoji** (GitHub #2087). An emoji of several characters - a family, a flag, a hand with its colour - is one letter where a font
+has one for all of them, and as wide as that. One that is a picture by default (UTS #51, `Emoji_Presentation`) is in the
+machine's font of emoji (`FallbackRequest.in_colours`) before any built-in one, and in a font of the page's own before that. A
+selector says how it is to look, U+FE0E as text and U+FE0F in colours: then it is in the first font of the page's own that has it
+so (`LayoutFace.has_colours`: `CBDT`, `sbix` or `COLR`), wherever that is in the list, as in Chrome and Firefox.
+
 **A page's own fonts** (GitHub #514). `LayoutStyle.fonts` has the faces that the page loaded (`@font-face`, `FontFace`) and that
 the style's list of families names, in the order in which a character looks for one that has it. Crane does CSS's part: which
 rule's face a style gets by its weight, width and slant (CSS Fonts 4 5.2), that a family of the page's hides an installed one
@@ -799,6 +809,12 @@ before it, after it and in it, how many of its lines are to stay together at one
 is in the style of every box (`break_before`, `break_after`, `avoids_break`, `orphans`, `widows`, `column_span`). A box
 that is in several columns has a rectangle in each (`clientRects`); its offset box is the smallest one around them, and
 its content box and its client box are as high as its pieces are together.
+
+**The edges of text** (CSS Inline 3 6; GitHub #1495). Whether the first line of a box begins with its letters and its last
+one ends with them (`text_box_trim_start`, `text_box_trim_end`), and at which edges of its font (`text_box_over`,
+`text_box_under`; `auto` is said as `text`), is in the style of every box. Which lines those are the renderer finds: they may be
+a child's, whose own edges they go by then. An inline box that is trimmed reaches from the one edge to the other, and the line
+that it is on stays as it is. How high the letters of a font are the renderer asks its fonts.
 
 **The top layer** (CSS Position 4 3; GitHub #1048). A popover that shows, a modal dialog and a fullscreen element have
 their box where the element is in the tree, with `LayoutStyle.top_layer`, and so does their `::backdrop`, a node of its
@@ -1037,7 +1053,7 @@ picker is dismissed with `cancel`). kit/headless, and so a platform built withou
 | `installedFontFace` | font_decoding | `(allocator, family: Str, request: FontRequest) FontError!?DecodedFont` - an installed family's face nearest the request (CSS Fonts 4 5.1: names compared caselessly), null when the family is not installed | no installed family |
 | `localFontFace` | font_decoding | `(allocator, face_name: Str) FontError!?DecodedFont` - the installed face an @font-face src's local() names: its full name or PostScript name (CSS Fonts 4 4.3.3.1), null when none | local() matches nothing |
 | `systemFont` | font_decoding | `(allocator, keyword: SystemFontKeyword, language: Str) FontError!SystemFont` - a system font keyword's values (CSS Fonts 4 2.7): `SystemFont{ family, system_ui, size, style, oblique_angle, weight, stretch, strings }`; an empty family (initial) and a zero size (medium) where the platform has no preference; `system_ui` when the family is the face system-ui maps to | 2.7's initial values |
-| `fallbackFont` | font_fallback | `(request: *const FallbackRequest, out: *FallbackFont) bool` - the font of the machine for one character that neither the page's own fonts nor the renderer's have (CSS Fonts 4 5.2 step 7), by the language, the weight, the feet and the slope of its text: an OpenType file with outlines, mapped and not read, and how far the character takes the line on. False where the machine has none, and where `PlatformOptions.without_font_fallback` said so. The answer to one question stands for as long as the process runs (GitHub #2048) | an empty frame |
+| `fallbackFont` | font_fallback | `(request: *const FallbackRequest, out: *FallbackFont) bool` - the font of the machine for one character that neither the page's own fonts nor the renderer's have (CSS Fonts 4 5.2 step 7), by the language, the weight, the feet and the slope of its text: an OpenType file with outlines, mapped and not read, and how far the character takes the line on. For an emoji that is to be a picture (`in_colours`) it is one whose letters have colours (`CBDT`, `sbix`, `COLR`), and for any other character such a font comes behind all others. False where the machine has none, and where `PlatformOptions.without_font_fallback` said so. The answer to one question stands for as long as the process runs (GitHub #2048) | an empty frame |
 | `mediaDecodingInfo` | media_capabilities | `(browser, config) DecodingInfo` | supported false |
 | `openCodec`, `codecInput`, `codecFlush`, `closeCodec` | webcodecs | `(browser, config: *const CodecConfig, output: CodecSink) Error!*Codec`, `(codec, chunk, reply: Reply(void))`, `(codec, reply)`, `(codec)` | isConfigSupported false; configure NotSupportedError |
 | `requestKeySystemAccess`, `createKeySession`, `keySessionGenerateRequest`, `keySessionUpdate`, `closeKeySession` | encrypted_media | each with a Reply; messages as events | requestMediaKeySystemAccess NotSupportedError |
@@ -1424,7 +1440,7 @@ line, `-- --update` is refused, and so is `tools/build_neutral_baseline.txt` if 
 | HTTP client | /usr/lib/libcurl.4.dylib, 8.7.1 (macOS SDK's curlver.h) | macOS only (no libcurl in the iOS SDK) | no - macOS's build has no WebSockets (`curl -V` lists no ws/wss), uses the deprecated SecureTransport/LibreSSL 3.3.6, and is pinned old | kit/curl | static |
 | HTTP/2 framing | nghttp2 (inside macOS's libcurl only; no libnghttp2 in either SDK) | - | no public library | static nghttp2 (build.zig `enable_http2`) | static |
 | zlib (Content-Encoding gzip/deflate, Compression Streams) | libz.tbd, zlib 1.2.12 (zlib.h in both SDKs) | both | yes - stable API; Apple's security backports to 1.2.12 UNVERIFIED | static zlib (today's) | dynamic |
-| Brotli (Content-Encoding br and Compression Streams) | Compression framework `COMPRESSION_BROTLI` (compression.h: macOS 12, iOS 15; Apple's encoder is level 2 only) | both | future alternative after validating the streaming and allocator contract (6.7.1) | pinned Google Brotli v1.2.0 | static |
+| Brotli (Content-Encoding br and Compression Streams) | Compression framework `COMPRESSION_BROTLI` (compression.h: macOS 12, iOS 15; Apple's encoder is level 2 only) | both | future alternative after validating the streaming and allocator contract (6.7.1) | kit/brotli: a decoder of Crane's own, and Google Brotli v1.2.1's encoder | static |
 | storage engine | libsqlite3.tbd, SQLite 3.54.0 (sqlite3.h in both SDKs) | both | yes - the ordered key-value contract (6.6) needs nothing version-specific | kit/sqlite over the system library; no LevelDB (the user's ruling 2026-11-21; the Homebrew LevelDB link went with build.zig's configureStorageBackends, lane prof1 D6 step 6) | dynamic |
 | SHA-1/256/384/512 | CommonCrypto `CC_SHA*` (CommonDigest.h) | both | yes | kit/crypto | dynamic |
 | HMAC | CommonCrypto `CCHmac` (SHA-1, -224, -256, -384, -512) | both | yes | kit/crypto | dynamic |

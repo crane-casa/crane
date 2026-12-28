@@ -29,6 +29,7 @@ pub const layout_fonts = @import("layout_fonts.zig");
 pub const matched_properties_cache = @import("matched_properties_cache.zig");
 pub const media_texts = @import("media_texts.zig");
 pub const match_sharing = @import("match_sharing.zig");
+pub const restyle_memo = @import("restyle_memo.zig");
 pub const painted = @import("painted.zig");
 pub const highlights = @import("highlights.zig");
 pub const css_attributes = @import("css_attributes.zig");

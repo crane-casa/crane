@@ -329,6 +329,11 @@ pub const DrawingState = struct {
         if (@field(self, field)) |old| allocator.free(old);
         @field(self, field) = copy;
     }
+
+    fn resetByFont(self: *DrawingState) void {
+        self.font_stretch = ._normal_;
+        self.font_variant_caps = ._normal_;
+    }
 };
 
 /// CanvasSettings (4.12.5.1.2): what "initialize a CanvasSettings output
@@ -533,15 +538,22 @@ pub const Context2D = struct {
     }
 
     /// The font setter: `parseFont` of `text`, and the font is that where it is one.
+    ///
+    /// `font` says a width and capitals of its own, `normal` where it names none, as the property does: those that `fontStretch` and `fontVariantCaps` said before are
+    /// no longer. The standard says nothing of it (web-platform-tests 2d.text.fontVariantCaps.after.reset.font does). Chrome and Firefox have both attributes `normal`
+    /// again; in Safari they keep what they were given, and the text has none of it. `fontKerning` stays in all three.
     pub fn setFont(self: *Context2D, text: []const u8, source: ?StyleSource) Allocator.Error!void {
-        for (self.font_texts) |known| if (known.given.len != 0 and std.mem.eql(u8, known.given, text))
-            return self.drawing.setText(self.allocator, "font", known.font, DrawingState.initial_font);
+        for (self.font_texts) |known| if (known.given.len != 0 and std.mem.eql(u8, known.given, text)) {
+            try self.drawing.setText(self.allocator, "font", known.font, DrawingState.initial_font);
+            return self.drawing.resetByFont();
+        };
         if (builtin.is_test) self.parses += 1;
         var is_relative = false;
         const font = try parseFont(self.allocator, text, source, &is_relative) orelse return;
         {
             defer self.allocator.free(font);
             try self.drawing.setText(self.allocator, "font", font, DrawingState.initial_font);
+            self.drawing.resetByFont();
         }
         // (One that is relative to the canvas's own is another one tomorrow.)
         if (is_relative or text.len > 256) return;
@@ -928,7 +940,7 @@ pub const TextStyle = struct {
     computed: *ComputedStyle,
     said: Said,
 
-    const properties = [_][]const u8{ "font", "letter-spacing", "word-spacing", "font-kerning", "font-stretch", "font-variant-caps" };
+    const properties = [_][]const u8{ "font", "letter-spacing", "word-spacing", "font-kerning", "font-stretch", "font-variant-caps", "direction" };
     /// The value of each of `properties`; empty where the context says none.
     const Said = [properties.len][]const u8;
 
@@ -1016,7 +1028,7 @@ pub const Fonts = struct {
 };
 
 /// The text preparation algorithm's step 8 (4.12.5.1.5): the style of "a single inline box containing the text", which the renderer measures the text by
-/// (platform.textInk): the current font with the letter spacing, the word spacing, the kerning, the width and the capitals of the context, "and with all other properties set to their initial values". BORROWED,
+/// (platform.textInk): the current font with the letter spacing, the word spacing, the kerning, the width and the capitals of the context, the direction that step 7 finds, "and with all other properties set to their initial values". BORROWED,
 /// until one of them is another.
 ///
 /// It is made once for a font: a page measures many texts in one. Of the other text styles `fontKerning` and `fontVariantCaps` are said to the layout; `fontStretch` and `textRendering` change no
@@ -1024,7 +1036,7 @@ pub const Fonts = struct {
 ///
 /// `fonts`: those that count beside the installed ones, as they are now (HTML 4.12.5.1.4: a font that is not loaded yet is "treated as if it was an unknown font" when it
 /// is used). Those of them that `text` needs and that nobody has asked for yet are asked for.
-pub fn textStyle(context: *Context2D, fonts: ?Fonts, text: []const u8) Allocator.Error!*const platform.LayoutStyle {
+pub fn textStyle(context: *Context2D, fonts: ?Fonts, text: []const u8, direction: enum { ltr, rtl }) Allocator.Error!*const platform.LayoutStyle {
     const drawing = &context.drawing;
     const said: TextStyle.Said = .{
         drawing.font orelse DrawingState.initial_font,
@@ -1033,6 +1045,7 @@ pub fn textStyle(context: *Context2D, fonts: ?Fonts, text: []const u8) Allocator
         TextStyle.valueOf(drawing.font_kerning, ._auto_),
         TextStyle.valueOf(drawing.font_stretch, ._normal_),
         TextStyle.valueOf(drawing.font_variant_caps, ._normal_),
+        if (direction == .rtl) "rtl" else "",
     };
     const known = context.text_style;
     const has_own = if (fonts) |its| its.set.members.items.len != 0 else false;

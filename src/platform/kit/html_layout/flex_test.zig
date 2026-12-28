@@ -3508,3 +3508,51 @@ test "an item that says `height: stretch` stands by its first baseline, if it is
         },
     });
 }
+
+test "the lines of a flex container are as long as one another, as many as they need or as it says (CSS Flexbox 2 5.2, 6.1, 9.7)" {
+    // (Chrome 160, the only one that has them; the reference tests are css/css-flexbox/balance.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "seven, one that fills its line, and two: of two ways that are as good the first line has the most",
+            .page =
+            \\<div t=x style="display:flex;flex-wrap:balance;gap:10px;width:100px"><div t=a style="width:25px;height:5px;flex:none"></div><div t=b style="width:25px;height:5px;flex:none"></div><div t=c style="width:25px;height:5px;flex:none"></div><div t=d style="width:25px;height:5px;flex:none"></div><div t=e style="width:25px;height:5px;flex:none"></div><div t=f style="width:25px;height:5px;flex:none"></div><div t=g style="width:25px;height:5px;flex:none"></div><div t=h style="width:100px;height:5px;flex:none"></div><div t=i style="width:25px;height:5px;flex:none"></div><div t=j style="width:25px;height:5px;flex:none"></div></div>
+            ,
+            .browser = "x=0,0,100,65 | a=0,0,25,5 | b=35,0,25,5 | c=70,0,25,5 | d=0,15,25,5 | e=35,15,25,5 | f=0,30,25,5 | g=35,30,25,5 | h=0,45,100,5 | i=0,60,25,5 | j=35,60,25,5",
+        },
+        .{
+            .what = "as many lines as it says, though one would hold them",
+            .page =
+            \\<div t=x style="display:flex;flex-wrap:balance;flex-line-count:4;gap:20px;width:400px"><div t=a style="width:20px;height:5px;flex:none"></div><div t=b style="width:20px;height:5px;flex:none"></div><div t=c style="width:20px;height:5px;flex:none"></div><div t=d style="width:20px;height:5px;flex:none"></div><div t=e style="width:20px;height:5px;flex:none"></div><div t=f style="width:20px;height:5px;flex:none"></div><div t=g style="width:20px;height:5px;flex:none"></div><div t=h style="width:20px;height:5px;flex:none"></div><div t=i style="width:20px;height:5px;flex:none"></div></div>
+            ,
+            .browser = "x=0,0,400,80 | a=0,0,20,5 | b=40,0,20,5 | c=80,0,20,5 | d=0,25,20,5 | e=40,25,20,5 | f=0,50,20,5 | g=40,50,20,5 | h=0,75,20,5 | i=40,75,20,5",
+        },
+        .{
+            .what = "as wide as so many lines need",
+            .page =
+            \\<div t=x style="display:flex;width:max-content;flex-wrap:balance;flex-line-count:2;gap:20px"><div t=a style="width:100px;height:5px;flex:none"></div><div t=b style="width:30px;height:5px;flex:none"></div><div t=c style="width:30px;height:5px;flex:none"></div></div>
+            ,
+            .browser = "x=0,0,100,30 | a=0,0,100,5 | b=0,25,30,5 | c=50,25,30,5",
+        },
+        .{
+            .what = "columns that are as many, as high as the higher one",
+            .page =
+            \\<div t=x style="display:flex;width:max-content;flex-direction:column;flex-wrap:balance;flex-line-count:2;gap:20px"><div t=a style="width:40px;height:40px;flex:none"></div><div t=b style="width:40px;height:40px;flex:none"></div><div t=c style="width:40px;height:40px;flex:none"></div></div>
+            ,
+            .browser = "x=0,0,100,100 | a=0,0,40,40 | b=0,60,40,40 | c=60,0,40,40",
+        },
+        .{
+            .what = "an item of a column has a half of the room there is",
+            .page =
+            \\<div t=x style="display:flex;flex-direction:column;flex-wrap:balance;flex-line-count:2;gap:20px;width:220px"><div t=a style="line-height:0"><i style="display:inline-block;width:100px;height:50px"></i><i style="display:inline-block;width:100px;height:50px"></i></div><div t=b style="height:10px"></div></div>
+            ,
+            .browser = "x=0,0,220,100 | a=0,0,150,100 | b=170,0,50,10",
+        },
+        .{
+            .what = "as many lines as they need, where they are not balanced",
+            .page =
+            \\<div t=x style="display:flex;flex-wrap:wrap;flex-line-count:9;gap:20px;width:100px"><div t=a style="width:20px;height:5px;flex:none"></div><div t=b style="width:20px;height:5px;flex:none"></div><div t=c style="width:20px;height:5px;flex:none"></div><div t=d style="width:20px;height:5px;flex:none"></div></div>
+            ,
+            .browser = "x=0,0,100,30 | a=0,0,20,5 | b=40,0,20,5 | c=80,0,20,5 | d=0,25,20,5",
+        },
+    });
+}

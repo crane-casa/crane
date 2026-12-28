@@ -37,12 +37,13 @@ fn linear(asked: *const Asked, gradient: *const Gradient, box: dl.Rect) Error!?d
     var way: [2]f64 = .{ 0, 1 };
     if (gradient.numbers[0]) |number| {
         const angle = degreesOf(asked, number) catch |err| return err;
-        way = turned(angle);
+        way = turned(if (gradient.function.prefixed) 90 - angle else angle);
     } else if (gradient.corner) |corner| {
         const x: f64 = if (corner.horizontal) |side| (if (side == .right) 1 else -1) else 0;
         const y: f64 = if (corner.vertical) |side| (if (side == .bottom) 1 else -1) else 0;
         // Into a corner: "the 50% point ... intersects the two neighboring corners", so its colours are across the other diagonal.
-        way = if (x != 0 and y != 0) unit(.{ x * h, y * w }) else .{ x, y };
+        // (Of one with a prefix they are across this one.)
+        way = if (x == 0 or y == 0) .{ x, y } else if (gradient.function.prefixed) unit(.{ x * w, y * h }) else unit(.{ x * h, y * w });
     }
     // 3.1: from where a line across it meets the corner that is farthest back to where one meets the one farthest ahead.
     const length = @abs(way[0]) * w + @abs(way[1]) * h;

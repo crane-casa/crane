@@ -14,6 +14,7 @@
 //!
 //! Spec: https://drafts.csswg.org/web-animations-1/#update-animations-and-send-events
 const std = @import("std");
+const builtin = @import("builtin");
 const sorting = @import("sorting");
 const runtime = @import("runtime");
 const engine = @import("engine");
@@ -27,6 +28,7 @@ const update_the_rendering = @import("../update_the_rendering.zig");
 const fire_event = @import("../fire_event.zig");
 const event_path = @import("../event_path.zig");
 const event_construction = @import("../event_construction.zig");
+const work_counts = @import("../work_counts.zig");
 const document_activity = @import("../document_activity.zig");
 const performance_timeline = @import("../performance_timeline.zig");
 
@@ -37,9 +39,8 @@ const Link = model.Link;
 /// (4.5.18), or in a task (`EventTask`).
 pub const QueuedEvent = struct {
     event: union(enum) {
-        /// Made when it was queued (lesson: create an event before queuing its
-        /// dispatch). OWNED.
-        made: struct { value: engine.Owned, instance: *runtime.Instance },
+        /// What an AnimationEvent or a TransitionEvent is made of. OWNED.
+        of_style: StyleEvent,
         /// What an AnimationPlaybackEvent is made of, when it is sent and
         /// somebody hears it (GitHub #968).
         playback: Playback,
@@ -69,7 +70,7 @@ pub const QueuedEvent = struct {
     }
 
     fn dropEvent(self: *QueuedEvent) void {
-        if (self.event == .made) self.event.made.value.release();
+        if (self.event == .of_style) self.event.of_style.free();
     }
 };
 
@@ -99,6 +100,62 @@ const Playback = struct {
         ) catch return null;
         if (self.moment) |moment| event_construction.setTimeStamp(event, moment);
         return event;
+    }
+};
+
+/// An AnimationEvent or a TransitionEvent that waits, as a `Playback` does: a page with a hundred transitions queues two hundred of
+/// them for a frame, and most have no listener (GitHub #1543). Blink asks before it queues one, whether the document ever had a
+/// listener of its type (CSSAnimations::TransitionEventDelegate, HasListenerType); a listener that is added before the frame
+/// hears it here.
+const StyleEvent = struct {
+    allocator: Allocator,
+    kind: @import("css_events.zig").Kind,
+    /// One of the names of css_events.updateAt's tables.
+    event_type: []const u8,
+    elapsed: f64,
+    /// The animation's or the property's name, and the pseudo-element's behind it.
+    names: []u8,
+    name_len: usize,
+    moment: ?performance_timeline.Moment,
+
+    fn free(self: *StyleEvent) void {
+        self.allocator.free(self.names);
+        self.names = &.{};
+    }
+
+    /// CSS Animations 1 4.2 and CSS Transitions 1 6.2: every animation and transition event "Bubbles: Yes", "Cancelable: No".
+    fn make(self: *const StyleEvent, animation: *runtime.Instance) ?*runtime.Instance {
+        const realm = animation.ctx;
+        const type_string = runtime.DOMString.initInterned(self.event_type);
+        const name = runtime.DOMString.initInterned(self.names[0..self.name_len]);
+        const pseudo = runtime.DOMString.initInterned(self.names[self.name_len..]);
+        const event = switch (self.kind) {
+            .animation => interfaces.AnimationEvent.call_constructor(realm, type_string, webidl.Opt(dictionaries.AnimationEventInit).passed(.{
+                .base = .{ .bubbles = true },
+                .animationName = name,
+                .elapsedTime = self.elapsed,
+                .pseudoElement = pseudo,
+                .animation = animation,
+            })),
+            .transition => interfaces.TransitionEvent.call_constructor(realm, type_string, webidl.Opt(dictionaries.TransitionEventInit).passed(.{
+                .base = .{ .bubbles = true },
+                .propertyName = name,
+                .elapsedTime = self.elapsed,
+                .pseudoElement = pseudo,
+                .animation = animation,
+            })),
+        } catch return null;
+        work_counts.add(.style_events_made);
+        if (self.moment) |moment| event_construction.setTimeStamp(event, moment);
+        return event;
+    }
+
+    /// Whether a listener may be there for it, one of the name that such an event had before it was in a specification included
+    /// (DOM "inner invoke" step 9.2: the dispatch tries that one next).
+    fn mayBeHeard(self: *const StyleEvent, target: *runtime.Instance) bool {
+        if (event_path.mayBeHeard(target, self.event_type)) return true;
+        const legacy = @import("../event_dispatch.zig").legacyEventType(self.event_type) orelse return false;
+        return event_path.mayBeHeard(target, legacy);
     }
 };
 
@@ -143,6 +200,8 @@ pub const Registry = struct {
     serial_epoch_end: u64 = @import("effect_stack.zig").serial_epoch_span,
     /// The effects per target for `values_revision` (effect_stack.zig).
     targets: @import("effect_stack.zig").TargetIndex = .{},
+    /// Debug builds: the properties that style change events looked at (css_transitions.Run.property). A test reads it.
+    properties_asked: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
     /// commitStyles' partial effect stack, armed for one style read
     /// (effect_stack.Commit; root.commitStyles). Borrowed.
     commit: ?*@import("effect_stack.zig").Commit = null,
@@ -208,6 +267,14 @@ pub const Registry = struct {
         }
     }
 
+    /// The index of the effects is one of other values from here on (effect_stack.current), as its `whole` and `given` say.
+    fn valuesMoved(self: *Registry, realm: runtime.Context) void {
+        self.values_revision +%= 1;
+        if (self.values_revision == 0) self.values_revision = 1;
+        // And the layout of a laid-out document has them to read again.
+        if (@import("../browser_state.zig").navigablesOf(realm)) |navigables| navigables.animated +%= 1;
+    }
+
     fn entryFor(self: *Registry, document: *runtime.Instance) ?*DocumentEntry {
         const generation = runtime.SlabAllocator.generationOf(document);
         for (self.documents.items) |*entry| {
@@ -258,10 +325,8 @@ pub fn of(realm: runtime.Context) ?*Registry {
 /// element's style key moves (and only theirs).
 pub fn valuesChanged(realm: runtime.Context) void {
     const registry = of(realm) orelse return;
-    registry.values_revision +%= 1;
-    if (registry.values_revision == 0) registry.values_revision = 1;
-    // And the layout of a laid-out document has them to read again.
-    if (@import("../browser_state.zig").navigablesOf(realm)) |navigables| navigables.animated +%= 1;
+    registry.targets.moved();
+    registry.valuesMoved(realm);
 }
 
 /// `valuesChanged` for the values of `effect` alone, which was given something:
@@ -269,8 +334,16 @@ pub fn valuesChanged(realm: runtime.Context) void {
 pub fn effectChanged(effect: *model.Effect) void {
     effect.given +%= 1;
     effect.seen_at = effect.place();
-    valuesChanged(effect.instance.ctx);
+    if (of(effect.instance.ctx)) |registry| {
+        registry.targets.give(registry.allocator, effect);
+        registry.valuesMoved(effect.instance.ctx);
+    }
     targetMoves(effect);
+}
+
+/// `valuesChanged` for an animation with no effect, which moves nobody. (One that lets its effect go says so: `Animation.setEffect`.)
+pub fn noEffectChanged(realm: runtime.Context) void {
+    if (of(realm)) |registry| registry.valuesMoved(realm);
 }
 
 /// The target of `effect` has other values, or none any more: whoever waits for
@@ -319,6 +392,7 @@ pub fn documentTime(document: *runtime.Instance) ?f64 {
     const refresh = update_the_rendering.latestRefresh(document.ctx) orelse return null;
     const time = @max(relativeTime(document.ctx, refresh) orelse return null, 0);
     entry.time = time;
+    registry.targets.moved();
     return time;
 }
 
@@ -423,15 +497,23 @@ pub fn queuePlaybackEvent(animation: *model.Animation, event_type: []const u8, c
     } }, animation.instance, scheduled);
 }
 
-/// Queue `event` (just made, unwrapped) for `target`, reporting on
-/// `animation`.
-pub fn queueEvent(animation: *model.Animation, event: *runtime.Instance, target: *runtime.Instance, scheduled: ?f64) void {
-    const generation = runtime.SlabAllocator.generationOf(event);
-    const owned = engine.retainValue(animation.instance.ctx, .{ .instance = event }) catch {
-        event.releaseIfUnwrapped(generation);
-        return;
-    };
-    queue(animation, .{ .made = .{ .value = owned, .instance = event } }, target, scheduled);
+/// Queue the AnimationEvent or TransitionEvent `event_type` for `target`, reporting on `animation`, whose name - or whose property's -
+/// is `name`, and whose pseudo-element is `pseudo`. The caller settles the animation next, which lives for as long as it has an
+/// event queued.
+pub fn queueStyleEvent(animation: *model.Animation, kind: @import("css_events.zig").Kind, event_type: []const u8, name: []const u8, pseudo: []const u8, elapsed: f64, target: *runtime.Instance, scheduled: ?f64) void {
+    const realm = animation.instance.ctx;
+    if (!realm.hasEngine()) return;
+    const allocator = animation.allocator;
+    const names = std.mem.concat(allocator, u8, &.{ name, pseudo }) catch return;
+    queue(animation, .{ .of_style = .{
+        .allocator = allocator,
+        .kind = kind,
+        .event_type = event_type,
+        .elapsed = elapsed,
+        .names = names,
+        .name_len = name.len,
+        .moment = performance_timeline.momentNow(realm),
+    } }, target, scheduled);
 }
 
 fn queue(animation: *model.Animation, event: @FieldType(QueuedEvent, "event"), target: *runtime.Instance, scheduled: ?f64) void {
@@ -529,7 +611,13 @@ fn dispatch(queued: *QueuedEvent) void {
     }
     const target = queued.target.get() orelse return;
     switch (queued.event) {
-        .made => |made| _ = fire_event.dispatchTrusted(target, made.instance) catch {},
+        .of_style => |*of_style| {
+            if (!of_style.mayBeHeard(target)) return;
+            const event = of_style.make(queued.animation.get() orelse return) orelse return;
+            const generation = runtime.SlabAllocator.generationOf(event);
+            defer event.releaseIfUnwrapped(generation);
+            _ = fire_event.dispatchTrusted(target, event) catch {};
+        },
         .playback => |*playback| {
             if (!event_path.mayBeHeard(target, playback.event_type)) return;
             const event = playback.make(target.ctx) orelse return;
@@ -571,6 +659,8 @@ pub fn updateAnimationsAndSendEvents(document: *runtime.Instance, frame: update_
     {
         const entry = registry.ensureEntry(document) catch return;
         entry.time = @max(entry.time orelse 0, now);
+        // Every animation of the document may be at another place (effect_stack.madeFrom).
+        registry.targets.moved();
     }
     // ... which updates every animation associated with them: the pending
     // tasks of an animation that is now ready, its finished state, and the

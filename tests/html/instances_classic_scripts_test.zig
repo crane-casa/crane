@@ -3,10 +3,10 @@
 //! neither Browser's scripts lose, unlink or free the other's records
 //! (docs/instances.md - an agent owns what only its own realms reach).
 //!
-//! A classic script's [[HostDefined]] (html.script_execution
-//! ClassicScriptRecord) is what an import() in it resolves against: its base
-//! URL and its fetch options. The engine keeps only the record's address, so
-//! the host reads a record only while it is in the list of records alive.
+//! A classic script's [[HostDefined]] (html.module_script
+//! ReferencingScript) is what an import() in it resolves against: its base
+//! URL and its fetch options. The engine keeps them with the script now (GitHub #1973). It kept the address of a record that said
+//! them, so the host read a record only while it was in the list of records alive.
 //! That list was one process-wide intrusive list, linked by every classic
 //! script a document ran and unlinked by every document's teardown, from
 //! every Browser's thread, with no lock. Two Browsers running classic scripts
@@ -16,11 +16,9 @@
 //!
 //! Each round both Browsers load a page whose import map maps "m" only in
 //! the scope of the scripts' base URL, run many classic scripts with
-//! distinct nonces (one record each), and move the document's base URL out
-//! of that scope: "m" then resolves only through each script's own record.
-//! The previous round's document is collected first, on both at once, so
-//! its records are unlinked while the other Browser links and unlinks its
-//! own.
+//! distinct nonces, and move the document's base URL out
+//! of that scope: "m" then resolves only through what each script says itself.
+//! The previous round's document is collected first, on both at once.
 //!
 //! Each Browser allocates from a DebugAllocator of its own, without stack
 //! traces, which still fails the test on a leak: std.testing.allocator is
@@ -75,8 +73,7 @@ fn waitFor(browser: *browser_mod.Browser, source: []const u8) !void {
     return error.TimedOut;
 }
 
-/// Collect the agent's garbage: the documents no page shows any more go, and
-/// their classic script records with them.
+/// Collect the agent's garbage: the documents no page shows any more go.
 fn collect(browser: *browser_mod.Browser) !void {
     const Collect = struct {
         fn steps(data: ?*anyopaque) void {
@@ -98,8 +95,7 @@ fn runRound(browser: *browser_mod.Browser, round: usize, count: usize, together:
     try context.loadHTML(page, .{ .base_url = page_url });
     try waitFor(browser, "document.readyState === 'complete'");
 
-    // Both Browsers free their previous pages' records, and then make new
-    // ones, at the same time.
+    // Both Browsers free their previous pages and then run new scripts, at the same time.
     try together.reached();
     try collect(browser);
     try expectScript(browser, try std.fmt.bufPrint(&buffer,

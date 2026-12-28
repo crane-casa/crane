@@ -10,7 +10,6 @@ const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
 const fragments = @import("fragments.zig");
 const style_mod = @import("style.zig");
-const text_trim = @import("text_trim.zig");
 const list_box = @import("list_box.zig");
 const Turn = @import("turn.zig").Turn;
 
@@ -37,10 +36,10 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
     if (turn.crosses) {
         const said = known orelse level.usedHeight(ctx, index, available, try lineWithin(ctx, index, own, .{ available.width, available.height }));
         const line = try heldByLines(ctx, index, own, try longEnough(ctx, own, said), .{ available.width, available.height });
-        tree.itemOf(own).?.offered = .{ .width = line, .height = width, .definite = !by_contents };
+        tree.itemOf(own).?.offered = .{ .width = line, .height = width, .definite = !by_contents, .tracks = tree.subgridNumber(own) };
         _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = if (by_contents) null else width, .baseline = available.baseline }, .normal);
     } else {
-        tree.itemOf(own).?.offered = .{ .width = width, .height = block.optional(known), .definite = known != null };
+        tree.itemOf(own).?.offered = .{ .width = width, .height = block.optional(known), .definite = known != null, .tracks = tree.subgridNumber(own) };
         _ = try block.layoutBlockLevel(ctx, own, .{ .width = width, .height = known, .baseline = available.baseline }, .normal);
     }
     const box = tree.get(own);
@@ -82,19 +81,11 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?box_tree.Asked
         const wide = if (style_mod.holdsHeight(style)) block.Midway.contained(tree, index, 0) else try lineWithin(ctx, index, own, around);
         break :held style_mod.clamp(style, wide, style.min_height, style.max_height, around[1], style_mod.sizingExtra(style, pad, style.border, false));
     }, around);
-    // (How far its lines go is by what is trimmed of them, which the box around it says that is laid out after this: text_trim.zig.)
-    if (tree.has_trims) {
-        const trims = text_trim.sidesOf(ctx, index);
-        if (trims != tree.trims.get(index) orelse text_trim.Sides{}) {
-            try tree.setTrims(ctx.allocator, index, trims);
-            tree.itemOf(own).?.across = .{};
-        }
-    }
-    const question: box_tree.Item.Across = .{ .available_width = 0, .height = line, .asked = asked orelse tree.itemOf(own).?.across.asked };
+    const question: box_tree.Item.Across = .{ .available_width = 0, .height = line, .asked = asked orelse tree.itemOf(own).?.across.asked, .tracks = tree.subgridNumber(own) };
     if (!tree.itemOf(own).?.across.isOf(&question)) {
-        tree.itemOf(own).?.offered = .{ .width = line, .by_contents = true };
+        tree.itemOf(own).?.offered = .{ .width = line, .by_contents = true, .tracks = question.tracks };
         _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = null, .baseline = question.asked }, .normal);
-        tree.itemOf(own).?.across = .{ .available_width = 0, .height = line, .asked = question.asked, .width = tree.get(own).height, .baseline = tree.get(own).baseline };
+        tree.itemOf(own).?.across = .{ .available_width = 0, .height = line, .asked = question.asked, .tracks = question.tracks, .width = tree.get(own).height, .baseline = tree.get(own).baseline };
     }
     // (Of a list box as many rows as it shows: the boxes are as that layout left them, or as the last one did that asked the same.)
     var width = if (tree.get(index).html_role == .list_box) list_box.heightOf(tree, index) else tree.itemOf(own).?.across.width;
@@ -104,7 +95,10 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?box_tree.Asked
         const by_ratio = block.ratioWidth(style, line, style_mod.sizingExtra(style, pad, style.border, true), style_mod.sizingExtra(style, pad, style.border, false));
         width = if (block.hasRatioMinimum(style)) @max(by_ratio, width) else by_ratio;
     }
-    if (is_current) {
+    if (is_current and question.tracks != 0) {
+        // (Where the tracks are that it shares with the grid around is not known while that asks: it is laid out once it is.)
+        @import("flex.zig").layOutAfter(ctx, own);
+    } else if (is_current) {
         // (All of it, whoever is only measured now. It answers so itself where nothing was laid out.)
         ctx.measuring = false;
         tree.itemOf(own).?.offered = given;

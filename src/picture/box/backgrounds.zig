@@ -152,16 +152,16 @@ fn layer(asked: *const Asked, own: *const Shapes, image: *const Image, i: usize,
     const is_fixed = attachment == .image_keyword and attachment.image_keyword == .fixed and asked.box.window.width > 0;
     const origin = layers.atUsed(style.get(where.origin), i);
     const scrolled = if (isLocal(attachment)) asked.box.scrolled else null;
-    const area = onPixels(if (is_fixed) asked.box.window else switch (if (origin == .image_keyword) origin.image_keyword else .padding_box) {
+    const exact = if (is_fixed) asked.box.window else switch (if (origin == .image_keyword) origin.image_keyword else .padding_box) {
         .border_box, .stroke_box, .view_box => if (scrolled) |all_of_it| shapes.inset(all_of_it, shapes.negative(asked.box.borders)) else own.border.rect,
         .content_box, .fill_box => if (scrolled) |all_of_it| shapes.inset(all_of_it, asked.box.paddings) else own.content.rect,
         else => scrolled orelse own.padding.rect,
-    });
+    };
     const placed = try Placed.of(asked, image, .{
         .size = layers.atUsed(style.get(where.size), i),
         .repeat = layers.atUsed(style.get(where.repeat), i),
         .position = if (where.y) |y| .{ layers.atUsed(style.get(where.x), i), layers.atUsed(style.get(y), i) } else @splat(layers.atUsed(style.get(where.x), i)),
-    }, area) orelse return;
+    }, onPixels(exact), exact) orelse return;
     return placed.paint(asked, image, shape);
 }
 
@@ -272,8 +272,9 @@ pub const Placed = struct {
 
     const Says = struct { size: Value, repeat: Value, position: [2]Value };
 
-    /// 2.4 to 2.9: how large an image is in `area`, where, and how often. Null: it has no size.
-    pub fn of(asked: *const Asked, image: *const Image, says: Says, area: dl.Rect) Error!?Placed {
+    /// 2.4 to 2.9: how large an image is in `area`, where, and how often. Null: it has no size. `exact`: the area before it was on whole pixels, which an image goes by that is there once: two boxes with
+    /// one middle have such an image in one place (Chrome, Firefox and Safari: WPT css/css-backgrounds/background-position/subpixel-position-center.tentative.html).
+    pub fn of(asked: *const Asked, image: *const Image, says: Says, area: dl.Rect, exact: dl.Rect) Error!?Placed {
         const own = [2]f64{ area.width, area.height };
         const natural = image.natural();
         var size: [2]f64 = undefined;
@@ -305,14 +306,19 @@ pub const Placed = struct {
         };
         var at: [2]f64 = undefined;
         var step: [2]f64 = undefined;
+        const from = [2]f64{ area.x, area.y };
         for (&at, &step, repeats, says.position, 0..) |*to, *between, how, position, axis| {
+            // (One that fills its area is on the pixels of that.)
+            const goes_by_exact = how == .no_repeat and size[axis] < own[axis] - 1;
+            const rest = (if (goes_by_exact) @as(f64, if (axis == 0) exact.width else exact.height) else own[axis]) - size[axis];
             to.* = if (position == .image_axis) switch (position.image_axis.data) {
-                .computed => |*offset| try gradients.offsetOf(asked, offset, own[axis] - size[axis]),
+                .computed => |*offset| try gradients.offsetOf(asked, offset, rest),
                 .specified => 0,
             } else if (position == .image_position) switch (position.image_position.data) {
-                .computed => |*both| try gradients.offsetOf(asked, &both[axis], own[axis] - size[axis]),
+                .computed => |*both| try gradients.offsetOf(asked, &both[axis], rest),
                 .specified => 0,
-            } else try lengths.of(asked.scratch, position, own[axis] - size[axis]) orelse 0;
+            } else try lengths.of(asked.scratch, position, rest) orelse 0;
+            if (goes_by_exact) to.* += @as(f64, if (axis == 0) exact.x else exact.y) - from[axis];
             between.* = if (how == .no_repeat) 0 else size[axis];
             if (how == .space) {
                 // "The image is repeated as often as will fit within the background positioning area without being clipped and then the images are spaced out to fill the area."

@@ -4,8 +4,8 @@
 //! build.zig binds this file once per built-in platform (darwin, linux,
 //! testing) with `platformProtocolBinding`, and once more with
 //! `-Dplatform-without=camera,clipboard`; each binding compiles the facade, so
-//! its comptime conformance check runs against that platform, and in a test
-//! build every operation of the platform is compiled whole. The comparison
+//! its comptime conformance check runs against that platform, and this file has
+//! every operation of the platform compiled whole. The comparison
 //! the check uses is a function, tested here on a matching, a mistyped and a
 //! missing operation (a compile error cannot be a test's expected outcome).
 
@@ -59,6 +59,17 @@ test "conformance: a generic function is mistyped" {
 test "conformance: a missing operation is missing, a non-function is not a function" {
     try testing.expectEqual(platform.Conformance.missing, comptime platform.conformance(Fake, "spawnThread", expectedOf(platform.spawnThread)));
     try testing.expectEqual(platform.Conformance.not_a_function, comptime platform.conformance(Fake, "sleepThread", expectedOf(platform.sleepThread)));
+}
+
+/// A platform with an operation that cannot be compiled.
+const Broken = struct {
+    pub fn monotonicNow() platform.Instant {
+        @compileError("the check of a platform compiled an operation that nothing calls");
+    }
+};
+
+test "conformance: the check reads an operation's type and compiles nothing of it" {
+    comptime platform.checkOperation("a platform of this test", Broken, "monotonicNow", expectedOf(platform.monotonicNow));
 }
 
 test "conformance: the bound platform matches every operation" {
@@ -135,11 +146,18 @@ test "conformance: the bound platform matches every operation" {
     // about go back; GitHub #1529); 292 since gridTracks (6.9: how large the
     // tracks of a grid container are; GitHub #512); 293 since devtoolsWriteOrWake
     // (6.12: a write to a pipe that a stop can end; GitHub #1872); 294 since
-    // displayList (6.9: what there is to be seen of a page; GitHub #717); 295 since
-    // textGlyphs (6.9: the letters of a canvas's text; GitHub #717); 296 since
-    // printList (6.9: a page on sheets of paper; GitHub #717); 298 since openTypeFont
-    // and fallbackFont (the letters of a page's font and of the machine's; GitHub #717).
-    try testing.expectEqual(@as(usize, 298), count);
+    // compactStore (6.6: a store gives back the room of its log; GitHub #1902);
+    // 295 since readTrustAnchorsAhead (6.7: macOS's roots before a handshake
+    // needs them; GitHub #1985); 296 since displayList (6.9: what there is to be
+    // seen of a page; GitHub #717); 297 since textGlyphs (6.9: the letters of a
+    // canvas's text; GitHub #717); 298 since printList (6.9: a page on sheets of
+    // paper; GitHub #717); 300 since openTypeFont and fallbackFont (the letters of
+    // a page's font and of the machine's; GitHub #717).
+    try testing.expectEqual(@as(usize, 300), count);
+}
+
+test "conformance: every operation of the bound platform compiles, whether or not anything calls it" {
+    platform.compileEveryOperation();
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {

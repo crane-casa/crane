@@ -848,8 +848,8 @@ pub const Asked = struct {
         return .{ .own = try scratch.dupe(u8, text.own), .shown = try scratch.dupe(u8, text.shown), .starts = starts, .base = text.base };
     }
 
-    /// Where the line has come to that the text of box `index` goes on, as high as its letters: at the end
-    /// of what stands before it. Null: it begins a line.
+    /// Where the line has come to that the text of box `index` goes on, as high as its letters and on their baseline: at the end
+    /// of what stands before it. Null: it begins a line. (APPROXIMATION: that of a text beside it which stands higher or lower than the line's.)
     fn endBefore(self: Asked, index: Index) ?Rect {
         const before = self.leafBefore(index) orelse return null;
         const box = self.tree.get(before);
@@ -860,7 +860,8 @@ pub const Asked = struct {
                 const rects = self.tree.fragmentsOf(box);
                 const last = self.originOf(before).rect(rects[rects.len - 1]);
                 const ends_left = if (self.tree.runsOf(before)) |runs| runs[runs.len - 1].level & 1 == 1 else false;
-                return .{ .x = last.x + if (ends_left) 0 else last.width, .y = last.y, .height = last.height };
+                const font: Font = .of(self.tree.get(index).style);
+                return .{ .x = last.x + if (ends_left) 0 else last.width, .y = last.y + Font.of(box.style).ascent() - font.ascent(), .height = font.ascent() + font.descent() };
             },
             .atomic_inline => {
                 const rect = self.rectOf(before);
@@ -884,10 +885,17 @@ pub const Asked = struct {
                 const rects = self.tree.fragmentsOf(box);
                 break :last rects[rects.len - 1];
             },
-            .atomic_inline => .{ .x = box.x, .y = box.y, .width = box.width + @min(0, box.margin[style_mod.right]), .height = box.height },
+            // (With its margins: these are in the line as well.)
+            .atomic_inline => .{ .x = box.x, .y = box.y - @max(0, box.margin[style_mod.top]), .width = box.width + @min(0, box.margin[style_mod.right]), .height = box.height + @max(0, box.margin[style_mod.top]) + @max(0, box.margin[style_mod.bottom]) },
             else => return false,
         };
-        return rect.x >= last.x + last.width + self.takenBack(before, style_mod.right) + self.takenBack(index, style_mod.left) - slack and rect.y < last.y + last.height and last.y < rect.y + rect.height;
+        if (rect.x < last.x + last.width + self.takenBack(before, style_mod.right) + self.takenBack(index, style_mod.left) - slack) return false;
+        if (box.kind == .text) return rect.y < last.y + last.height and last.y < rect.y + rect.height;
+        // What a line has of the text is as high as `line-height` says where that is more than its letters, and no other line has a part of that: a sign at the top of a high line may be all over them.
+        const style = self.tree.get(index).style;
+        const leading = @max(0, style_mod.lineHeight(style, .of(style)) - rect.height);
+        const top = rect.y - style_mod.leadingAbove(leading);
+        return top < last.y + last.height - slack and last.y < top + rect.height + leading - slack;
     }
 
     /// How far the negative margins of the inline boxes around box `index` on `side` may have the text beside it stand over it, a number below 0.
@@ -1271,7 +1279,10 @@ pub const Drawn = struct {
                 const own = self.shown[0..at];
                 self.shown = self.shown[at..];
                 const font: Font = .of(self.styleOn(line));
-                const width = font.width(own);
+                // (The spacing of a letter is behind all of it.)
+                var behind: usize = 0;
+                const goes_on = font.letter_spacing != 0 and self.shown.len != 0 and text_metrics.isSpacingMark(text_metrics.decoded(self.shown, &behind));
+                const width = font.width(own) - if (goes_on) font.letter_spacing else 0;
                 const x = self.x;
                 self.x += width;
                 if (isSpace(own[0]) and !(self.shows_spaces and own[0] == ' ')) {

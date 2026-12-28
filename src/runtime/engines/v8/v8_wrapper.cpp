@@ -1620,10 +1620,22 @@ V8ErrorInfo* v8_Exception_GetErrorInfo(Global<Context>* context, Global<Value>* 
 // These "_Safe" variants wrap V8 operations with TryCatch to capture exception
 // details when operations fail. This enables proper error reporting in Zig.
 
+/// What the host says of a script or a module that is compiled (ffi.zig
+/// ScriptHostDefined): what an import() in it names as its referrer, whose
+/// scripts it may share a compiled form with, and its muted errors.
+struct V8ScriptHostDefined {
+    const char* referrer;
+    size_t referrer_len;
+    const char* partition;
+    size_t partition_len;
+    bool muted_errors;
+};
+
 /// Result structure for safe script compilation
 struct V8ScriptCompileResult {
     Global<Script>* script;      // nullptr if compilation failed
     V8ErrorInfo* error;          // nullptr if compilation succeeded
+    bool compiled_before;        // V8 had the text compiled (compileClassicScript)
 };
 
 /// Result structure for safe script execution
@@ -1642,6 +1654,7 @@ struct V8FunctionCallResult {
 struct V8ModuleCompileResult {
     Global<Module>* module;      // nullptr if compilation failed
     V8ErrorInfo* error;          // nullptr if compilation succeeded
+    bool compiled_before;        // as V8ScriptCompileResult's
 };
 
 /// Result structure for safe module evaluation
@@ -3401,22 +3414,57 @@ static constexpr CraneSandboxPageOps kSandboxPageOps = {
 /// NEVER deleted (g_platform.sandbox_allocator says why), so every pointer to
 /// it stays valid: an isolate's ArrayBuffer allocator, a BackingStore freed
 /// after its isolate, V8's own sandbox record.
+///
+/// Two kinds of block come out of it, and V8 tells them apart itself, by the
+/// interface that it asks through:
+///
+/// - v8::Allocator, these methods: what V8 needs for ITSELF - the digits of a
+///   BigInt (src/execution/isolate.cc BigIntPlatform), the matches of an
+///   expression with many groups, a new isolate's caches, the budgets of a
+///   WebAssembly instance (src/sandbox/sandbox-malloc.h). It has no way to go
+///   on without one: it ends the process, every page in it.
+/// - ArrayBuffer::Allocator (CraneArrayBufferAllocator): a page's buffers. One
+///   that is refused is script's RangeError.
+///
+/// So buffers have `kMaxReservation` and no more, and when they have used all
+/// of it V8's own blocks come out of a second range, `kOwnReservation`, that no
+/// buffer is given: a page with 8 GB of buffers, which are only addresses while
+/// nobody writes into them, ended the browser with one division of BigInts, its
+/// own or another tab's (GitHub #1955). One buffer is V8's own need: that of a
+/// typed array of at most 64 bytes, which V8 keeps in its heap until its buffer
+/// is asked for, and then JSTypedArray::GetBuffer has no error to give either.
+/// It is what asks for so few bytes that need not be zero. It has at most half
+/// of the second range, 16 million of them; each has over 200 bytes in V8's
+/// heap besides, of which all agents have 4 GB, so that an agent's heap is full
+/// first. Whatever else asks through the buffers' interface is refused.
+///
+/// Both ranges are addresses in the sandbox's reservation (1 TB, all Browsers
+/// of a process share one), and nothing of them is memory before a block is
+/// used. When the second is used up too, V8 ends the process as before: that
+/// takes 2 GB of V8's own blocks at one time.
 class CraneInSandboxAllocator final : public v8::Allocator {
  public:
     CraneInSandboxAllocator() = default;
     CraneInSandboxAllocator(const CraneInSandboxAllocator&) = delete;
     CraneInSandboxAllocator& operator=(const CraneInSandboxAllocator&) = delete;
 
-    void* Allocate(size_t size) override {
+    /// Who a block is for (above).
+    enum class For { kV8, kBuffer, kSmallTypedArray };
+
+    void* Allocate(size_t size) override { return Allocate(size, For::kV8); }
+
+    void* Allocate(size_t size, For whom) {
         bool zeroed = false;
-        void* block = AllocateBlock(size, &zeroed);
+        void* block = AllocateBlock(size, &zeroed, whom);
         if (block && !zeroed) memset(block, 0, size);
         return block;
     }
 
-    void* AllocateUninitialized(size_t size) override {
+    void* AllocateUninitialized(size_t size) override { return AllocateUninitialized(size, For::kV8); }
+
+    void* AllocateUninitialized(size_t size, For whom) {
         bool zeroed = false;
-        return AllocateBlock(size, &zeroed);
+        return AllocateBlock(size, &zeroed, whom);
     }
 
     void* AllocateUninitializedOrCrash(size_t size) override {
@@ -3429,12 +3477,16 @@ class CraneInSandboxAllocator final : public v8::Allocator {
         return block;
     }
 
-    void Free(void* block) override {
+    void Free(void* block) override { Free(block, For::kV8); }
+
+    void Free(void* block, For whom) {
         if (!block) return;
         std::lock_guard<std::mutex> guard(mutex_);
         // After V8's end the sandbox's memory is gone with every block in it.
         if (ended_) return;
-        crane_SandboxAllocator_free(state_, block);
+        const bool own = own_state_ && reinterpret_cast<uintptr_t>(block) - own_base_ < own_size_;
+        if (own && whom != For::kV8) own_buffers_--;
+        crane_SandboxAllocator_free(own ? own_state_ : state_, block);
     }
 
     /// V8 is about to end (V8::Dispose frees the sandbox's whole reservation):
@@ -3446,11 +3498,13 @@ class CraneInSandboxAllocator final : public v8::Allocator {
         ended_ = true;
     }
 
-    /// The allocator's figures; false before its first allocation.
-    bool Stats(CraneSandboxAllocatorStats* out) {
+    /// The allocator's figures, or those of the range that is V8's own; false
+    /// before its first allocation, and with no such range.
+    bool Stats(CraneSandboxAllocatorStats* out, bool own = false) {
         std::lock_guard<std::mutex> guard(mutex_);
-        if (!state_) return false;
-        crane_SandboxAllocator_stats(state_, out);
+        CraneSandboxAllocatorState* state = own ? own_state_ : state_;
+        if (!state) return false;
+        crane_SandboxAllocator_stats(state, out);
         return true;
     }
 
@@ -3458,48 +3512,72 @@ class CraneInSandboxAllocator final : public v8::Allocator {
     void ReleaseRetained() {
         std::lock_guard<std::mutex> guard(mutex_);
         if (state_ && !ended_) crane_SandboxAllocator_releaseRetained(state_);
+        if (own_state_ && !ended_) crane_SandboxAllocator_releaseRetained(own_state_);
     }
 
- private:
     /// The reservation: 8 GiB of the sandbox's address space, halved down to
     /// 1 GiB while the sandbox has no room - V8's default allocator's sizes
     /// (DefaultInSandboxAllocator::LazyInitialize), so the largest
     /// ArrayBuffer is what it was.
     static constexpr size_t kMaxReservation = size_t{8} << 30;
+    /// The most bytes of a typed array that V8 keeps in its heap until its
+    /// buffer is asked for (JSTypedArray::kMaxSizeInHeap; js-array-buffer.h).
+    static constexpr size_t kMaxOnHeapTypedArray = 64;
+
+ private:
     static constexpr size_t kMinReservation = size_t{1} << 30;
+    /// The range that no buffer is given but a small typed array's.
+    static constexpr size_t kOwnReservation = size_t{2} << 30;
+    static constexpr size_t kMinOwnReservation = size_t{64} << 20;
     /// sandbox_allocator.zig chunk_size: the reservation's alignment.
     static constexpr size_t kChunkSize = size_t{1} << 20;
 
-    void* AllocateBlock(size_t size, bool* zeroed) {
+    void* AllocateBlock(size_t size, bool* zeroed, For whom) {
         std::lock_guard<std::mutex> guard(mutex_);
         if (ended_) return nullptr;
-        if (!state_ && !Reserve()) return nullptr;
-        return crane_SandboxAllocator_allocate(state_, size, zeroed);
+        if (!state_ && !ReserveAll()) return nullptr;
+        if (void* block = crane_SandboxAllocator_allocate(state_, size, zeroed)) return block;
+        if (whom == For::kBuffer || !own_state_) return nullptr;
+        if (whom == For::kSmallTypedArray && own_buffers_ >= own_size_ / 2 / CraneInSandboxAllocator::kMaxOnHeapTypedArray) return nullptr;
+        void* block = crane_SandboxAllocator_allocate(own_state_, size, zeroed);
+        if (block && whom == For::kSmallTypedArray) own_buffers_++;
+        return block;
     }
 
-    /// Reserve the range, inaccessible, on the first allocation (as V8's
-    /// default does): nothing is committed until a block is asked for.
-    bool Reserve() {
-        VirtualAddressSpace* space = V8::GetSandboxAddressSpace();
-        size_t size = kMaxReservation;
+    /// Reserve both ranges, inaccessible, on the first allocation (as V8's
+    /// default does its one): nothing is committed until a block is asked for.
+    /// The second while there is room for it, and not when it is needed.
+    bool ReserveAll() {
         uintptr_t base = 0;
-        while (size >= kMinReservation) {
-            base = space->AllocatePages(VirtualAddressSpace::kNoHint, size, kChunkSize, PagePermissions::kNoAccess);
-            if (base) break;
-            size /= 2;
-        }
-        if (!base) return false;
-        state_ = crane_SandboxAllocator_create(space, &kSandboxPageOps, base, size, space->page_size());
-        if (!state_) {
-            space->FreePages(base, size);
-            return false;
-        }
+        size_t size = 0;
+        state_ = Reserve(kMaxReservation, kMinReservation, &base, &size);
+        if (!state_) return false;
+        own_state_ = Reserve(kOwnReservation, kMinOwnReservation, &own_base_, &own_size_);
         return true;
+    }
+
+    /// A range of `most` bytes, halved down to `least` while the sandbox has no
+    /// room, and the allocator over it; null with none.
+    static CraneSandboxAllocatorState* Reserve(size_t most, size_t least, uintptr_t* base, size_t* size) {
+        VirtualAddressSpace* space = V8::GetSandboxAddressSpace();
+        for (*size = most; *size >= least; *size /= 2) {
+            *base = space->AllocatePages(VirtualAddressSpace::kNoHint, *size, kChunkSize, PagePermissions::kNoAccess);
+            if (*base) break;
+        }
+        if (!*base) return nullptr;
+        CraneSandboxAllocatorState* state = crane_SandboxAllocator_create(space, &kSandboxPageOps, *base, *size, space->page_size());
+        if (!state) space->FreePages(*base, *size);
+        return state;
     }
 
     std::mutex mutex_;
     /// The chunk records (Zig, outside the sandbox). Never destroyed.
     CraneSandboxAllocatorState* state_ = nullptr;
+    /// The range that is V8's own, and how many blocks of it are buffers.
+    CraneSandboxAllocatorState* own_state_ = nullptr;
+    uintptr_t own_base_ = 0;
+    size_t own_size_ = 0;
+    size_t own_buffers_ = 0;
     bool ended_ = false;
 };
 
@@ -3514,10 +3592,15 @@ class CraneArrayBufferAllocator final : public ArrayBuffer::Allocator {
     explicit CraneArrayBufferAllocator(CraneInSandboxAllocator* memory)
         : memory_(memory), v8_default_(ArrayBuffer::Allocator::NewDefaultAllocator()) {}
 
-    void* Allocate(size_t length) override { return memory_->Allocate(length); }
-    void* AllocateUninitialized(size_t length) override { return memory_->AllocateUninitialized(length); }
-    void Free(void* data, size_t) override { memory_->Free(data); }
-    size_t MaxAllocationSize() const override { return v8_default_->MaxAllocationSize(); }
+    void* Allocate(size_t length) override { return memory_->Allocate(length, CraneInSandboxAllocator::For::kBuffer); }
+    void* AllocateUninitialized(size_t length) override {
+        const bool small = length <= CraneInSandboxAllocator::kMaxOnHeapTypedArray;
+        return memory_->AllocateUninitialized(length, small ? CraneInSandboxAllocator::For::kSmallTypedArray : CraneInSandboxAllocator::For::kBuffer);
+    }
+    void Free(void* data, size_t) override { memory_->Free(data, CraneInSandboxAllocator::For::kBuffer); }
+    /// No buffer can have more: V8 refuses a larger one at once, and collects the whole heap four times and more
+    /// before it gives up one that this allocator refuses (src/heap/heap.cc AllocateExternalBackingStore).
+    size_t MaxAllocationSize() const override { return std::min(CraneInSandboxAllocator::kMaxReservation, v8_default_->MaxAllocationSize()); }
     /// The sandbox's page allocator, for the stores V8 maps itself
     /// (resizable buffers, wasm memories): V8's own default's answer.
     PageAllocator* GetPageAllocator() override { return v8_default_->GetPageAllocator(); }
@@ -3549,6 +3632,18 @@ bool v8_test_SandboxAllocator_Stats(void* out) {
 #ifdef V8_ENABLE_SANDBOX
     if (!g_platform.started.load(std::memory_order_acquire) || !g_platform.sandbox_allocator) return false;
     return g_platform.sandbox_allocator->Stats(static_cast<CraneSandboxAllocatorStats*>(out));
+#else
+    (void)out;
+    return false;
+#endif
+}
+
+/// tests/v8: the figures of the range of it that is for what V8 needs for
+/// itself, and not for buffers.
+bool v8_test_SandboxAllocator_OwnStats(void* out) {
+#ifdef V8_ENABLE_SANDBOX
+    if (!g_platform.started.load(std::memory_order_acquire) || !g_platform.sandbox_allocator) return false;
+    return g_platform.sandbox_allocator->Stats(static_cast<CraneSandboxAllocatorStats*>(out), true);
 #else
     (void)out;
     return false;
@@ -6293,6 +6388,11 @@ struct IsolateData {
     /// from any thread (v8_Debug_ConcurrentCompileEnds): a test that holds a
     /// compile job lets it go once the count moves.
     std::atomic<uint64_t> concurrent_compile_ends{0};
+    /// What V8's limit for the heap has for the young generation, beside the old
+    /// one's ceiling (Heap::MaxReserved): the same for the isolate's life
+    /// (memory_limit.zig State.young_max, v8_Isolate_SetYoungGenerationMost). 0:
+    /// nobody has said.
+    size_t young_generation_most = 0;
     /// navigation_collection.zig: a navigation replaced a main frame's
     /// document, and the agent's next engine-task step owes V8 a look at how
     /// much the heap holds - and, over the build's threshold, a critical
@@ -6357,7 +6457,7 @@ struct IsolateData {
     bool node_wrappers_left = false;
 #if CRANE_CHECK_HANDLE_FLAGS
     /// Whether a full collection found a node's wrapper dead since an agent's
-    /// end last asked (checkNothingToFinalize): the flag above is every
+    /// end last asked (lastRoundWithNothingToFinalize): the flag above is every
     /// collection's.
     bool node_release_recorded = false;
 #endif
@@ -6713,6 +6813,9 @@ struct IsolateData {
     /// and v8_FunctionTemplate_New (v8_Debug_FunctionTemplatesMade, for
     /// tests: a second realm asks for none).
     uint64_t function_templates_made = 0;
+    /// The members and constructs put on an object by a call each, not by the
+    /// template that the object was made from (v8_Debug_MembersDefined).
+    uint64_t members_defined = 0;
     void (*platform_wrappers_weak)(void* data) = nullptr;
     /// What the record's object held leaves the figure with the answer: that
     /// many bytes, a multiple of 8, and one more when the record's finalizer
@@ -14395,10 +14498,63 @@ extern "C" void v8_Debug_ContextDisposals(Isolate* isolate, uint64_t* main_frame
 /// ClearCachesForTesting does beyond AbortConcurrentOptimization(kBlock). It
 /// must not start clearing something the critical notice keeps, and it must
 /// still wait. The tests above pin the wait.
+///
+/// Only for a heap that has room for what a compile makes (`hasRoomForCompiles`).
 static void endConcurrentCompiles(Isolate* isolate) {
     if (IsolateData* record = isolateData(isolate)) record->concurrent_compile_ends.fetch_add(1, std::memory_order_release);
     isolate->ClearCachesForTesting();
 }
+
+/// The room that a heap needs for what its compiles make: four at a time at most
+/// (16.0.141.32 src/flags/flag-definitions.h concurrent_turbofan_max_threads),
+/// each the code of its function, at most 60 KiB of bytecode
+/// (max_optimized_bytecode_size), and that code's tables, in spaces that grow by
+/// 256 KiB. A quarter of a heap that may have less than four times that.
+constexpr size_t kRoomForCompiles = 8 * 1024 * 1024;
+
+size_t v8_Isolate_OldGenerationPages(Isolate* isolate);
+
+/// Whether `isolate`'s old generation has room for what its background compiles
+/// make when they are done, so that this thread may wait for them.
+///
+/// Each puts its code, and the tables of it, on the isolate's heap from its own
+/// thread (src/compiler/backend/code-generator.cc CodeGenerator::
+/// PrepareCodeOnBackground; for this step V8 has no flag, as it has for Maglev's:
+/// snapshot_loader.zig). A heap at its limit is collected for it, and may have the
+/// limit raised, by the isolate's thread alone. V8 counts a thread that waits for
+/// the compiles as one that cannot do so (src/heap/heap.cc
+/// Heap::TriggerAndWaitForGCFromBackgroundThread: IsParked), and it ends the
+/// process for a compile that gets no room (heap-allocator.cc
+/// RetryCustomAllocateOrFail, "CALL_AND_RETRY_LAST"; GitHub #1964).
+/// The same goes for V8's own wait, as an isolate goes (Heap::StartTearDown:
+/// NotifyShutdownRequested).
+static bool hasRoomForCompiles(Isolate* isolate) {
+    HeapStatistics statistics;
+    isolate->GetHeapStatistics(&statistics);
+    const IsolateData* record = isolateData(isolate);
+    const size_t limit = statistics.heap_size_limit() - (record ? record->young_generation_most : 0);
+    const size_t room = std::min(kRoomForCompiles, limit / 4);
+    // The pages of both generations together say so of almost every heap.
+    return statistics.total_heap_size() + room <= limit || v8_Isolate_OldGenerationPages(isolate) + room <= limit;
+}
+
+/// `collect`, a whole collection of `isolate`, with no background compile beside
+/// it (`endConcurrentCompiles`). Where the heap has no room for what one makes,
+/// `collect` comes before the wait too: this thread serves a compile that asks
+/// while it runs. And where it has none after that, for what fills it is in use,
+/// that was the collection, and nobody waits for the compiles: what one of them
+/// holds stays until the next.
+extern "C++" {
+template <typename Collect>
+static void collectWithoutCompiles(Isolate* isolate, Collect collect) {
+    if (!hasRoomForCompiles(isolate)) {
+        collect();
+        if (!hasRoomForCompiles(isolate)) return;
+    }
+    endConcurrentCompiles(isolate);
+    collect();
+}
+}  // extern "C++"
 
 /// How many times a critical notice, or a collection that somebody asked for
 /// (`collectRequested`), began to end `isolate`'s background compiles
@@ -14412,15 +14568,13 @@ extern "C" uint64_t v8_Debug_ConcurrentCompileEnds(Isolate* isolate) {
 
 /// The notice itself, the isolate current (`CollectingScope`): a critical
 /// one first ends the isolate's background compiles
-/// (`endConcurrentCompiles`). What a critical notice's collection found dead
+/// (`collectWithoutCompiles`). What a critical notice's collection found dead
 /// is queued on the agent, not run - v8_Isolate_MemoryPressureNotification
 /// drains it after, and v8_Isolate_MemoryPressureNotificationOwing leaves it
 /// to the outermost binding exit.
 static void notifyMemoryPressureLevel(Isolate* isolate, int level) {
-    if (level >= 2) endConcurrentCompiles(isolate);
-    isolate->MemoryPressureNotification(level >= 2 ? MemoryPressureLevel::kCritical
-                                        : level == 1 ? MemoryPressureLevel::kModerate
-                                                     : MemoryPressureLevel::kNone);
+    if (level >= 2) return collectWithoutCompiles(isolate, [isolate] { isolate->MemoryPressureNotification(MemoryPressureLevel::kCritical); });
+    isolate->MemoryPressureNotification(level == 1 ? MemoryPressureLevel::kModerate : MemoryPressureLevel::kNone);
 }
 
 /// Tell V8 how short of memory the system is - Isolate::
@@ -21916,6 +22070,12 @@ Global<Function>* v8_Context_MemberFunction(Global<Context>* context, const Memb
     return trackHandle(new Global<Function>(isolate, function));
 }
 
+/// One member more that was put on an object by itself
+/// (v8_Debug_MembersDefined).
+static void countMember(Isolate* isolate) {
+    if (IsolateData* record = isolateData(isolate)) record->members_defined++;
+}
+
 /// Define operation `member` on `object`: a data property of its name holding
 /// `context`'s function for it - defined, never assigned (a [[Set]] would run
 /// whatever the prototype chain has under the name).
@@ -21928,6 +22088,7 @@ bool v8_Object_DefineOperation(Global<Object>* object, Global<Context>* context,
     Local<String> name;
     Local<Function> function;
     if (!memberFunction(isolate, ctx, member, &name).ToLocal(&function)) return false;
+    countMember(isolate);
     return object->Get(isolate)->DefineOwnProperty(ctx, name, function, static_cast<PropertyAttribute>(attributes)).FromMaybe(false);
 }
 
@@ -21960,7 +22121,30 @@ bool v8_Object_DefineAccessor(Global<Object>* object, Global<Context>* context, 
     PropertyDescriptor desc(Local<Value>(getter_function), setter_value);
     desc.set_enumerable((attributes & DontEnum) == 0);
     desc.set_configurable((attributes & DontDelete) == 0);
+    countMember(isolate);
     return object->Get(isolate)->DefineProperty(ctx, name, desc).FromMaybe(false);
+}
+
+/// The same two for every object made from `object_template` (BORROWED), a global
+/// among them, and of every realm: each realm's object has a function of its own,
+/// an accessor's from the moment that something reads the accessor itself. They
+/// come with the startup data where the template does.
+void v8_ObjectTemplate_DefineOperation(Global<ObjectTemplate>* object_template, const MemberFunction* member, int attributes) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<String> name;
+    Local<FunctionTemplate> function;
+    if (memberTemplate(isolate, member, &function, &name)) object_template->Get(isolate)->Set(name, function, static_cast<PropertyAttribute>(attributes));
+}
+
+void v8_ObjectTemplate_DefineAccessor(Global<ObjectTemplate>* object_template, const MemberFunction* getter, const MemberFunction* setter, int attributes) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<String> name, setter_name;
+    Local<FunctionTemplate> getter_function, setter_function;
+    if (!memberTemplate(isolate, getter, &getter_function, &name)) return;
+    if (setter && !memberTemplate(isolate, setter, &setter_function, &setter_name)) return;
+    object_template->Get(isolate)->SetAccessorProperty(name, getter_function, setter_function, static_cast<PropertyAttribute>(attributes));
 }
 
 /// sizeof and offsets of MemberFunction, which ffi.zig mirrors, for its test.
@@ -21980,6 +22164,13 @@ void v8_MemberFunction_Layout(size_t* out) {
 uint64_t v8_Debug_FunctionTemplatesMade(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     return record ? record->function_templates_made : 0;
+}
+
+/// The members that the binding has put on this isolate's objects one by one
+/// (IsolateData.members_defined).
+uint64_t v8_Debug_MembersDefined(Isolate* isolate) {
+    IsolateData* record = isolate ? isolateData(isolate) : nullptr;
+    return record ? record->members_defined : 0;
 }
 
 // Create a property descriptor object for Object.getOwnPropertyDescriptor callbacks
@@ -22256,6 +22447,7 @@ bool v8_Object_SetLazyDataPropertyIndexed(
     HandleScope handle_scope(isolate);
     Local<String> key;
     if (!String::NewFromUtf8(isolate, name, NewStringType::kInternalized, name_len).ToLocal(&key)) return false;
+    countMember(isolate);
     return object->Get(isolate)
         ->SetLazyDataProperty(context->Get(isolate), key, getter, Integer::New(isolate, index),
                               static_cast<PropertyAttribute>(v8::DontEnum), SideEffectType::kHasNoSideEffect)
@@ -24062,27 +24254,38 @@ static void AsyncIteratorSelfCallback(const FunctionCallbackInfo<Value>& info) {
 // TestUtils API - GC for testing (WHATWG TestUtils Standard)
 // ============================================================================
 
+/// A whole collection of `isolate`, and a precise one of its C++ heap: no conservative
+/// scan of the stack for its objects.
+///
+/// LowMemoryNotification triggers V8 to perform garbage collection
+/// as aggressively as possible. Per V8 docs, this is a synchronous
+/// call that attempts to reclaim as much memory as possible.
+///
+/// A requested collection is a host's call
+/// between its own steps (TestUtils.gc(), a memory-pressure notice, a
+/// test), and no frame of Crane holds a C++-heap pointer across one - the
+/// node anchors and their registry are held by wrappers and a
+/// cppgc::Persistent only, their raw pointers live in v8_wrapper.cpp's
+/// frames that never call a collection. A stale pointer the scan found
+/// instead kept an anchor, its wrapper and its tree for a cycle
+/// (tests/v8/node_wrapper_inline_test.zig). Chromium's web-test collector
+/// runs on an empty stack the same way (content/web_test/renderer/
+/// gc_controller.cc AsyncCollectAllWithEmptyStack: kNoHeapPointers).
+static void collectPrecisely(Isolate* isolate) {
+    if (CppHeap* heap = isolate->GetCppHeap()) {
+        cppgc::testing::OverrideEmbedderStackStateScope precise(heap->GetHeapHandle(), cppgc::EmbedderStackState::kNoHeapPointers);
+        isolate->LowMemoryNotification();
+    } else {
+        isolate->LowMemoryNotification();
+    }
+}
+
 /// The collection a requested collection makes, the isolate current
 /// (`CollectingScope`): what its first pass found dead is queued on the
 /// agent, not run - v8_Isolate_RequestGarbageCollection drains it after, and
 /// v8_Isolate_RequestGarbageCollectionOwing leaves it to the outermost
 /// binding exit.
 static void collectRequested(Isolate* isolate) {
-    // LowMemoryNotification triggers V8 to perform garbage collection
-    // as aggressively as possible. Per V8 docs, this is a synchronous
-    // call that attempts to reclaim as much memory as possible.
-    //
-    // A precise collection of the agent's C++ heap: no conservative scan of
-    // the stack for its objects. A requested collection is a host's call
-    // between its own steps (TestUtils.gc(), a memory-pressure notice, a
-    // test), and no frame of Crane holds a C++-heap pointer across one - the
-    // node anchors and their registry are held by wrappers and a
-    // cppgc::Persistent only, their raw pointers live in v8_wrapper.cpp's
-    // frames that never call a collection. A stale pointer the scan found
-    // instead kept an anchor, its wrapper and its tree for a cycle
-    // (tests/v8/node_wrapper_inline_test.zig). Chromium's web-test collector
-    // runs on an empty stack the same way (content/web_test/renderer/
-    // gc_controller.cc AsyncCollectAllWithEmptyStack: kNoHeapPointers).
 #ifndef NDEBUG
     if (IsolateData* record = isolateData(isolate); record && record->anchors_in_frames != 0) {
         fprintf(stderr, "v8_wrapper: a requested collection with %d frame(s) holding a NodeAnchor*: it is precise for the C++ heap, and would free what they hold\n",
@@ -24095,13 +24298,7 @@ static void collectRequested(Isolate* isolate) {
     // go of right behind a hot loop lived through every collection that came while
     // another thread was at the loop (GitHub #1698). LowMemoryNotification tells the
     // compiles to end and does not wait for them.
-    endConcurrentCompiles(isolate);
-    if (CppHeap* heap = isolate->GetCppHeap()) {
-        cppgc::testing::OverrideEmbedderStackStateScope precise(heap->GetHeapHandle(), cppgc::EmbedderStackState::kNoHeapPointers);
-        isolate->LowMemoryNotification();
-    } else {
-        isolate->LowMemoryNotification();
-    }
+    collectWithoutCompiles(isolate, [isolate] { collectPrecisely(isolate); });
 }
 
 /// Request a full garbage collection on the isolate
@@ -24127,15 +24324,27 @@ void v8_Isolate_RequestGarbageCollection(Isolate* isolate) {
     runQueuedFinalizers(isolate);
 }
 
-/// Debug builds: `isolate`, whose count of weak records is 0, is collected all
+/// The last round of an agent that has no weak record: nothing to finalize, so
+/// nothing to collect for, but for the compiles. V8 waits for those that still run
+/// when the isolate goes, and a heap that is full then has no room for what they
+/// make (`hasRoomForCompiles`). What filled it is garbage by now: the realms have
+/// ended.
+///
+/// Debug builds: the isolate is collected all
 /// the same, and the collection finds nothing to finalize. What it found would
 /// be armed where the count does not see it, and an optimized build's agent
 /// would end with its finalizer never run: a bug in this file, so it stops
 /// here.
-static void checkNothingToFinalize(Isolate* isolate, IsolateData* record) {
+static void lastRoundWithNothingToFinalize(Isolate* isolate, IsolateData* record) {
 #if CRANE_CHECK_HANDLE_FLAGS
     const uint64_t dropped = record->node_wrappers_dropped;
     record->node_release_recorded = false;
+#endif
+    if (!hasRoomForCompiles(isolate)) {
+        CollectingScope collecting(isolate);
+        collectPrecisely(isolate);
+    }
+#if CRANE_CHECK_HANDLE_FLAGS
     {
         CollectingScope collecting(isolate);
         collectRequested(isolate);
@@ -24151,7 +24360,7 @@ static void checkNothingToFinalize(Isolate* isolate, IsolateData* record) {
         abort();
     }
 #else
-    (void)isolate; (void)record;
+    (void)record;
 #endif
 }
 
@@ -24186,7 +24395,7 @@ void v8_Isolate_RunLastFinalizers(Isolate* isolate) {
     if (IsolateData* record = isolateData(isolate)) {
         // What an earlier collection queued: no collection's to find.
         runQueuedFinalizers(isolate);
-        if (record->weak_records == 0) return checkNothingToFinalize(isolate, record);
+        if (record->weak_records == 0) return lastRoundWithNothingToFinalize(isolate, record);
         record->finalizer_stats.last_collections += 1;
     }
     v8_Isolate_RequestGarbageCollection(isolate);
@@ -24690,10 +24899,10 @@ Isolate* v8_Isolate_NewFromSnapshotWithOptions(
     return isolate;
 }
 
-/// A context restored from the snapshot's context 0 - the Window context the
-/// generator added (AddContext), with its global proxy and every WebIDL
-/// interface - or null when it cannot be: an isolate made without the
-/// snapshot (it has no context 0), a null isolate, or a failed
+/// A context restored from the snapshot's context `index` - one of the Window
+/// contexts the generator added (AddContext; snapshot_maker.zig), with its global
+/// proxy and all of its WebIDL members - or null when it cannot be: an isolate
+/// made without the snapshot (it has no such context), a null isolate, or a failed
 /// deserialization. Says nothing: the caller decides whether that matters and
 /// logs it (protocol_realms builds the realm afresh, at debug). It printed
 /// seven unguarded stderr lines per failure - every iframe and popup realm of
@@ -24703,7 +24912,7 @@ Isolate* v8_Isolate_NewFromSnapshotWithOptions(
 ///
 /// @param isolate - Isolate created from v8_Isolate_NewFromSnapshot
 /// @return New context with snapshot state, or null
-Global<Context>* v8_Context_NewFromSnapshot(Isolate* isolate, MicrotaskQueue* microtask_queue) {
+Global<Context>* v8_Context_NewFromSnapshot(Isolate* isolate, size_t index, MicrotaskQueue* microtask_queue) {
     if (!isolate) return nullptr;
     // An isolate made afresh has no context 0 to restore.
     IsolateData* record = isolateData(isolate);
@@ -24715,14 +24924,14 @@ Global<Context>* v8_Context_NewFromSnapshot(Isolate* isolate, MicrotaskQueue* mi
     // A failed deserialization's exception stays here.
     TryCatch try_catch(isolate);
 
-    // Use Context::FromSnapshot(isolate, 0) to retrieve the context that was
+    // Context::FromSnapshot gives back the context that was
     // added via AddContext() during snapshot creation. This preserves the
     // global proxy (unlike the default context from SetDefaultContext).
     // The DeserializeInternalFieldsCallback handles any internal field restoration.
     // `microtask_queue`: its window agent's [window_agent_microtask_queues],
     // or null for the isolate's default.
     MaybeLocal<Context> maybe_context = Context::FromSnapshot(
-        isolate, 0,
+        isolate, index,
         DeserializeInternalFieldsCallback(DeserializeInternalFields, nullptr),
         nullptr, MaybeLocal<Value>(), microtask_queue);
 
@@ -24734,7 +24943,7 @@ Global<Context>* v8_Context_NewFromSnapshot(Isolate* isolate, MicrotaskQueue* mi
     return trackHandle(new Global<Context>(isolate, context));
 }
 
-/// Create a context from the snapshot's context 0 around an EXISTING global
+/// Create a context from the snapshot's context `index` around an EXISTING global
 /// proxy - one whose previous context was detached with
 /// v8_Context_DetachGlobal. The proxy keeps its identity: every reference to
 /// it (iframe.contentWindow, window.open()'s return value, a parent's
@@ -24753,7 +24962,7 @@ Global<Context>* v8_Context_NewFromSnapshot(Isolate* isolate, MicrotaskQueue* mi
 /// @param global_proxy - The detached global proxy to reuse (not consumed)
 /// @return A new context, owned by the caller (dispose with
 ///         v8_Context_Dispose), or null on failure
-Global<Context>* v8_Context_NewFromSnapshotWithGlobal(Isolate* isolate, Global<Object>* global_proxy, MicrotaskQueue* microtask_queue) {
+Global<Context>* v8_Context_NewFromSnapshotWithGlobal(Isolate* isolate, size_t index, Global<Object>* global_proxy, MicrotaskQueue* microtask_queue) {
     if (!isolate || !global_proxy) return nullptr;
 
     Isolate::Scope isolate_scope(isolate);
@@ -24763,7 +24972,7 @@ Global<Context>* v8_Context_NewFromSnapshotWithGlobal(Isolate* isolate, Global<O
     Local<Object> proxy = global_proxy->Get(isolate);
     forgetLastCall(isolate);
     MaybeLocal<Context> maybe_context = Context::FromSnapshot(
-        isolate, 0,
+        isolate, index,
         DeserializeInternalFieldsCallback(DeserializeInternalFields, nullptr),
         nullptr,
         MaybeLocal<Value>(proxy),
@@ -28262,6 +28471,8 @@ bool v8_Isolate_HasJavaScriptOnStack(Isolate* isolate) {
     return StackTrace::CurrentStackTrace(isolate, 1, StackTrace::kExposeFramesAcrossSecurityOrigins)->GetFrameCount() > 0;
 }
 
+static Local<Data> protocolHostDefinedOptions(Isolate* isolate, const V8ScriptHostDefined* defined);
+
 /// An event handler content attribute's function (HTML "getting the current
 /// value of the event handler" step 3.9): named `name`, with the parameters
 /// `parameter_names` (event; evt for SVG; the five of a Window's onerror), its
@@ -28279,9 +28490,9 @@ bool v8_Isolate_HasJavaScriptOnStack(Isolate* isolate) {
 /// `resource_name` (null: none) - the document's URL - so what it throws and
 /// a violation inside it report the document's URL and line, as Blink's
 /// JSEventHandlerForContentAttribute compiles with the handler's
-/// TextPosition. No host-defined options: the function has no
-/// [[ScriptOrModule]], and an import() in it names no referrer
-/// (ProtocolHostImportModuleDynamically reads only those).
+/// TextPosition. `defined` has no referrer: the function has no
+/// [[ScriptOrModule]], and an import() in it names none
+/// (ProtocolHostImportModuleDynamically reads only that).
 ///
 /// Returns the function (Global<Value>*, caller owns), or nullptr with
 /// `*out_error` set (v8_FreeErrorInfo; its `exception` is the SyntaxError)
@@ -28300,6 +28511,7 @@ Global<Value>* v8_CompileEventHandlerWithParameters(
     int resource_name_len,
     int line_offset,
     int column_offset,
+    const V8ScriptHostDefined* defined,
     V8ErrorInfo** out_error
 ) {
     Isolate* isolate = Isolate::GetCurrent();
@@ -28342,7 +28554,7 @@ Global<Value>* v8_CompileEventHandlerWithParameters(
         if (!String::NewFromUtf8(isolate, resource_name, NewStringType::kNormal, resource_name_len).ToLocal(&named)) return nullptr;
         origin_name = named;
     }
-    ScriptOrigin origin(origin_name, line_offset, column_offset);
+    ScriptOrigin origin(origin_name, line_offset, column_offset, false, -1, Local<Value>(), false, false, false, protocolHostDefinedOptions(isolate, defined));
     ScriptCompiler::Source source(source_text, origin);
     Local<Function> function;
     if (!ScriptCompiler::CompileFunction(
@@ -28366,14 +28578,37 @@ Global<Value>* v8_CompileEventHandlerWithParameters(
 }
 
 /// A script or module's ScriptOrigin host-defined options for the engine
-/// protocol: [kind, host_defined, muted_errors], the host's pointer as a Number (exact: a
-/// user-space address is below 2^53). `kind` is 0 for a classic script, 1
-/// for a module - what HostLoadImportedModule's referrer is.
-static Local<PrimitiveArray> protocolHostDefinedOptions(Isolate* isolate, int kind, void* host_defined, bool muted_errors = false) {
+/// protocol: [referrer, muted_errors, partition] - what the host defined of
+/// the script for the import()s in it (engine.ScriptHostDefined) as a string
+/// of one character a byte, and whose scripts it may share a compiled form
+/// with (engine.HostHooks.scriptPartition).
+///
+/// V8 compares them, element by element with StrictEquals, before it takes a
+/// text's compiled form for another script (src/objects/compilation-cache-
+/// table.cc ScriptCacheKey::MatchesScript): so they say the same for the same
+/// script in two documents. They had the address of the host's record, and no
+/// document ever found what another had compiled (GitHub #1973). Blink's say
+/// as much of the script as the first two (bindings/core/v8/
+/// referrer_script_info.cc ToV8HostDefinedOptions).
+///
+/// The third is why nobody learns from how long a compile takes what another
+/// site has run: V8 has one such table for an isolate, and all tabs of a
+/// Browser are in one. With no partition it is a symbol of this script's own,
+/// which no other script's equals.
+static Local<Data> protocolHostDefinedOptions(Isolate* isolate, const V8ScriptHostDefined* defined) {
+    const auto text = [isolate](const char* bytes, size_t len, NewStringType type) {
+        Local<String> made;
+        return String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(bytes), type, static_cast<int>(len)).ToLocal(&made) ? made : Local<String>();
+    };
+    Local<String> referrer = text(defined->referrer, defined->referrer_len, NewStringType::kNormal);
+    if (referrer.IsEmpty()) referrer = String::Empty(isolate);
     Local<PrimitiveArray> options = PrimitiveArray::New(isolate, 3);
-    options->Set(isolate, 0, Integer::New(isolate, kind));
-    options->Set(isolate, 1, Number::New(isolate, static_cast<double>(reinterpret_cast<uintptr_t>(host_defined))));
-    options->Set(isolate, 2, Boolean::New(isolate, muted_errors));
+    options->Set(isolate, 0, referrer);
+    options->Set(isolate, 1, Boolean::New(isolate, defined->muted_errors));
+    // (Internalized: the scripts of a partition have one string between them.)
+    Local<String> partition;
+    if (defined->partition_len > 0) partition = text(defined->partition, defined->partition_len, NewStringType::kInternalized);
+    options->Set(isolate, 2, partition.IsEmpty() ? Symbol::New(isolate).As<Primitive>() : partition.As<Primitive>());
     return options;
 }
 
@@ -28385,23 +28620,21 @@ bool v8_Isolate_CurrentScriptHasMutedErrors(Isolate* isolate) {
     Local<Data> options;
     if (!isolate->GetCurrentHostDefinedOptions().ToLocal(&options) || !options->IsFixedArray()) return false;
     Local<PrimitiveArray> array = Local<PrimitiveArray>::Cast(options);
-    if (array->Length() < 3) return false;
-    Local<Primitive> kind = array->Get(isolate, 0);
-    return kind->IsInt32() && kind.As<Int32>()->Value() == 0 &&
-           array->Get(isolate, 2)->IsTrue();
+    // (A module's errors are never muted.)
+    return array->Length() == 3 && array->Get(isolate, 1)->IsTrue();
 }
 
 struct CraneScriptStream;
 static ScriptCompiler::StreamedSource* streamedSourceOf(CraneScriptStream* stream);
 static V8ScriptCompileResult* compileClassicScript(Global<Context>* context, Global<String>* source, Global<String>* resource_name,
-                                                   int line_offset, int column_offset, void* host_defined, bool muted_errors, CraneScriptStream* stream);
+                                                   int line_offset, int column_offset, const V8ScriptHostDefined* defined, CraneScriptStream* stream);
 
 /// Compile a classic script with a ScriptOrigin naming `resource_name` (null:
 /// the empty string), at `line_offset` / `column_offset` in it (0-based: an
 /// inline script's start in its document, the engine protocol's
 /// SourcePosition less one; the column offset applies to the first line
-/// only), and carrying `host_defined` (null: none) - so that an import()
-/// from it names its host script as the referrer. As
+/// only), and carrying what the host defined of it, `defined` - whose
+/// referrer an import() from it names. As
 /// v8_Script_CompileWithOrigin_Safe otherwise.
 V8ScriptCompileResult* v8_Script_CompileWithHostDefined_Safe(
     Global<Context>* context,
@@ -28409,10 +28642,9 @@ V8ScriptCompileResult* v8_Script_CompileWithHostDefined_Safe(
     Global<String>* resource_name,
     int line_offset,
     int column_offset,
-    void* host_defined,
-    bool muted_errors
+    const V8ScriptHostDefined* defined
 ) {
-    return compileClassicScript(context, source, resource_name, line_offset, column_offset, host_defined, muted_errors, nullptr);
+    return compileClassicScript(context, source, resource_name, line_offset, column_offset, defined, nullptr);
 }
 
 /// v8_Script_CompileWithHostDefined_Safe of a text that `stream` has parsed to
@@ -28421,11 +28653,10 @@ V8ScriptCompileResult* v8_Script_CompileStreamed_Safe(
     Global<Context>* context,
     Global<String>* source,
     Global<String>* resource_name,
-    void* host_defined,
-    bool muted_errors,
+    const V8ScriptHostDefined* defined,
     CraneScriptStream* stream
 ) {
-    return compileClassicScript(context, source, resource_name, 0, 0, host_defined, muted_errors, stream);
+    return compileClassicScript(context, source, resource_name, 0, 0, defined, stream);
 }
 
 } // extern "C"
@@ -28437,8 +28668,7 @@ static V8ScriptCompileResult* compileClassicScript(
     Global<String>* resource_name,
     int line_offset,
     int column_offset,
-    void* host_defined,
-    bool muted_errors,
+    const V8ScriptHostDefined* defined,
     CraneScriptStream* stream
 ) {
     Isolate* isolate = Isolate::GetCurrent();
@@ -28452,9 +28682,10 @@ static V8ScriptCompileResult* compileClassicScript(
     V8ScriptCompileResult* result = new V8ScriptCompileResult();
     result->script = nullptr;
     result->error = nullptr;
+    result->compiled_before = false;
 
-    Local<Data> host_defined_options;
-    if (host_defined || muted_errors) host_defined_options = protocolHostDefinedOptions(isolate, 0, host_defined, muted_errors);
+    const bool muted_errors = defined->muted_errors;
+    Local<Data> host_defined_options = protocolHostDefinedOptions(isolate, defined);
     // A classic script's origin as Blink's ClassicScript::CreateScriptOrigin
     // makes it (third_party/blink/renderer/core/script/classic_script.cc;
     // BSD-3 - reproduced, not copied): shared cross-origin unless its errors
@@ -28466,9 +28697,17 @@ static V8ScriptCompileResult* compileClassicScript(
     ScriptOrigin origin(local_resource_name, line_offset, column_offset, !muted_errors, -1, Local<Value>(), muted_errors, false, false, host_defined_options);
 
     TryCatch try_catch(isolate);
-    MaybeLocal<Script> maybe_script = stream
-        ? ScriptCompiler::Compile(local_context, streamedSourceOf(stream), local_source, origin)
-        : Script::Compile(local_context, local_source, &origin);
+    MaybeLocal<Script> maybe_script;
+    ScriptCompiler::InMemoryCacheResult memory;
+    if (stream) {
+        maybe_script = ScriptCompiler::Compile(local_context, streamedSourceOf(stream), local_source, origin);
+        memory = streamedSourceOf(stream)->compilation_details().in_memory_cache_result;
+    } else {
+        ScriptCompiler::Source script_source(local_source, origin);
+        maybe_script = ScriptCompiler::Compile(local_context, &script_source);
+        memory = script_source.GetCompilationDetails().in_memory_cache_result;
+    }
+    result->compiled_before = memory == ScriptCompiler::InMemoryCacheResult::kHit;
     if (try_catch.HasCaught()) {
         result->error = extractException(isolate, &try_catch);
         return result;
@@ -28507,8 +28746,7 @@ int v8_Script_RunRethrowingErrors(
     Global<String>* resource_name,
     int line_offset,
     int column_offset,
-    void* host_defined,
-    bool muted_errors
+    const V8ScriptHostDefined* defined
 ) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
@@ -28518,8 +28756,8 @@ int v8_Script_RunRethrowingErrors(
     Local<String> local_source = source->Get(isolate);
     Local<Value> local_resource_name = resource_name ? resource_name->Get(isolate).As<Value>() : String::Empty(isolate).As<Value>();
 
-    Local<Data> host_defined_options;
-    if (host_defined || muted_errors) host_defined_options = protocolHostDefinedOptions(isolate, 0, host_defined, muted_errors);
+    const bool muted_errors = defined->muted_errors;
+    Local<Data> host_defined_options = protocolHostDefinedOptions(isolate, defined);
     // A classic script's origin as Blink's ClassicScript::CreateScriptOrigin
     // makes it (third_party/blink/renderer/core/script/classic_script.cc;
     // BSD-3 - reproduced, not copied): shared cross-origin unless its errors
@@ -28905,26 +29143,28 @@ void v8_Isolate_ClearProtocolPromiseRejectCallback(Isolate* isolate) {
 
 // ---- modules through the engine protocol ----
 
-/// The host's pointer in host-defined options protocolHostDefinedOptions
-/// made: `*kind` 0 for a classic script, 1 for a module; -1 (and null) for
-/// options it did not make - an event handler's, eval's, another path's.
-static void protocolReadHostDefined(Isolate* isolate, Local<Data> options, int* kind, void** host_defined) {
-    *kind = -1;
-    *host_defined = nullptr;
-    if (options.IsEmpty() || !options->IsFixedArray()) return;
+/// The host's bytes in the options protocolHostDefinedOptions made: false for
+/// none - an event handler has none - and for options it did not make.
+static bool protocolReadReferrer(Isolate* isolate, Local<Data> options, std::string* referrer) {
+    if (options.IsEmpty() || !options->IsFixedArray()) return false;
     Local<PrimitiveArray> array = Local<PrimitiveArray>::Cast(options);
-    if (array->Length() < 2) return;
-    Local<Primitive> k = array->Get(isolate, 0);
-    Local<Primitive> p = array->Get(isolate, 1);
-    if (!k->IsInt32() || !p->IsNumber()) return;
-    *kind = k.As<Int32>()->Value();
-    *host_defined = reinterpret_cast<void*>(static_cast<uintptr_t>(p.As<Number>()->Value()));
+    if (array->Length() != 3) return false;
+    Local<Primitive> first = array->Get(isolate, 0);
+    if (!first->IsString()) return false;
+    Local<String> text = first.As<String>();
+    if (text->Length() == 0) return false;
+    referrer->resize(static_cast<size_t>(text->Length()));
+    text->WriteOneByte(isolate, 0, static_cast<uint32_t>(referrer->size()), reinterpret_cast<uint8_t*>(referrer->data()));
+    return true;
 }
+
+static V8ModuleCompileResult* compileModule(Global<Context>* context, Global<String>* source, Global<String>* resource_name,
+                                            int line_offset, int column_offset, const V8ScriptHostDefined* defined, CraneScriptStream* stream);
 
 /// ECMAScript ParseModule: compile `source` as a module whose ScriptOrigin
 /// names `resource_name`, puts it at `line_offset` / `column_offset` (0-based,
 /// as v8_Script_CompileWithHostDefined_Safe's: an inline module script's
-/// start in its document) and carries `host_defined` as a module's (kind 1),
+/// start in its document) and carries `defined` as a script does,
 /// in `context`. Free with v8_FreeModuleCompileResult; its module is OWNED.
 V8ModuleCompileResult* v8_Module_CompileWithHostDefined_Safe(
     Global<Context>* context,
@@ -28932,7 +29172,32 @@ V8ModuleCompileResult* v8_Module_CompileWithHostDefined_Safe(
     Global<String>* resource_name,
     int line_offset,
     int column_offset,
-    void* host_defined
+    const V8ScriptHostDefined* defined
+) {
+    return compileModule(context, source, resource_name, line_offset, column_offset, defined, nullptr);
+}
+
+/// v8_Module_CompileWithHostDefined_Safe of a text that `stream` has parsed to
+/// its end as a module's (v8_ScriptStream_State 2), once: `source` is that text.
+V8ModuleCompileResult* v8_Module_CompileStreamed_Safe(
+    Global<Context>* context,
+    Global<String>* source,
+    Global<String>* resource_name,
+    const V8ScriptHostDefined* defined,
+    CraneScriptStream* stream
+) {
+    return compileModule(context, source, resource_name, 0, 0, defined, stream);
+}
+
+/// The two above: made here from `source`, or from the parse that `stream` has of it.
+static V8ModuleCompileResult* compileModule(
+    Global<Context>* context,
+    Global<String>* source,
+    Global<String>* resource_name,
+    int line_offset,
+    int column_offset,
+    const V8ScriptHostDefined* defined,
+    CraneScriptStream* stream
 ) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
@@ -28944,16 +29209,25 @@ V8ModuleCompileResult* v8_Module_CompileWithHostDefined_Safe(
     V8ModuleCompileResult* result = new V8ModuleCompileResult();
     result->module = nullptr;
     result->error = nullptr;
+    result->compiled_before = false;
 
-    Local<Data> host_defined_options;
-    if (host_defined) host_defined_options = protocolHostDefinedOptions(isolate, 1, host_defined);
+    Local<Data> host_defined_options = protocolHostDefinedOptions(isolate, defined);
     // Shared cross-origin, as Blink's JSModuleScript::CreateScriptOrigin
     // (module scripts are CORS: their errors are never muted).
     ScriptOrigin origin(local_name, line_offset, column_offset, true, -1, Local<Value>(), false, false, true, host_defined_options);
-    ScriptCompiler::Source script_source(local_source, origin);
 
     TryCatch try_catch(isolate);
-    MaybeLocal<Module> maybe_module = ScriptCompiler::CompileModule(isolate, &script_source);
+    MaybeLocal<Module> maybe_module;
+    ScriptCompiler::InMemoryCacheResult memory;
+    if (stream) {
+        maybe_module = ScriptCompiler::CompileModule(local_context, streamedSourceOf(stream), local_source, origin);
+        memory = streamedSourceOf(stream)->compilation_details().in_memory_cache_result;
+    } else {
+        ScriptCompiler::Source script_source(local_source, origin);
+        maybe_module = ScriptCompiler::CompileModule(isolate, &script_source);
+        memory = script_source.GetCompilationDetails().in_memory_cache_result;
+    }
+    result->compiled_before = memory == ScriptCompiler::InMemoryCacheResult::kHit;
     if (try_catch.HasCaught()) {
         result->error = extractException(isolate, &try_catch);
         return result;
@@ -29186,8 +29460,8 @@ done:
 typedef void (*ProtocolDynamicImportDispatch)(
     Isolate* isolate,
     Global<Context>* context,
-    int referrer_kind,
-    void* referrer,
+    const char* referrer,
+    size_t referrer_len,
     const char* specifier,
     int specifier_len,
     const char* type_attribute,
@@ -29229,9 +29503,8 @@ static MaybeLocal<Promise> ProtocolHostImportModuleDynamically(
         (void)resolver->Reject(context, Exception::TypeError(String::NewFromUtf8Literal(isolate, "import() is not supported here")));
         return handle_scope.Escape(resolver->GetPromise());
     }
-    int kind = -1;
-    void* referrer = nullptr;
-    protocolReadHostDefined(isolate, host_defined_options, &kind, &referrer);
+    std::string referrer;
+    const bool has_referrer = protocolReadReferrer(isolate, host_defined_options, &referrer);
     String::Utf8Value specifier_utf8(isolate, specifier);
     // A dynamic import's attributes are (key, value) pairs.
     bool has_unsupported_key = false;
@@ -29252,8 +29525,8 @@ static MaybeLocal<Promise> ProtocolHostImportModuleDynamically(
     dispatch(
         isolate,
         new Global<Context>(isolate, context),
-        kind,
-        referrer,
+        has_referrer ? referrer.data() : nullptr,
+        referrer.size(),
         *specifier_utf8 ? *specifier_utf8 : "",
         specifier_utf8.length(),
         type_attribute,
@@ -31354,6 +31627,12 @@ size_t v8_Isolate_OldGenerationPages(Isolate* isolate) {
         if (isolate->GetHeapSpaceStatistics(&statistics, i) && strncmp(statistics.space_name(), "new_", 4) != 0) pages += statistics.space_size();
     }
     return pages;
+}
+
+/// [memory_limit] What V8's limit for `isolate`'s heap has for its young generation
+/// (`hasRoomForCompiles`; memory_limit.zig State.young_max). On the isolate's thread.
+void v8_Isolate_SetYoungGenerationMost(Isolate* isolate, size_t bytes) {
+    if (IsolateData* record = isolateData(isolate)) record->young_generation_most = bytes;
 }
 
 /// [memory_limit] The cage budget's epilogue (memory_limit.zig), after every
@@ -34376,11 +34655,11 @@ static void forgetText(CraneScriptStream* stream) {
 
 extern "C" {
 
-/// A streaming parse of a classic Script in `isolate` (entered), its task
-/// made and not yet run; `bounded`: under kScriptStreamBytes with the others.
+/// A streaming parse of a classic Script, or of a Module (`module`), in
+/// `isolate` (entered), its task made and not yet run; `bounded`: under kScriptStreamBytes with the others.
 /// `*status`: 1 made; -1 busy (kScriptStreamSlots
 /// parses hold the process's slots); -2 out of memory.
-CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, bool bounded, int* status) {
+CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, bool bounded, bool module, int* status) {
     int used = g_platform.script_streams.load(std::memory_order_relaxed);
     do {
         if (used >= kScriptStreamSlots) {
@@ -34399,7 +34678,7 @@ CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, bool bounded, int* stat
         std::make_unique<CraneScriptSourceStream>(stream), ScriptCompiler::StreamedSource::UTF8);
     {
         HandleScope handle_scope(isolate);
-        stream->task.reset(ScriptCompiler::StartStreaming(isolate, stream->source.get(), ScriptType::kClassic));
+        stream->task.reset(ScriptCompiler::StartStreaming(isolate, stream->source.get(), module ? ScriptType::kModule : ScriptType::kClassic));
     }
     if (!stream->task) {
         stream->source.reset();
@@ -34889,6 +35168,20 @@ public:
 
     // ---- V8InspectorClient ----
 
+    /// A session is about to enable the Runtime domain (V8RuntimeAgentImpl::enable, its only caller). From here on V8 asks for the line of each
+    /// Error that is made, and for that of every function on the stack (Isolate::CaptureAndSetErrorStack, while
+    /// capture_stack_trace_for_uncaught_exceptions_), and it compiles functions with no table of their positions, to save the memory: the first
+    /// Error in one has it parsed a second time, whole (SharedFunctionInfo::EnsureSourcePositionsAvailable). Pages make many: 7.5 of 100 of what
+    /// the page's thread did until `load` on 43 recorded pages. So an agent with such a client keeps the positions from the first compile, as V8 does
+    /// where the Debugger domain is enabled or a profile is taken (Isolate::NeedsSourcePositions), as SpiderMonkey always does (its source notes)
+    /// and JavaScriptCore (UnlinkedCodeBlock's expression info). An agent without a client does without them. V8 collects those of what is
+    /// compiled already, once; nothing takes it back when the client goes.
+    void beginEnsureAllContextsInGroup(int) override {
+        if (keeps_source_positions_) return;
+        keeps_source_positions_ = true;
+        CpuProfiler::UseDetailedSourcePositionsForProfiling(isolate_);
+    }
+
     /// The inspector's ids (each context's unique id, the isolate's) from a
     /// counter of the agent's own: by default it draws them from the
     /// isolate's random number generator, which a seeded agent's Math.random
@@ -35022,6 +35315,8 @@ private:
     std::unique_ptr<v8_inspector::V8Inspector> inspector_;
     CraneInspectorHooks hooks_{};
     int64_t unique_id_ = 0x63726e65;
+    /// Functions are compiled with their positions (`beginEnsureAllContextsInGroup`).
+    bool keeps_source_positions_ = false;
     /// The contexts made known, by execution context id: weak handles.
     std::unordered_map<int, Known> contexts_;
 };

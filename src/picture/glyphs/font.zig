@@ -10,6 +10,7 @@ const Glyf = @import("glyf.zig").Table;
 const Cff = @import("cff.zig").Table;
 const variations = @import("variations.zig");
 const ligatures = @import("ligatures.zig");
+const morx = @import("morx.zig");
 const substitutes = @import("substitutes.zig");
 pub const Feature = substitutes.Feature;
 const Map = @import("characters.zig").Map;
@@ -34,10 +35,21 @@ pub const Font = struct {
     substitutes: substitutes.Substitutes = .{},
     /// Where a variable font stands on its axes.
     place: variations.Place = .{},
+    /// Its letters are in colours: small pictures, or layers of others.
+    has_colours: bool = false,
+    /// How far below where the font says it the pictures of its letters stand, in em: macOS has its emoji an eighth lower (measured at 160 and 320 px in Safari 27.3), of which no table says a word.
+    sinks: f32 = 0,
     /// What that does to the widths, where a table says it.
     widths: ?struct { store: variations.Store, map: variations.Map } = null,
 
-    const Shapes = union(enum) { glyf: Glyf, cff: Cff };
+    /// (A font of pictures may be without any outline.)
+    const Shapes = union(enum) { glyf: Glyf, cff: Cff, none };
+
+    /// What a font has its letters in colours in (OpenType 1.9.1 5.6): small pictures (`CBDT`, `sbix`), or layers of its other letters.
+    pub const colour_tables = [_]*const [4]u8{ "CBDT", "sbix", "COLR" };
+
+    /// An emoji of several characters is one letter by this feature, which "should not be ... turned off" (`ccmp`).
+    const composes = [_]Feature{.{ .tag = "ccmp".*, .value = 1 }};
 
     /// The face `which` of `data`, a file or a collection of them; of a variable font as it is at `settings`.
     pub fn open(allocator: Allocator, data: []const u8, which: u32, settings: []const list.Axis) (error{BadFont} || Allocator.Error)!Font {
@@ -63,6 +75,10 @@ pub const Font = struct {
                 self.widths = widthsOf(hvar, self.place.count) catch null;
             } else |_| {}
         } else |_| {}
+        for (colour_tables) |tag| if (tableOf(data, face, tag)) |_| {
+            self.has_colours = true;
+        } else |_| {};
+        if (self.has_colours and (@import("facts.zig").isNamed(data, which, "AppleColorEmoji") or @import("facts.zig").isNamed(data, which, ".AppleColorEmojiUI"))) self.sinks = 0.125;
         self.shapes = if (tableOf(data, face, "glyf")) |glyf| .{ .glyf = .{
             .glyf = glyf,
             .loca = try tableOf(data, face, "loca"),
@@ -71,9 +87,9 @@ pub const Font = struct {
             .hmtx = self.hmtx,
             .metrics = self.metrics,
             .gvar = tableOf(data, face, "gvar") catch none,
-        } } else |_| .{ .cff = try .of(tableOf(data, face, "CFF2") catch try tableOf(data, face, "CFF "), self.units_per_em, self.place.count) };
+        } } else |_| if (tableOf(data, face, "CFF2") catch tableOf(data, face, "CFF ")) |cff| .{ .cff = try .of(cff, self.units_per_em, self.place.count) } else |err| if (self.has_colours) .none else return err;
         if (tableOf(data, face, "GSUB")) |gsub| {
-            self.ligatures = ligatures.Ligatures.of(allocator, gsub, &.{}) catch |err| switch (err) {
+            self.ligatures = ligatures.Ligatures.of(allocator, gsub, if (self.has_colours) &composes else &.{}) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.BadFont => .{},
             };
@@ -90,7 +106,9 @@ pub const Font = struct {
     /// Has the letters from here on that `features` ask for.
     pub fn ask(self: *Font, allocator: Allocator, features: []const Feature) Allocator.Error!void {
         const gsub = tableOf(self.data, self.face, "GSUB") catch return;
-        const joined = ligatures.Ligatures.of(allocator, gsub, features) catch |err| switch (err) {
+        const all = if (self.has_colours) try std.mem.concat(allocator, Feature, &.{ &composes, features }) else features;
+        defer if (self.has_colours) allocator.free(all);
+        const joined = ligatures.Ligatures.of(allocator, gsub, all) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.BadFont => return,
         };
@@ -129,6 +147,11 @@ pub const Font = struct {
     pub fn ligatureOf(self: *const Font, letters: []const u16) ?ligatures.Ligature {
         const found = self.ligatures.begins(letters) orelse return null;
         return if (found.glyph < self.glyph_count) found else null;
+    }
+
+    /// The letters that `letters` are shown by in a font of Apple's (morx.zig), into the front of them: how many they are. All of them in another font.
+    pub fn shownAs(self: *const Font, letters: []u16) usize {
+        return if (self.table("morx")) |table_| morx.applied(table_, letters) else |_| letters.len;
     }
 
     /// Whether it is a variable font with this axis.
@@ -194,6 +217,7 @@ pub const Font = struct {
         (switch (self.shapes) {
             .glyf => |*shapes| shapes.outline(first.allocator(), allocator, glyph, &self.place, &placing, out),
             .cff => |*shapes| shapes.outline(allocator, glyph, self.units_per_em, &self.place, &placing, out),
+            .none => {},
         }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.BadFont => {

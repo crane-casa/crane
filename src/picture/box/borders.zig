@@ -79,15 +79,17 @@ pub fn strip(asked: *const Asked, which: u8) Error!void {
         side.style = asked.style.keyword(style);
         side.color = colors.used(asked.style, color);
     };
-    return drawAlong(asked, &side, which % 2 == 0);
+    return drawAlong(asked, &side, if (which % 2 == 0) top else left);
 }
 
-/// A line of `style` and `color` in the strip `asked.box`: as long as that is, and as thick.
+/// A line of `style` and `color` in the strip `asked.box`: as long as that is, and as thick. (Where a level one has two halves of an odd number of pixels the upper one has more, as at the bottom of a box:
+/// Chrome 160, the only one that has such lines.)
 pub fn drawLine(asked: *const Asked, style: Keyword, color: dl.Color, is_level: bool) Error!void {
-    return drawAlong(asked, &.{ .style = style, .color = color }, is_level);
+    return drawAlong(asked, &.{ .style = style, .color = color }, if (is_level) bottom else left);
 }
 
-fn drawAlong(asked: *const Asked, given: *const Side, is_level: bool) Error!void {
+fn drawAlong(asked: *const Asked, given: *const Side, which: usize) Error!void {
+    const is_level = which % 2 == 0;
     const at = asked.box.border;
     var side = given.*;
     side.width = if (is_level) at.height else at.width;
@@ -103,9 +105,9 @@ fn drawAlong(asked: *const Asked, given: *const Side, is_level: bool) Error!void
         const half = side.width / 2;
         return if (is_level) lines.straight(asked.to, .{ x, y + half }, .{ x + at.width, y + half }, side.width, gaps, side.color) else lines.straight(asked.to, .{ x + half, y }, .{ x + half, y + at.height }, side.width, gaps, side.color);
     }
-    for (stripesOf(&side, if (is_level) top else left)) |stripe| {
+    for (stripesOf(&side, which)) |stripe| {
         const own = stripe orelse continue;
-        const far: f32 = @floatCast(own.from);
+        const far: f32 = @floatCast(if (which == bottom) side.width - own.to else own.from);
         const thick: f32 = @floatCast(own.to - own.from);
         try asked.to.add(.fill_rect, .{ .rect = if (is_level) .of(at.x, at.y + far, at.width, thick) else .of(at.x + far, at.y, thick, at.height), .paint = .of(own.color) });
     }
@@ -122,10 +124,12 @@ pub fn outline(of_piece: *const Asked) Error!void {
     if (style == .none) return;
     const width = try lengths.of(asked.scratch, asked.style.get(.outline_width), 0) orelse 0;
     const offset = try lengths.of(asked.scratch, asked.style.get(.outline_offset), 0) orelse 0;
-    const side: Side = .{ .width = width, .style = if (style == .auto) .solid else style, .color = colors.used(asked.style, .outline_color) };
-    if (!side.isSeen()) return;
+    const color = colors.used(asked.style, .outline_color);
     const own = try shapes.Shapes.of(asked);
-    if (style == .auto) return ring(asked, outlineOf(own.border, offset, 0), asked.style.get(.outline_color));
+    // (Whatever width the page says, none too: Chrome 160 and Firefox 162.)
+    if (style == .auto) return if (color.alpha == 0) {} else ring(asked, outlineOf(own.border, offset, 0), asked.style.get(.outline_color));
+    const side: Side = .{ .width = width, .style = style, .color = color };
+    if (!side.isSeen()) return;
     try paint(asked.to, outlineOf(own.border, offset, width), &@splat(side));
 }
 

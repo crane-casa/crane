@@ -233,6 +233,8 @@ const Sheet = struct {
     encoding: ?*const stylesheet_encoding.Encoding = null,
     /// While the fetch runs.
     fetch: ?*AsyncFetch = null,
+    /// Of a preload of a script: what its document keeps the response in for the script's element, a reference.
+    script_entry: ?*fetch.internal.document_resources.Entry = null,
 
     fn client(self: *Sheet) AsyncFetch.Client {
         return .{ .context = self, .done = fetchDone, .alive = fetchAlive, .gone = fetchGone };
@@ -1044,6 +1046,7 @@ fn release(load: *Load, ending: Ending) void {
     for (load.sheets.items) |sheet| {
         load.allocator.free(sheet.url);
         if (sheet.location) |l| load.allocator.free(l);
+        if (sheet.script_entry) |entry| entry.release();
         load.allocator.destroy(sheet);
     }
     load.sheets.deinit(load.allocator);
@@ -1261,6 +1264,9 @@ fn startFetchOrFail(load: *Load, url: []const u8, parent: ?*Sheet, import_index:
         return err;
     };
     sheet.fetch = started;
+    if (load.kind == .preload and destination == .script) if (started.job.document_registration) |entry| {
+        sheet.script_entry = entry.retain();
+    };
     load.in_flight += 1;
 }
 
@@ -1368,7 +1374,10 @@ fn processResponse(sheet: *Sheet, outcome: fetch.algorithms.FetchError!fetch.alg
     // A preload: "If response is a network error, fire an event named error
     // at el. Otherwise, fire an event named load at el" - whatever its
     // status or type.
-    if (load.kind == .preload) return;
+    if (load.kind == .preload) {
+        if (sheet.script_entry) |entry| if (load.documentIsLive()) script_execution.parseAhead(load.document, entry, sheetEnvironmentEncoding(sheet));
+        return;
+    }
     if (!fetch.internal.isOkStatus(response.status)) {
         // HTML stylesheet processing step 4 gates sheet creation on success,
         // but browsers retain an empty sheet after an HTTP error. Blink's

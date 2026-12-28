@@ -76,6 +76,7 @@ test "the properties of the old flexible box have their own values, and are inhe
     const Longhand = properties.Longhand;
     for ([_]struct { []const u8, []const u8, []const []const u8, []const []const u8 }{
         .{ "-webkit-box-align", "stretch", &.{ "stretch", "start", "end", "center", "baseline" }, &.{ "flex-start", "justify", "1", "start end" } },
+        .{ "-webkit-box-direction", "normal", &.{ "normal", "reverse" }, &.{ "row-reverse", "0" } },
         .{ "-webkit-box-pack", "start", &.{ "start", "end", "center", "justify" }, &.{ "stretch", "space-between", "baseline", "0" } },
         .{ "-webkit-box-flex", "0", &.{ "0", "1", "2.5" }, &.{ "-1", "auto", "1px", "1 1" } },
         .{ "-webkit-box-ordinal-group", "1", &.{ "1", "12" }, &.{ "0", "-1", "1.5", "auto" } },

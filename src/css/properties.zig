@@ -419,6 +419,7 @@ pub const Longhand = enum(u16) {
     scroll_target_group,
     _webkit_box_orient,
     _webkit_box_align,
+    _webkit_box_direction,
     _webkit_box_flex,
     _webkit_box_ordinal_group,
     _webkit_box_pack,
@@ -1121,6 +1122,7 @@ const infos: [Longhand.count]Info = blk: {
         // this is not what the web needs (whatwg/compat#87): in Chrome, Firefox and Safari each is a property of its own, with its own values
         // (docs/deviations.md).
         .{ .longhand = ._webkit_box_align, .inherited = false, .initial = Value.kw(.stretch), .grammar = .keywords, .keywords = &.{ .stretch, .start, .end, .center, .baseline } },
+        .{ .longhand = ._webkit_box_direction, .inherited = false, .initial = Value.kw(.normal), .grammar = .keywords, .keywords = &.{ .normal, .reverse } },
         .{ .longhand = ._webkit_box_flex, .inherited = false, .initial = .{ .number = 0 }, .grammar = .flex_factor },
         .{ .longhand = ._webkit_box_ordinal_group, .inherited = false, .initial = .{ .integer = 1 }, .grammar = .positive_integer },
         .{ .longhand = ._webkit_box_pack, .inherited = false, .initial = Value.kw(.start), .grammar = .keywords, .keywords = &.{ .start, .end, .center, .justify } },

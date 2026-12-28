@@ -91,7 +91,7 @@ const ComputedStyle = css.computed_style.ComputedStyle;
 const Value = css.style_values.Value;
 
 /// Which box of a node an id names.
-pub const Pseudo = enum(u3) { none = 0, before = 1, after = 2, marker = 3, backdrop = 4, first_letter = 5 };
+pub const Pseudo = enum(u3) { none = 0, before = 1, after = 2, marker = 3, backdrop = 4, first_letter = 5, details_content = 6 };
 
 const Heap = runtime.BrowserScope.Heap;
 const slot_shift = std.math.log2_int(usize, runtime.heap.classes.natural_alignment);
@@ -631,7 +631,7 @@ const NumberedStyle = struct {
 
     const Adapted = struct {
         pub fn hash(_: Adapted, asked: Asked) u32 {
-            var out: u64 = @as(u6, @bitCast(asked.state));
+            var out: u64 = @as(u7, @bitCast(asked.state));
             inline for (layout_groups) |g| out = (std.math.rotl(u64, out, 23) ^ @intFromPtr(asked.style.slots[g.group])) *% 0x9e3779b97f4a7c15;
             return @truncate(out >> 32);
         }
@@ -640,7 +640,7 @@ const NumberedStyle = struct {
             if (asked.style == kept.held.style) return true;
             inline for (layout_groups) |g| if (asked.style.slots[g.group] != kept.held.style.slots[g.group]) return false;
             // (Their effects are not in the hash: the rows of a list that differ in a color have one number.)
-            return !anyDiffers(effect_groups, asked.style, kept.held.style) or Effects.of(asked.style, false) == Effects.of(kept.held.style, false);
+            return !effectsMayDiffer(asked.style, kept.held.style) or Effects.of(asked.style, false) == Effects.of(kept.held.style, false);
         }
     };
 
@@ -832,6 +832,9 @@ fn tell(document: *Instance, base: *NodeBase, node: *Instance, reason: platform.
         .text => if (!base.child_facts.leaf) return,
         .style, .attribute, .inherited, .adopted, .transform => return,
     }
+    // The mark says of every child that comes or goes from here on that all who read the list know. What is counted is counted from the elements: a
+    // Text or a comment that comes is nothing to it, and the item that goes after it would be told of no more.
+    if (reason == .inserted or reason == .removed) generated_text.treeMoved(document, base);
     base.child_facts.layout_told = true;
 }
 
@@ -903,7 +906,7 @@ pub fn inheritedChanged(element: *Instance, node: *NodeBase, generated: element_
 /// element's state (`elementState`) is nothing that a style says.
 pub fn restyled(element: *Instance, node: *NodeBase, moved: bool, below: bool, generated: element_style.Generated) void {
     if (moved or mayHaveState(node) or generated.ofText()) changed(element, .style);
-    if (below and (slots.isSlot(node) or details_contents.isDetails(node) and !details_contents.isOpen(node))) inheritedChanged(element, node, generated);
+    if (below and (slots.isSlot(node) or details_contents.isDetails(node) and !details_contents.isShown(node))) inheritedChanged(element, node, generated);
 }
 
 fn mayHaveState(node: *const NodeBase) bool {
@@ -1012,6 +1015,7 @@ fn children(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: 
         if (pseudos.backdrop) list.add(idOf(node, .backdrop));
         if (pseudos.marker) list.add(idOf(node, .marker));
         if (pseudos.before) list.add(idOf(node, .before));
+        if (hasContentStyle(node, base)) list.add(idOf(node, .details_content));
         switch (listOf(node, base)) {
             .children_of => |parent| list.childNodes(parent),
             .assigned_to => |slot| for (slot.assigned_nodes.items) |ref| if (ref.get()) |assigned| if (a11y.instance(assigned)) |n| list.add(idOf(n, .none)),
@@ -1087,6 +1091,7 @@ fn kind(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutNodeKi
         .marker => return .marker,
         .backdrop => return .backdrop,
         .first_letter => return .first_letter,
+        .details_content => return .details_content,
         .none => {},
     }
     const base = resolved.nodeBase() orelse return .none;
@@ -1134,7 +1139,7 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
             noteAttributesRead(resolved);
             return platform.Str.from(controlText(source, resolved.node) orelse buttonLabel(resolved.node) orelse alternativeText(resolved.node) orelse rowLabel(source, resolved) orelse optionLabels(source, resolved));
         },
-        .backdrop, .first_letter => return .empty,
+        .backdrop, .first_letter, .details_content => return .empty,
         .before, .after, .marker => {},
     }
     return platform.Str.from(generatedText(source, id, resolved) catch {
@@ -1499,6 +1504,7 @@ fn pseudoName(pseudo: Pseudo) []const u8 {
         .marker => "marker",
         .backdrop => "backdrop",
         .first_letter => "first-letter",
+        .details_content => "details-content",
         .none => "",
     };
 }
@@ -1613,7 +1619,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
             };
             out.list_style_none = picture == null;
         },
-        .backdrop, .first_letter => {},
+        .backdrop, .first_letter, .details_content => {},
     }
     if (zoom_of_it != 1) for (source.pictures.items) |*picture| {
         picture.size.width *= @floatCast(zoom_of_it);
@@ -1649,6 +1655,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         out.picker_open = now.picker_open;
         out.details = now.details;
         out.details_open = now.details_open;
+        out.details_own = now.details_own;
         out.line_break_ideographic = now.line_break_ideographic;
         out.size_container = source.isContainer(resolved.node, held.style);
         if (out.appearance_none and isTicked(resolved.node)) {
@@ -1690,6 +1697,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         .fieldset => asFieldset(out),
         .list_box => asListBox(out),
     }
+    if (isPartOfTable(out.display) and isButton(resolved.node)) asButton(out);
     if (out.display.box == .contents and hasNoContents(resolved.node) or representsNothing(resolved.node)) out.display.box = .none;
     if (showsItsText(resolved.node)) asItsText(resolved.node, out);
     if (out.size_containment == .none and isOnALine(out.display)) containAtomic(held.style, resolved.node, out);
@@ -2161,6 +2169,24 @@ fn asFieldset(out: *LayoutStyle) void {
     display.* = .{ .outer = if (on_a_line) .inline_ else .block, .inner = .flow_root, .was_inline = display.was_inline };
 }
 
+/// HTML 15.5.3, button layout: a button whose `display` is none of a grid's, a flex container's, `none` and `contents` acts as an `inline-block` where it is an inline one, and as `flow-root` else. As a
+/// table, a part of one or a ruby it would have none of that: any other display comes to the same without this.
+fn asButton(out: *LayoutStyle) void {
+    const display = &out.display;
+    const on_a_line = display.box == .internal or display.outer == .inline_;
+    display.* = .{ .outer = if (on_a_line) .inline_ else .block, .inner = .flow_root, .was_inline = display.was_inline };
+}
+
+fn isPartOfTable(display: platform.LayoutDisplay) bool {
+    return display.box == .internal or display.box == .normal and (display.inner == .table or display.inner == .ruby);
+}
+
+/// Whether `element` has button layout (HTML 15.5.3): a button, or an input that is one. (An input of another kind draws itself, whatever its `display` has in it.)
+fn isButton(element: *Instance) bool {
+    const data = element_data.of(element) orelse return false;
+    return data.name.is(.html, "button") or data.name.is(.html, "input");
+}
+
 /// `out`, the style of a foreignObject, as its box has it: a block, "implicitly absolutely-positioned for the purposes of CSS layout" (12.1), which holds and
 /// stacks what is in it as a transformed one does. What the drawing does of it itself, its clip path and which side it shows, is the drawing's.
 fn asForeign(out: *LayoutStyle) void {
@@ -2297,7 +2323,7 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     if (Effects.isFiltered(held.style) and isDocumentElement(element)) return 0;
     // (Nor has one that is laid out by more than its style: `ownDisplay`, `asItsText`, `skipsNothing`, `containAtomic`, `rememberedSize`.)
     // (How large the lengths of a zoomed one are, what it is in says too: `zoomOf`.)
-    if (held.style.flags.zoomed or saysLogical(held.style) or isEmphasizedByLanguage(held.style) or ownDisplay(element) != .its_styles or showsItsText(element) or containmentAsksWhose(held.style) or source.isAskedForSize(id, held.style)) return 0;
+    if (held.style.flags.zoomed or saysLogical(held.style) or isEmphasizedByLanguage(held.style) or ownDisplay(element) != .its_styles or showsItsText(element) or representsNothing(element) or held.style.display().box == .contents or isPartOfTable(displayOf(held.style.display())) and isButton(element) or containmentAsksWhose(held.style) or source.isAskedForSize(id, held.style)) return 0;
     // (Nor which rules are for its first letter.)
     if (element_style.existingOf(element)) |state| if (state.cached) |*cached| if (cached.generated.ofText()) return 0;
     if (source.holdsSize(held.style) and !source.isContainer(element, held.style)) return 0;
@@ -2356,10 +2382,12 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
                 const pseudo = (source.readStyleOf(element, pseudo_name) catch return true) orelse return true;
                 defer pseudo.release();
             };
+            // (Its layout asks of ::details-content where it asks of the element.)
+            if (resolved.nodeBase()) |base| if (hasContentStyle(element, base)) return true;
             return mayDiffer(state, held.style) or source.stateOf(id, element, held.style).bits() != state.layout.state;
         },
         else => |pseudo| {
-            const pseudo_name = @tagName(pseudo);
+            const pseudo_name = pseudoName(pseudo);
             if (state.pseudoCached(pseudo_name) == null) return true;
             const pseudo_held = (source.readStyleOf(element, pseudo_name) catch return true) orelse return true;
             defer pseudo_held.release();
@@ -2370,7 +2398,7 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
 
 /// Whether the resolutions of an element's style, `computed`, and of its
 /// pseudo-elements' noted a value that a layout has not been answered.
-fn mayDiffer(state: *const element_style.ElementStyle, computed: *const ComputedStyle) bool {
+pub fn mayDiffer(state: *const element_style.ElementStyle, computed: *const ComputedStyle) bool {
     // The mark of a pseudo-element that no rule makes a box says nothing: a
     // field's stay as they were made, because its box has no children that a
     // layout would ask for. (One that a rule made until now is `own`.)
@@ -2382,7 +2410,7 @@ fn mayDiffer(state: *const element_style.ElementStyle, computed: *const Computed
 
 /// What an element's box takes from HTML's state rather than its style
 /// (`elementState`).
-const ElementState = packed struct(u6) {
+const ElementState = packed struct(u7) {
     line_if_empty: bool = false,
     base_select: bool = false,
     picker_open: bool = false,
@@ -2390,6 +2418,8 @@ const ElementState = packed struct(u6) {
     /// change. Another's is another style (`NumberedStyle`).
     details: bool = false,
     details_open: bool = false,
+    /// (`styleChanged` answers yes wherever it is so.)
+    details_own: bool = false,
     /// Not in `bits` either: a language that moves says so (`languageMoved`).
     line_break_ideographic: bool = false,
 
@@ -2413,10 +2443,19 @@ fn elementState(source: *Source, element: *runtime.Instance, computed: *const Co
         out.picker_open = html_pseudo_classes.matches(element, .open) or style_engine.pickerLeaves(element);
     } else if (details_contents.isDetails(node)) {
         out.details = true;
-        out.details_open = details_contents.isOpen(node);
+        out.details_own = hasContentStyle(element, node);
+        // (With a style of its own that says whether it is shown.)
+        out.details_open = out.details_own or details_contents.isShown(node);
     }
     out.line_break_ideographic = breaksByLanguage(computed) and isIdeographic(node);
     return out;
+}
+
+/// Whether `node` is a details element whose ::details-content a rule of the page is for: the box of its contents has that style (`LayoutStyle.details_own`).
+fn hasContentStyle(element: *Instance, node: *const NodeBase) bool {
+    if (!details_contents.isDetails(node)) return false;
+    const state = element_style.existingOf(element) orelse return false;
+    return (state.cached orelse return false).generated.details_content;
 }
 
 /// Whether which letters a text of this style shows goes by its language (CSS Text 4 2.1.1).
@@ -2657,7 +2696,7 @@ pub fn viewOf(element: *Instance, computed: *const ComputedStyle, width: f64, he
     const value = computed.get(.object_view_box);
     if (value != .shape) return null;
     if (element_data.of(element)) |data| if (data.name.is(.svg, "svg")) return null;
-    const part = clip_shapes.partOf(std.heap.c_allocator, value.shape, width, height) orelse return null;
+    const part = clip_shapes.partOf(element.ctx.allocator, value.shape, width, height) orelse return null;
     return if (part.width > 0 and part.height > 0) part else null;
 }
 
@@ -2814,7 +2853,7 @@ fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision)
     var sheets: u64 = 0;
     if (engine) |e| {
         sheets = e.sheetsForLayout(document);
-        e.layoutAsks();
+        if (bridge.getNodeBase(document)) |base| e.layoutAsks(base);
         mix = combine(mix, e.styleTreeVersionFrom(version));
     } else {
         // No style engine: no change is narrowed.
@@ -2858,7 +2897,11 @@ fn pulledInputs(context: ?*anyopaque, id: LayoutNode) callconv(.c) u64 {
     const resolved = source.resolveId(id) orelse return 0;
     const engine = style_hooks.engineOf(resolved.node);
     const version = refcount.treeVersion(resolved.node) orelse 0;
-    const inputs = combine(pulledFrom(source, engine, if (engine) |e| e.sheets_version else 0), if (engine) |e| e.styleTreeVersionFrom(version) else version);
+    var inputs = combine(pulledFrom(source, engine, if (engine) |e| e.sheets_version else 0), if (engine) |e| e.styleTreeVersionFrom(version) else version);
+    // (Nor is this: elements that the layout was not told of yet, as no update of the styles came since.)
+    if (engine) |e| if (e.untold() != 0) {
+        inputs = combine(inputs, e.untold());
+    };
     // Not an input of any box: `revision` asks what it moved.
     return if (browser_state.existingNavigablesIn(source.scope)) |navigables| combine(inputs, navigables.animated) else inputs;
 }
@@ -2903,6 +2946,9 @@ const WindowInputs = struct { width: i32 = 0, height: i32 = 0, host: u32 = 0 };
 
 fn windowInputs(document: *runtime.Instance) WindowInputs {
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return .{};
+    // (Both of a frame's window are of one question to its container.)
+    const size: @import("frame_reads.zig").Read = .begin(window);
+    defer size.end();
     var width = interfaces.Window.get_innerWidth(window) catch 0;
     var height = interfaces.Window.get_innerHeight(window) catch 0;
     if (width == 0 and height == 0 and !style_engine.documentHasBoxes(document)) {
@@ -2971,44 +3017,45 @@ fn parentOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) LayoutNode {
 /// answer of `styleChanged`) covers every value a layout reads by
 /// construction; a test holds that it compares each one.
 pub const layout_longhands = [_]Longhand{
-    .display,                 .position,                 .float,                     .clear,
-    .box_sizing,              .width,                    .height,                    .min_width,
-    .min_height,              .max_width,                .max_height,                .margin_top,
-    .margin_right,            .margin_bottom,            .margin_left,               .padding_top,
-    .padding_right,           .padding_bottom,           .padding_left,              .top,
-    .right,                   .bottom,                   .left,                      .border_top_width,
-    .border_right_width,      .border_bottom_width,      .border_left_width,         .border_top_style,
-    .border_right_style,      .border_bottom_style,      .border_left_style,         .overflow_x,
-    .overflow_y,              .visibility,               .pointer_events,            .z_index,
-    .font_size,               .line_height,              .font_family,               .font_weight,
-    .font_style,              .letter_spacing,           .word_spacing,              .text_indent,
-    .text_align,              .text_transform,           .white_space_collapse,      .text_wrap_mode,
-    .word_break,              .overflow_wrap,            .direction,                 .writing_mode,
-    .text_orientation,        .text_combine_upright,     .baseline_shift,            .alignment_baseline,
-    .list_style_position,     .aspect_ratio,             .content_visibility,        .contain,
-    .contain_intrinsic_width, .contain_intrinsic_height, .margin_trim,               .appearance,
-    .content,                 .container_type,           .overflow_clip_margin,      .overlay,
-    .baseline_source,         .dominant_baseline,        .table_layout,              .flex_direction,
-    .flex_wrap,               .column_gap,               .list_style_type,           .list_style_image,
-    .counter_reset,           .counter_increment,        .counter_set,               .quotes,
-    .line_break,              .hyphens,                  .max_lines,                 .unicode_bidi,
-    .row_gap,                 .justify_content,          .align_content,             .align_items,
-    .align_self,              .flex_grow,                .flex_shrink,               .flex_basis,
-    .order,                   ._webkit_box_orient,       ._webkit_box_align,         ._webkit_box_pack,
-    ._webkit_box_flex,        .justify_self,             .justify_items,             .border_collapse,
-    .border_spacing,          .caption_side,             .grid_template_columns,     .grid_template_rows,
-    .grid_auto_columns,       .grid_auto_rows,           .grid_template_areas,       .grid_auto_flow,
-    .grid_row_start,          .grid_row_end,             .grid_column_start,         .grid_column_end,
-    .column_count,            .column_width,             .column_height,             .column_wrap,
-    .column_fill,             .column_span,              .break_before,              .break_after,
-    .break_inside,            .box_decoration_break,     .object_view_box,           .orphans,
-    .widows,                  .image_orientation,        .font_size_adjust,          .text_align_last,
-    .text_wrap_style,         .shape_outside,            .shape_margin,              .shape_image_threshold,
-    .text_emphasis_style,     .text_emphasis_position,   .text_justify,              .ruby_position,
-    .ruby_align,              .text_box_trim,            .text_box_edge,             .tab_size,
-    .hyphenate_character,     .text_autospace,           .white_space_trim,          .wrap_inside,
-    .zoom,                    .grid_lanes_direction,     .grid_lanes_pack,           .fit_tolerance,
-    .column_rule_style,       .row_rule_style,           .font_synthesis_small_caps,
+    .display,                 .position,                  .float,                     .clear,
+    .box_sizing,              .width,                     .height,                    .min_width,
+    .min_height,              .max_width,                 .max_height,                .margin_top,
+    .margin_right,            .margin_bottom,             .margin_left,               .padding_top,
+    .padding_right,           .padding_bottom,            .padding_left,              .top,
+    .right,                   .bottom,                    .left,                      .border_top_width,
+    .border_right_width,      .border_bottom_width,       .border_left_width,         .border_top_style,
+    .border_right_style,      .border_bottom_style,       .border_left_style,         .overflow_x,
+    .overflow_y,              .visibility,                .pointer_events,            .z_index,
+    .font_size,               .line_height,               .font_family,               .font_weight,
+    .font_style,              .letter_spacing,            .word_spacing,              .text_indent,
+    .text_align,              .text_transform,            .white_space_collapse,      .text_wrap_mode,
+    .word_break,              .overflow_wrap,             .direction,                 .writing_mode,
+    .text_orientation,        .text_combine_upright,      .baseline_shift,            .alignment_baseline,
+    .list_style_position,     .aspect_ratio,              .content_visibility,        .contain,
+    .contain_intrinsic_width, .contain_intrinsic_height,  .margin_trim,               .appearance,
+    .content,                 .container_type,            .overflow_clip_margin,      .overlay,
+    .baseline_source,         .dominant_baseline,         .table_layout,              .flex_direction,
+    .flex_wrap,               .flex_line_count,           .column_gap,                .list_style_type,
+    .list_style_image,        .counter_reset,             .counter_increment,         .counter_set,
+    .quotes,                  .line_break,                .hyphens,                   .max_lines,
+    .unicode_bidi,            .row_gap,                   .justify_content,           .align_content,
+    .align_items,             .align_self,                .flex_grow,                 .flex_shrink,
+    .flex_basis,              .order,                     ._webkit_box_orient,        ._webkit_box_align,
+    ._webkit_box_pack,        ._webkit_box_direction,     ._webkit_box_ordinal_group, ._webkit_box_flex,
+    .justify_self,            .justify_items,             .border_collapse,           .border_spacing,
+    .caption_side,            .grid_template_columns,     .grid_template_rows,        .grid_auto_columns,
+    .grid_auto_rows,          .grid_template_areas,       .grid_auto_flow,            .grid_row_start,
+    .grid_row_end,            .grid_column_start,         .grid_column_end,           .column_count,
+    .column_width,            .column_height,             .column_wrap,               .column_fill,
+    .column_span,             .break_before,              .break_after,               .break_inside,
+    .box_decoration_break,    .object_view_box,           .orphans,                   .widows,
+    .image_orientation,       .font_size_adjust,          .text_align_last,           .text_wrap_style,
+    .shape_outside,           .shape_margin,              .shape_image_threshold,     .text_emphasis_style,
+    .text_emphasis_position,  .text_justify,              .ruby_position,             .ruby_align,
+    .text_box_trim,           .text_box_edge,             .tab_size,                  .hyphenate_character,
+    .text_autospace,          .white_space_trim,          .wrap_inside,               .zoom,
+    .grid_lanes_direction,    .grid_lanes_pack,           .fit_tolerance,             .column_rule_style,
+    .row_rule_style,          .font_synthesis_small_caps,
 } ++ longhands_of_own_fonts;
 
 /// What a font of the page's own goes by, beside what every text does (style/layout_fonts.zig).
@@ -3062,7 +3109,7 @@ pub const Effects = packed struct(u15) {
         var out: Effects = .{
             .holds = if (filtered and !is_root) .any else if (moves or seen_through or in_space or !isKeyword(style_values, .offset_path, .none)) .transformable else .nothing,
             // (One with a name makes one too: CSS View Transitions 1 3.1.)
-            .stacks = is_one_picture or !isKeyword(style_values, .view_transition_name, .none),
+            .stacks = is_one_picture or style_values.animated_stack or !isKeyword(style_values, .view_transition_name, .none),
             .transformed = moves or seen_through,
             // The used value is `flat` where what is in the box is drawn as one picture ("grouping property values", CSS Transforms 2 4.1).
             .preserves_3d = in_space and !is_one_picture and isKeyword(style_values, .clip, .auto),
@@ -3230,7 +3277,11 @@ pub fn layoutValuesDiffer(old: *const ComputedStyle, new: *const ComputedStyle) 
             if (!css.computed_style.identical(a[i], b[i]) and (a[i] == .display or !a[i].eql(b[i]))) return true;
         };
     }
-    return anyDiffers(effect_groups, old, new) and Effects.of(old, false) != Effects.of(new, false);
+    return effectsMayDiffer(old, new) and Effects.of(old, false) != Effects.of(new, false);
+}
+
+fn effectsMayDiffer(old: *const ComputedStyle, new: *const ComputedStyle) bool {
+    return old.animated_stack != new.animated_stack or anyDiffers(effect_groups, old, new);
 }
 
 /// Whether a value that `transform` reads differs between two styles of one element that are the same to a layout (`layoutValuesDiffer`): its
@@ -3297,6 +3348,7 @@ pub fn installedTextStyle(style_values: *const ComputedStyle) LayoutStyle {
     var out: LayoutStyle = .{};
     fillFont(.{ .style = style_values }, &out);
     out.text_transform = .none;
+    out.direction = if (style_values.keyword(.direction) == .rtl) .rtl else .ltr;
     return out;
 }
 
@@ -3310,7 +3362,7 @@ fn fillFont(computed: Read, out: *LayoutStyle) void {
     if (adjust == .font_size_adjust) if (adjust.font_size_adjust.aspect) |aspect| if (aspect == .number) {
         out.font_size_adjust = aspect.number;
         out.font_size_adjust_by = switch (adjust.font_size_adjust.metric) {
-            .ch_height => unreachable,
+            .ch_height => invariant.fail(@src(), "no style says how high a zero is"),
             inline else => |metric| @field(platform.LayoutFontMeasure, @tagName(metric)),
         };
     };
@@ -3607,6 +3659,7 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         .last => .last,
         else => .auto,
     };
+    if (computed.hasOwn(.text_box_trim) or computed.hasOwn(.text_box_edge)) textBox(computed, out);
     out.appearance_none = computed.keyword(.appearance) == .none;
     out.table_layout_fixed = computed.keyword(.table_layout) == .fixed;
     try inColumns(computed, calculations, out);
@@ -3667,11 +3720,40 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     }
     const hyphen = computed.get(.hyphenate_character);
     if (hyphen == .text) out.hyphen_len = try hyphenText(calculations.allocator, hyphen.text.bytes, &out.hyphen_text);
-    out.text_box = textBox(computed.keyword(.text_box_trim), computed.get(.text_box_edge));
     if (calculations.steps.items.len != 0) {
         out.steps = calculations.steps.items.ptr;
         out.step_count = @intCast(calculations.steps.items.len);
     }
+}
+
+/// `text-box-trim` and `text-box-edge` (CSS Inline 3 6.2, 6.3). One edge alone is both where it can be, and else `text` below (css/inline_values.zig keeps what the page
+/// left out as left out); `alphabetic` alone is `text alphabetic`.
+fn textBox(computed: Read, out: *LayoutStyle) void {
+    const trim = computed.keyword(.text_box_trim);
+    out.text_box_trim_start = trim == .trim_start or trim == .trim_both;
+    out.text_box_trim_end = trim == .trim_end or trim == .trim_both;
+    // (Also of one that says nothing of the first: a box around it may ask it of its lines.)
+    const over, const under = switch (computed.get(.text_box_edge)) {
+        .keyword => |k| if (k == .alphabetic) .{ .text, k } else .{ k, k },
+        .text_values => |both| .{ both.items[0].keyword, both.items[1].keyword },
+        else => .{ .text, .text },
+    };
+    out.text_box_over = textEdge(over);
+    out.text_box_under = switch (textEdge(under)) {
+        .cap, .ex => .text,
+        else => |own| own,
+    };
+}
+
+fn textEdge(keyword: css.style_values.Keyword) platform.TextEdge {
+    return switch (keyword) {
+        .cap => .cap,
+        .ex => .ex,
+        .alphabetic => .alphabetic,
+        .ideographic => .ideographic,
+        .ideographic_ink => .ideographic_ink,
+        else => .text,
+    };
 }
 
 /// A flex container's axes, and how it places its items (CSS Flexbox 1 5, 8).
@@ -3683,11 +3765,13 @@ fn flexContainer(computed: Read, calculations: Calculations, out: *LayoutStyle) 
         .column_reverse => .column_reverse,
         else => .row,
     };
-    out.flex_wrap = switch (computed.keyword(.flex_wrap)) {
-        .nowrap => .nowrap,
-        .wrap_reverse => .wrap_reverse,
-        else => .wrap,
+    const wraps = computed.get(.flex_wrap);
+    out.flex_wrap = switch (wraps) {
+        // `wrap-reverse balance`, the only pair.
+        .box_keywords => .balance_reverse,
+        else => if (wraps.isKeyword(.nowrap)) .nowrap else if (wraps.isKeyword(.wrap_reverse)) .wrap_reverse else if (wraps.isKeyword(.balance)) .balance else .wrap,
     };
+    if (computed.hasOwn(.flex_line_count)) out.flex_line_count = lineCount(computed.get(.flex_line_count));
     try alignsContents(computed, calculations, out);
 }
 
@@ -3769,12 +3853,13 @@ fn lineCount(value: Value) u16 {
 
 /// `display: -webkit-box` is a flex container that the older properties speak of
 /// (CSS Flexbox 1, Appendix B): one line, down where `-webkit-box-orient` is
-/// vertical. (Of what an item says to it `-webkit-box-ordinal-group` is not read.)
+/// vertical, and from its other end where `-webkit-box-direction` says so.
 fn legacyBox(computed: Read, out: *LayoutStyle) void {
     out.is_webkit_box = true;
+    const is_reversed = computed.keyword(._webkit_box_direction) == .reverse;
     out.flex_direction = switch (computed.keyword(._webkit_box_orient)) {
-        .vertical, .block_axis => .column,
-        else => .row,
+        .vertical, .block_axis => if (is_reversed) .column_reverse else .column,
+        else => if (is_reversed) .row_reverse else .row,
     };
     out.align_items.position = switch (computed.keyword(._webkit_box_align)) {
         .start => .flex_start,
@@ -3800,6 +3885,10 @@ fn flexItem(computed: Read, calculations: Calculations, out: *LayoutStyle) std.m
     }
     if (computed.hasOwn(.justify_self)) out.justify_self = alignment(computed.get(.justify_self));
     if (computed.hasOwn(._webkit_box_flex)) out.box_flex = factor(computed.get(._webkit_box_flex), 0);
+    if (computed.hasOwn(._webkit_box_ordinal_group)) {
+        const group = computed.get(._webkit_box_ordinal_group);
+        if (group == .integer) out.box_order = group.integer;
+    }
     if (!computed.hasOwn(.flex_grow)) return;
     out.flex_grow = factor(computed.get(.flex_grow), 0);
     out.flex_shrink = factor(computed.get(.flex_shrink), 1);
@@ -3977,38 +4066,6 @@ fn hyphenText(allocator: std.mem.Allocator, string: []const u8, out: []u8) std.m
     while (len != 0 and len < shown.len and shown[len] & 0xC0 == 0x80) len -= 1;
     @memcpy(out[0..len], shown[0..len]);
     return @intCast(len);
-}
-
-/// CSS Inline 3 6.2 and 6.3. `auto` is `text`: what `line-fit-edge` is of which it "uses the value" is none of the properties here yet, and its initial value is that.
-fn textBox(trim: css.style_values.Keyword, edge: Value) platform.LayoutTextBox {
-    const Edge = platform.LayoutTextBox.Edge;
-    const named = struct {
-        fn of(word: css.style_values.Keyword) Edge {
-            return switch (word) {
-                .ideographic => .ideographic,
-                .ideographic_ink => .ideographic_ink,
-                .cap => .cap,
-                .ex => .ex,
-                .alphabetic => .alphabetic,
-                else => .text,
-            };
-        }
-    };
-    var out: platform.LayoutTextBox = .{ .trims_start = trim == .trim_start or trim == .trim_both, .trims_end = trim == .trim_end or trim == .trim_both };
-    switch (edge) {
-        // (One word is of both, where it can be: `text alphabetic` computes to `alphabetic`.)
-        .keyword => |word| {
-            const both = named.of(word);
-            out.over = if (both == .alphabetic) .text else both;
-            out.under = if (both == .cap or both == .ex) .text else both;
-        },
-        .text_values => |list| if (list.items.len == 2 and list.items[0] == .keyword and list.items[1] == .keyword) {
-            out.over = named.of(list.items[0].keyword);
-            out.under = named.of(list.items[1].keyword);
-        },
-        else => {},
-    }
-    return out;
 }
 
 /// A computed `contain-intrinsic-width` or `-height` (CSS Sizing 4 5.1):

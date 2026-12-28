@@ -38,6 +38,7 @@
 //! Spec: https://drafts.csswg.org/css-transitions-1/#starting
 //! Spec: https://drafts.csswg.org/css-transitions-2/#transition-composite-order
 const std = @import("std");
+const builtin = @import("builtin");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
@@ -613,9 +614,14 @@ fn begin(element: *runtime.Instance, pseudo: ?[]const u8, event: Event, changed:
     if (!event.rendered) return null;
     const lists = Lists.of(event.after);
     // Nothing to start, nothing running or completed: no property can move.
-    if (existing == null and !lists.mayStart()) return null;
-    if (existing) |set| if (set.running.items.len == 0 and set.completed.items.len == 0 and !lists.mayStart()) return null;
-    return .{ .allocator = allocator, .element = element, .pseudo = pseudo, .event = event, .before = before, .lists = lists };
+    const quiet = if (existing) |set| set.running.items.len == 0 and set.completed.items.len == 0 else true;
+    if (quiet and (before == event.after or !lists.mayStart())) return null;
+    return .{ .allocator = allocator, .element = element, .pseudo = pseudo, .event = event, .before = before, .lists = lists, .quiet = quiet };
+}
+
+/// Whether an element with this style may begin a transition at a style change event.
+pub fn mayBegin(style: *const ComputedStyle) bool {
+    return Lists.of(style).mayStart();
 }
 
 /// One style change event's walk over the properties.
@@ -626,39 +632,19 @@ const Run = struct {
     event: Event,
     before: *const ComputedStyle,
     lists: Lists,
+    /// The element has no transition that runs or completed, so a property that
+    /// has the same value in both styles starts none and ends none.
+    quiet: bool = false,
     changed: bool = false,
 
-    /// Every property the event must look at: those a transition-property
-    /// item matches (all animatable physical longhands and custom properties
-    /// for `all`), and those with a running or completed transition.
+    /// Every property the event must look at: those that have another value and a transition-property item matches, and those with a running or
+    /// completed transition. Of any other one no transition begins and none ends (section 3, steps 1-4, all ask for one of the two).
     fn each(self: *Run) Allocator.Error!void {
         var seen: std.EnumSet(Longhand) = .empty;
         var customs: std.ArrayListUnmanaged([]const u8) = .empty;
         defer customs.deinit(self.allocator);
-        var any_all = false;
-        for (0..self.lists.propertyCount()) |i| {
-            const it = self.lists.propertyItem(i) orelse continue;
-            switch (it) {
-                .keyword => |k| if (k == .all) {
-                    any_all = true;
-                },
-                .name => |n| try self.addName(n, &seen, &customs),
-                else => {},
-            }
-        }
-        if (any_all) {
-            for (std.enums.values(Longhand)) |l| {
-                if (css.interpolation.animationType(l) == .not_animatable) continue;
-                if (self.event.after.physical(l) != l) continue;
-                seen.insert(l);
-            }
-            for ([_]*const ComputedStyle{ self.before, self.event.after }) |style| {
-                const names = try style.customNames(self.allocator);
-                defer self.allocator.free(names);
-                for (names) |n| try addCustom(self.allocator, &customs, n);
-            }
-        }
-        if (setOf(self.element)) |set| {
+        try self.addMoved(&seen, &customs);
+        if (!self.quiet) if (setOf(self.element)) |set| {
             for (set.running.items) |link| {
                 const instance = link.get() orelse continue;
                 const animation = hooks.animationOf(instance) orelse continue;
@@ -676,11 +662,54 @@ const Run = struct {
                     .custom => |n| try addCustom(self.allocator, &customs, n),
                 }
             }
+        };
+        try self.properties(&seen, customs.items);
+    }
+
+    /// The properties that have another value, found by the groups of values that the two styles do not share. A row with `transition: all` and
+    /// another color was asked for each of 300 properties (GitHub #1983). So WebKit finds them (Styleable::updateCSSTransitions,
+    /// conservativelyCollectChangedAnimatableProperties); Blink compares each property that is listed
+    /// (CSSAnimations::CalculateTransitionUpdateForPropertyHandle, ComputedTransitionValuesEqual), and Gecko asks for each whether it moves
+    /// (nsTransitionManager::DoUpdateTransitions, Servo_ComputedValues_ShouldTransition).
+    fn addMoved(self: *Run, seen: *std.EnumSet(Longhand), customs: *std.ArrayListUnmanaged([]const u8)) Allocator.Error!void {
+        const before, const after = .{ self.before, self.event.after };
+        if (before == after) return;
+        var moved: std.EnumSet(Longhand) = .empty;
+        inline for (0..css.computed_style.groups.count) |g| {
+            const a, const b = .{ before.slots[g], after.slots[g] };
+            if (a != b) for (comptime css.computed_style.groups.members(g), 0..) |l, i| {
+                if (!css.computed_style.identical(a[i], b[i]) and css.interpolation.animationType(l) != .not_animatable) moved.insert(l);
+            };
         }
-        // The longhands, then the custom properties (the composite order
-        // sorts one generation's transitions by name, CSS Transitions 2 4.1).
+        const customs_moved = (before.custom != after.custom or before.custom_own != after.custom_own or before.registered != after.registered) and coversCustom(after);
+        if (moved.eql(.empty) and !customs_moved) return;
+        for (0..self.lists.propertyCount()) |i| switch (self.lists.propertyItem(i) orelse continue) {
+            .keyword => |k| if (k == .all) {
+                seen.* = moved;
+                if (!customs_moved) continue;
+                // (Other registrations are other values where no record says one.)
+                if (before.registered != after.registered) {
+                    try addCustomsOf(self.allocator, customs, &.{ before, after });
+                    continue;
+                }
+                var names: std.ArrayList([]const u8) = .empty;
+                defer names.deinit(self.allocator);
+                try css.custom_reads.namesDiffering(self.allocator, before.custom, after.custom, &names);
+                try css.custom_reads.namesDiffering(self.allocator, before.custom_own, after.custom_own, &names);
+                for (names.items) |n| try addCustom(self.allocator, customs, n);
+            },
+            .name => |n| try self.addName(n, seen, customs),
+            else => {},
+        };
+        seen.setIntersection(moved);
+    }
+
+    /// The longhands, then the custom properties (the composite order
+    /// sorts one generation's transitions by name, CSS Transitions 2 4.1).
+    fn properties(self: *Run, seen: *std.EnumSet(Longhand), customs: []const []const u8) Allocator.Error!void {
         var it = seen.iterator();
         while (it.next()) |l| try self.property(.{ .longhand = l });
+        if (customs.len == 0) return;
         // The names borrow the styles' and transitions' storage, which the
         // properties' steps may free (a cancel): own them first.
         var owned: std.ArrayListUnmanaged([]u8) = .empty;
@@ -688,7 +717,7 @@ const Run = struct {
             for (owned.items) |n| self.allocator.free(n);
             owned.deinit(self.allocator);
         }
-        for (customs.items) |n| try owned.append(self.allocator, try self.allocator.dupe(u8, n));
+        for (customs) |n| try owned.append(self.allocator, try self.allocator.dupe(u8, n));
         for (owned.items) |n| try self.property(.{ .custom = n });
     }
 
@@ -704,6 +733,14 @@ const Run = struct {
         }
     }
 
+    fn addCustomsOf(allocator: Allocator, customs: *std.ArrayListUnmanaged([]const u8), styles: []const *const ComputedStyle) Allocator.Error!void {
+        for (styles) |style| {
+            const names = try style.customNames(allocator);
+            defer allocator.free(names);
+            for (names) |n| try addCustom(allocator, customs, n);
+        }
+    }
+
     fn addCustom(allocator: Allocator, customs: *std.ArrayListUnmanaged([]const u8), name: []const u8) Allocator.Error!void {
         for (customs.items) |n| if (std.mem.eql(u8, n, name)) return;
         try customs.append(allocator, name);
@@ -714,6 +751,9 @@ const Run = struct {
     fn property(self: *Run, p: PropertyRef) Allocator.Error!void {
         const allocator = self.allocator;
         const after_style = self.event.after;
+        if (builtin.mode == .debug) if (registry_mod.of(self.element.ctx)) |registry| {
+            registry.properties_asked += 1;
+        };
         if (p == .longhand and css.interpolation.animationType(p.longhand) == .not_animatable) return;
         // A property an animation in effect on the element drives starts and
         // cancels no transition (effect_stack.animatesProperty).

@@ -281,6 +281,22 @@ test "a line break that a text begins with ends the line of what stands before i
     }
 }
 
+test "a line break behind larger letters stands on their baseline, as high as its own" {
+    var f = try open();
+    defer f.deinit();
+    var style = blockOf(300);
+    style.white_space_collapse = .preserve;
+    const box = try f.tree.element(3, "div", style);
+    var large = spanOf(style);
+    large.font_size = 30;
+    const before = try f.tree.text(try f.tree.element(box, "b", large), "ab");
+    const behind = try f.tree.text(box, "\ncd");
+    try f.start();
+    // (Ahem: 24 px of the larger letters are over the baseline, and 8 of the others.)
+    const caret = (try of(&f, behind, 0)).caret;
+    try testing.expectEqual([3]f64{ 60, (try of(&f, before, 0)).caret.y + 16, 10 }, [3]f64{ caret.x, caret.y, caret.height });
+}
+
 test "a line break that comes behind spaces which collapse ends the line of what stands before it too" {
     var f = try open();
     defer f.deinit();
@@ -353,6 +369,27 @@ test "the space that a text begins with is there behind an image whose margin ta
     for ([_]f64{ 30, 40, 50, 60 }, 0..) |x, letter| try testing.expectEqual(x, (try of(&f, behind, letter)).caret.x);
 }
 
+test "the space that a text begins with is there behind an image that stands above all of its letters, by a margin below it or at the top of a high line (GitHub #2094)" {
+    var f = try open();
+    defer f.deinit();
+    const style = blockOf(300);
+    const Case = struct { margin: f64 = 0, align_to: platform.LayoutVerticalAlign.Kind = .baseline, line: f64 = 0 };
+    for ([_]Case{ .{ .margin = 15 }, .{ .margin = 40 }, .{ .align_to = .top, .line = 80 }, .{ .align_to = .bottom, .line = 80 } }) |case| {
+        errdefer std.debug.print("{any}\n", .{case});
+        var own = style;
+        if (case.line != 0) own.line_height = .{ .kind = .length, .value = case.line };
+        const box = try f.tree.element(3, "div", own);
+        var shown = spanOf(style);
+        shown.margin[2] = LayoutLength.fixed(case.margin);
+        shown.vertical_align = .{ .kind = case.align_to };
+        const image = try f.tree.element(box, "img", shown);
+        f.tree.setNatural(image, .{ .has_width = true, .width = 40, .has_height = true, .height = 10 });
+        const behind = try f.tree.text(box, " cd");
+        if (f.layout.source == null) try f.start() else f.inserted(3, box);
+        for ([_]f64{ 40, 50, 60, 70 }, 0..) |x, letter| try testing.expectEqual(x, (try of(&f, behind, letter)).caret.x);
+    }
+}
+
 test "the lines of a control are in the order that they are read in: a part for all that goes the same way" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -371,6 +408,7 @@ test "the lines of a control are in the order that they are read in: a part for 
         var style = blockOf(300);
         style.direction = row[1];
         style.unicode_bidi = row[2];
+        // utf-8: a literal of the test
         const letters: f64 = @floatFromInt(try std.unicode.utf8CountCodepoints(row[0]));
         const lines = [_]page_text.Line{.{ .first = 0, .last = @intCast(row[0].len), .left = 0, .right = 10 * letters, .top = 0, .height = 10, .baseline = 8 }};
         const parts = try page_text.bothWays(.same(row[0]), &style, &lines, arena.allocator());

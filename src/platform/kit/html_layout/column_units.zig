@@ -13,8 +13,7 @@ const box_tree = @import("box_tree.zig");
 const block_mod = @import("block.zig");
 const columns = @import("columns.zig");
 const style_mod = @import("style.zig");
-const text_metrics = @import("text_metrics.zig");
-const text_trim = @import("text_trim.zig");
+const inline_layout = @import("inline.zig");
 
 const Allocator = std.mem.Allocator;
 const Index = box_tree.Index;
@@ -203,6 +202,10 @@ pub const Run = struct {
 /// itself (columns.LineBox.block).
 pub const Block = struct { box: Index, corner: Point, lines: []const columns.LineBox, units: []u32 };
 
+/// The header and the footer of a table that are said again in each column that its rows go on in (CSS Tables 3 6.2): the unit of each, how high it is with the spacing between it and the rows, and
+/// the first and the last unit of the rows.
+pub const Repeated = struct { head: ?u32 = null, foot: ?u32 = null, above: f64 = 0, below: f64 = 0, first: u32, last: u32 };
+
 /// Where a column of a flow ends.
 pub const Break = struct {
     /// The unit that the next one begins with, or goes on in.
@@ -275,13 +278,16 @@ pub const List = struct {
     inner_units: std.ArrayList(u32) = .empty,
     /// The units that say where a positioned box was met.
     mets: std.ArrayList(u32) = .empty,
-    /// A box with a border or a padding above or below has that in each of its columns (LayoutStyle.frames_each_piece; `frames`).
+    /// A box with a border or a padding above or below has that in each of its columns (LayoutStyle.frames_each_piece; `frames`), or a table has its header there (`repeats`).
     has_frames: bool = false,
-    /// The lines of the container, or of a box in it that is a box of its own in each column, are trimmed (`text-box-trim`, CSS Inline 3 6): the first one in each column and the last one there
-    /// (`trimmed`).
-    has_trims: bool = false,
-    /// The tables whose header or footer is said again on each sheet of paper that they are on, a table before those in it.
-    repeats: std.ArrayList(Repeat) = .empty,
+    /// The tables with a header or a footer that may be said again, by the unit that begins each.
+    repeats: std.AutoArrayHashMapUnmanaged(u32, Repeated) = .empty,
+    /// How much less high each line is that a column begins with, and that it ends with, in a container that trims them (CSS Inline 3 6.2: `text-box-trim` is
+    /// "on each column of a multi-column container"); and the most that one is.
+    trimmed: std.AutoArrayHashMapUnmanaged(u32, [2]f64) = .empty,
+    most_trimmed: f64 = 0,
+    /// The tables whose header or footer is said again on each sheet of paper that they are on, a table before those in it (`repeats` is of columns, where what is seen of a table's own borders is less).
+    paper_repeats: std.ArrayList(Repeat) = .empty,
 
     /// The unit that the table begins with; its header, the last unit of that, and how far below the top of the header the next rows begin; its footer, the first unit of that, and how far below
     /// the end of the rows it ends.
@@ -298,8 +304,6 @@ pub const List = struct {
     /// What is in `container`. The first flow is that of its contents.
     pub fn of(tree: *Tree, scratch: Allocator, container: Index, is_inner: bool) Allocator.Error!List {
         var self: List = .{ .tree = tree, .scratch = scratch, .container = container, .is_inner = is_inner, .is_paper = if (tree.sheets) |sheets| sheets.container == container else false };
-        const text_box = &tree.get(container).style.text_box;
-        self.has_trims = text_box.trims_start or text_box.trims_end;
         try self.flows.append(scratch, .{ .what = .contents, .box = container, .corner = .{}, .top = 0 });
         try self.fill(0);
         return self;
@@ -362,27 +366,44 @@ pub const List = struct {
         return out;
     }
 
-    /// How much of line `i` is above the top of a column that it begins, and below the end of one that it ends.
-    pub noinline fn trimmed(self: *const List, i: u32) [2]f64 {
-        const unit = &self.units.items[i];
-        const tree = self.tree;
-        const own = &tree.get(self.container).style.text_box;
-        var sides: [2]bool = .{ own.trims_start, own.trims_end };
-        var at = unit.parent;
-        while (at != no_unit) : (at = self.units.items[at].parent) {
-            const style = tree.get(self.units.items[at].box).style;
-            if (!style.frames_each_piece) continue;
-            sides = .{ sides[0] or style.text_box.trims_start, sides[1] or style.text_box.trims_end };
+    /// The table that begins with unit `begin` has a header or a footer to say again in each column: a group of rows that says `break-inside: avoid`, as it does on paper in each browser's own sheet.
+    /// CSS Tables 3 6.2 asks for it there alone, and says nothing of columns. (Chrome 160 and Safari 27.3 have it in both; Firefox 162 on paper.)
+    noinline fn repeats_(self: *List, begin: u32) Allocator.Error!void {
+        const units = self.units.items;
+        const table = self.tree.get(units[begin].box);
+        if (table.style.avoids_break) return;
+        var own: Repeated = .{ .first = no_unit, .last = 0 };
+        var ends: f64 = 0;
+        var k = begin + 1;
+        while (k < units.len) : (k += 1) {
+            const unit = &units[k];
+            if (unit.kind != .begin and unit.kind != .solid) continue;
+            const box = self.tree.get(unit.box);
+            const last = if (unit.kind == .begin) unit.link else k;
+            defer k = last;
+            if (box.part() != .row_group and box.part() != .row) continue;
+            const group = box.style.display.internal;
+            if (own.first == no_unit and own.head == null and group == .table_header_group and box.style.avoids_break) {
+                own.head = k;
+                own.above = unit.top;
+                continue;
+            }
+            // (Behind it there is nothing of the table but its captions.)
+            if (own.first != no_unit and group == .table_footer_group and box.style.avoids_break) {
+                own.foot = k;
+                own.below = units[last].bottom - ends;
+                break;
+            }
+            if (own.first == no_unit) {
+                own.first = k;
+                own.above = if (own.head != null) unit.top - own.above else 0;
+            }
+            own.last = last;
+            ends = units[last].bottom;
         }
-        if (!sides[0] and !sides[1]) return .{ 0, 0 };
-        const lines: []const columns.LineBox = tree.line_boxes.get(unit.box) orelse return .{ 0, 0 };
-        const line = &lines[unit.count];
-        if (line.block != box_tree.none or std.math.isNan(line.baseline)) return .{ 0, 0 };
-        const style = tree.get(unit.box).style;
-        const over_is_last = tree.has_turned and tree.spaceOf(unit.box).overIsLast();
-        const below = line.bottom - line.top - line.baseline;
-        const cuts = text_trim.cutsOf(style, text_metrics.Font.of(style), if (over_is_last) below else line.baseline, if (over_is_last) line.baseline else below, over_is_last);
-        return .{ if (sides[0]) cuts[0] else 0, if (sides[1]) cuts[1] else 0 };
+        if (own.first == no_unit or own.head == null and own.foot == null) return;
+        try self.repeats.put(self.scratch, begin, own);
+        self.has_frames = true;
     }
 
     /// The flow that unit `i` is in. (Their units are one after the other as they are.)
@@ -407,14 +428,14 @@ pub const List = struct {
     }
 
     fn taken(self: *const List, i: u32, comptime which: enum { above, below }) f64 {
-        if (self.repeats.items.len == 0) return 0;
+        if (self.paper_repeats.items.len == 0) return 0;
         const units = self.units.items;
         var out: f64 = 0;
         // (What is in a cell is a flow of its own, whose units are behind all of these: what is asked is which rows it is in.)
         var inside = i;
         var at = if (i < units.len) units[i].parent else no_unit;
         while (at != no_unit) {
-            for (self.repeats.items) |*one| {
+            for (self.paper_repeats.items) |*one| {
                 if (one.table == at) switch (which) {
                     .above => if (inside > one.last) {
                         out += one.above;
@@ -514,10 +535,8 @@ pub const List = struct {
         // break (CSS Fragmentation 3 4.1), but behind a height that may be parted.
         const end = try self.append(.{ .kind = .end, .fills = rests, .appeal = .last_resort, .avoid = in_it, .box = index, .parent = begin, .link = begin, .top = ends - below, .bottom = ends });
         self.units.items[begin].link = end;
-        if (box.style.frames_each_piece) {
-            if (above != 0 or below != 0) self.has_frames = true;
-            if (box.style.text_box.trims_start or box.style.text_box.trims_end) self.has_trims = true;
-        }
+        if (what == .table and !self.is_paper) try self.repeats_(begin);
+        if (box.style.frames_each_piece and (above != 0 or below != 0)) self.has_frames = true;
     }
 
     /// How far down the floats go that are in box `index`, whose corner is at `corner`, and that are of a formatting context around it: they may stick out of
@@ -832,6 +851,25 @@ pub const List = struct {
         return .{ .appeal = if (after != .always and before != .always and (after == .avoid or before == .avoid)) .avoided else .perfect, .forced = after == .always or before == .always };
     }
 
+    /// What the container trims of the lines of block container `index`, in each of its columns. "If multiple ancestors specify trimming on the same line box,
+    /// the metric used is that of the innermost block container that requests trimming on that side" (CSS Inline 3 6.2): and that one trims its own first and
+    /// last line alone, for it is parted by the columns, but where it is a box of its own in each (`box-decoration-break: clone`). Nothing does through a flex or a grid
+    /// container, or a table.
+    fn trimsAround(self: *const List, index: Index) box_tree.Trims {
+        const tree = self.tree;
+        const container = tree.get(self.container).style;
+        var start: ?bool = null;
+        var end: ?bool = null;
+        var at = index;
+        while (at != self.container) : (at = tree.get(at).parent) {
+            const around = tree.get(at);
+            if (around.isItemContainer() or around.part() != .none) return .{};
+            if (around.style.text_box_trim_start and start == null) start = around.style.frames_each_piece;
+            if (around.style.text_box_trim_end and end == null) end = around.style.frames_each_piece;
+        }
+        return .{ .start = start orelse container.text_box_trim_start, .end = end orelse container.text_box_trim_end };
+    }
+
     pub fn isAcross(self: *const List, index: Index) bool {
         const box = self.tree.get(index);
         return box.style.column_span and columns.spannedBy(self.tree, box) == self.container;
@@ -868,9 +906,7 @@ pub const List = struct {
     /// Table `index`, whose content box would have its corner at `corner` without captions: those above it, its own frame with the rows in it, and those
     /// below.
     ///
-    /// (A header is not said again in each column. "When rendering the document into a paged media, user agents must repeat header rows and footer rows":
-    /// CSS Tables 3 6.2. In columns no text asks for it. Chrome 160 does it there for a group that keeps together and
-    /// is no higher than a quarter of a column; Firefox 162 and Safari 27.3 do not.)
+    /// (Its header may be said again in each column: `repeats_`.)
     fn tableIn(self: *List, index: Index, corner: Point, parent: u32, avoid: u32) Allocator.Error!f64 {
         const tree = self.tree;
         const box = tree.get(index);
@@ -1023,7 +1059,8 @@ pub const List = struct {
         while (it.next()) |child| if (tree.get(child).inFlow()) try items.append(self.scratch, child);
         sorting.stable(Index, items.items, tree, struct {
             fn lessThan(in: *Tree, a: Index, b: Index) bool {
-                return in.get(a).style.order < in.get(b).style.order;
+                const one, const other = .{ in.get(a).style, in.get(b).style };
+                return if (in.get(in.get(a).parent).style.is_webkit_box) one.box_order < other.box_order else one.order < other.order;
             }
         }.lessThan);
         // Where a box is along the lines, and across them.
@@ -1080,16 +1117,16 @@ pub const List = struct {
         var above: ?*const Beside = null;
         const header = self.repeated(index, items, .first);
         const footer = self.repeated(index, items, .last);
-        const repeat = self.repeats.items.len;
-        if (header != null or footer != null) try self.repeats.append(self.scratch, .{ .table = parent });
+        const repeat = self.paper_repeats.items.len;
+        if (header != null or footer != null) try self.paper_repeats.append(self.scratch, .{ .table = parent });
         for (try self.rowsOf(index, items)) |*own| {
             const row = own.items;
             if (header) |its| if (above) |other| if (other.items[0] == its) {
-                const one = &self.repeats.items[repeat];
+                const one = &self.paper_repeats.items[repeat];
                 one.header, one.last, one.above = .{ its, @intCast(self.units.items.len - 1), own.y - other.y };
             };
             if (footer) |its| if (above) |other| if (row[0] == its) {
-                const one = &self.repeats.items[repeat];
+                const one = &self.paper_repeats.items[repeat];
                 one.footer, one.first, one.below = .{ its, @intCast(self.units.items.len), own.ends - other.ends };
             };
             // (The cells of a row are beside one another even if there is one of them: no column ends among its lines for what is below the row.)
@@ -1201,6 +1238,8 @@ pub const List = struct {
         // behind such a block stays with it where there is room for one.)
         const run = try self.scratch.alloc(u32, list.len);
         const of_run = self.runs.items.len;
+        const trims = self.trimsAround(index);
+        const edges = if (trims.any()) inline_layout.edgesOf(tree, index) else [2]f64{ 0, 0 };
         if (list.len != 0) try self.runs.append(self.scratch, .{ .units = &.{}, .orphans = style.orphans, .widows = style.widows });
         var counted: usize = 0;
         var empty: std.ArrayList(struct { unit: u32, above: usize }) = .empty;
@@ -1239,6 +1278,11 @@ pub const List = struct {
                 continue;
             }
             _ = try self.append(.{ .kind = .line, .appeal = if (is_below_float) .perfect else before.appeal, .forced = before.forced, .avoid = avoid, .box = index, .parent = parent, .link = @intCast(of_run), .count = @intCast(n), .top = corner.y + line.top, .bottom = corner.y + line.bottom, .above = if (is_below_float) .float else .other });
+            if (trims.any() and !std.math.isNan(line.baseline)) {
+                const own: [2]f64 = .{ if (trims.start) line.baseline - edges[0] else 0, if (trims.end) line.bottom - line.top - line.baseline - edges[1] else 0 };
+                try self.trimmed.put(self.scratch, units[n], own);
+                self.most_trimmed = @max(self.most_trimmed, own[0] + own[1]);
+            }
             // (One with nothing on it, before a block or where a float is behind a line break, is none that is to be kept with others.)
             if (line.bottom > line.top or list.len == 1) {
                 run[counted] = units[n];

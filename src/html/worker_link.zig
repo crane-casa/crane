@@ -25,6 +25,7 @@ const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 const engine = @import("engine");
+const platform = @import("platform");
 const TaskSink = runtime.TaskSink;
 const Region = @import("html_core").window.host_overrides.Region;
 const BlockingWait = @import("fetch").internal.BlockingWait;
@@ -142,7 +143,7 @@ pub const WorkerLink = struct {
     thread_lock: std.Io.Mutex = .init,
     /// The worker's thread, until someone joins it (`join`): its owner, at
     /// the worker's end, or the Browser's end.
-    thread: ?std.Thread = null,
+    thread: ?platform.Thread = null,
 
     /// `create` for a worker of `scope`'s Browser or Profile (null: a test's worker, with `allocator`).
     ///
@@ -183,7 +184,7 @@ pub const WorkerLink = struct {
     /// end, so it is at its last instructions.
     pub fn release(self: *WorkerLink) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
-        if (self.thread) |thread| thread.detach();
+        if (self.thread) |thread| platform.detachThread(thread);
         self.thread = null;
         invariant.assert(self.agent == null, @src());
         if (self.state.load(.acquire) != .ended) {
@@ -437,7 +438,7 @@ pub const WorkerLink = struct {
     }
 
     /// Record the thread the owner spawned for the worker.
-    pub fn setThread(self: *WorkerLink, thread: std.Thread) void {
+    pub fn setThread(self: *WorkerLink, thread: platform.Thread) void {
         std.Io.Threaded.mutexLockUncancelable(&self.thread_lock);
         defer std.Io.Threaded.mutexUnlock(&self.thread_lock);
         invariant.assert(self.thread == null, @src());
@@ -455,7 +456,12 @@ pub const WorkerLink = struct {
             self.thread = null;
             break :blk taken;
         };
-        if (thread) |t| t.join();
+        if (thread) |t| platform.joinThread(t);
+    }
+
+    /// Whether the worker's thread has come to its end (`markEnded`).
+    pub fn hasEnded(self: *const WorkerLink) bool {
+        return self.state.load(.acquire) == .ended;
     }
 
     /// Whether a thread is still waiting to be joined.

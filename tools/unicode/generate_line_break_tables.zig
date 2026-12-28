@@ -23,10 +23,10 @@ const Category = enum { Lu, Ll, Lt, Lm, Lo, Mn, Mc, Me, Nd, Nl, No, Pc, Pd, Ps, 
 /// The classes as the layout has them: `Class` of the file that is written.
 const Class = enum(u6) { start, object, ak, al, ap, as, b2, ba, bb, bk, cb, cj, cl, cm, cp, cr, dc, eb, em, ex, gl, h2, h3, hh, hl, hy, id, in, is, jl, jt, jv, lf, nl, ns, nu, op, pf, pi, pl, po, pr, qu, ri, sp, sy, vf, vi, wj, zw, zwj };
 const Loosens = enum(u2) { no, iteration, hyphen, centred };
-const Unit = packed struct(u11) { class: Class, east: bool, letter: bool, loosens: Loosens, _: u1 = 0 };
+const Unit = packed struct(u11) { class: Class, east: bool, letter: bool, loosens: Loosens, picture: bool = false };
 
 /// What the files say of a code point.
-const Raw = struct { line_break: LineBreak = .XX, width: Width = .N, category: Category = .Cn, pictographic: bool = false };
+const Raw = struct { line_break: LineBreak = .XX, width: Width = .N, category: Category = .Cn, pictographic: bool = false, presented: bool = false };
 
 fn unitOf(cp: u21, raw: Raw) Unit {
     const mark = raw.category == .Mn or raw.category == .Mc;
@@ -73,6 +73,7 @@ fn unitOf(cp: u21, raw: Raw) Unit {
             0x30FB, 0xFF1A, 0xFF1B, 0xFF65, 0x203C, 0x2047, 0x2048, 0x2049, 0xFF01, 0xFF1F => .centred,
             else => if ((raw.line_break == .PO or raw.line_break == .PR) and (raw.width == .A or raw.width == .F or raw.width == .W)) .centred else .no,
         },
+        .picture = raw.presented,
     };
 }
 
@@ -112,6 +113,8 @@ fn read(raws: []Raw, texts: [inputs.len][]const u8) !void {
                 2 => raw.category = std.meta.stringToEnum(Category, entry.value) orelse return error.UnknownCategory,
                 else => if (std.mem.eql(u8, entry.value, "Extended_Pictographic")) {
                     raw.pictographic = true;
+                } else if (std.mem.eql(u8, entry.value, "Emoji_Presentation")) {
+                    raw.presented = true;
                 },
             };
         }
@@ -166,7 +169,8 @@ const runtime_source =
     \\    /// CSS Text 3 5.1: one of the letters of a word, for `word-break`.
     \\    letter: bool = false,
     \\    loosens: Loosens = .no,
-    \\    _: u1 = 0,
+    \\    /// An emoji that is a picture in colours where nothing says otherwise (UTS #51, Emoji_Presentation).
+    \\    picture: bool = false,
     \\};
     \\
     \\const Range = packed struct(u32) { start: u21, unit: Unit };
@@ -286,6 +290,7 @@ test "a character of two classes is told by its category, and by what CSS says o
         .{ '%', .{ .line_break = .PO, .width = .Na, .category = .Po }, .{ .class = .po, .east = false, .letter = false, .loosens = .no } },
         .{ 0x1FAFF, .{ .line_break = .ID, .width = .W, .pictographic = true }, .{ .class = .eb, .east = true, .letter = true, .loosens = .no } },
         .{ 0x1F8FF, .{ .pictographic = true }, .{ .class = .pl, .east = false, .letter = true, .loosens = .no } },
+        .{ 0x1F600, .{ .line_break = .ID, .width = .W, .category = .So, .pictographic = true, .presented = true }, .{ .class = .id, .east = true, .letter = true, .loosens = .no, .picture = true } },
     }) |case| try std.testing.expectEqual(case[2], unitOf(case[0], case[1]));
 }
 

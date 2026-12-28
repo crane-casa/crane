@@ -276,6 +276,8 @@ pub const Moves = struct {
     pieces: []const InPieces = &.{},
     /// Where each line begins of a block container whose lines are in several columns, from its content box (page_text.zig).
     lines: []const Lines = &.{},
+    /// `Tree.repeats`.
+    repeats: []const Repeated = &.{},
     /// `Tree.content_ends` of the boxes in pieces, and `Tree.line_areas`.
     ends: []const End = &.{},
     areas: []const Moved = &.{},
@@ -303,6 +305,7 @@ pub const Moves = struct {
     const Run = struct { box: Index, count: u32, from: Rect, to: Rect };
     const InPieces = struct { box: Index, own: Pieces };
     const Lines = struct { box: Index, places: []const Point };
+    const Repeated = struct { box: Index, by: []const Point };
     const End = struct { box: Index, end: box_tree.ContentEnd };
     const Dropped = struct { box: Index, shift: f64 };
     const Stood = struct { box: Index, rect: Rect };
@@ -320,6 +323,8 @@ pub const Moves = struct {
     fn do(self: *const Moves, tree: *Tree, general: Allocator) Allocator.Error!void {
         try tree.pieces.ensureUnusedCapacity(general, self.pieces.len);
         try tree.line_places.ensureUnusedCapacity(general, self.lines.len);
+        try tree.repeats.ensureUnusedCapacity(general, self.repeats.len);
+        for (self.repeats) |*one| tree.repeats.putAssumeCapacity(one.box, one.by);
         for (self.pieces) |*one| tree.pieces.putAssumeCapacity(one.box, one.own);
         for (self.lines) |*one| tree.line_places.putAssumeCapacity(one.box, one.places);
         self.place(tree);
@@ -1245,7 +1250,10 @@ pub const Filling = struct {
     fn balance(self: *Filling, row: u32, first: u32, last: u32, from: f64, room: f64, count: usize) Allocator.Error!f64 {
         const runner = &self.runner;
         const is_taken = self.used > 1 and self.used >= self.shape.count;
-        var height = @min(room, @max(runner.tallest, evenly(runner.filled.items, self.shape.count)));
+        // (Each column but one has a line less high than in the one, where they are trimmed.)
+        const columns_count: f64 = @floatFromInt(self.shape.count);
+        const trimmed = self.list.most_trimmed * (columns_count - 1) / columns_count;
+        var height = @min(room, @max(runner.tallest, evenly(runner.filled.items, self.shape.count) - trimmed));
         var tries: usize = 0;
         while (true) : (tries += 1) {
             _ = try self.fillRow(row, first, last, height, from, count);
@@ -1529,13 +1537,14 @@ const Moving = struct {
         for (all) |*one| {
             if (one.unit <= i) continue;
             if (one.unit > unit.link) break;
-            const piece = @min(remains, (if (self.endsAbove(i, one.unit)) one.stops else one.bottom - framesIn(runner, unit.parent, here.column)[1] - self.filling.list.footroom(i)) - here.y);
+            const more = runner.repeated(i);
+            const piece = @min(remains, (if (self.endsAbove(i, one.unit)) one.stops else one.bottom - more[1] - framesIn(runner, unit.parent, here.column)[1] - self.filling.list.footroom(i)) - here.y);
             remains -= @max(0, piece);
             if (box.style.frames_each_piece) remains += unit.size() + units[unit.link].size();
             try rects.append(self.scratch, self.pieceAt(here, unit.x, box.width, piece));
             try places.append(self.scratch, here);
             // (What the box is in may have a header above that on paper, and the box itself one in it.)
-            here = one.to.down(framesIn(runner, unit.parent, one.to.column)[0] + self.filling.list.headroom(i));
+            here = one.to.down(more[0] + framesIn(runner, unit.parent, one.to.column)[0] + self.filling.list.headroom(i));
         }
         try rects.append(self.scratch, self.pieceAt(here, unit.x, box.width, @min(remains, runner.ends[unit.link].y - here.y)));
         try places.append(self.scratch, here);
@@ -1545,8 +1554,41 @@ const Moving = struct {
             try rects.append(self.scratch, self.pieceAt(here, unit.x, box.width, 0));
             try places.append(self.scratch, here);
         }
-        for (self.filling.list.repeats.items) |*one| if (one.table == i) try self.repeatRows(all, one);
+        for (self.filling.list.paper_repeats.items) |*one| if (one.table == i) try self.repeatRows(all, one);
         try self.keepPieces(unit.box, rects.items, places.items, .{ .x = unit.x, .y = unit.top });
+    }
+
+    /// Where the headers and the footers are that are said again in each column (`List.repeats`): from where each is itself.
+    fn repeats(self: *Moving, out: *std.ArrayList(Moves.Repeated), general: Allocator) Allocator.Error!void {
+        const runner = &self.filling.runner;
+        const list = &self.filling.list;
+        const units = list.units.items;
+        for (list.repeats.keys(), list.repeats.values()) |table, *own| {
+            var seen: std.AutoArrayHashMapUnmanaged([2]u32, void) = .empty;
+            // A break in one of its rows, or between two of them: the column behind it has the header, and that before it the footer.
+            for (list.flows.items) |*own_flow| for (own_flow.breaks.items) |*one| {
+                var child = one.unit;
+                var at = units[child].parent;
+                while (at != column_units.no_unit and at != table) : (at = units[at].parent) child = at;
+                if (at == column_units.no_unit or child < own.first or child > own.last) continue;
+                try seen.put(self.scratch, .{ one.to.row, one.to.column }, {});
+            };
+            for ([_]?u32{ own.head, own.foot }, 0..) |which, side| {
+                const unit = which orelse continue;
+                if (seen.count() == 0 or !runner.isRepeated(table, unit)) continue;
+                const from = runner.places[unit];
+                const by = try general.alloc(Point, seen.count());
+                for (by, seen.keys()) |*to, key| {
+                    var place: Place = .{ .row = key[0], .column = key[1] };
+                    if (side == 1) place.column -= 1;
+                    const more = runner.repeated(table);
+                    const around_ = breaks.Runner.framesIn(runner, table, place.column);
+                    place.y = if (side == 0) more[0] + around_[0] else runner.heightAt(place) - more[1] - around_[1] - own.below;
+                    to.* = .{ .x = self.leftOf(place) - self.filling.leftOf(from), .y = self.filling.absolute(place) - self.filling.absolute(from) };
+                }
+                try out.append(self.scratch, .{ .box = units[unit].box, .by = by });
+            }
+        }
     }
 
     /// The header of a table is on each sheet that begins with some of what is behind it in the table, and its footer on each that ends with some of what is before it, right below that.
@@ -2016,7 +2058,7 @@ const Moving = struct {
     }
 
     /// All of it: each box as far as what it is in does not take it there. In memory of `general`, an arena.
-    fn moves(self: *const Moving, general: Allocator) Allocator.Error!Moves {
+    fn moves(self: *Moving, general: Allocator) Allocator.Error!Moves {
         const tree = self.tree;
         const scratch = self.scratch;
         var boxes: std.ArrayList(Moves.Moved) = .empty;
@@ -2078,6 +2120,8 @@ const Moving = struct {
                 try areas.append(scratch, .{ .box = run.box, .by = .{ .from = .{ .x = area.x, .y = area.y }, .to = .{ .x = area.x + x, .y = area.y + y } } });
             };
         }
+        var again: std.ArrayList(Moves.Repeated) = .empty;
+        if (self.filling.list.repeats.count() != 0) try self.repeats(&again, general);
         const lines_out = try general.alloc(Moves.Lines, self.lined.items.len);
         for (lines_out, self.lined.items) |*out, *one| {
             const from = self.ofBlock(one.block.box);
@@ -2093,6 +2137,7 @@ const Moving = struct {
             .fragments = fragments,
             .pieces = try general.dupe(Moves.InPieces, pieces.items),
             .lines = lines_out,
+            .repeats = try general.dupe(Moves.Repeated, again.items),
             .ends = try general.dupe(Moves.End, ends.items),
             .areas = try general.dupe(Moves.Moved, areas.items),
             .shifts = try general.dupe(Moves.Dropped, shifts.items),
@@ -2299,5 +2344,6 @@ pub noinline fn measure(tree: *Tree) void {
 pub fn gather(tree: *Tree) void {
     tree.pieces.clearRetainingCapacity();
     tree.line_places.clearRetainingCapacity();
+    tree.repeats.clearRetainingCapacity();
     undoAfter(tree, 0);
 }

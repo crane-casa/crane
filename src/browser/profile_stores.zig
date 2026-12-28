@@ -28,6 +28,7 @@ const cookiestore = @import("cookiestore");
 const fetch = @import("fetch");
 const service_worker = @import("service_worker");
 const build_options = @import("build_options");
+const platform_state = @import("html").platform_state;
 const log = std.log.scoped(.profile_stores);
 const EventLoop = @import("event_loop.zig").EventLoop;
 
@@ -106,6 +107,7 @@ pub fn attachWith(scope: *runtime.BrowserScope, browser: *platform.BrowserPlatfo
     // transactions' commits and its deletions are written on the sequence,
     // and a transaction completes once its commit is written.
     databases.attachSequence(sequence);
+    LogsJob.post(scope.allocator, browser, sequence);
     // localStorage (D6 step 2): read per area on first use, committed in
     // batches (storage/profile.zig).
     try user_agent_storage.attachProfile(browser, timer, sequence);
@@ -125,6 +127,33 @@ pub fn attachWith(scope: *runtime.BrowserScope, browser: *platform.BrowserPlatfo
     // them (service_worker/cache/store.zig).
     try caches.attachProfile(browser, sequence);
 }
+
+/// The profile's stores may have logs of commits that are large already, of a
+/// Browser that was ended by force or of a version of Crane that never
+/// emptied one (GitHub #1902): the storage sequence's first job.
+const LogsJob = struct {
+    job: storage.sequence.Job = .{ .run = run, .drop = drop },
+    allocator: std.mem.Allocator,
+    /// BORROWED: the platform state ends once the sequence has stopped.
+    browser: *platform.BrowserPlatform,
+
+    fn post(allocator: std.mem.Allocator, browser: *platform.BrowserPlatform, sequence: *storage.StorageSequence) void {
+        const self = allocator.create(LogsJob) catch return;
+        self.* = .{ .allocator = allocator, .browser = browser };
+        sequence.post(&self.job);
+    }
+
+    fn run(job: *storage.sequence.Job) void {
+        const self: *LogsJob = @fieldParentPtr("job", job);
+        _ = platform.compactStore(self.browser, null, .wait);
+        drop(job);
+    }
+
+    fn drop(job: *storage.sequence.Job) void {
+        const self: *LogsJob = @fieldParentPtr("job", job);
+        self.allocator.destroy(self);
+    }
+};
 
 /// The HTTP cache's disk level under `profile_dir` (D6 step 5), capped from
 /// the profile volume's free space (Chromium's PreferredCacheSize), its
@@ -163,7 +192,13 @@ pub fn flush(scope: *runtime.BrowserScope) void {
     if (scope.existing(fetch.network.NetworkContext)) |network| {
         if (network.http_cache) |cache| cache.flushProfile();
     }
-    if (scope.existing(storage.StorageSequence)) |sequence| sequence.stop();
+    const sequence = scope.existing(storage.StorageSequence) orelse return;
+    sequence.stop();
+    // Nobody reads or writes them any more: a log that is large stays so
+    // until the next start otherwise (GitHub #1902).
+    if (scope.existing(platform_state.PlatformState)) |state| if (state.browser) |browser| {
+        _ = platform.compactStore(browser, null, .wait);
+    };
 }
 
 /// The Browser's event loop's timers as storage's commit timer: an owned

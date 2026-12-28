@@ -10,9 +10,10 @@ const Rgba = css.style_values.RgbaColor;
 const ComputedStyle = css.computed_style.ComputedStyle;
 const Longhand = css.properties.Longhand;
 
+/// The alpha is one of 255 steps, as the three others are and as Chrome, Firefox and Safari keep a colour of `rgb()`: half of black over white is 127 for all of them.
 pub fn of(rgba: Rgba) dl.Color {
     var out: dl.Color = .hex(@as(u24, rgba.r) << 16 | @as(u24, rgba.g) << 8 | rgba.b);
-    out.alpha = std.math.clamp(rgba.a, 0, 1);
+    out.alpha = @round(std.math.clamp(rgba.a, 0, 1) * 255) / 255;
     return out;
 }
 

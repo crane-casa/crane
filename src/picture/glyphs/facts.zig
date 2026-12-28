@@ -20,18 +20,22 @@ pub const Facts = struct {
     units_per_em: u16,
     hmtx: []const u8,
     metrics: u16,
+    /// Its letters are in colours: an emoji's as a picture, and none for a text.
+    has_colours: bool = false,
 
     pub const Written = packed struct(u4) { japan: bool = false, china: bool = false, korea: bool = false, taiwan: bool = false };
 
-    /// Those of font `which` of the file `data`; null where nobody could draw its letters: it is damaged, or they are pictures, or in a table that is Apple's own (`hvgl`).
+    /// Those of font `which` of the file `data`; null where nobody could draw its letters: it is damaged, or they are drawings (`SVG `), or in a table that is Apple's own (`hvgl`).
     pub fn of(data: []const u8, which: u32) ?Facts {
         return read(data, which) catch null;
     }
 
     fn read(data: []const u8, which: u32) bytes.Error!?Facts {
         const face = try files.faceOf(data, which);
-        for ([_]*const [4]u8{ "sbix", "CBDT", "COLR", "SVG " }) |tag| if (files.tableOf(data, face, tag)) |_| return null else |_| {};
-        if (files.tableOf(data, face, "glyf")) |_| {} else |_| if (files.tableOf(data, face, "CFF ")) |_| {} else |_| if (files.tableOf(data, face, "CFF2")) |_| {} else |_| return null;
+        const has_colours = for (files.Font.colour_tables) |tag| {
+            if (files.tableOf(data, face, tag)) |_| break true else |_| {}
+        } else false;
+        if (has_colours) {} else if (files.tableOf(data, face, "SVG ")) |_| return null else |_| if (files.tableOf(data, face, "glyf")) |_| {} else |_| if (files.tableOf(data, face, "CFF ")) |_| {} else |_| if (files.tableOf(data, face, "CFF2")) |_| {} else |_| return null;
         const units = try bytes.u16At(try files.tableOf(data, face, "head"), 18);
         const hhea = try files.tableOf(data, face, "hhea");
         var self: Facts = .{
@@ -39,6 +43,7 @@ pub const Facts = struct {
             .units_per_em = if (units == 0) return null else units,
             .hmtx = try files.tableOf(data, face, "hmtx"),
             .metrics = try bytes.u16At(hhea, 34),
+            .has_colours = has_colours,
         };
         if (self.characters.data.len == 0 or self.metrics == 0) return null;
         if (files.tableOf(data, face, "post")) |post| {
@@ -128,8 +133,9 @@ test "what a font says of itself" {
     try testing.expectEqual(Facts.Written{ .japan = true, .korea = true }, said.written);
     for ([_][]const u8{ "Ab", "Ac" }) |name| try testing.expect(isNamed(larger, 0, name));
     try testing.expect(!isNamed(larger, 0, "Ad"));
-    // One whose letters are pictures is none, and no length of a file is too short to be asked.
-    try testing.expectEqual(null, Facts.of(try made.with(arena, &.{.{ "sbix", "x" }}), 0));
+    // One whose letters are drawings is none, one of pictures says so, and no length of a file is too short to be asked.
+    try testing.expectEqual(null, Facts.of(try made.with(arena, &.{.{ "SVG ", "x" }}), 0));
+    try testing.expect(Facts.of(try made.with(arena, &.{.{ "sbix", "x" }}), 0).?.has_colours and !own.has_colours);
     for (0..larger.len) |len| if (Facts.of(larger[0..len], 0)) |some| {
         _ = some.advanceOf(some.characters.glyphOf('A'));
     };

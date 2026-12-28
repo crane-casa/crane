@@ -36,6 +36,8 @@ const font_advances = @import("font_advances.zig");
 const font_ink = @import("font_ink.zig");
 const font_kerning = @import("font_kerning.zig");
 const capitals = @import("capitals.zig");
+const emoji = @import("emoji.zig");
+const line_break_classes = @import("line_break_classes.zig");
 const line_breaks = @import("line_breaks.zig");
 const machine_fonts = @import("machine_fonts.zig");
 const joining = @import("glyphs").joining;
@@ -323,9 +325,9 @@ pub const Font = struct {
 
     /// How high the central baseline is over where the letters stand: half-way between the two ideographic ones (CSS Inline 3 A.2) in a font that has them, and half-way up all of any other.
     pub noinline fn centre(self: Font) f64 {
-        if (self.face.ideographic) |under| {
-            const over = self.face.ideographic_over orelse under + units_per_em;
-            return exact((under + over) / 2 * self.size / units_per_em);
+        if (self.face.ideographic) |its_under| {
+            const its_over = self.face.ideographic_over orelse its_under + units_per_em;
+            return exact((its_under + its_over) / 2 * self.size / units_per_em);
         }
         return (exact(self.face.ascent * self.size / units_per_em) - exact(self.face.descent * self.size / units_per_em)) / 2;
     }
@@ -354,6 +356,37 @@ pub const Font = struct {
     /// exact: letters as high as their line stand at its top and not a hair beside it, in a font of 1000 units too, whose tenths no sum has.
     fn exact(length: f64) f64 {
         return rounded(length * 4096) / 4096;
+    }
+
+    /// How far over the baseline `edge` is (CSS Inline 3 5.1). No font that Crane reads says where an ideograph ends: "in CJK fonts the ascent and descent
+    /// typically match the ideographic-over and ideographic-under baselines, so can be used as a fallback" (A.2), and its ink a tenth of the two
+    /// together within them, as in Firefox. (Chrome 160 knows neither keyword, and Safari 27.3 takes the ink for the whole.)
+    pub fn over(self: Font, edge: platform.TextEdge) f64 {
+        const face = self.face;
+        return switch (edge) {
+            .text => self.ascent(),
+            .cap => self.capHeight() - self.middle(),
+            .ex => self.xHeight() - self.middle(),
+            .alphabetic => -self.middle(),
+            .ideographic => if (face.ideographic_over orelse if (face.ideographic) |under_| under_ + units_per_em else null) |own| own * self.size / units_per_em - self.middle() else self.ascent(),
+            .ideographic_ink => if (face.ideographic_ink_over) |own| own * self.size / units_per_em - self.middle() else self.ascent() - (self.ascent() + self.descent()) / 10,
+        };
+    }
+
+    /// The same of how far below it.
+    pub fn under(self: Font, edge: platform.TextEdge) f64 {
+        const face = self.face;
+        return switch (edge) {
+            .text, .cap, .ex => self.descent(),
+            .alphabetic => self.middle(),
+            .ideographic => if (face.ideographic) |own| self.middle() - own * self.size / units_per_em else self.descent(),
+            .ideographic_ink => if (face.ideographic_ink_under) |own| self.middle() - own * self.size / units_per_em else self.descent() - (self.ascent() + self.descent()) / 10,
+        };
+    }
+
+    /// How far above the baseline that is from which its ascent and its descent are: the middle of its letters on a line that goes by that.
+    fn middle(self: Font) f64 {
+        return if (self.central) self.centre() else 0;
     }
 
     /// The two in whole px, each by itself: as high as a line of the letters alone, without the gap that the font wants between two lines.
@@ -566,17 +599,42 @@ pub const Reading = struct {
     /// Which letters have an eighth of an em between them, and how many have here.
     autospace: Autospace = .{},
     gaps: u32 = 0,
+    /// The characters of an emoji that the text is in, behind the first of them, and what they came to so far.
+    emoji: emoji.Sequence = .{},
+    emoji_units: i32 = 0,
 
     pub inline fn add(self: *Reading, face: *const Face, cp: u21) void {
+        if (cp >= 0x200D and (self.emoji.count != 0 or emoji.mayGoOn(cp))) if (self.goesOn(face, cp)) return;
         const own = unitsOf(face, cp);
         // (What has no width of its own is no letter.)
         if (own == 0) return if (joining.isJoining(self.before)) self.parts(face, cp);
         self.units += @as(i64, own) + face.kerning.between(self.before, cp);
         if (self.autospace.any()) self.gaps += @intFromBool(self.autospace.isBetween(self.before, cp));
         // (None that may be joined: CSS Text 3 7.2.1, who "cannot expand text from a cursive script without breaking its cursive connections" applies no spacing "between any pair" of its letters. Chrome 160 and Firefox 162 the same; Safari 27 parts them.)
-        if (joining.isJoining(cp)) self.join(face, cp) else self.letters += 1;
+        // (Nor does one that is a part of the letter before it: a vowel of Khmer or Thai has the spacing behind it that is that letter's, 8.2.)
+        if (joining.isJoining(cp)) self.join(face, cp) else self.letters += @intFromBool(!isSpacingMark(cp));
         self.spaces += @intFromBool(cp == ' ' or cp == 0xA0);
         self.before = cp;
+    }
+
+    /// Whether `cp` is of the emoji that the last letter is, which is as wide as the one letter for all of them then.
+    noinline fn goesOn(self: *Reading, face: *const Face, cp: u21) bool {
+        // (Another letter came between.)
+        if (self.emoji.all[0] != self.before) self.emoji.count = 0;
+        if (self.emoji.count == 0) self.emoji_units = if (self.before == 0) 0 else unitsOf(face, self.before);
+        if (!self.emoji.takes(self.before, cp)) {
+            self.emoji.count = 0;
+            return false;
+        }
+        const units = unitsOfEmoji(face, self.emoji.slice()) orelse {
+            // (A selector and a joiner are nothing by themselves, nor is the frame around a digit.)
+            if (isZeroWidth(cp)) return true;
+            self.emoji.count = 0;
+            return false;
+        };
+        self.units += @as(i32, units) - self.emoji_units;
+        self.emoji_units = units;
+        return true;
     }
 
     /// `cp` is a letter of Arabic, which may be joined to the one before it.
@@ -730,6 +788,16 @@ pub fn lastLetter(text: []const u8) u21 {
     return 0;
 }
 
+/// Whether `cp` has room of its own and is a part of the letter before it for a reader all the same (UAX #29, SpacingMark): vowels and signs of the scripts of India and
+/// of those that come from them, among them the two that are letters where a line may end.
+pub inline fn isSpacingMark(cp: u21) bool {
+    if (cp < 0x903 or cp >= 0x1D000) return false;
+    return switch (cp) {
+        0x903...0x1CFF, 0xA800...0xABFF, 0x11000...0x11FFF => cp == 0xE33 or cp == 0xEB3 or (line_break_classes.of(cp).class == .cm and !isZeroWidth(cp)),
+        else => false,
+    };
+}
+
 /// The first letter of `text`, which has one, in bytes: what is one character for a reader (UAX #29's clusters), a code point with the marks that
 /// stand on it, a syllable of Korean letters, a flag, an emoji of several people. There is no place for a caret or a line break in it.
 pub fn letterLength(text: []const u8) usize {
@@ -741,7 +809,7 @@ pub fn letterLength(text: []const u8) usize {
         const cp = decoded(text, &next);
         const may_end = before.takes(.{ .strictness = .anywhere }, cp, text[next..]) and !isZeroWidth(cp);
         // (Thai's and Lao's sara am, a letter for a line's end and a part of the one before it for a reader: UAX #29, SpacingMark.)
-        if (may_end and cp != 0xE33 and cp != 0xEB3) break;
+        if (may_end and !isSpacingMark(cp)) break;
         at = next;
     }
     return at;
@@ -907,6 +975,13 @@ pub fn hasCharacter(face: *const Face, cp: u21) bool {
 noinline fn unitsPast(face: *const Face, cp: u21) u16 {
     if (face.base) |base| return Face.unitsShown(base, face.how, cp);
     if (face.page) |page| return page.unitsOf(cp);
+    // An emoji that is a picture where nothing says otherwise is one of the machine's, whether a font here has a letter for it or not ([ruling sel667-127]).
+    if (emoji.isPictureAlone(cp) and !face.square) if (machine_fonts.unitsOfPicture(cp)) |units| return units;
+    return unitsAsText(face, cp);
+}
+
+/// The same for one that is a letter of the text, an emoji too.
+fn unitsAsText(face: *const Face, cp: u21) u16 {
     // Ideographs and kana: no table has one, and each is an em wide.
     if (cp >= 0x2E80 and cp <= 0xA4CF) return 2048;
     if (face.square) return if (isZeroWidth(cp)) 0 else 2048;
@@ -919,6 +994,21 @@ noinline fn unitsPast(face: *const Face, cp: u21) u16 {
     if (is_wide) return 2048;
     // Anything else: the face's lowercase 'n', a typical letter.
     return face.advances['n' - 0x20];
+}
+
+/// How wide the one letter is that a text in `face` has for the characters `all` of an emoji (emoji.zig); null where they are not one there.
+noinline fn unitsOfEmoji(face: *const Face, all: []const u21) ?u16 {
+    if (face.base) |base| return if (face.how == .upright) 2048 else unitsOfEmoji(base, all);
+    if (face.page) |page| {
+        // (APPROXIMATION: that a page's own font which has each of them has a letter for all, as wide as that for the first.)
+        return switch (page.ofEmoji(all)) {
+            .alone => null,
+            .page => |own| PageFonts.unitsIn(own, all[0]),
+            .none => unitsOfEmoji(page.ending(), all),
+        };
+    }
+    if (face.square) return null;
+    return if (emoji.isInColours(all)) machine_fonts.unitsOfEmoji(all) else unitsAsText(face, all[0]);
 }
 
 /// Combining marks advance nothing: they stand over the letter before them. (Those of Latin, Greek and Cyrillic, Hebrew, Arabic, Thai and Hindi;
@@ -1605,6 +1695,8 @@ test "a run's width sums its advances, then letter- and word-spacing" {
     try testing.expectEqual(@as(f64, 1139 + 569 + 1139), font.width("a a"));
     const spaced: Font = .{ .face = &liberation_sans, .size = 2048, .letter_spacing = 1, .word_spacing = 10 };
     try testing.expectEqual(@as(f64, 1139 + 569 + 1139 + 3 + 10), spaced.width("a a"));
+    // A vowel that has room of its own, in Thai and in Khmer, is a part of its letter: one spacing behind the two.
+    for ([_][]const u8{ "\u{E19}\u{E33}", "\u{179F}\u{17B6}" }) |syllable| try testing.expectEqual(font.width(syllable) + 1, spaced.width(syllable));
     // CJK is 1 em; a combining mark advances nothing.
     try testing.expectEqual(@as(f64, 2048), font.width("\u{4E2D}"));
     try testing.expectEqual(@as(f64, 1139), font.width("a\u{0301}"));

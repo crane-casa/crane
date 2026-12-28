@@ -11,9 +11,12 @@
 const std = @import("std");
 const box_tree = @import("box_tree.zig");
 const grid = @import("grid.zig");
+const Turn = @import("turn.zig").Turn;
 
 const Allocator = std.mem.Allocator;
 const Box = box_tree.Box;
+const Index = box_tree.Index;
+const Tree = box_tree.Tree;
 
 /// What an item of the subgrid takes, with the edges of the subgrid that are beside it: from which of its tracks to which.
 pub const Told = struct {
@@ -71,9 +74,53 @@ pub const Kept = struct {
     }
 };
 
-/// Whether `box` has the tracks of the grid that it is an item of on page side `s`: 9, "if there is no parent grid ... the used value is the initial value, none, and the grid container is not a subgrid".
-pub fn isOn(tree: *const box_tree.Tree, box: *const Box, s: usize) bool {
-    if (!says(box, s) or box.parent == box_tree.none or box.out_of_flow.isApart()) return false;
+/// The box that has the items and the tracks of item `index` of a grid, and how it lies there: itself, or the turned one in it, whose rows may be along the columns of the grid around
+/// (turn.zig). What a grid and a subgrid tell each other is kept with it (`Tree.subgrids`), by its own sides.
+pub const Inside = struct {
+    box: Index,
+    turn: Turn = .{},
+
+    pub fn of(tree: *const Tree, index: Index) Inside {
+        const own = tree.turnedIn(index);
+        return if (own == box_tree.none) .{ .box = index } else .{ .box = own, .turn = tree.turnOf(own) };
+    }
+
+    /// Which side of its own is along side `s` of the grid around, and the other way round.
+    pub fn side(self: Inside, s: usize) usize {
+        return if (self.turn.crosses) s ^ 1 else s;
+    }
+
+    /// Whether what comes first in it on that side is the last on side `s` of the grid around, where both go from the top left.
+    pub fn reverses(self: Inside, s: usize) bool {
+        return if (s == 0) self.turn.from_right else self.turn.from_below;
+    }
+
+    /// What the grid around has told of its side `s`.
+    pub fn handed(self: Inside, tree: *Tree, s: usize) ?*Handed {
+        const kept = tree.subgrids.getPtr(self.box) orelse return null;
+        return &kept.sides[self.side(s)];
+    }
+};
+
+/// Of grid container `index`: the item that it is of the grid around, which is the box around it where it is a turned one.
+pub fn itemOf(tree: *const Tree, index: Index) Index {
+    const box = tree.get(index);
+    return if (box.html_role == .turned) box.parent else index;
+}
+
+/// Whether grid container `index` has on its own side `s` the tracks of the grid around.
+pub fn isItself(tree: *const Tree, index: Index, s: usize) bool {
+    if (!says(tree.get(index), s)) return false;
+    const item = itemOf(tree, index);
+    return isOn(tree, item, Inside.of(tree, item).side(s));
+}
+
+/// Whether item `index` has the tracks of the grid that it is an item of on side `s` of that: 9, "if there is no parent grid ... the used value is the initial value, none, and the grid container is
+/// not a subgrid".
+pub fn isOn(tree: *const Tree, index: Index, s: usize) bool {
+    const box = tree.get(index);
+    const own: Inside = .of(tree, index);
+    if (!says(tree.get(own.box), own.side(s)) or box.parent == box_tree.none or box.out_of_flow.isApart()) return false;
     // ("... or if the grid container is otherwise forced to establish an independent formatting context (for example, due to layout containment)".)
     const around = tree.get(box.parent);
     if (!around.isGridContainer() or box.style.layout_containment) return false;
@@ -82,7 +129,7 @@ pub fn isOn(tree: *const box_tree.Tree, box: *const Box, s: usize) bool {
     return lanes == .none or (s == 0) == (lanes == .columns);
 }
 
-/// Whether its style says `subgrid` there.
+/// Whether its style says `subgrid` on its own side `s`.
 pub fn says(box: *const Box, s: usize) bool {
     const own = box.style.grid orelse return false;
     if (!box.isGridContainer()) return false;

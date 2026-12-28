@@ -96,6 +96,10 @@ export fn crane_SandboxAllocator_stats(state: *const State, out: *sandbox_alloca
 /// False when V8 has not started or runs without Crane's allocator.
 pub extern fn v8_test_SandboxAllocator_Stats(out: *sandbox_allocator.Stats) bool;
 
+/// tests/v8: the same of the range that is for what V8 needs for itself, and
+/// not for buffers (v8_wrapper.cpp CraneInSandboxAllocator).
+pub extern fn v8_test_SandboxAllocator_OwnStats(out: *sandbox_allocator.Stats) bool;
+
 /// tests/v8: give back every emptied chunk the process's in-sandbox
 /// allocator keeps, under its lock.
 pub extern fn v8_test_SandboxAllocator_ReleaseRetained() void;

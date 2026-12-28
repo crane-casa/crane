@@ -932,8 +932,8 @@ pub inline fn currentThreadToken() usize {
 /// platform did not start: the process's main thread (a root sets
 /// `std_options.signal_stack_size = null` - std's own is a 256 KB
 /// thread-local that every thread touching a thread-local pays for - and
-/// calls this first in `main`), a host's own threads, and Crane's worker and
-/// IndexedDB threads until they move to `spawnThread`. A thread nobody
+/// calls this first in `main`), a host's own threads, and Crane's IndexedDB
+/// threads until they move to `spawnThread`. A thread nobody
 /// attached - the JavaScript engine's own worker threads - has none, as it
 /// never had: a stack overflow there ends the process without a report.
 pub inline fn attachSignalStack() SignalStack {
@@ -1211,6 +1211,18 @@ pub inline fn closeCursor(cursor: *StoreCursor) void {
     return impl.closeCursor(cursor);
 }
 
+/// Whether `compactStore` waits for the transactions that read: no, or for as long as a commit may take.
+pub const StoreReaders = enum(u8) { now, wait };
+
+/// Give back the room that a store has taken on the disk to write what it has, and needs no more. The commits do so by themselves; but none
+/// can while a transaction reads that began before it, and what an earlier Browser left is there until somebody asks. True when `store`
+/// takes no more than it should (any more), and for one in memory; false when a transaction that reads needs it still: then ask again when
+/// it is over. Null: every store of the Browser's profile, those that it has not opened too, which may take as long as they are large.
+/// Nothing that was committed is lost, whenever the process ends. Any thread that may write to the store.
+pub inline fn compactStore(browser: *BrowserPlatform, store: ?*Store, readers: StoreReaders) bool {
+    return impl.compactStore(browser, store, readers);
+}
+
 /// Bytes the store uses, for Storage 6. Any thread.
 pub inline fn storeSize(store: *Store) StoreError!u64 {
     return impl.storeSize(store);
@@ -1417,10 +1429,11 @@ pub const WebSocketNetworkOptions = extern struct {
     /// parsed once for the Browser. BORROWED until releaseWebSocket. Null:
     /// the CA bundle above, or the system's, as curl's CA file.
     trust_store: ?*anyopaque = null,
-    /// Whether the handshake may go out on a connection to `address`, at
-    /// `port`: asked once there is one, before a byte of it (Local Network
-    /// Access 3.3). Not asked of a connection to a proxy, whose address is no
-    /// server's. Null: every one may. The context is BORROWED until
+    /// Whether the handshake may go to `address`, at `port` (Local Network
+    /// Access 3.3): asked of each address of the server's before there is a
+    /// connection to it, and of the one that there is before a byte goes out.
+    /// Where it may not, the next address is tried. Not asked of a
+    /// proxy's address, which is no server's. Null: every one may. The context is BORROWED until
     /// releaseWebSocket; the answer comes on the caller's thread.
     may_reach: ?*const fn (context: ?*anyopaque, address: Bytes, port: u16) callconv(.c) bool = null,
     may_reach_context: ?*anyopaque = null,
@@ -1625,12 +1638,23 @@ pub const TrustAnchorSink = extern struct {
 /// store beside its root store, whose distrust wins
 /// (net/cert/internal/system_trust_store.cc; bssl TrustStoreCollection).
 /// Any thread; may block on the OS (macOS reads its trust settings domains
-/// through Security.framework; Linux reads a bundle file). Where the
-/// capability is unsupported (iOS; -Dplatform-without=system_trust_store)
+/// through Security.framework; Linux reads a bundle file): what of them takes
+/// long, `readTrustAnchorsAhead` reads before. Where the capability is unsupported (iOS; -Dplatform-without=system_trust_store)
 /// nothing is handed: a Browser's connections trust its extra anchors alone.
 pub inline fn systemTrustAnchors(allocator: std.mem.Allocator, browser: ?*BrowserPlatform, sink: TrustAnchorSink) void {
     if (comptime capabilities.system_trust_store == .unsupported) return;
     return impl.systemTrustAnchors(allocator, browser, sink);
+}
+
+/// Read ahead what takes long to read of the trust store, on a thread of its
+/// own: `systemTrustAnchors` then finds it, or waits for what is left of it.
+/// For a program that knows it will speak TLS, or most likely will: a client
+/// has come. The thread, OWNED until `joinThread`, for the one who asks first;
+/// null for every other, and on a platform whose store is read in no time.
+/// Any thread.
+pub inline fn readTrustAnchorsAhead() ?Thread {
+    if (comptime capabilities.system_trust_store == .unsupported) return null;
+    return impl.readTrustAnchorsAhead();
 }
 
 // ============================================================================
@@ -2033,7 +2057,7 @@ pub const HitTargets = enum(u8) { pointer = 0, all = 1 };
 /// a box generated from a pseudo-element of an element (CSS Pseudo 4).
 /// `none`: a node that generates no box whatever its style (a comment, a
 /// processing instruction, a doctype), or an id that names nothing now.
-pub const LayoutNodeKind = enum(u8) { none = 0, document = 1, element = 2, text = 3, before = 4, after = 5, marker = 6, backdrop = 7, first_letter = 8 };
+pub const LayoutNodeKind = enum(u8) { none = 0, document = 1, element = 2, text = 3, before = 4, after = 5, marker = 6, backdrop = 7, first_letter = 8, details_content = 9 };
 
 /// An element's namespace, for HTML's rendering section (LayoutSource.name).
 pub const LayoutNamespace = enum(u8) { other = 0, html = 1, svg = 2, mathml = 3 };
@@ -2121,15 +2145,6 @@ pub const LayoutGenericFamily = enum(u8) { none = 0, serif = 1, sans_serif = 2, 
 
 /// What `font-size-adjust` measures a font by: how high its small letters are, or its capitals; how wide its "0" is, or its U+6C34 (水), or how
 /// high that is.
-/// `text-box-trim`, and the edges of `text-box-edge`: `over` is one of the first five, `under` one of the first three or the last.
-pub const LayoutTextBox = packed struct(u8) {
-    trims_start: bool = false,
-    trims_end: bool = false,
-    over: Edge = .text,
-    under: Edge = .text,
-
-    pub const Edge = enum(u3) { text, ideographic, ideographic_ink, cap, ex, alphabetic };
-};
 pub const LayoutAutospace = packed struct(u8) { alpha: bool = false, numeric: bool = false, _: u6 = 0 };
 pub const LayoutFontMeasure = enum(u8) { ex_height = 0, cap_height = 1, ch_width = 2, ic_width = 3, ic_height = 4 };
 
@@ -2140,6 +2155,10 @@ pub const LayoutLineHeight = extern struct {
 
     pub const Kind = enum(u8) { normal = 0, number = 1, length = 2 };
 };
+
+/// What of a font a box of text ends at (CSS Inline 3 5.1, `<text-edge>`): its ascent and its
+/// descent, how high its capitals or its low letters are, the baseline, or an ideograph's.
+pub const TextEdge = enum(u8) { text = 0, cap = 1, ex = 2, alphabetic = 3, ideographic = 4, ideographic_ink = 5 };
 
 /// `vertical-align` computed (CSS 2 10.8.1; CSS Inline 3 4).
 pub const LayoutVerticalAlign = extern struct {
@@ -2397,6 +2416,14 @@ pub const LayoutStyle = extern struct {
     baseline_source: BaselineSource = .auto,
     /// `dominant-baseline`: which baseline of its font what is in it stands on. Inherited.
     dominant_baseline: LayoutBaseline = .auto,
+    /// `text-box-trim` (CSS Inline 3 6.2): the first line of a block container begins at
+    /// the edge of its letters that `text_box_over` names, and its last one ends at that
+    /// which `text_box_under` names; an inline box reaches from the one to the other.
+    text_box_trim_start: bool = false,
+    text_box_trim_end: bool = false,
+    /// `text-box-edge` (6.3), of which `auto` is `text`.
+    text_box_over: TextEdge = .text,
+    text_box_under: TextEdge = .text,
     /// `table-layout: fixed` (CSS Tables 3 3.5.1): a table with it and with a width
     /// is as wide as that says, however wide what is in it is.
     table_layout_fixed: bool = false,
@@ -2416,6 +2443,8 @@ pub const LayoutStyle = extern struct {
     /// box.
     flex_direction: FlexDirection = .row,
     flex_wrap: FlexWrap = .nowrap,
+    /// How many lines there are at the least where they are balanced, and how many share what there is across them where they wrap (CSS Flexbox 2 6.1).
+    flex_line_count: u16 = 1,
     /// How a flex container places its items and its lines, and what is between
     /// them (CSS Box Alignment 3 5, 6 and 8; `normal` gaps are 0): the initial
     /// values for any other box.
@@ -2438,6 +2467,8 @@ pub const LayoutStyle = extern struct {
     /// `-webkit-box-flex`: how much it grows and shrinks in a `-webkit-box`, where it does neither if nothing is said.
     box_flex: f32 = 0,
     order: i32 = 0,
+    /// `-webkit-box-ordinal-group`: its `order` there.
+    box_order: i32 = 1,
     flex_basis: LayoutLength = .{},
     /// A multi-column container (CSS Multi-column Layout 1 3): how many columns it has at the most, and how wide each is at the least, in px. 0 and not a
     /// number are `auto`, which both are in any other box. Its `column_gap` is 1em where that is `normal`.
@@ -2473,6 +2504,8 @@ pub const LayoutStyle = extern struct {
     /// as `content-visibility: hidden` does.
     details: bool = false,
     details_open: bool = false,
+    /// That block has a style of its own, of ::details-content (CSS Pseudo 4 4.4.1): `LayoutSource.children` has a node for it, behind ::before, which no other children are read of.
+    details_own: bool = false,
     /// Any containment is active on the box (CSS Contain 2 2: layout, paint,
     /// style, size or inline-size - from `contain`, `content-visibility` or
     /// `container-type`). An `html` or `body` box with one keeps the body's
@@ -2523,8 +2556,6 @@ pub const LayoutStyle = extern struct {
     /// It has a clip path: what that leaves out of the box, and of all that is in it,
     /// is neither seen nor hit (LayoutSource.clipPathAt). No layout reads it.
     clip_path: bool = false,
-    /// `text-box-trim` and `text-box-edge` (CSS Inline 3 6): which ends of a block container's lines, or of an inline box, are trimmed to which edges of their letters.
-    text_box: LayoutTextBox = .{},
     /// Of a float: another number for another shape that lines go around (LayoutSource.floatShape). 0: its margin box.
     float_shape: u32 = 0,
     /// Another number for another `object-view-box` (CSS Images 5 3.1), which LayoutSource.naturalSize goes by; 0 for none.
@@ -2586,7 +2617,18 @@ pub const LayoutStyle = extern struct {
     pub const UnicodeBidi = enum(u8) { normal = 0, embed = 1, isolate = 2, bidi_override = 3, isolate_override = 4, plaintext = 5 };
 
     pub const FlexDirection = enum(u8) { row = 0, row_reverse = 1, column = 2, column_reverse = 3 };
-    pub const FlexWrap = enum(u8) { nowrap = 0, wrap = 1, wrap_reverse = 2 };
+    pub const FlexWrap = enum(u8) {
+        nowrap = 0,
+        wrap = 1,
+        wrap_reverse = 2,
+        balance = 3,
+        balance_reverse = 4,
+
+        /// Whether its lines are as long as one another, as far as that goes (CSS Flexbox 2 9.7).
+        pub fn balances(self: FlexWrap) bool {
+            return self == .balance or self == .balance_reverse;
+        }
+    };
     /// `of_two`: it is in Dutch, whose "ij" is one letter.
     pub const FirstLetter = enum(u8) { as_it_is, of_one, of_two };
 
@@ -2907,6 +2949,10 @@ pub const LayoutFace = struct {
     wants_lean: f32 = 0,
     /// The font has the small capitals that the style asks for, and `advances` are of those.
     has_small_capitals: bool = false,
+    /// As the style names it.
+    family: []const u8 = "",
+    /// `FontMetrics.has_colours`.
+    has_colours: bool = false,
 
     pub const Range = struct {
         first: u21,
@@ -3349,6 +3395,22 @@ pub const LetterWriter = extern struct {
     };
 };
 
+/// Which colours a text has of a font with palettes (`CPAL`; CSS Fonts 4 9).
+pub const LayoutPalette = extern struct {
+    /// The fonts of this family of the page's (`LayoutFace.family`); empty: every font.
+    family: Str = .empty,
+    base: Base = .number,
+    /// Which palette of the font it is; the first one where that has none of the number.
+    number: u16 = 0,
+    colour_count: u32 = 0,
+    /// Those that are others than the font's.
+    colours: ?[*]const Colour = null,
+
+    /// `light` and `dark`: the first one that the font says is for such a ground.
+    pub const Base = enum(u8) { number, light, dark, _ };
+    pub const Colour = extern struct { number: u16, color: display_list.Color };
+};
+
 /// How letters look (LayoutSource.textLook). What it points to stands until the next read.
 pub const TextLook = extern struct {
     color: display_list.Color = .black,
@@ -3377,6 +3439,9 @@ pub const TextLook = extern struct {
     part_count: u32 = 0,
     /// The language of the text (BCP 47), empty where nothing says it: which of the machine's fonts has its ideographs (`FallbackRequest.language`).
     language: Str = .empty,
+    palette_count: u32 = 0,
+    /// `font-palette`.
+    palettes: ?[*]const LayoutPalette = null,
     /// Its parts that are seen in another look, each somewhere else (CSS Pseudo 4 3, "highlight pseudo-elements"): what is selected, and what a script highlights.
     parts: ?[*]const TextPart = null,
 
@@ -4756,6 +4821,8 @@ pub const FontMetrics = extern struct {
     mathematical_baseline: FontUnits = .{},
     /// The alphabetic one itself, over where the letters stand that they are all counted from. Absent: there.
     alphabetic_baseline: FontUnits = .{},
+    /// It has letters in colours of their own (`CBDT`, `sbix`, `COLR`): pictures, as those of emoji are.
+    has_colours: bool = false,
 };
 
 /// One face: what it says it is and its metrics. The four names are the
@@ -5191,9 +5258,11 @@ pub const FallbackRequest = extern struct {
     has_serifs: bool = false,
     /// ... and lean.
     leans: bool = false,
+    /// An emoji is wanted as a picture (UTS #51 1.4.1): only a font whose letters have colours has it (`CBDT`, `sbix`, `COLR`). Else such a font is taken after all others.
+    in_colours: bool = false,
 };
 
-/// A font of the machine, as an OpenType file whose letters the renderer can draw: with outlines, none of pictures.
+/// A font of the machine, as an OpenType file whose letters the renderer can draw: with outlines, or in colours.
 pub const FallbackFont = extern struct {
     /// The file, mapped and not read. It stands for as long as the process runs.
     data: Bytes = .{},
@@ -6738,24 +6807,45 @@ fn checkPlatform(comptime platform: type) void {
     if (@TypeOf(platform.identity) != Identity) @compileError(label ++ ": `identity` must be a platform.Identity");
     if (@TypeOf(platform.general_memory) != GeneralMemoryPolicy) @compileError(label ++ ": `general_memory` must be a platform.GeneralMemoryPolicy");
     checkBrowserOptions(label, platform.PlatformBrowserOptions);
-    // Every public inline function here is an operation.
-    const protocol = @This();
-    for (@typeInfo(protocol).@"struct".decl_names) |decl_name| {
-        const expected = switch (@typeInfo(@TypeOf(@field(protocol, decl_name)))) {
-            .@"fn" => |f| f,
-            else => continue,
-        };
-        if (expected.attrs.@"callconv" != .@"inline") continue;
-        switch (conformance(platform, decl_name, expected)) {
-            .matches => {},
-            .missing => @compileError(label ++ " lacks protocol operation `" ++ decl_name ++ "`"),
-            .not_a_function => @compileError(label ++ ": `" ++ decl_name ++ "` is not a function"),
-            .mistyped => @compileError(label ++ ": `" ++ decl_name ++ "` is " ++
-                @typeName(@TypeOf(@field(platform, decl_name))) ++ "; the protocol's signature is " ++ signatureText(expected)),
+    for (@typeInfo(@This()).@"struct".decl_names) |decl_name| {
+        if (operationType(decl_name)) |expected| checkOperation(label, platform, decl_name, expected);
+    }
+}
+
+/// The type of the operation of this name - every public inline function here
+/// is one - or null for any other declaration.
+fn operationType(comptime decl_name: []const u8) ?std.builtin.Type.Fn {
+    const f = switch (@typeInfo(@TypeOf(@field(@This(), decl_name)))) {
+        .@"fn" => |f| f,
+        else => return null,
+    };
+    return if (f.attrs.@"callconv" == .@"inline") f else null;
+}
+
+/// The check of one operation, by its type: it compiles nothing of it. A
+/// function, so a test can hold a platform of its own to it.
+pub fn checkOperation(comptime label: []const u8, comptime platform: type, comptime operation: []const u8, comptime expected: std.builtin.Type.Fn) void {
+    switch (conformance(platform, operation, expected)) {
+        .matches => {},
+        .missing => @compileError(label ++ " lacks protocol operation `" ++ operation ++ "`"),
+        .not_a_function => @compileError(label ++ ": `" ++ operation ++ "` is not a function"),
+        .mistyped => @compileError(label ++ ": `" ++ operation ++ "` is " ++
+            @typeName(@TypeOf(@field(platform, operation))) ++ "; the protocol's signature is " ++ signatureText(expected)),
+    }
+}
+
+/// Compiles every operation of the bound platform whole, for a stub that
+/// nothing calls has to type-check too. The contract's own tests ask for it,
+/// once for each platform (tests/platform/protocol_conformance_test.zig), and
+/// no other program: what a program asks for here is in its code, and the
+/// operations of a platform were seven eighths of the small test programs
+/// that call none of them (GitHub #1937).
+pub fn compileEveryOperation() void {
+    comptime {
+        @setEvalBranchQuota(200_000);
+        for (@typeInfo(@This()).@"struct".decl_names) |decl_name| {
+            if (operationType(decl_name) != null) _ = &@field(impl, decl_name);
         }
-        // In a test build, compile the implementation's function whole: a stub
-        // nothing calls still has to type-check.
-        if (@import("builtin").is_test) _ = &@field(platform, decl_name);
     }
 }
 

@@ -83,7 +83,7 @@ pub const Hooks = struct {
     /// changes (engine.zig `sheetAboutToChange`). A hook, so that the tests of the
     /// sheets' own code need no engine.
     sheet_about_to_change: ?*const fn (record: *sheet.SheetRecord) void = null,
-    /// Document: its @font-feature-values rules (engine.zig `visitFeatureValues`),
+    /// Document: its @font-feature-values and @font-palette-values rules (engine.zig `visitFeatureValues`),
     /// which a page's fonts ask for. A hook for the same reason.
     visit_feature_values: ?*const fn (document: *runtime.Instance, context: *anyopaque, visit: *const fn (context: *anyopaque, rule: *sheet.Rule, layer: u16) void) anyerror!void = null,
     /// CSSStyleValue owns its immutable native reification and property identity.

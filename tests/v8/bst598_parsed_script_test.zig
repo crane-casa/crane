@@ -68,7 +68,7 @@ const Page = struct {
     /// `text` with its parse, which has stopped.
     fn parse(self: Page, text: []const u8) !*engine.ScriptStream {
         var told: Told = .{};
-        const stream = try engine.scriptStreamBegin(self.agent, told.ended());
+        const stream = try engine.scriptStreamBegin(self.agent, .script, told.ended());
         errdefer engine.scriptStreamRelease(self.agent, stream);
         try engine.scriptStreamPush(stream, text);
         engine.scriptStreamEnd(stream);
@@ -211,7 +211,7 @@ test "a script made from its parse is the script of its text" {
                         gate.close();
                         defer gate.open();
                         var told: Told = .{};
-                        const stream = try engine.scriptStreamBegin(page.agent, told.ended());
+                        const stream = try engine.scriptStreamBegin(page.agent, .script, told.ended());
                         defer engine.scriptStreamRelease(page.agent, stream);
                         try engine.scriptStreamPush(stream, text);
                         engine.scriptStreamEnd(stream);
@@ -264,7 +264,7 @@ const Chain = struct {
     left: usize,
 
     fn begin(self: *Chain) !void {
-        const stream = try engine.scriptStreamBegin(self.page.agent, .{ .context = self, .steps = hear });
+        const stream = try engine.scriptStreamBegin(self.page.agent, .script, .{ .context = self, .steps = hear });
         self.stream = stream;
         engine.scriptStreamEnd(stream);
     }
@@ -284,11 +284,11 @@ test "the owner of a parse is told once that it has stopped, on the agent's turn
     // Not from an operation: a parse that has stopped is looked at by the next begin, and by the release.
     {
         var told: Told = .{};
-        const stream = try engine.scriptStreamBegin(page.agent, told.ended());
+        const stream = try engine.scriptStreamBegin(page.agent, .script, told.ended());
         engine.scriptStreamEnd(stream);
         const waiting: give_up.Deadline = .default();
         while (engine.scriptStreamState(stream) == .parsing) if (!waiting.on("a parse")) return error.TestUnexpectedResult;
-        const next = try engine.scriptStreamBegin(page.agent, null);
+        const next = try engine.scriptStreamBegin(page.agent, .script, null);
         engine.scriptStreamRelease(page.agent, next);
         try testing.expectEqual(@as(usize, 0), told.count);
         try testing.expect(engine.runEngineTasks(page.agent));
@@ -302,7 +302,7 @@ test "the owner of a parse is told once that it has stopped, on the agent's turn
         var gate: Gate = .{ .agent = page.agent };
         if (runs) gate.close();
         var told: Told = .{};
-        const stream = try engine.scriptStreamBegin(page.agent, told.ended());
+        const stream = try engine.scriptStreamBegin(page.agent, .script, told.ended());
         engine.scriptStreamEnd(stream);
         const waiting: give_up.Deadline = .default();
         if (!runs) while (engine.scriptStreamState(stream) == .parsing) if (!waiting.on("a parse")) return error.TestUnexpectedResult;
@@ -359,7 +359,7 @@ test "nobody is told after the agent's end, and what an owner still has is a she
         const page = try Page.open();
         defer page.close();
         for (&streams, [_][]const u8{ "var a = 1;", "class C { m() {" }) |*stream, text| {
-            stream.* = try engine.scriptStreamBegin(page.agent, told.ended());
+            stream.* = try engine.scriptStreamBegin(page.agent, .script, told.ended());
             try engine.scriptStreamPush(stream.*, text);
         }
         // One has its end, the other waits for more.
@@ -410,14 +410,14 @@ test "the copies of the texts being parsed stay under 16 MB in the process, but 
     gate.close();
     var told: Told = .{};
     var streams: [3]*engine.ScriptStream = undefined;
-    for (&streams) |*stream| stream.* = try engine.scriptStreamBegin(page.agent, told.ended());
+    for (&streams) |*stream| stream.* = try engine.scriptStreamBegin(page.agent, .script, told.ended());
     for (streams[0..2]) |stream| try engine.scriptStreamPush(stream, text);
     try testing.expectError(error.OutOfMemory, engine.scriptStreamPush(streams[2], text));
     // Nothing of what was refused is kept, and less than is left goes in.
     try testing.expectEqual(2 * text.len, script_stream.bytesHeld());
     try engine.scriptStreamPush(streams[2], text[0 .. 2 << 20]);
     try testing.expectError(error.OutOfMemory, engine.scriptStreamPush(streams[2], text[0..1]));
-    const fetch = try engine.scriptStreamBegin(page.agent, null);
+    const fetch = try engine.scriptStreamBegin(page.agent, .script, null);
     try engine.scriptStreamPush(fetch, text);
     engine.scriptStreamRelease(page.agent, fetch);
     for (streams) |stream| engine.scriptStreamEnd(stream);
@@ -511,5 +511,45 @@ test "a debugger hears of a script made from its parse what it hears of one made
             try one.messages.insertSlice(testing.allocator, 0, told);
         }
         try testing.expectEqualStrings(heard[0].messages.items, heard[1].messages.items);
+    }
+}
+
+test "a module made from the parse that another thread made of its text is that of the text" {
+    const page: Page = try .open();
+    defer page.close();
+    const texts = [_][]const u8{ "export const answer = 42; export default function named() {}", "import './a.js'; import x from './b.js' with { type: 'json' }; export * from './c.js';", "export let = ;", "export { nobody };", "\u{feff}export const mark = '\u{e9}\u{4e2d}\u{1f600}';", "" };
+    for (texts) |text| {
+        errdefer std.debug.print("'{s}'\n", .{text});
+        const stream = stream: {
+            var told: Told = .{};
+            const stream = try engine.scriptStreamBegin(page.agent, .module, told.ended());
+            errdefer engine.scriptStreamRelease(page.agent, stream);
+            try engine.scriptStreamPush(stream, text);
+            engine.scriptStreamEnd(stream);
+            try page.turnUntil(&told, 1);
+            break :stream stream;
+        };
+        defer engine.scriptStreamRelease(page.agent, stream);
+        const made = try engine.parseStreamedModule(page.realm, text, stream, url, null);
+        const plain = try engine.parseModule(page.realm, text, .{}, url, null);
+        try testing.expectEqual(std.meta.activeTag(plain), std.meta.activeTag(made));
+        // Once more: the parse is taken, and the text is parsed here.
+        const again = try engine.parseStreamedModule(page.realm, text, stream, url, null);
+        try testing.expectEqual(std.meta.activeTag(plain), std.meta.activeTag(again));
+        for ([_]engine.ParseResult{ made, plain, again }) |result| switch (result) {
+            .record => |record| {
+                const requests = try engine.moduleRequests(record, testing.allocator);
+                defer {
+                    for (requests) |request| {
+                        testing.allocator.free(request.specifier);
+                        if (request.type_attribute) |attribute| testing.allocator.free(attribute);
+                    }
+                    testing.allocator.free(requests);
+                }
+                try testing.expectEqual(@as(usize, if (std.mem.startsWith(u8, text, "import")) 3 else 0), requests.len);
+                engine.releaseModuleRecord(record);
+            },
+            .parse_error => |value| value.release(),
+        };
     }
 }

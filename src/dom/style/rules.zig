@@ -1798,7 +1798,8 @@ fn matchingParen(text: []const u8, open: usize) ?usize {
 /// comments and an escape's terminating space are not prefix separators.
 fn buildNamespace(a: Allocator, prelude_text: []const u8) Allocator.Error!?*Rule {
     const prelude = std.mem.trim(u8, prelude_text, " \t\n\r\x0c");
-    var stream = css.tokenizer.Tokenizer.init(prelude);
+    // (With what stands around it: a string that the end of its line broke off is none, and without that end it would be one.)
+    var stream = css.tokenizer.Tokenizer.init(prelude_text);
     stream.skipWhitespace();
     var token = stream.next();
     var prefix: []const u8 = "";

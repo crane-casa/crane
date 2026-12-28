@@ -1555,6 +1555,11 @@ pub const NodeBase = extern struct {
         return false;
     }
 
+    /// Whether it is a Text node, as a CDATASection is one too (DOM 4.12).
+    pub fn isText(self: *const NodeBase) bool {
+        return self.node_type == TEXT_NODE or self.node_type == CDATA_SECTION_NODE;
+    }
+
     /// Check if node is connected (root is a document)
     /// DOM Spec: https://dom.spec.whatwg.org/#connected
     pub fn isConnected(self: *const NodeBase) bool {

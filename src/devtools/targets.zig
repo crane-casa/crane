@@ -74,7 +74,8 @@ pub const Context = struct {
     /// null when the context keeps one renderer (no Profile to share).
     profile: ?*host_bridge.Profile = null,
     /// The first renderer's: whether the server holds a reference to
-    /// `profile` (Target.createBrowserContext's), let go when it is freed.
+    /// `profile` (Target.createBrowserContext's), let go when the context is
+    /// disposed of.
     profile_owned: bool = false,
     /// The first renderer's: how many renderers the context may run (at
     /// least 1; 1 when it has no `profile`).
@@ -176,6 +177,12 @@ pub const Target = struct {
     /// worker of its chain (Chrome 157, ruling cdpworker1-10).
     parent_id: ?ids.Token = null,
     parent_frame_id: ?ids.Token = null,
+    /// The number of a page target's page among the pages of its tab, those
+    /// that the back/forward cache keeps included (BrowserSide's `navigated`),
+    /// and, of a worker that a page made, the number of that page: a kept
+    /// page's worker is there and stands still, and is none of the page that
+    /// its tab shows (GitHub #1959). Null: that page has gone, and the worker goes.
+    page_number: ?u16 = 0,
     /// A worker's script is about to run or ran: it has its URL, and
     /// sessions auto-attach to it.
     started: bool = false,

@@ -64,6 +64,7 @@ pub const Library = struct {
     arena: std.heap.ArenaAllocator,
     mutex: std.Io.Mutex = .init,
     /// By their paths; none are in a file that nobody can use.
+    // tombstones: one goes only where the memory for it ran out
     files: std.StringHashMapUnmanaged([]Face) = .empty,
     /// All of the directories, once they were gone through, in the order of their paths.
     all: ?[]const *const Face = null,
@@ -130,7 +131,7 @@ pub const Library = struct {
         var best: ?*const Face = null;
         var least: Rank = undefined;
         for (self.all.?, 0..) |face, i| {
-            if (!face.has(asked.character)) continue;
+            if (!face.has(asked.character) or asked.in_colours and !face.facts.has_colours) continue;
             const rank: Rank = .of(face, asked, i);
             if (best == null or rank.isBefore(least)) {
                 best = face;
@@ -199,6 +200,7 @@ pub const Asked = struct {
     has_serifs: bool,
     leans: bool,
     written: Country,
+    in_colours: bool = false,
 
     fn of(asked: *const Request) Asked {
         const character: u21 = @intCast(@min(asked.character, 0x10FFFF));
@@ -207,12 +209,14 @@ pub const Asked = struct {
             .is_bold = asked.weight >= 600,
             .has_serifs = asked.has_serifs,
             .leans = asked.leans,
+            .in_colours = asked.in_colours,
             .written = if (isIdeographic(character)) .of(asked.language.slice()) else .none,
         };
     }
 
     fn number(self: *const Asked) u32 {
-        return @as(u32, self.character) | @as(u32, @intFromBool(self.is_bold)) << 21 | @as(u32, @intFromBool(self.has_serifs)) << 22 | @as(u32, @intFromBool(self.leans)) << 23 | @as(u32, @backingInt(self.written)) << 24;
+        return @as(u32, self.character) | @as(u32, @intFromBool(self.is_bold)) << 21 | @as(u32, @intFromBool(self.has_serifs)) << 22 | @as(u32, @intFromBool(self.leans)) << 23 | @as(u32, @backingInt(self.written)) << 24 |
+            @as(u32, @intFromBool(self.in_colours)) << 27;
     }
 };
 
@@ -267,6 +271,8 @@ pub fn isIdeographic(character: u21) bool {
 
 /// Which of two fonts that both have the character comes first: by the first of these in which they differ.
 const Rank = struct {
+    /// Of a text that is no emoji: a font for those comes behind all others.
+    colours: u1,
     /// 0: made for this country alone; 1: for others too.
     country: u2,
     tier: u2,
@@ -279,6 +285,7 @@ const Rank = struct {
         const facts = &face.facts;
         const wanted: u16 = if (asked.is_bold) 700 else 400;
         return .{
+            .colours = @intFromBool(facts.has_colours != asked.in_colours),
             .country = if (asked.written == .none) 0 else if (!asked.written.isIn(facts.written)) 2 else if (@popCount(@as(u4, @bitCast(facts.written))) == 1) 0 else 1,
             .tier = @backingInt(face.tier),
             .feet = @intFromBool(facts.has_serifs != asked.has_serifs),

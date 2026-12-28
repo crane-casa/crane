@@ -383,11 +383,6 @@ const Pass = struct {
         // RenderObject::markContainingBlocksForLayout), and lay out from the top.
         tree.mark(at);
         if (try self.rooted.add(self.scratch, at)) try self.roots.append(self.scratch, at);
-        // (A line that comes or goes in it may have another block's trimmed: text_trim.zig.)
-        if (tree.has_trims) {
-            const around = tree.frameOf(at);
-            if (around != none and tree.trims.contains(around)) try self.markLayout(around);
-        }
     }
 
     /// The box whose generated level `index` is part of: the one whose
@@ -1279,10 +1274,16 @@ const Pass = struct {
         self.rechecks.full += 1;
         // No style now: out of the flat tree, or under display: none.
         const read = (try self.builder.styleOf(node)) orelse return true;
+        const had_own = tree.nodeStyle(index).details_own;
         if (tree.has_turned or read.writing_mode != .horizontal_tb) {
             if (try self.checkTurned(index, read)) return true;
         } else if (try self.takesStyle(index, read)) return true;
         if (tree.get(index).node_kind != .element) return self.recheckGeneratedText(index);
+        // The box of what a details element holds has a style of its own, or had one: its level is made again with it.
+        if (tree.nodeStyle(index).details_own or had_own) {
+            try self.regenerateLevel(index, true);
+            return false;
+        }
         // A container's are in it: the source says apart that they may have
         // changed (`.inherited`), and they are read once it is laid out.
         if (!tree.get(index).isSizeContainer()) try self.recheckPseudos(index);
@@ -1853,8 +1854,6 @@ const Pass = struct {
         if (box.replaced == .image and ((old.width.kind == .auto) != (new.width.kind == .auto) or (old.height.kind == .auto) != (new.height.kind == .auto))) return true;
         if (!std.meta.eql(old.display, new.display)) return true;
         if (old.position != new.position or old.float != new.float or old.top_layer != new.top_layer) return true;
-        // (And what is in it, and around it.)
-        if (old.text_box.trims_start != new.text_box.trims_start or old.text_box.trims_end != new.text_box.trims_end) return true;
         // (What is laid out again for it is beside it.)
         if (old.float_shape != new.float_shape) return true;
         // (How large its picture is by itself is read when the box is made.)
@@ -2585,6 +2584,7 @@ const Pass = struct {
                 .quirk_height = if (std.math.isNan(cache.quirk_height)) null else cache.quirk_height,
                 .floats = if (bfc) null else &floats,
                 .baseline = box.more.asked,
+                .trims = tree.trimsOf(x),
             };
             const heights_read = tree.heights_read;
             box.flags.needs_layout = true;

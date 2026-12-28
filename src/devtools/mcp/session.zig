@@ -554,9 +554,9 @@ pub const Session = struct {
     heap_capture: ?*HeapCapture = null,
     /// Active file-chooser interception wait (tools/input.zig), if any.
     file_chooser: ?*FileChooserWait = null,
-    /// The tools' definitions (tools/list's array), parsed: the input
-    /// schemas calls are checked against (validate.zig).
-    schemas: ?std.json.Parsed(std.json.Value) = null,
+    /// What the server says of its tools, once a client has asked
+    /// (`definitions`).
+    made_definitions: ?tools_mod.Definitions = null,
     /// TextSnapshot.nextSnapshotId: one count for the server, every page's
     /// snapshots numbered from it.
     next_snapshot_id: u32 = 1,
@@ -710,7 +710,7 @@ pub const Session = struct {
             self.allocator.free(e.value_ptr.*);
         }
         self.isolated_contexts.deinit(self.allocator);
-        if (self.schemas) |*parsed| parsed.deinit();
+        if (self.made_definitions) |*made| made.deinit(self.allocator);
         self.heap_snapshots.deinit(self.allocator);
         self.downloads.deinit(self.allocator);
         self.paths.deinit();
@@ -766,6 +766,12 @@ pub const Session = struct {
             .screenshot_format = self.screenshot_format,
             .structured_content = self.experimental_structured_content,
         };
+    }
+
+    /// The definitions of the tools that this session's flags offer.
+    pub fn definitions(self: *Session) !*const tools_mod.Definitions {
+        if (self.made_definitions == null) self.made_definitions = try .init(self.allocator, self.listOptions());
+        return &self.made_definitions.?;
     }
 
     /// `--maxNavigationSaved`: every page's collectors keep `n` navigations
