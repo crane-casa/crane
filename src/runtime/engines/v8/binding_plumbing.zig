@@ -2003,18 +2003,42 @@ noinline fn returnOtherPropertyText(isolate: *v8.Isolate, info: *const v8.Proper
     string_caches.keepPropertyResult(isolate, info, bytes);
 }
 
-/// Whether every byte of `bytes` is ASCII (below 0x80): sixteen at a time.
+/// Whether every byte of `bytes` is ASCII (below 0x80): sixteen at a time. The last ones are read together too, over
+/// some that were read before: a tag name, an id or a value of a style is shorter than that.
 pub fn allAscii(bytes: []const u8) bool {
-    const Lanes = @Vector(16, u8);
+    const n = bytes.len;
+    if (n < 16) {
+        if (n >= 8) return isAscii(u64, bytes, 0) and isAscii(u64, bytes, n - 8);
+        if (n >= 4) return isAscii(u32, bytes, 0) and isAscii(u32, bytes, n - 4);
+        return n == 0 or (bytes[0] | bytes[n / 2] | bytes[n - 1]) & 0x80 == 0;
+    }
     var i: usize = 0;
-    while (i + 16 <= bytes.len) : (i += 16) {
-        const lanes: Lanes = bytes[i..][0..16].*;
-        if (@reduce(.Or, lanes) & 0x80 != 0) return false;
+    while (i + 16 < n) : (i += 16) if (!isAscii(@Vector(16, u8), bytes, i)) return false;
+    return isAscii(@Vector(16, u8), bytes, n - 16);
+}
+
+fn isAscii(comptime T: type, bytes: []const u8, at: usize) callconv(hot) bool {
+    const read: T = @bitCast(bytes[at..][0..@sizeOf(T)].*);
+    if (comptime @typeInfo(T) == .vector) return @reduce(.Or, read) & 0x80 == 0;
+    return read & (0x8080_8080_8080_8080 & std.math.maxInt(T)) == 0;
+}
+
+test allAscii {
+    var bytes: [64]u8 = @splat(0x7f);
+    for (0..bytes.len + 1) |n| {
+        try std.testing.expect(allAscii(bytes[0..n]));
+        // What stands behind it has no say.
+        if (n < bytes.len) {
+            bytes[n] = 0x80;
+            try std.testing.expect(allAscii(bytes[0..n]));
+            bytes[n] = 0x7f;
+        }
+        for (0..n) |i| {
+            bytes[i] = 0x80;
+            try std.testing.expect(!allAscii(bytes[0..n]));
+            bytes[i] = 0x7f;
+        }
     }
-    while (i < bytes.len) : (i += 1) {
-        if (bytes[i] & 0x80 != 0) return false;
-    }
-    return true;
 }
 
 /// Tie the wrapper of a [SameObject] child to its owner's wrapper - the
