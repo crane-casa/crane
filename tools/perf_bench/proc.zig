@@ -270,6 +270,10 @@ pub const Reading = struct {
                 r.count += 1;
             }
         }
+        // (One process has nothing in common with another of the set.)
+        if (comptime builtin.os.tag == .linux) if (sel.shares and r.count > 1) for (r.usages[0..r.count]) |*u| {
+            u.footprint = linux.shareOf(u.pid) orelse u.footprint;
+        };
         if (sel.counters) |c| r.counted = c.read();
         return r;
     }
