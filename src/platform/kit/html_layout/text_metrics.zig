@@ -36,6 +36,7 @@ const font_advances = @import("font_advances.zig");
 const font_ink = @import("font_ink.zig");
 const font_kerning = @import("font_kerning.zig");
 const capitals = @import("capitals.zig");
+const emoji = @import("emoji.zig");
 const line_break_classes = @import("line_break_classes.zig");
 const line_breaks = @import("line_breaks.zig");
 const machine_fonts = @import("machine_fonts.zig");
@@ -567,8 +568,12 @@ pub const Reading = struct {
     /// Which letters have an eighth of an em between them, and how many have here.
     autospace: Autospace = .{},
     gaps: u32 = 0,
+    /// The characters of an emoji that the text is in, behind the first of them, and what they came to so far.
+    emoji: emoji.Sequence = .{},
+    emoji_units: i32 = 0,
 
     pub inline fn add(self: *Reading, face: *const Face, cp: u21) void {
+        if (cp >= 0x200D and (self.emoji.count != 0 or emoji.mayGoOn(cp))) if (self.goesOn(face, cp)) return;
         const own = unitsOf(face, cp);
         // (What has no width of its own is no letter.)
         if (own == 0) return if (joining.isJoining(self.before)) self.parts(face, cp);
@@ -579,6 +584,26 @@ pub const Reading = struct {
         if (joining.isJoining(cp)) self.join(face, cp) else self.letters += @intFromBool(!isSpacingMark(cp));
         self.spaces += @intFromBool(cp == ' ' or cp == 0xA0);
         self.before = cp;
+    }
+
+    /// Whether `cp` is of the emoji that the last letter is, which is as wide as the one letter for all of them then.
+    noinline fn goesOn(self: *Reading, face: *const Face, cp: u21) bool {
+        // (Another letter came between.)
+        if (self.emoji.all[0] != self.before) self.emoji.count = 0;
+        if (self.emoji.count == 0) self.emoji_units = if (self.before == 0) 0 else unitsOf(face, self.before);
+        if (!self.emoji.takes(self.before, cp)) {
+            self.emoji.count = 0;
+            return false;
+        }
+        const units = unitsOfEmoji(face, self.emoji.slice()) orelse {
+            // (A selector and a joiner are nothing by themselves, nor is the frame around a digit.)
+            if (isZeroWidth(cp)) return true;
+            self.emoji.count = 0;
+            return false;
+        };
+        self.units += @as(i32, units) - self.emoji_units;
+        self.emoji_units = units;
+        return true;
     }
 
     /// `cp` is a letter of Arabic, which may be joined to the one before it.
@@ -919,6 +944,13 @@ pub fn hasCharacter(face: *const Face, cp: u21) bool {
 noinline fn unitsPast(face: *const Face, cp: u21) u16 {
     if (face.base) |base| return Face.unitsShown(base, face.how, cp);
     if (face.page) |page| return page.unitsOf(cp);
+    // An emoji that is a picture where nothing says otherwise is one of the machine's, whether a font here has a letter for it or not ([ruling sel667-127]).
+    if (emoji.isPictureAlone(cp) and !face.square) if (machine_fonts.unitsOfPicture(cp)) |units| return units;
+    return unitsAsText(face, cp);
+}
+
+/// The same for one that is a letter of the text, an emoji too.
+fn unitsAsText(face: *const Face, cp: u21) u16 {
     // Ideographs and kana: no table has one, and each is an em wide.
     if (cp >= 0x2E80 and cp <= 0xA4CF) return 2048;
     if (face.square) return if (isZeroWidth(cp)) 0 else 2048;
@@ -931,6 +963,18 @@ noinline fn unitsPast(face: *const Face, cp: u21) u16 {
     if (is_wide) return 2048;
     // Anything else: the face's lowercase 'n', a typical letter.
     return face.advances['n' - 0x20];
+}
+
+/// How wide the one letter is that a text in `face` has for the characters `all` of an emoji (emoji.zig); null where they are not one there.
+noinline fn unitsOfEmoji(face: *const Face, all: []const u21) ?u16 {
+    if (face.base) |base| return if (face.how == .upright) 2048 else unitsOfEmoji(base, all);
+    if (face.page) |page| {
+        // (APPROXIMATION: that a page's own font which has each of them has a letter for all, as wide as that for the first.)
+        if (page.hasAll(all)) return if (all.len > 2 or all[1] != emoji.as_picture) page.unitsOf(all[0]) else null;
+        return unitsOfEmoji(page.ending(), all);
+    }
+    if (face.square) return null;
+    return if (emoji.isInColours(all)) machine_fonts.unitsOfEmoji(all) else unitsAsText(face, all[0]);
 }
 
 /// Combining marks advance nothing: they stand over the letter before them. (Those of Latin, Greek and Cyrillic, Hebrew, Arabic, Thai and Hindi;

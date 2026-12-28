@@ -525,7 +525,7 @@ fn faceAt(url: CFTypeRef, name: CFTypeRef) std.mem.Allocator.Error!?*const font_
 /// `Library.Source.first`: under its lock.
 fn byCoreText(_: *font_files.Library, asked: *const font_files.Asked) std.mem.Allocator.Error!?*const font_files.Face {
     const order: Order = .{ .is_bold = asked.is_bold, .has_serifs = asked.has_serifs, .country = asked.written };
-    for (try order.list()) |face| if (face.has(asked.character)) return face;
+    for (try order.list()) |face| if (face.facts.has_colours == asked.in_colours and face.has(asked.character)) return face;
     const base = order.font() orelse return null;
     defer CFRelease(base);
     var bytes: [4]u8 = undefined;
@@ -538,5 +538,5 @@ fn byCoreText(_: *font_files.Library, asked: *const font_files.Asked) std.mem.Al
     const name = CTFontCopyAttribute(font, kCTFontNameAttribute) orelse return null;
     defer CFRelease(name);
     const face = (try faceAt(url, name)) orelse return null;
-    return if (face.has(asked.character)) face else null;
+    return if (face.has(asked.character) and (face.facts.has_colours or !asked.in_colours)) face else null;
 }

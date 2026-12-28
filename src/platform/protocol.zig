@@ -5162,9 +5162,11 @@ pub const FallbackRequest = extern struct {
     has_serifs: bool = false,
     /// ... and lean.
     leans: bool = false,
+    /// An emoji is wanted as a picture (UTS #51 1.4.1): only a font whose letters have colours has it (`CBDT`, `sbix`, `COLR`). Else such a font is taken after all others.
+    in_colours: bool = false,
 };
 
-/// A font of the machine, as an OpenType file whose letters the renderer can draw: with outlines, none of pictures.
+/// A font of the machine, as an OpenType file whose letters the renderer can draw: with outlines, or in colours.
 pub const FallbackFont = extern struct {
     /// The file, mapped and not read. It stands for as long as the process runs.
     data: Bytes = .{},

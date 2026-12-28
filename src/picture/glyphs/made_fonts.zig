@@ -238,3 +238,56 @@ pub fn gvar(arena: Allocator) ![]const u8 {
     try out.put(two.all.items);
     return out.all.items;
 }
+
+/// Letter `i + 1` of `emoji` for each of these, 1024 units wide and 8 more for each letter before it, of 2048 to the em.
+pub const emoji_characters = [_]u21{ '1', 0x200D, 0x20E3, 0x2764, 0x1F1E9, 0x1F1EA, 0x1F3FD, 0x1F44D, 0x1F468, 0x1F469 };
+/// And behind those the ones for several.
+pub const emoji_joined = [_][]const u16{ &.{ 9, 2, 10 }, &.{ 8, 7 }, &.{ 5, 6 }, &.{ 1, 3 } };
+
+/// A font of emoji: one letter for a man and a woman, a thumb with a skin tone, a flag, and a digit with a frame around it, by `ccmp`. `tables` have its colours.
+pub fn emoji(arena: Allocator, tables: []const Table) ![]const u8 {
+    const count: u16 = @intCast(1 + emoji_characters.len + emoji_joined.len);
+    var cmap: Bytes = .{ .arena = arena };
+    try cmap.int(u16, &.{ 0, 1, 3, 10 });
+    try cmap.int(u32, &.{12});
+    try cmap.int(u16, &.{ 12, 0 });
+    try cmap.int(u32, &.{ 16 + 12 * emoji_characters.len, 0, emoji_characters.len });
+    for (emoji_characters, 1..) |character, glyph| try cmap.int(u32, &.{ character, character, @intCast(glyph) });
+    var hmtx: Bytes = .{ .arena = arena };
+    for (0..count) |i| try hmtx.int(u16, &.{ @intCast(1024 + 8 * i), 0 });
+    var gsub: Bytes = .{ .arena = arena };
+    // The one script, with no language of its own; the one feature; the one lookup.
+    try gsub.int(u16, &.{ 1, 0, 10, 30, 44 });
+    try gsub.int(u16, &.{1});
+    try gsub.put("DFLT");
+    try gsub.int(u16, &.{ 8, 4, 0, 0, 0xFFFF, 1, 0 });
+    try gsub.int(u16, &.{1});
+    try gsub.put("ccmp");
+    try gsub.int(u16, &.{ 8, 0, 1, 0 });
+    try gsub.int(u16, &.{ 1, 4, 4, 0, 1, 8 });
+    // Each first letter, in the order of their numbers, has one that begins with it.
+    const order = [_]usize{ 3, 2, 1, 0 };
+    std.debug.assert(order.len == emoji_joined.len);
+    const start: u16 = 6 + 2 * order.len;
+    try gsub.int(u16, &.{ 1, start, order.len });
+    var at: u16 = start + 4 + 2 * order.len;
+    for (order) |i| {
+        try gsub.int(u16, &.{at});
+        at += 4 + 4 + 2 * @as(u16, @intCast(emoji_joined[i].len - 1));
+    }
+    try gsub.int(u16, &.{ 1, order.len });
+    for (order) |i| try gsub.int(u16, &.{emoji_joined[i][0]});
+    for (order) |i| {
+        try gsub.int(u16, &.{ 1, 4, @intCast(1 + emoji_characters.len + i), @intCast(emoji_joined[i].len) });
+        try gsub.int(u16, emoji_joined[i][1..]);
+    }
+    const base = list.samples.font.data;
+    const face = @import("font.zig");
+    const head = try arena.dupe(u8, try face.tableOf(base, 0, "head"));
+    std.mem.writeInt(u16, head[18..20], 2048, .big);
+    const hhea = try arena.dupe(u8, try face.tableOf(base, 0, "hhea"));
+    std.mem.writeInt(u16, hhea[34..36], count, .big);
+    const maxp = try arena.dupe(u8, try face.tableOf(base, 0, "maxp"));
+    std.mem.writeInt(u16, maxp[4..6], count, .big);
+    return with(arena, try std.mem.concat(arena, Table, &.{ &.{ .{ "cmap", cmap.all.items }, .{ "hmtx", hmtx.all.items }, .{ "GSUB", gsub.all.items }, .{ "head", head }, .{ "hhea", hhea }, .{ "maxp", maxp } }, tables }));
+}

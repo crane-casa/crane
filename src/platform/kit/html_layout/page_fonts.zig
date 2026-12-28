@@ -301,6 +301,23 @@ pub const PageFonts = struct {
         };
     }
 
+    /// Whether one of the page's own fonts has each of `all`, but what nobody sees.
+    pub fn hasAll(self: *PageFonts, all: []const u21) bool {
+        const first = self.fontOf(all[0]);
+        if (first != .page) return false;
+        for (all[1..]) |character| {
+            if (text_metrics.isIgnorable(character)) continue;
+            const other = self.fontOf(character);
+            if (other != .page or other.page != first.page) return false;
+        }
+        return true;
+    }
+
+    /// The installed font that the list ends with.
+    pub fn ending(self: *const PageFonts) *const Face {
+        return self.list[self.list.len - 1].installed;
+    }
+
     /// The font that `character` is shown in: the last one of the list where none has it.
     pub fn fontOf(self: *PageFonts, character: u21) Font {
         const last = self.list[self.list.len - 1];

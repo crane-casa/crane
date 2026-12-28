@@ -28,6 +28,8 @@ pub const Mask = @import("coverage.zig").Mask;
 pub const cover = @import("coverage.zig").cover;
 pub const Masks = @import("masks.zig").Masks;
 pub const builtin = @import("builtin.zig");
+/// Fonts for the tests of who uses this.
+pub const made_fonts = @import("made_fonts.zig");
 /// A font every number of which is known, for the tests of who uses this.
 pub const sample = @import("display_list").samples.font.data;
 
