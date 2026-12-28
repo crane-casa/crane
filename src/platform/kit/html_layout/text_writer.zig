@@ -660,6 +660,7 @@ pub const Writer = struct {
                 }
                 if (try self.machineFont(face, style, look, character)) |found| return found;
                 // The frame that a font has for what it has not, so that somebody sees that there is a letter: all three browsers have one.
+                machine_fonts.tellNone(character);
                 const its = try self.builtInFont(.dejavu_sans);
                 return .{ .{ .font = its, .drawing = .{ .index = its.index } }, 0 };
             },

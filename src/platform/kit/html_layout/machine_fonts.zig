@@ -168,6 +168,68 @@ fn entryOf(table: *Table, character: u21) ?*std.atomic.Value(u16) {
 }
 
 /// What `place` points to, made by the first who asks. (It stays as long as the process.)
+const Script = struct { first: u21, last: u21, name: []const u8 };
+
+/// By which name somebody finds a font for a letter: Unicode's blocks, as many as a page is written in.
+const scripts = [_]Script{
+    .{ .first = 0x0530, .last = 0x058F, .name = "Armenian" },
+    .{ .first = 0x0590, .last = 0x05FF, .name = "Hebrew" },
+    .{ .first = 0x0600, .last = 0x06FF, .name = "Arabic" },
+    .{ .first = 0x0700, .last = 0x074F, .name = "Syriac" },
+    .{ .first = 0x0750, .last = 0x08FF, .name = "Arabic (extended)" },
+    .{ .first = 0x0900, .last = 0x097F, .name = "Devanagari" },
+    .{ .first = 0x0980, .last = 0x09FF, .name = "Bengali" },
+    .{ .first = 0x0A00, .last = 0x0A7F, .name = "Gurmukhi" },
+    .{ .first = 0x0A80, .last = 0x0AFF, .name = "Gujarati" },
+    .{ .first = 0x0B00, .last = 0x0B7F, .name = "Odia" },
+    .{ .first = 0x0B80, .last = 0x0BFF, .name = "Tamil" },
+    .{ .first = 0x0C00, .last = 0x0C7F, .name = "Telugu" },
+    .{ .first = 0x0C80, .last = 0x0CFF, .name = "Kannada" },
+    .{ .first = 0x0D00, .last = 0x0D7F, .name = "Malayalam" },
+    .{ .first = 0x0D80, .last = 0x0DFF, .name = "Sinhala" },
+    .{ .first = 0x0E00, .last = 0x0E7F, .name = "Thai" },
+    .{ .first = 0x0E80, .last = 0x0EFF, .name = "Lao" },
+    .{ .first = 0x0F00, .last = 0x0FFF, .name = "Tibetan" },
+    .{ .first = 0x1000, .last = 0x109F, .name = "Burmese" },
+    .{ .first = 0x10A0, .last = 0x10FF, .name = "Georgian" },
+    .{ .first = 0x1100, .last = 0x11FF, .name = "Korean" },
+    .{ .first = 0x1200, .last = 0x139F, .name = "Ethiopic" },
+    .{ .first = 0x13A0, .last = 0x13FF, .name = "Cherokee" },
+    .{ .first = 0x1780, .last = 0x17FF, .name = "Khmer" },
+    .{ .first = 0x1800, .last = 0x18AF, .name = "Mongolian" },
+    .{ .first = 0x3000, .last = 0x30FF, .name = "Japanese" },
+    .{ .first = 0x3100, .last = 0x312F, .name = "Bopomofo" },
+    .{ .first = 0x3130, .last = 0x318F, .name = "Korean" },
+    .{ .first = 0x31F0, .last = 0x31FF, .name = "Japanese" },
+    .{ .first = 0x3200, .last = 0x9FFF, .name = "Chinese, Japanese and Korean ideographs" },
+    .{ .first = 0xAC00, .last = 0xD7FF, .name = "Korean" },
+    .{ .first = 0xF900, .last = 0xFAFF, .name = "Chinese, Japanese and Korean ideographs" },
+    .{ .first = 0x1F000, .last = 0x1FFFF, .name = "emoji" },
+    .{ .first = 0x20000, .last = 0x3FFFF, .name = "Chinese, Japanese and Korean ideographs" },
+};
+
+/// A name for the letters like `character`, and which one of so many it is; null for those that have none here.
+fn scriptOf(character: u21) ?struct { u6, []const u8 } {
+    for (&scripts) |*own| if (character >= own.first and character <= own.last) {
+        // (Two blocks of one name are said once.)
+        for (&scripts, 0..) |*other, i| if (std.mem.eql(u8, other.name, own.name)) return .{ @intCast(i), own.name };
+    };
+    return null;
+}
+
+// process-wide: the scripts that somebody was told of, for a line of text on standard error for each picture is one too many
+var told: std.atomic.Value(u64) = .init(0);
+
+/// `character` is a frame in a picture: says so once for each script (GitHub #2048), so that whoever makes pictures in a container without a font knows what they lack.
+pub noinline fn tellNone(character: u21) void {
+    if (builtin.is_test) return;
+    const bit, const name = scriptOf(character) orelse .{ @as(u6, 63), "" };
+    if (told.fetchOr(@as(u64, 1) << bit, .monotonic) & @as(u64, 1) << bit != 0) return;
+    const log = std.log.scoped(.fonts);
+    if (name.len != 0) return log.warn("no font has the letters of {s}: a picture has frames in their place", .{name});
+    log.warn("no font has U+{X:0>4}: a picture has a frame in its place", .{character});
+}
+
 fn made(comptime T: type, place: *std.atomic.Value(?*T), empty: @typeInfo(T).array.child) ?*T {
     if (place.load(.acquire)) |known| return known;
     const allocator = std.heap.c_allocator;
@@ -228,7 +290,10 @@ test "a character that no built-in font has is as wide as in the machine's font,
     try testing.expectEqual(16, width(&style, thai ++ thai));
     try testing.expectEqual(other, width(&style, "\u{915}"));
     try testing.expectEqual(asked, Own.asked.load(.monotonic));
-    // A mark on a letter takes no room, whatever the font says; and what a built-in font has is its own.
+    // What a built-in font has is never asked for: the widths of a page in Latin letters are the same on every machine.
+    _ = width(&style, "Quizdeltagerne spiste jordb\u{E6}r, \u{415}\u{449}\u{451} \u{3B1}\u{3B2}\u{3B3}: 12 \u{20AC} \u{2192} \u{2026}");
+    try testing.expectEqual(asked, Own.asked.load(.monotonic));
+    // A mark on a letter takes no room, whatever the font says.
     try testing.expectEqual(8, width(&style, thai ++ "\u{E34}"));
     style.font_generic = .serif;
     try testing.expectEqual(10, width(&style, thai));
@@ -238,4 +303,13 @@ test "a character that no built-in font has is as wide as in the machine's font,
     of_test = null;
     style = .{ .font_size = 16, .font_generic = .sans_serif };
     try testing.expectEqual(before, width(&style, thai));
+}
+
+test "each script has a name of its own" {
+    const testing = std.testing;
+    try testing.expectEqualStrings("Thai", scriptOf(0xE01).?[1]);
+    try testing.expectEqual(scriptOf(0x4E00).?[0], scriptOf(0x20000).?[0]);
+    try testing.expectEqual(null, scriptOf('a'));
+    try testing.expect(scripts.len < 63);
+    for (scripts[1..], scripts[0 .. scripts.len - 1]) |*own, *before| try testing.expect(own.first > before.last and own.last >= own.first);
 }
