@@ -162,7 +162,7 @@ pub const kinds = [_]Kind{
     .{ .name = "Timers and errors", .groups = &.{ "timers", "exceptions" } },
     .{ .name = "Network and streams", .groups = &.{ "fetch", "xhr", "streams", "blob" } },
     .{ .name = "URLs, text and JSON", .groups = &.{ "url", "encoding", "json" } },
-    .{ .name = "Images", .groups = &.{"images"} },
+    .{ .name = "Images and canvases", .groups = &.{ "images", "canvas" } },
     .{ .name = "Loading pages", .groups = &.{ "parser", "load", "frames", "startup" } },
     // Lightpanda runs none of these, so no such test is in the charts yet: a
     // kind shows from its first test that every browser finished.
