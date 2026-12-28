@@ -45,7 +45,6 @@ pub const Place = struct {
     arguments: []const u8,
 
     pub fn of(arena: Allocator, directory: []const u8, name: []const u8) !Place {
-        // The system takes a hundred letters.
         const base = try std.fs.path.join(arena, &.{ directory, name[0..@min(name.len, 16)] });
         return .{
             .base = base,
@@ -59,11 +58,10 @@ pub const Place = struct {
 /// The stream on which the compiler at `place` says what one update made. Begins one that
 /// runs `argv` where there is none; `tool`: this program. Null when none can be had.
 pub fn ask(io: Io, place: Place, tool: []const u8, argv: []const []const u8, text: []const u8) !?Io.net.Stream {
-    const address = Io.net.UnixAddress.init(place.socket) catch return null;
-    if (connect(io, address)) |stream| return stream;
+    try Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(place.socket) orelse ".");
+    if (connect(io, place.socket)) |stream| return stream;
     // One that was ended from outside leaves its socket.
     try drop(io, place.socket);
-    try Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(place.socket) orelse ".");
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = place.arguments, .data = text });
     _ = try std.process.spawn(io, .{
         .argv = &.{ tool, "stay", place.socket, "--", argv[0], argv[1], place.arguments },
@@ -75,14 +73,42 @@ pub fn ask(io: Io, place: Place, tool: []const u8, argv: []const []const u8, tex
         .pgid = 0,
     });
     for (0..500) |_| {
-        if (connect(io, address)) |stream| return stream;
+        if (connect(io, place.socket)) |stream| return stream;
         try io.sleep(.fromMilliseconds(10), .awake);
     }
     return null;
 }
 
-fn connect(io: Io, address: Io.net.UnixAddress) ?Io.net.Stream {
-    const stream = address.connect(io) catch return null;
+/// The system takes a hundred letters for the path of a socket, and a cache may lie deeper than that.
+/// So it is named from the directory that it is in, which is this process's own for that moment. It
+/// has one thread then.
+const Beside = struct {
+    before: Io.Dir,
+
+    fn enter(io: Io, socket: []const u8) !struct { Beside, Io.net.UnixAddress } {
+        const before = try Io.Dir.cwd().openDir(io, ".", .{});
+        errdefer before.close(io);
+        const directory = try Io.Dir.cwd().openDir(io, std.fs.path.dirname(socket) orelse ".", .{});
+        defer directory.close(io);
+        const address: Io.net.UnixAddress = try .init(std.fs.path.basename(socket));
+        try std.process.setCurrentDir(io, directory);
+        return .{ .{ .before = before }, address };
+    }
+
+    fn leave(self: Beside, io: Io) void {
+        std.process.setCurrentDir(io, self.before) catch |err| std.debug.panic("llvm_parts: no way back to the directory it was in: {t}", .{err});
+        self.before.close(io);
+    }
+};
+
+fn open(io: Io, socket: []const u8) !Io.net.Stream {
+    const beside, const address = try Beside.enter(io, socket);
+    defer beside.leave(io);
+    return address.connect(io);
+}
+
+fn connect(io: Io, socket: []const u8) ?Io.net.Stream {
+    const stream = open(io, socket) catch return null;
     if (send(io, stream, .update)) return stream;
     stream.close(io);
     return null;
@@ -96,8 +122,7 @@ fn send(io: Io, stream: Io.net.Stream, request: Request) bool {
 
 /// Asks the one at `socket` to end.
 pub fn finish(io: Io, socket: []const u8) void {
-    const address = Io.net.UnixAddress.init(socket) catch return;
-    const stream = address.connect(io) catch return drop(io, socket) catch {};
+    const stream = open(io, socket) catch return drop(io, socket) catch {};
     _ = send(io, stream, .end);
     stream.close(io);
 }
@@ -115,9 +140,12 @@ const Shared = struct {
 
 /// The process that stays: `llvm_parts stay <socket> -- <zig> <build-exe|test> <file of the arguments>`.
 pub fn stay(arena: Allocator, io: Io, socket: []const u8, argv: []const []const u8) !void {
-    const address: Io.net.UnixAddress = try .init(socket);
-    // Another client may have begun one at the same time: that one stays.
-    var server = address.listen(io, .{}) catch |err| return if (err == error.AddressInUse) {} else err;
+    var server = listening: {
+        const beside, const address = try Beside.enter(io, socket);
+        defer beside.leave(io);
+        // Another client may have begun one at the same time: that one stays.
+        break :listening address.listen(io, .{}) catch |err| return if (err == error.AddressInUse) {} else err;
+    };
     defer server.deinit(io);
     try makeRoom(arena, io, socket);
     var shared: Shared = .{ .asked = .init(now(io)) };
@@ -234,6 +262,34 @@ fn makeRoom(arena: Allocator, io: Io, socket: []const u8) !void {
     }.before);
     if (others.items.len < most) return;
     for (others.items[most - 1 ..]) |other| finish(io, other.path);
+}
+
+test "a socket is found however deep its directory lies" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const deep = try std.fs.path.join(arena, &.{ try tmp.dir.realPathFileAlloc(io, ".", arena), &@as([80]u8, @splat('a')), &@as([80]u8, @splat('b')) });
+    try Io.Dir.cwd().createDirPath(io, deep);
+    const socket = try std.fs.path.join(arena, &.{ deep, "0123456789abcdef.socket" });
+    const here = try std.process.currentPathAlloc(io, arena);
+    try std.testing.expectEqual(null, connect(io, socket));
+    var server = listening: {
+        const beside, const address = try Beside.enter(io, socket);
+        defer beside.leave(io);
+        break :listening try address.listen(io, .{});
+    };
+    defer server.deinit(io);
+    const client = connect(io, socket).?;
+    defer client.close(io);
+    const stream = try server.accept(io);
+    defer stream.close(io);
+    var one: [1]u8 = undefined;
+    var reader = stream.reader(io, &one);
+    try std.testing.expectEqual(@backingInt(Request.update), try reader.interface.takeByte());
+    try std.testing.expectEqualStrings(here, try std.process.currentPathAlloc(io, arena));
 }
 
 test availableIn {
