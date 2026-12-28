@@ -135,7 +135,7 @@ pub const PageFonts = struct {
         if (adjusted) |by| {
             const wanted = measured(list.items[primary], by);
             for (list.items, 0..) |*font, i| {
-                const times = wanted / measured(font.*, by);
+                const times: f32 = @floatCast(wanted / measured(font.*, by));
                 if (i != primary and std.math.isFinite(times)) font.* = try inSize(arena, font.*, times);
             }
         }
@@ -154,9 +154,9 @@ pub const PageFonts = struct {
     }
 
     /// What `font-size-adjust` measures `font` by, in 1/2048 em.
-    fn measured(font: Font, by: platform.LayoutFontMeasure) f32 {
+    fn measured(font: Font, by: platform.LayoutFontMeasure) f64 {
         return switch (font) {
-            .installed => |its| @floatCast(its.face.measure(by)),
+            .installed => |its| its.face.measure(by),
             .page => |face| switch (by) {
                 .ex_height => face.x_height * units_per_em,
                 .cap_height => face.cap_height * units_per_em,
