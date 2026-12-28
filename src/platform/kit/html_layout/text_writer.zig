@@ -261,7 +261,7 @@ pub const Writer = struct {
         // Of the letter that marks stand on, with those that do already.
         var base: ?[4]f64 = null;
         const middle: ?Middle = .of(font, style);
-        // Where the last letter begins that may be joined to the next one.
+        // Where the last letter ends, where it is joined to the next one.
         var joined_at: ?f64 = null;
         var i: usize = 0;
         while (i < row.len) {
@@ -285,18 +285,16 @@ pub const Writer = struct {
             var x = first.x;
             var shown = first.shown;
             if (owner == .installed and glyphs.joining.isJoining(character) and !glyphs.joining.isTransparent(character) and font.face.how != .upright) if (try self.shapeOf(its.font, row, i - 1, glyph)) |shape| {
+                // It begins where the one ends that it is joined to: the line knows how wide a run of them is, and where each begins in that by its width alone.
+                const file = &its.font.file;
+                const goes_right = i < row.len and row[i].x > first.x;
+                const begins = joined_at orelse if (goes_right) first.x else first.x + file.advanceOf(glyph) * size;
+                const wide = file.advanceOf(shape.glyph) * size;
+                x = if (goes_right) begins else begins - wide;
+                joined_at = if (shape.to_after) (if (goes_right) begins + wide else x) else null;
                 glyph = shape.glyph;
-                for (row[i..][0 .. shape.count - 1]) |*other| {
-                    x = @min(x, other.x);
-                    shown.len += other.shown.len;
-                }
+                for (row[i..][0 .. shape.count - 1]) |*other| shown.len += other.shown.len;
                 i += shape.count - 1;
-                // It begins where the one ends that it is joined to: the line knows how wide both are together, and where each begins in that to a few units of the font.
-                const wide = its.font.file.advanceOf(glyph) * size;
-                if (shape.to_before) if (joined_at) |before| if (before > x) {
-                    x = before - wide;
-                };
-                joined_at = x;
             };
             const stands: Stands = .of(first.character);
             // (A mark stands as the letter does that it is on.)
@@ -341,7 +339,7 @@ pub const Writer = struct {
         }
     }
 
-    const Shape = struct { glyph: u16, count: usize, to_before: bool };
+    const Shape = struct { glyph: u16, count: usize, to_after: bool };
 
     /// How letter `at` of `row` looks in `font`, whose letter `glyph` it is by itself: joined to those beside it, marks aside (glyphs/joining.zig), or one with those behind it.
     noinline fn shapeOf(self: *Writer, font: *const Font, row: []const page_text.Drawn.Letter, at: usize, glyph: u16) Error!?Shape {
@@ -361,9 +359,11 @@ pub const Writer = struct {
             if (other == 0) break;
             ids[count] = forms.shaped(other, formOf(row, at + count));
         }
-        const to_before = form == .final or form == .medial;
-        if (forms.together(ids[0..count])) |one| if (one.glyph < font.file.glyph_count) return .{ .glyph = one.glyph, .count = one.count, .to_before = to_before };
-        return .{ .glyph = if (ids[0] < font.file.glyph_count) ids[0] else glyph, .count = 1, .to_before = to_before };
+        if (forms.together(ids[0..count])) |one| if (one.glyph < font.file.glyph_count) {
+            const last = formOf(row, at + one.count - 1);
+            return .{ .glyph = one.glyph, .count = one.count, .to_after = last == .initial or last == .medial };
+        };
+        return .{ .glyph = if (ids[0] < font.file.glyph_count) ids[0] else glyph, .count = 1, .to_after = form == .initial or form == .medial };
     }
 
     /// Whether `b` is behind `a` in the text.
