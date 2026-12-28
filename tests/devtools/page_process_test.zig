@@ -1025,6 +1025,35 @@ test "the pages of all browser contexts have as many processes as there may be i
     try testing.expectEqual(processes[2], processes[4]);
 }
 
+test "a tab whose script hangs in a microtask closes, or goes elsewhere, and the tab that shares its process goes on" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const fixture = try Fixture.startLimited(testing.allocator, .{}, 1);
+    defer fixture.stop();
+    const client = fixture.client;
+    const other = try Tab.open(client, testing.allocator);
+    defer other.deinit();
+    try other.expect(client, "'is there'", "is there");
+    const process = try processOf(fixture.server, other.target);
+    for ([_]bool{ true, false }) |closes| {
+        const tab = try Tab.open(client, testing.allocator);
+        defer tab.deinit();
+        (try send(client, "Runtime.enable", "{}", tab.session)).deinit();
+        try testing.expectEqual(process, try processOf(fixture.server, tab.target));
+        var buffer: [320]u8 = undefined;
+        try client.sendText(try tab.commandText(&buffer, 9001, "Runtime.evaluate", "{\"expression\":\"Promise.resolve().then(() => { console.log('hangs'); for (;;); })\"}"));
+        (try client.waitEventOn("Runtime.consoleAPICalled", tab.session)).deinit();
+        if (closes) {
+            (try send(client, "Target.closeTarget", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{tab.target}), "")).deinit();
+        } else {
+            try tab.navigate(client, "data:text/html,<title>there</title>");
+            try tab.expect(client, loaded ++ "document.title)", "there");
+        }
+        try other.expect(client, "'goes on'", "goes on");
+        try testing.expectEqual(process, try processOf(fixture.server, other.target));
+    }
+    try testing.expectEqual(@as(usize, 0), client.dropQueued("Inspector.targetCrashed"));
+}
+
 test "a process waits ready for the next tab, and one that was killed as it waited is not missed" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const fixture = try Fixture.startWith(testing.allocator, .{ .keeps_one_ready = true });
