@@ -94,6 +94,9 @@ const pages = [_]struct { []const u8, []const Pixel }{
     .{ "<svg width=200 height=150 style='position: absolute'><rect x=30 y=30 width=100 height=60 fill='#0000ff' style='mask: linear-gradient(#000, #000) 0 0 / 60px 60px no-repeat view-box'/></svg>", &.{ .{ 25, 25, 0xFFFFFF }, .{ 35, 35, 0x0000FF }, .{ 55, 55, 0x0000FF }, .{ 65, 55, 0xFFFFFF }, .{ 55, 65, 0xFFFFFF } } },
     // A stroke that does not scale is no part of the box that the element turns around.
     .{ "<svg width=200 height=150 style='position: absolute'><rect id=target x=50 y=90 width=50 height=50 fill='#00ff00' stroke='#0000ff' stroke-width=20 style='vector-effect: non-scaling-stroke; transform-box: border-box; transform: translateY(-100%)'/></svg>", &.{ .{ 75, 65, 0x00FF00 }, .{ 75, 34, 0x0000FF }, .{ 75, 26, 0xFFFFFF } } },
+    // The first letter of a block is that of the base of a ruby, and the marker of a list item that stands on a line as a block is beside it.
+    .{ "<style>div::first-letter { color: #ff0000 } rt { font-size: 0; line-height: 0 }</style><div style='font: 40px/40px monospace; color: #0000ff'><ruby>\u{2588}\u{2588}<rt></rt></ruby></div>", &.{ .{ 10, 20, 0xFF0000 }, .{ 35, 20, 0x0000FF } } },
+    .{ "<style>p::marker { content: '\u{2588}'; color: #ff0000 }</style><p style='margin: 0 0 0 60px; display: inline flow-root list-item; font: 40px/40px monospace; width: 40px; background: #00ff00'>&nbsp;</p>", &.{ .{ 45, 20, 0xFF0000 }, .{ 70, 20, 0x00FF00 } } },
     // A zoomed box stands on whole pixels of the page, and its images too.
     .{ "<div style='padding: 13px; width: 40px'><div style='zoom: 2; border: 10px solid; border-image: linear-gradient(#ff0000, #ff0000) 2; border-image-outset: 5px'></div></div>", &.{ .{ 2, 30, 0xFFFFFF }, .{ 3, 30, 0xFF0000 }, .{ 62, 30, 0xFF0000 }, .{ 63, 30, 0xFFFFFF } } },
 };
