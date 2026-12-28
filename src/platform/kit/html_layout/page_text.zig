@@ -1731,6 +1731,7 @@ pub fn bothWays(text: Text, style: *const LayoutStyle, lines: []const Line, scra
             const own = try scratch.dupe(bidi.Level, levels[i..end]);
             // L1: the spaces that it ends with.
             var k = own.len;
+            if (style.white_space_collapse == .break_spaces) k = 0;
             while (k > 0 and bidi.isTrailing(characters.items[i + k - 1].class)) : (k -= 1) own[k - 1] = base;
             const order = try scratch.alloc(u32, own.len);
             bidi.reorder(own, order);
