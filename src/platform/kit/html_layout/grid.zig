@@ -657,7 +657,7 @@ const Grid = struct {
         switch (self.asked_for) {
             .nothing => {},
             .widths => {
-                const takes = self.takesAcross(item, self.answer);
+                const takes: Takes = .{ .least = self.leastAcross(item, self.answer.min, 0), .min = self.answer.min, .max = self.answer.max };
                 if (self.step == .across) {
                     item.before = takes;
                     item.by_height = self.isByHeight(item) and (self.depends or goesAgain(self.ctx.tree, self.index));
@@ -1251,14 +1251,13 @@ const Grid = struct {
         return @min(outer, @max(most, around));
     }
 
-    /// What `item` takes of the columns, whose contents are so wide.
-    fn takesAcross(self: *const Grid, item: *const Item, outer: block.Intrinsic) Takes {
+    /// The least that `item` takes of the columns, whose contents are `outer` wide at the least, with `shim` beside it for where it stands (`shimColumns`): that is as a margin of it.
+    fn leastAcross(self: *const Grid, item: *const Item, outer: f64, shim: f64) f64 {
         const style = self.ctx.tree.get(item.box).style;
         const pad = style_mod.paddings(style, 0);
         const margins = style_mod.margins(style, 0);
-        const around = pad[left] + pad[right] + style.border[left] + style.border[right] + (margins[left] orelse 0) + (margins[right] orelse 0);
-        const extra = style_mod.sizingExtra(style, pad, style.border, true);
-        return .{ .least = self.leastOf(item, 0, outer.min, around, extra), .min = outer.min, .max = outer.max };
+        const around = shim + pad[left] + pad[right] + style.border[left] + style.border[right] + (margins[left] orelse 0) + (margins[right] orelse 0);
+        return self.leastOf(item, 0, outer + shim, around, style_mod.sizingExtra(style, pad, style.border, true));
     }
 
     /// What it takes of the rows: it was measured.
@@ -2015,7 +2014,7 @@ const Grid = struct {
                 const more = shared.* - line.from;
                 if (is_most) item.takes[0].max += more else {
                     item.takes[0].min += more;
-                    item.takes[0].least += more;
+                    item.takes[0].least = self.leastAcross(item, item.own.min, more);
                 }
             };
         }
