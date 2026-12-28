@@ -45,22 +45,9 @@ const Answer = dispatch.Reply(struct {
 });
 
 /// dispatch.zig's raw entry of the Browser domain, for these three.
-pub fn dispatchRaw(session: *Session, method: []const u8, raw: []const u8) bool {
-    const which = std.meta.stringToEnum(Which, method["Browser.".len..]) orelse return false;
-    var arena_state = std.heap.ArenaAllocator.init(session.link.allocator);
-    defer arena_state.deinit();
-    const parsed = json_rpc.parse(arena_state.allocator(), raw) catch {
-        dispatch.sendError(session.link, null, @backingInt(json_rpc.Code.internal_error), "Out of memory", null);
-        return true;
-    };
-    const command = switch (parsed) {
-        .failure => |f| {
-            dispatch.sendError(session.link, f.id, @backingInt(f.code), f.message, null);
-            return true;
-        },
-        .command => |c| c,
-    };
-    answer(session, arena_state.allocator(), which, &command) catch |err| switch (err) {
+pub fn dispatchRaw(session: *Session, arena: std.mem.Allocator, command: *const json_rpc.Command) bool {
+    const which = std.meta.stringToEnum(Which, command.method["Browser.".len..]) orelse return false;
+    answer(session, arena, which, command) catch |err| switch (err) {
         error.Protocol => dispatch.sendError(session.link, command.id, session.failure.code, session.failure.message(), null),
         error.OutOfMemory => dispatch.sendError(session.link, command.id, @backingInt(json_rpc.Code.internal_error), "Out of memory", null),
     };

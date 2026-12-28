@@ -69,17 +69,17 @@ pub fn runIfWaitingForDebugger(session: *WorkerSession, _: R.runIfWaitingForDebu
 }
 
 /// Every other Runtime method: the inspector's.
-pub fn dispatchRaw(session: *WorkerSession, method: []const u8, raw: []const u8) bool {
+pub fn dispatchRaw(session: *WorkerSession, _: std.mem.Allocator, command: *const json_rpc.Command) bool {
     if (comptime !have_sessions) return false;
-    if (!engine.inspectorCanDispatch(method)) return false;
+    if (!engine.inspectorCanDispatch(command.method)) return false;
     const state = &session.runtime;
     if (state.inspector) |inspector| {
-        engine.inspectorDispatch(inspector, raw);
+        engine.inspectorDispatch(inspector, command.raw);
         return true;
     }
     // Not yet: the worker's script is on its way.
     if (session.relay.runtime.realm != null or session.relay.ended) return false;
-    const copy = session.allocator.dupe(u8, raw) catch return false;
+    const copy = session.allocator.dupe(u8, command.raw) catch return false;
     state.early.append(session.allocator, copy) catch {
         session.allocator.free(copy);
         return false;
