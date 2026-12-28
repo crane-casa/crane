@@ -38,7 +38,7 @@ test "a page that is left or closed makes no synchronous request" {
 }
 
 fn asksForNothing(pages_in: PagesIn) !void {
-    var fx: events.Fixture = .{ .own_processes = pages_in == .processes };
+    var fx: events.Fixture = .{ .own_processes = pages_in == .processes, .close_wait_ms = @import("give_up").floor_ms };
     try fx.start(.{}, &pages);
     defer fx.stop();
     fx.site.hold("/hang");
@@ -77,7 +77,7 @@ test "what a page sends by a beacon and by a request that is kept alive, as it i
 }
 
 fn sends(pages_in: PagesIn) !void {
-    var fx: events.Fixture = .{ .own_processes = pages_in == .processes };
+    var fx: events.Fixture = .{ .own_processes = pages_in == .processes, .close_wait_ms = @import("give_up").floor_ms };
     try fx.start(.{}, &pages);
     defer fx.stop();
     const browser: Tab = .browser(&fx);

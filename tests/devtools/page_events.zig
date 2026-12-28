@@ -350,6 +350,8 @@ pub const Fixture = struct {
     own_processes: bool = false,
     /// The server's options of the same names.
     unread_limit: ?usize = null,
+    /// How long a page that closes has for its handlers: a test whose handlers all return gives them as long as it waits itself, for a machine that is busy.
+    close_wait_ms: ?i64 = null,
     pipe: ?ServerOptions.Pipe = null,
     gpa: replay.LeakChecked = .init,
     arena_state: std.heap.ArenaAllocator = undefined,
@@ -387,6 +389,7 @@ pub const Fixture = struct {
         if (@hasField(ServerOptions, "unread_limit")) if (self.unread_limit) |limit| {
             @field(options, "unread_limit") = limit;
         };
+        if (self.close_wait_ms) |wait| options.close_wait_ms = wait;
         self.server = try devtools.Server.start(allocator, options);
         errdefer self.server.stop();
         const arena = self.arena_state.allocator();
