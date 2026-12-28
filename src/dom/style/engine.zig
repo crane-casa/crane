@@ -5851,14 +5851,15 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                         if (sameCustoms(old.style, resolved.style) or carryCustoms(&res, e, entry.node, old, resolved.style, is_root)) {
                             serial = old.serial;
                             child_explicit_inheritance = old.child_explicit_inheritance;
-                            // Its own values moved (a style change event): the base
-                            // serial advances, as it does at every change - only the
-                            // serial its children compare stays. The same style
-                            // keeps both.
-                            if (old.style == resolved.style or old.style.nonInheritedEqual(resolved.style)) base_serial = old.base_serial;
+                            // Both numbers are for its children, and they keep their styles: a
+                            // change that is none for them is not outstanding either. They would
+                            // take the next frame of an animation above for it, and begin
+                            // transitions there.
+                            base_serial = old.base_serial;
                         }
                     } else if (childrenHear(engine, document, e, entry.node, old.style, resolved.style, is_root, !told_alone)) {
                         serial = old.serial;
+                        base_serial = old.base_serial;
                         child_explicit_inheritance = old.child_explicit_inheritance;
                         children_heard = true;
                     }
@@ -6498,9 +6499,10 @@ const Known = struct {
         if (keepsSerial(old, &prepared.key, above.parent_serial)) {
             if (outcome.same_below) {
                 serial = before.serial;
-                if (outcome.same_itself) base_serial = before.base_serial;
+                base_serial = before.base_serial;
             } else if (childrenHear(engine, prepared.document, element, node, before.style, outcome.style, false, by != .update)) {
                 serial = before.serial;
+                base_serial = before.base_serial;
                 children_heard = true;
             }
         }
@@ -6754,7 +6756,6 @@ noinline fn keepOutcome(res: *const Resolution, prepared: *const Prepared, reade
         .layout_same = layout_same,
         .is_moved = is_moved,
         .same_below = same_below and same_customs,
-        .same_itself = cached.style == resolved.style or cached.style.nonInheritedEqual(resolved.style),
         .customs_moved = same_below and !same_customs,
     });
 }
