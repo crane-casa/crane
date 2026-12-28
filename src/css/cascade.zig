@@ -3857,14 +3857,15 @@ const Exclusions = struct {
     positions: std.ArrayList(usize) = .empty,
     /// Candidates of this revert class or later are discarded (`revert`).
     revert_class_at_least: u4 = 15,
-    /// (origin, layer, important) levels `revert-layer` discarded.
+    /// The levels that `revert-layer` discarded.
     layers: [8]Level = undefined,
     count: usize = 0,
     /// The rules (matched blocks, by their Source) `revert-rule` discarded.
     rules: [8]*const Source = undefined,
     rule_count: usize = 0,
 
-    const Level = struct { origin: Origin, layer: u16, important: bool };
+    /// The declarations of one layer of one tree. (Those of a style attribute are one by themselves.)
+    const Level = struct { origin: Origin, layer: u16, tree_depth: u16, element_attached: bool, important: bool };
 
     fn add(self: *Exclusions, c: Candidate) void {
         self.addLevel(c.source.*, c.decl.important);
@@ -3876,7 +3877,7 @@ const Exclusions = struct {
             self.revert_class_at_least = @min(self.revert_class_at_least, source.origin.revertClass());
             return;
         }
-        self.layers[self.count] = .{ .origin = source.origin, .layer = source.layer, .important = important };
+        self.layers[self.count] = .{ .origin = source.origin, .layer = source.layer, .tree_depth = source.tree_depth, .element_attached = source.element_attached, .important = important };
         self.count += 1;
     }
 
@@ -3899,10 +3900,15 @@ const Exclusions = struct {
         const source = source_ref.*;
         if (source.origin.revertClass() >= self.revert_class_at_least) return true;
         for (self.layers[0..self.count]) |lv| {
-            if (lv.origin != source.origin or lv.layer != source.layer) continue;
-            // An important level's revert-layer also passes the normal
-            // declarations of its layer.
-            if (lv.important or !important) return true;
+            if (lv.important and source.origin == .animation) return true;
+            if (lv.origin != source.origin or lv.tree_depth != source.tree_depth or lv.element_attached != source.element_attached) continue;
+            // "As if no rules were specified in the current cascade layer - or
+            // between its normal and important levels in the cascade"
+            // (7.3.5): of an important one the normal ones of its layer too,
+            // all of the layers behind it, and the animations. In a style
+            // attribute that "only reverts the element-attached styles and the
+            // intervening animation origin".
+            if (lv.layer == source.layer and (lv.important or !important) or lv.important and source.layer > lv.layer) return true;
         }
         return false;
     }
@@ -4047,6 +4053,40 @@ test "revert rolls back to the UA origin; revert-layer to the earlier layer" {
     defer style.destroy();
     try expectResolved(style, .display, "block");
     try expectResolved(style, .color, "rgb(0, 128, 0)");
+}
+
+test "revert-layer: of a style attribute to the sheets, of an outer tree to the inner one, and of an important one to what is below its normal level" {
+    var sheet = try TestBlock.make("color: green; width: 1px !important; height: 1px");
+    defer sheet.deinit();
+    var attr = try TestBlock.make("color: revert-layer; width: revert-layer !important");
+    defer attr.deinit();
+    var outer = try TestBlock.make("height: revert-layer");
+    defer outer.deinit();
+    const attached = try cascade(.{ .allocator = testing.allocator, .parent = null }, &.{
+        .{ .block = &sheet.block, .source = .{ .origin = .author, .tree_depth = 1 } },
+        .{ .block = &outer.block, .source = .{ .origin = .author } },
+        .{ .block = &attr.block, .source = .{ .origin = .author, .element_attached = true } },
+    });
+    defer attached.destroy();
+    try expectResolved(attached, .color, "rgb(0, 128, 0)");
+    try expectResolved(attached, .width, "1px");
+    try expectResolved(attached, .height, "1px");
+    var first = try TestBlock.make("color: green");
+    defer first.deinit();
+    var second = try TestBlock.make("color: revert-layer !important");
+    defer second.deinit();
+    var third = try TestBlock.make("color: red !important");
+    defer third.deinit();
+    var fourth = try TestBlock.make("color: blue");
+    defer fourth.deinit();
+    const layered = try cascade(.{ .allocator = testing.allocator, .parent = null }, &.{
+        .{ .block = &first.block, .source = .{ .origin = .author, .layer = 0, .order = 1 } },
+        .{ .block = &second.block, .source = .{ .origin = .author, .layer = 1, .order = 2 } },
+        .{ .block = &third.block, .source = .{ .origin = .author, .layer = 2, .order = 3 } },
+        .{ .block = &fourth.block, .source = .{ .origin = .author, .layer = 2, .order = 4 } },
+    });
+    defer layered.destroy();
+    try expectResolved(layered, .color, "rgb(0, 128, 0)");
 }
 
 test "logical longhands map by writing mode and direction and cascade with physical ones" {
