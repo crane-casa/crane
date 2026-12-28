@@ -210,8 +210,16 @@ const Contents = struct {
         if (out.from_below) out.lower_edge = inside.y + inside.height;
         const start: usize = if (out.from_below) bottom else top;
         const frame = box.padding[start] + box.style.border[start];
-        if (inside.first_child != box_tree.none) out.baseline = if (is_beside) frame + (inside.baselineOrNull() orelse out.height) else box.baselineOrNull() orelse frame + height;
+        if (holdsFlow(tree, inside)) out.baseline = if (is_beside) frame + (inside.baselineOrNull() orelse out.height) else box.baselineOrNull() orelse frame + height;
         return out;
+    }
+
+    /// Whether something in `box` is of its flow. One that holds what is positioned alone is as empty as one that holds nothing, and what is in it stands at its start: Chrome 160 and
+    /// Firefox 162.
+    fn holdsFlow(tree: *const Tree, box: *const Box) bool {
+        var child = box.first_child;
+        while (child != box_tree.none) : (child = tree.get(child).next_sibling) if (!tree.get(child).out_of_flow.isPositioned()) return true;
+        return false;
     }
 
     fn beginsBelow(tree: *const Tree, index: Index) bool {
