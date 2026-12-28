@@ -39,6 +39,7 @@ fn unlock(mutex: *std.Io.Mutex) void {
 // ----------------------------------------------------------------------------
 
 const Browser = struct {
+    scope: runtime.BrowserScope,
     homes: WorkerProcesses,
     manager: Manager,
     processes: sw.away_host.ServiceWorkerProcesses,
@@ -54,7 +55,8 @@ const Browser = struct {
     };
 
     fn init(self: *Browser) void {
-        self.* = .{ .homes = .init(allocator), .manager = .init(allocator), .processes = .init(allocator) };
+        self.* = .{ .scope = .init(allocator), .homes = .init(allocator), .manager = .init(allocator), .processes = .init(allocator) };
+        self.manager.scope = &self.scope;
         self.homes.setMaker(.{ .context = self, .start = startHome, .end = endHome });
     }
 
@@ -63,6 +65,7 @@ const Browser = struct {
         self.processes.deinit();
         self.manager.deinit();
         self.homes.deinit();
+        self.scope.deinit();
     }
 
     fn startHome(context: *anyopaque, _: *WorkerProcesses, home: u64) void {
@@ -730,6 +733,8 @@ const Chance = struct {
     arena: std.mem.Allocator,
     numbers: []const u64,
     ids: []const messages.ClientId,
+    /// How deep in a message it is: a router rule's condition has conditions.
+    depth: u32 = 0,
 
     const texts = [_][]const u8{ "", "x", origin, origin ++ "/", origin ++ "/sw.js", origin ++ "/page", "/x", "https://other.example", "https://other.example/", "GET", "POST", "text/javascript", "\xff\xfe\x00", "a\r\nb: c", "https://[" };
 
@@ -740,13 +745,16 @@ const Chance = struct {
     fn any(self: *Chance, comptime T: type) std.mem.Allocator.Error!T {
         @setEvalBranchQuota(20_000);
         if (T == messages.ClientId) return self.of(T, self.ids);
+        self.depth += 1;
+        defer self.depth -= 1;
+        const is_deep = self.depth > 12;
         switch (@typeInfo(T)) {
             .void => return {},
             .bool => return self.random.boolean(),
             .int => return std.math.cast(T, self.of(u64, self.numbers)) orelse self.random.int(T),
             .float => return if (self.random.boolean()) @floatFromInt(self.random.int(i32)) else std.math.nan(T),
             .@"enum" => return self.of(T, std.enums.values(T)),
-            .optional => |optional| return if (self.random.boolean()) null else try self.any(optional.child),
+            .optional => |optional| return if (is_deep or self.random.boolean()) null else try self.any(optional.child),
             .array => |array| {
                 var its: T = undefined;
                 for (&its) |*item| item.* = try self.any(array.child);
@@ -759,7 +767,7 @@ const Chance = struct {
                     return its;
                 }
                 if (pointer.child == u8) return try self.arena.dupe(u8, self.of([]const u8, &texts));
-                const its = try self.arena.alloc(pointer.child, self.random.uintLessThan(usize, 3));
+                const its = try self.arena.alloc(pointer.child, if (is_deep) 0 else self.random.uintLessThan(usize, 3));
                 for (its) |*item| item.* = try self.any(pointer.child);
                 return its;
             },

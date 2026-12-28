@@ -123,7 +123,7 @@ test "what no jar takes is not said to the browser's process, however long a scr
     try two.start();
     defer two.stop();
     const long: [4096]u8 = @splat('a');
-    for ([_][]const u8{ "a=" ++ long, long ++ "=", long ++ "a; Path=/", "a=\x01", "", "; Path=/" }) |line| {
+    for ([_][]const u8{ "a=" ++ long, "a" ++ long ++ "=", long ++ "a; Path=/", "a=\x01", "", "; Path=/" }) |line| {
         try testing.expectEqual(.ignored, try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, line, "/", secure));
     }
     const set = cookiestore.setCookie;
