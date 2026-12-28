@@ -20,6 +20,7 @@ const ipc = @import("ipc");
 const browser = @import("browser");
 const fetch = @import("fetch");
 const messages = @import("renderer_messages.zig");
+const said_by_a_page = @import("said_by_a_page.zig");
 const outbound = @import("outbound.zig");
 const dispatch = @import("dispatch.zig");
 const protocol = @import("protocol/root.zig");
@@ -538,7 +539,11 @@ const RendererProcess = struct {
     fn say(context: *anyopaque, line: Line, message: []const u8) void {
         const self: *RendererProcess = @ptrCast(@alignCast(context));
         if (self.host.?.isOnThread()) if (self.side.?.browser) |b| tellTabs(self, b);
-        self.tell(.{ .said = .{ .line = line, .message = message } });
+        if (message.len <= said_by_a_page.longest) return self.tell(.{ .said = .{ .line = line, .message = message } });
+        log.warn("{d} MB are too much for a client's message", .{message.len >> 20});
+        const refusal = (said_by_a_page.refusalOf(self.allocator, message) catch null) orelse return;
+        defer self.allocator.free(refusal);
+        self.tell(.{ .said = .{ .line = line, .message = refusal } });
     }
 
     /// PageSession.keeper's.

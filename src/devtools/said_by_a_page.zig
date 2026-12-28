@@ -15,6 +15,22 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const ipc = @import("ipc");
+const SessionLink = @import("outbound.zig").SessionLink;
+
+/// The longest message of a session that a page's process says: with its line it has room in one of the channel's.
+pub const longest = ipc.most_said - 64;
+
+/// What it says in the place of `message`, which is longer than `longest`: to the command that this answers, that there is no
+/// room for it. Null: it is an event, which nobody waits for. OWNED. (Chrome leaves out what does
+/// not fit in the 256 MB that it has for a client, who waits for the answer for good: net/server/http_connection.cc,
+/// QueuedWriteIOBuffer::Append, read December 27, 2026. Firefox and Safari were not asked.)
+pub fn refusalOf(allocator: Allocator, message: []const u8) Allocator.Error!?[]u8 {
+    const id = SessionLink.responseId(message) orelse return null;
+    const end = message[message.len -| 64..];
+    const session = end[std.mem.lastIndexOf(u8, end, ",\"sessionId\":\"") orelse end.len - 1 ..];
+    return try std.fmt.allocPrint(allocator, "{{\"id\":{d},\"error\":{{\"code\":-32000,\"message\":\"The answer is too long: {d} MB\"}}{s}", .{ id, message.len >> 20, session });
+}
 
 /// What a message is.
 pub const Said = union(enum) {
@@ -268,6 +284,22 @@ test "a message is the answer to a command, an event, or an error of no command'
         "{\"method\":5}",
         "{\"method\":\"\\u0041.b\"}",
     }) |text| try expect(false, text, "");
+}
+
+test "an answer that no message has room for is an error to its command, in its session" {
+    const allocator = testing.allocator;
+    for ([_]struct { []const u8, []const u8 }{ .{ "S", ",\"sessionId\":\"S\"}" }, .{ "0123456789ABCDEF0123456789ABCDEF", ",\"sessionId\":\"0123456789ABCDEF0123456789ABCDEF\"}" }, .{ "", "}" } }) |one| {
+        const session, const end = one;
+        const answer = try std.fmt.allocPrint(allocator, "{{\"id\":12,\"result\":{{\"value\":\"{s}\"}}{s}", .{ &@as([400]u8, @splat('x')), end });
+        defer allocator.free(answer);
+        const refusal = (try refusalOf(allocator, answer)).?;
+        defer allocator.free(refusal);
+        try testing.expectEqual(12, (try read(allocator, refusal, session)).?.answer);
+        try testing.expect(std.mem.indexOf(u8, refusal, "\"error\":{\"code\":-32000") != null);
+        const event = try std.fmt.allocPrint(allocator, "{{\"method\":\"A.b\",\"params\":{{\"id\":12}}{s}", .{end});
+        defer allocator.free(event);
+        try testing.expectEqual(null, try refusalOf(allocator, event));
+    }
 }
 
 test "a message of a session is one object that names it once, at its outermost" {
