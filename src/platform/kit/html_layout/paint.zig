@@ -940,7 +940,7 @@ pub const Painter = struct {
         }
         if (look.part_count != 0) try self.highlighted(&text, &font, self.tree.spaceOf(index), look.parts.?[0..look.part_count]);
         if (box_tree.Builder.isCombined(self.tree, index) and text.lines.len != 0) {
-            // Writing Modes 4 9.1.3: "the UA must fit the contents within 1em": by making it as narrow. (APPROXIMATION: a font's own narrow letters, `hwid`, `twid` and `qwid`, come first there.)
+            // Writing Modes 4 9.1.3: "Otherwise, the UA may use any means to compress the text": it is made as narrow, where its font has no letters that are (box_tree.zig `fontsOfCombined`).
             const line = &text.lines[0];
             const wide = line.right - line.left;
             const square = box.style.font_size;

@@ -37,9 +37,9 @@ pub const Shown = struct {
         return self.make(allocator, own, transform, false, language, word);
     }
 
-    /// The same of a text that is combined into one upright letter: "If the combined text consists of more than one typographic character unit, then any full-width
-    /// typographic character units must first be converted to their non-full-width counterparts by reversing the algorithm defined for text-transform: full-width"
-    /// (CSS Writing Modes 4 9.1.3.1).
+    /// The same of a text that is combined into one upright letter: "when the combined text consists of more than one typographic character unit, then any
+    /// full-width typographic character units should first be converted to their non-full-width equivalents by reversing the algorithm defined for text-transform:
+    /// full-width" (CSS Writing Modes 4 9.1.3.1).
     pub fn ofCombined(self: *Shown, allocator: Allocator, own: []const u8, transform: TextTransform, language: []const u8, word: WordState) Allocator.Error!void {
         var letters: usize = 0;
         var codepoints = infra.wtf8.codePoints(std.mem.trim(u8, own, " \t\n\r\x0c"));

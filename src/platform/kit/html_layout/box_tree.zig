@@ -3016,8 +3016,9 @@ pub const Builder = struct {
         return self.turnedInside(box, &own);
     }
 
-    /// The fonts of combined text `node`: those of its style, or the same with letters of theirs that are so narrow that all of it stands in the square ("the UA
-    /// must fit the contents within 1em [...] by using [...] half-width, third-width, and/or quarter-width glyphs", 9.1.3).
+    /// The fonts of combined text `node`: those of its style, or the same with letters of theirs that are so narrow that all of it stands in the square ("OpenType
+    /// implementations must use width-specific variants (OpenType features hwid/twid/qwid [...]) to compress text in cases where those variants are available for
+    /// all typographic character units in the composition", 9.1.3). They are there for all of them where all of them fit.
     fn fontsOfCombined(self: *Builder, style: *const LayoutStyle, node: LayoutNode) ?*platform.LayoutFonts {
         const fonts = style.fonts orelse return null;
         const read: text_metrics.Text = if (style.text_transform == .none) .same(self.reader.text(node)) else self.reader.shownText(node, .none);
