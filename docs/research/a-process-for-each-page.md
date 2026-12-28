@@ -113,7 +113,7 @@ A service worker: a second page, of a site of its own, whose worker has answered
 | swapped by then, MB | 0 | 0 | 927 | | |
 | one crash of 1,000 pages takes | all | one | one | those of its site | one |
 
-(16 GB: a Mac of 24, where a program of the test holds 8 GB, locked in memory, for as long as it runs; no setting of the machine is changed. Firefox's pages of one site share four processes, so 100 pages of one site have 1,012 MB there.) The system ended none of the 1,000 pages, Crane's nor Chrome's: macOS compresses memory and then swaps, and ends programs once it has no room for that. One of Chrome's that had rested took 2.5 s to answer, Crane's a millisecond. With at most 32 processes 100 pages of Crane's have 362 MB, and with at most 16, 236.
+(16 GB: a Mac of 24, where a program of the test holds 8 GB, locked in memory, for as long as it runs; no setting of the machine is changed. Firefox's pages of one site share four processes, so 100 pages of one site have 1,012 MB there.) The system ended none of the 1,000 pages, Crane's nor Chrome's: macOS compresses memory and then swaps, and ends programs once it has no room for that. One of Chrome's that had rested took 2.5 s to answer, Crane's a millisecond. With as many processes as a quarter of 16 GB has room for, 455, 1,000 pages of Crane's have 4,435 MB, and one crash takes two or three; with at most 32 it is 989 MB, and 362 for 100 pages; with at most 16, 236 for 100.
 
 ## The pieces
 
