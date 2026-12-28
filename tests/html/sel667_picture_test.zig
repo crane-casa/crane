@@ -80,6 +80,12 @@ const pages = [_]struct { []const u8, []const Pixel }{
     .{ "<div style='width: 60px; height: 60px; background: url(\"data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2220%22 height=%2220%22><rect width=%2220%22 height=%2220%22 fill=%22red%22/></svg>\") 0 1.3px no-repeat'></div>", &.{ .{ 10, 0, 0xFFFFFF }, .{ 10, 1, 0xFF0000 }, .{ 10, 20, 0xFF0000 }, .{ 10, 21, 0xFFFFFF } } },
     // What is said to be the parent's on a first line is the element's around it, and not the line's (a letter inherits the line's).
     .{ "<style>div { font: 40px/40px monospace; background: #00ff00 } div::first-line { background: #ff0000 }</style><div><span style='background: inherit'>&nbsp;&nbsp;</span>&nbsp;&nbsp;</div>", &.{ .{ 20, 20, 0x00FF00 }, .{ 70, 20, 0xFF0000 } } },
+    // Each line of an inline box is on top of the one before it, its background too.
+    .{ "<div style='font: 40px/20px monospace'><span style='background: #ff0000; color: #0000ff'>\u{2588}<br>&nbsp;</span></div>", &.{ .{ 10, 4, 0x0000FF }, .{ 10, 20, 0xFF0000 } } },
+    // The background of a row is behind the whole of a cell that begins in it.
+    .{ "<table style='border-spacing: 0'><tr style='background: #ff0000'><td rowspan=2 style='width: 40px; height: 60px; padding: 0'><td style='width: 40px; height: 30px; padding: 0'><tr style='background: #0000ff'><td style='height: 30px; padding: 0'></table>", &.{ .{ 10, 10, 0xFF0000 }, .{ 10, 45, 0xFF0000 }, .{ 50, 10, 0xFF0000 }, .{ 50, 45, 0x0000FF } } },
+    // The line through a text throws a shadow as its letters do.
+    .{ "<div style='font: 40px/40px monospace; text-decoration: line-through 10px #ff0000; text-shadow: 0 50px #00ff00'>&nbsp;&nbsp;</div>", &.{ .{ 10, 23, 0xFF0000 }, .{ 10, 45, 0xFFFFFF }, .{ 10, 73, 0x00FF00 } } },
     // A zoomed box stands on whole pixels of the page, and its images too.
     .{ "<div style='padding: 13px; width: 40px'><div style='zoom: 2; border: 10px solid; border-image: linear-gradient(#ff0000, #ff0000) 2; border-image-outset: 5px'></div></div>", &.{ .{ 2, 30, 0xFFFFFF }, .{ 3, 30, 0xFF0000 }, .{ 62, 30, 0xFF0000 }, .{ 63, 30, 0xFFFFFF } } },
 };
