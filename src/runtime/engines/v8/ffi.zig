@@ -6240,7 +6240,8 @@ pub const InspectorHooks = extern struct {
     /// beginUserGesture, inside the context that the client's script runs in.
     begin_user_gesture: ?*const fn (host: ?*anyopaque) callconv(.c) void,
 };
-pub extern fn v8_Inspector_New(isolate: *Isolate) ?*Inspector;
+/// Its ids count up from `names`.
+pub extern fn v8_Inspector_New(isolate: *Isolate, names: i64) ?*Inspector;
 pub extern fn v8_Inspector_Delete(inspector: ?*Inspector) void;
 pub extern fn v8_Inspector_SetHooks(inspector: *Inspector, hooks: ?*const InspectorHooks) void;
 /// contextCreated for `context` (BORROWED) in `group`; its execution context
