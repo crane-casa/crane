@@ -2886,7 +2886,7 @@ fn hasOnlyInlineChildren(tree: *const Tree, index: Index) bool {
 /// Shrink-to-fit (CSS 2 10.3.5): min(max(min-content, available),
 /// max-content); `fit-content`, `min-content` and `max-content` widths
 /// (CSS Sizing 3 3.2) take the one they name.
-fn ofContents(sizes: Intrinsic, available: f64, kind: platform.LayoutLength.Kind) f64 {
+pub fn ofContents(sizes: Intrinsic, available: f64, kind: platform.LayoutLength.Kind) f64 {
     return switch (kind) {
         .min_content => sizes.min,
         .max_content => sizes.max,

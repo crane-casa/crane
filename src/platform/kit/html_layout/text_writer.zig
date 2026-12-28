@@ -626,20 +626,21 @@ pub const Writer = struct {
     fn openMachineFont(self: *Writer, request: *const platform.FallbackRequest) Error!?*const Font {
         var answer: platform.FallbackFont = .{};
         if (!machine_fonts.find(request, &answer)) return null;
-        const same = try self.fonts_by_key.getOrPut(self.scratch, answer.key +% answer.which *% 0x9E3779B97F4A7C15);
+        const key = answer.key +% @as(u64, answer.which) *% 0x9E3779B97F4A7C15;
+        const same = try self.fonts_by_key.getOrPut(self.scratch, key);
         if (same.found_existing) return same.value_ptr.*;
-        errdefer _ = self.fonts_by_key.swapRemove(same.key_ptr.*);
+        errdefer _ = self.fonts_by_key.swapRemove(key);
         const file = glyphs.Font.open(self.scratch, answer.data.slice(), answer.which, &.{}) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.BadFont => {
-                _ = self.fonts_by_key.swapRemove(same.key_ptr.*);
+                _ = self.fonts_by_key.swapRemove(key);
                 return null;
             },
         };
         const font = try self.scratch.create(Font);
         const index = try self.to.font(.{ .data = answer.data.slice(), .face = answer.which, .key = answer.key }, &.{});
         font.* = .{ .index = index, .file = file, .drawing = .{ .index = index }, .weight = answer.weight, .leans = answer.leans };
-        self.fonts_by_key.getPtr(answer.key +% answer.which *% 0x9E3779B97F4A7C15).?.* = font;
+        self.fonts_by_key.getPtr(key).?.* = font;
         return font;
     }
 

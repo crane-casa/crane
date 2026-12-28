@@ -2166,6 +2166,8 @@ pub const Grid = struct {
     pub fn areaOf(self: *const Grid, item: *const Item, s: usize) f64 {
         const tracks = self.sides[s].tracks;
         const last = &tracks[item.last[s] - 1];
+        // (One track is as large as it is, to the last digit, wherever it stands: three cards beside one another are as high as one another.)
+        if (item.last[s] == item.first[s] + 1) return @max(0, last.base);
         return @max(0, last.at + last.base - tracks[item.first[s]].at);
     }
 

@@ -348,7 +348,7 @@ pub const Source = struct {
         const around = self.resolveRead(self.letters.get(idOf(element, .none).id) orelse return null) orelse return null;
         const above = (try self.readStyleOf(around.node, if (around.pseudo == .none) null else pseudoName(around.pseudo))) orelse return null;
         defer above.release();
-        return style_engine.styleUnder(element, pseudoName(.first_letter), above.style);
+        return style_engine.styleUnder(element, pseudoName(.first_letter), above.style, self.openPass() != null);
     }
 
     /// The style that `element`, or its pseudo-element `pseudo`, has on the first line that is asked of; null where it is not in the block of that.
@@ -360,7 +360,7 @@ pub const Source = struct {
         const around: Resolved = if (is_letter) self.resolveRead(self.letters.get(idOf(element, .none).id) orelse return null) orelse return null else .{ .node = element, .pseudo = .none };
         const above = (try if (around.pseudo == .none) self.elementOnLine(around.node, block) else self.styleOnLine(around.node, pseudoName(around.pseudo))) orelse return null;
         defer above.release();
-        return style_engine.styleUnder(element, own, above.style);
+        return style_engine.styleUnder(element, own, above.style, self.openPass() != null);
     }
 
     /// `element` in `block`, which has the line, or this itself: each ::first-line is in that ("<P><P::first-line>", 2.1.1), the outermost one's around the others, and what is on the line inherits from them.
@@ -374,14 +374,14 @@ pub const Source = struct {
             for (line.blocks.items) |one| {
                 const its = (self.resolveRead(one) orelse continue).node;
                 const above = made;
-                made = (try style_engine.styleUnder(its, "first-line", above.style)) orelse continue;
+                made = (try style_engine.styleUnder(its, "first-line", above.style, self.openPass() != null)) orelse continue;
                 above.release();
                 try line.layers.append(self.allocator, .{ .node = its, .held = held_style.hold(element.ctx, made.style) });
             }
         } else {
             const above = (try self.elementOnLine(self.elementAround(element) orelse return null, block)) orelse return null;
             defer above.release();
-            made = (try style_engine.styleUnder(element, null, above.style)) orelse return null;
+            made = (try style_engine.styleUnder(element, null, above.style, self.openPass() != null)) orelse return null;
         }
         errdefer made.release();
         try line.styles.put(self.allocator, element, made);

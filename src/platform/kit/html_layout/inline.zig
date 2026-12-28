@@ -353,12 +353,37 @@ pub const Collector = struct {
     fn takesAtomic(self: *Collector, child: Index) bool {
         const tree = self.ctx.tree;
         if (tree.has_turned) if (box_tree.Builder.combinedIn(tree, child)) |own| return self.takesCombined(own);
+        if (tree.has_rubies) if (ruby.baseOf(tree, child)) |base| return self.takesBase(base);
         return self.place.takesObject();
+    }
+
+    /// A ruby comes next, whose text is in `base`: a line ends beside it as beside that text (CSS Ruby 1 3.4.1, of two bases: "controlled by normal line-breaking rules for the base
+    /// text, exactly as if the ruby bases were adjacent inline boxes").
+    noinline fn takesBase(self: *Collector, base: Index) bool {
+        const tree = self.ctx.tree;
+        var may: ?bool = null;
+        var at = tree.following(base, base);
+        while (at != box_tree.none) : (at = tree.following(at, base)) {
+            const box = tree.get(at);
+            const before = switch (box.kind) {
+                .text => self.takesText(at) orelse continue,
+                .atomic_inline => self.place.takesObject(),
+                else => continue,
+            };
+            if (may == null) may = before;
+        }
+        return may orelse self.place.takesObject();
     }
 
     /// Text box `index`, which is one upright letter, comes next: before it and behind it lines end as if it was not one (CSS Writing Modes 4 9.1.2: "For line
     /// breaking before and after the composition, it is treated as a regular inline with its actual contents").
     noinline fn takesCombined(self: *Collector, index: Index) bool {
+        // (Spaces alone are seen as a square with nothing in it.)
+        return self.takesText(index) orelse self.place.takesObject();
+    }
+
+    /// The text of box `index` comes next: whether a line may end before its first letter; null where it has none.
+    fn takesText(self: *Collector, index: Index) ?bool {
         const data = std.mem.trim(u8, box_tree.shownOf(self.ctx.tree, self.ctx.reader, index).shown, " \t\n\r\x0c");
         const rules = rulesOf(self.ctx.tree.get(index).style);
         var may: ?bool = null;
@@ -368,8 +393,7 @@ pub const Collector = struct {
             const before = self.place.takes(rules, cp, data[i..]);
             if (may == null) may = before;
         }
-        // (Spaces alone are seen as a square with nothing in it.)
-        return may orelse self.place.takesObject();
+        return may;
     }
 
     /// One text while it is gone over.

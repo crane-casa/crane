@@ -1,5 +1,6 @@
 //! `load` at an outermost svg element, right before the window's (SVG 2 13.2.1; dom.svg_load_event). The rows are Chrome 160's, but for the inner svg element, to which Chrome sends one when it is parsed and
-//! the text of the specification none: `load.html` run on Linux.
+//! the text of the specification none: `load.html` run on Linux. (One that another one's handler takes out of the page hears it too: they were all chosen before the first event. Chrome's order is that of a
+//! hash table, so nothing can be asked of it there.)
 const std = @import("std");
 const browser_mod = @import("browser");
 const engine = @import("engine");
@@ -50,6 +51,6 @@ const markup =
 test "the outermost svg elements that are there have a load event before the window's, and no other one" {
     try onThread(
         \\(() => { globalThis.why = L.join(' | ');
-        \\  return globalThis.why === ['capture a', 'a:load false false true Event complete', 'capture b', 'b:load false false true Event complete', 'capture made', 'made:load false false true Event complete', 'window'].join(' | '); })()
+        \\  return globalThis.why === ['capture a', 'a:load false false true Event complete', 'capture b', 'b:load false false true Event complete', 'c:load false false true Event complete', 'capture made', 'made:load false false true Event complete', 'window'].join(' | '); })()
     );
 }

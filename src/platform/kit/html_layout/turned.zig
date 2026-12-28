@@ -110,9 +110,15 @@ pub noinline fn widths(ctx: *block.Context, index: Index) Allocator.Error!block.
     return block.evenly(width);
 }
 
-/// `said`, which box `own` is to have for its lines: a table takes no less than its columns need ("the greater of [...] and the used min-width of the table", CSS Tables 3 3.8.1).
+/// `said`, which box `own` is to have for its lines: a table takes no less than its columns need ("the greater of [...] and the used min-width of the table", CSS Tables 3 3.8.1). And the least and
+/// the largest height of the box around it may be of what is in it: a fieldset's is, `min-inline-size: min-content` (HTML 15.3.12).
 fn longEnough(ctx: *block.Context, own: Index, said: f64) Allocator.Error!f64 {
-    return if (block.isTable(ctx.tree.get(own).style)) @max(said, (try block.intrinsicOuter(ctx, own)).min) else said;
+    if (block.isTable(ctx.tree.get(own).style)) return @max(said, (try block.intrinsicOuter(ctx, own)).min);
+    const style = ctx.tree.get(ctx.tree.get(own).parent).style;
+    if (!block.isHeldHigh(style)) return said;
+    const sizes = try wanted(ctx, own);
+    const most = if (block.isNamed(style.max_height)) @min(said, block.ofContents(sizes, said, style.max_height.kind)) else said;
+    return if (block.isNamed(style.min_height)) @max(most, block.ofContents(sizes, said, style.min_height.kind)) else most;
 }
 
 /// How long the lines of turned box `own` want to be, at the least and at the most.

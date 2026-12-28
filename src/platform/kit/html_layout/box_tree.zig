@@ -2079,6 +2079,8 @@ pub const Tree = struct {
     pub fn following(self: *const Tree, index: Index, within: Index) Index {
         var box = self.get(index);
         if (box.first_child != none) return box.first_child;
+        // (What is behind `within` itself is not in it.)
+        if (index == within) return none;
         while (box.next_sibling == none) {
             if (box.parent == within or box.parent == none) return none;
             box = self.get(box.parent);

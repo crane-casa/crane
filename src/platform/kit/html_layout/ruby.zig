@@ -43,6 +43,14 @@ pub fn hasLineBreak(tree: *const box_tree.Tree, index: Index) bool {
     return false;
 }
 
+/// The block of the text that ruby column `index` is over; null for a box that is none (`columnIn`).
+pub fn baseOf(tree: *const box_tree.Tree, index: Index) ?Index {
+    if (tree.get(index).node.id != 0) return null;
+    var it = tree.children(index);
+    while (it.next()) |child| if (tree.get(child).kind == .anonymous_block and tree.get(child).style.line_if_empty) return child;
+    return null;
+}
+
 const Kind = enum { base, bases, note, notes, white, other };
 
 /// Texts of one level: each is of the base in its place, or the one is of all bases.
