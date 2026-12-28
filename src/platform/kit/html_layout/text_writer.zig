@@ -14,7 +14,8 @@ const upright = @import("upright.zig");
 const capitals = @import("capitals.zig");
 const emoji = @import("emoji.zig");
 const machine_fonts = @import("machine_fonts.zig");
-const TextLine = @import("inline.zig").TextLine;
+const inline_layout = @import("inline.zig");
+const TextLine = inline_layout.TextLine;
 
 const dl = platform.display_list;
 const Allocator = std.mem.Allocator;
@@ -176,7 +177,8 @@ pub const Writer = struct {
         try self.placeRow(&row, 0, &half, style, look, &one_mark);
         if (one_mark.items.len == 0) return;
         const wide = half.width(shown);
-        const down = if (look.emphasis_under) font.descent() + half.ascent() else -font.ascent() - half.descent();
+        const up, const below = inline_layout.marksOf(font.*, look.emphasis);
+        const down = if (look.emphasis_under) font.descent() + up else -font.ascent() - below;
         const ink: Ink = .{ .fill = .of(look.emphasis_color) };
         var run: Run = .{ .writer = self, .ink = &ink };
         for (placed) |*letter| {
@@ -378,6 +380,10 @@ pub const Writer = struct {
             var x = first.x;
             var shown = first.shown;
             if (glyphs.joining.isJoining(character) and !glyphs.joining.isTransparent(character) and font.face.how != .upright) if (try self.shapeOf(its.font, row, i - 1, glyph)) |shape| {
+                if (shape.glyph == 0) {
+                    base, under, joined_at = .{ null, null, null };
+                    continue;
+                }
                 // It begins where the one ends that it is joined to: the line knows how wide a run of them is, and where each begins in that by its width alone.
                 const file = &its.font.file;
                 const drawn = size * owner.scale();
@@ -539,6 +545,7 @@ pub const Writer = struct {
         }
         const forms = entry.value_ptr;
         const form = self.formOf(row, at);
+        if (self.isBesideOne(font, forms, &row[at], glyph)) return .{ .glyph = 0, .count = 1, .to_after = false };
         var ids: [6]u16 = undefined;
         ids[0] = forms.shaped(glyph, form);
         var count: usize = 1;
@@ -547,11 +554,34 @@ pub const Writer = struct {
             if (other == 0) break;
             ids[count] = forms.shaped(other, self.formOf(row, at + count));
         }
+        if (count == 1 and row[at].character == joining.lam and self.endsText(&row[at])) if (oneOf(font, forms, ids[0], self.beside[1])) |one| return .{ .glyph = one, .count = 1, .to_after = false };
         if (forms.together(ids[0..count])) |one| if (one.glyph < font.file.glyph_count) {
             const last = self.formOf(row, at + one.count - 1);
             return .{ .glyph = one.glyph, .count = one.count, .to_after = last == .initial or last == .medial };
         };
         return .{ .glyph = if (ids[0] < font.file.glyph_count) ids[0] else glyph, .count = 1, .to_after = form == .initial or form == .medial };
+    }
+
+    /// The letter that a lam, in the shape `lam`, and `alef` are together, null for two: of an alef in the next element all of it is drawn with the lam (inline.zig `widerAt`), and nothing with the alef.
+    fn oneOf(font: *const Font, forms: *const glyphs.joining.Forms, lam: u16, alef: u21) ?u16 {
+        const joining = glyphs.joining;
+        if (std.mem.indexOfScalar(u21, &joining.alefs, alef) == null) return null;
+        const one = forms.together(&.{ lam, forms.shaped(font.file.glyphOf(alef), .final) }) orelse return null;
+        return if (one.count == 2 and one.glyph < font.file.glyph_count) one.glyph else null;
+    }
+
+    fn endsText(self: *const Writer, letter: *const page_text.Drawn.Letter) bool {
+        return letter.shown.ptr + letter.shown.len == self.shown.ptr + self.shown.len;
+    }
+
+    /// Whether `letter`, whose glyph is `glyph`, is an alef that is one letter with the lam before it, in another element.
+    fn isBesideOne(self: *const Writer, font: *const Font, forms: *const glyphs.joining.Forms, letter: *const page_text.Drawn.Letter, glyph: u16) bool {
+        const joining = glyphs.joining;
+        if (self.beside[0] != joining.lam or letter.shown.ptr != self.shown.ptr or glyph == 0) return false;
+        const lam = font.file.glyphOf(joining.lam);
+        return for ([_]joining.Form{ .initial, .medial }) |form| {
+            if (oneOf(font, forms, forms.shaped(lam, form), letter.character) != null) break true;
+        } else false;
     }
 
     /// Whether `b` is behind `a` in the text.

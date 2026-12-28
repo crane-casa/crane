@@ -812,13 +812,19 @@ pub const Collector = struct {
         it.word.before = 0;
     }
 
-    /// How much wider the piece before `cp` is where that is joined to its last letter. Over the edge of an element each of the two has its own shape in its own box, and no one letter stands for both
-    /// (text_writer.zig `shapeOf`): the word that begins with `cp` has the rest.
+    /// How much wider the piece before `cp` is where that is joined to its last letter. Over the edge of an element each of the two has its own shape in its own box, and the word that begins with `cp`
+    /// has the rest. But a lam and an alef are one letter there too ("text shaping must not be broken across inline box boundaries when there is no effective change in formatting", CSS Text 3 7.3):
+    /// all of it is in the box of the lam, as in Chrome 160; Firefox 162 has a half of it in each.
     noinline fn widerAt(self: *const Collector, it: *Passage, cp: u21) i16 {
         const face = it.font.face;
         const before = it.word.before;
         if (before == 0 or !joining.joins(before, cp)) return 0;
         if (self.pieces.items[it.ended].box == it.index) return face.joined(it.word.is_joined, before, cp);
+        if (face.areOne(it.word.is_joined, before, cp)) {
+            const own = text_metrics.unitsOf(face, cp);
+            it.word.units -= own;
+            return face.widerBy(it.word.is_joined, before, cp) +| @as(i16, @intCast(@min(own, std.math.maxInt(i16))));
+        }
         it.word.units += face.widerBy(false, joining.joiner, cp);
         return face.widerBy(it.word.is_joined, before, joining.joiner);
     }
@@ -1254,14 +1260,36 @@ pub fn metricsOf(style: *const LayoutStyle, font: Font) Metrics {
     const height = style_mod.lineHeight(style, font);
     // (So the two make up `height` to the last digit.)
     const above = ascent + style_mod.leadingAbove(height - (ascent + descent));
-    // The marks of `text-emphasis` stand outside of what the letters take, half as high as that, and the line has room for them.
-    const mark = (ascent + descent) / 2;
-    return .{
-        .above = if (style.emphasis == .over) @max(above, ascent + mark) else above,
-        .below = if (style.emphasis == .under) @max(height - above, descent + mark) else height - above,
-        .ascent = ascent,
-        .descent = descent,
-    };
+    var out: Metrics = .{ .above = above, .below = height - above, .ascent = ascent, .descent = descent };
+    if (style.emphasis != .none) roomForMarks(style, font, &out);
+    return out;
+}
+
+/// The marks of `text-emphasis` stand outside of what the letters take, and the line has room for them.
+noinline fn roomForMarks(style: *const LayoutStyle, font: Font, of: *Metrics) void {
+    const up, const down = marksOf(font, style.emphasis_mark);
+    switch (style.emphasis) {
+        .none => {},
+        .over => of.above = @max(of.above, of.ascent + up + down),
+        .under => of.below = @max(of.below, of.descent + up + down),
+    }
+}
+
+/// How far a mark of `text-emphasis` over letters in `font` goes up from its own baseline, and down: as a ruby annotation half as large as they are does (CSS Text Decoration 3 3.4), in whichever
+/// font has it.
+pub fn marksOf(font: Font, mark: u32) [2]f64 {
+    var half = font;
+    half.size /= 2;
+    var out: [2]f64 = .{ half.ascent(), half.descent() };
+    const fonts = font.face.page orelse return out;
+    var bytes: [4]u8 = undefined;
+    var room: [4]*const text_metrics.Face = undefined;
+    const length = std.unicode.utf8Encode(@intCast(@min(mark, 0x10FFFF)), &bytes) catch return out;
+    for (fonts.othersIn(bytes[0..length], &room)) |face| {
+        half.face = face;
+        out = .{ @max(out[0], half.ascent()), @max(out[1], half.descent()) };
+    }
+    return out;
 }
 
 /// Where vertical-align puts a box on its line: how far its baseline is below
@@ -2014,14 +2042,21 @@ const Breaker = struct {
             sharing += 1;
         };
         if (sharing == 0) return 0;
+        // (Nor may a line come below a float that they are beside: there it has more room, and there are fewer of them.)
+        const lowest = bottomOf(self.lines.items);
         var most: f64 = 0;
         var too_much = @max(1, empty / sharing + 1);
         while (too_much - most > 1) {
             const middle = (most + too_much) / 2;
             try self.again(pieces, widths, start, 0, middle);
-            (if (self.lines.items.len <= count) &most else &too_much).* = middle;
+            (if (self.lines.items.len <= count and bottomOf(self.lines.items) < lowest + 0.5) &most else &too_much).* = middle;
         }
         return most;
+    }
+
+    fn bottomOf(lines: []const Line) f64 {
+        const last = &lines[lines.len - 1];
+        return last.top + last.height;
     }
 
     /// From which line on there is less room, and how much less, so that the last one is no word alone.

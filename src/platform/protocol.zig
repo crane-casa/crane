@@ -2320,8 +2320,9 @@ pub const LayoutStyle = extern struct {
     text_wrap_mode: TextWrapMode = .wrap,
     text_wrap_style: TextWrapStyle = .auto,
     /// `text-emphasis`: there is a mark half as large as the letters over each of them, or under it, for which a line has room: "as if the emphasis marks were ruby annotations"
-    /// (CSS Text Decoration 3 3.4). What marks they are is `TextLook.emphasis`.
+    /// (CSS Text Decoration 3 3.4). `emphasis_mark` is the character that they are, for it may be in another font than the letters.
     emphasis: Emphasis = .none,
+    emphasis_mark: u32 = 0,
     /// `ruby-position: under` (CSS Ruby 1 4.1): what the box says of a base stands under it.
     ruby_under: bool = false,
     /// `ruby-align` (4.3): how the narrower of a base and what is said of it stands beside the other.
