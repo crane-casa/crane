@@ -163,7 +163,7 @@ pub fn ink(style: *const LayoutStyle, text: []const u8) platform.TextInk {
         const before = read;
         read.add(font.face, letter);
         // (A mark on the letter before it is as good as within that.)
-        if (read.letters == before.letters) continue;
+        if (read.letters == before.letters and read.units == before.units) continue;
         const covered = text_metrics.coveredBy(font.face, letter) orelse continue;
         const x = before.width(font) + font.between(before.before, letter);
         left = @min(left, x + covered[0] * scale);

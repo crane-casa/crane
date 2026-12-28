@@ -529,6 +529,7 @@ pub const Autospace = packed struct(u2) {
 pub const Reading = struct {
     /// Their advances, and what the face has between them, in 1/2048 em.
     units: i64 = 0,
+    /// How many have `letter-spacing` behind them.
     letters: u32 = 0,
     spaces: u32 = 0,
     /// The last one, which the next one may be a pair with; 0 for none.
@@ -543,7 +544,8 @@ pub const Reading = struct {
         if (own == 0) return;
         self.units += @as(i64, own) + face.between(self.before, cp);
         if (self.autospace.any()) self.gaps += @intFromBool(self.autospace.isBetween(self.before, cp));
-        self.letters += 1;
+        // (None that may be joined: CSS Text 3 7.2.1, who "cannot expand text from a cursive script without breaking its cursive connections" applies no spacing "between any pair" of its letters. Chrome 160 and Firefox 162 the same; Safari 27 parts them.)
+        self.letters += @intFromBool(!joining.isJoining(cp));
         self.spaces += @intFromBool(cp == ' ' or cp == 0xA0);
         self.before = cp;
     }
