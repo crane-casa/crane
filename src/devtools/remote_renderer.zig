@@ -38,6 +38,7 @@ const host_bridge = @import("host_bridge.zig");
 const cookies = @import("cookies.zig");
 const events = @import("network_events.zig");
 const json_rpc = @import("json_rpc.zig");
+const said_by_a_page = @import("said_by_a_page.zig");
 const requestIdTextFor = @import("fetch_observer.zig").requestIdTextFor;
 const Watched = fetch.network.NetworkRequest.Watched;
 const N = @import("protocol/root.zig").Network;
@@ -1170,10 +1171,11 @@ pub const RemoteRenderer = struct {
         return self.pass(its.line, text);
     }
 
-    /// One message of a session goes to its client.
+    /// One message of a session goes to its client, if it is one, and that session's.
     fn pass(self: *RemoteRenderer, line: Line, text: []const u8) ipc.wire.Error!void {
         const link = self.linkOf(line, outbound.SessionLink.responseId(text) != null) orelse return;
         defer link.release();
+        if (!try said_by_a_page.isMessageOf(self.allocator, text, link.sessionId())) return error.Malformed;
         link.send(try link.allocator.dupe(u8, text));
     }
 };
