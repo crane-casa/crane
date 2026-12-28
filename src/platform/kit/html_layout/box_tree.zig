@@ -1291,6 +1291,26 @@ pub const Tree = struct {
         return &self.boxes.items[index];
     }
 
+    /// Debug builds, and the tests: what is kept by a box's place has a place in it where no box is - none that was laid out last, or one that is gone, whose
+    /// place the next box takes. The name of the field, null where there is none. (GitHub #2054: the body whose overflow the viewport had was asked for among
+    /// no boxes.)
+    pub fn strayPlace(self: *const Tree) ?[]const u8 {
+        for ([_]Index{ self.root, self.viewport_body, if (self.control) |control| control.index else none }) |index| if (index != none and !self.isBox(index)) return "one box";
+        for (self.shared.items) |index| if (!self.isBox(index)) return "shared";
+        const by_place = .{
+            "line_tops",      "grid_lines",   "columns",     "line_boxes", "pieces",     "line_places", "across",   "answers", "offsets",    "content_ends",
+            "content_shifts", "legend_rooms", "rooms",       "trimmed",    "line_areas", "suppressed",  "naturals", "sticky",  "positioned", "markers",
+            "spans",          "collapsing",   "node_styles", "captions",   "drawings",
+        };
+        inline for (by_place) |name| for (@field(self, name).keys()) |index| if (!self.isBox(index)) return name;
+        for (self.by_node.values()) |index| if (!self.isBox(index)) return "by_node";
+        return null;
+    }
+
+    fn isBox(self: *const Tree, index: Index) bool {
+        return index < self.boxes.items.len and !self.boxes.items[index].flags.free;
+    }
+
     /// What is known of item `index`; null for one that no container asked yet, and
     /// for any other box. (In a tree that is not to be changed too: it is a
     /// memory, no part of the layout.)
