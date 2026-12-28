@@ -2489,6 +2489,13 @@ pub const WrapperCache = struct {
     /// once, when the world realm is made, before its first wrap.
     world: bool = false,
 
+    /// The isolated worlds of the agent, while this cache's realm is one of a
+    /// page that has a world realm - the page's main realm, or a world's
+    /// (protocol_worlds.zig `worldsAround`): where else its objects may have
+    /// wrappers. BORROWED from the agent's record; a main realm's goes with
+    /// the last of its world realms, all of which end before it.
+    page_worlds: ?*protocol_worlds_mod.AgentWorlds = null,
+
     /// The realm's cached `document` (lane docfast1: Window's cached
     /// accessor) could not be pointed at its Window's Document - the wrapper
     /// could not be made, for want of memory - so the next entry into any
