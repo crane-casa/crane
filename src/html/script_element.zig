@@ -223,7 +223,8 @@ pub const State = struct {
     /// (`script_parse`); null for a script that is parsed where it runs.
     parse: ?ScriptParse = null,
 
-    /// The URL an external script was fetched from, owned here.
+    /// The base URL of the element's script, owned here: where an external one was fetched from, the document's base URL when an
+    /// inline one was prepared.
     ///
     /// The script's base URL has to outlive "prepare the script element": a
     /// deferred, async or parser-blocking script executes long after the
@@ -326,7 +327,7 @@ pub const State = struct {
         self.request_url = owned;
     }
 
-    /// Record the URL an external script comes from, taking a copy the
+    /// Record `script_url`, taking a copy the
     /// element owns. Returns the element's copy - the one a script result may
     /// point at.
     pub fn setScriptUrl(self: *State, url: []const u8) ![]const u8 {

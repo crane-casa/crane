@@ -1,0 +1,82 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Drawing on a 2D canvas</title>
+<!-- What a page draws on a canvas (Speedometer 3.1 has 80 clears and 31,000 fills and strokes in one pass of its two chart tests, and reads none of
+     it back). The rectangle rows read one pixel at the end of a sample, and canvas.read-chart one for each chart, so that a browser that keeps what is
+     drawn as a list has to make it; canvas.chart is the same chart as the tests have it, never read. -->
+<script src="../harness.js"></script>
+<script>
+function context(width, height) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  return canvas.getContext('2d');
+}
+
+function rectangles(draw) {
+  return {
+    ops: 200,
+    setup() { this.c = context(600, 400); this.sink = 0; },
+    run(n) {
+      for (let i = 0; i < n; i++) draw(this.c, i);
+      this.sink += this.c.getImageData(3, 3, 1, 1).data[3];
+    },
+    teardown() { this.c = null; },
+  };
+}
+perf.add('canvas.clear-whole', rectangles((c) => { c.clearRect(0, 0, 600, 400); }));
+perf.add('canvas.fill-whole', rectangles((c, i) => { c.fillStyle = i & 1 ? '#fff' : '#eee'; c.fillRect(0, 0, 600, 400); }));
+perf.add('canvas.clear-small', rectangles((c, i) => { c.clearRect(i & 255, i & 127, 20, 20); }));
+perf.add('canvas.fill-small', rectangles((c, i) => { c.fillStyle = i & 1 ? '#36c' : '#c63'; c.fillRect(i & 255, i & 127, 20.5, 20.5); }));
+
+// A chart: a grid and its numbers, a line through all points and a dot at each of them.
+function chart(c, points, turn) {
+  c.clearRect(0, 0, 800, 300);
+  c.save();
+  c.lineWidth = 1;
+  c.strokeStyle = 'rgba(0, 0, 0, 0.1)';
+  c.font = '12px sans-serif';
+  c.fillStyle = '#666';
+  for (let y = 0; y < 10; y++) {
+    c.beginPath();
+    c.moveTo(40, 30 * y + 0.5);
+    c.lineTo(800, 30 * y + 0.5);
+    c.stroke();
+    c.fillText(String(100 - 10 * y), 5, 30 * y + 10);
+  }
+  c.beginPath();
+  c.rect(40, 0, 760, 300);
+  c.clip();
+  c.beginPath();
+  for (let i = 0; i < points; i++) c.lineTo(40 + 760 * i / points, 150 + 100 * Math.sin((i + turn) / 9));
+  c.lineWidth = 3;
+  c.strokeStyle = 'rgb(75, 192, 192)';
+  c.stroke();
+  for (let i = 0; i < points; i++) {
+    c.beginPath();
+    c.lineWidth = 1;
+    c.strokeStyle = 'rgb(75, 192, 192)';
+    c.fillStyle = 'rgba(75, 192, 192, 0.5)';
+    c.arc(40 + 760 * i / points, 150 + 100 * Math.sin((i + turn) / 9), 3, 0, 2 * Math.PI);
+    c.closePath();
+    c.fill();
+    c.stroke();
+  }
+  c.restore();
+}
+function charts(ops, isRead) {
+  return {
+    ops,
+    setup() { this.c = context(800, 300); this.sink = 0; },
+    run(n) {
+      for (let i = 0; i < n; i++) {
+        chart(this.c, 400, i);
+        if (isRead) this.sink += this.c.getImageData(400, 150, 1, 1).data[3];
+      }
+    },
+    teardown() { this.c = null; },
+  };
+}
+perf.add('canvas.chart', charts(20, false));
+perf.add('canvas.read-chart', charts(5, true));
+</script>

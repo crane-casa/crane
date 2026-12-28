@@ -74,6 +74,7 @@ const element_name = @import("../element_name.zig");
 const attribute_names = @import("../attribute_names.zig");
 const attribute_values = @import("../attribute_values.zig");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const runtime = @import("runtime");
 const sheet_mod = @import("sheet.zig");
 const Allocator = std.mem.Allocator;
@@ -271,6 +272,8 @@ pub const Mentions = struct {
         if (values > few) return .value;
         // (`xml:lang` has the same local name.)
         if (std.mem.eql(u8, lower, "lang")) for (self.sheets.items) |contents| if (contents.names.language) return .value;
+        // The level of a heading is of these too, on it and on what is above it (HTML 4.3.11.1).
+        if (std.mem.eql(u8, lower, "headingoffset") or std.mem.eql(u8, lower, "headingreset")) return .value;
         // An address makes an element a link, which :link asks and the rules
         // for links are filed by.
         return if (named or std.mem.eql(u8, lower, "href")) .presence else .nothing;
@@ -334,6 +337,8 @@ pub const Memo = struct {
     /// Open addressing, linear probing, at most half full: an entry's index
     /// plus one, or 0.
     table: []u32 = &.{},
+    /// Where lists of declarations are in `matched`, by what is in them (`shareList`).
+    lists: ?*[list_places]Span = null,
     /// The elements that were resolved under these rules, and how many are
     /// before one looks for their paths (`looks`).
     resolved: u32 = 0,
@@ -371,6 +376,8 @@ pub const Memo = struct {
     /// The largest table `clear` keeps, and the most declarations (115 KB).
     const kept_table = 2048;
     const kept_matched = 2048;
+    /// Lists that are found again (32 KB, once there are more declarations than `kept_matched`).
+    const list_places = 4096;
     /// The most lists of sheets of shadow trees: a page has some dozens of kinds
     /// of component. A tree of any other has no paths.
     const max_trees = 128;
@@ -456,6 +463,7 @@ pub const Memo = struct {
         self.tree_sheets.deinit(allocator);
         if (self.table.len != 0) allocator.free(self.table);
         if (self.asked) |asked| allocator.destroy(asked);
+        if (self.lists) |lists| allocator.destroy(lists);
         self.* = .{ .run = self.run +% 1 };
     }
 
@@ -482,6 +490,8 @@ pub const Memo = struct {
         self.trial = .{};
         self.trees.items.len = 0;
         self.tree_sheets.items.len = 0;
+        if (self.lists) |lists| allocator.destroy(lists);
+        self.lists = null;
         if (self.table.len == 0) return;
         if (self.table.len > kept_table) return self.deinit(allocator);
         self.entries.items.len = 0;
@@ -493,11 +503,11 @@ pub const Memo = struct {
     }
 
     /// One more element is resolved: whether its path is looked for. (The first
-    /// of a walk needs those of all that is above it.)
-    pub inline fn looks(self: *Memo) bool {
+    /// of a walk needs those of all that is above it.) `serves`: more than its rules' answers may be found by it (restyle_memo.zig).
+    pub fn looks(self: *Memo, serves: bool) callconv(hot) bool {
         self.resolved +|= 1;
         self.begun +|= 1;
-        return self.resolved > self.look_after and (self.begun > start_after or self.paysForOne(self.rules orelse return false));
+        return self.resolved > self.look_after and (self.begun > start_after or serves or self.paysForOne(self.rules orelse return false));
     }
 
     /// The walk resolves `count` elements before it looks for a path.
@@ -519,6 +529,21 @@ pub const Memo = struct {
                 return .replay;
             },
         }
+    }
+
+    /// The answers that are recorded for `path`, if they are.
+    pub fn answersOf(self: *Memo, path: Path) ?Recorded {
+        const entry = self.entryOf(path) orelse return null;
+        return if (entry.state == .recorded) self.recorded(path) else null;
+    }
+
+    /// One more element was resolved by its path, and took the answers of it (engine.zig `Known`).
+    pub fn noteTaken(self: *Memo) void {
+        self.resolved +|= 1;
+        self.begun +|= 1;
+        self.trial.elements += 1;
+        self.trial.repeats += 1;
+        if (self.trial.paths >= trial_paths) self.judge();
     }
 
     /// The trial's end: with too few repeats the walk stops looking for a
@@ -555,7 +580,17 @@ pub const Memo = struct {
     /// The path of the element `view` under `parent`, made when new;
     /// `untracked` past the cap, and for an element whose class is an SVG
     /// animation's: its attributes do not say what matches it.
-    pub fn pathOf(self: *Memo, allocator: Allocator, parent: Path, view: element_data.View, mentions: *Mentions, quirks: bool) Allocator.Error!Path {
+    pub fn pathOf(self: *Memo, allocator: Allocator, parent: Path, view: element_data.View, mentions: *Mentions, quirks: bool) callconv(hot) Allocator.Error!Path {
+        return self.pathIn(.or_made, allocator, parent, view, mentions, quirks);
+    }
+
+    /// The same where there is one; `unknown` for one that is new.
+    pub fn knownPath(self: *Memo, allocator: Allocator, parent: Path, view: element_data.View, mentions: *Mentions, quirks: bool) Allocator.Error!Path {
+        if (self.table.len == 0) return unknown;
+        return self.pathIn(.found, allocator, parent, view, mentions, quirks);
+    }
+
+    fn pathIn(self: *Memo, comptime how: enum { found, or_made }, allocator: Allocator, parent: Path, view: element_data.View, mentions: *Mentions, quirks: bool) callconv(hot) Allocator.Error!Path {
         if (view.hasAnimatedClass()) return untracked;
         if (self.table.len == 0) try self.grow(allocator, 128);
         const first = self.keys.items.len;
@@ -580,6 +615,7 @@ pub const Memo = struct {
             if (known.hash == hash and known.parent == parent and known.name == view.name and
                 std.mem.eql(u64, @ptrCast(known.keys.of(self.keys.items)), @ptrCast(keys))) return first_entry + index;
         }
+        if (how == .found) return unknown;
         if (self.entries.items.len >= max_entries) return untracked;
         try self.entries.append(allocator, .{ .parent = parent, .hash = hash, .name = view.name, .keys = .{ .start = @intCast(first), .len = @intCast(keys.len) } });
         made = true;
@@ -594,7 +630,7 @@ pub const Memo = struct {
 
     /// Adds to `keys` what the selectors can tell of the attributes of `view`,
     /// one after another.
-    fn addKeys(self: *Memo, allocator: Allocator, view: element_data.View, mentions: *Mentions, quirks: bool) Allocator.Error!void {
+    fn addKeys(self: *Memo, allocator: Allocator, view: element_data.View, mentions: *Mentions, quirks: bool) callconv(hot) Allocator.Error!void {
         const asked = self.asked orelse new: {
             const asked = try allocator.create(Asked);
             asked.* = .{};
@@ -728,7 +764,7 @@ pub const Memo = struct {
 
     /// The recorded element's answers stand for its path, unless one of its
     /// rules cannot be asked again by itself (`refuse`).
-    pub fn endRecording(self: *Memo, path: Path, whole: bool) void {
+    pub fn endRecording(self: *Memo, allocator: Allocator, path: Path, whole: bool) void {
         const entry = self.entryOf(path).?;
         if (!whole or self.refuse) {
             entry.state = .refused;
@@ -745,5 +781,32 @@ pub const Memo = struct {
         entry.generated.len = @intCast(self.generated.items.len - entry.generated.start);
         entry.state = .recorded;
         self.recorded_paths +|= 1;
+        self.shareList(allocator, &entry.matched);
+    }
+
+    /// A list that another path has stands once: the elements of a list or a table below different ones, and in the page's other theme, have one
+    /// list for some dozen paths. A page of 2,300 elements with a sheet of 1,900 selectors had 27,166 declarations in 1,520 paths, more than a walk
+    /// leaves to the next (`most_matched_left`), and had each element matched again whenever its root had another class (GitHub #1983).
+    fn shareList(self: *Memo, allocator: Allocator, own: *Span) void {
+        if (own.len == 0) return;
+        const lists = self.lists orelse made: {
+            if (self.matched.items.len <= kept_matched) return;
+            const made = allocator.create([list_places]Span) catch return;
+            made.* = @splat(.{});
+            self.lists = made;
+            break :made made;
+        };
+        const list = own.of(self.matched.items);
+        var h: u64 = own.len;
+        for (list) |*declared| h = std.math.rotl(u64, (h ^ @intFromPtr(declared.block)) *% 0x9e3779b97f4a7c15, 29) ^ declared.source.order;
+        const place = &lists[(h ^ h >> 32) % list_places];
+        if (place.len == own.len) for (place.of(self.matched.items), list) |*a, *b| {
+            if (a.block != b.block or !std.meta.eql(a.source, b.source)) break;
+        } else {
+            self.matched.items.len = own.start;
+            own.* = place.*;
+            return;
+        };
+        place.* = own.*;
     }
 };

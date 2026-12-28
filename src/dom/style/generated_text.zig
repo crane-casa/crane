@@ -144,6 +144,12 @@ pub const GeneratedText = struct {
     marks: Marks = .none,
     /// The texts that the layout has as they were, and is still to be told of.
     waiting: std.ArrayList(u64) = .empty,
+    /// The elements that a count for a layout went by and whose style, or a pseudo-element's, it made again (`wentBy`). The layout asked about none of
+    /// them, and an update finds them made. So they are told when the layout has nothing else to read (`report`): until then it may be reading what is in
+    /// a size container, and takes what it hears of a style for one that it reads there.
+    gone_by: std.ArrayList(GoneBy) = .empty,
+    /// Whoever keeps `gone_by` for this one, which is gone when the layout asks: Debug builds count twice (`check`).
+    teller: ?*GeneratedText = null,
     inputs: Inputs = .{},
     words: Words,
     styles: Styles,
@@ -179,6 +185,12 @@ pub const GeneratedText = struct {
 
     const Range = struct { start: u32 = 0, end: u32 = 0 };
 
+    const GoneBy = struct {
+        number: u64,
+        /// What inherits from it may be another one too.
+        below: bool,
+    };
+
     /// What moves without a word to the layout about an element.
     const Inputs = struct { rules: u64 = 0, slots: u64 = 0, everywhere: bool = false };
 
@@ -194,6 +206,7 @@ pub const GeneratedText = struct {
         self.characters.deinit(allocator);
         self.ends.deinit(allocator);
         self.waiting.deinit(allocator);
+        self.gone_by.deinit(allocator);
         self.words.deinit();
         self.styles.deinit();
         allocator.destroy(self);
@@ -229,6 +242,9 @@ pub const GeneratedText = struct {
         var scratch: std.heap.ArenaAllocator = .init(self.allocator);
         defer scratch.deinit();
         var walk: Walk = .{ .kept = self, .reader = reader, .scratch = scratch.allocator() };
+        const counts = reader.counts;
+        defer reader.counts = counts;
+        reader.counts = self.teller orelse self;
         errdefer walk.texts.deinit(self.allocator);
         errdefer walk.characters.deinit(self.allocator);
         errdefer walk.ends.deinit(self.allocator);
@@ -307,10 +323,31 @@ pub const GeneratedText = struct {
         return self.outdated or self.lacking or self.inputs.rules != engine.rulesEpoch() or self.inputs.slots != engine.slotVersion();
     }
 
-    /// Tell the layout of the texts that are others now. Whether there are any.
+    /// A count that a layout's pass asked for has made the style of `element` again, whose box has another one: see `gone_by`.
+    pub fn wentBy(self: *GeneratedText, element: *Instance, below: bool) Error!void {
+        try self.gone_by.append(self.allocator, .{ .number = layout_source.idOf(element, .none).id, .below = below });
+    }
+
+    /// Tell the layout of the texts that are others now, and of the elements that were gone by. Whether there are any.
     fn report(self: *GeneratedText, document: *Instance) bool {
-        if (self.waiting.items.len == 0) return false;
         const document_node = bridge.getNodeBase(document) orelse return false;
+        var told = false;
+        while (self.gone_by.pop()) |gone| {
+            const element = (layout_source.resolve(document, .{ .id = gone.number }) orelse continue).node;
+            const node = bridge.getNodeBase(element) orelse continue;
+            const state = element_style.existingOfNode(node) orelse continue;
+            const cached = if (state.cached) |*cached| cached else continue;
+            // (It may have asked since.)
+            if (layout_source.mayDiffer(state, cached.style)) {
+                layout_source.changedIn(document_node, element, .style);
+                told = true;
+            }
+            if (gone.below) {
+                layout_source.inheritedChanged(element, node, cached.generated);
+                told = true;
+            }
+        }
+        if (self.waiting.items.len == 0) return told;
         while (self.waiting.pop()) |number| {
             if (self.texts.getPtr(number)) |text| text.is = .unread;
             const resolved = layout_source.resolve(document, .{ .id = number }) orelse continue;
@@ -389,7 +426,7 @@ pub fn settle(document: *Instance, reader: *Reader, ends: bool) Error!bool {
     const rare = engine.rare orelse return false;
     const kept = rare.generated_text orelse return false;
     // With none kept there is nothing to tell of: the next one that is asked for is counted then (`textFor`).
-    if (kept.texts.count() == 0) return false;
+    if (kept.texts.count() == 0) return kept.report(document);
     if (kept.isStale(engine)) try kept.count(engine, document, reader);
     if (builtin.mode == .debug and ends) try check(engine, kept, document, reader);
     return kept.report(document);
@@ -401,6 +438,7 @@ fn check(engine: *engine_mod.StyleEngine, kept: *GeneratedText, document: *Insta
     const other: *GeneratedText = try .create(kept.allocator);
     defer other.destroy();
     other.everywhere = kept.everywhere;
+    other.teller = kept;
     const was = kept.outdated;
     try other.count(engine, document, reader);
     // (A style that the count made may be another one, which says so.)

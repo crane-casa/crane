@@ -99,7 +99,7 @@ pub fn call_releaseLock(instance: *runtime.Instance) anyerror!void {
     // Steps 1-2: If this.[[stream]] is undefined, return.
     if (writer.stream == null) return;
     // Steps 3-4: Perform ! WritableStreamDefaultWriterRelease(this).
-    sw.writerRelease(try js.Realm.of(instance), instance);
+    sw.writerRelease(instance);
 }
 
 /// `write(chunk)` - § 5.3.3.

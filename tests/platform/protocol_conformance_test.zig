@@ -147,14 +147,15 @@ test "conformance: the bound platform matches every operation" {
     // tracks of a grid container are; GitHub #512); 293 since devtoolsWriteOrWake
     // (6.12: a write to a pipe that a stop can end; GitHub #1872); 294 since
     // compactStore (6.6: a store gives back the room of its log; GitHub #1902);
-    // 303 since a page's process is started, spoken to and ended
-    // (startPageProcess and the eight around it; GitHub #691); 304 since
-    // webSocketWaits (6.7: what a thread that sleeps on more than one
-    // connection waits for; GitHub #691); 307 since a page's process may be a
+    // 295 since readTrustAnchorsAhead (6.7: macOS's roots before a handshake
+    // needs them; GitHub #1985); 304 since a page's process is started, spoken
+    // to and ended (startPageProcess and the eight around it; GitHub #691); 305
+    // since webSocketWaits (6.7: what a thread that sleeps on more than one
+    // connection waits for; GitHub #691); 308 since a page's process may be a
     // copy of another (6.13: copyPageProcess, waitForPageCopy, copyThisProcess);
-    // 308 since what the system allows says how many of them there may be
+    // 309 since what the system allows says how many of them there may be
     // (6.13: pageProcessRoom; GitHub #691).
-    try testing.expectEqual(@as(usize, 308), count);
+    try testing.expectEqual(@as(usize, 309), count);
 }
 
 test "conformance: every operation of the bound platform compiles, whether or not anything calls it" {

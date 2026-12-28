@@ -777,7 +777,7 @@ fn listForInsertionIn(room: *ListRoom, ctx: runtime.Context, html: []const u8, c
     if (!(if (is_shadow) room.births.begin(document, .{ .explicit = interfaces.ShadowRoot.get_customElementRegistry(context) catch return .untried }) else room.births.beginFor(context_base, document))) return .untried;
     var attribute_run = dom.element_attributes.ParserRun.begin(document, .fragment);
     defer attribute_run.end();
-    if (into == .context) if (room.births.linksUnderUnheard(context_base)) |links| {
+    if (into == .context) if (room.births.linksUnderUnheard(context_base, &parser)) |links| {
         const last = context_base.lastChild();
         const made = room.births.makeUnder(&links, context_base, &parser, 0, &attribute_run);
         // The figures are given before anything made could be freed.

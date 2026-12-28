@@ -333,6 +333,18 @@ pub fn nodeRewrapsAfterCollectionOfCurrent() u64 {
     return storage.node_rewraps_after_collection;
 }
 
+/// A realm of `isolate` builds one of its constructs (`constructs_made`).
+pub fn countConstruct(isolate: *v8.Isolate) void {
+    if (getTemplateStorage(isolate)) |storage| storage.constructs_made += 1;
+}
+
+/// The current isolate's `constructs_made`; 0 with none.
+pub fn constructsMadeOfCurrent() u64 {
+    const isolate = v8.v8_Isolate_GetCurrent() orelse return 0;
+    const storage = getTemplateStorage(isolate) orelse return 0;
+    return storage.constructs_made;
+}
+
 /// The current isolate's call roots: how many Globals its frames keep now
 /// (CallRoots.handles), and its open frames.
 pub fn callRootsOfCurrent() struct { kept: usize, frames: u32 } {
@@ -384,6 +396,10 @@ pub const IsolateTemplates = struct {
     /// finalized while its counts kept it (`checkNotWrappedAgain`).
     /// engine.diagnosticCounters' `node_rewraps_after_collection`.
     node_rewraps_after_collection: u64 = 0,
+    /// How many of their constructs the agent's realms have built because
+    /// something read them from a global, and how many namespace objects.
+    /// engine.diagnosticCounters' `constructs_made`.
+    constructs_made: u64 = 0,
     external_reported: usize = 0,
     /// This storage's isolate, for the report (set with `external_memory`).
     external_isolate: ?*anyopaque = null,

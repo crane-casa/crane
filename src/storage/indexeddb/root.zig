@@ -83,6 +83,8 @@ pub const server = @import("server.zig");
 /// The records and index entries in the Browser's store (6.6), read on
 /// demand, written in batches (lane prof1, D6 step 4).
 pub const backing_store = @import("backing_store.zig");
+/// What a transaction has changed.
+pub const changes = @import("changes.zig");
 pub const IDBServer = server.IDBServer;
 /// The databases of a page's process are the browser's (GitHub #691).
 pub const away = @import("away.zig");
@@ -245,6 +247,7 @@ test {
     _ = events;
     _ = webidl_types;
     _ = backing_store;
+    _ = changes;
     _ = sqlite_transactions;
     _ = mvcc;
     _ = object_store_persistence;

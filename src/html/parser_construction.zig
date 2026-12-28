@@ -621,8 +621,8 @@ pub const RunPlace = struct {
 /// The nodes a content run's scan lists (TreeBuilder.takeContentRun), made in tree order and
 /// inserted in `place`, with their bases in `made` in the same order. Every step the insertion
 /// modes' rules would run for them, a node at a time, runs here or does nothing for the kinds
-/// a run has (dom.mutation.fast_parser_audited_kinds): no custom element, script or form
-/// control is among them, and none has steps when the parser pops it
+/// a run has (dom.mutation.fast_parser_audited_kinds): no custom element or
+/// script is among them, no control that a form would own (html_core.parser.fast_fragment `Base.controls`), and none has steps when the parser pops it
 /// (dom.finish_parsing_children).
 ///
 /// A node goes under its parent while neither a document nor a shadow root holds the two
@@ -814,18 +814,23 @@ pub const Births = struct {
     }
 
     comptime {
-        // A form in no document that was asked what it holds hears of the list by its last child (dom.refcount copiesLinked):
-        // that is all of it, as long as no node of a scan can be a control, an image or a form (dom.form_watch).
+        // A form in no document that was asked what it holds hears of a list by its last child (dom.refcount copiesLinked), and
+        // of a list with a control, an image or a form in it by `linksUnderUnheard`: the scan says which lists those are.
         @setEvalBranchQuota(100_000);
-        for (dom.mutation.fast_parser_audited_kinds) |name| {
-            if (dom.element_name.ElementName.initStatic("http://www.w3.org/1999/xhtml", name).of_forms)
-                @compileError("dom.mutation.fast_parser_audited_kinds has a " ++ name ++ ", which a form can hold: linksUnderUnheard's list has to tell the forms of each of its children, not of the last");
+        for (fast_fragment.supported_names) |name| {
+            const of_forms = dom.element_name.ElementName.initStatic("http://www.w3.org/1999/xhtml", name).of_forms;
+            if (of_forms != fast_fragment.specOf(html_core.parser.tag_name_intern.knownTagId(name)).?.form_associated)
+                @compileError("html_core.parser.fast_fragment does not say of a " ++ name ++ " what dom.form_watch does: whether a form can hold it");
         }
     }
 
-    /// `linksUnder` a node script may have and may watch: null, too, where a mutation observer wants its
+    /// `linksUnder` for all of `list`, under a node script may have and may watch: null, too, where a mutation observer wants its
     /// child list. A DOM agent is told of `root`'s new children by the caller (DetachedCopies.tellAgents).
-    pub fn linksUnderUnheard(self: *const Births, root: *dom.NodeBase) ?dom.mutation.DetachedCopies {
+    ///
+    /// Null as well where something waits for one of the list's own nodes (GitHub #1972), which "insert" tells it of: the insertion
+    /// steps of a Radio Button, whose group is in the tree it comes to, and a form's kept answer to what it holds.
+    pub fn linksUnderUnheard(self: *const Births, root: *dom.NodeBase, list: *const fast_fragment.Parser) ?dom.mutation.DetachedCopies {
+        if (list.holds.radio or (list.holds.form_associated and self.destination.counts.version.forms_watch)) return null;
         if (root.is_connected or dom.mutation_observer_algorithms.hasInterestedObservers(root, .child_list, null, null)) return null;
         const DetachedCopies = dom.mutation.DetachedCopies;
         return self.withoutSteps(root, DetachedCopies.ofNew(root, self.destination.copies.document));
@@ -875,7 +880,9 @@ pub const Births = struct {
         // Under the target while neither of them holds it, else under the first child the run gives
         // it: every other child's tree is one like that. `linksUnder` says no in a shadow root, and
         // for what has steps of its own, so only then is it asked which of the two it was.
-        var links: ?dom.mutation.DetachedCopies = if (connected) null else self.linksUnder(target);
+        // (A form that was asked what it holds hears of each control by itself: `linksUnderUnheard`.)
+        const waited_for = run.holds.form_associated and self.destination.counts.version.forms_watch;
+        var links: ?dom.mutation.DetachedCopies = if (connected or waited_for) null else self.linksUnder(target);
         const held = connected or (links == null and dom.tree_ordered_map.inScope(target));
         for (run.nodes.items) |*node| {
             const base = try self.make(node, run.attributes.items, attribute_run);
@@ -925,7 +932,8 @@ fn destroyBuilt(root: *dom.NodeBase) void {
 /// took (html_core.parser.fast_fragment): an HTML element whose name is no custom element's,
 /// with no `is` value and no customelementregistry attribute - so it has no custom element
 /// definition and is created uncustomized (DOM "create an element" step 6) with no lookup and
-/// no reaction scope (create-for-token steps 7-9 and 12) - no script, and no form association.
+/// no reaction scope (create-for-token steps 7-9 and 12) - and no script. A control or an image gets no form owner (step 13):
+/// it is a fragment's, whose form element pointer is in another tree.
 pub fn createScannedElement(document: *runtime.Instance, registry: dom.custom_elements.RegistrySelection, node: *const fast_fragment.Node, attributes: []const fast_fragment.Attribute, attribute_run: ?*dom.element_attributes.ParserRun) !*runtime.Instance {
     const element = try @import("custom_elements/creation.zig").createInternal(.{
         .document = document,

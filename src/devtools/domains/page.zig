@@ -749,7 +749,8 @@ pub fn navigate(session: *PageSession, params: P.navigate.Params, reply: Reply(P
     switch (outcome) {
         .started => |navigation_id| try s.pending.append(session.allocator, .{ .navigation_id = navigation_id, .navigable = navigable, .reply = reply }),
         .same_document => reply.ok(.{ .frameId = frame_id.slice() }),
-        // Refused: a client must not take it for one that has gone through.
+        // Refused, or a javascript: address's (Chrome 160 answers those so whatever the script
+        // does): a client must not take it for one that has gone through.
         .none => reply.ok(.{ .frameId = frame_id.slice(), .errorText = "net::ERR_ABORTED" }),
     }
 }

@@ -397,6 +397,33 @@ pub fn listJsonWithOptions(allocator: Allocator, options: ListOptions) ![]u8 {
     return out.toOwnedSlice();
 }
 
+/// What a server says of its tools, made when a client first asks for them or
+/// calls one (`Session.definitions`): ninety kilobytes of JSON are read for it,
+/// and a server that waits for its first client has no use for them.
+pub const Definitions = struct {
+    /// tools/list's array, as JSON text.
+    text: []u8,
+    /// The same, parsed: the input schemas that each call is checked against.
+    parsed: std.json.Parsed(std.json.Value),
+
+    pub fn init(allocator: Allocator, options: ListOptions) !Definitions {
+        const text = try listJsonWithOptions(allocator, options);
+        errdefer allocator.free(text);
+        return .{ .text = text, .parsed = try std.json.parseFromSlice(std.json.Value, allocator, text, .{}) };
+    }
+
+    pub fn deinit(self: *Definitions, allocator: Allocator) void {
+        self.parsed.deinit();
+        allocator.free(self.text);
+    }
+};
+
+/// protocol.Handler.list.
+pub fn list(context: *anyopaque) anyerror![]const u8 {
+    const session: *Session = @ptrCast(@alignCast(context));
+    return (try session.definitions()).text;
+}
+
 /// The tools Crane offers with default flags (chrome-devtools-mcp v1.13.0's
 /// 33 defaults minus Chrome-only `lighthouse_audit` = 32): every other copied
 /// definition is a category's, a flag's, or Chrome-only (`lighthouse_audit`),
@@ -554,7 +581,7 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
     // Whether the tool only looks: its definition's readOnlyHint.
     var looks = false;
     // ToolHandler: the arguments against the tool's schema, strictly.
-    if (session.schemas) |parsed| for (parsed.value.array.items) |definition| {
+    for ((try session.definitions()).parsed.value.array.items) |definition| {
         if (!std.mem.eql(u8, definition.object.get("name").?.string, name)) continue;
         if (definition.object.get("annotations")) |its| if (its == .object) if (its.object.get("readOnlyHint")) |hint| {
             looks = hint == .bool and hint.bool;
@@ -563,7 +590,7 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
         if (schema != .object) break;
         if (try validate.check(arena, name, schema.object, arguments)) |message| return errorResult(arena, message);
         break;
-    };
+    }
     var ctx: Context = .{ .session = session, .arena = arena, .request = request, .url_options = .{
         .javascript_evaluation = session.javascript_evaluation,
         .file_navigations = session.file_navigations,

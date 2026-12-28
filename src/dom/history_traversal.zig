@@ -43,6 +43,9 @@ pub const Task = struct {
 pub const ApiTraversal = struct {
     key: [36]u8,
     context: *anyopaque,
+    /// Whether its promises are still this traversal's to answer: no navigate event of another traversal to the entry has taken them (the inner
+    /// navigate event firing algorithm, step 3).
+    waits: *const fn (context: *anyopaque) bool,
     /// Steps 12.2.1 and 12.3.1: queue a global task to reject the finished
     /// promise with an "InvalidStateError" DOMException.
     reject: *const fn (context: *anyopaque) void,

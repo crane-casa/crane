@@ -512,7 +512,7 @@ fn legendMoved(features: *Features, document: *NodeBase, parent: *NodeBase, node
     } else return true;
     const relation = features.pseudoRelation(disabled_states);
     if (relation.document) return false;
-    if (relation.in_has and !invalidation.stateInsideReaches(features, other)) return false;
+    if (relation.in_has and !invalidation.stateInsideReaches(features, other, disabled_states)) return false;
     if (!invalidation.invalidate(other, false)) return false;
     if (!features.asksFor(shared_states)) return true;
     var change: Change = .of(features, document, parent);
