@@ -122,13 +122,14 @@ fn utilityWorld(ctx: *Context, page: *Page, frame_id: []const u8) !?Utility {
         // The context may have gone while the answer came.
         const context = page.contextOf(frame_id, .utility) orelse return null;
         if (context.id != context_id) return null;
-        context.util_object = try ctx.session.allocator.dupe(u8, util);
+        // Another client's tool that looks into the page may have been quicker.
+        if (context.util_object == null) context.util_object = try ctx.session.allocator.dupe(u8, util);
     }
     if (page.contextOf(frame_id, .utility).?.document_object == null) {
         const document = (try objectIn(ctx, page, context_id, "document")) orelse return null;
         const context = page.contextOf(frame_id, .utility) orelse return null;
         if (context.id != context_id) return null;
-        context.document_object = try ctx.session.allocator.dupe(u8, document);
+        if (context.document_object == null) context.document_object = try ctx.session.allocator.dupe(u8, document);
     }
     const context = page.contextOf(frame_id, .utility).?;
     return .{

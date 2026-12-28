@@ -113,6 +113,8 @@ fn selectPage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *
     const id = registry.wholeArg(i64, args, "pageId") orelse return ctx.fail("Input validation error: Invalid arguments for tool select_page: pageId: Invalid input: expected number, received undefined", .{});
     const target = ctx.session.pageById(id) orelse return ctx.fail("No page found", .{});
     try emulateFocus(ctx, target);
+    // Another client may have closed it meanwhile.
+    if (target.closed) return ctx.fail("No page found", .{});
     ctx.session.select(target);
     response.include_pages = true;
     // src/tools/pages.ts: response.setListThirdPartyDeveloperTools().
@@ -127,10 +129,11 @@ fn closePage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *R
     const target = ctx.session.pageById(id) orelse return ctx.fail("No page found", .{});
     try ctx.use(target);
     if (target.closed) return ctx.fail("No page found", .{});
-    const live = try ctx.session.livePages(ctx.arena);
-    if (live.len == 1) {
+    if (!ctx.session.staysWithout(target)) {
         try response.line("{s}", .{close_page_error});
     } else {
+        target.closing = true;
+        defer target.closing = false;
         const params = try std.fmt.allocPrint(ctx.arena, "{{\"targetId\":{f}}}", .{std.json.fmt(target.target_id, .{})});
         var r = try ctx.session.client.call("Target.closeTarget", params, "", session_mod.command_timeout_ms);
         defer r.deinit();
@@ -164,7 +167,6 @@ fn newPage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
     if (try url_check.validate(ctx.arena, url, ctx.url_options)) |message| return ctx.fail("{s}", .{message});
     const background = registry.boolArg(args, "background") orelse false;
     const session = ctx.session;
-    const previous = session.selected;
     var context_id: ?[]const u8 = null;
     var context_name: ?[]const u8 = null;
     // The context that this call makes, until the session has it: closed again where a step before that fails.
@@ -223,6 +225,7 @@ fn newPage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
     if (new.closed) return error.PageClosed;
     if (context_name) |name| new.isolated_context = try session.allocator.dupe(u8, name);
     try emulateFocus(ctx, new);
+    const previous = if (session.selected) |selected| selected.id else null;
     session.select(new);
     session.snapshot();
     response.page = new;
@@ -242,8 +245,11 @@ fn newPage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
         // tab is closed.
         if (new.dialog != null) response.include_pages = true;
         if (new.dialog == null) {
-            if (previous) |p| if (!p.closed) session.select(p);
-            if ((try session.livePages(ctx.arena)).len > 1) {
+            // Unless another client has selected one meanwhile.
+            if (session.selected == new) if (previous) |id| if (session.pageById(id)) |p| session.select(p);
+            if (session.staysWithout(new)) {
+                new.closing = true;
+                defer new.closing = false;
                 const close_params = try std.fmt.allocPrint(ctx.arena, "{{\"targetId\":{f}}}", .{std.json.fmt(new.target_id, .{})});
                 if (session.client.call("Target.closeTarget", close_params, "", session_mod.command_timeout_ms)) |r| {
                     var closed = r;
@@ -265,6 +271,7 @@ fn handleDialog(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response:
     const target = page.?;
     const action = registry.stringArg(args, "action") orelse return ctx.fail("Input validation error: Invalid arguments for tool handle_dialog: action: Invalid option: expected one of \"accept\"|\"dismiss\"", .{});
     if (target.dialog == null) return ctx.fail("No open dialog found", .{});
+    const which = target.dialogs;
     const accept = std.mem.eql(u8, action, "accept");
     var params: std.Io.Writer.Allocating = .init(ctx.arena);
     try params.writer.print("{{\"accept\":{}", .{accept});
@@ -275,7 +282,8 @@ fn handleDialog(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response:
         answered.deinit();
     } else |err| if (err == error.OutOfMemory) return err;
     try response.line("Successfully {s} the dialog", .{if (accept) "accepted" else "dismissed"});
-    target.clearDialog(ctx.session.allocator);
+    // The page may have opened its next one.
+    if (target.dialogs == which) target.clearDialog(ctx.session.allocator);
     response.include_pages = true;
 }
 
@@ -381,10 +389,8 @@ fn navigatePage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response:
         .ignore_cache = registry.boolArg(args, "ignoreCache") orelse false,
         .response = response,
     });
-    if (result.dialog_handled) {
-        try response.line("{s} a beforeunload dialog.", .{if (std.mem.eql(u8, action, "dismiss")) "Dismissed" else "Accepted"});
-        target.clearDialog(ctx.session.allocator);
-    }
+    // (One that is open now is another one: that which the wait answered was never the page's, `Session.event`.)
+    if (result.dialog_handled) try response.line("{s} a beforeunload dialog.", .{if (std.mem.eql(u8, action, "dismiss")) "Dismissed" else "Accepted"});
     response.include_pages = true;
     // src/tools/pages.ts: response.setListThirdPartyDeveloperTools().
     response.list_third_party_tools = true;
@@ -501,8 +507,13 @@ fn waitForNavigation(ctx: *Context, page: *Page, deadline: Deadline, timeout: u3
 
 /// Whether `page`, which was there before this client, loads still (Page.start).
 fn starts(session: *Session, page: *Page) !bool {
+    // Another client's tool asks: its answer is this one's too.
+    while (page.start == .asked) try session.pause(std.math.maxInt(u64));
     if (page.start == .unknown) {
-        page.start = .over;
+        page.start = .asked;
+        defer if (page.start == .asked) {
+            page.start = .over;
+        };
         var answer = session.client.call(tell_loaded, "{}", page.session_id, session_mod.command_timeout_ms) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             // It has gone, or it is busy: the tool finds out.
@@ -510,7 +521,7 @@ fn starts(session: *Session, page: *Page) !bool {
         };
         defer answer.deinit();
         const result = answer.result() orelse return false;
-        if (result.object.get("loading")) |loading| if (loading == .bool and loading.bool) {
+        if (result.object.get("loading")) |loading| if (page.start == .asked and loading == .bool and loading.bool) {
             page.start = .loads;
         };
     }

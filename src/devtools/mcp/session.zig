@@ -235,6 +235,8 @@ pub const Page = struct {
     closed: bool = false,
     /// The last call that had begun by then (`Session.calls`).
     closed_at: u64 = 0,
+    /// A tool has asked the browser to close it, and has no answer yet: it is not there for who counts the pages that stay.
+    closing: bool = false,
     /// A tool works on it (tools.zig `Context.use`).
     in_use: bool = false,
     /// The wait that tool's action runs under (wait.zig), if any.
@@ -245,15 +247,18 @@ pub const Page = struct {
     file_chooser: ?*FileChooserWait = null,
     /// The page was there before this client, and may load still: that of the
     /// command line, say, whose site has not answered yet (GitHub #2067).
-    /// `loads`: it does, and `Crane._craneLoaded` will say when it is over.
-    /// tools/pages.zig `awaitStart` has it.
-    start: enum { unknown, loads, over } = .over,
+    /// `asked`: a tool asks the browser. `loads`: it does, and
+    /// `Crane._craneLoaded` will say when it is over. tools/pages.zig
+    /// `awaitStart` has it.
+    start: enum { unknown, asked, loads, over } = .over,
     /// Its renderer crashed, its script out of memory: the browser holds what
     /// it is asked until it is reloaded or navigated (GitHub #831).
     crashed: bool = false,
     /// How often it crashed: whether it did in a call (tools.zig `call`).
     crashes: u32 = 0,
     dialog: ?Dialog = null,
+    /// How many it has opened: whether one is still that one.
+    dialogs: u32 = 0,
     /// The loaderId of the main frame's newest document (Page.frameNavigated's),
     /// the one `new_document` is about; null before the first. OWNED.
     loader_id: ?[]u8 = null,
@@ -832,6 +837,12 @@ pub const Session = struct {
         return null;
     }
 
+    /// Whether `page` may be closed: another one stays.
+    pub fn staysWithout(self: *const Session, page: *const Page) bool {
+        for (self.pages.items) |p| if (p != page and !p.closed and !p.closing) return true;
+        return false;
+    }
+
     /// The open pages, in id order.
     pub fn livePages(self: *Session, arena: Allocator) ![]*Page {
         var out: std.ArrayList(*Page) = .empty;
@@ -1179,7 +1190,7 @@ pub const Session = struct {
             return;
         }
         if (std.mem.eql(u8, method, "Crane._craneLoaded")) {
-            if (page.start == .loads) page.start = .over;
+            if (page.start != .unknown) page.start = .over;
             return;
         }
         if (std.mem.eql(u8, method, "Crane._craneDocumentChanged")) {
@@ -1216,6 +1227,7 @@ pub const Session = struct {
                 w.aborted = true;
             }
             page.clearDialog(self.allocator);
+            page.dialogs += 1;
             page.dialog = .{
                 .type = try self.allocator.dupe(u8, str(p.get("type"))),
                 .message = try self.allocator.dupe(u8, str(p.get("message"))),

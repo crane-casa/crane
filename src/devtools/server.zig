@@ -3706,9 +3706,20 @@ pub const LocalLink = struct {
         }
     }
 
-    /// Until the server has sent something that nobody has taken, or for `timeout_ns`. From any thread; it may return for nothing.
-    pub fn awaitMessage(self: *LocalLink, timeout_ns: u64) void {
-        self.connection.outbound.wait(timeout_ns);
+    /// The moment, for `awaitMessage`. From any thread.
+    pub fn now(self: *LocalLink) u32 {
+        return self.connection.outbound.wake.load(.acquire);
+    }
+
+    /// Until the server has sent something that nobody has taken, or `wake` was called since `moment`, or for `timeout_ns`. From any thread;
+    /// it may return for nothing.
+    pub fn awaitMessage(self: *LocalLink, moment: u32, timeout_ns: u64) void {
+        self.connection.outbound.waitSince(moment, timeout_ns);
+    }
+
+    /// Whoever is in `awaitMessage` returns from it.
+    pub fn wake(self: *LocalLink) void {
+        self.connection.outbound.wakeAll();
     }
 
     /// `outbound.Outbound.listen` of what the server sends.

@@ -83,10 +83,7 @@ fn navigate(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Re
         .dialog_action = .{ .beforeunload = "accept" },
         .wait_for_stable_dom = false,
     }, Nav{ .page = target, .url = url });
-    if (result.dialog_handled) {
-        try response.line("Accepted a beforeunload dialog.", .{});
-        target.clearDialog(ctx.session.allocator);
-    }
+    if (result.dialog_handled) try response.line("Accepted a beforeunload dialog.", .{});
     const final_url = if (target.url.len != 0) target.url else url;
     try response.line("Navigated to {s}.", .{final_url});
 }

@@ -160,11 +160,12 @@ pub fn exists(session: *Session, name: Name) bool {
 /// resources/read's `contents`, or null: there is no such resource.
 pub fn read(arena: Allocator, session: *Session, uri: []const u8) !?[]const u8 {
     session.dropClosed();
-    try session.catchUp();
-    const name = Name.parse(uri) orelse return null;
-    if (!exists(session, name)) return null;
     const work = try session.beginWork();
     defer session.endWork(work);
+    try session.client.hear();
+    try session.initPages();
+    const name = Name.parse(uri) orelse return null;
+    if (!exists(session, name)) return null;
     // As the tools that list the pages and read one wait for what is on its way.
     switch (name.kind) {
         .pages => try pages_tools.awaitAddresses(session, arena),

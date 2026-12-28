@@ -120,17 +120,19 @@ pub const Watcher = struct {
     }
 
     /// For a tool that waits for an answer, or for something that it looks for itself: the lock is given back until a page says
-    /// something, or for `ms`.
+    /// something, or for `ms`, 0 for no longer than others want it.
     pub fn turns(self: *Watcher) Client.Turns {
         return .{
             .context = self,
             .give = struct {
                 fn give(context: *anyopaque, ms: i64) void {
                     const watcher: *Watcher = @ptrCast(@alignCast(context));
+                    // An answer that somebody hands over from here on ends the wait.
+                    const moment = watcher.link.now();
                     watcher.release();
                     defer watcher.acquire();
                     if (watcher.stopping.load(.acquire)) return;
-                    watcher.link.awaitMessage(@as(u64, @intCast(@max(ms, 1))) * std.time.ns_per_ms);
+                    if (ms > 0) watcher.link.awaitMessage(moment, @as(u64, @intCast(ms)) * std.time.ns_per_ms);
                     // A lock goes to whoever is quick, and the pages may speak all the time: who waited has it first.
                     if (watcher.wanting.load(.acquire) != 0) platform.sleepThread(std.time.ns_per_ms);
                 }

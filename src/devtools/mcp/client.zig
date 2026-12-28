@@ -194,11 +194,15 @@ pub const Client = struct {
         var is_listed = false;
         defer if (is_listed) self.unlist(&mine);
         var own_turn: Deadline = .after(self.own_turn_ms);
-        while (deadline.leftNs()) |left_ns| {
+        while (true) {
+            const left_ns = deadline.leftNs() orelse if (mine.text == null) return error.Timeout else 0;
             if (abort.*) return error.Aborted;
             var text = mine.text;
             mine.text = null;
-            if (text == null and (is_listed or self.turns == null or self.own_turn_ms != 0)) text = try self.receive(if (is_listed) 0 else @min(left_ns, slice_ns));
+            const stands_back = text == null and self.turns != null and self.isOwed();
+            if (text == null and !stands_back and (is_listed or self.turns == null or self.own_turn_ms != 0)) {
+                text = try self.receive(if (is_listed) 0 else @min(left_ns, slice_ns));
+            }
             if (text) |its| {
                 if (Kept == TextResponse) {
                     if (try self.takeText(its, id)) |answer| return .{ .allocator = self.allocator, .text = answer };
@@ -207,13 +211,14 @@ pub const Client = struct {
             if (abort.*) return error.Aborted;
             try tab.check();
             // What is there is taken first, but not for longer than a turn: a page may speak all the time.
-            if (self.turns == null or ((text != null or !is_listed) and own_turn.leftNs() != null)) continue;
+            if (self.turns == null or (!stands_back and (text != null or !is_listed) and own_turn.leftNs() != null)) continue;
             if (!is_listed) try self.expected.append(self.allocator, &mine);
             is_listed = true;
             self.rest(@min(left_ns, slice_ns));
             own_turn = .after(self.own_turn_ms);
+            // As if this call had heard of it itself, before its answer.
+            try tab.check();
         }
-        return error.Timeout;
     }
 
     /// An answer that somebody waits for whose turn it is not.
@@ -235,8 +240,17 @@ pub const Client = struct {
     fn handOver(self: *Client, id: i64, text: []u8) bool {
         for (self.expected.items) |one| if (one.id == id) {
             one.text = text;
+            self.link.wake();
             return true;
         };
+        return false;
+    }
+
+    /// Whether an answer has been taken out of the queue whose waiter has not had its turn since. What the browser has said behind that stays in
+    /// the queue until then: a tool makes something of an answer before anything that came after it is recorded (`Page.new_document` after
+    /// Page.navigate's, say), whoever takes the messages out.
+    fn isOwed(self: *const Client) bool {
+        for (self.expected.items) |one| if (one.text != null) return true;
         return false;
     }
 
@@ -253,7 +267,23 @@ pub const Client = struct {
         // Whoever has the session meanwhile may be nobody who can wait so.
         self.turns = null;
         defer self.turns = turns;
-        turns.give(turns.context, @intCast(@max(1, most_ns / std.time.ns_per_ms)));
+        // Messages that somebody has taken out of the queue and not come to are no reason to sleep.
+        const there = self.link.pending.items.len != 0 and !self.isOwed();
+        turns.give(turns.context, if (there) 0 else @intCast(@max(1, most_ns / std.time.ns_per_ms)));
+    }
+
+    /// A tool begins: everything that the browser has said until now is recorded, in between with others' turns.
+    pub fn hear(self: *Client) Error!void {
+        var left = self.link.pending.items.len + self.link.queued();
+        while (left != 0) {
+            if (self.turns != null and self.isOwed()) {
+                self.rest(slice_ns);
+                continue;
+            }
+            const text = try self.receive(0) orelse return;
+            left -= 1;
+            try self.dispatchStray(text);
+        }
     }
 
     /// From any thread: nothing is waited for here any more. Whoever waits, for an answer or for
@@ -316,7 +346,7 @@ pub const Client = struct {
         var any = false;
         const end_ns = nowNs() + wait_ns;
         var left_ns = wait_ns;
-        while (try self.receive(left_ns)) |text| {
+        while (if (self.isOwed()) null else try self.receive(left_ns)) |text| {
             any = true;
             try self.dispatchStray(text);
             const now_ns = nowNs();
@@ -332,12 +362,13 @@ pub const Client = struct {
     /// "until nothing is left": events that come faster than this thread
     /// dispatches them (a page logging at every timer turn, under
     /// ThreadSanitizer and a leak-checking allocator) would keep a tool
-    /// call's opening pump from ever ending (GH #120).
+    /// call's opening pump from ever ending (GH #120). And not what is behind
+    /// an answer that somebody waits for (`isOwed`).
     fn pumpQueued(self: *Client) Error!bool {
         var any = false;
         var left = self.link.pending.items.len;
         var took = false;
-        while (true) {
+        while (!self.isOwed()) {
             if (left == 0) {
                 if (took) break;
                 took = true;
