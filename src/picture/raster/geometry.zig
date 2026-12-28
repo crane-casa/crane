@@ -179,6 +179,12 @@ pub const Box = struct {
         const y0: f64 = rect.y;
         const x1 = x0 + rect.width;
         const y1 = y0 + rect.height;
+        if (matrix.keepsRectangles()) {
+            // Two corners have all four sides.
+            const a = matrix.apply(.{ .x = x0, .y = y0 });
+            const b = matrix.apply(.{ .x = x1, .y = y1 });
+            return around(.{ .x = @min(a.x, b.x), .y = @min(a.y, b.y) }, .{ .x = @max(a.x, b.x), .y = @max(a.y, b.y) });
+        }
         var least: P = .{ .x = std.math.inf(f64), .y = std.math.inf(f64) };
         var last: P = .{ .x = -std.math.inf(f64), .y = -std.math.inf(f64) };
         for ([_]P{ .{ .x = x0, .y = y0 }, .{ .x = x1, .y = y0 }, .{ .x = x1, .y = y1 }, .{ .x = x0, .y = y1 } }) |corner| {
