@@ -70,6 +70,121 @@ test "a page is as many sheets as its breaks make, of the size that is asked for
     }
 }
 
+/// What a reader copies out of each page of a file that Crane wrote, in the order of its drawing; the letters of a line one after the other, and each line on one of its own.
+const Texts = struct {
+    arena: std.heap.ArenaAllocator,
+    pages: []const []const u8,
+
+    fn of(bytes: []const u8) !Texts {
+        var self: Texts = .{ .arena = .init(testing.allocator), .pages = &.{} };
+        errdefer self.arena.deinit();
+        const arena = self.arena.allocator();
+        var out: std.ArrayList([]const u8) = .empty;
+        var rest = bytes;
+        while (std.mem.find(u8, rest, "/Type/Page/")) |at| : (rest = rest[at + 1 ..]) {
+            const end = std.mem.findPos(u8, rest, at, "\nendobj\n").?;
+            const stream = try streamOf(arena, bytes, try numberAfter(rest[at..end], "/Contents "));
+            var text: std.ArrayList(u8) = .empty;
+            var font: []const u8 = "";
+            var lines = std.mem.splitScalar(u8, stream, '\n');
+            while (lines.next()) |line| {
+                if (std.mem.startsWith(u8, line, "/F") and std.mem.endsWith(u8, line, " Tf")) font = try streamOf(arena, bytes, try numberAfter(objectOf(bytes, try numberAfter(line, "/F")), "/ToUnicode "));
+                if (!std.mem.endsWith(u8, line, "]TJ")) continue;
+                var in_text = false;
+                var i: usize = 0;
+                while (i < line.len) switch (line[i]) {
+                    '<', '>' => {
+                        in_text = !in_text;
+                        i += 1;
+                    },
+                    else => if (in_text) {
+                        var key: [7]u8 = undefined;
+                        const found = std.mem.find(u8, font, try std.fmt.bufPrint(&key, "\n<{s}>", .{line[i..][0..4]})).? + 8;
+                        const says = font[found..std.mem.findScalarPos(u8, font, found, '>').?];
+                        try text.append(arena, @intCast(try std.fmt.parseInt(u16, says[0..4], 16)));
+                        i += 4;
+                    } else {
+                        i += 1;
+                    },
+                };
+                try text.append(arena, '\n');
+            }
+            try out.append(arena, text.items);
+        }
+        self.pages = out.items;
+        return self;
+    }
+
+    fn deinit(self: *Texts) void {
+        self.arena.deinit();
+    }
+
+    fn numberAfter(body: []const u8, what: []const u8) !usize {
+        const from = std.mem.find(u8, body, what).? + what.len;
+        var end = from;
+        while (end < body.len and std.ascii.isDigit(body[end])) end += 1;
+        return std.fmt.parseInt(usize, body[from..end], 10);
+    }
+
+    fn objectOf(bytes: []const u8, number: usize) []const u8 {
+        var head: [32]u8 = undefined;
+        const from = std.mem.find(u8, bytes, std.fmt.bufPrint(&head, "\n{d} 0 obj\n", .{number}) catch unreachable).?;
+        return bytes[from..std.mem.findPos(u8, bytes, from, "\nendobj\n").?];
+    }
+
+    fn streamOf(arena: std.mem.Allocator, bytes: []const u8, number: usize) ![]const u8 {
+        const object = objectOf(bytes, number);
+        const from = std.mem.find(u8, object, "\nstream\n").? + "\nstream\n".len;
+        var in: std.Io.Reader = .fixed(object[from..]);
+        const window = try arena.create([std.compress.flate.max_window_len]u8);
+        var inflate: std.compress.flate.Decompress = .init(&in, .zlib, window);
+        return inflate.reader.allocRemaining(arena, .unlimited);
+    }
+};
+
+test "a header and a footer are on each sheet, with what a client writes there" {
+    var fx: events.Fixture = .{};
+    const page = try start(&fx);
+    defer fx.stop();
+    {
+        const pdf = try file(page, .{
+            .displayHeaderFooter = true,
+            .headerTemplate = "<style>b{font-size:12px}@media screen{b{display:none}}</style><b class='x title'>?</b><script>document.body.textContent='run'</script><a href='https://header.example/'>H</a>",
+            .footerTemplate = "<div><span class=pageNumber>?</span> of <span class=totalPages></span></div>",
+            .pageRanges = "2-3",
+        });
+        defer testing.allocator.free(pdf);
+        try testing.expectEqual(2, count(pdf, "/URI(https://header.example/)"));
+        var texts: Texts = try .of(pdf);
+        defer texts.deinit();
+        try testing.expectEqual(2, texts.pages.len);
+        try testing.expectEqualStrings("Second\nA page\nH\n2 of 3\n", texts.pages[0]);
+        try testing.expectEqualStrings("third\nA page\nH\n3 of 3\n", texts.pages[1]);
+    }
+    {
+        // Who writes none has the date and the title, the address and the number, as in Chrome.
+        const pdf = try file(page, .{ .displayHeaderFooter = true, .marginTop = 1, .marginBottom = 1, .pageRanges = "3" });
+        defer testing.allocator.free(pdf);
+        var texts: Texts = try .of(pdf);
+        defer texts.deinit();
+        var lines = std.mem.splitScalar(u8, texts.pages[0], '\n');
+        try testing.expectEqualStrings("third", lines.next().?);
+        const date = lines.next().?;
+        try testing.expect(std.mem.endsWith(u8, date, " AM") or std.mem.endsWith(u8, date, " PM"));
+        try testing.expectEqualStrings("A page", lines.next().?);
+        try testing.expect(std.mem.endsWith(u8, lines.next().?, "/page"));
+        try testing.expectEqualStrings("3/3", lines.next().?);
+    }
+    {
+        // A space is a template, and the page is as it is without.
+        const pdf = try file(page, .{ .displayHeaderFooter = true, .headerTemplate = " ", .footerTemplate = " ", .pageRanges = "3" });
+        defer testing.allocator.free(pdf);
+        var texts: Texts = try .of(pdf);
+        defer texts.deinit();
+        try testing.expectEqualStrings("third\n", texts.pages[0]);
+    }
+}
+
 test "the file is a stream for a client that asks for one" {
     var fx: events.Fixture = .{};
     const page = try start(&fx);

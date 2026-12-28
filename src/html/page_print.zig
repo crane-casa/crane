@@ -6,6 +6,7 @@ const dom = @import("dom");
 const platform = @import("platform");
 const runtime = @import("runtime");
 const page_picture = @import("page_picture.zig");
+const print_margins = @import("print_margins.zig");
 const simple_dialogs = @import("simple_dialogs.zig");
 
 const Allocator = std.mem.Allocator;
@@ -39,6 +40,11 @@ pub const Printed = struct {
 
     pub fn deinit(self: *Printed) void {
         self.picture.deinit();
+    }
+
+    /// The paper as `print_margins` takes it.
+    pub fn paper(self: *const Printed) print_margins.Paper {
+        return .{ .size = self.size, .top = self.corner[1], .bottom = self.size[1] - self.corner[1] - self.sheet.height / self.times, .count = self.count };
     }
 };
 

@@ -35,14 +35,20 @@ pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator
 /// What a list is of: a part of the page, or all of it on sheets of paper (page_print.zig), of which more is said than what is seen.
 pub const Asked = union(enum) {
     area: platform.Rect,
-    paper: struct { sheet: platform.PrintSheet, has_backgrounds: bool },
+    paper: struct {
+        sheet: platform.PrintSheet,
+        has_backgrounds: bool,
+        /// Whether a window shows the document: none does what is printed in the margins (print_margins.zig), and no script asks that for a box.
+        is_shown: bool = true,
+    },
 };
 
 /// The list, and of paper how many sheets it has and what else is said of them, which the picture keeps.
 pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Allocator.Error || platform.Error)!?struct { Picture, platform.PrintedSheets, dom.print_marks.Marks } {
     if (platform.capabilities.layout == .unsupported) return null;
-    if (!isShown(document)) return null;
-    const browser = layout_reads.shownDocument(document, .place) orelse return null;
+    const is_shown = asked != .paper or asked.paper.is_shown;
+    if (is_shown and !isShown(document)) return null;
+    const browser = (if (is_shown) layout_reads.shownDocument(document, .place) else platform_state.of(document.ctx)) orelse return null;
     const source = platform_state.layoutSourceOf(document.ctx) orelse return null;
     // (A page in a page's picture is the outer one's: its own element asks for it.)
     if (source.picturing != null) return null;
@@ -81,7 +87,7 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
         const has_read = picturing.readDrawings();
         const asks = !sizes_known and dom.style.engine.asksForContainers(document);
         if (!has_read and !asks) break;
-        if (asks) _ = isShown(document);
+        if (asks and is_shown) _ = isShown(document);
         sizes_known = sizes_known or asks;
         to.deinit();
         to = .init(allocator);

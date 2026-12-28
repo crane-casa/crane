@@ -36,6 +36,8 @@ pub const Request = struct {
     ranges: []const Range = &.{},
     /// Whether the headings of the page are a table of contents.
     has_outline: bool = true,
+    /// What is printed above and below the page on each sheet. Null: nothing.
+    margins_have: ?html.print_margins.Templates = null,
 
     pub const Range = struct {
         from: u32,
@@ -115,6 +117,13 @@ pub fn ofTraversable(browser: *Browser, id: u64, allocator: Allocator, request: 
     const by = printed.times;
     const width, const height = printed.size;
     const left, const top = printed.corner;
+    var margins: ?html.print_margins.Margins = if (request.margins_have) |templates| try html.print_margins.make(document, templates, printed.paper(), allocator) else null;
+    defer if (margins) |*own| own.deinit();
+    var pictures: std.ArrayList(html.page_picture.Picture) = .empty;
+    defer {
+        for (pictures.items) |*picture| picture.deinit();
+        pictures.deinit(allocator);
+    }
     var pages: std.ArrayList(pdf.Page) = .empty;
     const places = try arena.alloc(?u32, printed.count);
     for (places, 0..) |*place, n| {
@@ -125,14 +134,27 @@ pub fn ofTraversable(browser: *Browser, id: u64, allocator: Allocator, request: 
         const above = @min(top * by, printed.sheet.gap / 2);
         const below = @min((height - top) * by - printed.sheet.height, printed.sheet.gap / 2);
         const from = @as(f64, @floatFromInt(n)) * step;
-        const part = try arena.create([1]pdf.Part);
-        part[0] = .{
+        const parts = try arena.create([2]pdf.Part);
+        parts[0] = .{
             .list = &printed.picture.list.list,
             .area = .of(@floatCast(-left * by), @floatCast(from - above), @floatCast(width * by), @floatCast(above + printed.sheet.height + @max(0, below))),
             .y = @floatCast(top - above / by),
             .scale = @floatCast(1 / by),
         };
-        try pages.append(arena, .{ .width = @floatCast(width), .height = @floatCast(height), .parts = part });
+        // What is in the margins is over the page, where the two meet, as in Chrome.
+        var count: usize = 1;
+        if (margins) |*own| {
+            try pictures.ensureUnusedCapacity(allocator, 1);
+            const list: []const dl.List = if (try own.ofSheet(@intCast(n + 1))) |picture| list: {
+                pictures.appendAssumeCapacity(picture);
+                break :list try arena.dupe(dl.List, &.{picture.list.list});
+            } else if (own.same) |*picture| (&picture.list.list)[0..1] else &.{};
+            if (list.len != 0) {
+                parts[1] = .{ .list = &list[0], .area = .of(0, 0, @floatCast(width), @floatCast(height)) };
+                count = 2;
+            }
+        }
+        try pages.append(arena, .{ .width = @floatCast(width), .height = @floatCast(height), .parts = parts[0..count] });
     }
     if (pages.items.len == 0) return error.NoSheet;
 
