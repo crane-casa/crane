@@ -91,6 +91,8 @@ test "a page hears its response's head before the body, and the body as it arriv
     try testing.expectEqual(12, heard.encoded);
     try testing.expectEqual(1, heard.requests_sent);
     try await_("the relay to forget it", rig.relay, nothingUnderWay);
+    // What came together is one message: a document's end is not a turn of its loop behind its last bytes.
+    try testing.expectEqual(3, rig.browser_end.sent.load(.acquire));
 }
 
 test "a whole answer, and one that a thread waits for" {
