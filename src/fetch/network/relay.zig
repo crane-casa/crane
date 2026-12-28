@@ -239,6 +239,12 @@ pub const NetworkRelay = struct {
                 _ = self.begin(said.id, &upload.request.asked(), null);
                 self.dropUpload(said.id, null);
             },
+            .early => |*said| {
+                if (refusalOfUrl(said.url)) |why| return log.warn("a page's process asked for a connection that may not be made: {s}", .{why});
+                const port = self.portOfTransfer() orelse return;
+                defer port.release();
+                port.startEarly(self.context, &said.asked(), &self.context.routeFor(said.url)) catch |err| log.debug("no connection ahead: {t}", .{err});
+            },
             .taken => |said| {
                 const ex = (try self.taken(said.id, said.bytes)) orelse return;
                 defer ex.release();
@@ -1092,11 +1098,7 @@ pub const NetworkRelay = struct {
 /// Why a request that a page's process asks for does not go out, if it does not: it is
 /// none that Fetch makes there.
 pub fn refusal(request: *const messages.Request, body_len: usize) ?[]const u8 {
-    const url = request.url;
-    if (!std.ascii.startsWithIgnoreCase(url, "http://") and !std.ascii.startsWithIgnoreCase(url, "https://")) return "a URL that is no HTTP(S) one";
-    // (A URL record's serialization is ASCII without spaces: whatever else is in one is
-    // not from a parser.)
-    for (url) |byte| if (byte <= 0x20 or byte >= 0x7F) return "a URL with a character that none has";
+    if (refusalOfUrl(request.url)) |why| return why;
     if (!messages.isToken(request.method)) return "a method that is none";
     for ([_][]const u8{ "CONNECT", "TRACE", "TRACK" }) |forbidden| if (std.ascii.eqlIgnoreCase(request.method, forbidden)) return "a forbidden method";
     for (request.headers) |header| {
@@ -1110,6 +1112,14 @@ pub fn refusal(request: *const messages.Request, body_len: usize) ?[]const u8 {
             if (said != body_len) return "another length than the body's";
         }
     }
+    return null;
+}
+
+fn refusalOfUrl(url: []const u8) ?[]const u8 {
+    if (!std.ascii.startsWithIgnoreCase(url, "http://") and !std.ascii.startsWithIgnoreCase(url, "https://")) return "a URL that is no HTTP(S) one";
+    // (A URL record's serialization is ASCII without spaces: whatever else is in one is
+    // not from a parser.)
+    for (url) |byte| if (byte <= 0x20 or byte >= 0x7F) return "a URL with a character that none has";
     return null;
 }
 

@@ -53,6 +53,8 @@ pub const piece_len: usize = 64 * 1024;
 pub const FromPage = union(enum) {
     start: Start,
     more_body: Piece,
+    /// Not a request, but what one will need, made before the page asks for it (`NetworkRequest.early`).
+    early: Early,
     /// How many bytes of the body the page has read since it last said so.
     taken: struct { id: Id, bytes: u64 },
     cancel: Id,
@@ -66,6 +68,30 @@ pub const FromPage = union(enum) {
     /// was for has failed (main fetch 12).
     forget_preflight: struct { partition: []const u8, origin: []const u8, url: []const u8 },
     socket: Socket.Ask,
+
+    pub const Early = struct {
+        what: enum { connection, lookup },
+        url: []const u8,
+        connection_key: Request.ConnectionKey,
+        reach: Request.Reach,
+
+        /// BORROWED from `self`.
+        pub fn asked(self: *const Early) NetworkRequest {
+            return .{
+                .url = self.url,
+                .method = "GET",
+                .headers = &.{},
+                .body = null,
+                .http_version = .http_2,
+                .connection_key = .{ .partition = self.connection_key.partition, .credentials = self.connection_key.credentials },
+                .reach = .{ .local = self.reach.local, .loopback = self.reach.loopback, .named = self.reach.named },
+                .early = switch (self.what) {
+                    .connection => .connection,
+                    .lookup => .lookup,
+                },
+            };
+        }
+    };
 
     pub const Start = struct {
         id: Id,
@@ -195,6 +221,17 @@ pub const Request = struct {
     proxy_password_for: u32,
     preflight: ?NetworkRequest.PreflightAsk,
     watched: ?NetworkRequest.Watched,
+
+    /// What the browser's process has its own values for, or hears of by itself.
+    const not_said = [_][]const u8{ "http_version", "connect_timeout_ms", "tls_handshake_timeout_ms", "timeout_ms", "follow_redirects", "max_redirects", "verbose", "owned_values", "early" };
+
+    // A field that `NetworkRequest` gets has to cross as well.
+    comptime {
+        fields: for (@typeInfo(NetworkRequest).@"struct".field_names) |name| {
+            for (not_said) |other| if (std.mem.eql(u8, name, other)) continue :fields;
+            if (!@hasField(Request, name)) @compileError("NetworkRequest." ++ name ++ " does not cross to the browser's process: messages.Request has no such field");
+        }
+    }
 
     pub const Header = NetworkRequest.Header;
     pub const ConnectionKey = struct { partition: ?[]const u8, credentials: bool };
