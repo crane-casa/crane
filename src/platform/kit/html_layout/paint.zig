@@ -498,7 +498,8 @@ pub const Painter = struct {
             const turn = self.tree.turnOf(index);
             at = at.into(turn, turn.size(size));
         }
-        return at.rect(.{ .y = above, .width = size.width, .height = size.height - above - below });
+        // (One of several columns may be all that is left of a table, less high than its captions are.)
+        return at.rect(.{ .y = above, .width = size.width, .height = @max(0, size.height - above - below) });
     }
 
     /// The same as the space sees it that the box is in (turn.zig): where a line has it, which runs from left to right there.

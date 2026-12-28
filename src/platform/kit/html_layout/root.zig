@@ -773,7 +773,8 @@ pub const Layout = struct {
         // read, or read again, once the source knows how large it is.
         var rounds: usize = 0;
         while (true) : (rounds += 1) {
-            if (whole) {
+            // (Nothing is changed in a layout for paper: it is made once, and again where its size containers have another size.)
+            if (whole or doc.tree.sheets != null) {
                 self.full_passes += 1;
                 made_whole = true;
                 layOut(doc, self.allocator, src, document, self.verify_incremental) catch return self.failed(doc);
@@ -1212,6 +1213,13 @@ pub const Layout = struct {
         // (Nobody is to lay out the same document meanwhile: `ensure`.)
         seen.in_pass = true;
         defer seen.in_pass = false;
+        // The source was told how large the size containers are on paper: that is what it knows now, and it is told what they are in the window by the next layout of that.
+        try seen.containers.ensureTotalCapacity(allocator, 64);
+        defer if (doc.containers.count() != 0) {
+            for (doc.containers.keys(), doc.containers.values()) |node, size| seen.containers.put(allocator, node, size) catch break;
+            seen.clean = false;
+            seen.revision = null;
+        };
         var out: platform.PrintedSheets = .{ .count = 1 };
         while (true) {
             _ = self.pass(doc, src, document, source.revision(src, document));

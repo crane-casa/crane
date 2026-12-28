@@ -525,7 +525,7 @@ pub const Runner = struct {
     /// FinishFragmentation, where a box with something in it leaves these out).
     fn frameBelow(self: *const Runner, i: u32) f64 {
         const units = self.list.units.items;
-        return if (units[i].parent + 1 == i) units[i + 1].size() else 0;
+        return if (units[i].kind == .rest and units[i].parent + 1 == i) units[i + 1].size() else 0;
     }
 
     /// What a column lacks whose end float `unit` is moved behind, for its margin: the first thing in it that no break is in, or its own height.

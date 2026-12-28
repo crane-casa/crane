@@ -9,7 +9,6 @@ const std = @import("std");
 const css = @import("css");
 const runtime = @import("runtime");
 const engine_mod = @import("engine.zig");
-const hooks = @import("hooks.zig");
 const style_rules = @import("rules.zig");
 
 /// In px.
@@ -39,15 +38,20 @@ pub const Paper = struct {
 };
 
 pub fn paperOf(document: *runtime.Instance) engine_mod.Error!Paper {
-    var out: Paper = .{};
-    const engine = hooks.engineOf(document) orelse return out;
-    const active = try engine.ensureActive(document);
-    // (What is important is said last, in the same order.)
-    for ([_]bool{ false, true }) |important| for (active.sheets.items) |sheet| for (sheet.contents.page_rules.items) |entry| {
-        if (entry.rule.prelude.len != 0 or !sheet.contents.conditionHolds(entry.condition, &active.media)) continue;
-        try read(entry.rule, important, &out);
+    const Reading = struct {
+        out: Paper = .{},
+        important: bool,
+
+        fn visit(self: *@This(), rule: *style_rules.Rule) engine_mod.Error!void {
+            if (rule.prelude.len == 0) try read(rule, self.important, &self.out);
+        }
     };
-    return out;
+    // (What is important is said last, in the same order.)
+    var reading: Reading = .{ .important = false };
+    try engine_mod.visitPageRules(document, &reading, Reading.visit);
+    reading.important = true;
+    try engine_mod.visitPageRules(document, &reading, Reading.visit);
+    return reading.out;
 }
 
 fn read(rule: *style_rules.Rule, important: bool, out: *Paper) error{OutOfMemory}!void {
