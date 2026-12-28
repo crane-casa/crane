@@ -138,6 +138,12 @@ pub const Builder = struct {
         self.depth -= 1;
     }
 
+    /// The number of a pattern that a filter's step draws (`StepOp.pattern`), which is used by a layer of what is made now.
+    pub fn drawn(self: *Builder, paint: *const root.Paint) f32 {
+        self.uses(paint);
+        return @floatFromInt(paint.index);
+    }
+
     fn uses(self: *Builder, paint: *const root.Paint) void {
         if (paint.kind == .pattern) self.level = @max(self.level, self.tables.patterns.items[paint.index].level);
     }

@@ -380,15 +380,17 @@ pub const Canvas = struct {
         const box = all.within(sheet);
         if (box.isEmpty() or all.width() * all.height() > most_of_sheet) return null;
         for (under.items) |*one| one.ready(all);
-        return try sheets.behind(self.allocator, how.list, under.items, all, how.backdrop, &self.now.matrix.near(middleOf(&how.bounds)), box);
+        return try sheets.behind(self.allocator, how.list, under.items, all, how.backdrop, &self.now.matrix.near(middleOf(&how.bounds)), box, how.drawer);
     }
 
-    fn finishLayer(self: *Canvas, layer: *const sheets.Layer) Allocator.Error!void {
+    fn finishLayer(self: *Canvas, its: *const sheets.Layer) Allocator.Error!void {
+        // (A filter may have something drawn, and `now` is of that then.)
+        const layer = its.*;
         const how = &layer.how;
         const clip = &layer.clip;
         if (clip.box.isEmpty()) return;
         var sheet = self.now.sheet;
-        if (how.filters.len != 0) sheet = try sheets.filtered(self.allocator, how.list, &sheet, how.filters, &layer.matrix, clip.box);
+        if (how.filters.len != 0) sheet = try sheets.filtered(self.allocator, how.list, &sheet, how.filters, &layer.matrix, clip.box, how.drawer);
         defer if (how.filters.len != 0) self.allocator.free(sheet.pixels);
         const opacity: u16 = @intFromFloat(@round(std.math.clamp(how.opacity, 0, 1) * 65535));
         // What a mode does beside the sheet it does in all that the clip lets through, as if the sheet were empty there: to what is there.

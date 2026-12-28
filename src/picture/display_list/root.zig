@@ -343,6 +343,8 @@ pub const StepOp = enum(u32) {
     lighting,
     /// Picture `numbers[0]` of the list, all of it in the rectangle of the next four numbers.
     image,
+    /// Pattern `numbers[0]` of the list, once: what it draws, where it draws it.
+    pattern,
     _,
 };
 

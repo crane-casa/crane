@@ -207,6 +207,19 @@ pub const Picturing = struct {
             const file = try self.namedFile(resource_loading.documentOf(document, url) orelse return null, document);
             return drawn(file);
         };
+        return self.pictureFrom(&its, document, to);
+    }
+
+    /// The picture that an feImage of `document` brings with it, or that its document has asked for; null for one of an element, and where it is not there.
+    pub fn referencedAt(self: *Picturing, element: *Instance, document: *Instance, to: *dl.Builder) Error!?box_picture.Picture {
+        if (try self.broughtBy(element)) |own| {
+            const encoded = own.encoded orelse return null;
+            return self.pictureFrom(&.{ .size = .{ .metadata = .{ .width = own.width, .height = own.height }, .vector = own.vector }, .encoded = @constCast(encoded) }, document, to);
+        }
+        return self.pictureFrom(&(try resource_loading.referencedImage(element) orelse return null), document, to);
+    }
+
+    fn pictureFrom(self: *Picturing, its: *const resource_loading.Fetched, document: *Instance, to: *dl.Builder) error{ OutOfMemory, TooLarge }!?box_picture.Picture {
         const size = &its.size.metadata;
         if (its.size.vector and !self.only_pixels) {
             return drawn(try self.drawingFile(its.encoded, document) orelse return null);
@@ -301,8 +314,21 @@ pub const Asked = struct {
             .to = to,
             .scratch = self.scratch,
             .picturing = self.picturing,
+            .writer = self.what.letters,
+            .elements = .{ .context = self, .draw = drawElement },
             .source_is_tainted = is_tainted,
         }, filter) catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
+    }
+
+    /// svg_filter.zig `Elements`.
+    fn drawElement(context: *const anyopaque, element: *NodeBase, to: *dl.Builder) Error!void {
+        const self: *const Asked = @ptrCast(@alignCast(context));
+        var of: Referenced = .{ .asked = self };
+        defer of.end();
+        if (!try of.begin(element)) return;
+        of.painter.to = to;
+        of.painter.corner = .{ 0, 0 };
+        return of.painter.alone(element);
     }
 
     fn findMask(context: ?*const anyopaque, url: *const css.style_values.ResourceUrl) ?box_picture.Masks.Mask {

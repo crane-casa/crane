@@ -71,13 +71,31 @@ pub const Painter = struct {
 
     /// What is in `node`, each one in its order.
     fn inside(self: *Painter, outermost: *NodeBase, outermost_kind: svg_geometry.Kind) Error!void {
+        return self.walk(outermost, outermost_kind, null);
+    }
+
+    /// `node` itself, wherever it is and whatever is around it, as `use` shows it: an feImage of it. (Filters may be in one another so, and one in itself.)
+    pub fn alone(self: *Painter, node: *NodeBase) Error!void {
+        if (self.patterns >= dl.max_pattern_level) return;
+        self.patterns += 1;
+        defer self.patterns -= 1;
+        return self.walk(node, self.drawing.kindOf(node), node);
+    }
+
+    /// All in `outermost`, or `only` alone.
+    fn walk(self: *Painter, outermost: *NodeBase, outermost_kind: svg_geometry.Kind, only: ?*NodeBase) Error!void {
+        var single = only;
         const drawing = self.drawing;
         const to = self.to;
         var levels: std.ArrayList(Around) = .empty;
         try levels.append(self.scratch, .{ .level = .{ .node = outermost, .kind = outermost_kind, .matrix = .identity }, .opened = 0 });
         while (levels.items.len != 0) {
             const top = &levels.items[levels.items.len - 1];
-            const child = (try drawing.nextDrawn(&top.level, .first_last)) orelse {
+            const next = if (levels.items.len == 1 and only != null) one: {
+                defer single = null;
+                break :one single;
+            } else try drawing.nextDrawn(&top.level, .first_last);
+            const child = next orelse {
                 const done = levels.pop().?;
                 if (done.is_masked) try self.cutByMask(done.level.node);
                 for (0..done.opened) |_| try to.pop();
@@ -86,6 +104,7 @@ pub const Painter = struct {
             const kind = drawing.kindOf(child);
             const held = (try drawing.styleOf(child)) orelse continue;
             defer held.release();
+            if (only != null and held.style.display().box == .none) continue;
             const own = try drawing.ownWith(child, kind, held.style);
             if (own.invert() == null) continue;
             // (What a filter puts there is seen of nothing that has no shape.)
@@ -182,8 +201,19 @@ pub const Painter = struct {
                 .to = to,
                 .scratch = self.painter.scratch,
                 .picturing = self.painter.picturing,
+                .writer = self.painter.writer,
+                .elements = .{ .context = self.painter, .draw = drawElement },
                 .source_is_tainted = is_tainted,
             }, filter);
+        }
+
+        /// svg_filter.zig `Elements`.
+        fn drawElement(context: *const anyopaque, element: *NodeBase, to: *dl.Builder) Error!void {
+            const painter: *Painter = @ptrCast(@alignCast(@constCast(context)));
+            const around = painter.to;
+            painter.to = to;
+            defer painter.to = around;
+            return painter.alone(element);
         }
     };
 
