@@ -112,6 +112,8 @@ pub const Client = struct {
     link: *LocalLink,
     next_id: i64 = 1,
     sink: ?EventSink = null,
+    /// The program ends (`hangUp`).
+    is_over: std.atomic.Value(bool) = .init(false),
     /// Debug builds: what the client did with the messages it took (GitHub
     /// #618's tests read it).
     counts: if (builtin.mode == .debug) Counts else void = if (builtin.mode == .debug) .{} else {},
@@ -179,7 +181,8 @@ pub const Client = struct {
         const deadline = Deadline.after(timeout_ms);
         while (deadline.leftNs()) |left_ns| {
             if (abort.*) return error.Aborted;
-            const text = self.link.receive(@min(left_ns, slice_ns)) orelse {
+            const text = try self.receive(@min(left_ns, slice_ns)) orelse {
+                if (abort.*) return error.Aborted;
                 if (self.link.closed) return error.Closed;
                 continue;
             };
@@ -192,6 +195,25 @@ pub const Client = struct {
         return error.Timeout;
     }
 
+    /// From any thread: nothing is waited for here any more. Whoever waits, for an answer or for
+    /// something to happen, hears `error.Closed` within `slice_ns`, and so does whoever asks later:
+    /// the program ends, and what a page runs or waits for may have no end (GitHub #2053).
+    pub fn hangUp(self: *Client) void {
+        self.is_over.store(true, .release);
+    }
+
+    /// The next message, for which somebody waits up to `wait_ns`.
+    fn receive(self: *Client, wait_ns: u64) Error!?[]u8 {
+        const end_ns = nowNs() +| wait_ns;
+        while (true) {
+            if (self.is_over.load(.acquire)) return error.Closed;
+            const now_ns = nowNs();
+            const left_ns = end_ns -| now_ns;
+            if (self.link.receive(@min(left_ns, slice_ns))) |text| return text;
+            if (self.link.closed or left_ns <= slice_ns) return null;
+        }
+    }
+
     /// Send a command without waiting: its answer is dropped when it comes
     /// (Puppeteer's `void dialog.accept()`). Safe inside an event's
     /// dispatch, where a waiting `call` would take the answers of the call
@@ -201,6 +223,7 @@ pub const Client = struct {
     }
 
     fn send(self: *Client, method: []const u8, params_json: []const u8, session_id: []const u8) Error!i64 {
+        if (self.is_over.load(.acquire)) return error.Closed;
         const id = self.next_id;
         self.next_id += 1;
         var out: std.Io.Writer.Allocating = try .initCapacity(self.allocator, 128 + method.len + params_json.len + session_id.len);
@@ -234,7 +257,7 @@ pub const Client = struct {
         var any = false;
         const end_ns = nowNs() + wait_ns;
         var left_ns = wait_ns;
-        while (self.link.receive(left_ns)) |text| {
+        while (try self.receive(left_ns)) |text| {
             any = true;
             try self.dispatchStray(text);
             const now_ns = nowNs();
@@ -248,7 +271,7 @@ pub const Client = struct {
     /// all that is there by then: for a caller whose condition only a message can change.
     /// Whether any came.
     pub fn pumpNext(self: *Client, wait_ns: u64) Error!bool {
-        const text = self.link.receive(wait_ns) orelse return false;
+        const text = try self.receive(wait_ns) orelse return false;
         try self.dispatchStray(text);
         _ = try self.pumpQueued();
         return true;
@@ -269,7 +292,7 @@ pub const Client = struct {
             if (left == 0) {
                 if (took) break;
                 took = true;
-                const text = self.link.receive(0) orelse break;
+                const text = try self.receive(0) orelse break;
                 any = true;
                 try self.dispatchStray(text);
                 left = self.link.pending.items.len;
@@ -277,7 +300,7 @@ pub const Client = struct {
             }
             // A receive may skip what is no message: `left` bounds the loop
             // whatever it counts.
-            const text = self.link.receive(0) orelse break;
+            const text = try self.receive(0) orelse break;
             left -= 1;
             any = true;
             try self.dispatchStray(text);

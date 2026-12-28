@@ -149,7 +149,7 @@ const RendererProcess = struct {
 
     /// For a process that goes on (`serve` in a test): the Browser ends, and its record.
     fn deinit(self: *RendererProcess) void {
-        if (self.side) |side| browser_side.uninstallAndWaitAborting(side, 0, null);
+        if (self.side) |side| browser_side.uninstallAndWaitAborting(side, 0, null, null);
         if (self.host) |host| host.stop();
         for (self.tellers.values()) |*teller| teller.deinit(self.allocator);
         self.tellers.deinit(self.allocator);

@@ -1036,7 +1036,7 @@ pub const Browser = struct {
         @import("dom").deferred_fetches.terminateAll(self.scope);
         if (self.scope.existing(@import("html").WorkerRegistry)) |registry| {
             registry.terminateAll();
-            registry.joinAll();
+            registry.joinThoseThatEnd();
         }
         self.agent_host.fetches.sendKept(send_limit_ms);
         self.failPendingEvaluations();

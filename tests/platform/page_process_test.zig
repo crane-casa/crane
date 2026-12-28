@@ -4,6 +4,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const testing = std.testing;
+const give_up = @import("give_up");
 const platform = @import("platform");
 const fixture = @import("page_process_fixture").program;
 
@@ -263,6 +264,39 @@ test "a write that does not wait takes what there is room for" {
     while (heard < taken) heard += try platform.pageChannelRead(ends[1], much);
     try testing.expectEqual(taken, heard);
     try testing.expect(try platform.pageChannelWrite(ends[0], .from("room again"), .empty, false) == 10);
+}
+
+test "who waits for room to write hears that his own end is over, though the other one was over before it" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const ends = try platform.newPageChannelPair();
+    defer platform.pageChannelClose(ends[0]);
+    const much: [64 * 1024]u8 = @splat('x');
+    while (try platform.pageChannelWrite(ends[0], .from(&much), .empty, false) != 0) {}
+    const Writer = struct {
+        end: platform.PageChannel,
+        heard: ?platform.Error = null,
+        is_over: std.atomic.Value(bool) = .init(false),
+
+        fn run(self: *@This()) void {
+            _ = platform.pageChannelWrite(self.end, .from("one more"), .empty, true) catch |err| {
+                self.heard = err;
+            };
+            self.is_over.store(true, .release);
+        }
+    };
+    var writer: Writer = .{ .end = ends[0] };
+    const thread = try std.Thread.spawn(.{}, Writer.run, .{&writer});
+    platform.pageChannelShutdown(ends[1]);
+    platform.pageChannelShutdown(ends[0]);
+    const waiting: give_up.Deadline = .default();
+    const in_time = while (!writer.is_over.load(.acquire)) {
+        if (!waiting.on("the write to end")) break false;
+    } else true;
+    // (That one's closing ends it in any case.)
+    platform.pageChannelClose(ends[1]);
+    thread.join();
+    try testing.expect(in_time);
+    try testing.expectEqual(error.Io, writer.heard);
 }
 
 test "there is room for a page's process: memory, and the processes that the system allows" {

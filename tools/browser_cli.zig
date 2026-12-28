@@ -2611,7 +2611,10 @@ pub fn serveMcpStdio(allocator: std.mem.Allocator, program: []const u8, options:
         }
     };
     var pages: Pages = .{ .ending = options.ending, .host = own_host, .server = server, .stdio = stdio };
-    defer if (options.ending == .with_the_process) pages.endAll();
+    defer if (options.ending == .with_the_process) {
+        pages.endAll();
+        if (own_host) |host| _ = host.leaveBehindIfStuck();
+    };
     end.onSignal(.{ .context = &pages, .run = Pages.asked });
     defer {
         end.ask();

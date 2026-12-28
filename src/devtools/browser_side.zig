@@ -1195,16 +1195,20 @@ pub const HoldPopupsTask = struct {
 ///   stop never returned, and every session of every context waited (GH
 ///   #130).
 pub fn uninstallAndWait(side: *BrowserSide) void {
-    uninstallAndWaitAborting(side, 1000, null);
+    uninstallAndWaitAborting(side, 1000, null, null);
 }
 
 /// `uninstallAndWait`, a page's script stopped once it has held the
 /// Browser's thread `abort_after_ms` (0: at once). `kept` ends with the other
 /// sessions and is not freed: the devtools thread still needs its link, and
 /// discards it later.
-pub fn uninstallAndWaitAborting(side: *BrowserSide, abort_after_ms: u32, kept: ?*PageSession) void {
+pub fn uninstallAndWaitAborting(side: *BrowserSide, abort_after_ms: u32, kept: ?*PageSession, leaves: ?*const std.atomic.Value(bool)) void {
     // Its process ends, and all that listened with it: nothing to wait for.
     if (side.remote) |remote| return remote.end();
+    // Its thread runs on in its page, and has the record for as long as the process lives (`free` is after `uninstall`).
+    defer if (side.host.leaveBehindIfStuck()) {
+        _ = side.retain();
+    };
     const Wait = struct {
         side: *BrowserSide,
         kept: ?*PageSession,
@@ -1238,6 +1242,11 @@ pub fn uninstallAndWaitAborting(side: *BrowserSide, abort_after_ms: u32, kept: ?
         host_bridge.dismissUserPrompt(side.host, side.allocator);
         fetch_interception.release(side, null, .blocking);
         if (waited_ms >= abort_after_ms) host_bridge.abortAnyScript(side.host);
+        // What waits for a thread that is left behind is dropped, this too.
+        if (leaves) |its| if (its.load(.acquire)) {
+            side.host.endsWithProcess();
+            _ = side.host.leaveBehindIfStuck();
+        };
         futexIo().futexWaitTimeout(u32, &wait.done.raw, 0, .{ .duration = .{ .raw = .fromMilliseconds(round_ms), .clock = .awake } }) catch {};
         waited_ms +|= round_ms;
     }

@@ -669,6 +669,8 @@ pub const HttpServer = struct {
     /// connection down, join every worker thread, and release everything.
     pub fn stop(self: *HttpServer) void {
         self.requestStop();
+        // A call that waits, for a script without an end say, holds its connection's thread.
+        self.mcp_server.hangUp();
         if (self.acceptor) |t| {
             platform.joinThread(t);
             self.acceptor = null;
