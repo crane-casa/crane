@@ -82,7 +82,6 @@ fn stopAbortAfterMs(context: *const targets.Context) u32 {
     return if (context.owned) 0 else 1000;
 }
 const worker_fetch_observer = @import("worker_fetch_observer.zig");
-const trust_ahead = @import("fetch").network.trust_ahead;
 
 const log = std.log.scoped(.devtools);
 
@@ -2155,17 +2154,11 @@ pub const Server = struct {
         const accept = ws.handshakeResponse(self.allocator, key) catch return;
         connection.outbound.pushRaw(accept);
         connection.mode.store(.websocket, .release);
-        self.clientHasCome();
         if (page_target) |target| {
             self.attachImplicitPage(connection, target) catch {};
         } else {
             self.makeBrowserSession(connection) catch {};
         }
-    }
-
-    /// Somebody will drive this browser, and most likely to an https page: what the platform trusts is read from now on, not when the first of them is waited for.
-    fn clientHasCome(_: *const Server) void {
-        trust_ahead.begin();
     }
 
     fn makeBrowserSession(self: *Server, connection: *Connection) !void {
@@ -3342,7 +3335,6 @@ const AddConnection = struct {
         // session at once (no HTTP, no upgrade).
         if (self.connection.transport == .pipe or self.connection.transport == .local) {
             self.connection.mode.store(.pipe, .release);
-            server.clientHasCome();
             server.makeBrowserSession(self.connection) catch {};
         }
     }
