@@ -1496,10 +1496,14 @@ const Parser = struct {
         // keeps its source spelling, for typed and universal syntax (probe
         // 1025m, Q17). These descriptors keep comments and trim only ASCII
         // whitespace; custom/substitution values retain their token trimming.
-        const source = if (raw_descriptor)
+        var source = if (raw_descriptor)
             std.mem.trim(u8, input[start..stop], " \t\n\r\x0c")
         else
             substitution.originalText(input[start..stop]);
+        // A string that a line's end broke off is none with that end alone: without it the text's own end would close it.
+        if (!raw_descriptor) if (lastNonWhitespace(list[i..end])) |last| if (list[i + last].token_type == .bad_string and @intFromPtr(source.ptr) + source.len < @intFromPtr(input.ptr) + input.len) {
+            source = source.ptr[0 .. source.len + 1];
+        };
         // A value cut off by the end of its input reads as its tokens there.
         const at_eof = @intFromPtr(source.ptr) + source.len == @intFromPtr(input.ptr) + input.len;
         // In a declaration list a pending value keeps its authored text

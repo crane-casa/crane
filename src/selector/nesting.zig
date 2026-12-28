@@ -61,7 +61,7 @@ pub const SharedList = struct {
         if (hasPseudoElementBranch(&node.actual)) {
             var guarded = try clone(allocator, &node.actual);
             errdefer guarded.deinit();
-            try guardPseudoElements(allocator, &guarded);
+            try dropPseudoElements(allocator, &guarded);
             node.guarded = guarded;
         }
         // Seal only after every allocation and AST write has succeeded.
@@ -328,19 +328,38 @@ fn hasPseudoElementBranch(list: *const p.SelectorList) bool {
     return false;
 }
 
-fn guardPseudoElements(allocator: Allocator, list: *p.SelectorList) Allocator.Error!void {
+/// Nesting 1 section 4: `&` "cannot represent pseudo-elements (identical to
+/// the behavior of the :is() pseudo-class)", whose list drops what is not
+/// valid in it: such a selector matches nothing, and has no part in the
+/// specificity (WPT contextually-invalid-selectors-001.html: Chrome, Firefox
+/// and Safari).
+fn dropPseudoElements(allocator: Allocator, list: *p.SelectorList) Allocator.Error!void {
     invariant.assert(list.shared_owner == null, @src());
+    var valid: usize = 0;
     for (list.selectors) |*complex| {
-        if (!pseudoElementBranch(complex)) continue;
-        // Nesting 1 section 4: pseudo-element branches contribute their
-        // specificity, but & cannot represent their pseudo-elements.
-        // :not(*) rejects only that branch with zero added specificity.
-        const guard = try falseGuard(allocator);
-        errdefer guard.releaseBoxed();
-        const length = complex.compound.simple_selectors.len;
-        complex.compound.simple_selectors = try allocator.realloc(complex.compound.simple_selectors, length + 1);
-        complex.compound.simple_selectors[length] = .{ .PseudoClass = .{ .kind = .{ .Not = guard } } };
+        if (!pseudoElementBranch(complex)) valid += 1;
     }
+    const kept = try allocator.alloc(p.ComplexSelector, @max(valid, 1));
+    if (valid == 0) {
+        errdefer allocator.free(kept);
+        kept[0] = try nothing(allocator);
+    }
+    var at: usize = 0;
+    for (list.selectors) |*complex| if (pseudoElementBranch(complex)) complex.deinit(allocator) else {
+        kept[at] = complex.*;
+        at += 1;
+    };
+    allocator.free(list.selectors);
+    list.selectors = kept;
+}
+
+/// `:not(*)`, which matches nothing and has no specificity.
+fn nothing(allocator: Allocator) Allocator.Error!p.ComplexSelector {
+    const guard = try falseGuard(allocator);
+    errdefer guard.releaseBoxed();
+    const simples = try allocator.alloc(p.SimpleSelector, 1);
+    simples[0] = .{ .PseudoClass = .{ .kind = .{ .Not = guard } } };
+    return .{ .compound = .{ .simple_selectors = simples }, .combinators = &.{} };
 }
 
 fn falseGuard(allocator: Allocator) Allocator.Error!*p.SelectorList {
@@ -360,7 +379,7 @@ pub fn contains(list: *const p.SelectorList) bool {
     return containsKind(list, .nesting);
 }
 
-const Search = enum { nesting, scope };
+const Search = enum { nesting, scope, has };
 
 fn containsKind(list: *const p.SelectorList, kind: Search) bool {
     for (list.selectors) |*complex| if (complexContains(complex, kind)) return true;
@@ -382,7 +401,8 @@ fn compoundContains(compound: *const p.CompoundSelector, kind: Search) bool {
         .Nesting => if (kind == .nesting) return true,
         .PseudoClass => |pseudo| switch (pseudo.kind) {
             .Scope => if (kind == .scope) return true,
-            .Is, .Where, .Not, .Has => |list| if (containsKind(list, kind)) return true,
+            .Is, .Where, .Not => |list| if (containsKind(list, kind)) return true,
+            .Has => |list| if (kind == .has or containsKind(list, kind)) return true,
             .Host => |maybe| if (maybe) |list| if (containsKind(list, kind)) return true,
             .NthChild, .NthLastChild => |pattern| if (pattern.of) |list| if (containsKind(list, kind)) return true,
             else => {},
@@ -436,6 +456,8 @@ const Copier = struct {
     allocator: Allocator,
     parent: ?*SharedList,
     strings: std.ArrayList([]u8) = .empty,
+    /// What is copied is in a `:has()`.
+    in_has: bool = false,
 
     fn deinit(self: *Copier) void {
         for (self.strings.items) |text| self.allocator.free(text);
@@ -499,7 +521,7 @@ const Copier = struct {
 
     fn copySimple(self: *Copier, source: p.SimpleSelector) Allocator.Error!p.SimpleSelector {
         return switch (source) {
-            .Nesting => if (self.parent) |parent| .{ .PseudoClass = .{ .kind = .{ .Is = parent.nestingView() } } } else try scopeReference(self.allocator),
+            .Nesting => if (self.parent) |parent| .{ .PseudoClass = .{ .kind = .{ .Is = if (self.in_has and containsKind(&parent.actual, .has)) try self.withoutHas(parent) else parent.nestingView() } } } else try scopeReference(self.allocator),
             .Universal => source,
             .Type => |t| .{ .Type = .{ .tag_name = try self.string(t.tag_name), .lower_name = try self.string(t.lower_name), .namespace = t.namespace } },
             .Class => |c| .{ .Class = .{ .class_name = try self.string(c.class_name) } },
@@ -539,6 +561,29 @@ const Copier = struct {
         };
     }
 
+    /// The list that `&` stands for in a `:has()`, which holds no other one (Selectors 4 4.5): what has one in it matches nothing, as in the list of an `:is()` there.
+    fn withoutHas(self: *Copier, parent: *SharedList) Allocator.Error!*p.SelectorList {
+        const whole = if (parent.guarded) |*guarded| guarded else &parent.actual;
+        const valid = try self.allocator.alloc(p.ComplexSelector, whole.selectors.len);
+        defer self.allocator.free(valid);
+        var count: usize = 0;
+        for (whole.selectors) |*complex| if (!complexContains(complex, .has)) {
+            valid[count] = complex.*;
+            count += 1;
+        };
+        const list = try self.allocator.create(p.SelectorList);
+        errdefer self.allocator.destroy(list);
+        if (count != 0) {
+            list.* = try self.copyList(&.{ .allocator = self.allocator, .selectors = valid[0..count] });
+            return list;
+        }
+        const selectors = try self.allocator.alloc(p.ComplexSelector, 1);
+        errdefer self.allocator.free(selectors);
+        selectors[0] = try nothing(self.allocator);
+        list.* = .{ .allocator = self.allocator, .selectors = selectors };
+        return list;
+    }
+
     fn copyAttribute(self: *Copier, source: p.AttributeSelector) Allocator.Error!p.AttributeSelector {
         var result = source;
         result.name = try self.string(source.name);
@@ -552,7 +597,13 @@ const Copier = struct {
 
     fn pseudoClass(self: *Copier, source: p.PseudoClassKind) Allocator.Error!p.PseudoClassKind {
         return switch (source) {
-            inline .Is, .Where, .Not, .Has => |list, tag| @unionInit(p.PseudoClassKind, @tagName(tag), try self.boxed(list)),
+            inline .Is, .Where, .Not => |list, tag| @unionInit(p.PseudoClassKind, @tagName(tag), try self.boxed(list)),
+            .Has => |list| blk: {
+                const outer = self.in_has;
+                self.in_has = true;
+                defer self.in_has = outer;
+                break :blk .{ .Has = try self.boxed(list) };
+            },
             .Host => |maybe| .{ .Host = if (maybe) |list| try self.boxed(list) else null },
             inline .NthChild, .NthLastChild => |pattern, tag| blk: {
                 var result = pattern;

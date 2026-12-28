@@ -27,6 +27,20 @@ test "cssText: an unclosed var() or attr() at the end reads back as authored" {
     try expectCssText("margin: 1px var(--x", "margin: 1px var(--x;");
 }
 
+test "a string that a line's end breaks off in var() makes the declaration none, at the end of a sheet too" {
+    for ([_][]const u8{ "p { color: green; color: var(--a, \"\n", "p { color: green; color: var(--a, url(\"\n  " }) |text| {
+        var sheet = try css.rules.parseStyleSheetContents(testing.allocator, text);
+        defer sheet.deinit();
+        var block: css.declarations.DeclarationBlock = .init(testing.allocator);
+        defer block.deinit();
+        for (sheet.items[0].declarations) |declaration| _ = try block.setProperty(.{ .allocator = testing.allocator }, declaration.name, declaration.value, "");
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(testing.allocator);
+        try block.serialize(&out);
+        try testing.expectEqualStrings("color: green;", out.items);
+    }
+}
+
 test "cssText: a closed value and one followed by another declaration are unchanged" {
     try expectCssText("color: var(--x); width: 1px", "color: var(--x); width: 1px;");
     try expectCssText("--y: var(--x)", "--y: var(--x);");
