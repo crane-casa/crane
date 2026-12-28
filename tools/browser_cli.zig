@@ -1023,16 +1023,6 @@ pub fn parse(args: []const []const u8, bad: *[]const u8) OptionsError!Options {
             options.viewport = try parseViewport(value);
             continue;
         }
-        // Chrome's and Firefox's spelling: `<width>,<height>`.
-        if (try takeFlagValue(args, &index, "--window-size")) |value| {
-            bad.* = value;
-            const comma = std.mem.indexOfScalar(u8, value, ',') orelse return error.InvalidViewport;
-            const width = std.fmt.parseUnsigned(u31, std.mem.trim(u8, value[0..comma], " "), 10) catch return error.InvalidViewport;
-            const height = std.fmt.parseUnsigned(u31, std.mem.trim(u8, value[comma + 1 ..], " "), 10) catch return error.InvalidViewport;
-            if (width == 0 or height == 0) return error.InvalidViewport;
-            options.viewport = .{ .width = width, .height = height };
-            continue;
-        }
         if (try takeFlagValue(args, &index, "--userDataDir") orelse try takeFlagValue(args, &index, "--user-data-dir")) |value| {
             options.user_data_dir = value;
             continue;
@@ -2197,7 +2187,6 @@ pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Optio
     try err_out.flush();
     return code;
 }
-
 
 /// Whether `mime_type` (a Content-Type value) is text/markdown: its
 /// essence, ASCII case-insensitive.

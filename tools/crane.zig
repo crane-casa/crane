@@ -194,7 +194,6 @@ pub const usage =
     \\                                   Chrome's figure for this machine, at most
     \\                                   max(4, its logical processors))
     \\  --viewport=<WxH>                 Initial viewport in CSS px (e.g. 1280x720)
-    \\  --window-size=<W>,<H>            The same, as Chrome and Firefox spell it
     \\  --no-system-fonts                The page's fonts and Crane's own only: the same
     \\                                   widths of letters on every machine
     \\  --accept-insecure-certs          Skip TLS certificate verification
