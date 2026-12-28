@@ -6593,15 +6593,23 @@ pub fn build(b: *std.Build) void {
     // of its own, as the cross-target checks above; nothing runs. The
     // integrator's flag-off check. crane is linked into a prefix of its own
     // in the cache, so zig-out/bin/crane stays the build's own crane.
-    {
-        const sub_build = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "crane-check", "crane", "-Dcdp=false", "-j2" });
+    //
+    // -Dplatform-without=page_processes, the same way: the build that keeps
+    // every page in its one process, as iOS and a program that Crane is
+    // built into have it (GitHub #2149). No part of it may name what
+    // speaks with another process (`ipc.Only`, src/ipc/root.zig).
+    for ([_]struct { name: []const u8, option: []const u8, says: []const u8 }{
+        .{ .name = "check-cdp-off", .option = "-Dcdp=false", .says = "Compile crane (src/webdriver) with -Dcdp=false, and link crane into the cache (nothing runs)" },
+        .{ .name = "check-one-process", .option = "-Dplatform-without=page_processes", .says = "Compile crane and crane-webdriver with every page in the one process, as on iOS and inside another program, and link crane into the cache (nothing runs)" },
+    }) |check| {
+        const sub_build = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "crane-check", "crane", check.option, "-j2" });
         sub_build.addArg("--cache-dir");
         sub_build.addDirectoryArg2(std.Build.LazyPath.cache_root, .{ .make_absolute = true });
         sub_build.addArg("--prefix");
-        sub_build.addDirectoryArg2(std.Build.LazyPath.cache_root.path(b, "check-cdp-off"), .{ .make_absolute = true });
+        sub_build.addDirectoryArg2(std.Build.LazyPath.cache_root.path(b, check.name), .{ .make_absolute = true });
         sub_build.setCwd(b.path("."));
         sub_build.has_side_effects = true;
-        b.step("check-cdp-off", "Compile crane (src/webdriver) with -Dcdp=false, and link crane into the cache (nothing runs)").dependOn(&sub_build.step);
+        b.step(check.name, check.says).dependOn(&sub_build.step);
     }
 
     // ========================================================================
