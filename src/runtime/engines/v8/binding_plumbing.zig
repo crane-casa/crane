@@ -2003,28 +2003,34 @@ noinline fn returnOtherPropertyText(isolate: *v8.Isolate, info: *const v8.Proper
     string_caches.keepPropertyResult(isolate, info, bytes);
 }
 
-/// Whether every byte of `bytes` is ASCII (below 0x80): sixteen at a time. The last ones are read together too, over
-/// some that were read before: a tag name, an id or a value of a style is shorter than that.
+/// Whether every byte of `bytes` is ASCII (below 0x80). A tag name, an id or a value of a style has fewer than sixteen:
+/// the first and the last of them are read in one word each, over the same bytes where there are not so many. A longer
+/// text is looked at sixty-four at a time, and its last sixteen by themselves.
 pub fn allAscii(bytes: []const u8) bool {
     const n = bytes.len;
     if (n < 16) {
-        if (n >= 8) return isAscii(u64, bytes, 0) and isAscii(u64, bytes, n - 8);
-        if (n >= 4) return isAscii(u32, bytes, 0) and isAscii(u32, bytes, n - 4);
+        const readInt = std.mem.readInt;
+        if (n >= 8) return (readInt(u64, bytes[0..8], .little) | readInt(u64, bytes[n - 8 ..][0..8], .little)) & 0x8080_8080_8080_8080 == 0;
+        if (n >= 4) return (readInt(u32, bytes[0..4], .little) | readInt(u32, bytes[n - 4 ..][0..4], .little)) & 0x8080_8080 == 0;
         return n == 0 or (bytes[0] | bytes[n / 2] | bytes[n - 1]) & 0x80 == 0;
     }
-    var i: usize = 0;
-    while (i + 16 < n) : (i += 16) if (!isAscii(@Vector(16, u8), bytes, i)) return false;
-    return isAscii(@Vector(16, u8), bytes, n - 16);
-}
-
-fn isAscii(comptime T: type, bytes: []const u8, at: usize) callconv(hot) bool {
-    const read: T = @bitCast(bytes[at..][0..@sizeOf(T)].*);
-    if (comptime @typeInfo(T) == .vector) return @reduce(.Or, read) & 0x80 == 0;
-    return read & (0x8080_8080_8080_8080 & std.math.maxInt(T)) == 0;
+    const Lanes = @Vector(16, u8);
+    // A machine tells in one step whether a lane is not below this one, and in several what all of them are together.
+    const high: Lanes = @splat(0x80);
+    var rest = bytes;
+    while (rest.len > 64) : (rest = rest[64..]) {
+        const one: Lanes = rest[0..16].*;
+        const two: Lanes = rest[16..32].*;
+        const three: Lanes = rest[32..48].*;
+        const four: Lanes = rest[48..64].*;
+        if (@reduce(.Or, (one | two | three | four) >= high)) return false;
+    }
+    while (rest.len > 16) : (rest = rest[16..]) if (@reduce(.Or, @as(Lanes, rest[0..16].*) >= high)) return false;
+    return !@reduce(.Or, @as(Lanes, bytes[n - 16 ..][0..16].*) >= high);
 }
 
 test allAscii {
-    var bytes: [64]u8 = @splat(0x7f);
+    var bytes: [160]u8 = @splat(0x7f);
     for (0..bytes.len + 1) |n| {
         try std.testing.expect(allAscii(bytes[0..n]));
         // What stands behind it has no say.
