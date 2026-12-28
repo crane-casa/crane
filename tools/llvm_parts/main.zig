@@ -142,6 +142,8 @@ pub fn main(init: std.process.Init) !void {
             inputs_path = a["--inputs=".len..];
         } else if (std.mem.startsWith(u8, a, "--data=")) {
             try data.append(arena, a["--data=".len..]);
+        } else if (std.mem.startsWith(u8, a, "--of=")) {
+            // For the build alone: it gives this command's files a place by its words (given_once.zig).
         } else if (!try shared.take(arena, a, "--shared") and !try own.take(arena, a, "--own")) fail("what is {s}?", .{a});
     }
     if (stay_at) |socket| {
@@ -654,6 +656,7 @@ test {
     _ = reports;
     _ = stay;
     _ = patched;
+    _ = @import("given_once.zig");
     _ = @import("libraries.zig");
     _ = @import("archive.zig");
     _ = @import("aliases.zig");

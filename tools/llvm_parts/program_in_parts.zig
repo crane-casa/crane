@@ -18,6 +18,7 @@ const Compile = Build.Step.Compile;
 const Run = Build.Step.Run;
 const LazyPath = Build.LazyPath;
 const ModuleGraph = @import("../module_graph.zig").ModuleGraph;
+const GivenOnce = @import("given_once.zig").GivenOnce;
 const Allocator = std.mem.Allocator;
 
 /// Whether LLVM makes the machine code of `program`, a Debug one.
@@ -54,6 +55,8 @@ pub const Programs = struct {
     shared: std.AutoHashMapUnmanaged(*Module, *const Description) = .empty,
     libraries: std.AutoHashMapUnmanaged(*Module, Libraries) = .empty,
     objects_of_c: usize = 0,
+    /// What tells the steps of `patch` from each other.
+    patched: GivenOnce = .{},
 
     /// Whether a program links the C library and that of C++: any module may ask for it,
     /// one of a library that it links too.
@@ -202,6 +205,7 @@ pub const Programs = struct {
         // The program is changed where it is: what the build knows of it from before is true no more.
         run.has_side_effects = true;
         run.addDirectoryArg2(stay_at, .{ .prefix = "--stay=" });
+        run.addArg(b.fmt("--of={s}", .{self.patched.give(b.allocator, nameOf(program)) catch @panic("OOM")}));
         const out = run.addOutputFileArg2(program.name, .{ .prefix = "--program=" });
         const sum = run.addOutputFileArg2(b.fmt("{s}.sum", .{program.name}), .{ .prefix = "--sum=" });
         if (data) |d| run.addArg(b.fmt("--data={s}", .{d.name}));
