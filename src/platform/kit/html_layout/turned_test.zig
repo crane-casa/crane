@@ -65,3 +65,41 @@ test "a combined text is one letter of a line, whatever is in it (WPT css-writin
         .{ .what = "a line ends before it and behind it where it would among its letters", .page = "<div style=\"writing-mode:vertical-rl;font-size:10px;line-height:10px;height:10px\"><span t=a>\u{3042}</span><span t=b style=\"text-combine-upright:all\">12</span><span t=c>\u{3042}</span></div>", .browser = "a=20,0,10,10 | b=10,0,10,10 | c=0,0,10,10" },
     });
 }
+
+test "an item of a grid whose lines go down is as wide as its ratio makes of a height that is a part of its row, however it stands across (WPT css-grid/alignment/grid-item-aspect-ratio-justify-self-001; GitHub #1431)" {
+    try test_page.expectBrowser(&.{
+        .{ .what = "start", .page = "<div style=\"display:inline-grid;width:24px;height:32px\"><div t=t style=\"height:100%;aspect-ratio:1/2;writing-mode:vertical-rl;justify-self:start\"></div></div>", .browser = "t=0,0,16,32" },
+        .{ .what = "end", .page = "<div style=\"display:inline-grid;width:24px;height:32px\"><div t=t style=\"height:100%;aspect-ratio:1/2;writing-mode:vertical-rl;justify-self:end\"></div></div>", .browser = "t=8,0,16,32" },
+        .{ .what = "normal", .page = "<div style=\"display:inline-grid;width:24px;height:32px\"><div t=t style=\"height:100%;aspect-ratio:1/2;writing-mode:vertical-rl\"></div></div>", .browser = "t=0,0,24,48" },
+        .{ .what = "stretch", .page = "<div style=\"display:inline-grid;width:24px;height:32px\"><div t=t style=\"height:100%;aspect-ratio:1/2;writing-mode:vertical-rl;justify-self:stretch\"></div></div>", .browser = "t=0,0,24,48" },
+    });
+}
+
+test "items of a grid whose lines go down stand by their last baselines down the page (WPT css-grid/alignment/grid-justify-baseline-003; GitHub #1431)" {
+    // The first item's last baseline is 40 px below its top, and 40 px of its own padding and margin are below that: it stands lowest. The third's lines go down as those of the grid, and it stands by the middle of its border box. Chrome 160 and Firefox 162.
+    try test_page.expectBrowser(&.{
+        .{ .what = "last baseline", .page = "<div style=\"display:grid;grid-template-columns:120px;justify-items:last baseline;width:200px;line-height:0;writing-mode:vertical-lr\"><div t=a style=\"margin-bottom:20px;padding-bottom:20px;font-size:20px;writing-mode:horizontal-tb\"><span style=\"display:inline-block;width:20px;height:20px\"></span><br><span style=\"display:inline-block;width:20px;height:20px\"></span></div><div t=b style=\"font-size:30px;writing-mode:horizontal-tb\"><span style=\"display:inline-block;width:30px;height:30px\"></span><br><span style=\"display:inline-block;width:30px;height:30px\"></span></div><div t=c style=\"font-size:10px\"><span style=\"display:inline-block;width:10px;height:10px\"></span><br><span style=\"display:inline-block;width:10px;height:10px\"></span></div></div>", .browser = "a=0,40,63.333,60 | b=63.333,20,73.333,60 | c=136.667,75,63.333,10" },
+    });
+}
+
+test "a table that stands absolutely between two insets is as long as they leave where it is to stretch along its container's lines, and no shorter than what is in it (WPT css-align/abspos/table-justify-self-stretch; GitHub #1431)" {
+    // Chrome 160. (Firefox 162 has it as wide as what is in it, whatever its alignment says; Safari 27.3 was not asked.)
+    const across = "position:relative;margin:20px;border:4px solid black;width:40px;height:40px;";
+    const down = across ++ "writing-mode:vertical-rl;";
+    const table = "<div t=t style=\"position:absolute;top:5px;right:5px;bottom:5px;left:5px;justify-self:stretch;display:table;";
+    const small = "\"><div style=\"width:10px;height:20px\"></div></div>";
+    const big = "\"><div style=\"width:50px;height:60px\"></div></div>";
+    try test_page.expectBrowser(&.{
+        .{ .what = "across in across", .in = across, .page = table ++ "writing-mode:horizontal-tb" ++ small, .browser = "t=9,9,30,20" },
+        .{ .what = "across in across, too large", .in = across, .page = table ++ "writing-mode:horizontal-tb" ++ big, .browser = "t=4,9,50,60" },
+        .{ .what = "down in across", .in = across, .page = table ++ "writing-mode:vertical-rl" ++ small, .browser = "t=9,9,30,20" },
+        .{ .what = "down in across, too large", .in = across, .page = table ++ "writing-mode:vertical-rl" ++ big, .browser = "t=4,9,50,60" },
+        .{ .what = "across in down", .in = down, .page = table ++ "writing-mode:horizontal-tb" ++ small, .browser = "t=29,9,10,30" },
+        .{ .what = "across in down, too large", .in = down, .page = table ++ "writing-mode:horizontal-tb" ++ big, .browser = "t=-11,4,50,60" },
+        .{ .what = "down in down", .in = down, .page = table ++ "writing-mode:vertical-rl" ++ small, .browser = "t=29,9,10,30" },
+        .{ .what = "down in down, too large", .in = down, .page = table ++ "writing-mode:vertical-rl" ++ big, .browser = "t=-11,4,50,60" },
+        .{ .what = "its caption is as wide", .in = across, .page = table ++ "\"><div style=\"display:table-caption;height:5px\" t=c></div><div style=\"width:10px;height:20px\"></div></div>", .browser = "t=9,9,30,25 | c=9,9,30,5" },
+        .{ .what = "with margins, a border and paddings", .in = across, .page = table ++ "margin:1px 2px;border:1px solid;padding:3px" ++ small, .browser = "t=11,10,26,28" },
+        .{ .what = "a table with a width of its own is not stretched", .in = across, .page = table ++ "width:12px" ++ small, .browser = "t=9,9,12,20" },
+    });
+}

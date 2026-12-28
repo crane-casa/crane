@@ -2275,8 +2275,9 @@ pub const Grid = struct {
         return item.place[1] == .first_baseline or item.place[1] == .last_baseline;
     }
 
+    /// (One whose lines go down has none in its row: they are beside those of its column.)
     pub fn baselineAsked(self: *const Grid, item: *const Item) box_tree.AskedBaseline {
-        return switch (item.place[1]) {
+        return switch (item.place[if (block.crossesLines(self.ctx.tree.get(item.box).style)) 0 else 1]) {
             .first_baseline => .first,
             .last_baseline => .last,
             else => self.asked,
@@ -2576,9 +2577,9 @@ pub const Grid = struct {
         for (self.items) |*item| item.takes[0] = item.own;
         if (for (self.items) |*item| (if (isByBaselineAcross(item)) break false) else true) return;
         const tree = self.ctx.tree;
-        // (One that says how wide it is was not asked, and where its first line is then nobody knows yet.)
-        for (self.items) |*item| if (isByBaselineAcross(item) and block.crossesLines(tree.get(item.box).style) and tree.turnedIn(item.box) != box_tree.none and style_mod.resolve(tree.get(item.box).style, tree.get(item.box).style.width, null) != null) {
-            _ = try turned.widths(self.ctx, item.box);
+        // (One that says how wide it is was not asked, and where its first line is then nobody knows yet; of any other its last one is not known.)
+        for (self.items) |*item| if (isByBaselineAcross(item) and block.crossesLines(tree.get(item.box).style) and tree.turnedIn(item.box) != box_tree.none and (item.place[0] == .last_baseline or style_mod.resolve(tree.get(item.box).style, tree.get(item.box).style.width, null) != null)) {
+            _ = try turned.widths(self.ctx, item.box, self.baselineAsked(item));
         };
         const most = try self.allocator.alloc([2]f64, self.sides[0].tracks.len);
         for ([_]bool{ false, true }) |is_most| {
