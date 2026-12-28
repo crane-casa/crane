@@ -321,7 +321,8 @@ pub const Font = struct {
             .size = if (style.font_size_adjust < 0) style.font_size else adjusted(style, face),
             .letter_spacing = style.letter_spacing,
             .word_spacing = style.word_spacing,
-            .autospace = .{ .alpha = style.autospace.alpha, .numeric = style.autospace.numeric },
+            // (None beside letters that stand on a line which goes down: CSS Text 4 8.4 has it for those that are "not upright".)
+            .autospace = if (how == .upright) .{} else .{ .alpha = style.autospace.alpha, .numeric = style.autospace.numeric },
             .central = style.letters != .along_lines,
         };
     }

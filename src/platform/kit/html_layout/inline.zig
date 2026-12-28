@@ -159,7 +159,7 @@ pub const Collector = struct {
     last: ?usize = null,
     around: Index = box_tree.none,
     /// The last letter, or space, that text which comes next may be a pair with, and its piece (`joins`).
-    letter: ?struct { cp: u21, is_joined: bool, piece: usize, face: *const text_metrics.Face, size: f64 } = null,
+    letter: ?LastLetter = null,
     /// The last piece whose last letter stands closer to the space behind it than its advance says, and by how much (`endsLine`).
     beside_space: ?struct { piece: usize, by: f64 } = null,
     /// What is before the text that comes next, for where a line may end: the
@@ -425,6 +425,9 @@ pub const Collector = struct {
         return may;
     }
 
+    /// A letter that text which comes next may be a pair with, and its piece. `is_joined`: to the one before it (Arabic). `is_spaced`: its text has room between letters and ideographs.
+    const LastLetter = struct { cp: u21, is_joined: bool = false, is_spaced: bool = true, piece: usize, face: *const text_metrics.Face, size: f64 };
+
     /// One text while it is gone over.
     const Passage = struct {
         index: Index,
@@ -441,6 +444,9 @@ pub const Collector = struct {
         behind: enum { told, space, alphanumeric } = .told,
         /// How wide a space is, once there was one.
         space: ?f64 = null,
+        /// The letter before the text, in another element: there may be room between the two, in another font too (CSS Text 4 8.4). Only where both texts have it: Chrome 160. (The text goes by the
+        /// innermost element around both.)
+        first: ?LastLetter = null,
 
         fn spaceWidth(self: *Passage) f64 {
             if (self.space == null) self.space = self.font.spaceWidth();
@@ -475,6 +481,9 @@ pub const Collector = struct {
             it.word.before = last.cp;
             it.word.is_joined = last.is_joined;
             it.ended = last.piece;
+        };
+        if (self.letter) |last| if (it.word.autospace.any()) {
+            it.first = last;
         };
         var i: usize = 0;
         while (i < data.len) {
@@ -589,7 +598,7 @@ pub const Collector = struct {
         }
         if (it.start != null) try self.wordEnds(&it, data, data.len, false, self.hyphenBehind(&it));
         self.settle(&it, data);
-        if (it.word.before != 0) self.letter = .{ .cp = it.word.before, .is_joined = it.word.is_joined, .piece = it.ended, .face = face, .size = font.size };
+        if (it.word.before != 0) self.letter = .{ .cp = it.word.before, .is_joined = it.word.is_joined, .is_spaced = it.word.autospace.any(), .piece = it.ended, .face = face, .size = font.size };
         if (it.stands) {
             self.last = it.ended;
             self.around = box.parent;
@@ -690,13 +699,19 @@ pub const Collector = struct {
     inline fn joins(self: *Collector, it: *Passage, cp: u21) void {
         const units = it.font.face.kerning.between(it.word.before, cp) +| it.font.face.joined(it.word.is_joined, it.word.before, cp);
         if (units != 0) self.pieces.items[it.ended].width += @as(f64, @floatFromInt(units)) * it.font.size / text_metrics.units_per_em;
-        if (it.word.autospace.any() and it.word.autospace.isBetween(it.word.before, cp)) {
-            const piece = &self.pieces.items[it.ended];
-            piece.width += it.font.size / 8;
-            if (piece.kind == .word and piece.hyphen == 0) piece.hyphen = @floatCast(-it.font.size / 8);
-        }
+        if (it.word.autospace.any()) self.spaces(it, cp);
         if (cp >= 0x600 and joining.isJoining(cp)) it.word.begins_joined = joining.joins(it.word.before, cp);
         it.word.before = 0;
+    }
+
+    /// `joins`, of the room between an ideograph and a letter or a digit: an eighth of the size that the one before has.
+    fn spaces(self: *Collector, it: *Passage, cp: u21) void {
+        const last: LastLetter = it.first orelse if (it.word.before != 0) .{ .cp = it.word.before, .piece = it.ended, .face = it.font.face, .size = it.font.size } else return;
+        it.first = null;
+        if (!last.is_spaced or !it.word.autospace.isBetween(last.cp, cp)) return;
+        const piece = &self.pieces.items[last.piece];
+        piece.width += last.size / 8;
+        if (piece.kind == .word and piece.hyphen == 0) piece.hyphen = @floatCast(-last.size / 8);
     }
 
     /// The last piece is a word or a space of `it`, which ends with the letter `last`; 0 for none.
@@ -2019,6 +2034,11 @@ const Breaker = struct {
                                 continue;
                             }
                             if (opened.wide and !opened.hanging and x - spaces > band_right + grain) if (opened.before(self.ctx.tree, pieces, last_break) orelse last_split orelse last_hyphen) |at| {
+                                end = at + 1;
+                                break;
+                            };
+                            // (What neither collapses nor hangs, in a `white-space: pre` on lines that wrap, needs its room as a letter does.)
+                            if (!p.collapsible and !p.hangs and has_content and x + p.width > band_right + grain) if (last_break orelse last_split orelse last_hyphen) |at| {
                                 end = at + 1;
                                 break;
                             };
