@@ -158,7 +158,8 @@ const Process = struct {
             .threads = undefined,
             .sink = try .create(allocator),
         };
-        browser.manager.host = &Browser.host;
+        // (Once: from the first job on, its thread reads it.)
+        if (browser.manager.host != &Browser.host) browser.manager.host = &Browser.host;
         self.manager.host = &host;
         self.realm.endpoint = .{ .sink = self.sink, .realm = &self.realm, .deliver = Realm.deliver, .window_data = Realm.windowData, .window_data_now = Realm.windowData };
         try self.away.serve(&self.manager, &self.scope);
