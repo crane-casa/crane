@@ -856,7 +856,7 @@ pub const Painter = struct {
         const start = if (is_turned) place.x + place.width else place.x;
         const font: text_metrics.Font = .of(style);
         const baseline = try self.firstBaseline(index) orelse place.y + border[0] + padding[0] + style_mod.leadingAbove(style_mod.lineHeight(style, font) - font.ascent() - font.descent()) + font.ascent();
-        const text = try self.scratch().dupe(u8, reader.text(node));
+        const text = try self.scratch().dupe(u8, if (style.text_transform == .none) reader.text(node) else reader.shownText(node, .none).shown);
         if (text.len == 0) {
             const at: Rect = .{ .x = start, .y = baseline - font.ascent(), .height = font.ascent() + font.descent() };
             // (`whole`: its baseline. APPROXIMATION: a picture is turned with the line, as the signs are.)

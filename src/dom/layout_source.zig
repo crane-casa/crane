@@ -1955,7 +1955,11 @@ fn markerOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) LayoutNode {
     if (resolved.pseudo != .none) return .none;
     const held = (source.heldStyleOf(id, resolved.node) catch return .none) orelse return .none;
     defer held.release();
-    return if (held.style.display().list_item) idOf(resolved.node, .marker) else .none;
+    if (!held.style.display().list_item) return .none;
+    // (CSS Lists 3, of the marker box and `content: none`: that "suppresses its creation".)
+    const own = (source.readStyleOf(resolved.node, "marker") catch return .none) orelse return .none;
+    defer own.release();
+    return if (isNone(own.style.get(.content))) .none else idOf(resolved.node, .marker);
 }
 
 /// What a control says (LayoutSource.controlLabel).
