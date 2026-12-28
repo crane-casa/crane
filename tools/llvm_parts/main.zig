@@ -649,6 +649,7 @@ test {
     _ = patched;
     _ = @import("libraries.zig");
     _ = @import("archive.zig");
+    _ = @import("aliases.zig");
     _ = @import("sums.zig");
     _ = @import("known.zig");
 }

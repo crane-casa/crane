@@ -28,6 +28,7 @@ const Allocator = std.mem.Allocator;
 const main = @import("main.zig");
 const stay = @import("stay.zig");
 const libraries = @import("libraries.zig");
+const aliases = @import("aliases.zig");
 
 pub const Asked = struct {
     /// The compiler, its command, and its arguments with the program's modules and all that is linked.
@@ -72,6 +73,9 @@ pub fn make(arena: Allocator, io: Io, by_build: Asked) !void {
     };
     const cache = main.directoryOf(given, "--cache-dir") orelse main.fail("the compiler was given no --cache-dir", .{});
     const made = try std.fs.path.join(arena, &.{ cache, "o", said.made orelse main.fail("the compiler did not say where its program is", .{}), main.directoryOf(given, "--name") orelse main.fail("the program has no --name", .{}) });
+    if (try aliases.look(arena, io, made, try std.mem.concat(arena, u8, &.{ first.base, ".aliases" }))) |fault| {
+        main.fail("{s} has a place of its own for {s}, and {s} writes to it under the name {s} too, which nobody has told it of: the platform's build file has to define both (besidePatched)", .{ std.fs.path.basename(made), fault.variable, fault.library, fault.other });
+    }
     Io.Dir.cwd().deleteFile(io, asked.out) catch |err| if (err != error.FileNotFound) return err;
     try Io.Dir.cwd().hardLink(made, .cwd(), asked.out, io, .{});
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = asked.sum, .data = &try sumOfFiles(arena, io, said.inputs) });
