@@ -2938,6 +2938,9 @@ const WindowInputs = struct { width: i32 = 0, height: i32 = 0, host: u32 = 0 };
 
 fn windowInputs(document: *runtime.Instance) WindowInputs {
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return .{};
+    // (Both of a frame's window are of one question to its container.)
+    const size: @import("frame_reads.zig").Read = .begin(window);
+    defer size.end();
     var width = interfaces.Window.get_innerWidth(window) catch 0;
     var height = interfaces.Window.get_innerHeight(window) catch 0;
     if (width == 0 and height == 0 and !style_engine.documentHasBoxes(document)) {

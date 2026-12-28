@@ -223,6 +223,9 @@ fn styleReadEnvironment(instance: *runtime.Instance) ?@import("dom").style.read_
 fn buildMediaValues(instance: *runtime.Instance, window: *runtime.Instance, scripting: bool) @import("css").media_queries.MediaValues {
     const platform = @import("platform");
     var values: @import("css").media_queries.MediaValues = .{};
+    // (Both of a frame's window are of one question to its container.)
+    const size: @import("dom").frame_reads.Read = .begin(window);
+    defer size.end();
     values.width = @floatFromInt(interfaces.Window.get_innerWidth(window) catch 1024);
     values.height = @floatFromInt(interfaces.Window.get_innerHeight(window) catch 768);
     values.scripting = if (scripting) .enabled else .none;
