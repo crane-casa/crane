@@ -18,6 +18,11 @@
 //! in 0.14 billion. What is not as the linkers of this toolchain write it is
 //! left alone, and std.debug then does as it always did.
 //!
+//! In a program that the compiler itself has linked and changed (build.zig's -Dstay), what one library
+//! brought ends in the middle of the section with the word that says "the last one", and std.debug
+//! stops there: it knew none of Crane's functions, and kept no stack. The program's file says how long
+//! the section is, and the list goes to its end.
+//!
 //! std-only, and only for programs that keep the stacks: one without debug
 //! information captures none.
 
@@ -62,12 +67,30 @@ fn make(module: *const Module, gpa: Allocator) !Unwind {
     const header_vaddr: u64 = @intFromPtr(header_bytes.ptr) - module.load_offset;
     const header = try Unwind.EhFrameHeader.parse(header_vaddr, header_bytes, @sizeOf(usize), builtin.cpu.arch.endian());
     const section: [*]const u8 = @ptrFromInt(@as(usize, @intCast(module.load_offset + header.eh_frame_vaddr)));
-    return fromSection(section, header.eh_frame_vaddr, gpa);
+    return fromSection(section, header.eh_frame_vaddr, lengthOf(header.eh_frame_vaddr), gpa);
 }
 
-/// The same for a section at `section`, whose address in the file is `vaddr`.
-fn fromSection(section: [*]const u8, vaddr: u64, gpa: Allocator) !Unwind {
-    const sizes = try measure(section);
+/// How long the section at `vaddr` is, as the program's file says; null when that cannot be read.
+fn lengthOf(vaddr: u64) ?usize {
+    if (builtin.os.tag != .linux or @sizeOf(usize) != 8) return null;
+    const linux = std.os.linux;
+    const opened = linux.open("/proc/self/exe", .{ .CLOEXEC = true }, 0);
+    if (linux.errno(opened) != .SUCCESS) return null;
+    const file: linux.fd_t = @intCast(opened);
+    defer _ = linux.close(file);
+    var header: std.elf.Elf64_Ehdr = undefined;
+    if (linux.pread(file, @ptrCast(&header), @sizeOf(@TypeOf(header)), 0) != @sizeOf(@TypeOf(header))) return null;
+    var sections: [128]std.elf.Elf64_Shdr = undefined;
+    const size = @as(usize, header.e_shnum) * @sizeOf(std.elf.Elf64_Shdr);
+    if (header.e_shnum > sections.len or linux.pread(file, @ptrCast(&sections), size, @intCast(header.e_shoff)) != size) return null;
+    for (sections[0..header.e_shnum]) |of| if (of.sh_addr == vaddr and of.sh_size > 0) return @intCast(of.sh_size);
+    return null;
+}
+
+/// The same for a section at `section`, whose address in the file is `vaddr`. Without its `length` it
+/// is over where an entry has none.
+fn fromSection(section: [*]const u8, vaddr: u64, length: ?usize, gpa: Allocator) !Unwind {
+    const sizes = try measure(section, length);
 
     // std reads the shared entries - there are few of them - from a copy that
     // holds nothing else, and is told where each really is.
@@ -103,29 +126,33 @@ const Sizes = struct { bytes: usize = 0, functions: usize = 0, shared: usize = 0
 
 // An entry is its length in four bytes, then four that are 0 in an entry that
 // functions share, and in a function's lead back to the one it shares; a length
-// of 0 ends the section. A shared entry goes on with a version and a string,
+// of 0 ends the section, or what one file brought to it. A shared entry goes on with a version and a string,
 // and the string says how addresses are written. It is empty in what the
 // compiler's own linker fills a gap with, which no function shares.
 
-fn measure(section: [*]const u8) !Sizes {
+fn measure(section: [*]const u8, length: ?usize) !Sizes {
     @setRuntimeSafety(false);
     @disableInstrumentation();
     var sizes: Sizes = .{};
-    while (true) {
+    while (length == null or sizes.bytes + 4 <= length.?) {
         const entry = section + sizes.bytes;
-        const length = word(entry);
-        if (length == 0) break;
+        const own = word(entry);
+        if (own == 0) {
+            sizes.bytes += 4;
+            if (length == null) break;
+            continue;
+        }
         // A section of more than 4 GB has another form.
-        if (length == std.math.maxInt(u32)) return error.AnotherForm;
+        if (own == std.math.maxInt(u32)) return error.AnotherForm;
+        if (length) |all| if (own > all - sizes.bytes - 4) return error.AnotherForm;
         if (word(entry + 4) != 0) {
             sizes.functions += 1;
         } else if (entry[9] != 0) {
             sizes.shared += 1;
-            sizes.shared_bytes += 4 + length;
+            sizes.shared_bytes += 4 + own;
         }
-        sizes.bytes += 4 + length;
+        sizes.bytes += 4 + own;
     }
-    sizes.bytes += 4;
     return sizes;
 }
 
@@ -137,7 +164,7 @@ fn copyShared(section: [*]const u8, offsets: []u64, shared: []u8) void {
     var i: usize = 0;
     while (i < offsets.len) {
         const size = 4 + word(section + at);
-        if (word(section + at + 4) == 0 and section[at + 9] != 0) {
+        if (size > 4 and word(section + at + 4) == 0 and section[at + 9] != 0) {
             offsets[i] = at;
             i += 1;
             @memcpy(shared[copied..][0..size], section[at..]);
@@ -156,7 +183,7 @@ fn readFunctions(section: [*]const u8, vaddr: u64, shared: []const u64, function
     // Functions that share an entry follow each other.
     var last: usize = std.math.maxInt(usize);
     while (i < functions.len) {
-        const back = word(section + at + 4);
+        const back = if (word(section + at) == 0) 0 else word(section + at + 4);
         if (back != 0) {
             const entry = at +% 4 -% back;
             if (entry != last) {
@@ -322,32 +349,47 @@ test "functions in no order, two shared entries and a gap: each is found by its 
     section.function(second, 0x2000);
     section.function(first, 0x4000);
 
-    const made = try fromSection(&section.bytes, Section.vaddr, arena.allocator());
-    for ([_]u64{ 0x1000, 0x2000, 0x3000, 0x4000 }) |address| {
-        const at = (try made.lookupPc(address + 4, 8, Section.endian)).?;
-        const shared, const function = try made.getFde(at, Section.endian);
-        try testing.expectEqual(address, function.pc_begin);
-        try testing.expectEqual(@as(u64, 16), function.pc_range);
-        try testing.expectEqual(@as(u8, 16), shared.return_address_register);
+    // The last entry of one library in the middle, and what fills up behind it.
+    section.len += 8;
+    section.function(second, 0x5000);
+
+    const all = try fromSection(&section.bytes, Section.vaddr, section.len, arena.allocator());
+    const to_the_first_end = try fromSection(&section.bytes, Section.vaddr, null, arena.allocator());
+    for ([_]Unwind{ all, to_the_first_end }, [_]usize{ 5, 4 }) |made, known| {
+        for ([_]u64{ 0x1000, 0x2000, 0x3000, 0x4000, 0x5000 }, 0..) |address, i| {
+            const found = try made.lookupPc(address + 4, 8, Section.endian);
+            if (i >= known) {
+                // std.debug asks the last function below an address, and its length then.
+                _, const function = try made.getFde(found.?, Section.endian);
+                try testing.expect(address >= function.pc_begin + function.pc_range);
+                continue;
+            }
+            const shared, const function = try made.getFde(found.?, Section.endian);
+            try testing.expectEqual(address, function.pc_begin);
+            try testing.expectEqual(@as(u64, 16), function.pc_range);
+            try testing.expectEqual(@as(u8, 16), shared.return_address_register);
+        }
     }
+    // A length that ends inside an entry is none of a section's.
+    try testing.expectError(error.AnotherForm, fromSection(&section.bytes, Section.vaddr, section.len - 4, arena.allocator()));
 }
 
 test "a section in another form is left to std.debug" {
     // Eight bytes that hold a function's address itself: no linker here writes that.
     var absolute: Section = .{};
     _ = absolute.shared(.{ .type = .absptr, .rel = .abs });
-    try testing.expectError(error.AnotherForm, fromSection(&absolute.bytes, Section.vaddr, testing.allocator));
+    try testing.expectError(error.AnotherForm, fromSection(&absolute.bytes, Section.vaddr, null, testing.allocator));
 
     // A function that shares what fills a gap: such an entry says the same.
     var with_gap: Section = .{};
     _ = with_gap.shared(address_form);
     with_gap.function(with_gap.gap(), 0x1000);
-    try testing.expectError(error.AnotherForm, fromSection(&with_gap.bytes, Section.vaddr, testing.allocator));
+    try testing.expectError(error.AnotherForm, fromSection(&with_gap.bytes, Section.vaddr, null, testing.allocator));
 
     // How a section of more than 4 GB begins.
     var large: Section = .{};
     std.mem.writeInt(u32, large.bytes[0..4], std.math.maxInt(u32), Section.endian);
-    try testing.expectError(error.AnotherForm, fromSection(&large.bytes, Section.vaddr, testing.allocator));
+    try testing.expectError(error.AnotherForm, fromSection(&large.bytes, Section.vaddr, null, testing.allocator));
 }
 
 test "the sort: addresses in every order, and some twice" {
