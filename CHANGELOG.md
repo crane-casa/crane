@@ -285,11 +285,8 @@ It runs on V8 16.0.141.32.
 
 ### Results at release
 
-- Measured at the release commit: Web Platform Tests generation {{GEN_NUMBER}},
-  {{GEN_PASSED}} of {{GEN_ALL}} WPT subtests passing ({{GEN_RATE}}) across
-  {{GEN_FILES}} files. {{GEN_BLOCKING}} files block: they time out, end with an error or pass
-  none of their subtests. None crashes. 0.1 had no file that blocks; the list has
-  {{GEN_FILES_MORE}} files more now, most of them about layout ([results](https://crane-casa.github.io/crane/)).
+- The Web Platform Tests are run whole at the release commit. The results, file by
+  file, are on [the results site](https://crane-casa.github.io/crane/).
 
 ### Known limitations
 
