@@ -125,13 +125,13 @@ pub fn outline(of_piece: *const Asked) Error!void {
     const side: Side = .{ .width = width, .style = if (style == .auto) .solid else style, .color = colors.used(asked.style, .outline_color) };
     if (!side.isSeen()) return;
     const own = try shapes.Shapes.of(asked);
-    if (style == .auto) return ring(asked, outside(own.border, offset, 0), asked.style.get(.outline_color));
-    try paint(asked.to, outside(own.border, offset, width), &@splat(side));
+    if (style == .auto) return ring(asked, outlineOf(own.border, offset, 0), asked.style.get(.outline_color));
+    try paint(asked.to, outlineOf(own.border, offset, width), &@splat(side));
 }
 
 /// The outer edge of an outline `width` wide that is `offset` away from `border`. "Negative values must cause the outline to shrink into the border box. Both the height and width of the outside of the shape
 /// drawn by the outline should not become smaller than twice the computed value of the outline-width [...]. User agents should apply this constraint independently in each dimension" (UI 4 3.4).
-fn outside(border: shapes.Edge, offset: f64, width: f64) shapes.Edge {
+fn outlineOf(border: shapes.Edge, offset: f64, width: f64) shapes.Edge {
     const across = @max(offset + width, width - @as(f64, border.rect.width) / 2);
     const down = @max(offset + width, width - @as(f64, border.rect.height) / 2);
     const by = @max(across, down);

@@ -500,12 +500,11 @@ fn bodyForCanvas(source: *Source, root: *Instance, style: *const ComputedStyle) 
         const own = element_data.ofNode(one) orelse continue;
         if (own.name.is(.html, "body")) {
             const its = one.registeredInstance() orelse return null;
-            // (Seen where its borders are alone, it is the body's own: Chrome, Firefox and Safari.)
             const held = (source.readStyleOf(its, null) catch return its) orelse return its;
             defer held.release();
             // (Nor from one that has no box.)
             const box = held.style.display().box;
-            return if (box == .none or box == .contents or box_picture.isBorderArea(held.style.get(.background_clip))) null else its;
+            return if (box == .none or box == .contents) null else its;
         }
     }
     return null;

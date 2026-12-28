@@ -61,6 +61,8 @@ pub const Painter = struct {
     /// Writes the letters, on the same list.
     text: text_writer.Writer,
     cuts: page_text.Cuts,
+    /// The letters that come cut out what is under them (`cutOut`): all are in one ink, those at the end of a line that is cut off too.
+    is_mask: bool = false,
     /// The document's layout, for the text of a control, and who has the memory of that.
     doc: *DocumentLayout,
     doc_allocator: Allocator,
@@ -568,16 +570,19 @@ pub const Painter = struct {
         if (opened == 0) return;
         const tree = self.tree;
         const asked: page_text.Asked = .{ .tree = tree, .frame = self.frame, .reader = self.reader };
+        // (The lines are cut off once more when they are written themselves.)
+        const kept = self.cuts;
+        self.cuts = .{ .asked = kept.asked };
+        self.is_mask = true;
+        defer self.cuts, self.is_mask = .{ kept, false };
         var at = index;
         walk: while (true) {
             const box = tree.get(at);
             if (box.kind == .text and box.style.visibility == .visible) {
                 const font: text_metrics.Font = .of(box.style);
                 var text: page_text.Drawn = try .of(asked, at);
-                const lines = self.tree.spaceOf(at);
-                try self.alongLines(lines, &text);
-                try self.text.drawLetters(try self.text.placeLetters(&text, &font, box.style, &.{}), &.{}, .{});
-                try self.alongPage(lines);
+                try self.cutText(at, &text);
+                try self.stencil(self.tree.spaceOf(at), &text, &font, box.style);
             }
             if (box.first_child != box_tree.none) {
                 at = box.first_child;
@@ -590,6 +595,13 @@ pub const Painter = struct {
             at = tree.get(at).next_sibling;
         }
         for (0..opened) |_| try self.to.pop();
+    }
+
+    /// The letters of `text`, whose places are as `space` sees them, in one ink.
+    fn stencil(self: *Painter, space: Turn, text: *page_text.Drawn, font: *const text_metrics.Font, style: *const platform.LayoutStyle) Error!void {
+        try self.alongLines(space, text);
+        try self.text.drawLetters(try self.text.placeLetters(text, font, style, &.{}), &.{}, .{});
+        return self.alongPage(space);
     }
 
     const Piece = struct { whole: Rect, begins: bool = true, ends: bool = true, on_lines: bool = false, gap: Rect = .{} };
@@ -638,7 +650,9 @@ pub const Painter = struct {
         return if (opened < 0) error.OutOfMemory else @intCast(opened);
     }
 
+    /// (None under a transform: there `background-attachment: fixed` "is treated as if it had a value of scroll", CSS Transforms 1 3.)
     fn window(self: *const Painter) Rect {
+        for (self.held.items) |*held| if (held.kind == .transform) return .{};
         return .{ .width = self.frame.viewport.width, .height = self.frame.viewport.height };
     }
 
@@ -1156,7 +1170,7 @@ pub const Painter = struct {
         look.part_count = 0;
         for (cuts.ends.items) |*end| {
             var line: page_text.Drawn = try .written(try page_text.seenFromLeft(end.text, style.direction == .rtl, self.scratch()), style, end.x, end.y, self.scratch());
-            try self.writeAlong(space, &line, &font, style, &look);
+            if (self.is_mask) try self.stencil(space, &line, &font, style) else try self.writeAlong(space, &line, &font, style, &look);
         }
     }
 };
