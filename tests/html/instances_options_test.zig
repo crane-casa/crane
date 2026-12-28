@@ -128,18 +128,19 @@ const Side = struct {
         try testing.expectEqualStrings(expected_ua, sent orelse return error.NoUserAgent);
 
         // Its proxy and TLS verification are its own.
+        const route = fetch.algorithms.http_fetch.routeOf(request);
         if (self.custom()) {
-            const proxy = preflight.proxy orelse return error.NoProxy;
+            const proxy = route.proxy orelse return error.NoProxy;
             try testing.expectEqualStrings("http://127.0.0.1:9", proxy.url);
             try testing.expectEqualStrings("localhost", proxy.no_proxy.?);
             // No https proxy given: an https request goes direct.
             try testing.expectEqualStrings("", (network.proxyFor("https://inst5.test/") orelse return error.NoProxy).url);
-            try testing.expect(!preflight.cert_options.verify_peer);
-            try testing.expect(!preflight.cert_options.verify_host);
+            try testing.expect(!route.cert_options.verify_peer);
+            try testing.expect(!route.cert_options.verify_host);
         } else {
-            try testing.expect(preflight.proxy == null);
-            try testing.expect(preflight.cert_options.verify_peer);
-            try testing.expect(preflight.cert_options.verify_host);
+            try testing.expect(route.proxy == null);
+            try testing.expect(route.cert_options.verify_peer);
+            try testing.expect(route.cert_options.verify_host);
         }
         try self.shared.meet(2);
     }

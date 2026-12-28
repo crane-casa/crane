@@ -612,7 +612,7 @@ fn geolocationOf(params: E.setGeolocationOverride.Params) host_overrides.Geoloca
 }
 
 // ============================================================================
-// Across a renderer's crash (GH #420; page_domains.Carried)
+// What the browser keeps for the tab's next page (GH #420, #691; page_domains.Kept)
 // ============================================================================
 
 /// EmulationHandler's and InspectorEmulationAgent's state a crashed tab's
@@ -622,89 +622,86 @@ fn geolocationOf(params: E.setGeolocationOverride.Params) host_overrides.Geoloca
 /// forced colors theme, touch points, the user agent, geolocation, the time
 /// zone, the locale - read off the crashed tab, set on the new one. Chrome 157 keeps every one of them
 /// (wpt-results/lanes/crash420/evidence/probe/result2-chrome-state.txt).
-pub const Carry = struct {
+pub const Kept = struct {
     device: ?E.setDeviceMetricsOverride.Params = null,
     focus_emulated: bool = false,
     cpu_throttling_rate: f64 = 1.0,
     media: ?host_overrides.Media = null,
     forced_colors_theme: host_overrides.ForcedColorsModeAutomationTheme = .none,
     max_touch_points: ?i32 = null,
-    has_user_agent: bool = false,
-    /// OWNED (the session's allocator), with `platform` and
-    /// `accept_language`.
-    user_agent: ?[]u8 = null,
-    platform: ?[]u8 = null,
-    accept_language: ?[]u8 = null,
-    /// OWNED (the session's allocator).
-    user_agent_metadata: ?*host_overrides.UserAgentMetadata = null,
+    /// Null: the tab's user agent is not this session's.
+    user_agent: ?UserAgent = null,
     geolocation: ?host_overrides.GeolocationOverride = null,
-    region: host_overrides.Region = .{},
+    time_zone: ?[]const u8 = null,
+    locale: ?[]const u8 = null,
     scripting_disabled: bool = false,
+
+    pub const UserAgent = struct {
+        user_agent: ?[]const u8,
+        platform: ?[]const u8,
+        accept_language: ?[]const u8,
+        metadata: ?host_overrides.UserAgentMetadata,
+    };
 };
 
-pub fn carryOut(session: *PageSession, carry: *Carry) void {
+pub fn keep(session: *PageSession, _: Allocator) Allocator.Error!Kept {
     const s = &session.states.Emulation;
-    carry.* = .{
+    var kept: Kept = .{
         .device = if (s.device_emulation_enabled) s.device_emulation_params else null,
         .focus_emulated = s.focus_emulated,
         .scripting_disabled = s.scripting_disabled,
         .cpu_throttling_rate = s.cpu_throttling_rate,
     };
-    const bc = tabOf(session) orelse return;
+    const bc = tabOf(session) orelse return kept;
     const o = owner(session);
     const overrides = &bc.getTop().host_overrides;
-    if (overrides.media_owner == o) carry.media = overrides.media;
-    if (overrides.emulated_forced_colors_theme_owner == o) carry.forced_colors_theme = overrides.emulated_forced_colors_theme;
-    if (overrides.touch_owner == o) carry.max_touch_points = overrides.max_touch_points;
-    if (overrides.geolocation_owner == o) carry.geolocation = overrides.geolocation;
-    if (overrides.time_zone_owner == o) carry.region.time_zone = overrides.region.time_zone;
-    if (overrides.locale_owner == o) carry.region.locale = overrides.region.locale;
-    if (overrides.user_agent_owner == o) {
-        carry.has_user_agent = true;
-        carry.user_agent = if (overrides.user_agent) |v| session.allocator.dupe(u8, v) catch null else null;
-        carry.platform = if (overrides.platform) |v| session.allocator.dupe(u8, v) catch null else null;
-        carry.accept_language = if (overrides.accept_language) |v| session.allocator.dupe(u8, v) catch null else null;
-        carry.user_agent_metadata = if (overrides.user_agent_metadata) |m| m.clone(session.allocator) catch null else null;
-    }
+    if (overrides.media_owner == o) kept.media = overrides.media;
+    if (overrides.emulated_forced_colors_theme_owner == o) kept.forced_colors_theme = overrides.emulated_forced_colors_theme;
+    if (overrides.touch_owner == o) kept.max_touch_points = overrides.max_touch_points;
+    if (overrides.geolocation_owner == o) kept.geolocation = overrides.geolocation;
+    if (overrides.time_zone_owner == o) if (overrides.region.time_zone) |*name| {
+        kept.time_zone = name.slice();
+    };
+    if (overrides.locale_owner == o) if (overrides.region.locale) |*name| {
+        kept.locale = name.slice();
+    };
+    if (overrides.user_agent_owner == o) kept.user_agent = .{
+        .user_agent = overrides.user_agent,
+        .platform = overrides.platform,
+        .accept_language = overrides.accept_language,
+        .metadata = if (overrides.user_agent_metadata) |metadata| metadata.* else null,
+    };
+    return kept;
 }
 
-/// Each override set again, as this session's, on the tab of the new
-/// Browser.
-pub fn carryIn(session: *PageSession, carry: *Carry) void {
-    if (carry.device) |params| _ = setDeviceMetricsOverride(session, params) catch {};
+/// Each override set again, as this session's, on the tab in its next page.
+pub fn restore(session: *PageSession, kept: *const Kept) void {
+    if (kept.device) |params| _ = setDeviceMetricsOverride(session, params) catch {};
     const bc = tabOf(session) orelse return;
     const o = owner(session);
     const overrides = &bc.getTop().host_overrides;
-    if (carry.media != null or carry.forced_colors_theme != .none) {
-        overrides.setMedia(o, carry.media);
-        overrides.setEmulatedForcedColorsTheme(o, carry.forced_colors_theme);
+    if (kept.media != null or kept.forced_colors_theme != .none) {
+        overrides.setMedia(o, kept.media);
+        overrides.setEmulatedForcedColorsTheme(o, kept.forced_colors_theme);
         mediaChanged(bc);
     }
-    if (carry.max_touch_points) |points| overrides.setMaxTouchPoints(o, points);
-    if (carry.has_user_agent) {
-        overrides.setUserAgent(bc.allocator, o, carry.user_agent, carry.platform, carry.accept_language) catch {};
-        if (carry.user_agent_metadata) |m| overrides.adoptUserAgentMetadata(bc.allocator, m.clone(bc.allocator) catch null);
+    if (kept.max_touch_points) |points| overrides.setMaxTouchPoints(o, points);
+    if (kept.user_agent) |*given| {
+        overrides.setUserAgent(bc.allocator, o, given.user_agent, given.platform, given.accept_language) catch {};
+        if (given.metadata) |*metadata| overrides.adoptUserAgentMetadata(bc.allocator, metadata.clone(bc.allocator) catch null);
     }
-    if (carry.geolocation) |g| @import("html").geolocation.setEmulatedPositionData(bc, o, g);
-    if (carry.region.time_zone) |*name| _ = setTimezoneOverride(session, .{ .timezoneId = name.slice() }) catch {};
-    if (carry.region.locale) |*name| _ = setLocaleOverride(session, .{ .locale = name.slice() }) catch {};
-    disableScripting(session, bc, carry.scripting_disabled);
-    if (carry.focus_emulated) {
+    if (kept.geolocation) |g| @import("html").geolocation.setEmulatedPositionData(bc, o, g);
+    if (kept.time_zone) |name| _ = setTimezoneOverride(session, .{ .timezoneId = name }) catch {};
+    if (kept.locale) |name| _ = setLocaleOverride(session, .{ .locale = name }) catch {};
+    disableScripting(session, bc, kept.scripting_disabled);
+    if (kept.focus_emulated) {
         session.states.Emulation.focus_emulated = true;
         @import("html").focus.setFocusEmulation(bc, true);
     }
-    if (carry.cpu_throttling_rate > 1.0) if (session.browser) |browser| {
-        session.states.Emulation.cpu_throttling_rate = carry.cpu_throttling_rate;
-        if (browser.event_loop) |loop| loop.setCpuThrottlingRate(carry.cpu_throttling_rate);
+    if (kept.cpu_throttling_rate > 1.0) if (session.browser) |browser| {
+        session.states.Emulation.cpu_throttling_rate = kept.cpu_throttling_rate;
+        if (browser.event_loop) |loop| loop.setCpuThrottlingRate(kept.cpu_throttling_rate);
     };
-}
-
-pub fn freeCarry(allocator: Allocator, carry: *Carry) void {
-    if (carry.user_agent) |v| allocator.free(v);
-    if (carry.platform) |v| allocator.free(v);
-    if (carry.accept_language) |v| allocator.free(v);
-    if (carry.user_agent_metadata) |m| m.destroy(allocator);
-    carry.* = .{};
 }
 
 /// A refusal of a command a crashed tab's browser answers (GH #420).
@@ -716,7 +713,7 @@ pub const Refusal = struct { code: @import("../json_rpc.zig").Code, message: []c
 /// protocol/emulation_handler.cc SetDeviceMetricsOverride: "Unless the
 /// renderer has crashed"), and the reload applies it (result2-chrome-
 /// state.txt: innerWidth 777). Null: kept.
-pub fn keepDeviceMetrics(carry: *Carry, params: E.setDeviceMetricsOverride.Params) ?Refusal {
+pub fn keepDeviceMetrics(kept: *Kept, params: E.setDeviceMetricsOverride.Params) ?Refusal {
     const max_size = 10_000_000;
     if (params.width < 0 or params.height < 0 or params.width > max_size or params.height > max_size) return .{ .code = .invalid_params, .message = "Width and height values must be positive, not greater than 10000000" };
     const screen_width = params.screenWidth orelse 0;
@@ -724,17 +721,17 @@ pub fn keepDeviceMetrics(carry: *Carry, params: E.setDeviceMetricsOverride.Param
     if (screen_width < 0 or screen_height < 0 or screen_width > max_size or screen_height > max_size) return .{ .code = .invalid_params, .message = "Screen width and height values must be positive, not greater than 10000000" };
     if (params.deviceScaleFactor < 0) return .{ .code = .invalid_params, .message = "deviceScaleFactor must be non-negative" };
     if (params.screenOrientation) |given| if (given.angle < 0 or given.angle >= 360) return .{ .code = .invalid_params, .message = "Screen orientation angle must be non-negative, less than 360" };
-    carry.device = emulationParamsOf(params);
+    kept.device = emulationParamsOf(params);
     return null;
 }
 
 /// A crashed tab's Emulation.clearDeviceMetricsOverride: nothing kept.
-pub fn keepNoDeviceMetrics(carry: *Carry) void {
-    carry.device = null;
+pub fn keepNoDeviceMetrics(kept: *Kept) void {
+    kept.device = null;
 }
 
 /// A crashed tab's Emulation.setGeolocationOverride / clear: kept for the
 /// tab's new Browser.
-pub fn keepGeolocation(carry: *Carry, params: ?E.setGeolocationOverride.Params) void {
-    carry.geolocation = if (params) |p| geolocationOf(p) else null;
+pub fn keepGeolocation(kept: *Kept, params: ?E.setGeolocationOverride.Params) void {
+    kept.geolocation = if (params) |p| geolocationOf(p) else null;
 }

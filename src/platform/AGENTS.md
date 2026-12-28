@@ -16,6 +16,8 @@ decisions are in tmp/plans/platform-decisions.md.
 - No new OS access outside `src/platform/` (std.fs, std.time clock reads, std.process, curl,
   sqlite, mbedtls, BoringSSL, getenv, randomness). **Checked by `zig build lint-platform`** (part of
   `zig build test`) against `tools/platform_boundary_baseline.txt`, which only goes down.
+- What a connection waits for is the platform's to say (`webSocketWaits`, GitHub #691): a thread that sleeps on many at
+  once takes the handles into its own wait, and looks again after a time where the answer is null.
 - Old platform code stays until the migration step that replaces it retires it.
 
 ## A Reply whose caller does not wait for it lives in a PlatformReplyLink

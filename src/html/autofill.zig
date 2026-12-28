@@ -77,7 +77,8 @@ fn isIn(list: []const []const u8, token: []const u8) bool {
     return false;
 }
 
-fn isFieldName(token: []const u8) bool {
+/// Whether `token` is an autofill field name, in whatever case.
+pub fn isFieldName(token: []const u8) bool {
     return isIn(&FIELD_NAMES, token);
 }
 

@@ -22,7 +22,7 @@ const host: sw.manager.Host = .{
     .dispatch_functional = sw.run.host.dispatch_functional,
 };
 
-fn tableFetch(manager: *sw.Manager, plan: *const sw.registry.FetchPlan) sw.registry.FetchOutcome {
+fn tableFetch(manager: *sw.Manager, plan: *const sw.registry.FetchPlan) ?sw.registry.FetchOutcome {
     return resources(manager.allocator, plan.script_url) catch .{ .failure = .network };
 }
 

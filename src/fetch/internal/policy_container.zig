@@ -292,6 +292,68 @@ pub const PolicyContainer = struct {
         return copy;
     }
 
+    /// A policy container as another process may be told of it (GitHub #691): what
+    /// `clone` copies, as plain data, whose texts are the container's or stand in the arena
+    /// it was made with.
+    pub const Description = struct {
+        csp_list: csp.parsing.DescribedList,
+        embedder_policy: EmbedderPolicy,
+        referrer_policy: ReferrerPolicy,
+        address_space: ?AddressSpace,
+        upgrades_insecure_requests: bool,
+        insecure_navigations: []const NavigationUpgrade,
+        integrity_policy: ?Integrity,
+        integrity_policy_report_only: ?Integrity,
+
+        pub const Integrity = struct { inline_source: bool, block_script: bool, block_style: bool, endpoints: []const []const u8 };
+    };
+
+    pub fn describe(self: *const PolicyContainer, arena: Allocator) error{OutOfMemory}!Description {
+        return .{
+            .csp_list = csp.parsing.describeList(arena, &self.csp_list) catch return error.OutOfMemory,
+            .embedder_policy = self.embedderPolicy().*,
+            .referrer_policy = self.referrer_policy,
+            .address_space = self.address_space,
+            .upgrades_insecure_requests = self.inherited_upgrade_insecure_requests,
+            .insecure_navigations = self.inherited_upgrade_insecure_navigations,
+            .integrity_policy = describeIntegrity(self.integrity_policy),
+            .integrity_policy_report_only = describeIntegrity(self.integrity_policy_report_only),
+        };
+    }
+
+    fn describeIntegrity(policy: ?*const IntegrityPolicy) ?Description.Integrity {
+        const given = policy orelse return null;
+        return .{ .inline_source = given.inline_source, .block_script = given.block_script, .block_style = given.block_style, .endpoints = given.endpoints.items };
+    }
+
+    /// The container that `described` describes, `allocator`'s. A list of policies that no
+    /// parser takes any more is no list without them: the container is `unavailable`'s, which
+    /// blocks.
+    pub fn fromDescription(allocator: Allocator, described: *const Description) error{OutOfMemory}!PolicyContainer {
+        var made: PolicyContainer = .{
+            .allocator = allocator,
+            .csp_list = csp.parsing.listOf(allocator, &described.csp_list) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory else return unavailable.clone(allocator),
+        };
+        errdefer made.deinit();
+        try made.setEmbedderPolicy(try described.embedder_policy.clone(allocator));
+        made.referrer_policy = described.referrer_policy;
+        made.address_space = described.address_space;
+        made.inherited_upgrade_insecure_requests = described.upgrades_insecure_requests;
+        for (described.insecure_navigations) |tuple| try made.appendNavigationUpgrade(tuple);
+        made.integrity_policy = try integrityOf(allocator, described.integrity_policy);
+        made.integrity_policy_report_only = try integrityOf(allocator, described.integrity_policy_report_only);
+        return made;
+    }
+
+    fn integrityOf(allocator: Allocator, described: ?Description.Integrity) error{OutOfMemory}!?*IntegrityPolicy {
+        const given = described orelse return null;
+        const policy = try allocator.create(IntegrityPolicy);
+        policy.* = .{ .allocator = allocator, .inline_source = given.inline_source, .block_script = given.block_script, .block_style = given.block_style };
+        errdefer policy.deinit();
+        try policy.copyEndpoints(given.endpoints);
+        return policy;
+    }
+
     /// Release the container's owned policies and header values.
     pub fn deinit(self: *PolicyContainer) void {
         self.csp_list.deinit();

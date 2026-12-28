@@ -229,14 +229,14 @@ pub fn inspectorGroupOf(scope: *runtime.BrowserScope, tab: u64) u64 {
 /// Browser - the requestId of the navigation request that made the document
 /// (lane cdpt's Network domain uses this function for it).
 pub fn loaderToken(session: *const PageSession, loader: u64) ids.Token {
-    return loaderTokenOf(session.side.?.token, loader);
+    return loaderTokenOf(session.side.?.own_token, loader);
 }
 
-/// loaderToken for a Browser's devtools token, where no session is at hand
+/// loaderToken for a Browser's own token (BrowserSide.own_token), where no session is at hand
 /// (fetch_observer's Log entries, which run for the tab with or without a
 /// Network session).
-pub fn loaderTokenOf(browser_token: u64, loader: u64) ids.Token {
-    return ids.Token.of(browser_token, loader_bit | loader);
+pub fn loaderTokenOf(own_token: u64, loader: u64) ids.Token {
+    return ids.Token.of(own_token, loader_bit | loader);
 }
 
 /// The navigable with id `id` in the session's Browser, while it lives.

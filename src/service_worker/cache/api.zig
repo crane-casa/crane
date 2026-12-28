@@ -70,7 +70,9 @@ const dom = @import("dom");
 const html = @import("html");
 const fetch = @import("fetch");
 const platform = @import("platform");
+const calls = @import("calls.zig");
 const store_mod = @import("store.zig");
+const CacheChannel = @import("away.zig").CacheChannel;
 const records = @import("records.zig");
 const storage_mod = @import("storage");
 const Job = storage_mod.sequence.Job;
@@ -487,6 +489,15 @@ fn routerMatchSteps(realm: runtime.Context, allocator: Allocator, storage_key: [
     const browser = storePlatformOf(realm) orelse return null;
     var stored = try storedRequestOf(allocator, request);
     defer stored.deinit(allocator);
+    if (storage.away) |away| {
+        // A page's process: the browser's does what is below, behind what it was asked before.
+        const name = if (cache_name) |its| try allocator.dupe(u8, its) else null;
+        defer if (name) |its| allocator.free(its);
+        var answer = away.askAndWait(storage_key, &.{ .match_storage = .{ .request = stored, .options = .{}, .cache_name = name } }) catch return null;
+        defer answer.deinit();
+        const entries = if (answer.value == .entries) answer.value.entries else return null;
+        return if (entries.len == 0) null else try internalResponseOf(allocator, &entries[0]);
+    }
     // The work handed to the storage sequence before this, done first:
     // Handle Fetch waits for the answer here, on this thread.
     if (storage.sequence) |sequence| sequence.barrier();
@@ -712,7 +723,7 @@ pub fn delete(cache_object: *runtime.Instance, handle: CacheHandle, request: Req
     // 4-12. One delete operation, in parallel; its task settles the promise.
     const store_allocator = scope.storage.allocator;
     const operations = made: {
-        const made = try store_allocator.alloc(Call.OwnedOperation, 1);
+        const made = try store_allocator.alloc(calls.Operation, 1);
         errdefer store_allocator.free(made);
         made[0] = .{ .kind = .delete, .request = try stored.clone(store_allocator), .options = query_options };
         break :made made;
@@ -954,7 +965,7 @@ const PutOp = struct {
     /// copied into the call that runs them.
     fn commit(self: *PutOp, browser: *platform.BrowserPlatform, operations: []const store_mod.Operation) void {
         const store_allocator = self.handle.storage.allocator;
-        const owned = Call.OwnedOperation.copyAll(store_allocator, operations) catch {
+        const owned = calls.Operation.copyAll(store_allocator, operations) catch {
             self.settled = false;
             return self.failWith(error.OutOfMemory);
         };
@@ -1410,84 +1421,18 @@ const Call = struct {
     storage_key: []u8,
     work: Work,
     outcome: Outcome = .none,
+    /// Asked of the browser's process (`Storage.away`), whose answer has the outcome's
+    /// memory.
+    waiting: CacheChannel.Waiting = .{ .answered = answeredAway },
+    received: ?CacheChannel.Answered = null,
     /// The pending call, once the answer's task took it (its realm's
     /// thread; a task queued again for a page in the back/forward cache).
     record: ?*PendingCall = null,
 
     const Answer = enum { boolean, cache, names, first_response, responses, requests, removed_any, put };
 
-    /// A batch operation, owning its request and response.
-    const OwnedOperation = struct {
-        kind: @FieldType(store_mod.Operation, "kind"),
-        request: records.StoredRequest,
-        response: ?records.StoredResponse = null,
-        options: ?store_mod.QueryOptions = null,
-
-        fn deinit(self: *OwnedOperation, allocator: Allocator) void {
-            self.request.deinit(allocator);
-            if (self.response) |*response| response.deinit(allocator);
-        }
-
-        /// Copies of `operations`. OWNED.
-        fn copyAll(allocator: Allocator, operations: []const store_mod.Operation) Allocator.Error![]OwnedOperation {
-            const owned = try allocator.alloc(OwnedOperation, operations.len);
-            var made: usize = 0;
-            errdefer {
-                for (owned[0..made]) |*operation| operation.deinit(allocator);
-                allocator.free(owned);
-            }
-            for (operations) |operation| {
-                var request = try operation.request.clone(allocator);
-                errdefer request.deinit(allocator);
-                const response: ?records.StoredResponse = if (operation.response) |r| try r.clone(allocator) else null;
-                owned[made] = .{ .kind = operation.kind, .request = request, .response = response, .options = operation.options };
-                made += 1;
-            }
-            return owned;
-        }
-    };
-
-    const Work = union(enum) {
-        /// No list to read: a Request object whose method is not GET
-        /// (matchAll() step 2.1.2), answered from its task with what finds
-        /// nothing (`early_answers`).
-        nothing,
-        has: []u8,
-        open: []u8,
-        delete_cache: []u8,
-        names,
-        match_storage: struct { request: records.StoredRequest, options: store_mod.QueryOptions, cache_name: ?[]u8 = null },
-        query: struct { cache: u64, request: ?records.StoredRequest = null, options: store_mod.QueryOptions, bodies: store_mod.Bodies },
-        batch: struct { cache: u64, operations: []OwnedOperation },
-
-        fn deinit(self: *Work, allocator: Allocator) void {
-            switch (self.*) {
-                .has, .open, .delete_cache => |name| allocator.free(name),
-                .nothing, .names => {},
-                .match_storage => |*m| {
-                    m.request.deinit(allocator);
-                    if (m.cache_name) |name| allocator.free(name);
-                },
-                .query => |*q| if (q.request) |*request| request.deinit(allocator),
-                .batch => |b| {
-                    for (b.operations) |*operation| operation.deinit(allocator);
-                    allocator.free(b.operations);
-                },
-            }
-            self.* = .names;
-        }
-    };
-
-    const Outcome = union(enum) {
-        none,
-        failure: store_mod.Error,
-        boolean: bool,
-        /// open()'s cache, held for the Cache object the answer makes.
-        cache: u64,
-        names: [][]u8,
-        entries: []records.Entry,
-        removed: usize,
-    };
+    const Work = calls.Work;
+    const Outcome = calls.Outcome;
 
     /// Run `work` (taken, whatever happens) for `scope`'s realm - on the
     /// storage sequence with a profile directory, now without (`hand`); the
@@ -1525,7 +1470,8 @@ const Call = struct {
     }
 
     /// Make the call for `record` (listed by this), taking `work.*` once
-    /// nothing can fail, and run it: posted to the storage sequence with a
+    /// nothing can fail, and run it: asked of the browser's process by a page's
+    /// (`Storage.away`), posted to the storage sequence with a
     /// profile directory (`Storage.sequence`), run here without
     /// (`runHere`). A realm with no loop to answer on is answered at once.
     fn hand(store: *Storage, browser: *platform.BrowserPlatform, storage_key: []const u8, work: *Work, record: *PendingCall) !void {
@@ -1545,13 +1491,14 @@ const Call = struct {
             .browser = browser,
             .pending = pending,
             .id = record.id,
-            // The sequence answers from its own thread, through the realm's
-            // sink; run here, the answer is queued on the realm's loop.
-            .sink = if (sequence != null) if (realm.task_sink) |sink| sink.retain() else null else null,
+            // The sequence and the browser's process answer from a thread of their own, through the
+            // realm's sink; run here, the answer is queued on the realm's loop.
+            .sink = if (sequence != null or store.away != null) if (realm.task_sink) |sink| sink.retain() else null else null,
             .storage_key = key,
             .work = work.*,
         };
         work.* = .names;
+        if (store.away) |away| if (self.work != .nothing) return self.askAway(away);
         const on_sequence = sequence orelse return self.runHere(realm);
         const answered_here = self.sink == null;
         on_sequence.post(&self.job);
@@ -1588,6 +1535,40 @@ const Call = struct {
         // Cache object", with no removed-document case - and resolving is
         // what this task does.
         loop.queueTask(.{ .callback = answerRun, .context = self, .drop = answerDrop, .source = .dom_manipulation });
+    }
+
+    /// The browser's process does it, and its answer comes on the channel's thread.
+    fn askAway(self: *Call, away: *CacheChannel) void {
+        if (self.sink == null) {
+            // No loop to post the answer to: waited for, and settled now.
+            if (away.askAndWait(self.storage_key, &self.work)) |answer| self.take(answer) else |err| self.outcome = .{ .failure = err };
+            self.work.deinit(self.allocator);
+            return self.settleNow();
+        }
+        // Once it is asked it is the answer's.
+        away.ask(&self.waiting, self.storage_key, &self.work) catch |err| {
+            self.outcome = .{ .failure = err };
+            self.work.deinit(self.allocator);
+            self.postAnswer();
+        };
+    }
+
+    fn answeredAway(waiting: *CacheChannel.Waiting, answer: ?CacheChannel.Answered) void {
+        const self: *Call = @fieldParentPtr("waiting", waiting);
+        self.work.deinit(self.allocator);
+        // None: the browser's process has gone, and this one goes.
+        if (answer) |its| self.take(its) else self.outcome = .{ .failure = error.StoreFailed };
+        self.postAnswer();
+    }
+
+    fn take(self: *Call, answer: CacheChannel.Answered) void {
+        self.received = answer;
+        self.outcome = answer.value;
+        // open()'s hold is this process's own from here on.
+        if (self.outcome == .cache) self.storage.retainOpened(self.outcome.cache) catch |err| {
+            self.storage.away.?.letGo(self.outcome.cache, 1);
+            self.outcome = .{ .failure = err };
+        };
     }
 
     /// The answer, settled now on the realm's thread by its script's own
@@ -1628,40 +1609,7 @@ const Call = struct {
     }
 
     fn perform(self: *Call) store_mod.Error!Outcome {
-        const store = self.storage;
-        const browser = self.browser;
-        const allocator = self.allocator;
-        const key = self.storage_key;
-        switch (self.work) {
-            .nothing => return .none,
-            .has => |name| return .{ .boolean = try store.hasCache(browser, key, name) },
-            .open => |name| {
-                const cache = try store.openCache(browser, key, name);
-                // Held now, before any later job can delete it: the Cache
-                // object the answer makes takes over (Chromium's backend
-                // hands the renderer a cache handle as open() completes).
-                try store.retain(cache);
-                return .{ .cache = cache };
-            },
-            .delete_cache => |name| return .{ .boolean = try store.deleteCache(browser, key, name) },
-            .names => return .{ .names = try store.cacheNames(browser, allocator, key) },
-            // CacheStorage's match() (5.5.1): options["cacheName"]'s cache alone
-            // (step 1; none when the map has no such cache), else each cache in
-            // order until one matches (step 2).
-            .match_storage => |*m| return .{ .entries = try store.matchIn(browser, allocator, key, m.cache_name, store_mod.Query.of(&m.request), m.options, .first) },
-            .query => |*q| return .{ .entries = try store.queryWith(browser, allocator, q.cache, if (q.request) |*request| store_mod.Query.of(request) else null, q.options, q.bodies) },
-            .batch => |b| {
-                const operations = try allocator.alloc(store_mod.Operation, b.operations.len);
-                defer allocator.free(operations);
-                for (b.operations, operations) |*owned, *operation| operation.* = .{
-                    .kind = owned.kind,
-                    .request = &owned.request,
-                    .response = if (owned.response) |*response| response else null,
-                    .options = owned.options,
-                };
-                return .{ .removed = try store.batch(browser, b.cache, operations) };
-            },
-        }
+        return calls.perform(self.storage, self.browser, self.allocator, self.storage_key, &self.work);
     }
 
     /// The realm's thread: the pending call settled, if its realm still
@@ -1726,15 +1674,8 @@ const Call = struct {
     /// Any thread: the outcome (open()'s hold let go), the key, the sink.
     fn destroy(self: *Call) void {
         const allocator = self.allocator;
-        switch (self.outcome) {
-            .cache => |cache| self.storage.release(cache),
-            .names => |names| {
-                for (names) |name| allocator.free(name);
-                allocator.free(names);
-            },
-            .entries => |entries| records.freeEntries(allocator, entries),
-            else => {},
-        }
+        if (self.outcome == .cache) self.storage.release(self.outcome.cache);
+        if (self.received) |*received| received.deinit() else self.outcome.deinit(allocator);
         self.work.deinit(allocator);
         allocator.free(self.storage_key);
         if (self.sink) |sink| sink.release();

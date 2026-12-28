@@ -100,6 +100,7 @@ const Directives = @import("cache_control.zig").Directives;
 const freshness = @import("freshness.zig");
 const http_fetch = @import("../algorithms/http_fetch.zig");
 const content_coding = @import("../content_coding/root.zig");
+const AddressSpace = @import("../network/address_space.zig").AddressSpace;
 
 pub const Transaction = struct {
     /// The request's Browser's cache. BORROWED: the network context it is on
@@ -176,6 +177,30 @@ pub const Transaction = struct {
         wait: *InFlight,
     };
 
+    /// What the cache reads of a request beside its headers. BORROWED: the transaction
+    /// has the key's strings for as long as it goes on.
+    pub const Asked = struct {
+        cache: *HttpCache,
+        partition: []const u8,
+        /// With its fragment, if it has one.
+        url: []const u8,
+        credentialed: bool,
+        method: []const u8,
+        /// `effectiveMode`'s.
+        mode: CacheMode,
+        /// `Transaction.owner`.
+        owner: usize,
+    };
+
+    /// `Begin`, with the stored response itself, a reference to it OWNED.
+    pub const Found = union(enum) {
+        bypass,
+        stored: *StoredResponse,
+        network_error,
+        network: Network,
+        wait: *InFlight,
+    };
+
     pub const Network = struct {
         transaction: Transaction,
         if_none_match: ?[]const u8 = null,
@@ -196,23 +221,46 @@ pub const Transaction = struct {
         // partition (docs/lessons/architecture-a-missing-partition-key-is-
         // not-a-shared-cache-partition.md).
         const network = request.network orelse return .bypass;
-        const cache = network.http_cache orelse return .bypass;
-        const partition = request.network_partition_key orelse return .bypass;
-        const method = methodOf(request.method);
+        const found = find(&.{
+            .cache = network.http_cache orelse return .bypass,
+            .partition = request.network_partition_key orelse return .bypass,
+            .url = request.currentUrl(),
+            .credentialed = http_fetch.httpNetworkFetchUsesCookies(request),
+            .method = request.method,
+            .mode = effectiveMode(request),
+            .owner = @intFromPtr(request),
+        }, headers, now, options);
+        switch (found) {
+            .stored => |stored| {
+                defer stored.release();
+                return .{ .response = try responseOf(allocator, stored, request, .local) };
+            },
+            .bypass => return .bypass,
+            .network_error => return .network_error,
+            .network => |network_part| return .{ .network = network_part },
+            .wait => |in_flight| return .{ .wait = in_flight },
+        }
+    }
+
+    /// Steps 24-26 for what `asked` says of a request, by whichever process it was made.
+    pub fn find(asked: *const Asked, headers: HeaderView, now: i64, options: Options) Found {
+        const cache = asked.cache;
+        const partition = asked.partition;
+        const method = methodOf(asked.method);
         var transaction: Transaction = .{
             .cache = cache,
             .partition = partition,
-            .url = http_cache.keyUrl(request.currentUrl()),
-            .credentialed = http_fetch.httpNetworkFetchUsesCookies(request),
+            .url = http_cache.keyUrl(asked.url),
+            .credentialed = asked.credentialed,
             .method = method,
-            .mode = effectiveMode(request),
+            .mode = asked.mode,
             .request_time = now,
-            .owner = @intFromPtr(request),
+            .owner = asked.owner,
         };
         // What this cache never answers, only-if-cached included: then there
         // is no stored response to use - a network error (11.1) - rather
         // than the network.
-        const unanswerable: Begin = if (transaction.mode == .only_if_cached) .network_error else .bypass;
+        const unanswerable: Found = if (transaction.mode == .only_if_cached) .network_error else .bypass;
         switch (method) {
             // RFC 9111 4: "A cache MUST write through requests with methods
             // that are unsafe" - and invalidate after (11.3).
@@ -317,8 +365,7 @@ pub const Transaction = struct {
         }
         // 26.2.2.3: "set response to storedResponse and set response's cache
         // state to "local"".
-        defer stored.release();
-        return .{ .response = try responseOf(allocator, stored, request, .local) };
+        return .{ .stored = stored };
     }
 
     /// Steps 11.3-11.5 for `response`, HTTP-network fetch's forwardResponse
@@ -332,13 +379,75 @@ pub const Transaction = struct {
     /// `commit` and dropped by `deinit`: the caller keeps the transaction
     /// until one of them (`isHolding`).
     pub fn afterNetworkWith(self: *Transaction, allocator: Allocator, request: *const InternalRequest, sent: HeaderView, response: *InternalResponse, now: i64, options: AfterNetwork) Allocator.Error!*InternalResponse {
+        const pipe: ?*body_pipe.BodyPipe = if (response.body) |body| body.pipe else null;
+        switch (try self.answered(sent, &.{
+            .failed = response.response_type == .@"error" or response.status == 0,
+            .status = response.status,
+            .status_message = response.status_message,
+            .address_space = response.address_space,
+            .headers = response.header_list.iterator(),
+            .body = if (response.body) |body|
+                // A body made from a file-backed Blob has no bytes here to store (a
+                // network response never has one; lane blobsrc2, finding 3c): stored,
+                // it would be an empty body under the file's length. And a pipe that is
+                // no longer open at the head failed or was cancelled.
+                if (body.lazy != null) .gone else if (pipe) |arriving| (if (arriving.state == .open) .arriving else .gone) else .{ .whole = body.getBytes() }
+            else
+                .{ .whole = "" },
+        }, now, options)) {
+            .forward => return response,
+            .arriving => |writer| {
+                invariant.assert(pipe.?.source.observer == null, @src());
+                pipe.?.source.observer = .{ .context = writer, .data = Writer.data, .end = Writer.end };
+                return response;
+            },
+            .validated => |updated| {
+                defer updated.release();
+                const validated = try responseOf(allocator, updated, request, .validated);
+                // The 304's body is nobody's: its pipe goes with it.
+                response.deinit();
+                return validated;
+            },
+        }
+    }
+
+    /// The network's answer, as the cache reads it. BORROWED for the call.
+    pub const Answer = struct {
+        /// It is a network error.
+        failed: bool = false,
+        status: u16,
+        status_message: []const u8 = "",
+        address_space: ?AddressSpace = null,
+        headers: []const stored_response.Header,
+        body: union(enum) {
+            /// All of it.
+            whole: []const u8,
+            /// It comes after this (`Answered.arriving`).
+            arriving,
+            /// There will be no whole one.
+            gone,
+        },
+    };
+
+    /// What becomes of the network's answer.
+    pub const Answered = union(enum) {
+        /// It is the response.
+        forward,
+        /// So it is, and its body is to be told to the Writer, piece by piece (`Writer.data`)
+        /// and then its end, once (`Writer.end`), which is the Writer's own too.
+        arriving: *Writer,
+        /// Step 11.4: this one is, its cache state "validated". A reference, OWNED.
+        validated: *StoredResponse,
+    };
+
+    /// Steps 11.3-11.5 for the network's `answer` to the request sent with `sent`.
+    pub fn answered(self: *Transaction, sent: HeaderView, answer: *const Answer, now: i64, options: AfterNetwork) Allocator.Error!Answered {
         // The response is in: unless its body's Writer took the
         // registration (`store`) or the store is held, it settles on the way
         // out - after a publish, a replace or an invalidation, so a waiter
         // looking again finds what this left.
         if (self.in_flight) |f| f.noteHead();
         defer if (self.held_entry == null) self.endWrite();
-        const network_error = response.response_type == .@"error" or response.status == 0;
         // 11.3: "If httpRequest's method is unsafe and forwardResponse's
         // status is in the range 200 to 399, inclusive, invalidate
         // appropriate stored responses in httpCache ... and set
@@ -350,33 +459,29 @@ pub const Transaction = struct {
         // 2; RFC 9111 made them MAY from 7234's MUST). An unknown method is
         // unsafe (Firefox and Safari invalidate for one; Chrome does not).
         if (self.method == .unsafe) {
-            if (!network_error and response.status >= 200 and response.status <= 399) {
+            if (!answer.failed and answer.status >= 200 and answer.status <= 399) {
                 self.cache.invalidate(self.partition, self.url);
             }
             self.dropStored();
-            return response;
+            return .forward;
         }
-        if (self.method != .get or network_error) return response;
+        if (self.method != .get or answer.failed) return .forward;
 
         // 11.4: "If the revalidatingFlag is set and forwardResponse's status
         // is 304": the stored response's header list updated from the 304's
         // (RFC 9111 4.3.4, 3.2) - in the cache too - and it is the response,
         // its cache state "validated".
-        if (self.revalidating and response.status == 304) {
+        if (self.revalidating and answer.status == 304) {
             if (self.stored) |stored| {
-                if (validatorsAgree(stored, response)) {
-                    const updated = try stored.freshened(self.cache.allocator, response.header_list.iterator(), self.request_time, now);
-                    defer updated.release();
+                if (validatorsAgree(stored, answer.headers)) {
+                    const updated = try stored.freshened(self.cache.allocator, answer.headers, self.request_time, now);
                     updated.retain();
                     // Not if an unsafe request's invalidation doomed this
                     // revalidation meanwhile (GitHub #571).
                     self.cache.replaceWrite(stored, updated, self.in_flight);
                     self.outcome = if (needsValidation(updated, .{}, .default, now)) .not_reusable else .reusable;
-                    const validated = try responseOf(allocator, updated, request, .validated);
-                    // The 304's body is nobody's: its pipe goes with it.
-                    response.deinit();
                     self.dropStored();
-                    return validated;
+                    return .{ .validated = updated };
                 }
                 // A 304 whose validator disagrees with the stored one does
                 // not update it (RFC 9111 4.3.4's first two filters); Gecko
@@ -388,14 +493,12 @@ pub const Transaction = struct {
 
         // 11.5: "Store httpRequest and forwardResponse in httpCache, as per
         // the "Storing Responses in Caches" chapter of HTTP Caching."
-        if (self.mode == .no_store or self.mode == .only_if_cached) return response;
-        const headers = response.header_list.iterator();
-        if (!storable(response.status, headers)) {
+        if (self.mode == .no_store or self.mode == .only_if_cached) return .forward;
+        if (!storable(answer.status, answer.headers)) {
             self.outcome = .not_reusable;
-            return response;
+            return .forward;
         }
-        try self.store(sent, response, now, options.hold);
-        return response;
+        return if (try self.store(sent, answer, now, options.hold)) |writer| .{ .arriving = writer } else .forward;
     }
 
     /// Whether a `.hold` store waits for `commit` or `deinit`.
@@ -469,51 +572,43 @@ pub const Transaction = struct {
         self.stored = null;
     }
 
-    /// Store `response` now if its body is all there - or nobody will read
-    /// it (a redirect HTTP fetch follows) - or once it has ended.
-    fn store(self: *Transaction, sent: HeaderView, response: *InternalResponse, now: i64, hold: bool) Allocator.Error!void {
+    /// Store `answer` now if its body is all there - or nobody will read
+    /// it (a redirect HTTP fetch follows) - or once it has ended: the Writer that
+    /// is to hear its body.
+    fn store(self: *Transaction, sent: HeaderView, answer: *const Answer, now: i64, hold: bool) Allocator.Error!?*Writer {
         const cache = self.cache;
         const limit = cache.maxEntryBytes();
         // Too big to store: a response the key's next request cannot use.
         self.outcome = .not_reusable;
         // No memory says nothing of the key's next response.
         errdefer self.outcome = .unknown;
-        if (declaredLength(response)) |length| if (length > limit) return;
-        const coding = filteredContentCoding(response.header_list.iterator());
+        if (declaredLength(answer.headers)) |length| if (length > limit) return null;
+        const coding = filteredContentCoding(answer.headers);
         // A redirect with a Location: HTTP fetch follows it or hands on a
         // filtered response with no body (opaque-redirect; a navigation
         // reads its location only), so its body is never read - stored now
         // without one, as Chromium ends the cache entry of a redirect it
         // follows without reading the body.
-        const redirect = isRedirectStatus(response.status) and response.header_list.contains("Location");
+        const redirect = isRedirectStatus(answer.status) and firstValue(answer.headers, "Location") != null;
         // A null body status's body is made null by main fetch (step 20):
         // stored now without one too, or the writer would see it cancelled.
-        const bodiless = redirect or isNullBodyStatus(response.status);
-        // A body made from a file-backed Blob has no bytes here to store (a
-        // network response never has one; lane blobsrc2, finding 3c): stored,
-        // it would be an empty body under the file's length.
-        if (response.body) |b| if (b.lazy != null) {
+        const bodiless = redirect or isNullBodyStatus(answer.status);
+        // There is no whole body to store.
+        if (!bodiless and answer.body == .gone) {
             self.outcome = .unknown;
-            return;
-        };
-        const pipe: ?*body_pipe.BodyPipe = if (response.body) |b| b.pipe else null;
-        // A pipe that is no longer open at the head failed or was cancelled:
-        // there is no whole body to store.
-        if (!bodiless and pipe != null and pipe.?.state != .open) {
-            self.outcome = .unknown;
-            return;
+            return null;
         }
-        const arriving = pipe != null and !bodiless;
-        const bytes: []const u8 = if (bodiless or arriving) "" else if (response.body) |b| b.getBytes() else "";
-        if (bytes.len > limit) return;
+        const arriving = !bodiless and answer.body == .arriving;
+        const bytes: []const u8 = if (bodiless or arriving) "" else answer.body.whole;
+        if (bytes.len > limit) return null;
         const entry = try StoredResponse.create(cache.allocator, .{
             .partition = self.partition,
             .url = self.url,
             .credentialed = self.credentialed,
-            .address_space = response.address_space,
-            .status = response.status,
-            .status_message = response.status_message,
-            .headers = response.header_list.iterator(),
+            .address_space = answer.address_space,
+            .status = answer.status,
+            .status_message = answer.status_message,
+            .headers = answer.headers,
             .body = bytes,
             .body_info = .{ .encoded_size = bytes.len, .decoded_size = bytes.len, .content_encoding = coding },
             .request = sent,
@@ -565,15 +660,17 @@ pub const Transaction = struct {
             // settled with it.
             if (hold) {
                 self.held_entry = entry;
-                return;
+                return null;
             }
             // Not if an unsafe request's invalidation doomed the write.
-            return cache.publishWrite(entry, self.in_flight);
+            cache.publishWrite(entry, self.in_flight);
+            return null;
         }
         const reports: ?WriteOutcome = if (usable) .reusable else if (revalidatable) .not_reusable else null;
-        const writer = Writer.attach(cache, entry, pipe.?.source, limit, coding, self.in_flight, reports, hold) catch {
+        const writer = Writer.create(cache, entry, limit, coding, self.in_flight, reports, hold) catch {
             self.outcome = .unknown;
-            return entry.release();
+            entry.release();
+            return null;
         };
         // Unusable and with no validator: its waiters go now. Either way
         // the Writer keeps the registration to the body's end - an
@@ -584,6 +681,7 @@ pub const Transaction = struct {
         self.in_flight = null;
         self.outcome = .unknown;
         if (hold) self.held_writer = writer;
+        return writer;
     }
 };
 
@@ -595,7 +693,8 @@ pub fn clockNow() i64 {
 
 /// Writes a body still arriving into its stored response, and publishes it
 /// once the body finished (Chromium: HttpCache::Writers). It observes the
-/// body's PipeSource without being one of its readers.
+/// body's PipeSource without being one of its readers; the body of a page's process
+/// is told to it as it goes by (network/relay_cache.zig).
 pub const Writer = struct {
     cache: *HttpCache,
     entry: *StoredResponse,
@@ -627,16 +726,14 @@ pub const Writer = struct {
     /// Released without a keep: nothing is stored, however the body ends.
     dropped: bool = false,
 
-    /// Observe `source` for `entry` (its reference taken on success), and
+    /// For `entry` (its reference taken on success), and
     /// on success take `in_flight`'s reference too, if any. `reports`: the
     /// Writer tells the cache how the write ended, a publish as that
     /// outcome. A `held` Writer is its transaction's until `release`.
-    pub fn attach(cache: *HttpCache, entry: *StoredResponse, source: *body_pipe.PipeSource, limit: usize, content_encoding: []const u8, in_flight: ?*InFlight, reports: ?WriteOutcome, held: bool) Allocator.Error!*Writer {
-        std.debug.assert(source.observer == null);
+    fn create(cache: *HttpCache, entry: *StoredResponse, limit: usize, content_encoding: []const u8, in_flight: ?*InFlight, reports: ?WriteOutcome, held: bool) Allocator.Error!*Writer {
         const self = try cache.allocator.create(Writer);
         cache.retain();
         self.* = .{ .cache = cache, .entry = entry, .limit = limit, .content_encoding = content_encoding, .in_flight = in_flight, .reports = reports, .held = held };
-        source.observer = .{ .context = self, .data = data, .end = end };
         return self;
     }
 
@@ -659,7 +756,7 @@ pub const Writer = struct {
         }
     }
 
-    fn data(context: *anyopaque, chunk: []const u8) void {
+    pub fn data(context: *anyopaque, chunk: []const u8) void {
         const self: *Writer = @ptrCast(@alignCast(context));
         if (self.abandoned) return;
         if (self.in_flight) |f| f.noteData();
@@ -683,7 +780,7 @@ pub const Writer = struct {
         self.cache.endWriteAs(f, if (self.reports != null) outcome else .unknown);
     }
 
-    fn end(context: *anyopaque, complete: bool) void {
+    pub fn end(context: *anyopaque, complete: bool) void {
         const self: *Writer = @ptrCast(@alignCast(context));
         // Held: its transaction finishes it (`release`).
         if (self.held) {
@@ -725,7 +822,7 @@ pub const Writer = struct {
 };
 
 /// Fetch 4.6 steps 8.16 and 25's cache mode, as httpRequest has it.
-fn effectiveMode(request: *const InternalRequest) CacheMode {
+pub fn effectiveMode(request: *const InternalRequest) CacheMode {
     // 8.16: a "default" request the author made conditional is "no-store".
     if (request.cache_mode == .default) {
         for ([_][]const u8{ "If-Modified-Since", "If-None-Match", "If-Unmodified-Since", "If-Match", "If-Range" }) |name| {
@@ -856,16 +953,21 @@ fn storable(status: u16, headers: []const stored_response.Header) bool {
 /// request; Gecko (nsHttpChannel::ProcessNotModified) refuses one whose
 /// validators disagree - a 304 without them, as cors/304.htm's server sends,
 /// updates in both.
-fn validatorsAgree(stored: *const StoredResponse, response: *const InternalResponse) bool {
-    if (response.header_list.getFirstValue("ETag")) |etag| {
+fn validatorsAgree(stored: *const StoredResponse, headers: []const stored_response.Header) bool {
+    if (firstValue(headers, "ETag")) |etag| {
         const own = stored.header("ETag") orelse return false;
         if (!std.mem.eql(u8, opaqueTag(etag), opaqueTag(own))) return false;
     }
-    if (response.header_list.getFirstValue("Last-Modified")) |modified| {
+    if (firstValue(headers, "Last-Modified")) |modified| {
         const own = stored.header("Last-Modified") orelse return false;
         if (!std.mem.eql(u8, std.mem.trim(u8, modified, " \t"), std.mem.trim(u8, own, " \t"))) return false;
     }
     return true;
+}
+
+fn firstValue(headers: []const stored_response.Header, name: []const u8) ?[]const u8 {
+    for (headers) |header| if (std.ascii.eqlIgnoreCase(header.name, name)) return header.value;
+    return null;
 }
 
 fn opaqueTag(etag: []const u8) []const u8 {
@@ -890,8 +992,8 @@ fn isRedirectStatus(status: u16) bool {
 }
 
 /// The Content-Length a response declares, when it declares one.
-fn declaredLength(response: *const InternalResponse) ?u64 {
-    const value = response.header_list.getFirstValue("Content-Length") orelse return null;
+fn declaredLength(headers: []const stored_response.Header) ?u64 {
+    const value = firstValue(headers, "Content-Length") orelse return null;
     return std.fmt.parseInt(u64, std.mem.trim(u8, value, " \t"), 10) catch null;
 }
 

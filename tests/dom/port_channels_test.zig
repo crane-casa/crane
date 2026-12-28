@@ -97,6 +97,11 @@ fn waitUntil(side: *Side, n: usize) void {
     }
 }
 
+test "a channel has as small a block of the heap as before an end's port could be in another process" {
+    // (Pages make thousands of them, for a request to a worker each: GitHub #892. The next block has 512 bytes.)
+    try testing.expect(@sizeOf(Channel) <= 384);
+}
+
 test "both directions across two threads: every message once, in order, on the owner's thread" {
     const allocator = std.heap.page_allocator;
     const channel = try Channel.create(allocator);

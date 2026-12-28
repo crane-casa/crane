@@ -93,6 +93,8 @@ pub fn buildVTable(comptime delegates_ptr: anytype, comptime name: []const u8, c
         .trace_held_nodes = @import("lifetime.zig").heldNodesOf(State),
         // The object that one of its instances is a part of.
         .root_of = @import("lifetime.zig").rootFinderOf(State),
+        // The attribute whose answer its objects keep for good (GitHub #2015).
+        .kept_answer = comptime @import("lifetime.zig").keptAnswerOf(State),
         // The places its wrappers have for its traced edges.
         .traced_fields = comptime @import("lifetime.zig").tracedFieldsOf(State),
         // Its DOM steps by kind (dom.node_steps; lane ins653).
