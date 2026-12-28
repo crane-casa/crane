@@ -157,6 +157,15 @@ fn wanted(ctx: *block.Context, own: Index) Allocator.Error!block.Intrinsic {
 pub noinline fn linesOf(ctx: *block.Context, index: Index) Allocator.Error!?block.Intrinsic {
     const own = ctx.tree.turnedIn(index);
     if (own == box_tree.none or style_mod.holdsHeight(ctx.tree.get(index).style) or !ctx.tree.turnOf(own).crosses or ctx.tree.itemOf(own) == null) return null;
+    // (They are asked as they were when it was measured, whatever else it was laid out for since: `layout`.)
+    const tree = ctx.tree;
+    const measured = &tree.itemOf(index).?.measured;
+    const box = tree.get(index);
+    const pad = style_mod.paddings(box.style, measured.available_width);
+    const is_by_contents = box.flags.shrink and std.math.isNan(measured.given_width);
+    const offered = tree.itemOf(own).?.offered;
+    tree.itemOf(own).?.offered = if (is_by_contents) .{ .by_contents = true } else .{ .height = @max(0, measured.width - pad[left] - pad[right] - box.style.border[left] - box.style.border[right]), .definite = true };
+    defer tree.itemOf(own).?.offered = offered;
     return try wantedAround(ctx, index, own);
 }
 
