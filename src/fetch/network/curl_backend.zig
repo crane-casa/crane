@@ -306,7 +306,7 @@ pub const LibcurlBackend = struct {
         /// operator's words on addresses (BORROWED from the network context).
         reach: address_space.Reach = .all,
         overrides: []const address_space.Override = &.{},
-        /// The connection was to an address out of reach (`beforeEachRequest`).
+        /// An address of the server's was out of reach (`mayConnect`, `beforeEachRequest`), and the transfer is on no other one's connection.
         out_of_reach: bool = false,
 
         // Strings that must persist until request completes (curl doesn't copy them)
@@ -321,6 +321,24 @@ pub const LibcurlBackend = struct {
         fn spaceOf(self: *const CallbackContext, ip: [*c]const u8, port: c_long) ?address_space.AddressSpace {
             if (ip == null or kit_curl.multi.isProxied(self.easy orelse return null)) return null;
             return address_space.of(std.mem.span(ip), std.math.cast(u16, port) orelse 0, self.overrides);
+        }
+
+        /// Whether the request may go to a server of `space`; where it may not, that is why the transfer ends.
+        fn admits(self: *CallbackContext, space: address_space.AddressSpace) bool {
+            if (self.reach.has(space)) return true;
+            self.out_of_reach = true;
+            return false;
+        }
+
+        /// kit_curl.options.askBeforeConnecting: whether there may be a socket to the address `ip`, which can be a proxy's.
+        fn mayConnect(context: *anyopaque, ip: [:0]const u8, port: u16) bool {
+            const self: *CallbackContext = @ptrCast(@alignCast(context));
+            return self.admits(self.spaceOf(ip.ptr, port) orelse return true);
+        }
+
+        /// Whether the transfer ended with `result` because its request may not go where the server is. A server that it may reach fails in its own way.
+        fn heldBack(self: *const CallbackContext, result: c_uint) bool {
+            return self.out_of_reach and kit_curl.options.endedByAnswer(result);
         }
 
         fn init(allocator: Allocator, aborted: *std.atomic.Value(bool)) CallbackContext {
@@ -658,6 +676,10 @@ pub const LibcurlBackend = struct {
             .connection => kit_curl.options.connectAhead(handle),
             .lookup => kit_curl.options.lookUpAhead(handle),
         }) return error.OutOfMemory;
+        // "Local Network Access check" (3.1.1) is of the address that a connection has. Here it is asked of each address before there is a connection to it
+        // as well: whoever is held back waits for nobody who does not answer, and learns by no wait whether somebody would (docs/deviations.md).
+        if (ctx.reach != address_space.Reach.all and request.early != .lookup and
+            !kit_curl.options.askBeforeConnecting(handle, ctx, CallbackContext.mayConnect)) return error.OutOfMemory;
         kit_curl.options.askBeforeSendingAgain(handle, mayGoOutAgain);
 
         // Connection reuse is the request's network context's share
@@ -1184,7 +1206,7 @@ pub const Transfer = struct {
     pub fn outcome(self: *Transfer, result: curl.CURLcode) NetworkError!void {
         if (self.ctx.aborted.load(.seq_cst)) return NetworkError.Aborted;
         if (self.ctx.tls_timed_out) return self.tlsHandshakeTimedOut();
-        if (self.ctx.out_of_reach) return NetworkError.LocalNetworkAccess;
+        if (self.ctx.heldBack(result)) return NetworkError.LocalNetworkAccess;
         if (self.ctx.tunnel_refused != 0) return self.tunnelRefused();
         if (self.ctx.decode_failed) return self.decodingFailed();
         if (result == curl.CURLE_OK) return;
@@ -1229,7 +1251,7 @@ pub const Transfer = struct {
         // Check for abort
         if (ctx.aborted.load(.seq_cst)) return NetworkError.Aborted;
         if (ctx.tls_timed_out) return self.tlsHandshakeTimedOut();
-        if (ctx.out_of_reach) return NetworkError.LocalNetworkAccess;
+        if (ctx.heldBack(result)) return NetworkError.LocalNetworkAccess;
         if (ctx.tunnel_refused != 0) return self.tunnelRefused();
 
         // Parse headers from raw header data. This has to happen before the
@@ -1766,14 +1788,12 @@ fn beforeEachRequest(clientp: ?*anyopaque, address: [*c]u8, _: [*c]u8, port: c_i
     const ctx: *LibcurlBackend.CallbackContext = @ptrCast(@alignCast(clientp.?));
     const it_ends = curl.c.CURL_PREREQFUNC_ABORT;
     // "Local Network Access check" (3.1.1), right after "obtain a
-    // connection": a new one's, and one's of the pool. Its answers for each
-    // space were found before the request left its agent.
+    // connection": a new one's, whose address `mayConnect` was asked about
+    // before, and one's of the pool. Its answers for each space were found
+    // before the request left its agent.
     if (ctx.reach != address_space.Reach.all) {
-        const space = ctx.spaceOf(address, port);
-        if (!ctx.reach.has(space orelse .public)) {
-            ctx.out_of_reach = true;
-            return it_ends;
-        }
+        if (!ctx.admits(ctx.spaceOf(address, port) orelse .public)) return it_ends;
+        ctx.out_of_reach = false;
     }
     // The connection is made, its TLS handshake done: the TLS cap stops.
     ctx.tls_seen = ctx.handshakes.begun;

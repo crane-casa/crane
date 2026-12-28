@@ -12,7 +12,9 @@
 //! must inherit property "setTimeout(TimerHandler, optional long, any...)"
 //! with the proper type", and the same for the other three: PASS in all
 //! three). The timers keep working: a Function with its arguments, a string,
-//! an interval cleared from its own callback, and a cleared timeout.
+//! an interval cleared from its own callback, and a cleared timeout. The last
+//! to run, the interval, says what has, for a busy machine may need any time
+//! for it.
 const std = @import("std");
 const testing = std.testing;
 const h = @import("tl1_pending_timer_helpers.zig");
@@ -30,8 +32,7 @@ fn exercise() !void {
         \\"  setTimeout((a, b) => seen.push('fn ' + a + b), 1, 'x', 'y');" +
         \\"  self.order = seen; setTimeout('order.push(\"string\")', 2);" +
         \\"  clearTimeout(setTimeout(() => seen.push('cleared ran'), 3));" +
-        \\"  let runs = 0; const id = setInterval(() => { runs++; if (runs === 2) { clearInterval(id); seen.push('interval x2'); } }, 4);" +
-        \\"  setTimeout(() => postMessage(seen.join()), 60);" +
+        \\"  let runs = 0; const id = setInterval(() => { runs++; if (runs === 2) { clearInterval(id); seen.push('interval x2'); postMessage(seen.join()); } }, 4);" +
         \\"}"
     ;
     try page.run("globalThis.state = 'pending';\n" ++
