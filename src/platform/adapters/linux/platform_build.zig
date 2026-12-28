@@ -159,3 +159,34 @@ pub fn addStandIns(b: *std.Build, module: *std.Build.Module, target: std.Build.R
         module.addLibraryPath(stub.getEmittedBinDirectory());
     };
 }
+
+/// The C library has several names for some of its variables, and a program reads one: `environ`,
+/// which is `__environ` to the library itself. Such a variable has its place in the program, and the
+/// linker tells the library of it. Zig's own (0.17.1) does that for the one name that the program
+/// has: the library writes to a place of its own, and `environ` stays empty. So the program has the
+/// place here, under all three.
+pub fn besidePatched(b: *std.Build, target: std.Build.ResolvedTarget) ?std.Build.LazyPath {
+    if (!target.result.isGnuLibC()) return null;
+    const names = b.addWriteFiles().add("library_names.s",
+        \\.data
+        \\.balign 8
+        \\.globl environ
+        \\.globl __environ
+        \\.globl _environ
+        \\.type environ, %object
+        \\.type __environ, %object
+        \\.type _environ, %object
+        \\.size environ, 8
+        \\.size __environ, 8
+        \\.size _environ, 8
+        \\environ:
+        \\__environ:
+        \\_environ:
+        \\.quad 0
+        \\.section .note.GNU-stack,"",%progbits
+        \\
+    );
+    const object = b.addObject(.{ .name = "library_names", .root_module = b.createModule(.{ .target = target, .optimize = .debug }) });
+    object.root_module.addAssemblyFile(names);
+    return object.getEmittedBin();
+}
