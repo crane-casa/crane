@@ -203,6 +203,10 @@ pub const Run = struct {
 /// itself (columns.LineBox.block).
 pub const Block = struct { box: Index, corner: Point, lines: []const columns.LineBox, units: []u32 };
 
+/// The header and the footer of a table that are said again in each column that its rows go on in (CSS Tables 3 6.2): the unit of each, how high it is with the spacing between it and the rows, and
+/// the first and the last unit of the rows.
+pub const Repeated = struct { head: ?u32 = null, foot: ?u32 = null, above: f64 = 0, below: f64 = 0, first: u32, last: u32 };
+
 /// Where a column of a flow ends.
 pub const Break = struct {
     /// The unit that the next one begins with, or goes on in.
@@ -273,8 +277,10 @@ pub const List = struct {
     inner_units: std.ArrayList(u32) = .empty,
     /// The units that say where a positioned box was met.
     mets: std.ArrayList(u32) = .empty,
-    /// A box with a border or a padding above or below has that in each of its columns (LayoutStyle.frames_each_piece; `frames`).
+    /// A box with a border or a padding above or below has that in each of its columns (LayoutStyle.frames_each_piece; `frames`), or a table has its header there (`repeats`).
     has_frames: bool = false,
+    /// The tables with a header or a footer that may be said again, by the unit that begins each.
+    repeats: std.AutoArrayHashMapUnmanaged(u32, Repeated) = .empty,
     /// The lines of the container, or of a box in it that is a box of its own in each column, are trimmed (`text-box-trim`, CSS Inline 3 6): the first one in each column and the last one there
     /// (`trimmed`).
     has_trims: bool = false,
@@ -344,6 +350,46 @@ pub const List = struct {
             out[1] += units[units[at].link].size();
         };
         return out;
+    }
+
+    /// The table that begins with unit `begin` has a header or a footer to say again in each column: a group of rows that says `break-inside: avoid`, as it does on paper in each browser's own sheet.
+    /// CSS Tables 3 6.2 asks for it there alone, and says nothing of columns. (Chrome 160 and Safari 27.3 have it in both; Firefox 162 on paper.)
+    noinline fn repeats_(self: *List, begin: u32) Allocator.Error!void {
+        const units = self.units.items;
+        const table = self.tree.get(units[begin].box);
+        if (table.style.avoids_break) return;
+        var own: Repeated = .{ .first = no_unit, .last = 0 };
+        var ends: f64 = 0;
+        var k = begin + 1;
+        while (k < units.len) : (k += 1) {
+            const unit = &units[k];
+            if (unit.kind != .begin and unit.kind != .solid) continue;
+            const box = self.tree.get(unit.box);
+            const last = if (unit.kind == .begin) unit.link else k;
+            defer k = last;
+            if (box.part() != .row_group and box.part() != .row) continue;
+            const group = box.style.display.internal;
+            if (own.first == no_unit and own.head == null and group == .table_header_group and box.style.avoids_break) {
+                own.head = k;
+                own.above = unit.top;
+                continue;
+            }
+            // (Behind it there is nothing of the table but its captions.)
+            if (own.first != no_unit and group == .table_footer_group and box.style.avoids_break) {
+                own.foot = k;
+                own.below = units[last].bottom - ends;
+                break;
+            }
+            if (own.first == no_unit) {
+                own.first = k;
+                own.above = if (own.head != null) unit.top - own.above else 0;
+            }
+            own.last = last;
+            ends = units[last].bottom;
+        }
+        if (own.first == no_unit or own.head == null and own.foot == null) return;
+        try self.repeats.put(self.scratch, begin, own);
+        self.has_frames = true;
     }
 
     /// How much of line `i` is above the top of a column that it begins, and below the end of one that it ends.
@@ -454,6 +500,7 @@ pub const List = struct {
         // break (CSS Fragmentation 3 4.1), but behind a height that may be parted.
         const end = try self.append(.{ .kind = .end, .fills = rests, .appeal = .last_resort, .avoid = in_it, .box = index, .parent = begin, .link = begin, .top = ends - below, .bottom = ends });
         self.units.items[begin].link = end;
+        if (what == .table) try self.repeats_(begin);
         if (box.style.frames_each_piece) {
             if (above != 0 or below != 0) self.has_frames = true;
             if (box.style.text_box.trims_start or box.style.text_box.trims_end) self.has_trims = true;
@@ -791,9 +838,7 @@ pub const List = struct {
     /// Table `index`, whose content box would have its corner at `corner` without captions: those above it, its own frame with the rows in it, and those
     /// below.
     ///
-    /// (A header is not said again in each column. "When rendering the document into a paged media, user agents must repeat header rows and footer rows":
-    /// CSS Tables 3 6.2. In columns no text asks for it. Chrome 160 does it there for a group that keeps together and
-    /// is no higher than a quarter of a column; Firefox 162 and Safari 27.3 do not.)
+    /// (Its header may be said again in each column: `repeats_`.)
     fn tableIn(self: *List, index: Index, corner: Point, parent: u32, avoid: u32) Allocator.Error!f64 {
         const tree = self.tree;
         const box = tree.get(index);

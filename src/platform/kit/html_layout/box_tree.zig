@@ -1027,6 +1027,8 @@ pub const Tree = struct {
     /// memory).
     pieces: std.AutoArrayHashMapUnmanaged(Index, columns_mod.Pieces) = .empty,
     line_places: std.AutoArrayHashMapUnmanaged(Index, []const platform.Point) = .empty,
+    /// The headers and the footers of tables that are said again in other columns, and how far from itself each time (columns.zig `Moving.repeats`).
+    repeats: std.AutoArrayHashMapUnmanaged(Index, []const platform.Point) = .empty,
     /// The containers whose contents are in their columns, as they were moved there: one before those in it.
     shared: std.ArrayList(Index) = .empty,
     /// `columns.Pieces.reach` is of the boxes as they are.
@@ -1252,6 +1254,7 @@ pub const Tree = struct {
         self.line_boxes.deinit(allocator);
         self.pieces.deinit(allocator);
         self.line_places.deinit(allocator);
+        self.repeats.deinit(allocator);
         self.shared.deinit(allocator);
         self.across.deinit(allocator);
         self.trims.deinit(allocator);
@@ -2020,6 +2023,7 @@ pub const Tree = struct {
         self.line_boxes.clearRetainingCapacity();
         self.pieces.clearRetainingCapacity();
         self.line_places.clearRetainingCapacity();
+        self.repeats.clearRetainingCapacity();
         self.shared.clearRetainingCapacity();
         self.across.clearRetainingCapacity();
     }

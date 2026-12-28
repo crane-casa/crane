@@ -233,6 +233,8 @@ pub const Runner = struct {
 
     /// `List.frames`, in column `column`: a box that says how high it is ends in one that is known before all in it has its place (`ends_in`). There its border below is where it ends, and in what is
     /// in it behind that is none of it.
+    ///
+    /// Nothing of what tables around it say again is in it (`repeated`).
     pub fn framesIn(self: *const Runner, begin: u32, column: u32) [2]f64 {
         if (self.ends_in.count() == 0) return self.list.frames(begin);
         const units = self.list.units.items;
@@ -246,19 +248,55 @@ pub const Runner = struct {
         return out;
     }
 
+    /// What the headers and the footers of the tables around unit `i` take of the top and of the end of a column that it is in, or goes on in: of those that it is a row of, or is in one.
+    pub fn repeated(self: *const Runner, i: u32) [2]f64 {
+        return if (self.list.repeats.count() == 0) .{ 0, 0 } else self.addRepeated(i);
+    }
+
+    noinline fn addRepeated(self: *const Runner, i: u32) [2]f64 {
+        const units = self.list.units.items;
+        var out: [2]f64 = @splat(0);
+        var child = i;
+        var at = units[i].parent;
+        while (at != no_unit) : (at = units[at].parent) {
+            defer child = at;
+            const own = self.list.repeats.getPtr(at) orelse continue;
+            if (child < own.first or child > own.last) continue;
+            if (own.head) |unit| if (self.isRepeated(at, unit)) {
+                out[0] += own.above;
+            };
+            if (own.foot) |unit| if (self.isRepeated(at, unit)) {
+                out[1] += own.below;
+            };
+        }
+        return out;
+    }
+
+    /// Whether the group of rows that begins with `unit` is said again in the columns of the table that begins with `table`: not where it takes more than a quarter of one, as in Chrome 160.
+    pub fn isRepeated(self: *const Runner, table: u32, unit: u32) bool {
+        return 4 * self.list.tree.get(self.list.units.items[unit].box).height <= self.heightAt(self.places[table]) + tiny;
+    }
+
+    /// `List.frames` of the box that unit `begin` begins, with what the tables around it say again: what of each column that it is in is no height of it.
+    fn frames(self: *const Runner, begin: u32) [2]f64 {
+        const own = self.list.frames(begin);
+        const more = self.repeated(begin);
+        return .{ own[0] + more[0], own[1] + more[1] };
+    }
+
     /// Box `begin`, whose contents begin at `here`, says how high these are: the column that it ends in, with its border and its padding in each.
     fn knowsEnd(self: *Runner, begin: u32, here: Place) Allocator.Error!void {
         const units = self.list.units.items;
         const rest = &units[units[begin].link - 1];
         if (rest.kind != .rest) return;
-        const frames = self.list.frames(begin);
+        const frames_ = self.frames(begin);
         var left = rest.margin - self.taken[begin];
         var at = here;
         while (at.column < most_columns) {
-            const height = self.heightAt(at) - frames[1] - at.y;
+            const height = self.heightAt(at) - frames_[1] - at.y;
             if (left <= height + tiny or height <= 0 and at.column != here.column) break;
             left -= @max(0, height);
-            at = .{ .row = at.row, .column = at.column + 1, .y = frames[0] };
+            at = .{ .row = at.row, .column = at.column + 1, .y = frames_[0] };
         }
         try self.ends_in.put(self.list.scratch, begin, at.column);
     }
@@ -269,11 +307,12 @@ pub const Runner = struct {
         if (!self.list.has_frames and !self.list.has_trims) return .{ 0, 0 };
         const units = self.list.units.items;
         const unit = &units[i];
-        const frames = [2]f64{ self.framesIn(unit.parent, column)[0], self.framesIn(if (unit.kind == .begin) i else if (unit.kind == .end) units[unit.link].parent else unit.parent, column)[1] };
-        if (unit.kind != .line or !self.list.has_trims) return frames;
+        const more = self.repeated(i);
+        const around = [2]f64{ more[0] + self.framesIn(unit.parent, column)[0], more[1] + self.framesIn(if (unit.kind == .begin) i else if (unit.kind == .end) units[unit.link].parent else unit.parent, column)[1] };
+        if (unit.kind != .line or !self.list.has_trims) return around;
         // (A line that is trimmed there goes over the edge.)
         const trimmed = self.list.trimmed(i);
-        return .{ frames[0] - trimmed[0], frames[1] - trimmed[1] };
+        return .{ around[0] - trimmed[0], around[1] - trimmed[1] };
     }
 
     /// What is no further down than this has nothing of the column above it but what is there in each.
@@ -472,7 +511,7 @@ pub const Runner = struct {
             // (Of a column that something in it sticks out of nothing is left.)
             var from = flow.end;
             if (from.column < end.column) from.y = @min(from.y, self.heightAt(from));
-            const more = if (is_cell and from.column < end.column) self.heightAt(from) - from.y else (self.between(from, end, self.list.frames(unit.parent)) orelse continue) - flow.short;
+            const more = if (is_cell and from.column < end.column) self.heightAt(from) - from.y else (self.between(from, end, self.frames(unit.parent)) orelse continue) - flow.short;
             if (more > tiny and more < inf) try self.stretch(@intCast(n), more);
         }
     }
@@ -596,16 +635,16 @@ pub const Runner = struct {
     /// How much of its height the box that unit `i` begins has had at `place`, which is in it: in each column as far as that goes, or as what sticks out of it.
     fn takenOf(self: *const Runner, i: u32, place: Place) f64 {
         const begins = self.ends[i];
-        const frames = self.list.frames(i);
-        const from: Place = if (begins.row == place.row) begins else .{ .row = place.row, .y = frames[0] };
+        const around = self.frames(i);
+        const from: Place = if (begins.row == place.row) begins else .{ .row = place.row, .y = around[0] };
         const stuck = self.stuckSince(i, place.row);
-        var out = self.between(from, place, frames) orelse 0;
+        var out = self.between(from, place, around) orelse 0;
         const last = @min(place.column, self.beyond.items.len);
         if (stuck.len != 0 and from.column < last) {
             const more = self.beyond.items[from.column..last];
             @memset(more, 0);
             // (Its own border and its padding above are none of that.)
-            more[0] = @max(0, from.y + frames[1] - self.heightAt(from));
+            more[0] = @max(0, from.y + around[1] - self.heightAt(from));
             for (stuck) |unit| {
                 const end = self.ends[unit];
                 if (end.row == place.row and end.column >= from.column and end.column < last and self.isInside(unit, i)) more[end.column - from.column] = @max(more[end.column - from.column], end.y - self.heightAt(end));
@@ -622,25 +661,25 @@ pub const Runner = struct {
     }
 
     /// `by` further up than `place`, in the columns of its row; `place` for nothing.
-    fn back(self: *const Runner, place: Place, by: f64, frames: [2]f64) Place {
+    fn back(self: *const Runner, place: Place, by: f64, around: [2]f64) Place {
         if (by == inf) return place;
         var out = place;
         var rest = @max(0, by);
-        while (rest > out.y - frames[0] + tiny and out.column > 0) {
-            rest -= out.y - frames[0];
+        while (rest > out.y - around[0] + tiny and out.column > 0) {
+            rest -= out.y - around[0];
             out.column -= 1;
-            out.y = self.heightAt(out) - frames[1];
+            out.y = self.heightAt(out) - around[1];
         }
         out.y = @max(0, out.y - rest);
         return out;
     }
 
     /// How far it is from one place to another in the columns between, of which `frames` is not what is asked for (`List.frames`); null for one in another row.
-    fn between(self: *const Runner, one: Place, other: Place, frames: [2]f64) ?f64 {
+    fn between(self: *const Runner, one: Place, other: Place, around: [2]f64) ?f64 {
         if (one.row != other.row) return null;
         if (one.column == other.column) return other.y - one.y;
         const count: f64 = @floatFromInt(@as(i64, other.column) - one.column);
-        const apart = other.y - one.y - count * (frames[0] + frames[1]);
+        const apart = other.y - one.y - count * (around[0] + around[1]);
         if (self.folds.len == 0) return count * self.height + apart;
         var out = apart;
         for (one.column..other.column) |column| out += self.heightAt(.{ .column = @intCast(column) });
@@ -1137,7 +1176,7 @@ const Walk = struct {
         const least = if (is_item and flow.least > 0) flow.least else if (unit.most) |most| @max(unit.margin, @min(most, runner.takenOf(unit.parent, runner.ends[unit.link]))) else unit.margin;
         const margins = if (self.is_empty and self.fresh == i) 0 else unit.margin_above;
         // (What ends its contents may stick out of it. And the margins there end with the column.)
-        var here = if (unit.fills) runner.back(self.at, runner.takenOf(unit.parent, self.at) - unit.margin, runner.list.frames(unit.parent)) else self.at.down(@min(margins, unit.bottom - self.y));
+        var here = if (unit.fills) runner.back(self.at, runner.takenOf(unit.parent, self.at) - unit.margin, runner.frames(unit.parent)) else self.at.down(@min(margins, unit.bottom - self.y));
         if (margins > 0 and here.y > height) here.y = @max(self.at.y, height);
         const end = here.down(@max(0, if (unit.is_below) least else least - runner.takenOf(unit.parent, here)));
         // (Where nothing of it is left there is no break in it, whatever sticks out above.)

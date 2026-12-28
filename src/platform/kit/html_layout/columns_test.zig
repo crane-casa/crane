@@ -7912,6 +7912,54 @@ test "the rows of a table go on in the next column (CSS Tables 3 6.1)" {
     });
 }
 
+test "the header of a table is in each column that its rows go on in, and its footer in each but the last (CSS Tables 3 6.2)" {
+    // (Chrome 160; Safari 27.3 passes its reference tests too, css/css-break/table/repeated-section. Firefox 162 has them again on paper alone.)
+    try test_page.expectPieces(&.{
+        .{
+            .what = "a header is in each column again",
+            .page =
+            \\<div style="columns:4;column-fill:auto;column-gap:0;width:400px;height:100px"><table t=t style="border-spacing:0;width:100%"><thead style="break-inside:avoid"><tr><td style="padding:0"><div style="height:20px"></div></td></tr></thead><tbody><tr><td t=a style="padding:0"><div style="height:50px"></div></td></tr><tr><td t=b style="padding:0"><div style="height:120px"></div></td></tr></tbody></table></div>
+            ,
+            .browser = "t=0,0,100,100 + 100,0,100,100 + 200,0,100,30 | a=0,20,100,50 | b=0,70,100,30 + 100,20,100,80 + 200,20,100,10",
+        },
+        .{
+            .what = "a footer, which is above the rows in the page",
+            .page =
+            \\<div style="columns:4;column-fill:auto;column-gap:0;width:400px;height:100px"><table t=t style="border-spacing:0;width:100%"><tfoot style="break-inside:avoid"><tr><td style="padding:0"><div style="height:20px"></div></td></tr></tfoot><tbody><tr><td t=a style="padding:0"><div style="height:50px"></div></td></tr><tr><td t=b style="padding:0"><div style="height:120px"></div></td></tr></tbody></table></div>
+            ,
+            .browser = "t=0,0,100,100 + 100,0,100,100 + 200,0,100,30 | a=0,0,100,50 | b=0,50,100,30 + 100,0,100,80 + 200,0,100,10",
+        },
+        .{
+            .what = "both, with spacing between the rows",
+            .page =
+            \\<div style="columns:4;column-fill:auto;column-gap:0;width:400px;height:100px"><table t=t style="border-spacing:0 10px;width:100%"><thead style="break-inside:avoid"><tr><td style="padding:0"><div style="height:20px"></div></td></tr></thead><tfoot style="break-inside:avoid"><tr><td style="padding:0"><div style="height:10px"></div></td></tr></tfoot><tbody><tr><td t=a style="padding:0"><div style="height:30px"></div></td></tr><tr><td t=b style="padding:0"><div style="height:120px"></div></td></tr></tbody></table></div>
+            ,
+            .browser = "t=0,0,100,100 + 100,0,100,100 + 200,0,100,100 + 300,0,100,80 | a=0,40,100,30 | b=100,30,100,50 + 200,30,100,50 + 300,30,100,20",
+        },
+        .{
+            .what = "one that is higher than a quarter of a column is there once",
+            .page =
+            \\<div style="columns:4;column-fill:auto;column-gap:0;width:400px;height:100px"><table t=t style="border-spacing:0;width:100%"><thead style="break-inside:avoid"><tr><td style="padding:0"><div style="height:26px"></div></td></tr></thead><tbody><tr><td t=a style="padding:0"><div style="height:50px"></div></td></tr><tr><td t=b style="padding:0"><div style="height:120px"></div></td></tr></tbody></table></div>
+            ,
+            .browser = "t=0,0,100,100 + 100,0,100,96 | a=0,26,100,50 | b=0,76,100,24 + 100,0,100,96",
+        },
+        .{
+            .what = "and one that does not say that it is not to be parted",
+            .page =
+            \\<div style="columns:4;column-fill:auto;column-gap:0;width:400px;height:100px"><table t=t style="border-spacing:0;width:100%"><thead><tr><td style="padding:0"><div style="height:20px"></div></td></tr></thead><tbody><tr><td t=a style="padding:0"><div style="height:50px"></div></td></tr><tr><td t=b style="padding:0"><div style="height:120px"></div></td></tr></tbody></table></div>
+            ,
+            .browser = "t=0,0,100,100 + 100,0,100,90 | a=0,20,100,50 | b=0,70,100,30 + 100,0,100,90",
+        },
+        .{
+            .what = "rows that are not to be parted, and a break that is asked for",
+            .page =
+            \\<div style="columns:4;column-fill:auto;column-gap:0;width:400px;height:100px"><table t=t style="border-spacing:0;width:100%"><thead style="break-inside:avoid"><tr><td style="padding:0"><div style="height:20px"></div></td></tr></thead><tbody><tr style="break-inside:avoid"><td t=a style="padding:0"><div style="height:50px"></div></td></tr><tr style="break-inside:avoid"><td t=b style="padding:0"><div style="height:50px"></div></td></tr><tr style="break-before:column"><td t=c style="padding:0"><div style="height:50px"></div></td></tr></tbody></table><div t=d style="height:5px"></div></div>
+            ,
+            .browser = "t=0,0,100,100 + 100,0,100,100 + 200,0,100,70 | a=0,20,100,50 | b=100,20,100,50 | c=200,20,100,50 | d=200,70,100,5",
+        },
+    });
+}
+
 test "what is in a cell that columns part stands at its top, and the cells beside it are as high as the row is there" {
     // Of 21 pages the three are alike on none; Chrome and Safari on 4 more.
     try test_page.expectPieces(&.{

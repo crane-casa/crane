@@ -73,6 +73,9 @@ pub const Painter = struct {
     doc: *DocumentLayout,
     doc_allocator: Allocator,
 
+    /// What is painted again now, how far from itself, and what is around it.
+    again: ?struct { box: Index, by: platform.Point, around: []const Held } = null,
+
     /// A box with an outline, and the one whose layer it is painted in.
     const Outlined = struct { box: Index, layer: Index };
 
@@ -92,6 +95,8 @@ pub const Painter = struct {
             isolation,
             /// Its overflow.
             clip,
+            /// It is a group of rows that is painted again elsewhere (`repeat`).
+            again,
         };
 
         fn is(a: *const Held, b: *const Held) bool {
@@ -113,6 +118,7 @@ pub const Painter = struct {
         if (self.isolated.contains(root)) try self.open(&.{.{ .kind = .isolation, .box = root }});
         _ = try self.ask(root, .canvas, self.canvas, .{ .whole = try self.placeOf(root) });
         var ends = try self.tableEnds(order);
+        const repeats = try self.repeatEnds(order);
         try self.lastWithin(order);
         for (order, 0..) |index, at| {
             if (self.parted.items.len != 0) try self.partsBefore(index, at);
@@ -120,6 +126,7 @@ pub const Painter = struct {
             try self.outlinesBefore(index);
             try self.one(index);
             while (ends.len != 0 and ends[0].place == at) : (ends = ends[1..]) try self.tableEdges(ends[0].table);
+            for (repeats) |*one_| if (one_.last == at) try self.repeat(order[one_.first .. one_.last + 1], one_.box);
         }
         if (self.parted.items.len != 0) try self.partsBefore(null, order.len);
         try self.replacedBefore(null);
@@ -269,6 +276,56 @@ pub const Painter = struct {
         var at = index;
         while (self.tree.get(at).parent != box_tree.none and !self.tree.get(at).style.top_layer and hit_test.layerOf(self.tree, at) == null) at = self.tree.get(at).parent;
         return at;
+    }
+
+    /// The groups of rows that are painted again, with the places in `order` of the first box and the last one in each.
+    const Repeat = struct { box: Index, first: usize, last: usize };
+
+    fn repeatEnds(self: *Painter, order: []const Index) Allocator.Error![]const Repeat {
+        const tree = self.tree;
+        if (tree.repeats.count() == 0) return &.{};
+        const out = try self.scratch().alloc(Repeat, tree.repeats.count());
+        for (out, tree.repeats.keys()) |*to, box| to.* = .{ .box = box, .first = order.len, .last = order.len };
+        for (order, 0..) |index, place| {
+            var at = index;
+            while (at != box_tree.none) : (at = tree.get(at).parent) if (tree.repeats.getIndex(at)) |i| {
+                out[i].first = @min(out[i].first, place);
+                out[i].last = place;
+            };
+        }
+        return out;
+    }
+
+    /// Group of rows `box` is painted again, all of it at once, in each other column that its table goes on in (`Tree.repeats`). `order`: the boxes of it, and others among them.
+    ///
+    /// APPROXIMATION: what is in it and has its place by a box around the table is there once.
+    noinline fn repeat(self: *Painter, order: []const Index, box: Index) Error!void {
+        const tree = self.tree;
+        const around = try self.under(box);
+        const before = .{ self.replaced_blocks, self.outlines, self.parted };
+        defer self.replaced_blocks, self.outlines, self.parted, self.again = before ++ .{null};
+        for (tree.repeats.get(box).?) |by| {
+            self.replaced_blocks, self.outlines, self.parted = .{ .empty, .empty, .empty };
+            self.again = .{ .box = box, .by = by, .around = around };
+            for (order) |index| {
+                var at = index;
+                while (at != box_tree.none and at != box) at = tree.get(at).parent;
+                if (at == box_tree.none or !self.isAround(around, try self.under(index))) continue;
+                try self.replacedBefore(index);
+                try self.outlinesBefore(index);
+                try self.one(index);
+            }
+            try self.replacedBefore(null);
+            try self.outlinesBefore(null);
+            // (The next one is elsewhere.)
+            try self.close(@min(self.held.items.len, around.len));
+        }
+    }
+
+    fn isAround(_: *const Painter, around: []const Held, all: []const Held) bool {
+        if (all.len < around.len) return false;
+        for (around, all[0..around.len]) |*one_, *other| if (!one_.is(other)) return false;
+        return true;
     }
 
     const TableEnd = struct { place: usize, table: Index, depth: u32 };
@@ -995,6 +1052,7 @@ pub const Painter = struct {
             if (std.mem.indexOfScalar(Index, clips.items, outer) != null) try loose.append(allocator, .{ .kind = .clip, .box = outer });
         }
         try out.appendSlice(allocator, loose.items);
+        if (self.again) |*own| if (self.isAround(own.around, out.items)) try out.insert(allocator, own.around.len, .{ .kind = .again, .box = own.box });
         return out.items;
     }
 
@@ -1026,6 +1084,7 @@ pub const Painter = struct {
                 },
                 .isolation => try self.to.add(.layer, .{ .bounds = .of(-1e6, -1e6, 2e6, 2e6) }),
                 .clip => try self.addClip(index),
+                .again => try self.to.add(.transform, .{ .a = 1, .b = 0, .c = 0, .d = 1, .e = number(self.again.?.by.x), .f = number(self.again.?.by.y) }),
             }
             try self.held.append(self.scratch(), held);
         }
