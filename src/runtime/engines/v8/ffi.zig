@@ -2180,6 +2180,17 @@ pub extern fn v8_Value_ReadPairs(isolate: *Isolate, value: *const Value, text: [
 /// Argument `index` of the call `info`, a plain array of texts of ASCII or of small integers: how many, each the `name` of one of `texts`. Below zero,
 /// with nothing done that anybody can tell, for any other value, as for `v8_FunctionCallbackInfo_ReadPairs`.
 pub extern fn v8_FunctionCallbackInfo_ReadTexts(info: *const FunctionCallbackInfo, index: c_int, text: [*]u8, size: u32, texts: [*]PairRead, most: u32) c_int;
+/// The clone of a platform object for `v8_Value_ClonePlainData`: `make` answers its wrapper, the wrapper cache's, BORROWED, or null when it has none this way. It runs
+/// no script.
+pub const PlatformClone = extern struct {
+    data: ?*anyopaque,
+    make: *const fn (data: ?*anyopaque, object: *const Value) callconv(.c) ?*const Value,
+};
+/// The clone of `value` that structuredClone gives in the current context, where it is plain data through and through (v8_wrapper.cpp "PLAIN DATA, CLONED WHERE IT
+/// IS"): OWNED. Null for any other value, with nothing done that anybody can tell and nothing thrown.
+pub extern fn v8_Value_ClonePlainData(isolate: *Isolate, value: *const Value, platform: *const PlatformClone) ?*Value;
+/// How many clones `isolate` made so (tests).
+pub extern fn v8_Debug_PlainClones(isolate: *Isolate) u64;
 /// How many objects and arrays `isolate` read so (tests).
 pub extern fn v8_Debug_PlainPairsRead(isolate: *Isolate) u64;
 /// Whether a page that goes over argument `index` of the call `info` is given the pairs that the object has whose wrapper it is: `entries` is its

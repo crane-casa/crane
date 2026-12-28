@@ -257,6 +257,48 @@ fn write(data: ?*anyopaque, object: *ffi.Value, serializer: *ffi.ValueSerializer
     return true;
 }
 
+/// PlatformClone.make: the clone in `host.realm` of the platform object that `object` is, by its interface's own steps, one after the other: the record that the first
+/// ones fill is what the second ones read. Null, with nothing thrown, for one that is not [Serializable], whose steps fail, or whose record has sub-serializations, which
+/// are values of the engine's.
+fn clone(data: ?*anyopaque, object: *const ffi.Value) callconv(.c) ?*const ffi.Value {
+    const host: *Host = @ptrCast(@alignCast(data orelse return null));
+    const instance = conversions.platformObjectOf(@constCast(object)) orelse return null;
+    const steps = stepsFor(instance.vtable.name) orelse return null;
+    var buffer: [512]u8 = undefined;
+    var memory: std.heap.BufferFirstAllocator = .init(&buffer, host.allocator);
+    var serialized = runtime.SerializationRecord.init(memory.allocator(), false);
+    const slot = host.write_attachments.?;
+    serialized.attachments = .{ .allocator = host.allocator, .slot = slot };
+    defer serialized.deinit();
+    steps.serialize(instance, &serialized) catch return null;
+    if (serialized.sub_values.items.len != 0) return null;
+    var record: runtime.DeserializationRecord = .{ .bytes = serialized.bytes.items, .version = .current, .sub_values = &.{}, .attachments = slot.* };
+    const made = steps.deserialize(&record, host.realm) catch return null;
+    const generation = runtime.SlabAllocator.generationOf(made);
+    const isolate = ffi.v8_Isolate_GetCurrent() orelse {
+        made.releaseIfUnwrapped(generation);
+        return null;
+    };
+    const wrapper = conversions.instanceToV8Checked(isolate, made) catch {
+        made.releaseIfUnwrapped(generation);
+        return null;
+    };
+    if (!ffi.v8_Value_IsObject(wrapper)) {
+        // Its interface is not exposed in the realm: the steps through the record say so.
+        made.releaseIfUnwrapped(generation);
+        return null;
+    }
+    return wrapper;
+}
+
+/// `engine.clonePlainData`'s value, a handle, in `realm`, the current one, whose handles `isolate` has. OWNED, or null.
+pub fn clonePlainData(isolate: *ffi.Isolate, realm: runtime.Context, value: *const ffi.Value) ?*ffi.Value {
+    var attachments: ?*runtime.SerializedAttachments = null;
+    defer if (attachments) |a| a.release();
+    var host: Host = .{ .realm = realm, .for_storage = false, .allocator = realm.allocator, .write_attachments = &attachments };
+    return ffi.v8_Value_ClonePlainData(isolate, value, &.{ .data = &host, .make = &clone });
+}
+
 fn readUint32(deserializer: *ffi.ValueDeserializer) ?u32 {
     var value: u32 = 0;
     return if (ffi.v8_ValueDeserializer_ReadUint32(deserializer, &value)) value else null;

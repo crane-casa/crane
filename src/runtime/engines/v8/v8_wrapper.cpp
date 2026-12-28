@@ -6773,6 +6773,10 @@ struct IsolateData {
     /// The objects and arrays read as pairs of texts in one go (readPairs,
     /// iteratesAsMade; v8_Debug_PlainPairsRead, for tests; COUNT_FOR_TESTS).
     uint64_t plain_pairs_read = 0;
+    /// The clones made of plain data where it is (v8_Value_ClonePlainData; v8_Debug_PlainClones, for tests; COUNT_FOR_TESTS), and whether what they ask of maps is there
+    /// (readsCloneFacts).
+    uint64_t plain_clones = 0;
+    MapFacts clone_facts = MapFacts::kNotAsked;
     /// The maps of the platform objects that were gone over last (iteratesAsMade).
     static constexpr size_t kIterationReads = 2;
     IterationReads iteration_reads[kIterationReads];
@@ -16565,6 +16569,9 @@ struct MapFacts {
     }
     uint32_t ownNames() const { return (bits >> 10) & 0x3FF; }
     bool inDictionary() const { return bits & (1u << 21); }
+    /// Whether another object may have it: its objects take new members (is_extensible, bit 27), it is no prototype's, which each has for itself (bit 20),
+    /// and none that V8 gives its objects another for (is_deprecated, bit 24). `readsCloneFacts` asks V8.
+    bool isForClones() const { return (bits & (1u << 27 | 1u << 24 | 1u << 20)) == 1u << 27; }
 };
 
 V8_INLINE static internal::Address taggedAddress(Local<Value> value) {
@@ -16612,6 +16619,11 @@ struct PropertyFacts {
     bool isField() const { return (bits & (1u << 0 | 1u << 5)) == 0; }
     /// Whether a `for` over the object meets it.
     bool isEnumerable() const { return (bits & (1u << 3)) == 0; }
+    /// Whether it may be written, and whether it may be taken away too (READ_ONLY and DONT_DELETE, the first and the third of the three), and whether its field has a
+    /// box of its object's own, which a write writes into (RepresentationField, bits 6 to 8: kDouble). `readsCloneFacts` asks V8.
+    bool isWritable() const { return (bits & (1u << 2)) == 0; }
+    bool isFree() const { return (bits & (1u << 2 | 1u << 4)) == 0; }
+    bool isDouble() const { return ((bits >> 6) & 7) == 2; }
     /// Where the field is, of a property that is one.
     FieldPlace place() const {
         const uint16_t word = static_cast<uint16_t>((bits >> 9) & 0x7FF);
@@ -16697,6 +16709,9 @@ V8_INLINE static uint32_t elementsOf(internal::Address object) {
 static constexpr int kPackedSmis = 0;
 static constexpr int kPacked = 2;
 static constexpr int kHoley = 3;
+/// PACKED_DOUBLE_ELEMENTS and HOLEY_DOUBLE_ELEMENTS, whose items are numbers side by side. The kinds above are of arrays that do not take every write.
+static constexpr int kPackedDoubles = 4;
+static constexpr int kHoleyDoubles = 5;
 V8_INLINE static int elementsKindOf(internal::Address object) {
     return internal::Internals::ReadRawField<uint8_t>(mapOf(object), internal::Internals::kMapInstanceTypeOffset + 3) >> 2;
 }
@@ -17554,6 +17569,343 @@ int v8_FunctionCallbackInfo_ReadTexts(const FunctionCallbackInfo<Value>* info, i
     Isolate* isolate = info->GetIsolate();
     HandleScope scope(isolate);
     return readTexts(isolate, (*info)[index], text, size, texts, most);
+}
+
+// ---- PLAIN DATA, CLONED WHERE IT IS (GitHub #2044) ----
+//
+// `structuredClone(value)` is StructuredSerialize and StructuredDeserialize one after
+// the other, in one realm (HTML 2.7.10). The record between them is nobody's: V8 wrote
+// it as bytes and read them back, some 2,000 instructions for each object of the state
+// of an app. Where the value is plain data through and through, the clone is made of
+// the value itself. What a page can tell of the result is the same: which members an
+// object has and in what order, that each may be written and taken away, which places of
+// an array have nothing in them, and that what is in two places of the value, or inside
+// itself, is so in the clone. Texts and numbers are values, which nobody can tell from
+// copies.
+//
+// It takes two walks over the value, in one order.
+// - The first only looks, at the objects as they lie in memory (`look`): it allocates
+//   nothing, so nothing moves meanwhile and an object is known by its address. It says of
+//   each object how it is to be cloned, and of each place that has one which it is.
+// - The second makes them (`make`), by V8's own calls. Nothing of a page's runs in it, so
+//   the value is what the first walk saw, wherever a collection has put it.
+// An object whose map says that it is plain is cloned with its map (Object::Clone), and
+// so has the shape that the page's code knows; then the objects in it are put into the clone.
+// (V8's clone of an object that has a number with a fraction in a field of its own has
+// the same box for it, which a later write goes to. Such an object is made member by
+// member, and so is one that is frozen, sealed or takes no members, whose clone does.)
+//
+// WHAT SWITCHES IT OFF, for the whole value, which then goes through bytes:
+// - an object that is none of these: one whose prototype is the realm's Object.prototype
+//   and that has no accessor, no member that is not enumerable, no symbol, no private
+//   name and no member by index; an Array of the realm's own with nothing but its items,
+//   which are not frozen; a Date; a platform object that has a clone without the engine
+//   (`PlatformClone`);
+// - more objects, more places for them, or objects deeper in each other than the limits
+//   below.
+//
+// Chrome (SerializedScriptValue), Firefox (StructuredCloneHolder) and Safari
+// (CloneSerializer) write bytes and read them.
+
+/// The clone of a platform object: ffi.zig's PlatformClone mirrors it. `make` answers a
+/// wrapper that is the wrapper cache's, BORROWED, or null: it has none this way. It runs
+/// no script.
+struct PlatformClone {
+    void* data;
+    const Global<Value>* (*make)(void* data, const Global<Value>* object);
+};
+
+class PlainClone {
+public:
+    static constexpr uint32_t kMostObjects = 1024;
+    static constexpr uint32_t kMostPlaces = 8192;
+    static constexpr int kMostDepth = 64;
+
+    PlainClone(Isolate* isolate, Local<Context> context, IsolateData* record, const PlatformClone* platform)
+        : isolate_(isolate), context_(context), record_(record), platform_(platform) {
+        Local<Array> one = Array::New(isolate, 1);
+        Local<Value> objects = Object::New(isolate)->GetPrototype();
+        Local<Value> arrays = keptArrayPrototype(isolate, context);
+        // (Where they are now, that all of them are there.)
+        hole_ = elementAt(taggedAddress(one), 0);
+        object_prototype_ = taggedAddress(objects);
+        array_prototype_ = taggedAddress(arrays);
+    }
+
+    /// The clone of `value`, or an empty handle: it is no plain data.
+    MaybeLocal<Value> of(Local<Value> value) {
+        bool object = false;
+        if (!lookIn(taggedAddress(value), 0, &object)) return {};
+        return object ? make(value) : MaybeLocal<Value>(value);
+    }
+
+private:
+    /// How an object is cloned.
+    enum How : uint8_t {
+        kWithMap,   ///< With its map: an object, or an Array.
+        kByMember,  ///< Member by member.
+        kDate,
+        kPlatform,
+        kHasObjects = 0x80,  ///< Beside one of the first two: there are objects in it.
+    };
+
+    /// A list whose first items need no memory of their own.
+    template <typename T, uint32_t kHere>
+    struct List {
+        T here[kHere];
+        std::vector<T> more;
+        uint32_t count = 0;
+
+        void push(T item) {
+            if (count < kHere) {
+                here[count] = item;
+            } else {
+                more.push_back(item);
+            }
+            count++;
+        }
+        T& operator[](uint32_t i) { return i < kHere ? here[i] : more[i - kHere]; }
+    };
+
+    /// Which object is at each address, while nothing moves.
+    struct Seen {
+        struct Entry {
+            uint32_t address;  // Compressed; 0: a free one.
+            uint32_t object;
+        };
+        static constexpr uint32_t kHere = 32;
+        Entry here[kHere] = {};
+        std::vector<Entry> larger;
+        Entry* entries = here;
+        uint32_t size = kHere;
+        uint32_t count = 0;
+
+        /// The object at `address`: `next` when it is a new one, which it has from here.
+        uint32_t find(uint32_t address, uint32_t next) {
+            uint32_t at = placeOf(address, size);
+            for (; entries[at].address != 0; at = (at + 1) & (size - 1)) {
+                if (entries[at].address == address) return entries[at].object;
+            }
+            entries[at] = {address, next};
+            if (++count * 2 > size) grow();
+            return next;
+        }
+
+    private:
+        static uint32_t placeOf(uint32_t address, uint32_t size) { return (address * 0x9E3779B1u >> 8) & (size - 1); }
+
+        void grow() {
+            const uint32_t wide = size * 4;
+            std::vector<Entry> grown(wide);
+            for (uint32_t i = 0; i < size; i++) {
+                if (entries[i].address == 0) continue;
+                uint32_t at = placeOf(entries[i].address, wide);
+                while (grown[at].address != 0) at = (at + 1) & (wide - 1);
+                grown[at] = entries[i];
+            }
+            larger = std::move(grown);
+            entries = larger.data();
+            size = wide;
+        }
+    };
+
+    /// Whether what a place has is a value, which is in the clone as it is. An object is
+    /// none, nor is a Symbol, which has no clone.
+    bool isValue(internal::Address value) const {
+        if (!internal::Internals::HasHeapObjectTag(value)) return true;
+        const int type = internal::Internals::GetInstanceType(value);
+        if (type < internal::Internals::kFirstNonstringType || type == internal::Internals::kOddballType) return true;
+        if (type == internal::Internals::kJSObjectType) return false;
+        return value == hole_ || lookAt(&value)->IsNumber() || lookAt(&value)->IsBigInt();
+    }
+
+    /// Look at what a place has. False: the value has no clone this way. `*object`: it is an object.
+    bool lookIn(internal::Address value, int depth, bool* object) {
+        if (isValue(value)) return true;
+        *object = true;
+        return look(value, depth);
+    }
+
+    bool look(internal::Address object, int depth) {
+        if (++places_ > kMostPlaces) return false;
+        const uint32_t next = how_.count;
+        const uint32_t which = seen_.find(static_cast<uint32_t>(object), next);
+        order_.push(static_cast<uint16_t>(which));
+        if (which != next) return true;
+        if (next == kMostObjects || depth == kMostDepth) return false;
+        how_.push(kWithMap);
+        const int type = internal::Internals::GetInstanceType(object);
+        uint8_t how;
+        bool objects = false;
+        if (type == internal::Internals::kJSObjectType) {
+            const internal::Address map = mapOf(object);
+            const MapFacts facts = MapFacts::of(map);
+            if (facts.inDictionary() || prototypeOf(map) != object_prototype_ || elementsOf(object) != record_->no_elements) return false;
+            how = facts.isForClones() ? kWithMap : kByMember;
+            const uint32_t count = facts.ownNames();
+            for (uint32_t i = 0; i < count; i++) {
+                const OwnProperty property = OwnProperty::at(map, i);
+                if (!property.isPlain() || internal::Internals::GetInstanceType(property.name) >= internal::Internals::kFirstNonstringType) return false;
+                if (property.facts.isDouble() || !property.facts.isFree()) how = kByMember;
+                if (!property.facts.isDouble() && !lookIn(fieldOf(object, property.place()), depth + 1, &objects)) return false;
+            }
+        } else if (type >= internal::Internals::kFirstJSApiObjectType && type <= internal::Internals::kLastJSApiObjectType) {
+            how = kPlatform;
+        } else if (lookAt(&object)->IsArray()) {
+            const internal::Address map = mapOf(object);
+            const MapFacts facts = MapFacts::of(map);
+            const int kind = elementsKindOf(object);
+            // (The one property of its own is its length.)
+            if (kind > kHoleyDoubles || facts.inDictionary() || facts.ownNames() != 1 || !facts.isForClones() || prototypeOf(map) != array_prototype_ || !OwnProperty::at(map, 0).facts.isWritable()) return false;
+            how = kWithMap;
+            if (kind == kPacked || kind == kHoley) {
+                const uint32_t length = lookAt(&object).As<Array>()->Length();
+                if (length > kMostPlaces - places_) return false;
+                places_ += length;
+                for (uint32_t i = 0; i < length; i++) {
+                    if (!lookIn(elementAt(object, i), depth + 1, &objects)) return false;
+                }
+            }
+        } else if (lookAt(&object)->IsDate()) {
+            how = kDate;
+        } else {
+            return false;
+        }
+        how_[which] = static_cast<uint8_t>(how | (objects ? kHasObjects : 0));
+        return true;
+    }
+
+    /// The clone of `value`, the next object in the order of the first walk. Empty: a
+    /// platform object has none, or V8 gave none (its agent is ending).
+    MaybeLocal<Value> make(Local<Value> value) {
+        const uint32_t which = order_[made_places_++];
+        if (which < made_.count) return made_[which];
+        const bool has_objects = (how_[which] & kHasObjects) != 0;
+        const uint8_t how = how_[which] & static_cast<uint8_t>(~kHasObjects);
+        if (how == kPlatform) {
+            // A handle's word, lent for the call.
+            const void* word = *value;
+            const Global<Value>* theirs = platform_->make(platform_->data, reinterpret_cast<const Global<Value>*>(&word));
+            if (!theirs) return {};
+            made_.push(theirs->Get(isolate_));
+            return made_[which];
+        }
+        if (how == kDate) {
+            Local<Value> date;
+            if (!Date::New(context_, value.As<Date>()->ValueOf()).ToLocal(&date)) return {};
+            made_.push(date);
+            return date;
+        }
+        Local<Object> object = value.As<Object>();
+        Local<Object> clone = how == kWithMap ? object->Clone(isolate_) : Object::New(isolate_);
+        made_.push(clone);
+        // (Below, what lies where is asked again after everything that allocates.)
+        if (object->IsArray()) {
+            const uint32_t length = has_objects ? object.As<Array>()->Length() : 0;
+            for (uint32_t i = 0; i < length; i++) {
+                const internal::Address item = elementAt(taggedAddress(object), i);
+                if (isValue(item)) continue;
+                Local<Value> theirs;
+                if (!make((Local<Value>::New)(isolate_, lookAt(&item))).ToLocal(&theirs) || !clone->CreateDataProperty(context_, i, theirs).FromMaybe(false)) return {};
+            }
+            return clone;
+        }
+        if (how == kWithMap && !has_objects) return clone;
+        const uint32_t count = MapFacts::of(mapOf(taggedAddress(object))).ownNames();
+        for (uint32_t i = 0; i < count; i++) {
+            const OwnProperty property = OwnProperty::at(mapOf(taggedAddress(object)), i);
+            const internal::Address field = fieldOf(taggedAddress(object), property.place());
+            const bool is_double = property.facts.isDouble();
+            const bool is_value = is_double || isValue(field);
+            if (is_value && how == kWithMap) continue;
+            Local<Name> name = (Local<Value>::New)(isolate_, lookAt(&property.name)).As<Name>();
+            Local<Value> theirs;
+            if (is_double) {
+                theirs = Number::New(isolate_, lookAt(&field).As<Number>()->Value());
+            } else {
+                theirs = (Local<Value>::New)(isolate_, lookAt(&field));
+                if (!is_value && !make(theirs).ToLocal(&theirs)) return {};
+            }
+            if (!clone->CreateDataProperty(context_, name, theirs).FromMaybe(false)) return {};
+        }
+        return clone;
+    }
+
+    Isolate* const isolate_;
+    const Local<Context> context_;
+    IsolateData* const record_;
+    const PlatformClone* const platform_;
+    internal::Address hole_;
+    internal::Address object_prototype_;
+    internal::Address array_prototype_;
+    Seen seen_;
+    /// How each object is cloned, in the order in which the first walk came to them.
+    List<uint8_t, 32> how_;
+    /// Which object each place has that has one, in the order of both walks.
+    List<uint16_t, 48> order_;
+    uint32_t places_ = 0;
+    uint32_t made_places_ = 0;
+    List<Local<Value>, 32> made_;
+};
+
+/// Whether MapFacts and PropertyFacts say of this V8's objects what a clone asks them,
+/// tried once an isolate on objects whose facts are known: one with a number that has a
+/// fraction, that one frozen, one that is a prototype, and arrays.
+static bool readsCloneFacts(Isolate* isolate, Local<Context> context, IsolateData* record) {
+    using Answer = IsolateData::MapFacts;
+    if (record->clone_facts != Answer::kNotAsked) [[likely]] return record->clone_facts == Answer::kRead;
+    const auto parsed = [&](const char* text) {
+        Local<String> source;
+        Local<Value> value;
+        return String::NewFromUtf8(isolate, text).ToLocal(&source) && JSON::Parse(context, source).ToLocal(&value) ? value : Local<Value>();
+    };
+    const auto mapFactsOf = [](Local<Value> object) { return MapFacts::of(mapOf(taggedAddress(object))); };
+    const auto property = [](Local<Value> object, uint32_t i) { return OwnProperty::at(mapOf(taggedAddress(object)), i).facts; };
+    const Local<Value> object = parsed("{\"a\":1.5,\"b\":{},\"c\":\"d\"}"), above = parsed("{\"a\":1}"), doubles = parsed("[1.5,2.5]"), frozen = parsed("[\"a\"]"), stuck = parsed("[\"a\"]");
+    if (object.IsEmpty() || above.IsEmpty() || doubles.IsEmpty() || frozen.IsEmpty() || stuck.IsEmpty()) return false;
+    bool right = mapFactsOf(object).isForClones() && property(object, 0).isDouble() && !property(object, 1).isDouble() && !property(object, 2).isDouble() && property(object, 0).isFree() && property(object, 2).isFree() &&
+                 mapFactsOf(above).isForClones() && elementsKindOf(taggedAddress(doubles)) == kPackedDoubles && mapFactsOf(frozen).isForClones() && property(stuck, 0).isWritable();
+    PropertyDescriptor length(Integer::New(isolate, 1), false);
+    if (!object.As<Object>()->SetIntegrityLevel(context, IntegrityLevel::kFrozen).FromMaybe(false) || !frozen.As<Object>()->SetIntegrityLevel(context, IntegrityLevel::kFrozen).FromMaybe(false) ||
+        !stuck.As<Object>()->DefineProperty(context, String::NewFromUtf8Literal(isolate, "length"), length).FromMaybe(false)) return false;
+    Object::New(isolate, above, nullptr, nullptr, 0);
+    right = right && !mapFactsOf(object).isForClones() && !property(object, 2).isFree() && !property(object, 2).isWritable() && !mapFactsOf(above).isForClones() && elementsKindOf(taggedAddress(frozen)) > kHoleyDoubles &&
+            !property(stuck, 0).isWritable();
+    record->clone_facts = right ? Answer::kRead : Answer::kElsewhere;
+    // Elsewhere, a value is cloned through bytes, which is right too.
+#if CRANE_FOR_TESTS
+    if (!right) {
+        fprintf(stderr, "v8_wrapper: what a clone asks of a map is not where MapFacts and PropertyFacts read it\n");
+        abort();
+    }
+#endif
+    return right;
+}
+
+/// The clone of `value` that structuredClone gives in the current context, where it is
+/// plain data ("PLAIN DATA, CLONED WHERE IT IS"): OWNED. Null for any other value, with
+/// nothing done that anybody can tell and nothing thrown.
+Global<Value>* v8_Value_ClonePlainData(Isolate* isolate, const Global<Value>* value, const PlatformClone* platform) {
+    HandleScope scope(isolate);
+    IsolateData* record = isolateData(isolate);
+    Local<Context> context = isolate->GetCurrentContext();
+    if (!record || context.IsEmpty() || !readsMapFacts(isolate, context, record)) return nullptr;
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    TryCatch try_catch(isolate);
+    if (!readsCloneFacts(isolate, context, record)) return nullptr;
+    PlainClone clone(isolate, context, record, platform);
+    Local<Value> made;
+    if (!clone.of(value->Get(isolate)).ToLocal(&made)) return nullptr;
+#if CRANE_FOR_TESTS
+    record->plain_clones++;
+#endif
+    return trackHandle(new Global<Value>(isolate, made));
+}
+
+/// The clones this isolate made so (IsolateData.plain_clones).
+uint64_t v8_Debug_PlainClones(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->plain_clones : 0;
 }
 
 /// The objects and arrays this isolate read so (IsolateData.plain_pairs_read).
