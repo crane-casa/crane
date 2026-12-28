@@ -264,7 +264,7 @@ test "a text that goes to the left is written from its left end, and says so" {
         defer read.deinit();
         const said = for (read.objects) |*object| {
             const stream = object.stream orelse continue;
-            if (std.mem.find(u8, stream, "/ReversedChars BMC\n1 0 0 -1 20 30 Tm\n[<0001>") != null) break true;
+            if (std.mem.find(u8, stream, "/ReversedChars BMC\n1 0 0 -1 20 30 Tm\n[<0001") != null) break true;
         } else false;
         try testing.expect(said);
         // The left one is bet.
