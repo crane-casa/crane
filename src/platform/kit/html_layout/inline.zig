@@ -1854,7 +1854,7 @@ const Breaker = struct {
                             break;
                         },
                         .space => {
-                            if (p.tab) p.width = self.tabs.widthAt(x);
+                            if (p.tab) p.width = tabsIn(self.ctx.tree, self.index, p.box, self.tabs).widthAt(x);
                             if (p.collapsible and !has_content) {
                                 p.skipped = true;
                                 p.x = x;
@@ -1922,7 +1922,7 @@ const Breaker = struct {
                             floats_wait = true;
                         },
                         .word, .atomic => {
-                            if (p.tab) p.width = self.tabs.widthAt(x);
+                            if (p.tab) p.width = tabsIn(self.ctx.tree, self.index, p.box, self.tabs).widthAt(x);
                             // CSS 2 9.5: "If a shortened line box is too small
                             // to contain any content, then the line box is
                             // shifted downward (and its width recomputed) until
@@ -2467,6 +2467,15 @@ const Breaker = struct {
         return .{ extent, true };
     }
 };
+
+/// Where the tabs stand of text `index` in block container `container`, whose own are `own`: how many spaces lie between two is of the element that the text is in, and how wide one is of the block
+/// (CSS Text 3 4.2: "the advance width of the space character (U+0020) of the nearest block container ancestor").
+noinline fn tabsIn(tree: *const Tree, container: Index, index: Index, own: text_metrics.Tabs) text_metrics.Tabs {
+    const there = tree.get(index).style;
+    const around = tree.get(container).style;
+    if (there.tab_size == around.tab_size and there.tab_in_px == around.tab_in_px) return own;
+    return .{ .each = if (there.tab_in_px) there.tab_size else there.tab_size * Font.of(around).width(" "), .least = own.least };
+}
 
 /// Whether a line with `p` on it is one that is seen (CSS 2 9.4.2).
 fn shows(tree: *const Tree, p: *const Piece) bool {
@@ -3049,7 +3058,7 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
             },
             .space => {
                 if (p.collapsible and at_line_start) continue;
-                const width = if (p.tab) tabs.widthAt(line + indent) else p.width;
+                const width = if (p.tab) tabsIn(collector.ctx.tree, index, p.box, tabs).widthAt(line + indent) else p.width;
                 line += indent + width;
                 run += indent;
                 indent = 0;
@@ -3069,7 +3078,7 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
             .word, .atomic, .open, .close => {
                 // (An inline box with nothing in it is on the line too: Safari alone
                 // has one with no edges before the indent. GitHub #1157.)
-                const width = if (p.tab) tabs.widthAt(line + indent) else if (p.kind == .open or p.kind == .close) p.width + p.hyphen else p.width;
+                const width = if (p.tab) tabsIn(collector.ctx.tree, index, p.box, tabs).widthAt(line + indent) else if (p.kind == .open or p.kind == .close) p.width + p.hyphen else p.width;
                 line += indent + width;
                 run += indent;
                 indent = 0;
