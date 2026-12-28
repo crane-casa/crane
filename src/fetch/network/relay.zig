@@ -493,7 +493,7 @@ pub const NetworkRelay = struct {
             its.preflight = try Relayed.preflighted(self.allocator, self.context, request.url, asked_);
             if (!asked_.goes_out and !try http_fetch.corsPreflightNeeded(self.allocator, its.preflight.?)) {
                 // One has said so, to this page's process or another one.
-                self.sayStored(id, &.{ .status = 204 }, null, "");
+                self.sayStored(id, &.{ .status = 204 }, null, "", true);
                 return false;
             }
         }
@@ -709,11 +709,7 @@ pub const NetworkRelay = struct {
                 if (rest) |one| place.* = .{ .answer = one } else _ = self.transfers.swapRemove(id);
             } else if (rest) |one| try self.transfers.put(self.allocator, id, .{ .answer = one });
             if (rest != null) is_mine = false;
-            self.sayStored(id, &head, checked, if (body.len <= messages.piece_len) body else null);
-            if (body.len > messages.piece_len) {
-                self.sayBody(id, first, 0);
-                if (rest == null) self.sayEnd(id, {}, .{ .encoded = body.len });
-            }
+            self.sayStored(id, &head, checked, first, rest == null);
         }
         if (old) |was| if (was == .exchange) was.exchange.release();
     }
@@ -726,8 +722,9 @@ pub const NetworkRelay = struct {
     };
 
     /// The head of `id` is one that was stored: with no network at all, or (`checked`) with
-    /// what the server's answer to the question took. `body`: all of it, and that is the end.
-    fn sayStored(self: *NetworkRelay, id: messages.Id, stored: *const Stored, checked: ?*const NetworkResponse, body: ?[]const u8) void {
+    /// what the server's answer to the question took. `body` is its beginning, or all of it
+    /// (`is_all`).
+    fn sayStored(self: *NetworkRelay, id: messages.Id, stored: *const Stored, checked: ?*const NetworkResponse, body: []const u8, is_all: bool) void {
         const nothing: NetworkResponse = .{
             .allocator = self.allocator,
             .status = 0,
@@ -746,7 +743,9 @@ pub const NetworkRelay = struct {
         head.encoded_body_size = null;
         head.cache_state = if (checked != null) .validated else .local;
         head.held_store = 0;
-        self.say(if (body) |bytes| .{ .whole = .{ .head = head, .bytes = bytes, .end = endOf(id, {}, .{ .encoded = bytes.len }) } } else .{ .head = .{ .id = id, .head = head } });
+        var saying: Saying = .{ .relay = self, .news = .{ .id = id, .head = head }, .is_stored = true };
+        saying.body(body);
+        saying.done(if (is_all) endOf({}, .{}) else null);
     }
 
     /// The page has read `bytes` more of the body of `id`. A transfer's: that is a reference
@@ -764,11 +763,12 @@ pub const NetworkRelay = struct {
                 if (its.under_way > max_under_way / 2) return null;
                 const all = its.body();
                 const piece = all[its.at..][0..@min(all.len - its.at, max_under_way - its.under_way)];
-                self.sayBody(id, piece, its.at);
+                var saying: Saying = .{ .relay = self, .news = .{ .id = id, .encoded = its.at }, .is_stored = true };
+                saying.body(piece);
                 its.at += piece.len;
                 its.under_way += piece.len;
+                saying.done(if (its.at == all.len) endOf({}, .{}) else null);
                 if (its.at < all.len) return null;
-                self.sayEnd(id, {}, .{ .encoded = all.len });
                 _ = self.transfers.swapRemove(id);
                 its.destroy(self.allocator);
                 return null;
@@ -918,19 +918,21 @@ pub const NetworkRelay = struct {
         if (ex.under_way >= scheduler.max_buffered) ex.reader_paused = true;
         unlock(&ex.mutex);
 
-        if (head) |response| {
-            var its = response;
-            defer its.deinit();
+        var saying: Saying = .{ .relay = self, .news = .{ .id = ex.id, .encoded = encoded } };
+        // What `saying` has of it is its.
+        var its = head;
+        defer if (its) |*response| response.deinit();
+        if (its) |*response| {
             relayed.has_head = true;
-            const is_untold = self.tellAnswer(ex.id, relayed.watched, &its, is_wanted);
+            const is_untold = self.tellAnswer(ex.id, relayed.watched, response, is_wanted);
             // Before the page hears of it: its script may ask for them at once.
-            const headers = self.keepCookies(ex, &its);
+            const headers = self.keepCookies(ex, response);
             self.clearSiteData(ex, headers);
-            relayed.passwords.answered(self.context, its.status);
+            relayed.passwords.answered(self.context, response.status);
             // CORS-preflight fetch 7: what it allows is remembered. (The page's process looks
             // whether it allows what that asks for, and says when its request has failed.)
-            if (relayed.preflight) |request| _ = http_fetch.corsPreflightFetchFinish(self.allocator, request, &its) catch {};
-            const stored: ?*StoredResponse = if (relayed.cached) |cached| cached.answered(&its, headers) catch blk: {
+            if (relayed.preflight) |request| _ = http_fetch.corsPreflightFetchFinish(self.allocator, request, response) catch {};
+            const stored: ?*StoredResponse = if (relayed.cached) |cached| cached.answered(response, headers) catch blk: {
                 lock(&ex.mutex);
                 ex.cancelled = true;
                 unlock(&ex.mutex);
@@ -940,32 +942,19 @@ pub const NetworkRelay = struct {
             if (stored) |one| {
                 // Nothing more is said of this transfer, whose response has no body.
                 relayed.is_answered = true;
-                if (!is_wanted) one.release() else self.answer(ex.id, one, &its, ex) catch |err| switch (err) {
+                if (!is_wanted) one.release() else self.answer(ex.id, one, response, ex) catch |err| switch (err) {
                     error.Gone => {},
                     else => if (self.takeOut(ex.id, ex)) self.sayEnd(ex.id, NetworkError.OutOfMemory, .{}),
                 };
                 is_wanted = false;
             }
             if (is_wanted) {
-                var said: messages.Head = .of(&its);
+                var said: messages.Head = .of(response);
                 said.headers = headers;
-                if (its.status == 407) said.asked_by_proxy = self.numberOf(relayed);
+                if (response.status == 407) said.asked_by_proxy = self.numberOf(relayed);
                 said.held_store = self.holdStore(ex);
                 if (is_untold) said.untold = ex.id;
-                if (smallBody(ex, ended)) |body| {
-                    const last = ended.?;
-                    // Before the page hears of it: what it asks for next may be this.
-                    if (relayed.cached) |cached| {
-                        cached.data(body);
-                        cached.ended(true);
-                    }
-                    self.say(.{ .whole = .{ .head = said, .bytes = body, .end = endOf(ex.id, {}, .{ .encoded = encoded, .at_ns = last.at_ns, .requests_sent = last.requests_sent, .by_proxy = relayed.isThroughProxy() }) } });
-                    ex.taken_head = ex.taken.items.len;
-                    ex.recycle();
-                    _ = self.takeOut(ex.id, ex);
-                    return;
-                }
-                self.say(.{ .head = .{ .id = ex.id, .head = said } });
+                saying.news.head = said;
             }
             // Nobody reads the answer to what a page left behind.
             if (self.is_over.load(.acquire)) {
@@ -974,31 +963,19 @@ pub const NetworkRelay = struct {
                 unlock(&ex.mutex);
             }
         }
-        for (ex.taken.items) |*buffer| {
-            if (relayed.cached) |cached| cached.data(buffer.items);
-            var rest: []const u8 = buffer.items;
-            while (is_wanted and rest.len != 0) {
-                const piece = rest[0..@min(rest.len, messages.piece_len)];
-                rest = rest[piece.len..];
-                self.say(.{ .data = .{ .id = ex.id, .bytes = piece, .encoded = encoded } });
-            }
-        }
-        ex.taken_head = ex.taken.items.len;
-        ex.recycle();
-        const last = ended orelse return;
         // Before the page hears of the end: what it asks for next may be this.
-        if (relayed.cached) |cached| cached.ended(if (last.result.stream) |_| true else |_| false);
-        if (is_wanted) last.result.stream catch |err| if (self.goesAgain(ex, err, last.requests_sent)) return;
-        if (self.takeOut(ex.id, ex)) self.sayEnd(ex.id, last.result.stream, .{ .encoded = encoded, .at_ns = last.at_ns, .requests_sent = last.requests_sent, .by_proxy = relayed.isThroughProxy() });
-    }
-
-    /// The body of `ex`, if all of a small answer is there (`FromBrowser.whole`).
-    fn smallBody(ex: *const Exchange, ended: ?Exchange.End) ?[]const u8 {
-        const last = ended orelse return null;
-        if (last.result.stream) |_| {} else |_| return null;
-        if (ex.taken.items.len > 1) return null;
-        const body: []const u8 = if (ex.taken.items.len == 0) "" else ex.taken.items[0].items;
-        return if (body.len <= messages.piece_len) body else null;
+        if (relayed.cached) |cached| {
+            for (ex.taken.items) |*buffer| cached.data(buffer.items);
+            if (ended) |last| cached.ended(if (last.result.stream) |_| true else |_| false);
+        }
+        defer {
+            ex.taken_head = ex.taken.items.len;
+            ex.recycle();
+        }
+        if (is_wanted) if (ended) |last| last.result.stream catch |err| if (self.goesAgain(ex, err, last.requests_sent)) return;
+        const last = if (ended != null and self.takeOut(ex.id, ex)) ended else null;
+        if (is_wanted) for (ex.taken.items) |*buffer| saying.body(buffer.items);
+        saying.done(if (last) |of| endOf(of.result.stream, .{ .at_ns = of.at_ns, .requests_sent = of.requests_sent, .by_proxy = relayed.isThroughProxy() }) else null);
     }
 
     const out_of_memory: Exchange.End = .{ .result = .{ .stream = NetworkError.OutOfMemory }, .at_ns = 0 };
@@ -1068,27 +1045,45 @@ pub const NetworkRelay = struct {
         _ = self.channel.tell(.network, FromBrowser, said);
     }
 
-    /// A piece of a stored body, of which `before` has been said.
-    fn sayBody(self: *NetworkRelay, id: messages.Id, bytes: []const u8, before: usize) void {
-        var at: usize = 0;
-        while (at < bytes.len) {
-            const piece = bytes[at..@min(bytes.len, at + messages.piece_len)];
-            at += piece.len;
-            self.say(.{ .data = .{ .id = id, .bytes = piece, .encoded = before + at } });
-        }
-    }
+    /// The news of one transfer (`FromBrowser.News`), in as few messages as its body takes.
+    const Saying = struct {
+        relay: *NetworkRelay,
+        /// What the next message has.
+        news: FromBrowser.News,
+        /// The body's bytes are what is said of how many have arrived.
+        is_stored: bool = false,
 
-    const Told = struct { encoded: u64 = 0, at_ns: u64 = 0, requests_sent: u32 = 0, by_proxy: bool = false };
+        fn body(self: *Saying, bytes: []const u8) void {
+            var rest = bytes;
+            while (rest.len != 0) {
+                if (self.news.bytes.len != 0) self.go();
+                self.news.bytes = rest[0..@min(rest.len, messages.piece_len)];
+                rest = rest[self.news.bytes.len..];
+                if (self.is_stored) self.news.encoded += self.news.bytes.len;
+            }
+        }
+
+        fn done(self: *Saying, last: ?FromBrowser.End) void {
+            self.news.end = last;
+            if (last != null or self.news.head != null or self.news.bytes.len != 0) self.go();
+        }
+
+        fn go(self: *Saying) void {
+            self.relay.say(.{ .news = self.news });
+            self.news.head = null;
+            self.news.bytes = "";
+        }
+    };
+
+    const Told = struct { at_ns: u64 = 0, requests_sent: u32 = 0, by_proxy: bool = false };
 
     fn sayEnd(self: *NetworkRelay, id: messages.Id, result: NetworkError!void, told: Told) void {
-        self.say(.{ .end = endOf(id, result, told) });
+        self.say(.{ .news = .{ .id = id, .end = endOf(result, told) } });
     }
 
-    fn endOf(id: messages.Id, result: NetworkError!void, told: Told) FromBrowser.End {
+    fn endOf(result: NetworkError!void, told: Told) FromBrowser.End {
         return .{
-            .id = id,
             .result = result,
-            .encoded = told.encoded,
             .at_ns = if (told.at_ns != 0) told.at_ns else platform.monotonicNow().ns,
             .requests_sent = told.requests_sent,
             .by_proxy = told.by_proxy,

@@ -271,51 +271,29 @@ pub const NetworkChannel = struct {
         defer _ = self.arena.reset(.{ .retain_with_limit = kept_arena });
         const all = try ipc.wire.decode(message.bytes, self.arena.allocator(), FromBrowser);
         switch (all) {
-            .head => |said| {
+            .news => |*said| {
                 const ex = self.find(said.id) orelse return;
                 defer ex.release();
-                const response = said.head.toResponse(ex.allocator) catch return self.giveUp(ex);
+                const is_over = said.end != null and self.take(said.id);
+                defer if (is_over) ex.release();
+                var response: ?NetworkResponse = null;
+                if (said.head) |*head| response = head.toResponse(ex.allocator) catch return self.noMemory(ex, is_over);
                 lock(&ex.mutex);
-                const is_wanted = !ex.cancelled;
-                if (is_wanted) ex.head = response;
-                unlock(&ex.mutex);
-                if (!is_wanted) {
-                    var dropped = response;
-                    dropped.deinit();
-                } else if (ex.streamed) ex.port.post(ex);
-            },
-            .data => |said| {
-                const ex = self.find(said.id) orelse return;
-                defer ex.release();
-                lock(&ex.mutex);
-                const kept = ex.cancelled or keep(ex, said.bytes);
+                const is_kept = ex.cancelled or keep(ex, said.bytes);
+                if (is_kept and !ex.cancelled) if (response) |its| {
+                    ex.head = its;
+                    response = null;
+                };
                 ex.encoded = said.encoded;
+                // (Under one lock: the agent finds the end with what came with it.)
+                if (is_kept and is_over) setEnd(ex, said.end.?.result, .{ .at_ns = said.end.?.at_ns, .requests_sent = said.end.?.requests_sent, .by_proxy = said.end.?.by_proxy });
                 unlock(&ex.mutex);
-                if (!kept) return self.giveUp(ex);
+                if (response) |*its| its.deinit();
+                if (!is_kept) return self.noMemory(ex, is_over);
+                if (ex.streamed or is_over) return ex.port.post(ex);
                 // A whole answer is read as it comes: it has no bound in one process
                 // either.
-                if (ex.streamed) ex.port.post(ex) else self.taken(ex, said.bytes.len);
-            },
-            .end => |*said| {
-                const ex = self.find(said.id) orelse return;
-                defer ex.release();
-                self.finish(ex, said);
-            },
-            .whole => |*said| {
-                const ex = self.find(said.end.id) orelse return;
-                defer ex.release();
-                const response = said.head.toResponse(ex.allocator) catch return self.giveUp(ex);
-                lock(&ex.mutex);
-                const is_wanted = !ex.cancelled;
-                const kept = is_wanted and keep(ex, said.bytes);
-                if (kept) ex.head = response;
-                unlock(&ex.mutex);
-                if (!kept) {
-                    var dropped = response;
-                    dropped.deinit();
-                    if (is_wanted) return self.giveUp(ex);
-                }
-                self.finish(ex, &said.end);
+                self.taken(ex, said.bytes.len);
             },
             .socket => |*news| {
                 const socket = self.findSocket(news.id()) orelse return;
@@ -327,16 +305,6 @@ pub const NetworkChannel = struct {
                 };
             },
         }
-    }
-
-    /// The last word of `ex` has come.
-    fn finish(self: *NetworkChannel, ex: *Exchange, said: *const FromBrowser.End) void {
-        if (!self.take(said.id)) return;
-        defer ex.release();
-        lock(&ex.mutex);
-        ex.encoded = said.encoded;
-        unlock(&ex.mutex);
-        settle(ex, said.result, .{ .at_ns = said.at_ns, .requests_sent = said.requests_sent, .by_proxy = said.by_proxy });
     }
 
     /// The browser's process has gone.
@@ -365,7 +333,12 @@ pub const NetworkChannel = struct {
         transfers.deinit(self.allocator);
     }
 
-    /// There is no memory for what came.
+    /// There is no memory for what came of `ex`; `is_over`: with its end, and it is nobody's any
+    /// more.
+    fn noMemory(self: *NetworkChannel, ex: *Exchange, is_over: bool) void {
+        if (is_over) settle(ex, NetworkError.OutOfMemory, .{}) else self.giveUp(ex);
+    }
+
     fn giveUp(self: *NetworkChannel, ex: *Exchange) void {
         if (!self.take(ex.id)) return;
         _ = self.tell(.{ .cancel = ex.id });
@@ -405,14 +378,19 @@ pub const NetworkChannel = struct {
     /// `ex` is over, for its agent to hear.
     fn settle(ex: *Exchange, result: NetworkError!void, told: Told) void {
         lock(&ex.mutex);
+        setEnd(ex, result, told);
+        unlock(&ex.mutex);
+        ex.port.post(ex);
+    }
+
+    /// Under `ex.mutex`.
+    fn setEnd(ex: *Exchange, result: NetworkError!void, told: Told) void {
         if (!ex.cancelled) ex.end = .{
             .result = if (ex.streamed) .{ .stream = result } else .{ .complete = if (result) |_| whole(ex) else |err| err },
             .at_ns = if (told.at_ns != 0) told.at_ns else platform.monotonicNow().ns,
             .requests_sent = told.requests_sent,
             .by_proxy = told.by_proxy,
         };
-        unlock(&ex.mutex);
-        ex.port.post(ex);
     }
 
     /// Under `ex.mutex`: the head with all of the body.

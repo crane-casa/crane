@@ -80,24 +80,27 @@ pub const FromPage = union(enum) {
 };
 
 pub const FromBrowser = union(enum) {
-    head: struct { id: Id, head: Head },
-    data: struct {
-        id: Id,
-        bytes: []const u8,
-        /// How many bytes of the body have arrived so far, before their content
-        /// codings were undone (HTTP-network fetch 18.1.1.1.8).
-        encoded: u64,
-    },
-    end: End,
-    /// Head, body and end at once: a small answer that was all there. One message wakes the
-    /// page's process once.
-    whole: struct { head: Head, bytes: []const u8, end: End },
+    news: News,
     socket: Socket.News,
 
-    pub const End = struct {
+    /// What there is of an answer that the page was not told of yet, all of it at once: its
+    /// agent hears in one turn what came together, as it does in one process, and one message
+    /// wakes its process once.
+    pub const News = struct {
         id: Id,
+        /// Once, with the first.
+        head: ?Head = null,
+        /// More of the body, `piece_len` at most: one that is longer takes more messages.
+        bytes: []const u8 = "",
+        /// How many bytes of the body have arrived so far, before their content
+        /// codings were undone (HTTP-network fetch 18.1.1.1.8).
+        encoded: u64 = 0,
+        /// With the last.
+        end: ?End = null,
+    };
+
+    pub const End = struct {
         result: NetworkError!void,
-        encoded: u64,
         /// The monotonic clock, which all processes of a machine share.
         at_ns: u64,
         requests_sent: u32,
