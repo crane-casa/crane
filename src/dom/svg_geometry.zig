@@ -603,12 +603,24 @@ pub const Drawing = struct {
         return beginWith(allocator, of(allocator, svg, place, host));
     }
 
-    /// `begin` where no layout places `svg`, in no document or not displayed: as large as its `width` and `height` say, if they need no box.
+    /// `begin` where no layout places `svg`, in no document or not displayed, or where nobody has it at hand: as large as its `width` and `height` say, if they need no box.
+    ///
+    /// One that says neither and is displayed is 300 by 150, as an image that nobody says a size of (CSS Images 3 5.3): a `mask` in it whose parts are "100%" wide has them so (Chrome 160 and Firefox 162).
     pub fn beginAlone(allocator: Allocator, svg: *NodeBase, host: *const Host) Error!?*Drawing {
         const self = (try beginWith(allocator, of(allocator, svg, .{}, host))) orelse return null;
         errdefer self.end();
-        if (self.kindOf(svg) == .svg) for ([_]*f64{ &self.place.width, &self.place.height }, [_][]const u8{ "width", "height" }) |side, name| {
-            side.* = (try self.attribute(svg, name, .{ .length = 0 })) orelse 0;
+        if (self.kindOf(svg) == .svg) for ([_]*f64{ &self.place.width, &self.place.height }, [_][]const u8{ "width", "height" }, [_]css.properties.Longhand{ .width, .height }, [_]f64{ 300, 150 }) |side, name, longhand, natural| {
+            side.* = (try self.attribute(svg, name, .{ .length = 0 })) orelse said: {
+                const held = (try self.styleOf(svg)) orelse break :said 0;
+                defer held.release();
+                if (held.style.display().box == .none) break :said 0;
+                const value = held.style.get(longhand);
+                break :said switch (value) {
+                    .length => |length| if (length.unit == .px) length.value else 0,
+                    .keyword => |keyword| if (keyword == .auto) natural else 0,
+                    else => 0,
+                };
+            };
         };
         return self;
     }
@@ -1513,7 +1525,8 @@ pub const Drawing = struct {
     fn ownBox(style: *const ComputedStyle) ?Parts {
         return switch (style.keyword(.transform_box)) {
             .fill_box, .content_box => .{},
-            .stroke_box, .border_box => .{ .stroke = true },
+            // (A stroke that does not scale is as wide as the transform makes it, which turns around the box: it counts for none. https://github.com/w3c/csswg-drafts/issues/9640)
+            .stroke_box, .border_box => .{ .stroke = style.keyword(.vector_effect) != .non_scaling_stroke },
             else => null,
         };
     }
