@@ -1424,8 +1424,8 @@ fn endsLines(style: *const ComputedStyle) bool {
     return display.box == .normal and display.outer == .inline_ and display.inner != .flow and display.inner != .ruby;
 }
 
-/// Whether the language of `element` has the underline of a column at its right where nothing says a side: "In East Asian vertical typographic modes [it] is usually on the right" (CSS Text
-/// Decoration 4 2.6), and which languages those are is the browser's to say. Japanese and Korean in Chrome 160, Firefox 162 and Safari 27.3: Chinese has it at the left.
+/// Whether the language of `element` has the underline of a column at its right where nothing says a side: "The user agent may use any algorithm" there, and the text's own example has it so for
+/// Japanese and Korean, and at the left for Chinese (CSS Text Decoration 4 2.7). So have it Chrome 160, Firefox 162 and Safari 27.3 for Japanese (WPT text-underline-position-vertical-ja.html).
 fn isUnderlinedAtTheRight(element: *Instance) bool {
     const node = bridge.getNodeBase(element) orelse return false;
     const tag = std.mem.sliceTo(@import("selector_matching.zig").languageOf(node), '-');
