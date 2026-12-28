@@ -88,12 +88,14 @@ pub const LinkRequest = struct {
     handle_accounting: bool = false,
     /// Compile in the engine's counts of live object and context handles: for
     /// the test executables, whose runner compares them before and after
-    /// every test, and the bug-finding WPT runner, whose handle gate does for
-    /// every file. Never a product, which reads none of them.
+    /// every test (and the other programs of a Debug build, which share their
+    /// compile: `of_debug_programs`), and the bug-finding WPT runner, whose
+    /// handle gate does for every file. Never a product, which reads none of
+    /// them.
     live_handle_counts: bool = false,
     /// The artifact is one of many that link the engine in this one
-    /// configuration (the test executables), so what the adapter compiles of
-    /// its own is the same for every one of them: compiled once and shared
+    /// configuration (the programs of a Debug build), so what the adapter compiles
+    /// of its own is the same for every one of them: compiled once and shared
     /// rather than into each (GitHub #445: Zig keeps a C source of an
     /// artifact's root module apart for that artifact, and a cold `zig build
     /// test` compiled V8's wrapper 26 times from byte-identical command lines).
@@ -124,6 +126,17 @@ pub const LinkRequest = struct {
     /// the module; the engine's archives and system libraries go on it as
     /// always.
     code: ?*std.ArrayList(std.Build.LazyPath) = null,
+
+    /// How every program of a Debug build asks: the tests, the one that writes the engine's
+    /// startup data, the browser itself and the checks that link nothing. What the adapter
+    /// compiles of its own is then compiled once for all of them: V8's wrapper, one file of C++,
+    /// is 60 billion instructions (GitHub #1453). `zig build check-c-files` holds them to it.
+    pub const of_debug_programs: LinkRequest = .{ .one_of_many = true, .live_handle_counts = true };
+
+    /// How a program of mode `optimize` asks that is neither a test nor what ships.
+    pub fn ofProgram(optimize: std.builtin.OptimizeMode) LinkRequest {
+        return if (optimize == .debug) .of_debug_programs else .{};
+    }
 };
 
 /// A build whose C sanitizer the adapter's own tests check
@@ -279,7 +292,7 @@ pub const StartupRequest = struct {
     /// (`ProductStartup.none`) - exactly one of the two.
     products: ProductStartup,
     /// Where the adapter lists every file of its startup data a program
-    /// reads when it starts - the tests' copy and the installed one. The
+    /// reads when it starts - the tests' copy first, and the installed one. The
     /// root build declares each an input of every Run step that runs an
     /// executable the engine was linked into, so a step whose executable
     /// did not change still runs again when the startup data did, instead
@@ -293,8 +306,8 @@ pub const StartupRequest = struct {
 /// product of the build: the CLI, the console, the WPT runners, gc_bench,
 /// libcrane.a and the Zig package. Its root, engine-neutral, reads two facts
 /// and, when there is one, the file the adapter embeds; a test build's graph
-/// imports the tests' copy under the same name instead, by path
-/// (`Startup.test_import`).
+/// imports another module under the same name, which says where the tests' copy
+/// is (`Engine.startupOfTests`).
 ///
 /// A program carries what it starts from, as V8's own embedded blob is
 /// compiled into d8 (src/snapshot/mksnapshot.cc WriteSnapshotFileData:
@@ -589,6 +602,52 @@ pub const Engine = struct {
         if (engine.facts.startup == null) return null;
         return b.addOptions();
     }
+
+    /// What the test graph's browser module imports as "startup_data" (browser
+    /// process.zig): the file whose path `options` gets (`startupTestOptions`),
+    /// by a name that the link finds in an object of its own
+    /// (src/runtime/engine_startup_of_tests.zig says why). `target`: the test
+    /// programs'.
+    pub fn startupOfTests(b: *std.Build, options: *std.Build.Step.Options, target: std.Build.ResolvedTarget) StartupOfTests {
+        const files = b.addWriteFiles();
+        const said = b.createModule(.{
+            .root_source_file = files.add("startup_data_path.zig", b.fmt(
+                \\const bytes = {d};
+                \\const path = @import("startup").path;
+                \\
+                \\export const {s}: [bytes]u8 = said: {{
+                \\    if (path.len > bytes) @compileError("the path of the engine's startup data is too long (src/runtime/engine_startup_of_tests.zig, path_bytes): " ++ path);
+                \\    var text: [bytes]u8 = @splat('/');
+                \\    @memcpy(text[bytes - path.len ..], path);
+                \\    break :said text;
+                \\}};
+                \\
+            , .{ StartupOfTests.path_bytes, StartupOfTests.name })),
+            .target = target,
+            .strip = true,
+            // Zig's own back end puts constants with addresses beside it that nobody reads, and a thread-checked program on Linux, which is loaded anywhere, is linked with none that
+            // is made for one place.
+            .pic = true,
+        });
+        said.addImport("startup", options.createModule());
+        // Rooted at a copy, as the products' is (`ProductStartup.create`).
+        const module = b.createModule(.{ .root_source_file = files.addCopyFile(b.path("src/runtime/engine_startup_of_tests.zig"), "engine_startup_of_tests.zig") });
+        const object = b.addObject(.{ .name = "startup_data_path", .root_module = said });
+        module.addObject(object);
+        return .{ .module = module, .object = object };
+    }
+
+    /// `startupOfTests`: the module, and the object that is linked with it.
+    pub const StartupOfTests = struct {
+        module: *std.Build.Module,
+        /// The path of the startup data, under `name`; null where the engine has none.
+        object: ?*std.Build.Step.Compile = null,
+
+        /// As src/runtime/engine_startup_of_tests.zig declares it.
+        pub const name = "crane_startup_data_of_tests";
+        /// And how long it is there: a shorter path has "/" in front.
+        pub const path_bytes = @import("engine_startup_of_tests.zig").path_bytes;
+    };
 
     /// The startup data built into every product (`ProductStartup`), made
     /// for `addStartupData` to fill: an engine with no startup data says so

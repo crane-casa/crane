@@ -15,12 +15,12 @@ pub const words = [_][]const u8{ "jpeg", "webp", "dav1d", "nasm", "expat", "nano
 /// assembler: its vector code is Zig (jpeg_kernels.zig, through
 /// jpeg_vectors.c), on every target, iOS too. What the processor has is asked
 /// for each picture, and no global keeps it.
-pub fn buildImageCodecs(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, sanitize_c: ?std.zig.SanitizeC, prepare: ?kit_build.PrepareC) ?*std.Build.Step.Compile {
+pub fn buildImageCodecs(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, sanitize_c: ?std.zig.SanitizeC, units: *std.Build.Step.Run, prepare: ?kit_build.PrepareC) ?*std.Build.Step.Compile {
     const jpeg = b.lazyDependency("jpeg", .{}) orelse return null;
     const nanosvg = b.lazyDependency("nanosvg", .{}) orelse return null;
     const expat = b.lazyDependency("expat", .{}) orelse return null;
-    const webp = buildWebp(b, target, optimize, sanitize_c, prepare) orelse return null;
-    const av1 = av1_build.build(b, target, optimize, sanitize_c, prepare) orelse return null;
+    const webp = buildWebp(b, target, optimize, sanitize_c, units, prepare) orelse return null;
+    const av1 = av1_build.build(b, target, optimize, sanitize_c, units, prepare) orelse return null;
     const headers = b.addWriteFiles();
     _ = headers.add("jconfig.h",
         \\#define JPEG_LIB_VERSION 62
@@ -250,7 +250,7 @@ const jpeg_sources = [_][]const u8{
 /// nobody asks for left out. Its memory is the decode's (codec_memory.h). Its
 /// asserts are for whoever changes it, so an optimized build has none, as every
 /// release of it; the checks for undefined behaviour stand in every mode.
-fn buildWebp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, sanitize_c: ?std.zig.SanitizeC, prepare: ?kit_build.PrepareC) ?*std.Build.Step.Compile {
+fn buildWebp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, sanitize_c: ?std.zig.SanitizeC, units: *std.Build.Step.Run, prepare: ?kit_build.PrepareC) ?*std.Build.Step.Compile {
     const upstream = b.lazyDependency("webp", .{}) orelse return null;
     const x86 = target.result.cpu.arch == .x86_64;
     const Part = struct { name: []const u8, feature: ?std.Target.x86.Feature = null, files: []const []const u8 };
@@ -278,6 +278,7 @@ fn buildWebp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         }) });
         lib.root_module.addIncludePath(upstream.path(""));
         lib.root_module.addCSourceFiles(.{ .root = upstream.path("src"), .files = part.files, .flags = flags.items });
+        kit_build.inUnits(lib, units, &webp_alone);
         if (prepare) |p| p.module(lib.root_module);
         if (whole) |first| first.root_module.linkLibrary(lib) else whole = lib;
     }
@@ -286,6 +287,9 @@ fn buildWebp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     lib.installHeadersDirectory(upstream.path("src/webp"), "webp", .{});
     return lib;
 }
+
+/// Each has functions, or a structure, of the same name as a file before it (kit_build.zig `inUnits`).
+const webp_alone = [_][]const u8{ "demux/demux.c", "dsp/filters_neon.c", "dsp/filters_sse2.c" };
 
 /// Of libwebp's src/dec, src/demux, src/dsp (libwebpdspdecode) and src/utils
 /// Makefile.am, what a decoder is; a file for another processor is empty.

@@ -1,12 +1,13 @@
 //! The getter of `imageData.data` is JavaScript of the binding's own (engines/v8 kept_answers.zig; GitHub #2015), and no client hears of it: not as a script of the
 //! page, not in its coverage, nor in a profile, none steps into it or stops in it, and its function stands nowhere. Chrome, Firefox and Safari have no script of
-//! their own to tell of there.
+//! their own to tell of there. It is the same for a page in the browser's process and for one in its own (GitHub #691), whose inspector says it there.
 
 const std = @import("std");
 const testing = std.testing;
 const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
 const give_up = @import("give_up");
+const page_ways = @import("page_ways.zig");
 const Tab = @import("cmds1_tabs.zig").Tab;
 
 const pages = [_]events.Page{
@@ -26,7 +27,12 @@ fn strangers(list: []const std.json.Value, comptime key: []const u8) !usize {
 }
 
 test "no client hears of the script that reads an ImageData's array" {
-    var fx: events.Fixture = .{};
+    for (page_ways.ways) |way| try noScriptIsTold(way);
+}
+
+fn noScriptIsTold(way: page_ways.Way) !void {
+    errdefer std.debug.print("with its pages in {t}\n", .{way});
+    var fx: events.Fixture = .{ .own_processes = way == .processes };
     try fx.start(.{}, &pages);
     defer fx.stop();
     const tab: Tab = .first(&fx);
@@ -89,7 +95,12 @@ test "no client hears of the script that reads an ImageData's array" {
 }
 
 test "a profile and a function's location name no script of the binding's" {
-    var fx: events.Fixture = .{};
+    for (page_ways.ways) |way| try noScriptIsNamed(way);
+}
+
+fn noScriptIsNamed(way: page_ways.Way) !void {
+    errdefer std.debug.print("with its pages in {t}\n", .{way});
+    var fx: events.Fixture = .{ .own_processes = way == .processes };
     try fx.start(.{}, &pages);
     defer fx.stop();
     const tab: Tab = .first(&fx);

@@ -15,9 +15,9 @@ const N = @import("protocol/root.zig").Network;
 
 const Event = fetch.network.observer.WebSocketEvent;
 
-/// `event` of the socket `request_id`, to each of `sessions`: a page's, or a worker's.
+/// `event` of the socket `request_id`, to each of `sessions`: a page's (fetch_observer.SessionsWith), or a worker's (worker_fetch_observer.Hearing).
 pub fn tell(allocator: Allocator, sessions: anytype, request_id: []const u8, event: Event) void {
-    if (sessions.len == 0) return;
+    if (sessions.isEmpty()) return;
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     tellIn(arena_state.allocator(), sessions, request_id, event) catch {};
@@ -57,7 +57,8 @@ fn tellIn(arena: Allocator, sessions: anytype, request_id: []const u8, event: Ev
 }
 
 fn emit(sessions: anytype, comptime E: type, params: E.Params) void {
-    for (sessions) |session| session.emit(E, params);
+    var each = sessions;
+    while (each.next()) |session| session.emit(E, params);
 }
 
 /// The client masks what it sends, and the server nothing (RFC 6455 5.1).

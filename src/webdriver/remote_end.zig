@@ -22,6 +22,7 @@ const runtime = @import("runtime");
 const dom = @import("dom");
 const interfaces = @import("interfaces");
 const browser_mod = @import("browser");
+const cookiestore = @import("cookiestore");
 const protocol = @import("protocol.zig");
 const node_references = @import("node_references.zig");
 const retrieval = @import("retrieval.zig");
@@ -147,6 +148,11 @@ pub fn succeedWith(completion: Completion, json: []const u8) void {
 pub const RemoteEnd = struct {
     allocator: std.mem.Allocator,
     browser: *Browser,
+    /// The cookies, where `browser` has none itself: it is a page's process's, which may not know
+    /// of all of them (BrowserConfig.away, GitHub #691). BORROWED.
+    cookies: ?*cookiestore.CookieJar = null,
+    /// And the permissions, where a client sets them: a page's process grants itself none.
+    permissions: ?*@import("permissions").BrowserStore = null,
     /// The current top-level browsing context, the current browsing context
     /// and its parent (11): browsing context ids, which are window handles.
     top: ?u64 = null,
@@ -578,14 +584,14 @@ pub const RemoteEnd = struct {
     /// Get Window Handles (11.4): every open top-level browsing context's
     /// window handle - its id - in the Browser's order.
     fn getWindowHandles(self: *RemoteEnd, completion: Completion) void {
-        var ids: [256]u64 = undefined;
-        const count = @min(self.browser.traversableIds(&ids), ids.len);
+        const ids = self.browser.everyTraversableId(self.allocator) catch return failWith(completion, out_of_memory);
+        defer self.allocator.free(ids);
         var out: std.Io.Writer.Allocating = .init(self.allocator);
         defer out.deinit();
         const w = &out.writer;
         const written: anyerror!void = blk: {
             w.writeByte('[') catch |err| break :blk err;
-            for (ids[0..count], 0..) |id, i| {
+            for (ids, 0..) |id, i| {
                 w.print("{s}\"{d}\"", .{ if (i == 0) "" else ",", id }) catch |err| break :blk err;
             }
             w.writeByte(']') catch |err| break :blk err;

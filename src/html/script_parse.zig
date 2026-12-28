@@ -34,7 +34,7 @@ pub const Parse = struct {
     stream: *engine.ScriptStream,
 
     /// Another thread's parse of `text`, all of it, for a script or a module that will run in a realm of `realm`'s agent; `ended` hears of its end. Null: it is
-    /// parsed where it runs, as it is short, the engine has no such parse, or four of them run in the process already.
+    /// parsed where it runs, as it is short, the engine has no such parse, or as many run in the process already as it has threads for.
     pub fn begin(realm: runtime.Context, kind: engine.ScriptStreamKind, text: []const u8, ended: engine.ScriptStreamEnded) ?Parse {
         if (text.len < shortest) return null;
         const agent = realm.agent orelse return null;

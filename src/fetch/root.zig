@@ -57,6 +57,7 @@ pub const corsCheck = cors.corsCheck;
 // Re-export network types
 pub const NetworkBackend = network.NetworkBackend;
 pub const NetworkRequest = network.NetworkRequest;
+pub const Route = network.Route;
 pub const NetworkResponse = network.NetworkResponse;
 pub const NetworkError = network.NetworkError;
 pub const MockBackend = network.MockBackend;

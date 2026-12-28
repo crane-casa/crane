@@ -158,7 +158,7 @@ test "a connect the kernel never completes ends at the request's connect cap, as
     const request: NetworkRequest = .{ .url = url, .method = "GET", .headers = &.{}, .body = null, .connect_timeout_ms = 1_000 };
     var outcome: Outcome = .{};
     const started_at = clock.monotonicMillis();
-    _ = try scheduler.start(testing.allocator, &request, Outcome.record, &outcome);
+    _ = try scheduler.start(testing.allocator, &request, &.{}, Outcome.record, &outcome);
     pumpUntilDone(&scheduler, &outcome, 10_000);
 
     try testing.expectEqual(@as(usize, 1), outcome.calls);
@@ -194,7 +194,7 @@ test "a TLS handshake nobody answers ends at the request's TLS cap, long before 
     };
     var outcome: Outcome = .{};
     const started_at = clock.monotonicMillis();
-    _ = try scheduler.start(testing.allocator, &request, Outcome.record, &outcome);
+    _ = try scheduler.start(testing.allocator, &request, &.{}, Outcome.record, &outcome);
     pumpUntilDone(&scheduler, &outcome, 10_000);
 
     try testing.expectEqual(@as(usize, 1), outcome.calls);

@@ -49,9 +49,9 @@ pub fn afterAction(ctx: *Context, page: *Page, options: Options, action: anytype
     const session = ctx.session;
     var watch: Watch = .{ .page = page, .dialog_action = options.dialog_action };
     defer watch.opened.deinit(session.allocator);
-    const previous = session.watch;
-    session.watch = &watch;
-    defer session.watch = previous;
+    const previous = page.watch;
+    page.watch = &watch;
+    defer page.watch = previous;
     const initial_url = try ctx.arena.dupe(u8, page.url);
 
     try action.run(ctx);

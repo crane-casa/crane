@@ -762,7 +762,8 @@ pub const AsyncFetch = struct {
         self.transfer = self.fetches.scheduler.startStreaming(
             self.allocator,
             request,
-            .{ .context = self, .head = networkHead, .data = networkData, .end = networkEnd, .encoded = networkEncoded, .ended = networkEnded },
+            &self.job.network_route,
+            .{ .context = self, .head = networkHead, .data = networkData, .lent = networkLent, .end = networkEnd, .encoded = networkEncoded, .ended = networkEnded },
         ) catch |err| {
             self.awaiting_head = false;
             return err;
@@ -836,7 +837,7 @@ pub const AsyncFetch = struct {
         if (answer != .provide) {
             self.job.observeResponseHead(&self.held_head.?);
             if (self.holdResponse(.{ .response = &self.held_head.? })) return;
-        }
+        } else self.job.tellAnswer(&self.held_head.?, false);
         const head = self.held_head.?;
         const pipe = self.held_pipe.?;
         self.held_head = null;
@@ -1094,6 +1095,15 @@ pub const AsyncFetch = struct {
         }
     }
 
+    /// `networkData` of a buffer of the network's own.
+    fn networkLent(context: ?*anyopaque, lent: @import("../internal/body_pipe.zig").Lent) void {
+        const self: *AsyncFetch = @ptrCast(@alignCast(context.?));
+        const source = self.source orelse return lent.giveBack();
+        self.body_bytes += lent.bytes.len;
+        if (self.held == null) self.job.observeData(lent.bytes);
+        source.pushLent(lent);
+    }
+
     fn networkEncoded(context: ?*anyopaque, total: u64) void {
         const self: *AsyncFetch = @ptrCast(@alignCast(context.?));
         self.encoded_bytes = total;
@@ -1106,7 +1116,7 @@ pub const AsyncFetch = struct {
     fn networkEnded(context: ?*anyopaque, ended: network.scheduler.StreamClient.Ended) void {
         const self: *AsyncFetch = @ptrCast(@alignCast(context.?));
         self.job.network_end_ms = @as(f64, @floatFromInt(ended.at_ns)) / std.time.ns_per_ms;
-        self.job.noteRequestsSent(ended.requests_sent);
+        self.job.noteRequestsSent(ended.requests_sent, ended.by_proxy);
     }
 
     fn networkEnd(context: ?*anyopaque, result: NetworkError!void) void {

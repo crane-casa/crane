@@ -77,65 +77,60 @@ test "--categoryContent: Crane's content category is on by default and off with 
 
 const page_url = "data:text/html,<title>T</title><h1>Hi</h1><p>A <b>bold</b> word.</p><p id=two>Two</p>";
 
-fn run(args: []const []const u8, out: *std.Io.Writer.Allocating, err: *std.Io.Writer.Allocating) !u8 {
-    var bad: []const u8 = "";
-    const options = try cli.parse(args, &bad);
-    return cli.runDump(testing.allocator, "crane", options, &out.writer, &err.writer);
-}
+const dump_run = @import("dump_run.zig");
+const both_ways = dump_run.both_ways;
+const runDump = dump_run.runDump;
 
 test "runDump: the loaded page as Markdown, then as HTML, in the order asked" {
-    var out: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer out.deinit();
-    var err: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer err.deinit();
-    try testing.expectEqual(@as(u8, 0), try run(&.{ "--html-dump=markdown,html", page_url }, &out, &err));
-    try testing.expectEqualStrings(
-        \\<!-- crane html-dump: markdown -->
-        \\# Hi
-        \\
-        \\A **bold** word.
-        \\
-        \\Two
-        \\<!-- crane html-dump: html -->
-        \\<html><head><title>T</title></head><body><h1>Hi</h1><p>A <b>bold</b> word.</p><p id="two">Two</p></body></html>
-        \\
-    , out.written());
-    try testing.expectEqualStrings("", err.written());
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=markdown,html", page_url });
+        defer run.deinit();
+        try testing.expectEqual(@as(u8, 0), run.code);
+        try testing.expectEqualStrings(
+            \\<!-- crane html-dump: markdown -->
+            \\# Hi
+            \\
+            \\A **bold** word.
+            \\
+            \\Two
+            \\<!-- crane html-dump: html -->
+            \\<html><head><title>T</title></head><body><h1>Hi</h1><p>A <b>bold</b> word.</p><p id="two">Two</p></body></html>
+            \\
+        , run.out.written());
+        try testing.expectEqualStrings("", run.err.written());
+    }
 }
 
 test "runDump: --dump-dom alone prints the HTML with no header line; a selector and a cap scope it" {
-    var out: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer out.deinit();
-    var err: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer err.deinit();
-    try testing.expectEqual(@as(u8, 0), try run(&.{ "--dump-dom", page_url }, &out, &err));
-    try testing.expectEqualStrings("<html><head><title>T</title></head><body><h1>Hi</h1><p>A <b>bold</b> word.</p><p id=\"two\">Two</p></body></html>\n", out.written());
-
-    out.clearRetainingCapacity();
-    try testing.expectEqual(@as(u8, 0), try run(&.{ "--html-dump=markdown", "--html-dump-selector=#two", page_url }, &out, &err));
-    try testing.expectEqualStrings("Two\n", out.written());
-
-    out.clearRetainingCapacity();
-    try testing.expectEqual(@as(u8, 0), try run(&.{ "--html-dump=markdown", "--html-dump-max-bytes=8", page_url }, &out, &err));
-    try testing.expectEqualStrings("# Hi\n\n[truncated]\n", out.written());
+    const cases = [_]struct { args: []const []const u8, prints: []const u8 }{
+        .{ .args = &.{ "--dump-dom", page_url }, .prints = "<html><head><title>T</title></head><body><h1>Hi</h1><p>A <b>bold</b> word.</p><p id=\"two\">Two</p></body></html>\n" },
+        .{ .args = &.{ "--html-dump=markdown", "--html-dump-selector=#two", page_url }, .prints = "Two\n" },
+        .{ .args = &.{ "--html-dump=markdown", "--html-dump-max-bytes=8", page_url }, .prints = "# Hi\n\n[truncated]\n" },
+    };
+    for (both_ways) |processes| for (cases) |case| {
+        var run = try runDump(processes, case.args);
+        defer run.deinit();
+        try testing.expectEqual(@as(u8, 0), run.code);
+        try testing.expectEqualStrings(case.prints, run.out.written());
+    };
 }
 
 test "runDump: a selector that matches nothing fails, saying so" {
-    var out: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer out.deinit();
-    var err: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer err.deinit();
-    try testing.expectEqual(@as(u8, 1), try run(&.{ "--html-dump=markdown", "--html-dump-selector=.nope", page_url }, &out, &err));
-    try testing.expectEqualStrings("", out.written());
-    try testing.expectEqualStrings("crane: --html-dump-selector=.nope: no element matches\n", err.written());
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--html-dump-selector=.nope", page_url });
+        defer run.deinit();
+        try testing.expectEqual(@as(u8, 1), run.code);
+        try testing.expectEqualStrings("", run.out.written());
+        try testing.expectEqualStrings("crane: --html-dump-selector=.nope: no element matches\n", run.err.written());
+    }
 }
 
 test "runDump: fit mode that would remove most of the page prints it raw and says so" {
-    var out: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer out.deinit();
-    var err: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer err.deinit();
-    try testing.expectEqual(@as(u8, 0), try run(&.{ "--html-dump=markdown", "--html-markdown-mode=fit", "data:text/html,<nav>Lots of navigation text that outweighs the rest of the page by far.</nav><p>Tiny</p>" }, &out, &err));
-    try testing.expectEqualStrings("Lots of navigation text that outweighs the rest of the page by far.\n\nTiny\n", out.written());
-    try testing.expectEqualStrings("crane: --html-markdown-mode=fit would remove most of the page's text; it is printed raw\n", err.written());
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--html-markdown-mode=fit", "data:text/html,<nav>Lots of navigation text that outweighs the rest of the page by far.</nav><p>Tiny</p>" });
+        defer run.deinit();
+        try testing.expectEqual(@as(u8, 0), run.code);
+        try testing.expectEqualStrings("Lots of navigation text that outweighs the rest of the page by far.\n\nTiny\n", run.out.written());
+        try testing.expectEqualStrings("crane: --html-markdown-mode=fit would remove most of the page's text; it is printed raw\n", run.err.written());
+    }
 }

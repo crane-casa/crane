@@ -1,0 +1,284 @@
+//! Whether a compiler that stays (stay.zig) gives after each of several edits what one gives
+//! that begins from nothing, part for part; and how many of the parts are others than before
+//! the edit, which is what LLVM has to do again.
+//!
+//! It asks this program for both, as the build does: once with `--stay` and once without,
+//! each of the latter with a cache of its own.
+//!
+//! Where the compiler makes the machine code of a Debug program itself, the one that stays patches
+//! the program too (patched.zig). There the program is run after each edit, and one that was made
+//! from nothing: both have to say the same. It is linked with two libraries of which it needs nothing.
+//! They have a member that is the same, and it asks for what nobody has (libraries.zig).
+
+const std = @import("std");
+const builtin = @import("builtin");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+
+/// The parts of the small program that is edited. Most have only functions of the standard
+/// library in them.
+const parts = 12;
+
+const unused_text =
+    \\extern fn nobody_has_this() void;
+    \\export fn nobody_calls_this() void {
+    \\    nobody_has_this();
+    \\}
+    \\
+;
+
+const unused = [_][]const u8{ "libunused.a", "libtwin.a" };
+
+/// Said, or each compiler asks the core that it runs on, and a machine may have two kinds of them.
+const cpu = "baseline";
+
+const Edit = struct {
+    said: []const u8,
+    main: []const u8 = main_text,
+    other: []const u8 = other_text,
+    /// What the build itself makes, each time where its sum says (settled.zig).
+    options: []const u8 = "one place",
+    /// The most parts that may differ from those before it.
+    changed: usize,
+    /// It does not compile.
+    wrong: bool = false,
+};
+
+const main_text =
+    \\const std = @import("std");
+    \\const other = @import("other.zig");
+    \\const options = @import("options");
+    \\pub fn main() void {
+    \\    std.debug.print("{s}\n", .{options.path});
+    \\    const word = other.words[other.count() % other.words.len];
+    \\    std.debug.print("{s} {d} {d}\n", .{ word, other.twice(u32, 21), other.least(&.{ 3, 1, 2 }) catch 0 });
+    \\    std.debug.print("{s}\n", .{other.told(other.count())});
+    \\}
+    \\
+;
+const other_text =
+    \\const std = @import("std");
+    \\pub const words = [_][]const u8{ "one", "two" };
+    \\pub noinline fn count() usize {
+    \\    var n: usize = 5;
+    \\    std.mem.doNotOptimizeAway(&n);
+    \\    return n;
+    \\}
+    \\pub noinline fn twice(comptime T: type, x: T) T {
+    \\    return x + x;
+    \\}
+    \\pub noinline fn least(of: []const u32) error{Empty}!u32 {
+    \\    var found: ?u32 = null;
+    \\    for (of) |x| found = @min(found orelse x, x);
+    \\    return found orelse error.Empty;
+    \\}
+    \\const Pair = struct { a: u16, b: u32 = 3 };
+    \\var pair: Pair = .{ .a = 4 };
+    \\const Kind = enum(u8) { low, even, high };
+    \\fn kindOf(n: usize) Kind {
+    \\    return switch (n) {
+    \\        0, 1, 2 => .low,
+    \\        4, 6, 8, 10 => .even,
+    \\        else => .high,
+    \\    };
+    \\}
+    \\var text: [64]u8 = undefined;
+    \\pub noinline fn told(n: usize) []const u8 {
+    \\    pair.b += @intCast(n);
+    \\    return std.fmt.bufPrint(&text, "{t} {d} {d} {d:.1}", .{ kindOf(n), pair.a + pair.b, @src().line, scale }) catch "";
+    \\}
+    \\const scale: f64 = 1.5;
+    \\
+;
+
+fn changed(comptime text: []const u8, comptime from: []const u8, comptime to: []const u8) []const u8 {
+    @setEvalBranchQuota(100_000);
+    const at = std.mem.indexOf(u8, text, from).?;
+    return text[0..at] ++ to ++ text[at + from.len ..];
+}
+
+const edits = [_]Edit{
+    .{ .said = "as it is", .changed = parts },
+    .{ .said = "a comment at the end", .other = other_text ++ "// A line more.\n", .changed = 0 },
+    .{ .said = "another number in one function", .other = changed(other_text, "usize = 5", "usize = 7"), .changed = 1 },
+    .{ .said = "a function that does not compile", .other = changed(other_text, "usize = 5", "usize = \"\""), .changed = 0, .wrong = true },
+    .{ .said = "mended, and a function more that main calls", .main = changed(main_text, "    const word", "    other.shout();\n    const word"), .other = other_text ++ "pub noinline fn shout() void {\n    std.debug.print(\"loud\\n\", .{});\n}\n", .changed = parts / 2 },
+    .{ .said = "a generic function for another type too", .main = changed(main_text, "other.twice(u32, 21)", "other.twice(u32, 21) + other.twice(u8, 4)"), .changed = parts / 2 },
+    .{ .said = "a word more in a table", .other = changed(other_text, "\"two\"", "\"two\", \"three\""), .changed = parts / 2 },
+    .{ .said = "as it was", .changed = parts / 2 },
+    .{ .said = "a function that says its line, one line further down", .other = "\n" ++ other_text, .changed = parts / 2 },
+    .{ .said = "another first value of a variable", .other = changed(other_text, ".{ .a = 4 }", ".{ .a = 5 }"), .changed = parts / 2 },
+    .{ .said = "a member more in a structure", .other = changed(other_text, "b: u32 = 3 }", "b: u32 = 3, c: u64 = 1 }"), .changed = parts / 2 },
+    .{ .said = "another number behind the point", .other = changed(other_text, "f64 = 1.5", "f64 = 2.5"), .changed = parts / 2 },
+    .{ .said = "a function that may be copied into its callers", .other = changed(other_text, "pub noinline fn count", "pub fn count"), .changed = parts / 2 },
+    .{ .said = "one that is called as C calls", .other = changed(other_text, "fn kindOf(n: usize) Kind {", "fn kindOf(n: usize) callconv(.c) Kind {"), .changed = parts / 2 },
+    .{ .said = "another way through a switch", .other = changed(other_text, "0, 1, 2 => .low", "0, 1, 2, 5 => .low"), .changed = parts / 2 },
+    .{ .said = "another name of an enumeration's", .other = changed(changed(other_text, "even, high", "even, tall"), "else => .high", "else => .tall"), .changed = parts / 2 },
+    .{ .said = "a module that the build made anew", .options = "another place", .changed = parts / 2 },
+    .{ .said = "and all as it was", .changed = parts / 2 },
+};
+
+/// `argv`: the compiler, the directory of its library and its global cache. `work`: a directory for
+/// the program and the caches. `said`: a line for each edit that came out right.
+pub fn run(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: []const []const u8, said: *std.ArrayList(u8)) !?[]const u8 {
+    try Io.Dir.cwd().createDirPath(io, work);
+    const stay_in = try std.fs.path.join(arena, &.{ work, "stay" });
+    defer end(arena, io, stay_in) catch {};
+    const patches = builtin.cpu.arch == .x86_64 and builtin.object_format == .elf;
+    if (patches) try makeUnused(arena, io, work, argv);
+    var before: [parts][]const u8 = @splat("");
+    var compilers: usize = 0;
+    for (edits, 0..) |edit, number| {
+        try write(arena, io, work, "main.zig", edit.main);
+        try write(arena, io, work, "other.zig", edit.other);
+        const options = try makeOptions(arena, io, work, edit.options);
+        const stayed = try ask(arena, io, tool, work, options, argv, try std.fmt.allocPrint(arena, "stayed-{d}", .{number}), stay_in, edit.wrong);
+        const fresh = try ask(arena, io, tool, work, options, argv, try std.fmt.allocPrint(arena, "fresh-{d}", .{number}), null, edit.wrong);
+        for ([_]?Made{ stayed, fresh }, [_][]const u8{ "the compiler that stays", "one from nothing" }) |made, who| {
+            if ((made == null) != edit.wrong) return try std.fmt.allocPrint(arena, "after \"{s}\" {s} {s}", .{ edit.said, who, if (edit.wrong) "found no error" else "found an error" });
+        }
+        if (patches) {
+            const patched = try says(arena, io, tool, work, options, argv, try std.fmt.allocPrint(arena, "patched-{d}", .{number}), stay_in);
+            const whole = try says(arena, io, tool, work, options, argv, try std.fmt.allocPrint(arena, "whole-{d}", .{number}), null);
+            if ((patched == null) != edit.wrong or (whole == null) != edit.wrong) return try std.fmt.allocPrint(arena, "after \"{s}\" the program is there where it should not be, or is not", .{edit.said});
+            if (!edit.wrong and !std.mem.eql(u8, patched.?, whole.?)) return try std.fmt.allocPrint(arena, "after \"{s}\" the program that was patched says \"{s}\", and one from nothing \"{s}\"", .{ edit.said, patched.?, whole.? });
+        }
+        // Each edit is told to the compilers that the first one left behind.
+        const there = try compilersIn(io, stay_in);
+        if (number == 0) compilers = there;
+        if (there != compilers or there == 0) return try std.fmt.allocPrint(arena, "after \"{s}\" {d} compilers have been begun, and {d} after the first", .{ edit.said, there, compilers });
+        if (edit.wrong) {
+            try forget(arena, io, work, number);
+            continue;
+        }
+        var others: usize = 0;
+        for (stayed.?.sums, fresh.?.sums, &before, 0..) |a, b, *last, part| {
+            if (!std.mem.eql(u8, a, b)) return try std.fmt.allocPrint(arena, "after \"{s}\" part {d} of the compiler that stays is not that of one from nothing: {s}/{{stayed,fresh}}-{d}/part{d}.bc", .{ edit.said, part, work, number, part });
+            if (!std.mem.eql(u8, a, last.*)) others += 1;
+            last.* = a;
+        }
+        if (others > edit.changed) return try std.fmt.allocPrint(arena, "after \"{s}\" {d} of {d} parts are others, and at most {d} should be", .{ edit.said, others, parts, edit.changed });
+        // A part that says what it said before is neither made nor compared again (known.zig).
+        if (stayed.?.made != others) return try std.fmt.allocPrint(arena, "after \"{s}\" {d} parts were made again, and {d} are others", .{ edit.said, stayed.?.made, others });
+        try said.print(arena, "llvm_parts: {s}: {d} of {d} parts for LLVM\n", .{ edit.said, others, parts });
+        try forget(arena, io, work, number);
+    }
+    return null;
+}
+
+/// What the two made of one edit stays only when it is not right.
+fn forget(arena: Allocator, io: Io, work: []const u8, number: usize) !void {
+    for ([_][]const u8{ "stayed", "fresh" }) |who| try Io.Dir.cwd().deleteTree(io, try std.fmt.allocPrint(arena, "{s}/{s}-{d}", .{ work, who, number }));
+}
+
+fn write(arena: Allocator, io: Io, work: []const u8, name: []const u8, text: []const u8) !void {
+    // As an editor saves: the compiler looks at a file's time and size before its content.
+    const path = try std.fs.path.join(arena, &.{ work, name });
+    const beside = try std.mem.concat(arena, u8, &.{ path, ".new" });
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = beside, .data = text });
+    try Io.Dir.rename(.cwd(), beside, .cwd(), path, io);
+}
+
+/// A module as the build makes one: its path says what is in it.
+fn makeOptions(arena: Allocator, io: Io, work: []const u8, path: []const u8) ![]const u8 {
+    const text = try std.fmt.allocPrint(arena, "pub const path = \"{s}\";\n", .{path});
+    var sum: [std.Build.Cache.bin_digest_len]u8 = undefined;
+    std.crypto.hash.Blake3.hash(text, &sum, .{});
+    const directory = try std.fs.path.join(arena, &.{ work, "o", &std.Build.Cache.binToHex(sum) });
+    try Io.Dir.cwd().createDirPath(io, directory);
+    const file = try std.fs.path.join(arena, &.{ directory, "options.zig" });
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = file, .data = text });
+    return std.mem.concat(arena, u8, &.{ "-Moptions=", file });
+}
+
+/// How many compilers have been begun there that were to stay.
+fn compilersIn(io: Io, stay_in: []const u8) !usize {
+    var directory = try Io.Dir.cwd().openDir(io, stay_in, .{ .iterate = true });
+    defer directory.close(io);
+    var n: usize = 0;
+    var it = directory.iterate();
+    while (try it.next(io)) |entry| n += @intFromBool(std.mem.endsWith(u8, entry.name, ".arguments"));
+    return n;
+}
+
+fn makeUnused(arena: Allocator, io: Io, work: []const u8, argv: []const []const u8) !void {
+    try write(arena, io, work, "unused.zig", unused_text);
+    for (unused) |name| {
+        const made = try std.process.run(arena, io, .{ .argv = &.{ argv[0], "build-lib", "-fstrip", "-Osmall", "-mcpu", cpu, try std.fmt.allocPrint(arena, "-femit-bin={s}/{s}", .{ work, name }), try std.fmt.allocPrint(arena, "{s}/unused.zig", .{work}), "--cache-dir", try std.fs.path.join(arena, &.{ work, "cache" }), "--global-cache-dir", argv[2], "--zig-lib-dir", argv[1] } });
+        if (made.term == .exited and made.term.exited == 0) continue;
+        std.debug.print("{s}", .{made.stderr});
+        return error.NoLibrary;
+    }
+}
+
+/// The parts' sums, and how many of them were written now.
+const Made = struct { sums: [parts][]const u8, made: usize };
+
+/// Null when the program did not compile. Says why, unless it is `wrong`. The parts are in the
+/// directory `name`.
+fn ask(arena: Allocator, io: Io, tool: []const u8, work: []const u8, options: []const u8, argv: []const []const u8, name: []const u8, stay_in: ?[]const u8, wrong: bool) !?Made {
+    const out = try std.fs.path.join(arena, &.{ work, name });
+    try Io.Dir.cwd().createDirPath(io, out);
+    var command: std.ArrayList([]const u8) = .empty;
+    try command.appendSlice(arena, &.{ tool, "--least=1" });
+    if (stay_in) |where| try command.append(arena, try std.mem.concat(arena, u8, &.{ "--stay=", where }));
+    try command.append(arena, try std.fmt.allocPrint(arena, "--inputs={s}/inputs", .{out}));
+    for (0..parts) |i| try command.appendSlice(arena, &.{
+        try std.fmt.allocPrint(arena, "--part={s}/part{d}.bc", .{ out, i }),
+        try std.fmt.allocPrint(arena, "--sum={s}/part{d}.sum", .{ out, i }),
+    });
+    // The one that stays is known by its arguments, so they are the same each time.
+    const cache = try std.fs.path.join(arena, &.{ if (stay_in != null) work else out, "cache" });
+    try command.appendSlice(arena, &.{ "--", argv[0], "build-exe", "-fstrip", "-Odebug", "-mcpu", cpu, "--dep", "options", try std.fmt.allocPrint(arena, "-Mroot={s}/main.zig", .{work}), options, "--name", "stays", "--cache-dir", cache, "--global-cache-dir", argv[2], "--build-root", work, "--zig-lib-dir", argv[1] });
+    // A file of now, by the clock of the file system.
+    const now = try std.fs.path.join(arena, &.{ out, "now" });
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = now, .data = "" });
+    const before = (try Io.Dir.cwd().statFile(io, now, .{})).mtime.nanoseconds;
+    const ran = try std.process.run(arena, io, .{ .argv = command.items });
+    if (ran.term != .exited) return error.ToolEnded;
+    if (ran.term.exited != 0) {
+        if (!wrong) std.debug.print("{s}", .{ran.stderr});
+        return null;
+    }
+    var made: Made = .{ .sums = undefined, .made = 0 };
+    for (&made.sums, 0..) |*sum, i| {
+        sum.* = try Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(arena, "{s}/part{d}.sum", .{ out, i }), arena, .limited(1024));
+        made.made += @intFromBool((try Io.Dir.cwd().statFile(io, try std.fmt.allocPrint(arena, "{s}/part{d}.bc", .{ out, i }), .{})).mtime.nanoseconds >= before);
+    }
+    return made;
+}
+
+/// What the program says when it runs: with `stay_in` the one that is patched, else one that the
+/// compiler makes from nothing. Null when it did not compile.
+fn says(arena: Allocator, io: Io, tool: []const u8, work: []const u8, options: []const u8, argv: []const []const u8, name: []const u8, stay_in: ?[]const u8) !?[]const u8 {
+    const out = try std.fs.path.join(arena, &.{ work, name });
+    defer Io.Dir.cwd().deleteTree(io, out) catch {};
+    try Io.Dir.cwd().createDirPath(io, out);
+    const program = try std.fs.path.join(arena, &.{ out, "program" });
+    var command: std.ArrayList([]const u8) = .empty;
+    if (stay_in) |where| try command.appendSlice(arena, &.{
+        tool,
+        try std.mem.concat(arena, u8, &.{ "--stay=", where }),
+        try std.mem.concat(arena, u8, &.{ "--program=", program }),
+        try std.fmt.allocPrint(arena, "--sum={s}/sum", .{out}),
+        "--",
+    });
+    const cache = try std.fs.path.join(arena, &.{ if (stay_in != null) work else out, "cache" });
+    try command.appendSlice(arena, &.{ argv[0], "build-exe", "-Odebug", "-mcpu", cpu, try std.fs.path.join(arena, &.{ work, unused[0] }), try std.fs.path.join(arena, &.{ work, unused[1] }), "--dep", "options", try std.fmt.allocPrint(arena, "-Mroot={s}/main.zig", .{work}), options, "--name", "patched", "--cache-dir", cache, "--global-cache-dir", argv[2], "--build-root", work, "--zig-lib-dir", argv[1] });
+    if (stay_in == null) try command.append(arena, try std.mem.concat(arena, u8, &.{ "-femit-bin=", program }));
+    const made = try std.process.run(arena, io, .{ .argv = command.items });
+    if (made.term != .exited) return error.ToolEnded;
+    if (made.term.exited != 0) return null;
+    const ran = try std.process.run(arena, io, .{ .argv = &.{program} });
+    return try std.fmt.allocPrint(arena, "{s}{s}{f}", .{ ran.stdout, ran.stderr, ran.term });
+}
+
+/// Ends the compiler that stays.
+fn end(arena: Allocator, io: Io, stay_in: []const u8) !void {
+    const stay = @import("stay.zig");
+    var dir = try Io.Dir.cwd().openDir(io, stay_in, .{ .iterate = true });
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (try it.next(io)) |entry| if (std.mem.endsWith(u8, entry.name, ".socket"))
+        stay.finish(io, try std.fs.path.join(arena, &.{ stay_in, entry.name }));
+}

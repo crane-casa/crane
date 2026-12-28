@@ -73,6 +73,85 @@ pub const Facts = struct {
     accept_language_by_fetch: bool = false,
 };
 
+/// The orders that requests were put in of late. A page's requests have the same few sets of names, and to find the order of one takes a hash table of
+/// its own, as Chrome's comes from one. A NetworkContext's: its agents ask on their threads.
+pub const Memo = struct {
+    mutex: std.Io.Mutex = .init,
+    kept: [8]Kept = @splat(.{}),
+    next: u8 = 0,
+    /// How many were not known (tests).
+    found_out: u32 = 0,
+
+    /// A request with more headers, or longer names, is put in order by itself.
+    const most = 24;
+
+    const Kept = struct {
+        facts: Facts = .{ .initiator = .document, .list_len = 0 },
+        /// The names, each with a line's end behind it, which no name has in it.
+        text: [448]u8 = undefined,
+        text_len: u16 = 0,
+        /// Which of the headers each place has.
+        places: [most]u8 = undefined,
+
+        fn isOf(self: *const Kept, comptime Header: type, headers: []const Header, facts: Facts) bool {
+            if (self.text_len == 0 or !std.meta.eql(self.facts, facts)) return false;
+            var rest: []const u8 = self.text[0..self.text_len];
+            for (headers) |h| {
+                if (rest.len <= h.name.len or rest[h.name.len] != '\n' or !std.mem.eql(u8, rest[0..h.name.len], h.name)) return false;
+                rest = rest[h.name.len + 1 ..];
+            }
+            return rest.len == 0;
+        }
+    };
+
+    fn find(self: *Memo, comptime Header: type, headers: []const Header, facts: Facts) ?[most]u8 {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        for (&self.kept) |*one| if (one.isOf(Header, headers, facts)) return one.places;
+        self.found_out +%= 1;
+        return null;
+    }
+
+    fn keep(self: *Memo, comptime Header: type, headers: []const Header, facts: Facts, places: [most]u8) void {
+        var length: usize = 0;
+        for (headers) |h| length += h.name.len + 1;
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        const one = &self.kept[self.next];
+        if (length > one.text.len) return;
+        self.next = (self.next + 1) % @as(u8, self.kept.len);
+        one.facts = facts;
+        one.places = places;
+        one.text_len = @intCast(length);
+        var end: usize = 0;
+        for (headers) |h| {
+            @memcpy(one.text[end..][0..h.name.len], h.name);
+            one.text[end + h.name.len] = '\n';
+            end += h.name.len + 1;
+        }
+    }
+};
+
+/// `order`, in one that `memo` knows where it does. Null: there is none.
+pub fn orderKnown(memo: ?*Memo, allocator: std.mem.Allocator, comptime Header: type, headers: []Header, facts: Facts) !void {
+    const orders = memo orelse return order(allocator, Header, headers, facts);
+    if (headers.len < 2) return;
+    if (headers.len > Memo.most) return order(allocator, Header, headers, facts);
+    var before: [Memo.most]Header = undefined;
+    @memcpy(before[0..headers.len], headers);
+    if (orders.find(Header, headers, facts)) |places| {
+        for (headers, places[0..headers.len]) |*h, from| h.* = before[from];
+        return;
+    }
+    var numbered: [Memo.most]struct { name: []const u8, number: u8 } = undefined;
+    for (headers, numbered[0..headers.len], 0..) |h, *one, i| one.* = .{ .name = h.name, .number = @intCast(i) };
+    try order(allocator, @TypeOf(numbered[0]), numbered[0..headers.len], facts);
+    var places: [Memo.most]u8 = @splat(0);
+    for (numbered[0..headers.len], places[0..headers.len]) |one, *from| from.* = one.number;
+    orders.keep(Header, before[0..headers.len], facts, places);
+    for (headers, places[0..headers.len]) |*h, from| h.* = before[from];
+}
+
 /// Put `headers` (the header list's entries, then step 8's) in Chrome's order,
 /// in place. `Header` has a `name` field.
 pub fn order(allocator: std.mem.Allocator, comptime Header: type, headers: []Header, facts: Facts) !void {
@@ -433,4 +512,34 @@ test "a CORS preflight: the network service's own order" {
         &.{ "Accept", "Access-Control-Request-Method", "Access-Control-Request-Headers", "Referer", "Origin", "Sec-Fetch-Dest", "Sec-Fetch-Mode", "Sec-Fetch-Site", "User-Agent", "Connection", "Accept-Encoding", "Accept-Language" },
         &.{ "Connection", "Accept", "Access-Control-Request-Method", "Access-Control-Request-Headers", "Origin", "User-Agent", "Sec-Fetch-Mode", "Sec-Fetch-Site", "Sec-Fetch-Dest", "Referer", "Accept-Encoding", "Accept-Language" },
     );
+}
+
+test "an order that is known is the one that is found out, whatever the request has" {
+    const Header = struct { name: []const u8, value: usize };
+    const names = [_][]const u8{ "Accept", "accept", "Accept-Language", "User-Agent", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform", "Referer", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "Accept-Encoding", "Cookie", "Origin", "X-A", "X-B", "X-C", "Content-Length", "Connection", "Pragma", "x-with-a-name-that-is-longer-than-others" };
+    var prng: std.Random.DefaultPrng = .init(std.testing.random_seed);
+    const r = prng.random();
+    var memo: Memo = .{};
+    for (0..200) |_| {
+        var asked: [names.len]Header = undefined;
+        const count = 1 + r.uintLessThan(usize, names.len);
+        var order_of_names: [names.len]usize = undefined;
+        for (&order_of_names, 0..) |*n, i| n.* = i;
+        r.shuffle(usize, &order_of_names);
+        for (asked[0..count], order_of_names[0..count], 0..) |*h, n, i| h.* = .{ .name = names[n], .value = i };
+        const facts: Facts = .{ .initiator = r.enumValue(Initiator), .list_len = r.uintAtMost(usize, count), .accept_by_fetch = r.boolean(), .accept_language_by_fetch = r.boolean() };
+        var expected = asked;
+        try order(std.testing.allocator, Header, expected[0..count], facts);
+        // Found out, and then known.
+        for (0..2) |round| {
+            var got = asked;
+            const before = memo.found_out;
+            try orderKnown(&memo, std.testing.allocator, Header, got[0..count], facts);
+            try std.testing.expectEqual(@as(u32, if (count < 2 or round == 1) 0 else 1), memo.found_out - before);
+            for (expected[0..count], got[0..count]) |a, b| {
+                try std.testing.expectEqualStrings(a.name, b.name);
+                try std.testing.expectEqual(a.value, b.value);
+            }
+        }
+    }
 }

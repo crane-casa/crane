@@ -382,22 +382,7 @@ pub fn v8CreateArrayBuffer(
     bytes: []const u8,
 ) EngineError!*anyopaque {
     _ = engine_ctx;
-    const isolate = ffi.v8_Isolate_GetCurrent() orelse
-        return EngineError.OperationFailed;
-
-    // Create a new ArrayBuffer with the specified length
-    const array_buffer = ffi.v8_ArrayBuffer_New(isolate, bytes.len) orelse
-        return EngineError.OperationFailed;
-
-    // Copy the bytes into the ArrayBuffer's backing store
-    if (bytes.len > 0) {
-        const data = ffi.v8_ArrayBuffer_Data(array_buffer) orelse
-            return EngineError.OperationFailed;
-        const dest: [*]u8 = @ptrCast(data);
-        @memcpy(dest[0..bytes.len], bytes);
-    }
-
-    return @ptrCast(array_buffer);
+    return @ptrCast(ffi.v8_ArrayBuffer_OfBytes(bytes.ptr, bytes.len) orelse return EngineError.OperationFailed);
 }
 
 // ============================================================================

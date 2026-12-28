@@ -109,8 +109,6 @@ const Setup = struct {
         self.collect = .{};
         // HTTP/2 where the handshake's ALPN chooses it, as fetch asks.
         self.request = .{ .url = try self.server.url(&self.url_buf, "/long"), .method = "GET", .headers = &.{}, .body = null, .http_version = .http_2 };
-        self.request.network = &self.context;
-        self.request.cert_options = self.context.certOptions();
     }
 
     fn deinit(self: *Setup) void {
@@ -119,8 +117,12 @@ const Setup = struct {
         self.server.deinit();
     }
 
+    fn route(self: *Setup) network.Route {
+        return self.context.routeFor(self.request.url);
+    }
+
     fn start(self: *Setup) !*NetworkScheduler.Job {
-        return self.scheduler.startStreaming(testing.allocator, &self.request, self.collect.client());
+        return self.scheduler.startStreaming(testing.allocator, &self.request, &self.route(), self.collect.client());
     }
 
     fn thread(self: *Setup) *NetworkThread {
@@ -345,7 +347,7 @@ test "an upload beside a reader that has paused on an HTTP/2 connection arrives,
     request.method = "POST";
     request.body = upload;
     var answer: Collect = .{};
-    const upload_job = try setup.scheduler.startStreaming(testing.allocator, &request, answer.client());
+    const upload_job = try setup.scheduler.startStreaming(testing.allocator, &request, &setup.route(), answer.client());
     // The server counts a request when its last byte has come.
     try setup.pumpUntil("the upload to arrive whole", struct {
         fn f(s: *Setup) bool {

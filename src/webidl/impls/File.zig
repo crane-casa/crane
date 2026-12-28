@@ -47,16 +47,27 @@ pub const InternalState = struct {
             self.allocator.free(@constCast(self.webkit_relative_path));
         }
     }
+
+    /// runtime.VTable.ends_plainly: it has two texts and this block, which are nobody else's.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{"_internal"});
+            runtime.endKnowsFields(InternalState, &.{ "name", "last_modified", "webkit_relative_path", "allocator" });
+        }
+        return true;
+    }
+
+    pub fn letGo(state: anytype) void {
+        const internal = state.own._internal orelse return;
+        state.own._internal = null;
+        internal.deinit();
+        internal.allocator.destroy(internal);
+    }
 };
 
 /// File's own teardown: the generated chain runs Blob's after it.
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal| {
-        internal.deinit();
-        internal.allocator.destroy(internal);
-        state.own._internal = null;
-    }
+    InternalState.letGo(instance.getState(State));
     // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
 }
 

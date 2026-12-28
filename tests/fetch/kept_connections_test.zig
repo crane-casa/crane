@@ -49,11 +49,9 @@ const Browser = struct {
             .headers = &.{},
             .body = null,
             .http_version = version,
-            .network = &self.context,
-            .cert_options = self.context.certOptions(),
             .priority = .{},
         };
-        _ = try self.page.start(testing.allocator, &request, Outcome.record, outcome);
+        _ = try self.page.start(testing.allocator, &request, &.{ .network = &self.context, .cert_options = self.context.certOptions() }, Outcome.record, outcome);
     }
 
     /// The page takes what arrives until `reached`.
@@ -224,11 +222,10 @@ test "a Browser keeps no more connections than its number, whichever pool they a
             .headers = &.{},
             .body = null,
             .http_version = .http_1_1,
-            .network = &browser.context,
             .connection_key = .{ .credentials = i % 2 == 0 },
             .priority = .{},
         };
-        _ = try browser.page.start(testing.allocator, &request, Outcome.record, &outcome);
+        _ = try browser.page.start(testing.allocator, &request, &.{ .network = &browser.context }, Outcome.record, &outcome);
         try browser.until("the answer", &outcome, Outcome.arrived);
         try outcome.expectOk();
         // curl counts how long one has been idle in whole milliseconds.
