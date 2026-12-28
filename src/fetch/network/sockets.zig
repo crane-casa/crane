@@ -72,6 +72,8 @@ pub const FarSocket = struct {
     // -- The agent's ----------------------------------------------------------
     /// How much of the first chunk the agent has.
     at: usize = 0,
+    /// It has come to the connection's end (`over`), behind all that arrived.
+    knows_the_end: bool = false,
     /// What it has taken and not said.
     owed: usize = 0,
 
@@ -126,7 +128,10 @@ pub const FarSocket = struct {
         const count = count: {
             lock(&self.mutex);
             defer unlock(&self.mutex);
-            if (self.over) |err| return err;
+            // Until the agent comes to the end what it sends is lost, as a socket takes it whose server has gone: it answers
+            // the server's Close, and the end behind that is a clean one (RFC 6455 7.1.4; Chrome's WebSocketChannel, which has
+            // the frames in the network's process, says so of every Close that the connection's end follows).
+            if (self.over) |err| return if (self.knows_the_end or err != error.ConnectionLost) err else @min(remaining.len, piece);
             const count = @min(remaining.len, self.room, piece);
             if (count == 0 and remaining.len != 0) return error.WouldBlock;
             self.room -= count;
@@ -142,7 +147,10 @@ pub const FarSocket = struct {
             lock(&self.mutex);
             defer unlock(&self.mutex);
             // (The bytes are nobody else's: the reading thread adds behind them.)
-            if (self.chunks.len == 0) return self.over orelse error.WouldBlock;
+            if (self.chunks.len == 0) {
+                self.knows_the_end = self.over != null;
+                return self.over orelse error.WouldBlock;
+            }
             break :chunk self.chunks.at(0);
         };
         const rest = chunk.bytes[self.at..];
