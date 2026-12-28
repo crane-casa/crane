@@ -119,7 +119,7 @@ fn longEnough(ctx: *block.Context, own: Index, said: f64) Allocator.Error!f64 {
     const by_ratio = style.aspect_ratio > 0 and style.height.kind == .auto and style.width.kind != .auto and style.min_height.kind == .auto and !style_mod.scrolls(style.overflow_y);
     if (!by_ratio and !block.isHeldHigh(style)) return said;
     const sizes = try wanted(ctx, own);
-    if (by_ratio) return @max(said, sizes.min);
+    if (!block.isHeldHigh(style)) return @max(said, sizes.min);
     const most = if (block.isNamed(style.max_height)) @min(said, block.ofContents(sizes, said, style.max_height.kind)) else said;
     return if (block.isNamed(style.min_height)) @max(most, block.ofContents(sizes, said, style.min_height.kind)) else most;
 }
