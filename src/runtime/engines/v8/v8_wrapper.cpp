@@ -3753,6 +3753,8 @@ static bool setIcuDefaultLocale(const char* tag) {
     return U_SUCCESS(status);
 }
 
+static void registerKeptAnswers();
+
 /// Start V8 - `flags` (null: none), ICU's default locale `default_locale` (a
 /// BCP 47 tag; null: ICU's own), then its platform - unless it has
 /// started: exactly once per process, from any thread, by whichever caller
@@ -3814,6 +3816,7 @@ int v8_Platform_StartWithDefaultLocale(const char* flags, const char* default_lo
             // The state is V8's own, process-wide by design, under this lock.
             cppgc::InitializeProcess(g_platform.platform->GetPageAllocator(), kCppgcCageBytes);
             V8::Initialize();
+            registerKeptAnswers();
 #ifdef V8_ENABLE_SANDBOX
             // Crane's in-sandbox allocator in place of V8's default: "after
             // V8 is initialized but before the first Isolate is created"
@@ -7028,6 +7031,11 @@ struct IsolateData {
     /// per name list, keyed by the names length-prefixed; at most
     /// kDictionaryTemplateCap, released at v8_Isolate_Dispose.
     std::vector<std::pair<std::string, Global<DictionaryTemplate>>> dictionary_templates;
+    /// What makes a getter that answers from its object, for each name of such an attribute that a realm of the agent has had (keptAnswerMaker). Isolate's thread
+    /// only.
+    std::vector<std::pair<std::string, Global<UnboundScript>>> kept_answer_makers;
+    /// The id of the script that they are of, once there is one: no client hears of it (inspector_own_script.zig).
+    int kept_answers_script = UnboundScript::kNoScriptId;
     /// The same for a dictionary whose names are a constant of the host's
     /// (engine.DictionaryShape), one per constant, found by its address.
     /// Released with them.
@@ -12913,6 +12921,7 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             record->observable_array_handler.Reset();
             record->reaction_holder.Reset();
             record->dictionary_templates.clear();
+            record->kept_answer_makers.clear();
             record->dictionary_shapes = {};
             record->iterator_result.Reset();
             record->continuation_template.Reset();
@@ -16631,11 +16640,9 @@ struct PropertyFacts {
     bool isField() const { return (bits & (1u << 0 | 1u << 5)) == 0; }
     /// Whether a `for` over the object meets it.
     bool isEnumerable() const { return (bits & (1u << 3)) == 0; }
-    /// Whether it may be written, and whether it may be taken away too (READ_ONLY and DONT_DELETE, the first and the third of the three), and whether its field has a
-    /// box of its object's own, which a write writes into (RepresentationField, bits 6 to 8: kDouble). `readsCloneFacts` asks V8.
+    /// Whether it may be written, and whether it may be taken away too (READ_ONLY and DONT_DELETE, the first and the third of the three). `readsCloneFacts` asks V8.
     bool isWritable() const { return (bits & (1u << 2)) == 0; }
     bool isFree() const { return (bits & (1u << 2 | 1u << 4)) == 0; }
-    bool isDouble() const { return ((bits >> 6) & 7) == 2; }
     /// Where the field is, of a property that is one.
     FieldPlace place() const {
         const uint16_t word = static_cast<uint16_t>((bits >> 9) & 0x7FF);
@@ -16813,7 +16820,10 @@ static bool readsMapFacts(Isolate* isolate, Local<Context> context, IsolateData*
     const auto second = [&] { return OwnProperty::at(mapOf(taggedAddress(three)), 1); };
     right = right && second().name == taggedAddress(b) && second().isPlain() && fieldOf(taggedAddress(three), second().place()) == taggedAddress(b);
     if (!three->DefineOwnProperty(context, b, b, DontEnum).FromMaybe(false)) return false;
-    right = right && factsOf(three).ownNames() == 3 && !factsOf(three).inDictionary() && second().name == taggedAddress(b) && !second().isPlain();
+    // (Where a page has made more shapes than V8 keeps, the object has a dictionary from here. That says nothing of enumerable, and the answer
+    // is no: an object is asked member by member.)
+    const bool told = !factsOf(three).inDictionary();
+    right = right && (!told || (factsOf(three).ownNames() == 3 && second().name == taggedAddress(b) && !second().isPlain()));
     Local<Value> two[] = {a, Integer::New(isolate, -7)};
     Local<Array> packed = Array::New(isolate, two, 2);
     const auto smiAt = [](Local<Value> array, uint32_t i) { return internal::Internals::SmiValue(elementAt(taggedAddress(array), i)); };
@@ -16825,7 +16835,7 @@ static bool readsMapFacts(Isolate* isolate, Local<Context> context, IsolateData*
             elementsKindOf(taggedAddress(smis)) == kPackedSmis && smiAt(smis, 0) == 5 && smiAt(smis, 1) == 6 && elementsKindOf(taggedAddress(hole)) == kHoley &&
             internal::Internals::HasHeapObjectTag(nothing) && !lookAt(&nothing)->IsArray() && internal::Internals::GetInstanceType(nothing) >= internal::Internals::kFirstNonstringType;
     right = right && store_read && prototypeOf(mapOf(taggedAddress(three))) == taggedAddress(three->GetPrototype()) && prototypeOf(mapOf(taggedAddress(slow))) == taggedAddress(slow->GetPrototype());
-    record->map_facts = right ? Answer::kRead : Answer::kElsewhere;
+    record->map_facts = right && told ? Answer::kRead : Answer::kElsewhere;
     record->no_elements = no_elements;
     // Elsewhere, an object is asked member by member, which is right too.
 #if CRANE_FOR_TESTS
@@ -16834,7 +16844,7 @@ static bool readsMapFacts(Isolate* isolate, Local<Context> context, IsolateData*
         abort();
     }
 #endif
-    return right;
+    return right && told;
 }
 
 /// The members of `dictionary` that `object` has properties of its own for: a bit
@@ -17732,6 +17742,14 @@ private:
         return static_cast<uint32_t>(value) == record_->hole || lookAt(&value)->IsNumber() || lookAt(&value)->IsBigInt();
     }
 
+    /// Whether what a field has is a number with a box: it may be its object's own, which a write writes into (V8 says so of the field, but
+    /// what it says there is every object's that begins alike).
+    bool isBoxed(internal::Address value) const {
+        if (!internal::Internals::HasHeapObjectTag(value)) return false;
+        const int type = internal::Internals::GetInstanceType(value);
+        return type >= internal::Internals::kFirstNonstringType && type != internal::Internals::kJSObjectType && type != internal::Internals::kOddballType && lookAt(&value)->IsNumber();
+    }
+
     /// Look at what a place has. False: the value has no clone this way. `*object`: it is an object.
     bool lookIn(internal::Address value, int depth, bool* object) {
         if (isValue(value)) return true;
@@ -17759,8 +17777,10 @@ private:
             for (uint32_t i = 0; i < count; i++) {
                 const OwnProperty property = OwnProperty::at(map, i);
                 if (!property.isPlain() || internal::Internals::GetInstanceType(property.name) >= internal::Internals::kFirstNonstringType) return false;
-                if (property.facts.isDouble() || !property.facts.isFree()) how = kByMember;
-                if (!property.facts.isDouble() && !lookIn(fieldOf(object, property.place()), depth + 1, &objects)) return false;
+                const internal::Address field = fieldOf(object, property.place());
+                const bool boxed = isBoxed(field);
+                if (boxed || !property.facts.isFree()) how = kByMember;
+                if (!boxed && !lookIn(field, depth + 1, &objects)) return false;
             }
         } else if (type >= internal::Internals::kFirstJSApiObjectType && type <= internal::Internals::kLastJSApiObjectType) {
             how = kPlatform;
@@ -17828,12 +17848,12 @@ private:
         for (uint32_t i = 0; i < count; i++) {
             const OwnProperty property = OwnProperty::at(mapOf(taggedAddress(object)), i);
             const internal::Address field = fieldOf(taggedAddress(object), property.place());
-            const bool is_double = property.facts.isDouble();
-            const bool is_value = is_double || isValue(field);
+            const bool is_boxed = isBoxed(field);
+            const bool is_value = is_boxed || isValue(field);
             if (is_value && how == kWithMap) continue;
             Local<Name> name = (Local<Value>::New)(isolate_, lookAt(&property.name)).As<Name>();
             Local<Value> theirs;
-            if (is_double) {
+            if (is_boxed) {
                 theirs = Number::New(isolate_, lookAt(&field).As<Number>()->Value());
             } else {
                 theirs = (Local<Value>::New)(isolate_, lookAt(&field));
@@ -17860,8 +17880,11 @@ private:
 }
 
 /// Whether MapFacts and PropertyFacts say of this V8's objects what a clone asks them,
-/// tried once an isolate on objects whose facts are known: one with a number that has a
-/// fraction, that one frozen, one that is a prototype, and arrays.
+/// tried once an isolate on objects whose facts are known: one, that one frozen, one that
+/// is a prototype, and arrays.
+///
+/// Nothing is asked here that a page has a say in. All objects that begin alike share their
+/// maps, the page's too: so what V8 says of the values in a field is no question.
 static bool readsCloneFacts(Isolate* isolate, Local<Context> context, IsolateData* record) {
     using Answer = IsolateData::MapFacts;
     if (record->clone_facts != Answer::kNotAsked) [[likely]] return record->clone_facts == Answer::kRead;
@@ -17872,13 +17895,12 @@ static bool readsCloneFacts(Isolate* isolate, Local<Context> context, IsolateDat
     };
     const auto mapFactsOf = [](Local<Value> object) { return MapFacts::of(mapOf(taggedAddress(object))); };
     const auto property = [](Local<Value> object, uint32_t i) { return OwnProperty::at(mapOf(taggedAddress(object)), i).facts; };
-    const Local<Value> object = parsed("{\"a\":1.5,\"b\":{},\"c\":\"d\"}"), above = parsed("{\"a\":1}"), doubles = parsed("[1.5,2.5]"), frozen = parsed("[\"a\"]"), stuck = parsed("[\"a\"]");
+    const Local<Value> object = parsed("{\"a\":1,\"b\":{},\"c\":\"d\"}"), above = parsed("{\"a\":1}"), doubles = parsed("[1.5,2.5]"), frozen = parsed("[\"a\"]"), stuck = parsed("[\"a\"]");
     if (object.IsEmpty() || above.IsEmpty() || doubles.IsEmpty() || frozen.IsEmpty() || stuck.IsEmpty()) return false;
     // A bit each, so that a report says which.
     uint32_t wrong = 0;
     auto ask = [&wrong, at = 0](bool holds) mutable { wrong |= (holds ? 0u : 1u) << at++; };
     ask(mapFactsOf(object).isForClones() && mapFactsOf(above).isForClones() && mapFactsOf(frozen).isForClones());
-    ask(property(object, 0).isDouble() && !property(object, 1).isDouble() && !property(object, 2).isDouble());
     ask(property(object, 0).isFree() && property(object, 2).isFree() && property(stuck, 0).isWritable());
     ask(elementsKindOf(taggedAddress(doubles)) == kPackedDoubles);
     PropertyDescriptor length(Integer::New(isolate, 1), false);
@@ -17982,6 +18004,93 @@ bool v8_Object_HasOwnProperty(Global<Object>* object, Global<Context>* context, 
     
     Maybe<bool> result = obj->HasOwnProperty(ctx, k.As<Name>());
     return result.FromMaybe(false);
+}
+
+// kept_answers.zig: the functions that make a getter which answers from the object, one for each name of such an attribute. Each is given an object that has the
+// binding's accessor of that name and no prototype; it answers an object that has the new one, and the keeper.
+//
+// The script is an extension's (v8-extension.h), V8's own kind for the embedder's JavaScript: its functions have no text to show, stand in no stack trace, and
+// no debugger, coverage or profile is told of them. Such a script runs as a context is made and in no other way, so it runs once for an agent, in a context of
+// its own that is dropped (keptAnswerMakers).
+#define CRANE_KEPT_ANSWER(name)                                                                                                    \
+    "var " #name "=p=>{class A{constructor(o){return o}}class B extends A{#v;constructor(o,v){super(o);this.#v=v}static g={"         \
+    "__proto__:p,get " #name "(){return typeof this=='object'&&this!==null&&#v in this?this.#v:super." #name "}}}"                    \
+    "return[B.g,(o,v)=>{new B(o,v)}]};"
+static constexpr const char* kKeptAnswersName = "crane/kept-answers";
+static constexpr const char* kKeptAnswersSource = CRANE_KEPT_ANSWER(data);
+
+/// Once, as V8 starts (v8_Platform_StartWithDefaultLocale): V8 has one list of extensions for the process, which nothing locks.
+static void registerKeptAnswers() { RegisterExtension(std::make_unique<Extension>(kKeptAnswersName, kKeptAnswersSource)); }
+
+/// The function `key` of that script, unbound, or empty. The agent's record keeps it until the agent ends (`kept_answer_makers`).
+static MaybeLocal<UnboundScript> keptAnswerMaker(Isolate* isolate, Local<String> key, std::string_view name) {
+    IsolateData* record = isolateData(isolate);
+    if (!record) return MaybeLocal<UnboundScript>();
+    for (const auto& [known, maker] : record->kept_answer_makers) {
+        if (known == name) return maker.Get(isolate);
+    }
+    const char* names[] = {kKeptAnswersName};
+    ExtensionConfiguration extensions(1, names);
+    // NewPlainGlobalContext says why with a template and a callback.
+    Local<Context> own = Context::New(isolate, &extensions, ObjectTemplate::New(isolate), MaybeLocal<Value>(), DeserializeInternalFieldsCallback(DeserializeInternalFields, nullptr));
+    if (own.IsEmpty()) return MaybeLocal<UnboundScript>();
+    Context::Scope context_scope(own);
+    Local<Value> made;
+    // (An isolate that makes a snapshot runs no extension.)
+    // realm-global: a context of this function's own, with no page in it
+    if (!own->Global()->Get(own, key).ToLocal(&made) || !made->IsFunction()) return MaybeLocal<UnboundScript>();
+    // A Script is a function that is bound to its context, and what it is of can be bound to another: `made` closes over nothing of its own.
+    Local<Data> function = made;
+    Local<UnboundScript> unbound = function.As<Script>()->GetUnboundScript();
+    record->kept_answer_makers.emplace_back(std::string(name), Global<UnboundScript>(isolate, unbound));
+    record->kept_answers_script = unbound->GetId();
+    return unbound;
+}
+
+// inspector_own_script.zig: the id of that script, or 0 where the agent has made none of its functions.
+int v8_KeptAnswers_ScriptId(Isolate* isolate) {
+    const IsolateData* record = isolateData(isolate);
+    return record ? record->kept_answers_script : UnboundScript::kNoScriptId;
+}
+
+// kept_answers.zig: the accessor `name` of `prototype` is made to answer from the object.
+Global<Function>* v8_Prototype_AnswerFromObject(Isolate* isolate, Global<Context>* context, Global<Object>* prototype, const char* name, int name_length) {
+    SuppressHostMicrotasks no_checkpoint(isolate);
+    HandleScope handle_scope(isolate);
+    TryCatch caught(isolate);
+    Local<String> key;
+    Local<UnboundScript> maker;
+    if (!String::NewFromUtf8(isolate, name, NewStringType::kInternalized, name_length).ToLocal(&key) || !keptAnswerMaker(isolate, key, {name, static_cast<size_t>(name_length)}).ToLocal(&maker)) return nullptr;
+    Local<Context> realm = context->Get(isolate);
+    Context::Scope context_scope(realm);
+    Local<Object> proto = prototype->Get(isolate);
+    Local<String> get = String::NewFromUtf8Literal(isolate, "get", NewStringType::kInternalized);
+    // A descriptor is an object of V8's own making: what is read from it is its own.
+    Local<Value> was, native;
+    if (!proto->GetOwnPropertyDescriptor(realm, key).ToLocal(&was) || !was->IsObject()) return nullptr;
+    if (!was.As<Object>()->Get(realm, get).ToLocal(&native) || !native->IsFunction()) return nullptr;
+    Local<Object> under = Object::New(isolate, Null(isolate), nullptr, nullptr, 0);
+    under->SetAccessorProperty(key, native.As<Function>());
+    Local<Data> make = maker->BindToCurrentContext();
+    Local<Value> argument = under, made, with, keeper, now, getter;
+    if (!make.As<Function>()->Call(realm, Undefined(isolate), 1, &argument).ToLocal(&made) || !made->IsArray()) return nullptr;
+    if (!made.As<Object>()->Get(realm, 0).ToLocal(&with) || !with->IsObject()) return nullptr;
+    if (!made.As<Object>()->Get(realm, 1).ToLocal(&keeper) || !keeper->IsFunction()) return nullptr;
+    if (!with.As<Object>()->GetOwnPropertyDescriptor(realm, key).ToLocal(&now) || !now->IsObject()) return nullptr;
+    if (!now.As<Object>()->Get(realm, get).ToLocal(&getter) || !getter->IsFunction()) return nullptr;
+    proto->SetAccessorProperty(key, getter.As<Function>());
+    return new Global<Function>(isolate, keeper.As<Function>());
+}
+
+// kept_answers.zig: `keeper` puts `answer` on `object`.
+bool v8_Object_KeepAnswer(Isolate* isolate, Global<Context>* context, Global<Function>* keeper, Global<Object>* object, Global<Value>* answer) {
+    SuppressHostMicrotasks no_checkpoint(isolate);
+    HandleScope handle_scope(isolate);
+    Local<Context> realm = context->Get(isolate);
+    Context::Scope context_scope(realm);
+    TryCatch caught(isolate);
+    Local<Value> arguments[] = {object->Get(isolate), answer->Get(isolate)};
+    return !keeper->Get(isolate)->Call(realm, Undefined(isolate), 2, arguments).IsEmpty();
 }
 
 // Get the own property descriptor for a property
@@ -36410,8 +36519,10 @@ Global<Value>* v8_Function_InspectorLocation(
         fn = bound.As<Function>();
     }
 
-    Location loc = fn->GetScriptLocation();
-    if (script_id_out) *script_id_out = static_cast<int32_t>(fn->ScriptId());
+    // A function of the binding's own script stands nowhere, as a native one (inspector_own_script.zig).
+    const bool own = fn->ScriptId() == v8_KeptAnswers_ScriptId(isolate);
+    Location loc = own ? Location(Function::kLineOffsetNotFound, Function::kLineOffsetNotFound) : fn->GetScriptLocation();
+    if (script_id_out) *script_id_out = own ? UnboundScript::kNoScriptId : static_cast<int32_t>(fn->ScriptId());
     if (line_out) *line_out = static_cast<int32_t>(loc.GetLineNumber());
     if (column_out) *column_out = static_cast<int32_t>(loc.GetColumnNumber());
     return trackHandle(new Global<Value>(isolate, fn));

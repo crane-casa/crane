@@ -222,8 +222,7 @@ fn flushPendingStyle(root: *runtime.Instance, subtree: bool) void {
     const style_engine = @import("../style/root.zig").engine;
     style_engine.flushForAnimations(root, subtree);
     const document = (interfaces.Node.get_ownerDocument(root) catch null) orelse root;
-    css_transitions.sweep(document);
-    css_animations.sweep(document);
+    registry.sweep(document);
 }
 
 /// getKeyframes() (6.6): `effect`'s keyframes as objects in `realm` - for a

@@ -86,6 +86,10 @@ pub const backing_store = @import("backing_store.zig");
 /// What a transaction has changed.
 pub const changes = @import("changes.zig");
 pub const IDBServer = server.IDBServer;
+/// The databases of a page's process are the browser's (GitHub #691).
+pub const away = @import("away.zig");
+pub const DatabaseChannel = away.DatabaseChannel;
+pub const DatabaseRelay = @import("relay.zig").DatabaseRelay;
 
 pub const factory = @import("factory.zig");
 pub const IDBFactory = factory.IDBFactory;

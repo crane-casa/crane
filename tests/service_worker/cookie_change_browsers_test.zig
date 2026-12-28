@@ -43,7 +43,7 @@ const test_host: sw.manager.Host = .{
     .dispatch_functional = sw.run.host.dispatch_functional,
 };
 
-fn tableFetch(manager: *sw.Manager, plan: *const registry.FetchPlan) registry.FetchOutcome {
+fn tableFetch(manager: *sw.Manager, plan: *const registry.FetchPlan) ?registry.FetchOutcome {
     var outcome: registry.FetchOutcome = .{ .has_updated_resources = true, .checked_network = true };
     const allocator = manager.allocator;
     const url = allocator.dupe(u8, plan.script_url) catch return .{ .failure = .network };

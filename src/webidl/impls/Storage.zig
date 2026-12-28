@@ -103,6 +103,10 @@ pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
 /// oldValue to this's map[key]. 3. Remove this's map[key]. 4. Reorder this.
 /// 5. Broadcast this with key, oldValue, and null."
 pub fn call_removeItem(instance: *runtime.Instance, key: runtime.DOMString) anyerror!void {
+    return remove(instance, key.asSlice(), .script);
+}
+
+fn remove(instance: *runtime.Instance, key: []const u8, by: By) error{ InvalidState, OutOfMemory }!void {
     const state = instance.getState(State);
     const internal = state.own._internal orelse return error.InvalidState;
     const allocator = internal.allocator;
@@ -112,25 +116,29 @@ pub fn call_removeItem(instance: *runtime.Instance, key: runtime.DOMString) anye
         // record until the checkpoint (storage.cached_area).
         const areas = internal.storage.cached_areas.?;
         const mode = areas.modeFor(area);
-        const old_value = try allocator.dupe(u8, area.map.get(key.asSlice()) orelse return);
+        const old_value = try allocator.dupe(u8, area.map.get(key) orelse return);
         defer allocator.free(old_value);
         const url = try recordURL(allocator, instance, mode);
         defer if (url) |u| allocator.free(u);
-        try areas.remove(area, mode, key.asSlice(), url orelse "");
-        broadcast(instance, key.asSlice(), old_value, null);
+        try areas.remove(area, mode, key, url orelse "");
+        broadcast(instance, by, key, old_value, null);
         return;
     }
     // Steps 1-2, copied: the map frees the value it removes.
-    const old_value = try allocator.dupe(u8, internal.storage.getItem(key.asSlice()) orelse return);
+    const old_value = try allocator.dupe(u8, internal.storage.getItem(key) orelse return);
     defer allocator.free(old_value);
-    internal.storage.removeItem(key.asSlice());
-    broadcast(instance, key.asSlice(), old_value, null);
+    internal.storage.removeItem(key);
+    broadcast(instance, by, key, old_value, null);
 }
 
 /// Operation: clear
 /// HTML 12.2.1 steps 1-3: return if the map is empty; otherwise clear it and
 /// broadcast with null key, oldValue and newValue.
 pub fn call_clear(instance: *runtime.Instance) anyerror!void {
+    return clear(instance, .script);
+}
+
+fn clear(instance: *runtime.Instance, by: By) error{ InvalidState, OutOfMemory }!void {
     const state = instance.getState(State);
     const internal = state.own._internal orelse return error.InvalidState;
     if (internal.storage.cached) |area| {
@@ -141,13 +149,13 @@ pub fn call_clear(instance: *runtime.Instance) anyerror!void {
         const url = try recordURL(internal.allocator, instance, mode);
         defer if (url) |u| internal.allocator.free(u);
         try areas.clear(area, mode, url orelse "");
-        broadcast(instance, null, null, null);
+        broadcast(instance, by, null, null, null);
         return;
     }
 
     if (internal.storage.length() == 0) return;
     internal.storage.clear();
-    broadcast(instance, null, null, null);
+    broadcast(instance, by, null, null, null);
 }
 
 /// Operation: key
@@ -239,27 +247,34 @@ fn noRoom(key: []const u8) error{QuotaExceededError} {
 /// 2-6; the old value is copied first, since the map frees it when it is
 /// replaced.
 pub fn call_setItem(instance: *runtime.Instance, key: runtime.DOMString, value: runtime.DOMString) anyerror!void {
+    set(instance, key.asSlice(), value.asSlice(), .script) catch |err| return switch (err) {
+        error.QuotaExceededError => noRoom(key.asSlice()),
+        else => |other| other,
+    };
+}
+
+fn set(instance: *runtime.Instance, key: []const u8, value: []const u8, by: By) error{ QuotaExceededError, SecurityError, InvalidState, OutOfMemory }!void {
     const state = instance.getState(State);
     const internal = state.own._internal orelse return error.InvalidState;
     const allocator = internal.allocator;
-    if (internal.storage.cached) |area| return setCached(instance, internal, area, key.asSlice(), value.asSlice());
+    if (internal.storage.cached) |area| return setCached(instance, internal, area, key, value, by);
 
-    const old_value: ?[]u8 = if (internal.storage.getItem(key.asSlice())) |v| try allocator.dupe(u8, v) else null;
+    const old_value: ?[]u8 = if (internal.storage.getItem(key)) |v| try allocator.dupe(u8, v) else null;
     defer if (old_value) |v| allocator.free(v);
     // Step 3.2: nothing changes, and nothing is broadcast.
     if (old_value) |v| {
-        if (std.mem.eql(u8, v, value.asSlice())) return;
+        if (std.mem.eql(u8, v, value)) return;
     }
 
-    internal.storage.setItem(key.asSlice(), value.asSlice()) catch |err| {
+    internal.storage.setItem(key, value) catch |err| {
         return switch (err) {
-            WebStorageError.QuotaExceededError => noRoom(key.asSlice()),
+            WebStorageError.QuotaExceededError => error.QuotaExceededError,
             WebStorageError.SecurityError => error.SecurityError,
             WebStorageError.OutOfMemory => error.OutOfMemory,
             else => error.InvalidState,
         };
     };
-    broadcast(instance, key.asSlice(), old_value, value.asSlice());
+    broadcast(instance, by, key, old_value, value);
 }
 
 /// setItem for a Browser of a Profile (lane conc1 B3; GH #413, #413-5b):
@@ -270,7 +285,7 @@ pub fn call_setItem(instance: *runtime.Instance, key: runtime.DOMString, value: 
 /// reservation in the shared area, so another Browser's writes count. Step
 /// 7, the broadcast, at this Browser's own Windows now; the other Browsers
 /// hear at the checkpoint.
-fn setCached(instance: *runtime.Instance, internal: *InternalState, area: *storage_standard.CachedArea, key: []const u8, value: []const u8) anyerror!void {
+fn setCached(instance: *runtime.Instance, internal: *InternalState, area: *storage_standard.CachedArea, key: []const u8, value: []const u8, by: By) error{ QuotaExceededError, OutOfMemory }!void {
     const allocator = internal.allocator;
     const areas = internal.storage.cached_areas.?;
     // Before the copy is read: a record that must be checkpointed first (a
@@ -282,11 +297,8 @@ fn setCached(instance: *runtime.Instance, internal: *InternalState, area: *stora
     if (old_value) |v| if (std.mem.eql(u8, v, value)) return;
     const url = try recordURL(allocator, instance, mode);
     defer if (url) |u| allocator.free(u);
-    areas.set(area, mode, key, value, internal.storage.quota, url orelse "") catch |err| return switch (err) {
-        error.QuotaExceededError => noRoom(key),
-        error.OutOfMemory => error.OutOfMemory,
-    };
-    broadcast(instance, key, old_value, value);
+    try areas.set(area, mode, key, value, internal.storage.quota, url orelse "");
+    broadcast(instance, by, key, old_value, value);
 }
 
 /// The URL an ordered record keeps with a write (OWNED, `allocator`'s):
@@ -315,6 +327,27 @@ fn relevantWindow(instance: *runtime.Instance) ?*runtime.Instance {
     return global;
 }
 
+/// Who changes an area: a script, by a Storage object of its Window's; or the user, by a
+/// host, and by no document (dom.storage_events.write).
+const By = enum { script, user };
+
+/// The user's `change` of `window`'s area of `kind`: the member's steps, but that every
+/// remote storage is another one than the user's.
+fn writeForUser(window: *runtime.Instance, kind: WebStorageType, change: dom.storage_events.Write) dom.storage_events.WriteError!void {
+    const storage = (switch (kind) {
+        .local => interfaces.Window.get_localStorage(window),
+        .session => interfaces.Window.get_sessionStorage(window),
+    }) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.SecurityError;
+    (switch (change) {
+        .set => |item| set(storage, item.key, item.value, .user),
+        .remove => |key| remove(storage, key, .user),
+        .clear => clear(storage, .user),
+    }) catch |err| return switch (err) {
+        error.InvalidState => error.SecurityError,
+        else => |other| other,
+    };
+}
+
 /// HTML "broadcast" `storage` with `key`, `old_value` and `new_value` (each
 /// BORROWED).
 ///
@@ -340,7 +373,7 @@ fn relevantWindow(instance: *runtime.Instance) ?*runtime.Instance {
 /// same-origin window's storage area as it dispatches, making it if need be).
 /// WPT's PrefixedLocalStorage listens in a window that never touched
 /// storage. Each window's Storage object is taken in its own task.
-fn broadcast(storage: *runtime.Instance, key: ?[]const u8, old_value: ?[]const u8, new_value: ?[]const u8) void {
+fn broadcast(storage: *runtime.Instance, by: By, key: ?[]const u8, old_value: ?[]const u8, new_value: ?[]const u8) void {
     const internal = storage.getState(State).own._internal orelse return;
     const kind = internal.storage.storage_type;
     // "1. Let thisDocument be storage's relevant global object's associated
@@ -354,13 +387,14 @@ fn broadcast(storage: *runtime.Instance, key: ?[]const u8, old_value: ?[]const u
     // getters threw before any change.
     const storage_key = internal.storage.storage_key orelse ((dom.global_settings.storageKeyOf(window) catch return) orelse return);
     const source_context = dom.browser_state.browsingContextOf(window);
+    if (window.ctx.browser_scope) |scope| dom.storage_events.tell(scope, .{ .kind = kind, .tab = if (source_context) |source| source.getTop().id else 0, .storage_key = storage_key, .key = key, .old_value = old_value, .new_value = new_value });
     // The windows of this storage's Browser: its storage shed is theirs, and
     // no other Browser's window hears of a change to it.
     const navigables = dom.browser_state.navigablesOf(window.ctx) orelse return;
     for (navigables.contexts()) |context| {
         if (context.orphaned or context.is_closed) continue;
         const remote: *runtime.Instance = @ptrCast(@alignCast(context.getActiveWindow() orelse continue));
-        if (remote == window) continue;
+        if (remote == window and by == .script) continue;
         if (remote.stateAs(interfaces.Window.State) == null) continue;
         if (kind == .session) {
             const source = source_context orelse continue;
@@ -390,6 +424,7 @@ fn broadcast(storage: *runtime.Instance, key: ?[]const u8, old_value: ?[]const u
 pub fn installHooks() void {
     dom.storage_events.installFire(&fireRemote);
     dom.storage_events.installClearSessions(&clearSessions);
+    dom.storage_events.installWrite(&writeForUser);
     dom.unloading_cleanup.installDocumentOnly(&dom.storage_checkpoint.flushRealm);
 }
 
@@ -408,13 +443,14 @@ fn fireRemote(scope: *runtime.BrowserScope, change: *const dom.storage_events.Ch
     // copy keeps what it had until the next notice.
     if (dom.browser_state.existingCachedAreasIn(scope)) |areas| {
         if (scope.of(storage_standard.UserAgentStorage)) |shared| {
-            areas.refresh(shared, change.storage_key, change.key) catch {};
+            areas.hear(shared, &change.told()) catch {};
         } else |_| {}
     }
     // A reload notice changes nothing this Browser's Windows were told of:
     // the writes it brings came before this Browser heard (#413-5b,
     // [ruling conc1-72]).
-    if (change.reload) return;
+    if (change.reload or change.written != 0) return;
+    dom.storage_events.tell(scope, .{ .kind = .local, .storage_key = change.storage_key, .key = change.key, .old_value = change.old_value, .new_value = change.new_value });
     const navigables = dom.browser_state.existingNavigablesIn(scope) orelse return;
     for (navigables.contexts()) |context| {
         if (context.orphaned or context.is_closed) continue;
@@ -436,6 +472,7 @@ fn clearSessions(scope: *runtime.BrowserScope, storage_key: storage_standard.Sto
         if (tab.getTop() != tab) continue;
         const shed = (tab.tabScope() orelse continue).get(.session_storage, storage_standard.StorageShed) orelse continue;
         if (!shed.clearSessionArea(storage_key)) continue;
+        dom.storage_events.tell(scope, .{ .kind = .session, .tab = tab.id, .storage_key = storage_key });
         for (navigables.contexts()) |context| {
             if (context.orphaned or context.is_closed or context.getTop() != tab) continue;
             const window: *runtime.Instance = @ptrCast(@alignCast(context.getActiveWindow() orelse continue));

@@ -248,7 +248,7 @@ pub fn set_scrollRestoration(instance: *runtime.Instance, value: enums.ScrollRes
     const bc = activeNavigable(internal) orelse return notActive();
     const history = try ensureEntries(bc);
     const entry = history.currentEntry(bc.id) orelse return;
-    entry.scroll_restoration_manual = value == ._manual_;
+    history.setScrollRestoration(entry, value == ._manual_);
 }
 
 /// Getter for state: "1. If this's relevant global object's associated

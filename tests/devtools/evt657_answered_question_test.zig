@@ -11,6 +11,10 @@ const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
 const Tab = @import("cmds1_tabs.zig").Tab;
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
+const platform = @import("platform");
+
+/// The page in the browser's process, and in one of its own (GitHub #691).
+const forms: []const bool = if (platform.capabilities.page_processes == .unsupported) &.{false} else &.{ false, true };
 
 /// A site at 127.0.0.1, and a proxy for every other: each asks once for a password, whatever that is.
 const Asker = struct {
@@ -94,9 +98,9 @@ test "evt657 answered question: a client that gives a password is told of one re
     defer asker.stop();
     var address: [64]u8 = undefined;
     const own = try std.fmt.bufPrint(&address, "http://127.0.0.1:{d}", .{asker.listener.port()});
-    for ([_]bool{ false, true }) |by_proxy| {
-        errdefer std.debug.print("by a proxy: {}\n", .{by_proxy});
-        var fx: events.Fixture = .{};
+    for ([_]bool{ false, true }) |by_proxy| for (forms) |own_processes| {
+        errdefer std.debug.print("by a proxy: {}, in a process of its own: {}\n", .{ by_proxy, own_processes });
+        var fx: events.Fixture = .{ .own_processes = own_processes };
         try fx.start(if (by_proxy) .{ .proxy = .{ .manual = .{ .http = own, .no_proxy = "" } } } else .{}, &.{});
         defer fx.stop();
         const tab: Tab = .first(&fx);
@@ -107,21 +111,24 @@ test "evt657 answered question: a client that gives a password is told of one re
         const from = try navigate(tab, url, "ProvideCredentials");
         try tab.expect("in", "document.title");
         try testing.expectEqualStrings("requestWillBeSent requestWillBeSentExtraInfo authRequired responseReceivedExtraInfo 200 responseReceived 200", try heard(tab, from, &buffer));
-    }
+    };
 }
 
 test "evt657 answered question: a question that the client answers with none is told as the response that it is" {
     var asker: Asker = undefined;
     try asker.start();
     defer asker.stop();
-    var fx: events.Fixture = .{};
-    try fx.start(.{}, &.{});
-    defer fx.stop();
-    const tab: Tab = .first(&fx);
-    inline for (.{ "Network.enable", "Page.enable" }) |method| _ = try tab.ok(method, .{});
-    _ = try tab.ok("Fetch.enable", .{ .handleAuthRequests = true });
-    var buffer: [512]u8 = undefined;
-    const from = try navigate(tab, try tab.format("http://127.0.0.1:{d}/", .{asker.listener.port()}), "CancelAuth");
-    try tab.expect("out", "document.title");
-    try testing.expectEqualStrings("requestWillBeSent requestWillBeSentExtraInfo authRequired responseReceivedExtraInfo 401 responseReceived 401", try heard(tab, from, &buffer));
+    for (forms) |own_processes| {
+        errdefer std.debug.print("in a process of its own: {}\n", .{own_processes});
+        var fx: events.Fixture = .{ .own_processes = own_processes };
+        try fx.start(.{}, &.{});
+        defer fx.stop();
+        const tab: Tab = .first(&fx);
+        inline for (.{ "Network.enable", "Page.enable" }) |method| _ = try tab.ok(method, .{});
+        _ = try tab.ok("Fetch.enable", .{ .handleAuthRequests = true });
+        var buffer: [512]u8 = undefined;
+        const from = try navigate(tab, try tab.format("http://127.0.0.1:{d}/", .{asker.listener.port()}), "CancelAuth");
+        try tab.expect("out", "document.title");
+        try testing.expectEqualStrings("requestWillBeSent requestWillBeSentExtraInfo authRequired responseReceivedExtraInfo 401 responseReceived 401", try heard(tab, from, &buffer));
+    }
 }

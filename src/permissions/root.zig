@@ -61,6 +61,9 @@ pub const automation = @import("automation.zig");
 pub const OverrideStore = @import("override_store.zig").OverrideStore;
 pub const ChangeBatch = @import("change_batch.zig").ChangeBatch;
 pub const BrowserStore = @import("browser_store.zig").BrowserStore;
+/// The permissions of a page's process, and what the browser's has for them (GitHub #691).
+pub const PermissionChannel = @import("away.zig").PermissionChannel;
+pub const PermissionRelay = @import("away.zig").PermissionRelay;
 
 // Storage
 pub const storage = @import("storage.zig");
