@@ -116,7 +116,7 @@ fn lengthOf(text: []const u8) ?Paper.Length {
     if (!std.math.isFinite(number)) return null;
     const unit = text[end..];
     if (std.mem.eql(u8, unit, "%")) return .{ .share = number / 100 };
-    const units = .{ .{ "px", 1.0 }, .{ "in", 96.0 }, .{ "cm", 96 / 2.54 }, .{ "mm", 96 / 25.4 }, .{ "q", 96 / 101.6 }, .{ "pt", 96.0 / 72.0 }, .{ "pc", 16.0 }, .{ "em", font_size }, .{ "rem", font_size }, .{ "ex", font_size / 2 } };
+    const units = .{ .{ "px", 1.0 }, .{ "in", 96.0 }, .{ "cm", 96.0 / 2.54 }, .{ "mm", 96.0 / 25.4 }, .{ "q", 96.0 / 101.6 }, .{ "pt", 96.0 / 72.0 }, .{ "pc", 16.0 }, .{ "em", font_size }, .{ "rem", font_size }, .{ "ex", font_size / 2 } };
     inline for (units) |own| if (std.ascii.eqlIgnoreCase(unit, own[0])) return .{ .px = number * own[1] };
     return if (unit.len == 0 and number == 0) .{} else null;
 }
