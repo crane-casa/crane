@@ -1220,10 +1220,12 @@ pub const Drawn = struct {
             const from = at;
             const cp = text_metrics.decoded(shown, &at);
             turns = turns or bidi.turns(cp);
-            // (A mark stays with the letter that it stands on.)
+            // (A mark stays with the letter that it stands on. What says which way the text goes has no width either, and a place of its own.)
             while (at < shown.len) {
                 var next_at = at;
-                if (!text_metrics.isZeroWidth(text_metrics.decoded(shown, &next_at))) break;
+                const behind = text_metrics.decoded(shown, &next_at);
+                const class = bidi.Character.of(behind).class;
+                if (!text_metrics.isZeroWidth(behind) or (class != .nsm and class != .bn)) break;
                 at = next_at;
             }
             try characters.append(scratch, .of(cp));
