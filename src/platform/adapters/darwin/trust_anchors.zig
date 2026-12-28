@@ -23,7 +23,15 @@
 //! Each certificate is evaluated once, with the settings of every domain
 //! that lists it (SecTrustSettingsCopyCertificates) - a certificate's
 //! settings are asked only of a domain that has some, as Chrome's
-//! per-domain caches do. Security.framework's SecTrust*, SecPolicy* and
+//! per-domain caches do. The system's domain is read once for the process, by
+//! a thread of its own where a program asks for it ahead
+//! (system_trust.SystemRoots): Chrome and Firefox, whose public roots are
+//! built in, never read it; what they read, the user's and the
+//! administrator's domains, Chrome has a worker thread read when it starts
+//! (net/cert/internal/system_trust_store.cc, InitializeTrustStoreMacCache)
+//! and Firefox a background task (security/manager/ssl/nsNSSComponent.cpp,
+//! BackgroundImportEnterpriseCertsTask); Safari has trustd judge its
+//! certificates, a process that macOS starts with itself. Security.framework's SecTrust*, SecPolicy* and
 //! SecKeychain* calls must not run concurrently (Chromium's
 //! crypto/apple/security_framework_lock.h, which serializes them behind one
 //! process lock): `security_framework_lock` does that here (ruling tls1-4).
@@ -114,70 +122,63 @@ const Keys = struct {
     }
 };
 
-const domains = [_]system_trust.Domain{ .user, .admin, .system };
+/// The system's own domain, which is all but a few milliseconds of the walk.
+// process-wide: the roots that come with macOS are one list for all Browsers, and none of them can change it; read once (system_trust.SystemRoots)
+var system_roots: system_trust.SystemRoots = .{ .read = readSystemRoots };
 
 /// systemTrustAnchors on macOS.
 pub fn systemTrustAnchors(allocator: std.mem.Allocator, browser: ?*platform.BrowserPlatform, sink: platform.TrustAnchorSink) void {
     _ = browser;
-    std.Io.Threaded.mutexLockUncancelable(&security_framework_lock);
-    defer std.Io.Threaded.mutexUnlock(&security_framework_lock);
+    const system = system_roots.get();
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
-    walk(arena_state.allocator(), sink) catch |err| log.warn("the macOS trust settings could not be read whole: {s}", .{@errorName(err)});
+    const arena = arena_state.allocator();
+    // Read for every Browser: Keychain Access and `security` change them while this runs.
+    const user = readDomain(arena, .user) catch |err| return unread(err);
+    const admin = readDomain(arena, .admin) catch |err| return unread(err);
+    system_trust.anchorsOfDomains(.{ user, admin, system }, sink);
 }
 
-const Listed = std.AutoHashMapUnmanaged([32]u8, void);
+/// readTrustAnchorsAhead on macOS.
+pub fn readTrustAnchorsAhead() ?platform.Thread {
+    return system_roots.readAhead();
+}
 
-fn walk(arena: std.mem.Allocator, sink: platform.TrustAnchorSink) error{OutOfMemory}!void {
+fn unread(err: anyerror) void {
+    log.warn("the macOS trust settings could not be read: {s}", .{@errorName(err)});
+}
+
+fn readSystemRoots(arena: std.mem.Allocator) error{OutOfMemory}![]const system_trust.Listed {
+    return readDomain(arena, .system);
+}
+
+/// The certificates that `domain` lists, with their settings there.
+fn readDomain(arena: std.mem.Allocator, domain: system_trust.Domain) error{OutOfMemory}![]const system_trust.Listed {
+    std.Io.Threaded.mutexLockUncancelable(&security_framework_lock);
+    defer std.Io.Threaded.mutexUnlock(&security_framework_lock);
     const keys = Keys.make() orelse return error.OutOfMemory;
     defer keys.release();
 
-    // Each domain's certificates, and which certificates each lists.
-    var lists: [domains.len]?CFTypeRef = @splat(null);
-    defer {
-        for (lists) |list| if (list) |l| CFRelease(l);
+    var maybe_list: ?CFTypeRef = null;
+    const status = SecTrustSettingsCopyCertificates(@backingInt(domain), &maybe_list);
+    if (status != 0) {
+        // No settings in that domain - the usual answer for user and admin.
+        if (status != errSecNoTrustSettings) log.warn("SecTrustSettingsCopyCertificates({s}): OSStatus {d}", .{ @tagName(domain), status });
+        return &.{};
     }
-    var listed: [domains.len]Listed = @splat(.empty);
-    for (domains, 0..) |domain, i| {
-        var list: ?CFTypeRef = null;
-        const status = SecTrustSettingsCopyCertificates(@backingInt(domain), &list);
-        if (status != 0) {
-            // No settings in that domain - the usual answer for admin.
-            if (status != errSecNoTrustSettings) log.warn("SecTrustSettingsCopyCertificates({s}): OSStatus {d}", .{ @tagName(domain), status });
-            continue;
-        }
-        lists[i] = list;
-        const count = CFArrayGetCount(list.?);
-        try listed[i].ensureTotalCapacity(arena, @intCast(@max(count, 0)));
-        var at: CFIndex = 0;
-        while (at < count) : (at += 1) {
-            const certificate = CFArrayGetValueAtIndex(list.?, at);
-            const der = copyData(certificate) orelse continue;
-            defer CFRelease(der.data);
-            listed[i].putAssumeCapacity(hash(der.bytes), {});
-        }
+    const list = maybe_list.?;
+    defer CFRelease(list);
+    const count = CFArrayGetCount(list);
+    var certificates: std.ArrayList(system_trust.Listed) = try .initCapacity(arena, @intCast(@max(count, 0)));
+    var at: CFIndex = 0;
+    while (at < count) : (at += 1) {
+        const certificate = CFArrayGetValueAtIndex(list, at);
+        const data = copyData(certificate) orelse continue;
+        defer CFRelease(data.data);
+        const der = try arena.dupe(u8, data.bytes);
+        certificates.appendAssumeCapacity(.{ .der = der, .self_issued = selfIssued(certificate, der), .settings = try settingsIn(arena, &keys, certificate, domain) });
     }
-
-    // Each certificate once, with its settings in every domain that lists it.
-    var seen: Listed = .empty;
-    for (lists) |maybe_list| {
-        const list = maybe_list orelse continue;
-        const count = CFArrayGetCount(list);
-        var at: CFIndex = 0;
-        while (at < count) : (at += 1) {
-            const certificate = CFArrayGetValueAtIndex(list, at);
-            const der = copyData(certificate) orelse continue;
-            defer CFRelease(der.data);
-            const digest = hash(der.bytes);
-            if ((try seen.getOrPut(arena, digest)).found_existing) continue;
-            var trust: system_trust.CertificateTrust = .{ .der = der.bytes, .self_issued = selfIssued(certificate, der.bytes) };
-            for (domains, 0..) |domain, i| {
-                if (!listed[i].contains(digest)) continue;
-                trust.settings[i] = try settingsIn(arena, &keys, certificate, domain);
-            }
-            system_trust.anchorsOf(&.{trust}, sink);
-        }
-    }
+    return certificates.items;
 }
 
 const Data = struct { data: CFTypeRef, bytes: []const u8 };
@@ -190,12 +191,6 @@ fn copyData(certificate: CFTypeRef) ?Data {
         return null;
     }
     return .{ .data = data, .bytes = CFDataGetBytePtr(data)[0..@intCast(len)] };
-}
-
-fn hash(bytes: []const u8) [32]u8 {
-    var digest: [32]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
-    return digest;
 }
 
 /// Whether the certificate's normalized subject is its normalized issuer

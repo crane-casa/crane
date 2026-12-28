@@ -72,9 +72,11 @@ Zig compiles a program as one unit, so the whole of Crane is in memory at once, 
 | `zig build crane` (Debug) | 4.9 GB | 5.0 GB | 2.7 GB |
 | `zig build crane -Dstrip-programs=false` | the same: it is the default there | 9.6 GB | 6.5 GB |
 | `zig build crane-release -Dstrip-programs` | 20 GB | 28 GB | 18 GB |
-| `zig build crane-release` | 44 GB | 56 GB | 33 GB |
+| `zig build crane-release` | 30 GB | 40 GB | 22 GB |
 
-`-Dstrip-programs` leaves out the debug information: the program does the same, and the trace of a crash has addresses in place of names ([below](#a-crash-of-a-stripped-program)). On a machine that has less memory than its build needs, install a finished program ([install.md](install.md)). That a release can be built with 16 GB too is GitHub #1453.
+`-Dstrip-programs` leaves out the debug information: the program does the same, and the trace of a crash has addresses in place of names ([below](#a-crash-of-a-stripped-program)). On a machine that has less memory than its build needs, install a finished program ([install.md](install.md)). A release that 16 GB are enough for is still to come ([docs/research/compile-redesign.md](research/compile-redesign.md), step 8).
+
+A release holds more as its counted profile ages: LLVM copies more functions into others where it knows less (GitHub #1841). The last row is of a profile that fits 99.5 % of the program. With one that fitted 78 % the same build held 44, 56 and 33 GB, and the row above it is from then.
 
 ### What a step may hold, and what a build held
 

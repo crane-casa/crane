@@ -326,6 +326,41 @@ pub const NetworkScheduler = struct {
         return self.startJob(allocator, request, route, .{ .stream = client });
     }
 
+    /// Make what a request to come will need of `request`'s server (`NetworkRequest.early`): its connection, or its address. Nobody hears of it, and it does
+    /// not count as in flight; it goes on when this agent ends. Nothing is made where the site is being connected to, or has all the connections that it may.
+    pub fn startEarly(self: *NetworkScheduler, request: *const NetworkRequest) NetworkError!void {
+        const context = request.network orelse return;
+        if (!kit_curl.options.handshakes_observed) return;
+        const port = try self.ensurePort(context.allocator);
+        if (!port.takeEarly(request.early)) return;
+        const ex = self.earlyExchange(context, port, request) catch |err| {
+            _ = port.earlyOf(request.early).fetchSub(1, .monotonic);
+            return err;
+        };
+        const thread = ex.thread;
+        defer ex.release();
+        const found = network_context.connectionGroupOf(&ex.destination_buf, request.url, request.connection_key) orelse return;
+        ex.destination_len = found.len;
+        ex.network = context;
+        if (request.early == .connection and !ex.takeSlot()) return ex.releaseSlot();
+        if (traced) log.debug("{d} early {x} {t} {s}", .{ traceMs(), @intFromPtr(ex), request.early, ex.destination() });
+        thread.submit(ex.retain()) catch {
+            ex.releaseSlot();
+            ex.release();
+            return NetworkError.OutOfMemory;
+        };
+    }
+
+    /// Its end takes one from the port's count (`Exchange.destroy`).
+    fn earlyExchange(self: *NetworkScheduler, context: *NetworkContext, port: *Port, request: *const NetworkRequest) NetworkError!*Exchange {
+        const transfer = try Transfer.create(context.allocator, request, .{});
+        errdefer transfer.destroy();
+        const thread = try self.threadFor(request);
+        const ex = thread.allocator.create(Exchange) catch return NetworkError.OutOfMemory;
+        ex.* = .{ .allocator = thread.allocator, .thread = thread, .port = port.retain(), .streamed = false, .early = request.early, .transfer = transfer };
+        return ex;
+    }
+
     fn startJob(
         self: *NetworkScheduler,
         allocator: Allocator,
@@ -827,6 +862,25 @@ pub const Port = struct {
     /// less those that ended with no other (`drop`): the last of these closes
     /// it. Theirs who has the jobs.
     parted: u32 = 0,
+    /// How many of its early exchanges there are (`NetworkScheduler.startEarly`): a connection each, or a lookup.
+    early: [2]std.atomic.Value(u32) = @splat(.init(0)),
+
+    /// How many there may be of each. A page's links name whom they like, and none of them asks anybody: a thousand would open a thousand sockets at once.
+    /// Twenty is Firefox's number for a process (network.http.speculative-parallel-limit; nsHttpConnectionMgr::DoSpeculativeConnectionInternal passes the ones
+    /// over it by, as here). Chrome begins three at a time and has the others wait (content's PreconnectManagerImpl, kMaxInflightPreresolves), up to its pool's
+    /// 256 sockets; WebKit has no number of its own. Of 43 pages of large sites one names sixteen, the others thirteen at most.
+    const max_early = 20;
+
+    fn takeEarly(self: *Port, kind: NetworkRequest.Early) bool {
+        const count = self.earlyOf(kind);
+        if (count.fetchAdd(1, .monotonic) < max_early) return true;
+        _ = count.fetchSub(1, .monotonic);
+        return false;
+    }
+
+    fn earlyOf(self: *Port, kind: NetworkRequest.Early) *std.atomic.Value(u32) {
+        return &self.early[@intFromBool(kind == .lookup)];
+    }
 
     pub const Taker = struct {
         context: *anyopaque,
@@ -1063,6 +1117,8 @@ pub const Exchange = struct {
     /// A navigation's (NetworkRequest.navigation): its news raises its
     /// port's `navigation_news`.
     navigation: bool = false,
+    /// Nobody's: a connection, or an address, for a request to come (NetworkScheduler.startEarly).
+    early: NetworkRequest.Early = .no,
 
     // -- Shared, under `mutex` --------------------------------------------
     mutex: std.Io.Mutex = .init,
@@ -1130,6 +1186,10 @@ pub const Exchange = struct {
     /// connection past the six and waits ahead of the others (GH #523) -
     /// and its urgency, which orders the others (GH #561).
     slot_ask: network_context.SlotAsk = .normal,
+    /// An early connection that a request waits for.
+    awaited: bool = false,
+    /// It waits for the early connection to its destination, until `start_at_ns` at the latest (`NetworkThread.awaitEarly`).
+    awaits_early: bool = false,
     /// Its request has left (`NetworkThread.noteSent`): the thread's word,
     /// which its agent reads.
     sent: std.atomic.Value(bool) = .init(false),
@@ -1271,6 +1331,7 @@ pub const Exchange = struct {
             .complete => |*r| if (r.*) |*response| response.deinit() else |_| {},
             .stream => {},
         };
+        if (self.early != .no) _ = self.port.earlyOf(self.early).fetchSub(1, .monotonic);
         self.port.release();
         self.allocator.destroy(self);
     }
@@ -1379,6 +1440,7 @@ pub const NetworkThread = struct {
     pub const Options = struct {
         /// How many connections a pool of the thread's transfers keeps.
         kept_connections: usize = (network_context.Keeping{}).connections,
+        early_wait_ns: u64 = (network_context.Keeping{}).early_wait_ns,
         tidier: ?Tidier = null,
     };
 
@@ -1589,7 +1651,7 @@ pub const NetworkThread = struct {
         lock(&ex.mutex);
         if (!ex.cancelled) ex.end = .{ .result = if (ex.streamed) .{ .stream = err } else .{ .complete = err }, .at_ns = nowNs() };
         unlock(&ex.mutex);
-        ex.port.post(ex);
+        if (ex.early == .no) ex.port.post(ex);
         ex.release();
     }
 
@@ -1629,6 +1691,11 @@ pub const NetworkThread = struct {
             }
             if (!ex.in_multi) {
                 if (ex.start_at_ns > now) continue;
+                if (ex.early != .no and self.isConnectedTo(ex)) {
+                    ex.ended = kit_curl.multi.code_ok;
+                    continue;
+                }
+                if (self.awaitEarly(ex, now)) continue;
                 const t = ex.transfer.?;
                 // A destination known to speak HTTP/2: the transfer waits for
                 // a connection that can carry it as one more stream - one
@@ -1673,6 +1740,43 @@ pub const NetworkThread = struct {
             }
         }
         return freed;
+    }
+
+    /// Whether another transfer of the thread has a connection to the site of `ex`, or makes one: an early one would be one too many. (One that nobody uses
+    /// curl finds itself.) Chromium's pool counts the same (TransportClientSocketPool::RequestSockets: a group that has the sockets asked for makes none).
+    fn isConnectedTo(self: *const NetworkThread, ex: *const Exchange) bool {
+        for (self.driving.items) |other| {
+            if (other == ex or !other.in_multi or other.early == .lookup or other.ended != null) continue;
+            if (other.network == ex.network and std.mem.eql(u8, other.destination(), ex.destination())) return true;
+        }
+        return false;
+    }
+
+    /// Whether `ex`, a request, waits for the early connection to its site that is being made, which no other waits for: its own would come later. For
+    /// `Keeping.early_wait_ns` at most - then it connects by itself. (Chromium's pool gives a connection that is being made ahead to the
+    /// first request, which makes none: TransportClientSocketPool::Group::unassigned_job_count.) A site known to speak HTTP/2 needs nothing of it: curl keeps the
+    /// request for the connection.
+    fn awaitEarly(self: *NetworkThread, ex: *Exchange, now: u64) bool {
+        if (ex.early != .no or ex.awaits_early) return false;
+        const context = ex.network orelse return false;
+        const early = for (self.driving.items) |other| {
+            if (other.early == .connection and !other.awaited and other.in_multi and other.ended == null and other.network == ex.network and std.mem.eql(u8, other.destination(), ex.destination())) break other;
+        } else return false;
+        if (context.multiplexes(ex.destination())) return false;
+        early.awaited = true;
+        ex.awaits_early = true;
+        ex.start_at_ns = now + self.options.early_wait_ns;
+        return true;
+    }
+
+    /// The early connection `ex` is made, or cannot be: the request that waits for it goes on.
+    fn earlyIsOver(self: *NetworkThread, ex: *const Exchange) void {
+        if (!ex.awaited) return;
+        for (self.driving.items) |other| {
+            if (!other.awaits_early or other.in_multi or other.network != ex.network or !std.mem.eql(u8, other.destination(), ex.destination())) continue;
+            other.start_at_ns = 0;
+            return;
+        }
     }
 
     /// Read what curl says ended. A connection that could not be made ends
@@ -1722,6 +1826,7 @@ pub const NetworkThread = struct {
             }
             _ = self.driving.orderedRemove(i);
             if (traced) log.debug("{d} over {x}", .{ traceMs(), @intFromPtr(ex) });
+            if (ex.early == .connection) self.earlyIsOver(ex);
             if (ex.network != null) freed = true;
             // Its connection slot goes back before its agent hears the end,
             // as a browser's socket returns to its pool before the loader
@@ -1740,7 +1845,7 @@ pub const NetworkThread = struct {
     /// where one asked: an agent whose process ends (AgentFetches.sendKept).
     fn noteSent(self: *NetworkThread) void {
         for (self.driving.items) |ex| {
-            if (ex.sent.load(.monotonic)) continue;
+            if (ex.early != .no or ex.sent.load(.monotonic)) continue;
             const t = ex.transfer orelse continue;
             if (!t.requestHasLeft()) continue;
             ex.sent.store(true, .release);
@@ -1885,6 +1990,8 @@ pub const NetworkThread = struct {
             ex.noteVersion(.http_2);
             multiplexed = ex.network != null;
         }
+        // An early one has no news for anybody.
+        if (ex.early != .no) return .{ .news = false, .over = ex.ended != null, .multiplexed = multiplexed };
         if (ex.streamed) {
             if (!ex.head_published and (t.headersComplete() or ex.ended != null)) {
                 // A transfer that ended cleanly mid-header-block: the

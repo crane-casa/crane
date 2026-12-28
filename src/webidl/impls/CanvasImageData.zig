@@ -228,6 +228,7 @@ fn putPixels(instance: *runtime.Instance, image_data: *runtime.Instance, dx: i32
     if (dirty_width <= 0 or dirty_height <= 0) return;
     // 7. Each pixel (x, y) of the dirty rectangle to (dx + x, dy + y).
     const opaque_bitmap = if (dom.canvas_2d.stateOf(instance)) |state| !state.settings.alpha else false;
+    const onto = bitmap.drawable();
     var y = dirty_y;
     while (y < dirty_y + dirty_height) : (y += 1) {
         const ty = dy + y;
@@ -244,7 +245,7 @@ fn putPixels(instance: *runtime.Instance, image_data: *runtime.Instance, dx: i32
             // "the putImageData() method effectively ignores every fourth
             // byte in its input" (4.12.5.1.2).
             const alpha = if (opaque_bitmap) 255 else p[3];
-            bitmap.pixels[to..][0..4].* = .{
+            onto[to..][0..4].* = .{
                 dom.image_sources.premultiply(p[0], alpha),
                 dom.image_sources.premultiply(p[1], alpha),
                 dom.image_sources.premultiply(p[2], alpha),

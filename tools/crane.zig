@@ -1000,6 +1000,7 @@ pub fn main(init: std.process.Init) !u8 {
     };
     var process = try browser_mod.Process.init(.{ .runs_pages = !options.process_per_tab });
     defer process.deinit();
+    if (options.opensSecurePage()) process.expectSecureConnection();
 
     if (options.smoke_crash_script) {
         crash_handler.setEntry(.cli);

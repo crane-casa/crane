@@ -4042,7 +4042,6 @@ pub fn build(b: *std.Build) void {
     // that installs the kit's image codecs for any target.
     const libraries = kit_build.libraries(b, target, optimize, null, platform_build.prepareC(target), .{
         .options = kit_options,
-        .without = platform_without,
         .image_codecs_step = true,
         .cxx = kitCxxLibrary(b, &engine),
     });
@@ -4176,7 +4175,11 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tools/fw_matrix/server.zig"),
             .target = b.graph.host,
             .optimize = .ReleaseSafe,
-        }) }, .{ .name = "counted_bar", .module = counted_bar_module } },
+        }) }, .{ .name = "counted_bar", .module = counted_bar_module }, .{ .name = "cdp_ws", .module = b.createModule(.{
+            .root_source_file = b.path("tools/perf_bench/cdp.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+        }) } },
     });
     const counted_profile_tool = b.addExecutable(.{ .name = "counted_profile", .root_module = counted_profile_module });
     const release_counts, const why_uncounted = releaseCounts(b, target.result, production_build.modes, b.option(
@@ -7647,6 +7650,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "static_server", .module = counted_profile_module.import_table.get("static_server").? },
                 .{ .name = "counted_bar", .module = counted_profile_module.import_table.get("counted_bar").? },
+                .{ .name = "cdp_ws", .module = counted_profile_module.import_table.get("cdp_ws").? },
             },
         }),
     }), b.fmt("tools-{s}", .{name}), null).step);
@@ -10447,6 +10451,8 @@ fn checkLinkedC(b: *std.Build, engine: *const engine_build.Engine, builds: []con
                 .sanitize_c = library.root_module.sanitize_c,
                 .want_optimize = checked.c.optimize,
                 .want_sanitize_c = kit_build.expectedSanitizer(library.name, checked.c.as_shipped) orelse checked.c.sanitize_c,
+                .in_pieces = library.link_function_sections and library.link_data_sections,
+                .want_in_pieces = kit_build.inPieces(library.rootModuleTarget(), checked.c.optimize),
             }) catch @panic("OOM");
         }
     }
@@ -10867,6 +10873,7 @@ fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Buil
             // C code that calls a function of the program by its name.
             const library = owner.addLibrary(.{ .name = "counted_library", .linkage = .static, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .link_libc = true }) });
             library.root_module.addCSourceFile(.{ .file = owner.path("tests/release/counted_library.c") });
+            if (kit_build.inPieces(module.resolved_target.?.result, module.optimize.?)) kit_build.takeApart(library);
             const optimized = kit_build.optimizeAtLink(owner, .{ .name = name, .target = module.resolved_target.?.result, .tool = optimizer, .code = &.{compiled.getEmittedLlvmBc()}, .archives = &.{library.getEmittedBin()}, .counts = counts, .least_counted_percent = counted_bar.least_percent });
             const exe = owner.addExecutable(.{ .name = name, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .link_libc = true }) });
             exe.root_module.linkLibrary(library);
@@ -10891,17 +10898,21 @@ fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Buil
     const profile = merge.addPrefixedOutputFileArg("--out=", "counted.profile");
     // What runs until it rests, and what with a page: it sums, and its library
     // does.
-    if (kit_build.arrangesByUse(target.result)) for ([_][]const u8{ "--at-rest=", "--run=" }, [_][]const []const u8{ &.{}, &.{"library"} }) |of, with| {
-        const calls = b.addRunArtifact(tool);
-        calls.addArg("calls");
-        calls.addPrefixedArtifactArg("--program=", recording.exe);
-        merge.addPrefixedFileArg(of, calls.addPrefixedOutputFileArg("--out=", "calls"));
-        // As long as an agent may take in a session (training.zig).
-        calls.addArgs(&.{ "--quiet-ms=60000", "--" });
-        calls.addArgs(with);
-        // What the program prints.
-        _ = calls.captureStdOut(.{});
-    };
+    if (kit_build.arrangesByUse(target.result)) {
+        const lists = b.addWriteFiles();
+        for ([_][]const u8{ "at-rest", "library" }, [_][]const []const u8{ &.{}, &.{"library"} }) |of, with| {
+            const calls = b.addRunArtifact(tool);
+            calls.addArg("calls");
+            calls.addPrefixedArtifactArg("--program=", recording.exe);
+            _ = lists.addCopyFile(calls.addPrefixedOutputFileArg("--out=", "calls"), of);
+            // As long as an agent may take in a session (training.zig).
+            calls.addArgs(&.{ "--quiet-ms=60000", "--" });
+            calls.addArgs(with);
+            // What the program prints.
+            _ = calls.captureStdOut(.{});
+        }
+        merge.addPrefixedDirectoryArg("--lists=", lists.getDirectory());
+    }
     merge.addDirectoryArg(counters);
     // What it says of its work.
     _ = merge.captureStdErr(.{});
@@ -11048,7 +11059,6 @@ fn runnerGraph(b: *std.Build, target: std.Build.ResolvedTarget, runner: runner_b
     if (runner.modes.crane_modules != runner.modes.root) config.module_mode = runner.modes.crane_modules;
     config.libraries = kit_build.libraries(b, target, runner.modes.c_libraries, runner.modes.sanitize_c, platform_build.prepareC(target), .{
         .options = config.kit_options,
-        .without = config.platform_without,
         .cxx = kitCxxLibrary(b, config.engine),
         .as_shipped = runner.modes.kit_as_shipped,
     });

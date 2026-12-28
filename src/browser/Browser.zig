@@ -95,6 +95,7 @@ const window_agent_hooks: engine.HostHooks = blk: {
     if (engine.capabilities.html_constructor != .unsupported) hooks.htmlConstructor = html.custom_element_constructor.hooks;
     hooks.agentClusterOf = html.agent_clusters.agentClusterOf;
     hooks.crossOriginIsolatedCapability = html.agent_clusters.crossOriginIsolatedCapability;
+    hooks.scriptPartition = html.agent_clusters.scriptPartitionOf;
     if (html.webassembly_streaming.supported) hooks.compilePotentialWebAssemblyResponse = html.webassembly_streaming.compilePotentialWebAssemblyResponse;
     hooks.recordTimingInfoForUserCallback = @import("dom").script_timing.userCallbackHook;
     hooks.recordTimingInfoForPromiseResolver = @import("dom").script_timing.promiseResolverHook;
@@ -2442,17 +2443,36 @@ pub const Browser = struct {
     /// in again (chrome-devtools-mcp never disposes its isolated contexts) -
     /// so it gives that memory back the way the OS's critical memory pressure
     /// has it given back (platform_events.zig `releaseMemory`): a full
-    /// collection at the loop's next task, then the heap's relief and the
-    /// allocator's release - with no memory-pressure level, which would keep
-    /// the Browser's back/forward cache down for the tabs it opens next
-    /// (GitHub #590). Without it, the closed pages stayed until
-    /// V8's memory reducer collected them, 30 s after their contexts were
-    /// disposed (GH #138: 87 MB of five closed pages' heap until then). A tab
-    /// closed while others stay open is left to the engine's own pacing, as
-    /// a renderer whose other frames live on is in Chrome.
+    /// collection, then the heap's relief and the allocator's release - with
+    /// no memory-pressure level, which would keep the Browser's back/forward
+    /// cache down for the tabs it opens next (GitHub #590). Without it, the
+    /// closed pages stayed until V8's memory reducer collected them, 30 s
+    /// after their contexts were disposed (GH #138: 87 MB of five closed
+    /// pages' heap until then). A tab closed while others stay open is left to
+    /// the engine's own pacing, as a renderer whose other frames live on is in
+    /// Chrome.
+    ///
+    /// Not at once, but when the loop has had nothing to do for a moment
+    /// (memory_release.idle_delay_ns) and there is no tab still: a client that
+    /// takes a tab for each page it reads opens the next one right away, or ends
+    /// its context, and this Browser with it. The collection of a heap that was
+    /// about to be used again, or to go, was a tenth of all that such a round did
+    /// (GitHub #1868).
     fn releaseIfNoTabLeft(self: *Browser) void {
+        if (self.hasTab()) return;
+        const loop = self.event_loop orelse return;
+        loop.when_idle = .{ .context = self, .run = releaseClosedTabs };
+    }
+
+    fn hasTab(self: *Browser) bool {
         var first: [1]u64 = undefined;
-        if (self.traversableIds(&first) != 0) return;
+        return self.traversableIds(&first) != 0;
+    }
+
+    /// The loop's rest after the last tab closed (EventLoop.when_idle).
+    fn releaseClosedTabs(context: *anyopaque) void {
+        const self: *Browser = @ptrCast(@alignCast(context));
+        if (self.hasTab()) return;
         const events = @import("platform_events.zig").of(self.scope) orelse return;
         events.releaseMemory();
     }

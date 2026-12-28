@@ -291,7 +291,7 @@ pub fn originOffsets(start: engine.SourcePosition) struct { line: c_int, column:
     };
 }
 
-fn evaluate(scope: ScriptScope, source: engine.ScriptSource, url: []const u8, host_defined: ?*anyopaque, muted_errors: bool, evaluation_starting: ?engine.EvaluationStarting) Error!Evaluation {
+fn evaluate(scope: ScriptScope, realm: Context, source: engine.ScriptSource, url: []const u8, host_defined: ?engine.ScriptHostDefined, muted_errors: bool, evaluation_starting: ?engine.EvaluationStarting) Error!Evaluation {
     const isolate = scope.isolate;
     const context = scope.context();
 
@@ -300,8 +300,9 @@ fn evaluate(scope: ScriptScope, source: engine.ScriptSource, url: []const u8, ho
     defer text.free();
 
     // The script's URL is its ScriptOrigin's resource name - the filename of
-    // what it throws, and the referrer of its import() calls, with the host's
-    // script as the host-defined options.
+    // what it throws - with what the host defined of it as the host-defined
+    // options, which an import() in it names as its referrer.
+    const defined: ffi.ScriptHostDefined = .of(host_defined orelse "", protocol_agents.scriptPartitionOf(isolate, realm), muted_errors);
     var name: ?*ffi.String = null;
     defer if (name) |n| ffi.v8_String_Dispose(n);
     if (url.len > 0) name = try support.newString(isolate, url);
@@ -312,9 +313,10 @@ fn evaluate(scope: ScriptScope, source: engine.ScriptSource, url: []const u8, ho
         else => null,
     };
     var evaluation = Evaluation{ .compiled = if (parse) |stream|
-        ffi.v8_Script_CompileStreamed_Safe(context, text.text, name, host_defined, muted_errors, stream)
+        ffi.v8_Script_CompileStreamed_Safe(context, text.text, name, &defined, stream)
     else
-        ffi.v8_Script_CompileWithHostDefined_Safe(context, text.text, name, text.line_offset, text.column_offset, host_defined, muted_errors) };
+        ffi.v8_Script_CompileWithHostDefined_Safe(context, text.text, name, text.line_offset, text.column_offset, &defined) };
+    if (evaluation.compiled.compiled_before) protocol_agents.countReadPath(isolate, "scripts_compiled_before");
     // Step 3, the host's (ClassicScriptOptions.evaluation_starting): Long
     // Animation Frames "record classic script execution start time", once
     // the script is created and before it is evaluated - parsed or not,
@@ -363,7 +365,7 @@ const EvaluateAndReport = struct {
     realm: Context,
     source: engine.ScriptSource,
     url: []const u8,
-    host_defined: ?*anyopaque,
+    host_defined: ?engine.ScriptHostDefined,
     muted_errors: bool = false,
     /// HTML "run a classic script" step 3's host steps (ClassicScriptOptions).
     evaluation_starting: ?engine.EvaluationStarting = null,
@@ -383,7 +385,7 @@ const EvaluateAndReport = struct {
     fn run(data: ?*anyopaque) callconv(.c) void {
         const self: *EvaluateAndReport = @ptrCast(@alignCast(data orelse return));
         // 5-7. The evaluation status: the parse error, or ScriptEvaluation.
-        var evaluation = evaluate(self.scope, self.source, self.url, self.host_defined, self.muted_errors, self.evaluation_starting) catch |err| {
+        var evaluation = evaluate(self.scope, self.realm, self.source, self.url, self.host_defined, self.muted_errors, self.evaluation_starting) catch |err| {
             self.failure = err;
             return;
         };
@@ -421,7 +423,7 @@ const EvaluateAndReport = struct {
 };
 
 /// HTML "run a classic script" with rethrow errors false.
-pub fn runClassicScript(realm: Context, source: engine.ScriptSource, url: []const u8, host_defined: ?*anyopaque, reporter: engine.Reporter) Error!void {
+pub fn runClassicScript(realm: Context, source: engine.ScriptSource, url: []const u8, host_defined: ?engine.ScriptHostDefined, reporter: engine.Reporter) Error!void {
     return runClassicScriptWithOptions(realm, source, url, .{ .host_defined = host_defined }, reporter);
 }
 
@@ -450,9 +452,10 @@ pub fn runClassicScriptWithOptions(realm: Context, source: engine.ScriptSource, 
 /// script, and ReThrow()s what it threw (8.1) - or, muted, clears it (8.2).
 const EvaluateRethrowing = struct {
     scope: ScriptScope,
+    realm: Context,
     source: engine.ScriptSource,
     url: []const u8,
-    host_defined: ?*anyopaque,
+    host_defined: ?engine.ScriptHostDefined,
     muted_errors: bool,
     /// Out: an error before evaluation (the source was no string).
     failure: ?Error = null,
@@ -476,7 +479,8 @@ const EvaluateRethrowing = struct {
             self.failure = err;
             return;
         };
-        self.outcome = ffi.v8_Script_RunRethrowingErrors(self.scope.context(), text.text, name, text.line_offset, text.column_offset, self.host_defined, self.muted_errors);
+        const defined: ffi.ScriptHostDefined = .of(self.host_defined orelse "", protocol_agents.scriptPartitionOf(isolate, self.realm), self.muted_errors);
+        self.outcome = ffi.v8_Script_RunRethrowingErrors(self.scope.context(), text.text, name, text.line_offset, text.column_offset, &defined);
         // Asked inside the body, where the termination is still in force
         // (`abortedEvaluation`).
         if (self.outcome != 0 and self.outcome != 2) self.aborted = ffi.v8_Isolate_IsExecutionTerminating(isolate);
@@ -489,10 +493,11 @@ const EvaluateRethrowing = struct {
 /// script" runs first either way: the exception stays pending through it,
 /// and, called from script (importScripts()), the stack is not empty, so it
 /// performs no checkpoint.
-pub fn runClassicScriptRethrowingErrors(realm: Context, source: engine.ScriptSource, url: []const u8, host_defined: ?*anyopaque, muted_errors: bool) Error!void {
+pub fn runClassicScriptRethrowingErrors(realm: Context, source: engine.ScriptSource, url: []const u8, host_defined: ?engine.ScriptHostDefined, muted_errors: bool) Error!void {
     // 4. Prepare to run script.
     var call = EvaluateRethrowing{
         .scope = try prepareToRunScript(realm),
+        .realm = realm,
         .source = source,
         .url = url,
         .host_defined = host_defined,
@@ -519,7 +524,7 @@ pub fn runClassicScriptRethrowingErrors(realm: Context, source: engine.ScriptSou
 /// A classic script's completion value (see the declaration): run a classic
 /// script, with what it throws reported as step 8.3 does, and the normal
 /// completion's value kept.
-pub fn evaluateClassicScript(realm: Context, source: engine.ScriptSource, url: []const u8, host_defined: ?*anyopaque, reporter: engine.Reporter) Error!Owned {
+pub fn evaluateClassicScript(realm: Context, source: engine.ScriptSource, url: []const u8, host_defined: ?engine.ScriptHostDefined, reporter: engine.Reporter) Error!Owned {
     var call = EvaluateAndReport{
         .scope = try prepareToRunScript(realm),
         .realm = realm,
@@ -551,7 +556,7 @@ const ToStringCall = struct {
 };
 
 /// evaluateClassicScript, then ECMAScript ToString of the completion value.
-pub fn evaluateClassicScriptToString(realm: Context, source: engine.ScriptSource, url: []const u8, host_defined: ?*anyopaque, allocator: Allocator, reporter: engine.Reporter) Error![]u8 {
+pub fn evaluateClassicScriptToString(realm: Context, source: engine.ScriptSource, url: []const u8, host_defined: ?engine.ScriptHostDefined, allocator: Allocator, reporter: engine.Reporter) Error![]u8 {
     const completion = try evaluateClassicScript(realm, source, url, host_defined, reporter);
     defer completion.release();
 
@@ -646,8 +651,8 @@ pub fn compileEventHandler(realm: Context, source: *const engine.EventHandlerSou
     // body's position in it - the ScriptOrigin the body is compiled with, so
     // that what it throws, and a violation inside it, report them (Blink's
     // JSEventHandlerForContentAttribute compiles with its TextPosition).
-    // 11. [[ScriptOrModule]] is null: no host-defined options, so an import()
-    // in it names no referrer.
+    // 11. [[ScriptOrModule]] is null: an import() in it names no referrer.
+    const defined: ffi.ScriptHostDefined = .of("", protocol_agents.scriptPartitionOf(isolate, realm), false);
     const offsets = originOffsets(.{ .line = source.lineno, .column = source.colno });
     const function = ffi.v8_CompileEventHandlerWithParameters(
         context,
@@ -663,6 +668,7 @@ pub fn compileEventHandler(realm: Context, source: *const engine.EventHandlerSou
         @intCast(source.url.len),
         offsets.line,
         offsets.column,
+        &defined,
         &parse_error,
     );
     if (function) |f| {

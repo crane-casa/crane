@@ -3157,7 +3157,10 @@ noinline fn recordPseudoClassRead(reads: *StateReads, node: *NodeBase, kind: Pse
         // the document's (in a shadow tree it may be the host's: `matchesLang`);
         // the logical combinations record what their
         // arguments read. Nothing here leaves a mark.
-        .Root, .Is, .Where, .Not, .Link, .AnyLink, .Lang => return,
+        // The level of a heading is what its name says, and the headingoffset
+        // and headingreset attributes on it and above it, which its path has
+        // (in a shadow tree, those above its host too: `matchesHeading`).
+        .Root, .Is, .Where, .Not, .Link, .AnyLink, .Lang, .Heading => return,
         // Matches nothing, but where DevTools forces it on an element.
         .Visited => {
             reads.beyond_path = reads.beyond_path or inspector_probes.active();
@@ -5209,7 +5212,7 @@ const Matcher = struct {
             .Stalled => html_pseudo_classes.matches(element, .stalled),
             .Muted => html_pseudo_classes.matches(element, .muted),
             .VolumeLocked => html_pseudo_classes.matches(element, .volume_locked),
-            .Heading => |levels| html_pseudo_classes.matches(element, .{ .heading = levels }),
+            .Heading => |levels| self.matchesHeading(element, levels),
             // The UA sheet's :-internal-list-box (HTML 15.5.16).
             .InternalListBox => selectKindOf(data) == .list_box,
             // And its quirks sheet's (HTML 15.3.9).
@@ -5469,6 +5472,13 @@ const Matcher = struct {
     fn typeIndex(self: *const Matcher, node: *NodeBase, data: ElementData, from_end: bool) i64 {
         if (self.cachedIndices(node)) |indices| return if (from_end) indices.last_of_type else indices.of_type;
         return countTypeIndex(node, data, from_end);
+    }
+
+    fn matchesHeading(self: *const Matcher, element: *runtime.Instance, levels: u9) bool {
+        if (self.shadow_root != null) if (self.state_reads) |reads| {
+            reads.beyond_path = true;
+        };
+        return html_pseudo_classes.matches(element, .{ .heading = levels });
     }
 
     /// Selectors 4 7.2 :lang(): the element's content language matches one

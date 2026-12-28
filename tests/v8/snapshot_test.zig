@@ -203,13 +203,14 @@ test "the external reference table is the same length however often it is regist
 
 test "the external reference table has the callbacks of what the snapshot holds, and no other interface's" {
     // V8 asks the table about the callbacks in a snapshot alone: it holds
-    // three templates (interface_bindings.snapshot_templates) and a global with
-    // its interceptors, 40 callbacks. The table had every callback of every
-    // interface, 9,234, from the time when a snapshot held every interface
+    // three templates (interface_bindings.snapshot_templates) and a window's
+    // global with its interceptors, its own members and the constructs that are
+    // made at their first read (GitHub #1868). The table had every callback of
+    // every interface, 9,234, from the time when a snapshot held every interface
     // object: each start wrote them all down, and the snapshot's generator had to
     // have the whole browser in it (GitHub #1816).
     const refs = v8.external_references;
     defer refs.clearRuntimeReferences();
     refs.registerAllExternalReferences();
-    try std.testing.expect(refs.getExternalReferenceCount() <= 64);
+    try std.testing.expectEqual(0, refs.getExternalReferenceCount() -| 640);
 }

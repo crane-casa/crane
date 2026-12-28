@@ -316,7 +316,7 @@ system state (defaults allowed), console output.
 | `file_urls` | native on macOS, unsupported on iOS (sandbox) | native | native | Fetch 4.3 scheme fetch "file": network error |
 | `system_trust_store` | native on macOS: the trust settings domains' anchors and denials through Security.framework, read as Chrome and Firefox read them (not SecTrust: [ruling tls1-5], 6.7); unsupported on iOS, which has no trust settings API (decision 6 open there) | emulated (the distribution's CA bundle, which carries update-ca-certificates' and update-ca-trust's local roots: no revocation, no NSS database) | emulated (the host's bundle, or a test's fake trust settings per Browser: `platform.adapter.setTrustStore`) | only `extra_trust_anchors_pem` trusted |
 | `http2` / `http3` | native when built with nghttp2 / unsupported | same | same | HTTP-network fetch step 8.3: an HTTP/2-only request is a network error / HTTP/1.1 and 2 only |
-| `brotli` | native (vendored Google Brotli) | native (same) | native (same) | CompressionStream/DecompressionStream reject "brotli"; the static HTTP backend does not advertise or decode br |
+| `brotli` | native (kit/brotli) | native (same) | native (same) | CompressionStream/DecompressionStream reject "brotli"; the static HTTP backend does not advertise or decode br |
 | `deflate_decoding` | native (the zlib build.zig.zon pins, linked by the bundled libcurl); unsupported with -Dsystem-curl | same | same | Fetch's gzip and deflate content codings decode with Zig's std.compress.flate (slower: 1.317x the instructions on a 1 MB body) |
 | `thread_qos` | native | unsupported | as its host OS | default priority |
 | `resident_memory` | native | native | native | diagnostics report nothing |
@@ -512,6 +512,7 @@ them behind the port; only curl's multi calls are the kit's so far.
 | `webSocketWaits` | `(socket, reads: bool, into: []WebSocketWait) ?WebSocketWaits` | agent | What the socket waits for, once a step of it said that there is nothing more: handles of the platform's own, whether something is to arrive or may be sent there, and a time at most. For a thread that sleeps on many sockets at once, as the browser's process does on those of all pages (GitHub #691). Null: the platform cannot say, and whoever waits looks again after a time. |
 | `closeWebSocket`, `releaseWebSocket` | `(socket, code, reason: Str) void`, `(socket) void` | agent | |
 | `systemTrustAnchors` [system_trust_store] | `(allocator, browser: ?*BrowserPlatform, sink: TrustAnchorSink) void` | ANY | Every certificate the platform's TLS trust store trusts as a root for server authentication (`TrustAnchorKind.trusted`) and every one it denies (`.denied`), DER, BORROWED for the `sink.add` call, all before return. `browser` null: the host's own requests. kit/curl's trust store reads it through the Browser's network context (`fetch.network.platformTrustSource`) once per Browser, at the Browser's first TLS handshake, and builds the Browser's chain: the trusted, then `extra_trust_anchors_pem`, less every denied one; a denied certificate anywhere on a server's chain fails it. darwin: the user, admin and system trust settings domains (Security.framework); linux: the distribution's bundle; Windows (a future platform): the ROOT and Disallowed stores. Unsupported: nothing handed. |
+| `readTrustAnchorsAhead` [system_trust_store] | `() ?Thread` | ANY | Read ahead what takes long to read of that store, on a thread of its own: `systemTrustAnchors` then finds it, or waits for the rest of it. The thread, OWNED until `joinThread`, for the first who asks; null for every other. darwin: the system trust settings domain, 75 to 125 ms and the same for every Browser, which it keeps for the process (kit/curl/system_trust.zig `SystemRoots`); linux: null, its bundle is read in a millisecond. Unsupported: null. Asked by `fetch.network.trust_ahead` for a transfer to an https server, the first DevTools client, and a program started for an https page. |
 
 WebSockets use the existing owned-timer pump, independently of the not-yet-migrated fetch/event-loop port. Releasing the transport cancels synchronously and cannot deliver a late callback. HTTP/1.1 uses curl's GET/101 handshake and RFC6455 frames. RFC8441 is not implemented yet: browser-equivalent selection needs access to fetch's existing HTTP/2 sessions and their CONNECT settings, which curl's public WebSocket API does not expose. A future HTTP/2 transport returns its real 2xx status, never a synthetic 101.
 
@@ -553,8 +554,9 @@ Crane's Compression Streams layer applies the format's trailing-data policy.
 The caller owns the context until `destroyBrotliDecoder` or
 `destroyBrotliEncoder`. Calls on one context must not overlap; independent
 contexts are safe on different threads. The supplied allocator owns all C
-allocations too. The built-ins use the hash-pinned MIT Google Brotli v1.2.1
-codec in `kit/brotli`, for matching semantics and no OS-version dependency.
+allocations too. The built-ins use `kit/brotli`, for matching semantics and no
+OS-version dependency: a decoder of Crane's own, and the encoder of the
+hash-pinned MIT Google Brotli v1.2.1.
 `-Dplatform-without=brotli` removes it; `-Dplatform-static=brotli` is already the
 default. Fetch's "br" content coding uses the same decoder
 (src/fetch/content_coding/brotli.zig); libcurl decodes no content coding.
@@ -1450,7 +1452,7 @@ line, `-- --update` is refused, and so is `tools/build_neutral_baseline.txt` if 
 | HTTP client | /usr/lib/libcurl.4.dylib, 8.7.1 (macOS SDK's curlver.h) | macOS only (no libcurl in the iOS SDK) | no - macOS's build has no WebSockets (`curl -V` lists no ws/wss), uses the deprecated SecureTransport/LibreSSL 3.3.6, and is pinned old | kit/curl | static |
 | HTTP/2 framing | nghttp2 (inside macOS's libcurl only; no libnghttp2 in either SDK) | - | no public library | static nghttp2 (build.zig `enable_http2`) | static |
 | zlib (Content-Encoding gzip/deflate, Compression Streams) | libz.tbd, zlib 1.2.12 (zlib.h in both SDKs) | both | yes - stable API; Apple's security backports to 1.2.12 UNVERIFIED | static zlib (today's) | dynamic |
-| Brotli (Content-Encoding br and Compression Streams) | Compression framework `COMPRESSION_BROTLI` (compression.h: macOS 12, iOS 15; Apple's encoder is level 2 only) | both | future alternative after validating the streaming and allocator contract (6.7.1) | pinned Google Brotli v1.2.0 | static |
+| Brotli (Content-Encoding br and Compression Streams) | Compression framework `COMPRESSION_BROTLI` (compression.h: macOS 12, iOS 15; Apple's encoder is level 2 only) | both | future alternative after validating the streaming and allocator contract (6.7.1) | kit/brotli: a decoder of Crane's own, and Google Brotli v1.2.1's encoder | static |
 | storage engine | libsqlite3.tbd, SQLite 3.54.0 (sqlite3.h in both SDKs) | both | yes - the ordered key-value contract (6.6) needs nothing version-specific | kit/sqlite over the system library; no LevelDB (the user's ruling 2026-11-21; the Homebrew LevelDB link went with build.zig's configureStorageBackends, lane prof1 D6 step 6) | dynamic |
 | SHA-1/256/384/512 | CommonCrypto `CC_SHA*` (CommonDigest.h) | both | yes | kit/crypto | dynamic |
 | HMAC | CommonCrypto `CCHmac` (SHA-1, -224, -256, -384, -512) | both | yes | kit/crypto | dynamic |

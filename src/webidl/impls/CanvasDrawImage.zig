@@ -254,6 +254,7 @@ fn paintScaled(bitmap: *dom.image_sources.OutputBitmap, source_image: dom.image_
         pixels = c;
     }
     const stride: usize = @as(usize, source_image.width) * 4;
+    const onto = bitmap.drawable();
     var y = y_begin;
     while (y < y_end) : (y += 1) {
         // The source point under this pixel's center, in pixel-center
@@ -281,7 +282,7 @@ fn paintScaled(bitmap: *dom.image_sources.OutputBitmap, source_image: dom.image_
                 channel.* = @intFromFloat(@round(std.math.clamp(top * (1 - fy) + bottom * fy, 0, 255)));
             }
             const to: usize = (@as(usize, @intFromFloat(y)) * bitmap.width + @as(usize, @intFromFloat(x))) * 4;
-            dom.image_sources.sourceOver(bitmap.pixels[to..][0..4], sample);
+            dom.image_sources.sourceOver(onto[to..][0..4], sample);
         }
     }
     return true;
@@ -341,6 +342,7 @@ fn paint(bitmap: *dom.image_sources.OutputBitmap, source_image: dom.image_source
     }
     const bitmap_width: i64 = bitmap.width;
     const bitmap_height: i64 = bitmap.height;
+    const onto = bitmap.drawable();
     var row: i64 = 0;
     while (row < copy.height) : (row += 1) {
         const y = copy.destination_y + row;
@@ -361,7 +363,7 @@ fn paint(bitmap: *dom.image_sources.OutputBitmap, source_image: dom.image_source
                 },
             };
             const to: usize = @as(usize, @intCast(y * bitmap_width + x)) * 4;
-            dom.image_sources.sourceOver(bitmap.pixels[to..][0..4], source_pixel);
+            dom.image_sources.sourceOver(onto[to..][0..4], source_pixel);
         }
     }
 }

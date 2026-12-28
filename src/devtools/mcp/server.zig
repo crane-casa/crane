@@ -127,7 +127,6 @@ pub const McpServer = struct {
     allocator: Allocator,
     link: *LocalLink,
     session: *Session,
-    tools_json: []u8,
     protocol: protocol.Protocol,
     roots_timeout_ms: i64 = protocol.roots_timeout_ms,
     /// Options.clock.
@@ -154,23 +153,6 @@ pub const McpServer = struct {
         const policy = try url_policy.Policy.init(allocator, options.blocked_url_patterns, options.allowed_url_patterns);
         const session = try Session.createWithPolicy(allocator, link, policy);
         errdefer session.destroy();
-        const tools_json = try tools.listJsonWithOptions(allocator, .{
-            .memory_debugging = options.memory_debugging,
-            .category_network_mocks = options.category_network_mocks,
-            .category_experimental_third_party = options.category_experimental_third_party,
-            .experimental_vision = options.experimental_vision,
-            .slim = options.slim,
-            .javascript_evaluation = options.javascript_evaluation,
-            .page_id_routing = options.page_id_routing,
-            .max_navigation_saved = options.max_navigation_saved,
-            .categories = options.categories,
-            .category_webauthn = options.category_webauthn,
-            .screenshot_format = options.screenshot_format,
-            .structured_content = options.experimental_structured_content,
-        });
-        errdefer allocator.free(tools_json);
-        // The input schemas each call is checked against.
-        session.schemas = try std.json.parseFromSlice(std.json.Value, allocator, tools_json, .{});
         session.paths.configured = options.filesystem_roots;
         session.paths.allow_unrestricted = options.allow_unrestricted_paths;
         session.memory_debugging = options.memory_debugging;
@@ -195,9 +177,8 @@ pub const McpServer = struct {
             .allocator = allocator,
             .link = link,
             .session = session,
-            .tools_json = tools_json,
             .protocol = .{
-                .handler = .{ .context = session, .tools_json = tools_json, .call = tools.call, .disabled = tools.disabled, .heard = Session.clientCame, .cancelled = takenBack },
+                .handler = .{ .context = session, .list = tools.list, .call = tools.call, .disabled = tools.disabled, .heard = Session.clientCame, .cancelled = takenBack },
                 .info = .{ .name = server_name, .version = server_version },
                 .roots = .{ .context = session, .set = setClientRoots },
             },
@@ -212,7 +193,6 @@ pub const McpServer = struct {
             .unsubscribe = unsubscribe,
             .drop = dropSubscriber,
         };
-        self.protocol.handler.tools_json = self.tools_json;
         self.roots_timeout_ms = options.roots_timeout_ms;
         self.clock = options.clock;
         session.watcher = &self.watcher;
@@ -233,7 +213,6 @@ pub const McpServer = struct {
         self.watcher.stop();
         self.session.destroy();
         self.link.close();
-        self.allocator.free(self.tools_json);
         self.allocator.destroy(self);
     }
 

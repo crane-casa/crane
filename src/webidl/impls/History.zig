@@ -828,22 +828,28 @@ fn urlAndHistoryUpdate(
         .push => .push,
         .replace => .replace,
     } } } });
+    // Steps 13-14: "Append the following session history synchronous
+    // navigation steps involving navigable to traversable: finalize a
+    // same-document navigation".
+    //
+    // Deviation, stated ([ruling train-181], docs/deviations.md, GitHub
+    // #1896): appended before step 12, whose currententrychange runs script.
+    // By the text's order a traversal that a handler asks for is in the queue
+    // before the entry: history.back() goes from the entry before the page's,
+    // one too far, and navigation.back() finds the page at its target already
+    // and goes nowhere, for good. In Chrome 160, Firefox 162 and Safari 27.3
+    // the entry has come by then, which is what a page means that takes back
+    // what it has just done.
+    apply_history_step.finalizeSameDocument(bc, internal.allocator, nav);
     if (intercepted) @import("dom").service_worker_clients.navigationOver(window, bc, .same_document);
     // Step 12: "Update the navigation API entries for a same-document
     // navigation given document's relevant global object's navigation API,
-    // newEntry, and historyHandling."
+    // newEntry, and historyHandling." Its handlers may take the navigable
+    // away: nothing of it is read behind them.
     @import("dom").navigation_api.sameDocumentNavigation(window, switch (effective) {
         .push => .push,
         .replace => .replace,
     });
-    // Steps 13-14: "Append the following session history synchronous
-    // navigation steps involving navigable to traversable: finalize a
-    // same-document navigation". The navigation API's handlers ran script:
-    // the navigable may be gone (its pending entries went with it).
-    if (bc.navigables) |navigables| {
-        if (navigables.byId(bc.id) != bc or bc.orphaned) return;
-    }
-    apply_history_step.finalizeSameDocument(bc, internal.allocator, nav);
 }
 
 /// Set the URL of `window`'s associated Document - which its realm records,
