@@ -155,10 +155,10 @@ const Site = struct {
 
         if (std.mem.eql(u8, path, "/outer-worker.js")) {
             const body =
-                \\fetch('/from-outer-worker');
+                \\const own = fetch('/from-outer-worker');
                 \\onmessage = (e) => {
                 \\  const nested = new Worker(e.data);
-                \\  nested.onmessage = (m) => postMessage(m.data);
+                \\  nested.onmessage = (m) => own.then(() => postMessage(m.data));
                 \\  nested.onerror = () => postMessage('nested-error');
                 \\};
             ;
