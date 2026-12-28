@@ -1001,11 +1001,20 @@ fn sameOriginRun(group: []const *Entry, current: *Entry) ?struct { entries: []co
     return .{ .entries = group[first..end], .index = at - first };
 }
 
+/// How many steps a tab's history keeps: with one more, one goes (`forgetSteps`).
+///
+/// HTML has no number: each step fewer is a Back that leads nowhere, so this is the most that a browser keeps. Chrome 160 and Firefox 162 keep 50
+/// (blink::kMaxSessionHistoryEntries; browser.sessionhistory.max_entries), Safari 27.3 keeps 100 (WebBackForwardList's DefaultCapacity), and what a page is
+/// written for is there with either. A step is some kilobytes; a tab that a client works in all day adds thousands (GitHub #1890).
+pub const max_steps = 100;
+
 pub const JointHistory = struct {
     allocator: Allocator,
     /// The entries, with the nested histories of every document state, and what
     /// finds them.
     entries: HistoryEntries,
+    /// `max_steps`, but in a test.
+    most_steps: u32 = max_steps,
     /// "Current session history step".
     current_step: u32 = 0,
     next_id: u64 = 1,
@@ -1744,6 +1753,71 @@ pub const JointHistory = struct {
         self.pruneNested();
     }
 
+    /// A step has just been made, the last one: with more than the history keeps (`max_steps`), others go. Whether any entry went.
+    ///
+    /// Not while a traversal runs, nor while a page is still to come whose step the history is at already (`held`): any step may be the one that they go to
+    /// or come from. The next that is made has them all before it.
+    fn forgetSteps(self: *JointHistory) bool {
+        if (self.apply != null) return false;
+        for (self.held.values()) |shown| if (shown != null) return false;
+        const before = self.entries.len();
+        while (self.entries.steps.items.len > self.most_steps) if (!self.forgetStep(self.leastWanted() orelse break)) break;
+        return self.entries.len() != before;
+    }
+
+    /// Which step goes, by its index: the oldest, as in Firefox and Safari. But a page that has more than half of the steps, its frames' too, loses the one
+    /// behind its first: one that adds a step with everything it shows would take away the way back to every page before it. HTML 7.2.5 has a limit for a page
+    /// alone, and this for it: "user agents must remove the entry immediately after the first entry for that Document object in the session history after
+    /// having added the new entry". Chrome takes the oldest step first that a page has added without the user
+    /// (NavigationControllerImpl::PruneOldestSkippableEntryIfFull), which is for the same pages; one that the user clicks through a hundred times takes away
+    /// what was before it there too.
+    ///
+    /// None that is shown (`isShown`): the next one goes in its place. Null: there is none.
+    fn leastWanted(self: *const JointHistory) ?usize {
+        const steps = self.entries.steps.items;
+        const half = steps.len / 2;
+        var index: usize = 0;
+        if (self.pageAt(half)) |page| {
+            // Such a page's are all in a row, so the one in the middle is its.
+            var first = half;
+            while (first > 0 and self.pageAt(first - 1) == page) first -= 1;
+            var end = half + 1;
+            while (end < steps.len and self.pageAt(end) == page) end += 1;
+            if (end - first > half) index = first + 1;
+        }
+        while (index + 1 < steps.len) : (index += 1) if (!self.isShown(steps[index].step)) return index;
+        return null;
+    }
+
+    /// Whether the history is at `step`, or a navigable shows an entry of it though the history has gone on (`keepActiveEntry`).
+    fn isShown(self: *const JointHistory, step: u32) bool {
+        if (step == self.current_step) return true;
+        var kept = self.update_only.valueIterator();
+        while (kept.next()) |its| if (self.entryById(its.entry)) |entry| if (entry.step == step) return true;
+        return false;
+    }
+
+    /// The document state that the tab shows at the step of index `index`.
+    fn pageAt(self: *const JointHistory, index: usize) ?u64 {
+        const entry = self.entryAt(self.top_navigable orelse return null, self.entries.steps.items[index].step) orelse return null;
+        return entry.document_state;
+    }
+
+    /// The step of index `index`, which is not the last one, goes. An entry of it that a later step shows as well begins there from now on; the others leave
+    /// the history. False out of memory: nothing has changed.
+    fn forgetStep(self: *JointHistory, index: usize) bool {
+        const step = self.entries.steps.items[index].step;
+        var here: std.ArrayListUnmanaged(*Entry) = .empty;
+        defer here.deinit(self.allocator);
+        var entries = self.entries.ofStep(step);
+        while (entries.next()) |entry| here.append(self.allocator, entry) catch return false;
+        for (here.items) |entry| {
+            if (self.nextStepOf(entry.navigable, entry, step)) |later| self.moveToStep(entry, later) else self.removeEntry(entry);
+        }
+        self.pruneNested();
+        return true;
+    }
+
     /// `entry` begins at `step`, later than its own. A record is its step's,
     /// not the entry's: another entry of the old step has it from now on.
     fn moveToStep(self: *JointHistory, entry: *Entry, step: u32) void {
@@ -1767,9 +1841,17 @@ pub const JointHistory = struct {
         entry.navigation_entry = null;
     }
 
-    /// `entry` leaves the history.
+    /// `entry` leaves the history. The activation that its document state has stays with the state (`Entry.activation`).
     fn removeEntry(self: *JointHistory, entry: *Entry) void {
         self.handOnRecord(entry);
+        if (entry.activation != null) {
+            var others = self.entries.ofState(entry.document_state);
+            while (others.next()) |other| if (other != entry) {
+                other.activation = entry.activation;
+                entry.activation = null;
+                break;
+            };
+        }
         self.entries.remove(entry);
     }
 
@@ -1944,7 +2026,8 @@ pub const JointHistory = struct {
                 const step = self.current_step + 1;
                 const entry = try self.append(navigable, step, url, doc_state, document, origin, reserved);
                 self.introduceStep(entry, null);
-                return .{ .step = step, .entry = reserved.id, .removed = removed };
+                const forgotten = self.forgetSteps();
+                return .{ .step = step, .entry = reserved.id, .removed = removed or forgotten };
             },
             .replace => {
                 // Step 9 (replace) 4: "Set targetStep to traversable's
@@ -2102,8 +2185,8 @@ pub const JointHistory = struct {
         view.written = null;
         switch (handling) {
             .push => {
-                view.shown.index += 1;
-                view.shown.length = view.shown.index + 1;
+                view.shown.length = @min(view.shown.index + 2, self.most_steps);
+                view.shown.index = view.shown.length - 1;
                 if (view.api_ids.items.len > 0) {
                     view.api_ids.shrinkRetainingCapacity(view.api_index + 1);
                     view.api_ids.appendAssumeCapacity(id);
@@ -2201,7 +2284,8 @@ pub const JointHistory = struct {
             self.introduceStep(entry, transition);
             // "Apply the push/replace history step" step 20, inline.
             if (late) |shown| shown.* = entry.id else self.current_step = step;
-            return .{ .step = step, .removed = removed };
+            const forgotten = self.forgetSteps();
+            return .{ .step = step, .removed = removed or forgotten };
         }
         const replaced = self.entryById(entry.pending_replaces);
         if (replaced == null or replaced.?.pending or replaced.?.navigable != entry.navigable) {
@@ -2603,6 +2687,7 @@ pub const JointHistory = struct {
                 const entry = try self.append(navigable, step, url, doc_state, document, origin, prepared);
                 self.introduceStep(entry, null);
                 self.current_step = step;
+                _ = self.forgetSteps();
             },
             .replace => {
                 const current = self.listedCurrentEntry(navigable) orelse {
@@ -3181,7 +3266,8 @@ pub const JointHistory = struct {
     fn shownLengthAndIndex(self: *const JointHistory) LengthAndIndex {
         const pushes = self.entries.pending_pushes;
         if (pushes == 0) return self.lengthAndIndex();
-        const length: u32 = @intCast(self.entries.stepsUpTo(self.viewStep()) + pushes);
+        // (With one more than it keeps, one goes: `forgetSteps`.)
+        const length: u32 = @min(self.entries.stepsUpTo(self.viewStep()) + pushes, self.most_steps);
         return .{ .length = length, .index = length - 1 };
     }
 
