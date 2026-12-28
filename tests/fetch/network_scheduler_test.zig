@@ -662,6 +662,21 @@ test "a slot that a request was handed as it is cancelled goes to the next one, 
     try testing.expectEqual(@as(usize, 0), outcomes[1].calls);
 }
 
+test "who would not wait for a connection slot has a free one or none, and nothing is left of its asking" {
+    var context = network.NetworkContext.init(testing.allocator);
+    defer context.deinit();
+    var holders: [network.network_context.max_connections_per_host + 1]u8 = undefined;
+    const last = &holders[holders.len - 1];
+    for (holders[0 .. holders.len - 1]) |*one| try testing.expect(try context.tryTakeFreeConnectionSlot("a|http://a.test:80", one, .normal));
+    try testing.expect(!try context.tryTakeFreeConnectionSlot("a|http://a.test:80", last, .normal));
+    try testing.expectEqual(@as(usize, 0), context.waitingForConnectionSlot());
+    context.releaseConnectionSlot(&holders[0]);
+    try testing.expect(!context.holdsConnectionSlot(last));
+    try testing.expect(try context.tryTakeFreeConnectionSlot("a|http://a.test:80", last, .normal));
+    for (&holders) |*one| context.releaseConnectionSlot(one);
+    try testing.expectEqual(@as(usize, 0), context.connectionSlotsInUse());
+}
+
 /// What a streamed transfer's client heard, in order.
 const StreamRecord = struct {
     status: u16 = 0,

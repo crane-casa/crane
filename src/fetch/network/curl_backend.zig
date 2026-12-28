@@ -337,6 +337,9 @@ pub const LibcurlBackend = struct {
         /// (lib/transfer.c Curl_retry_request) - which is the one automatic
         /// retry RFC 9110 9.2.2 allows (FetchJob.retryEmptyResponse).
         requests_sent: u32 = 0,
+        /// How many of them before the transfer was last added to the network thread's handle
+        /// (`Transfer.requestIsOut`).
+        sent_before: u32 = 0,
         /// `NetworkRequest.isSafe`, for `mayGoOutAgain`.
         safe: bool = false,
         /// `NetworkRequest.early`: no request goes out (`beforeEachRequest`).
@@ -365,6 +368,9 @@ pub const LibcurlBackend = struct {
         overrides: []const address_space.Override = &.{},
         /// An address of the server's was out of reach (`mayConnect`, `beforeEachRequest`), and the transfer is on no other one's connection.
         out_of_reach: bool = false,
+        /// Whose transfer it is, on the thread that drives it (`Transfer.watchFor`): it looks at
+        /// those alone that something has come for.
+        exchange: ?*scheduler.Exchange = null,
 
         // Strings that must persist until request completes (curl doesn't copy them)
         url_z: ?[:0]u8 = null,
@@ -374,6 +380,11 @@ pub const LibcurlBackend = struct {
         header_list: ?*curl.curl_slist = null,
         /// What the proxy alone is told (kit_curl.options.setProxyHeaders).
         proxy_header_list: ?*curl.curl_slist = null,
+
+        /// Something has come that its thread looks for.
+        fn stir(self: *const CallbackContext) void {
+            if (self.exchange) |exchange| exchange.touched();
+        }
 
         /// The IP address space of the address `ip` that the transfer is
         /// connected to; null through a proxy, whose own address it is.
@@ -1091,6 +1102,29 @@ pub const Transfer = struct {
         self.ctx.racing = racing;
     }
 
+    /// The network thread drives it for `exchange` from here on: what comes for it, and its end,
+    /// are found by it (`kit_curl.options.ownerOf`).
+    pub fn watchFor(self: *Transfer, exchange: *scheduler.Exchange) void {
+        self.ctx.exchange = exchange;
+        self.ctx.handshakes.owner = exchange;
+        kit_curl.options.trackHandshakes(self.handle, &self.ctx.handshakes);
+    }
+
+    /// Before the network thread adds it, for the first time or again: a TLS handshake that was
+    /// under way as it was taken off (NetworkThread.joinSession, endThrottles) is over. Else its
+    /// next connection would end at that one's cap.
+    pub fn beginsAnew(self: *Transfer) void {
+        self.ctx.sent_before = self.ctx.requests_sent;
+        self.ctx.tls_seen = self.ctx.handshakes.begun;
+        self.ctx.tls_started_ns = 0;
+    }
+
+    /// Whether its request has gone out since then: one that a connection's end took back goes out
+    /// again, and may have to wait for that.
+    pub fn requestIsOut(self: *const Transfer) bool {
+        return self.ctx.requests_sent != self.ctx.sent_before;
+    }
+
     /// Its request was held back to join its destination's session
     /// (`CallbackContext.join_session`): it is to be added again.
     pub fn joinsSession(self: *const Transfer) bool {
@@ -1530,6 +1564,7 @@ fn writeCallback(data: [*]u8, size: usize, nmemb: usize, userdata: *anyopaque) c
     }
 
     const total_size = size * nmemb;
+    ctx.stir();
     // Decoded as it arrives (0 stops the transfer: an error).
     if (!ctx.receiveBody(data[0..total_size])) return 0;
     return total_size;
@@ -1655,6 +1690,7 @@ fn headerCallback(data: [*]u8, size: usize, nmemb: usize, userdata: *anyopaque) 
     }
 
     const total_size = size * nmemb;
+    ctx.stir();
     const starts_block = ctx.raw_headers.items.len == ctx.block_start;
     if (starts_block) ctx.of_tunnel = !ctx.answersRequest();
     ctx.raw_headers.appendSlice(ctx.allocator, data[0..total_size]) catch {
@@ -1911,6 +1947,7 @@ fn beforeEachRequest(clientp: ?*anyopaque, address: [*c]u8, _: [*c]u8, port: c_i
         if (!ctx.admits(ctx.spaceOf(address, port) orelse .public)) return it_ends;
         ctx.out_of_reach = false;
     }
+    ctx.stir();
     // The connection is made, its TLS handshake done: the TLS cap stops.
     ctx.tls_seen = ctx.handshakes.begun;
     ctx.tls_started_ns = 0;
@@ -2038,6 +2075,8 @@ fn tlsHandshakeOverCap(ctx: *LibcurlBackend.CallbackContext) bool {
     if (ctx.handshakes.begun != ctx.tls_seen) {
         ctx.tls_seen = ctx.handshakes.begun;
         ctx.tls_started_ns = now;
+        // Its thread sleeps no longer than to the cap.
+        ctx.stir();
         return false;
     }
     if (ctx.tls_started_ns == 0) return false;
