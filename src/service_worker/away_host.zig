@@ -74,7 +74,7 @@ pub const ServiceWorkerProcesses = struct {
 
     /// Thread-safe.
     allocator: Allocator,
-    /// The browser context's, both, there from the first process on, and after this.
+    /// The browser context's, both, there from the first process on, the same until this goes, and after this.
     homes: ?*WorkerProcesses = null,
     manager: ?*Manager = null,
     /// The browser's ends of all its processes, by their numbers.
@@ -169,9 +169,12 @@ pub const ServiceWorkerProcesses = struct {
         homes.lock();
         defer homes.unlock();
         try self.relays.put(self.allocator, relay.processNumber(), relay);
-        self.homes = homes;
-        self.manager = manager;
-        homes.others = .{ .context = self, .began = began, .ended = ended };
+        // Written once, by the first process, before it says anything: whoever wants the lock of `homes` reads it with none.
+        if (self.homes == null) {
+            self.homes = homes;
+            self.manager = manager;
+            homes.others = .{ .context = self, .began = began, .ended = ended };
+        }
         if (self.has_registrations) relay.tell(.{ .has_registrations = true });
     }
 
