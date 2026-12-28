@@ -591,6 +591,10 @@ pub const Style = struct {
 
     fn flex(out: *LayoutStyle, name: []const u8, value: []const u8) !void {
         const eql = std.mem.eql;
+        if (eql(u8, name, "flex-line-count")) {
+            out.flex_line_count = try std.fmt.parseInt(u16, value, 10);
+            return;
+        }
         if (eql(u8, name, "flex-direction")) out.flex_direction = try keyword(LayoutStyle.FlexDirection, value) else if (eql(u8, name, "flex-wrap")) out.flex_wrap = try keyword(LayoutStyle.FlexWrap, value) else if (eql(u8, name, "flex-flow")) {
             var words = std.mem.tokenizeScalar(u8, value, ' ');
             while (words.next()) |word| if (keyword(LayoutStyle.FlexDirection, word)) |direction| {

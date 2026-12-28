@@ -2416,6 +2416,8 @@ pub const LayoutStyle = extern struct {
     /// box.
     flex_direction: FlexDirection = .row,
     flex_wrap: FlexWrap = .nowrap,
+    /// How many lines there are at the least where they are balanced, and how many share what there is across them where they wrap (CSS Flexbox 2 6.1).
+    flex_line_count: u16 = 1,
     /// How a flex container places its items and its lines, and what is between
     /// them (CSS Box Alignment 3 5, 6 and 8; `normal` gaps are 0): the initial
     /// values for any other box.
@@ -2588,7 +2590,18 @@ pub const LayoutStyle = extern struct {
     pub const UnicodeBidi = enum(u8) { normal = 0, embed = 1, isolate = 2, bidi_override = 3, isolate_override = 4, plaintext = 5 };
 
     pub const FlexDirection = enum(u8) { row = 0, row_reverse = 1, column = 2, column_reverse = 3 };
-    pub const FlexWrap = enum(u8) { nowrap = 0, wrap = 1, wrap_reverse = 2 };
+    pub const FlexWrap = enum(u8) {
+        nowrap = 0,
+        wrap = 1,
+        wrap_reverse = 2,
+        balance = 3,
+        balance_reverse = 4,
+
+        /// Whether its lines are as long as one another, as far as that goes (CSS Flexbox 2 9.7).
+        pub fn balances(self: FlexWrap) bool {
+            return self == .balance or self == .balance_reverse;
+        }
+    };
     /// `of_two`: it is in Dutch, whose "ij" is one letter.
     pub const FirstLetter = enum(u8) { as_it_is, of_one, of_two };
 

@@ -83,7 +83,7 @@ pub const Axes = struct {
         return .{
             .across = row,
             .main_far = main_start_far != reversed,
-            .cross_far = cross_start_far != (style.flex_wrap == .wrap_reverse),
+            .cross_far = cross_start_far != (style.flex_wrap == .wrap_reverse or style.flex_wrap == .balance_reverse),
             .main_start_far = main_start_far,
             .cross_start_far = cross_start_far,
         };
@@ -420,6 +420,8 @@ const Widths = struct {
     sizes: bool = false,
     /// How high a column may be before it goes on in another one beside it.
     highest: ?f64 = null,
+    /// What each item adds to `most`, where they are to be on several lines (`Flex.isBalanced`).
+    each: std.ArrayList(f64) = .empty,
 
     noinline fn begin(ctx: *block.Context, index: Index, scratch: block.Scratch.Level) Allocator.Error!*Widths {
         const style = ctx.tree.get(index).style;
@@ -427,7 +429,8 @@ const Widths = struct {
         const flex = try Flex.begin(ctx, index, scratch, null, if (goes_on) block.definiteHeight(ctx, index) else null, .first);
         if (flex.collapses) flex.leaveOut();
         const self = try scratch.allocator().create(Widths);
-        self.* = .{ .flex = flex, .highest = if (goes_on) flex.height orelse flex.largestHeight(null) else null };
+        // (One that is as high as its contents has so many columns beside one another as it says.)
+        self.* = .{ .flex = flex, .highest = if (goes_on) flex.height orelse flex.largestHeight(null) orelse if (style.flex_wrap.balances() and style.flex_line_count > 1) inf else null else null };
         return self;
     }
 
@@ -478,6 +481,7 @@ const Widths = struct {
         const least = if (self.sizes and flex.isStuck(item, outer.min - margins)) item.hypothetical + item.frame_width + margins else outer.min;
         self.least = if (flex.wraps) (if (self.count == 0) outer.min else @max(self.least, outer.min)) else self.least + gap + least;
         self.most += gap + most;
+        if (flex.isBalanced()) try self.each.append(flex.allocator, most);
     }
 
     noinline fn finish(self: *Widths) Allocator.Error!block.Intrinsic {
@@ -485,6 +489,7 @@ const Widths = struct {
             try self.ofColumns(highest);
             layOutAfter(self.flex.ctx, self.flex.index);
         }
+        if (self.flex.axes.across and self.flex.isBalanced()) self.most = self.flex.narrowestOf(self.each.items);
         return .{ .min = @max(0, self.least), .max = @max(0, self.least, self.most) };
     }
 
@@ -866,6 +871,7 @@ const Flex = struct {
         if (self.axes.across) return false;
         const box = self.ctx.tree.get(item.box);
         const style = box.style;
+        if (box.replaced == .no and style.width.kind == .auto and self.shareOfRoom() != null) return true;
         return box.replaced == .no and block.isHeldByContents(style) and (item.stretches or style.aspect_ratio > 0);
     }
 
@@ -1118,8 +1124,24 @@ const Flex = struct {
         // Asked how wide its contents are, a column measures each item as wide as
         // that one's are (`intrinsic`).
         const width = self.width orelse return item.cross;
+        if (self.shareOfRoom()) |room| {
+            const box = self.ctx.tree.get(item.box);
+            if (box.replaced == .no and box.style.width.kind == .auto) if (item.widths) |*own| {
+                const its = @max(0, room - item.margin[left] - item.margin[right] - item.frame_width);
+                return item.frame_width + block.within(box.style, @min(own.max, @max(own.min, its)), self.width, item.extra_width, own.*, own.max);
+            };
+        }
         if (!item.stretches or self.wraps) return nan;
         return self.stretchedAcross(item, width);
+    }
+
+    /// How wide the room is that each column has of a container that goes on beside itself, where `flex-line-count` says that there are several (CSS Flexbox 2 6.1: "subtracting the size of N-1 gaps from
+    /// the normal available space, then dividing the leftover by N"). TODO: the same of the height of a row, for items whose lines go down.
+    fn shareOfRoom(self: *const Flex) ?f64 {
+        if (!self.wraps or self.axes.across) return null;
+        const count: f64 = @floatFromInt(self.ctx.tree.get(self.index).style.flex_line_count);
+        if (count <= 1) return null;
+        return @max(0, (self.width orelse return null) - (count - 1) * self.line_gap) / count;
     }
 
     /// The border box of an item of a column that is stretched to a line `room`
@@ -1251,6 +1273,7 @@ const Flex = struct {
     /// them: three items of 33.34% are on one line in the browsers.
     fn breakLines(self: *Flex, room: f64) Allocator.Error!void {
         const limit = whole64ths(room);
+        if (self.ctx.tree.get(self.index).style.flex_wrap.balances() and try self.balanceLines(limit)) return;
         var first: usize = 0;
         var sum: f64 = 0;
         var counted: f64 = 0;
@@ -1268,6 +1291,132 @@ const Flex = struct {
             counted += whole64ths(gap) + whole64ths(outer);
         }
         if (first < self.items.len) try self.lines.append(self.allocator, .{ .first = first, .count = self.items.len - first, .sum = sum });
+    }
+
+    /// Whether the lines are to be as many as `flex-line-count` says at the least.
+    fn isBalanced(self: *const Flex) bool {
+        const style = self.ctx.tree.get(self.index).style;
+        return style.flex_line_count > 1 and style.flex_wrap.balances();
+    }
+
+    /// How narrow the container may be for items of `sizes` on so many lines as it says: its largest size then (CSS Flexbox 2 says nothing of that; Chrome 160, the only one that has balanced lines).
+    fn narrowestOf(self: *const Flex, sizes: []const f64) f64 {
+        const most: usize = self.ctx.tree.get(self.index).style.flex_line_count;
+        var least: f64 = 0;
+        var all: f64 = 0;
+        for (sizes, 0..) |size, i| {
+            least = @max(least, size);
+            all += @max(0, size) + if (i == 0) 0 else self.gap;
+        }
+        // (Of the places for the ends of the lines so many are tried as a length has digits.)
+        for (0..64) |_| {
+            if (all - least <= 1.0 / 128.0) break;
+            const room = (least + all) / 2;
+            var lines: usize = 1;
+            var sum: f64 = 0;
+            for (sizes, 0..) |given, i| {
+                const size = @max(0, given);
+                if (i != 0 and sum + self.gap + size > room) {
+                    lines += 1;
+                    sum = size;
+                } else sum += size + if (i == 0) 0 else self.gap;
+            }
+            if (lines <= most) all = room else least = room;
+        }
+        return @round(all * 64) / 64;
+    }
+
+    /// 9.7 of CSS Flexbox 2: the items on so many lines as they would take otherwise, or as `flex-line-count` says, and the squares of what is left of each come to the least. "If multiple possible sequence
+    /// assignments have equal minimum error, select the sequence that assigns the most items to the first line [...] the second line; etc." False where there are too many ways to try: they are
+    /// filled one after the other then.
+    ///
+    /// (As many lines have as much in them, whatever is on which: the least sum of the squares of their own lengths is the same.)
+    noinline fn balanceLines(self: *Flex, limit: f64) Allocator.Error!bool {
+        const items = self.items;
+        const count = items.len;
+        if (count < 2) return false;
+        const allocator = self.allocator;
+        const gap = whole64ths(self.gap);
+        // Where each item begins if all are on one line. "Floored at 0."
+        const starts = try allocator.alloc(f64, count + 1);
+        starts[0] = 0;
+        for (items, 0..) |*item, i| starts[i + 1] = starts[i] + whole64ths(@max(0, item.hypothetical + item.around(self.axes))) + gap;
+        const Ways = struct {
+            starts: []const f64,
+            gap: f64,
+            limit: f64,
+
+            fn length(ways: *const @This(), first: usize, last: usize) f64 {
+                return ways.starts[last] - ways.starts[first] - ways.gap;
+            }
+
+            fn fits(ways: *const @This(), first: usize, last: usize) bool {
+                return last == first + 1 or ways.length(first, last) <= ways.limit;
+            }
+        };
+        const ways: Ways = .{ .starts = starts, .gap = gap, .limit = limit };
+        var needed: usize = 1;
+        var first: usize = 0;
+        for (1..count) |i| if (!ways.fits(first, i + 1)) {
+            needed += 1;
+            first = i;
+        };
+        const lines = @min(count, @max(needed, self.ctx.tree.get(self.index).style.flex_line_count));
+        // The first and the last item that each line may begin with.
+        const from = try allocator.alloc(usize, lines + 1);
+        const to = try allocator.alloc(usize, lines + 1);
+        to[0] = 0;
+        for (1..lines) |k| {
+            var last = to[k - 1] + 1;
+            while (last < count - (lines - k) and ways.fits(to[k - 1], last + 1)) last += 1;
+            to[k] = last;
+        }
+        from[lines], to[lines] = .{ count, count };
+        var k = lines;
+        while (k > 0) {
+            k -= 1;
+            from[k] = from[k + 1] - 1;
+            while (from[k] > k and ways.fits(from[k] - 1, from[k + 1])) from[k] -= 1;
+        }
+        from[0] = 0;
+        var work: usize = 0;
+        for (from[0..lines], to[0..lines], from[1..], to[1..]) |a, b, c, d| work +|= (b - a + 1) *| (d - c + 1);
+        if (work > 1 << 24) return false;
+        // How little what begins with an item on line k comes to, and where that line ends.
+        const inf_ = std.math.inf(f64);
+        const ends = try allocator.alloc([]u32, lines);
+        var below: []f64 = try allocator.dupe(f64, &.{0});
+        k = lines;
+        while (k > 0) {
+            k -= 1;
+            const own = try allocator.alloc(f64, to[k] - from[k] + 1);
+            ends[k] = try allocator.alloc(u32, own.len);
+            for (own, ends[k], from[k]..) |*least, *end, i| {
+                least.* = inf_;
+                end.* = 0;
+                for (from[k + 1]..to[k + 1] + 1) |j| {
+                    if (j <= i) continue;
+                    if (!ways.fits(i, j)) break;
+                    const length = ways.length(i, j);
+                    const sum = length * length + below[j - from[k + 1]];
+                    if (sum <= least.*) {
+                        least.* = sum;
+                        end.* = @intCast(j);
+                    }
+                }
+            }
+            below = own;
+        }
+        if (below[0] == inf_) return false;
+        first = 0;
+        for (ends, from[0..lines]) |own, one| {
+            const end = own[first - one];
+            var sum: f64 = 0;
+            for (items[first..end], 0..) |*item, i| sum += item.hypothetical + item.around(self.axes) + if (i == 0) 0 else self.gap;
+            try self.lines.append(allocator, .{ .first = first, .count = end - first, .sum = sum });
+            first = end;
+        }
+        return true;
     }
 
     fn whole64ths(length: f64) f64 {
