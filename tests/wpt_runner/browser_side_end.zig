@@ -14,6 +14,7 @@ const platform = @import("platform");
 const Away = browser.shared_state.Away;
 const Relays = browser.shared_state.Relays;
 const WorkerProcesses = browser.shared_state.WorkerProcesses;
+const SharedWorkerManager = @import("html_full").worker_host.SharedWorkerManager;
 
 pub const supported = platform.capabilities.page_processes != .unsupported;
 
@@ -107,6 +108,8 @@ pub const WorkerHomes = struct {
         thread: std.Thread = undefined,
         /// 1: nothing runs in it any more.
         ends: std.atomic.Value(u32) = .init(0),
+        /// Its Browser's, while that is there. Under the list's lock.
+        host: ?*browser.BrowserHost = null,
 
         fn run(self: *Home) void {
             self.live() catch |err| {
@@ -124,9 +127,17 @@ pub const WorkerHomes = struct {
             const host = try browser.BrowserHost.start(its.allocator, config);
             defer host.stop();
             defer side.close();
+            self.isAt(host);
+            defer self.isAt(null);
             // False: whoever asked has gone.
             if (!self.processes.began(self.number, side.relays.shared_workers)) return;
             while (self.ends.load(.acquire) == 0) futexIo().futexWaitTimeout(u32, &self.ends.raw, 0, .none) catch {};
+        }
+
+        fn isAt(self: *Home, host: ?*browser.BrowserHost) void {
+            std.Io.Threaded.mutexLockUncancelable(&self.homes.mutex);
+            defer std.Io.Threaded.mutexUnlock(&self.homes.mutex);
+            self.host = host;
         }
 
         fn end(self: *Home) void {
@@ -162,6 +173,22 @@ pub const WorkerHomes = struct {
         if (self.config.ca_bundle_path) |path| self.allocator.free(path);
         self.allocator.destroy(self);
     }
+
+    /// The shared workers in their extended lifetime are closed, each on its Browser's thread, once that comes to it
+    /// (WptBrowser.settleForHandleGate). One whose page has gone a moment ago may not have heard so yet: to be asked again.
+    pub fn closeOrphansNow(self: *WorkerHomes) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        for (self.homes.items) |home| if (home.host) |host| {
+            _ = host.post(null, closeOrphans, nothing);
+        };
+    }
+
+    fn closeOrphans(_: ?*anyopaque, b: *browser.Browser) void {
+        if (b.scope.existing(SharedWorkerManager)) |shared| _ = shared.closeOrphansNow();
+    }
+
+    fn nothing(_: ?*anyopaque) void {}
 
     fn startHome(context: *anyopaque, processes: *WorkerProcesses, number: u64) void {
         const self: *WorkerHomes = @ptrCast(@alignCast(context));
