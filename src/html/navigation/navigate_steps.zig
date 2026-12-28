@@ -24,7 +24,8 @@ pub const HistoryHandling = enum { push, replace };
 
 /// What came of a navigation that a host asked for, as its call returns.
 pub const Outcome = union(enum) {
-    /// Nothing: it was refused, or ignored.
+    /// Nothing that a host could wait for: it was refused, or ignored, or it is a javascript:
+    /// URL's, whose script runs in a task of its own.
     none,
     /// It stayed in the document, and is over.
     same_document,
@@ -94,6 +95,19 @@ pub fn matchesAboutSrcdoc(url: []const u8) bool {
     if (!std.mem.startsWith(u8, url, prefix)) return false;
     if (url.len == prefix.len) return true;
     return url[prefix.len] == '?' or url[prefix.len] == '#';
+}
+
+/// Whether `url` is the address of a new tab: `chrome://newtab/` or `chrome://new-tab-page/`, whatever
+/// its query and fragment. No specification has the scheme. DevTools clients go there for an empty
+/// page (GitHub #2027): Chrome shows its own page, Firefox has `about:newtab`, and Safari no address
+/// for one.
+pub fn isNewTabPage(url: []const u8) bool {
+    const prefix = "chrome://";
+    if (!std.mem.startsWith(u8, url, prefix)) return false;
+    const end = std.mem.indexOfAnyPos(u8, url, prefix.len, "?#") orelse url.len;
+    const at = url[prefix.len..end];
+    const host = if (std.mem.endsWith(u8, at, "/")) at[0 .. at.len - 1] else at;
+    return std.ascii.eqlIgnoreCase(host, "newtab") or std.ascii.eqlIgnoreCase(host, "new-tab-page");
 }
 
 /// HTML "requires storing the policy container in history": "1. If url's

@@ -1,4 +1,4 @@
-//! A large classic script's text, parsed by a thread of the engine's from the moment it is there until the script runs (GitHub #1369).
+//! A large script's text, a classic one's or a module's, parsed by a thread of the engine's from the moment it is there until the script runs (GitHub #1369).
 //!
 //! HTML has "fetch a classic script" end with "create a classic script", whose ParseScript is the largest part of what most scripts cost before they do
 //! anything. Nothing sees when it happens: a parse error is told when the script runs. So the page's thread hands the text over as soon as the response's body
@@ -33,12 +33,12 @@ pub const Parse = struct {
     agent: *engine.Agent,
     stream: *engine.ScriptStream,
 
-    /// Another thread's parse of `text`, all of it, for a script that will run in a realm of `realm`'s agent; `ended` hears of its end. Null: the script is
+    /// Another thread's parse of `text`, all of it, for a script or a module that will run in a realm of `realm`'s agent; `ended` hears of its end. Null: it is
     /// parsed where it runs, as it is short, the engine has no such parse, or four of them run in the process already.
-    pub fn begin(realm: runtime.Context, text: []const u8, ended: engine.ScriptStreamEnded) ?Parse {
+    pub fn begin(realm: runtime.Context, kind: engine.ScriptStreamKind, text: []const u8, ended: engine.ScriptStreamEnded) ?Parse {
         if (text.len < shortest) return null;
         const agent = realm.agent orelse return null;
-        const stream = engine.scriptStreamBegin(agent, ended) catch return null;
+        const stream = engine.scriptStreamBegin(agent, kind, ended) catch return null;
         const parse: Parse = .{ .agent = agent, .stream = stream };
         engine.scriptStreamPush(stream, text) catch {
             parse.release();
@@ -54,10 +54,15 @@ pub const Parse = struct {
     }
 };
 
-/// The parse of a script that the speculative parser fetched: when the parser comes to its element, the page's thread only finishes it. (Blink begins to parse a
+/// The parse of a script that the speculative parser fetched, or a link preloaded: when the parser comes to its element, the page's thread only finishes it. (Blink begins to parse a
 /// script of its scanner's as the bytes come, script_streamer.cc; Gecko once they are there, dom/script/ScriptLoader.cpp PrepareLoadedRequest.) The text is
-/// that of the response that the document keeps for the element's fetch (dom.document_resources), and is not kept here. One of the objects of the document's
-/// realm until that fetch has it, or until nobody will: the document has been parsed, or goes.
+/// that of the response that the document keeps for the element's fetch (dom.document_resources): it is kept here only where it had to be decoded, for that fetch,
+/// which would decode it once more (`decoded`). One of the objects of the document's realm until that fetch has it, or until nobody will: the document has been
+/// parsed, or goes.
+///
+/// The text is decoded once, for the parse and for the element. (Blink's streaming thread decodes the bytes as they come and hands the page's thread the text that
+/// V8 has parsed: script_streamer.cc, DecodeAndReturnFlexibleBuffer and TakeDecodedData. Gecko decodes them as they come on the page's thread, once too, and its
+/// helper thread parses that text: dom/script/ScriptLoadHandler.cpp, ScriptDecoder::DecodeRawData.)
 ///
 /// The scripts of a page come in a burst, more of them than may be parsed at a time: each of the others begins when one has ended (`startNext`), in their order.
 pub const Ahead = struct {
@@ -70,6 +75,8 @@ pub const Ahead = struct {
     entry: *Entry,
     /// What it is decoded with.
     encoding: Encoding,
+    /// The text, OWNED, where it is not the response's bytes as they are: in another encoding than UTF-8, with more than ASCII in it.
+    decoded: ?[]const u8,
     /// Which of the realm's it is, from the first on.
     number: usize,
     /// Null until there was room for it.
@@ -88,17 +95,17 @@ pub const Ahead = struct {
     };
 
     /// Another thread parses the response of `entry`, which is `text` when it is decoded with `encoding`, for a script of `document`: now, or when there is room for
-    /// one more. Nothing where the text is short.
-    pub fn begin(document: *runtime.Instance, entry: *Entry, encoding: Encoding, text: []const u8) void {
-        if (text.len < shortest) return;
+    /// one more. Nothing where the text is short. `text` is this one's from here, in memory of `document`'s realm if it has its own.
+    pub fn begin(document: *runtime.Instance, entry: *Entry, encoding: Encoding, text: encoding_sniffing.Text) void {
         const realm = document.ctx;
         const allocator = realm.allocator;
-        const self = allocator.create(Ahead) catch return;
+        if (text.chars.len < shortest) return text.deinit(allocator);
+        const self = allocator.create(Ahead) catch return text.deinit(allocator);
         var number: usize = 0;
         for (in(realm)) |other| number = @max(number, other.number + 1);
-        self.* = .{ .allocator = allocator, .realm = realm, .document = document, .document_generation = runtime.SlabAllocator.generationOf(document), .entry = entry.retain(), .encoding = encoding, .number = number };
+        self.* = .{ .allocator = allocator, .realm = realm, .document = document, .document_generation = runtime.SlabAllocator.generationOf(document), .entry = entry.retain(), .encoding = encoding, .decoded = if (text.owned) text.chars else null, .number = number };
         realm.addObject(.scripts_parsed_ahead, self) catch return self.drop();
-        self.parse = Parse.begin(realm, text, .{ .context = self, .steps = parseEnded });
+        self.parse = Parse.begin(realm, .script, text.chars, .{ .context = self, .steps = parseEnded });
     }
 
     fn parseEnded(context: *anyopaque) void {
@@ -112,12 +119,15 @@ pub const Ahead = struct {
     /// A parse of `realm`'s has ended: there is room for the first of those that wait.
     pub fn startNext(realm: runtime.Context) void {
         const self = firstWaiting(realm) orelse return;
-        const response = self.entry.response orelse return;
-        const body = response.body orelse return;
-        const text = encoding_sniffing.decode(self.allocator, body.getBytes(), self.encoding) catch return;
         // The parse has its own copy of it.
-        defer self.allocator.free(text);
-        self.parse = Parse.begin(realm, text, .{ .context = self, .steps = parseEnded });
+        self.parse = Parse.begin(realm, .script, self.decoded orelse self.asItIs() orelse return, .{ .context = self, .steps = parseEnded });
+    }
+
+    /// The text where it is the response's bytes, BORROWED from it.
+    fn asItIs(self: *const Ahead) ?[]const u8 {
+        const response = self.entry.response orelse return null;
+        const body = response.body orelse return null;
+        return encoding_sniffing.asItIs(body.getBytes(), self.encoding);
     }
 
     fn firstWaiting(realm: runtime.Context) ?*Ahead {
@@ -156,6 +166,13 @@ pub const Ahead = struct {
         };
     }
 
+    /// The text of the response that this is of (`isOf`), decoded already: the caller's from here. Null where that is no work: it is the bytes themselves.
+    pub fn takeText(self: *Ahead) ?[]u8 {
+        const text = self.decoded orelse return null;
+        self.decoded = null;
+        return @constCast(text);
+    }
+
     /// The parse, which has begun, is the caller's from here, and this is gone.
     pub fn take(self: *Ahead) Parse {
         const parse = self.parse.?;
@@ -169,6 +186,7 @@ pub const Ahead = struct {
         if (self.taker) |taker| taker.place.* = null;
         self.realm.forgetObject(.scripts_parsed_ahead, self);
         self.entry.release();
+        if (self.decoded) |text| self.allocator.free(text);
         if (self.parse) |parse| parse.release();
         self.allocator.destroy(self);
     }

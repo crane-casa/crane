@@ -28,7 +28,7 @@ December 26, 2026, for [#1453](https://github.com/crane-casa/crane/issues/1453).
 
 **What it reaches.**
 
-- **Memory:** every documented Debug build, and every build of the tests with `-j2`, stays under 12 GB (measured, the table below). The release, and the web tests' runner that is built like it, follow with step 8. Until that is proved as fast, they keep today's way: 18 to 28 GB without debug information, 33 to 56 GB with it.
+- **Memory:** every documented Debug build, and every build of the tests with `-j2`, stays under 12 GB (measured, the table below). The release, and the web tests' runner that is built like it, follow with step 8. Until that is proved as fast, they keep today's way: 22 to 40 GB with a counted profile that fits, and half as much again with an old one (GitHub #1841).
 - **Half of the instructions, one changed line:** reached on every system (measured).
 - **Half, Debug from nothing:** reached on arm64 Linux and on macOS (measured). On x86-64 Linux the C libraries alone are more than half of the build, so it is not reached unless they are fetched ready made.
 - **Half, a release from nothing:** just reached for the release that our machines make (11.1 of an allowed 11.2 trillion, estimated: a margin of one percent). **Not reached for the one that ships:** 15 trillion if a release may lose some of its forced inlining, 19.6 if not.

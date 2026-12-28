@@ -37,9 +37,9 @@
 //! - the :has() anchors on its path, when a :has() argument names it
 //!   (`in_has`, `walkHasAnchors`, below);
 //! - the whole document - the tree version's move stands, as before - when
-//!   a selector reaches the name inside an @scope boundary, or a :has()
-//!   argument holds a complex :is()/:where()/:not()/:nth-child(of S) that
-//!   can match above its anchor (`has_opaque`), and for any attribute but
+//!   a selector reaches the name inside an @scope boundary, or in a :has()
+//!   argument with a complex :is()/:where()/:not()/:nth-child(of S), which
+//!   can match above its anchor (`unbounded`), and for any attribute but
 //!   class, id, style, data-* and
 //!   aria-*, whose effects on matching are not all in selectors (a
 //!   pseudo-class an attribute sets - :disabled, :checked, :link, :dir(),
@@ -98,8 +98,22 @@
 //! WebCore/style/StyleInvalidator.cpp; Blink's StyleEngine::
 //! InvalidateAncestorsOrSiblingsAffectedByHas, core/css/style_engine.cc),
 //! invalidating each anchor by how the compounds holding :has() relate to
-//! their subjects (`has_outer`). Read at chromium main 909e76b78e91 and
+//! their subjects. Read at chromium main 909e76b78e91 and
 //! 91009201191a, WebKit main 4109168d6af9 and c26fd40a5545.
+//!
+//! All of that is known for each argument of :has() apart (`Argument`,
+//! GitHub #1929): which elements it is asked of, what the rules are for that
+//! ask, and how far from an anchor it looks. While it was one thing for the
+//! page, a name in the argument of one rule had the anchors of all others
+//! styled again, and what those rules are for: on a news page, whose sheets
+//! have 318 such selectors with 56 arguments, any insertion the whole page.
+//! WebKit has the rules of each name by themselves, and asks an anchor
+//! whether one of them is for it (RuleFeatureSet's invalidation rule sets,
+//! Invalidator::invalidateStyleWithMatchElement); Gecko has each argument
+//! that a name is in, with the selector around it (servo/components/style/
+//! invalidation/element/relative_selector.rs, its invalidation map). Blink
+//! has one invalidation set for all of a document's :has()
+//! (StyleEngine::InvalidateElementAffectedByHas).
 //!
 //! Read at chromium main 91009201191a and WebKit main c26fd40a5545
 //! (2026-12-04), and for the child-list and text changes chromium main
@@ -176,7 +190,8 @@ pub const Relation = packed struct(u8) {
     /// Parent and Ancestor relations), so their caches cannot outlive its
     /// change even when its own style is unchanged.
     ancestor: bool = false,
-    /// A :has() argument names it: the :has() anchors on the change's path
+    /// A :has() argument names it (`Features.argument_names` says which): the
+    /// :has() anchors on the change's path
     /// (`walkHasAnchors`) may match differently (Blink's
     /// RuleInvalidationData::NeedsHasInvalidationForClass and its id,
     /// attribute and tag siblings; WebKit's hasPseudoClassInvalidationRuleSets).
@@ -469,6 +484,79 @@ test "what a filter of names said of a value is said of it alone, and not of one
     try std.testing.expectEqual(@as(?bool, null), names.said(key, table.records_freed));
 }
 
+/// Some of the arguments of the :has() in a document's sheets, a bit for each
+/// (`Features.arguments`).
+const Arguments = u64;
+
+/// One relative selector that is an argument of a :has(), in as many rules and
+/// at as many places of them as it stands: `> .open` in `.menu:has(> .open)`,
+/// and in `nav:not(:has(> .open)) + p`. A document with more than 64 has some
+/// of them taken as one, by which more is styled again, and nothing less.
+const Argument = struct {
+    /// Its number in a sheet (selector.ComplexSelector.argument).
+    text: u16,
+    /// A key of each compound that asks for it, one of which every element
+    /// carries that it is asked of (an anchor). (The matcher marks an element
+    /// that was asked for any: ElementStyle.Structure.has_anchor.)
+    anchors: Subjects = .{},
+    /// A compound without one asks it of a shadow host: `:host(:has(.a))`.
+    hosts: bool = false,
+    /// A rule is for the anchor itself, or for one that is found by the
+    /// anchor's place.
+    of_anchor: bool = false,
+    /// How the compounds that ask for it relate to their selector's subject,
+    /// merged.
+    outer: Relation = .{},
+    /// The subjects of the rules that ask for it in an ancestor position, as
+    /// in `Features.descendant_sets`.
+    subjects: Subjects = .{},
+
+    const most = @bitSizeOf(Arguments);
+
+    fn deinit(self: *Argument, allocator: Allocator) void {
+        self.anchors.keys.deinit(allocator);
+        self.subjects.keys.deinit(allocator);
+    }
+
+    /// Whether some rule asks for it of `element`, as the names of `element`
+    /// are now. (Of the ones it had before, the change of them told.)
+    fn isAskedOf(self: *const Argument, element: *NodeBase) bool {
+        if (self.anchors.whole or (self.hosts and element.is_shadow_host)) return true;
+        var probe: Probe = .of(&.{&self.anchors}, element);
+        return probe.carriedBy(element);
+    }
+};
+
+/// Where from a change the elements are whose :has() may match otherwise by it,
+/// for the arguments that have a bit in each.
+const Bounds = struct {
+    /// What the change is in: the argument begins with a descendant or a child
+    /// combinator.
+    above: Arguments = 0,
+    /// The one before it alone, or before what it is in: `+ .a`, `+ .a > .b`.
+    previous: Arguments = 0,
+    /// Each one before it: `~ .a`, `+ .a + .b`.
+    before: Arguments = 0,
+    /// It asks for a place among all siblings, `~ :nth-child(3)`: of these two,
+    /// each one beside the change, for an element that comes at the beginning
+    /// is one more for all.
+    placed: Arguments = 0,
+    /// A change further in than among the children of the anchor, or of its
+    /// parent for one beside it, reaches it too: not of `> .a` and `+ .a`.
+    deep: Arguments = 0,
+    /// It can match by what is around its anchor (`:has(:is(.a .b))`): which
+    /// anchors there are is not known from where the change is.
+    unbounded: Arguments = 0,
+
+    fn beside(self: *const Bounds) Arguments {
+        return self.previous | self.before;
+    }
+
+    fn all(self: *const Bounds) Arguments {
+        return self.above | self.beside();
+    }
+};
+
 /// The states that an element has because something designates it, and that no
 /// attribute and no child of it says: a pointing device, the focus, an address, the
 /// top layer (dom/style/designations.zig, which tells of each that moves).
@@ -492,6 +580,8 @@ const Designated = struct {
     rules: std.ArrayList(RuleOf) = .empty,
     /// How the compounds that read it relate to their selector's subject, merged.
     relation: Relation = .{},
+    /// The arguments of :has() that read it.
+    arguments: Arguments = 0,
     /// A key of each compound that reads it, one of which an element carries whose
     /// state some selector reads: the mouse goes over all of a page's boxes, and most
     /// of them have no rule for it. (Blink records the same on the element as it
@@ -561,38 +651,38 @@ pub const Features = struct {
     /// later siblings: a change may change what an element above or before
     /// it matches - its :has() anchors (`walkHasAnchors`, queue 219).
     uses_has: bool = false,
-    /// What :has() arguments read (Blink's RuleInvalidationDataVisitor::
+    /// The arguments of :has(), each by its number here.
+    arguments: std.ArrayList(Argument) = .empty,
+    bounds: Bounds = .{},
+    /// What they read (Blink's RuleInvalidationDataVisitor::
     /// CollectValuesInHasArgument and AddValueOfSimpleSelectorInHasArgument,
-    /// core/css/invalidation/rule_invalidation_data_visitor.cc): their
-    /// classes, ids and attribute names are in `names` with `in_has`, their
-    /// type selectors' local names here.
-    has_tags: std.StringHashMapUnmanaged(void) = .empty,
-    /// An argument compound names no class, id, attribute or type (`*`, a
+    /// core/css/invalidation/rule_invalidation_data_visitor.cc): for each
+    /// class, id and attribute that one names (in `names` with `in_has`), the
+    /// arguments that do. Keys borrowed from `names`.
+    argument_names: std.StringHashMapUnmanaged(Arguments) = .empty,
+    /// For each local name of a type selector in one, the same.
+    argument_tags: std.StringHashMapUnmanaged(Arguments) = .empty,
+    /// A compound of the argument names no class, id, attribute or type (`*`, a
     /// pseudo-class alone, :not() - Blink's universal_in_has_argument and
     /// not_pseudo_in_has_argument): any element inserted or removed may
     /// change what it matches.
-    has_universal: bool = false,
-    /// An argument reads positions or adjacency: a structural pseudo-class
+    argument_universal: Arguments = 0,
+    /// The argument reads positions or adjacency: a structural pseudo-class
     /// (:first-child, :nth-child(), :empty and the rest), a sibling
     /// combinator inside it, or a `+` it starts with - so an element no
     /// argument names, inserted or removed beside one, may change its match
     /// (Blink's ChildrenAffectedByDirectAdjacentRules on the anchor's parent,
     /// and its :has() flags for the positional pseudo-classes).
-    has_structural: bool = false,
-    /// An argument holds a complex selector in :is(), :where(), :not() or
-    /// :nth-child(of S) - which can match an element above the anchor, so
-    /// a change above an anchor can change its match (Blink's
-    /// AffectedByLogicalCombinationsInHas; WebKit's scope-breaking :has()
-    /// that falls back to the whole document) - or a :has() is in an @scope
-    /// boundary: every change of the document is the whole document's.
-    has_opaque: bool = false,
-    /// How the compounds holding a :has() relate to their selector's
-    /// subject, merged: empty when every :has() is in a subject compound
-    /// (an anchor whose style the change leaves equal may keep its serial),
-    /// `ancestor` when the anchor's descendants match on it, a sibling
-    /// relation when its later siblings do (Blink's AffectedByNonSubjectHas
-    /// and its :has() invalidation sets; WebKit's non-subject :has() walks).
-    has_outer: Relation = .{},
+    argument_structural: Arguments = 0,
+    /// It reads :empty, which a text without an element changes too.
+    argument_empty: Arguments = 0,
+    /// The groups of `pseudo` that it reads.
+    argument_pseudo: [@typeInfo(PseudoGroup).@"enum".field_names.len]Arguments = @splat(0),
+    /// The one that is being read.
+    argument: Arguments = 0,
+    /// A :has() is in an @scope boundary: every change of the document's tree
+    /// is the whole document's.
+    has_in_scope: bool = false,
     /// Descendant invalidation sets (queue 233; Blink's
     /// DescendantInvalidationSet, built by RuleInvalidationDataVisitor::
     /// UpdateInvalidationSetsForComplex): for each name a compound in an
@@ -602,9 +692,6 @@ pub const Features = struct {
     /// the whole subtree when some subject names nothing. Keys borrowed
     /// from `names`.
     descendant_sets: std.StringHashMapUnmanaged(Subjects) = .empty,
-    /// The same for the anchors of :has() in an ancestor position
-    /// (`has_outer.ancestor`).
-    has_subjects: Subjects = .{},
     /// Every rule's subject, when `collect_rule_subjects` asks for it: a
     /// document sheet's added or removed rules as one set
     /// (`invalidateRuleSubjects`, Blink's StyleEngine::
@@ -805,13 +892,15 @@ pub const Features = struct {
         var it = self.names.keyIterator();
         while (it.next()) |key| self.allocator.free(key.*);
         self.names.deinit(self.allocator);
-        var tags = self.has_tags.keyIterator();
+        self.argument_names.deinit(self.allocator);
+        var tags = self.argument_tags.keyIterator();
         while (tags.next()) |key| self.allocator.free(key.*);
-        self.has_tags.deinit(self.allocator);
+        self.argument_tags.deinit(self.allocator);
+        for (self.arguments.items) |*argument| argument.deinit(self.allocator);
+        self.arguments.deinit(self.allocator);
         var sets = self.descendant_sets.valueIterator();
         while (sets.next()) |set| set.keys.deinit(self.allocator);
         self.descendant_sets.deinit(self.allocator);
-        self.has_subjects.keys.deinit(self.allocator);
         self.rule_subjects.keys.deinit(self.allocator);
         self.rule_roots.keys.deinit(self.allocator);
         self.positional_subjects.keys.deinit(self.allocator);
@@ -951,7 +1040,9 @@ pub const Features = struct {
         var right: Outer = outer;
         for (pairs, 0..) |*pair, i| {
             switch (pair.combinator) {
-                .NextSibling, .SubsequentSibling => try self.noteStructural("adjacent", right, ctx),
+                .NextSibling => try self.noteStructural("adjacent", right, ctx),
+                // (One more between the two is nothing to an argument.)
+                .SubsequentSibling => if (ctx != .has) try self.noteStructural("adjacent", right, ctx),
                 .Descendant, .Child => {},
             }
             // The compound left of combinator i; what joins it to the
@@ -1000,7 +1091,7 @@ pub const Features = struct {
 
     /// A structural read (or, for `adjacent`, a sibling combinator) in a
     /// compound of relation `outer`. Inside a :has() argument it is the
-    /// anchors' (`has_structural`); inside an @scope boundary the
+    /// anchors' (`argument_structural`); inside an @scope boundary the
     /// document's. A positional, :first-child or :last-child read in an
     /// ancestor position adds the rule's subject to that read's descendant
     /// set (`positional_subjects`, `first_child_subjects`,
@@ -1009,9 +1100,14 @@ pub const Features = struct {
         const add: Relation = switch (ctx) {
             .plain => relationFor(outer),
             .has => {
-                self.has_structural = true;
-                // The one of them that a text's data changes (`emptinessChanged`).
-                if (comptime std.mem.eql(u8, part, "empty")) self.structural.empty.in_has = true;
+                self.argument_structural |= self.argument;
+                if (comptime std.mem.eql(u8, part, "empty")) {
+                    // The one of them that a text's data changes (`emptinessChanged`),
+                    // and that is about the children of what matches.
+                    self.structural.empty.in_has = true;
+                    self.argument_empty |= self.argument;
+                    self.bounds.deep |= self.argument;
+                } else if (comptime !std.mem.eql(u8, part, "adjacent")) self.bounds.placed |= self.argument;
                 return;
             },
             .scope => .{ .document = true },
@@ -1035,6 +1131,7 @@ pub const Features = struct {
     /// An attribute-driven pseudo-class in a compound of relation `outer`.
     fn notePseudo(self: *Features, group: PseudoGroup, outer: Outer, ctx: Context) void {
         self.pseudo_asked = @bitCast(@as(u32, @bitCast(self.pseudo_asked)) | @as(u32, 1) << @backingInt(group));
+        if (ctx == .has) self.argument_pseudo[@backingInt(group)] |= self.argument;
         const add: Relation = switch (ctx) {
             .plain => relationFor(outer),
             .has => .{ .in_has = true },
@@ -1058,6 +1155,7 @@ pub const Features = struct {
             }
         } else place.moves_boxes = true;
         const outer = self.host orelse within;
+        if (ctx == .has) place.arguments |= self.argument;
         place.relation = place.relation.merge(switch (ctx) {
             .plain => relationFor(outer),
             .has => .{ .in_has = true },
@@ -1101,8 +1199,65 @@ pub const Features = struct {
         return relation;
     }
 
+    /// The arguments of :has() that read a pseudo-class in `groups`.
+    fn pseudoArguments(self: *const Features, groups: PseudoGroups) Arguments {
+        var arguments: Arguments = 0;
+        inline for (@typeInfo(PseudoGroup).@"enum".field_names, @typeInfo(PseudoGroup).@"enum".field_values) |name, value| {
+            if (@field(groups, name)) arguments |= self.argument_pseudo[value];
+        }
+        return arguments;
+    }
+
+    /// `relative`, an argument of a :has() in `compound`, which has the relation
+    /// `relation` to its rule's subject: its bit, with what is known of it by
+    /// that rule too.
+    fn noteArgument(self: *Features, relative: *const selector.ComplexSelector, compound: *const selector.CompoundSelector, relation: Outer) Allocator.Error!Arguments {
+        const number = for (self.arguments.items, 0..) |*known, i| {
+            if (known.text == relative.argument) break i;
+        } else if (self.arguments.items.len == Argument.most) relative.argument % Argument.most else new: {
+            try self.arguments.append(self.allocator, .{ .text = relative.argument });
+            break :new self.arguments.items.len - 1;
+        };
+        const bit = @as(Arguments, 1) << @intCast(number);
+        const own = try self.subjectOf(compound);
+        const argument = &self.arguments.items[number];
+        if (own != .whole) try self.addSubjectTo(&argument.anchors, own) else switch (self.around) {
+            .whole => try self.addSubjectTo(&argument.anchors, .whole),
+            .host => argument.hosts = true,
+            .keys => |keys| try self.addSubjectTo(&argument.anchors, .{ .keys = keys }),
+        }
+        argument.outer = argument.outer.merge(relationFor(relation));
+        switch (relation) {
+            .self, .any, .any_subtree => argument.of_anchor = true,
+            .ancestor => try self.addSubject(&argument.subjects),
+            .next, .following, .next_subtree, .following_subtree => {},
+        }
+        // Where its anchors are from what it matches.
+        var further = false;
+        for (relative.combinators) |*pair| switch (pair.combinator) {
+            .Descendant, .Child => self.bounds.deep |= bit,
+            .NextSibling, .SubsequentSibling => further = true,
+        };
+        switch (relative.initial_combinator orelse .Descendant) {
+            .Descendant => {
+                self.bounds.above |= bit;
+                self.bounds.deep |= bit;
+            },
+            .Child => self.bounds.above |= bit,
+            .SubsequentSibling => self.bounds.before |= bit,
+            .NextSibling => {
+                if (further) self.bounds.before |= bit else self.bounds.previous |= bit;
+                // An element inserted or removed right after an anchor moves
+                // what is next to it, whatever it is (Blink's
+                // ChildrenAffectedByDirectAdjacentRules).
+                self.argument_structural |= bit;
+            },
+        }
+        return bit;
+    }
+
     fn addCompound(self: *Features, compound: *const selector.CompoundSelector, relation: Outer, ctx: Context) Allocator.Error!void {
-        if (ctx == .has and !carriesValue(compound)) self.has_universal = true;
+        if (ctx == .has and !carriesValue(compound)) self.argument_universal |= self.argument;
         for (compound.simple_selectors) |*simple| switch (simple.*) {
             .Class => |class| try self.note(.class, class.class_name, relation, ctx),
             .Id => |id| try self.note(.id, id.id, relation, ctx),
@@ -1111,28 +1266,22 @@ pub const Features = struct {
             .Nesting => self.opaque_selector = true,
             .PseudoClass => |pseudo| switch (pseudo.kind) {
                 .Not, .Is, .Where => |list| {
-                    if (ctx == .has and hasComplex(list)) self.has_opaque = true;
+                    if (ctx == .has and hasComplex(list)) self.bounds.unbounded |= self.argument;
                     try self.addListInside(compound, list, relation, ctx);
                 },
                 .Has => |list| {
                     self.uses_has = true;
-                    switch (ctx) {
-                        .plain => {
-                            self.has_outer = self.has_outer.merge(relationFor(relation));
-                            if (relation == .ancestor) try self.addSubject(&self.has_subjects);
-                        },
-                        // A :has() in an @scope boundary: its scope's
-                        // elements are no anchors the walk finds. (A
-                        // :has() inside a :has() argument is invalid.)
-                        .has, .scope => self.has_opaque = true,
+                    // One in an @scope boundary: its scope's elements are no
+                    // anchors the walk finds. (A :has() inside a :has() argument
+                    // is invalid.)
+                    if (ctx != .plain) {
+                        self.has_in_scope = true;
+                        try self.addList(list, relation, .scope);
+                    } else for (list.selectors) |*relative| {
+                        self.argument = try self.noteArgument(relative, compound, relation);
+                        defer self.argument = 0;
+                        try self.addComplex(relative, relation, .has);
                     }
-                    // A `+` argument: an element inserted or removed right
-                    // after an anchor moves what is next to it, whatever it
-                    // is (Blink's ChildrenAffectedByDirectAdjacentRules).
-                    for (list.selectors) |*relative| if ((relative.initial_combinator orelse .Descendant) == .NextSibling) {
-                        self.has_structural = true;
-                    };
-                    try self.addList(list, relation, if (ctx == .scope) .scope else .has);
                 },
                 .FirstChild => try self.noteStructural("first_child", relation, ctx),
                 .LastChild => try self.noteStructural("last_child", relation, ctx),
@@ -1186,7 +1335,17 @@ pub const Features = struct {
                 .NthChild, .NthLastChild => |pattern| {
                     if (pseudo.kind == .NthChild) try self.noteStructural("forward", relation, ctx) else try self.noteStructural("backward", relation, ctx);
                     if (pattern.of) |list| {
-                        if (ctx == .has and hasComplex(list)) self.has_opaque = true;
+                        if (ctx == .has and hasComplex(list)) self.bounds.unbounded |= self.argument;
+                        // What S is matched against is not the element of the
+                        // compounds around it alone.
+                        const around = self.around;
+                        const host = self.host;
+                        self.around = .whole;
+                        self.host = null;
+                        defer {
+                            self.around = around;
+                            self.host = host;
+                        }
                         // S is matched against the element's siblings:
                         // their descendants match on it too unless the
                         // compound is the subject.
@@ -1203,9 +1362,11 @@ pub const Features = struct {
                         // invalidate the whole subtree, with a TODO to
                         // extract the compound's features instead (core/css/
                         // invalidation/rule_invalidation_data_visitor.cc,
-                        // chromium e82046791d66): this is that narrowing. A
-                        // sibling position reaches no element `any` does not.
-                        if (relation == .ancestor) try self.addList(list, .ancestor, ctx);
+                        // chromium e82046791d66): this is that narrowing. And
+                        // beside the subject's ancestor too: another element's
+                        // index moves with it, `i:nth-child(odd of .a) + b u`, and
+                        // the one beside that may be the element itself.
+                        if (relation.hasSubtree()) try self.addList(list, .ancestor, ctx);
                     }
                 },
                 // A :host() argument, of the compound that the rule is for (`:host(.open)`) or of an ancestor's
@@ -1227,7 +1388,7 @@ pub const Features = struct {
                 if (pseudo.part_names.len != 0 or std.mem.eql(u8, pseudo.name, "part")) self.uses_part = true;
                 if (pseudo.argument) |list| try self.addList(list, relation, ctx);
             },
-            .Type => |type_selector| if (ctx == .has) try self.noteHasTag(type_selector.lower_name),
+            .Type => |type_selector| if (ctx == .has) try self.noteArgumentTag(type_selector.lower_name),
             .Universal, .NamespaceURI => {},
         };
     }
@@ -1237,7 +1398,7 @@ pub const Features = struct {
     /// argument is a compound that does (Blink's
     /// AddValueOfSimpleSelectorInHasArgument returning true). One that does
     /// not (`*`, a pseudo-class alone, :not()) matches elements no name
-    /// tells apart: `has_universal`.
+    /// tells apart: `argument_universal`.
     fn carriesValue(compound: *const selector.CompoundSelector) bool {
         for (compound.simple_selectors) |*simple| switch (simple.*) {
             .Class, .Id, .Attribute, .NamespacedAttribute, .Type => return true,
@@ -1260,11 +1421,14 @@ pub const Features = struct {
         return false;
     }
 
-    fn noteHasTag(self: *Features, lower_name: []const u8) Allocator.Error!void {
-        if (self.has_tags.contains(lower_name)) return;
+    fn noteArgumentTag(self: *Features, lower_name: []const u8) Allocator.Error!void {
+        if (self.argument_tags.getPtr(lower_name)) |arguments| {
+            arguments.* |= self.argument;
+            return;
+        }
         const owned = try self.allocator.dupe(u8, lower_name);
         errdefer self.allocator.free(owned);
-        try self.has_tags.put(self.allocator, owned, {});
+        try self.argument_tags.put(self.allocator, owned, self.argument);
     }
 
     fn note(self: *Features, kind: Kind, name: []const u8, relation: Outer, ctx: Context) Allocator.Error!void {
@@ -1291,6 +1455,11 @@ pub const Features = struct {
                 return err;
             };
             entry.value_ptr.* = add;
+        }
+        if (ctx == .has) {
+            const arguments = try self.argument_names.getOrPutValue(self.allocator, entry.key_ptr.*, 0);
+            if (arguments.value_ptr.* & self.argument == 0) self.names_grew = true;
+            arguments.value_ptr.* |= self.argument;
         }
         // A name in an ancestor position: its descendant set gets this
         // rule's subject.
@@ -1493,6 +1662,12 @@ pub const Features = struct {
         const key = keyOf(&buffer, kind, name) orelse return .{};
         return self.names.get(key) orelse .{};
     }
+
+    /// The arguments of :has() that name it.
+    fn argumentsNaming(self: *const Features, kind: Kind, name: []const u8) Arguments {
+        var buffer: [key_capacity]u8 = undefined;
+        return self.argument_names.get(keyOf(&buffer, kind, name) orelse return 0) orelse 0;
+    }
 };
 
 /// The names of `Features.names` by the numbers they have in the page's Browser: a class and an id as an attribute's value
@@ -1513,6 +1688,8 @@ const Numbers = struct {
         relation: Relation = .{},
         /// The name's descendant set, for one in an ancestor position.
         set: ?*Subjects = null,
+        /// The arguments of :has() that name it.
+        arguments: Arguments = 0,
     };
 
     fn of(features: *const Features, scope: *runtime.BrowserScope) Allocator.Error!Numbers {
@@ -1530,7 +1707,7 @@ const Numbers = struct {
                 // A type selector's name is a subject's alone.
                 .tag => continue,
             };
-            self.places[self.placeFor(keyFor(kind, number))] = .{ .key = keyFor(kind, number), .relation = entry.value_ptr.*, .set = features.descendant_sets.getPtr(key) };
+            self.places[self.placeFor(keyFor(kind, number))] = .{ .key = keyFor(kind, number), .relation = entry.value_ptr.*, .set = features.descendant_sets.getPtr(key), .arguments = features.argument_names.get(key) orelse 0 };
         }
         return self;
     }
@@ -1559,9 +1736,9 @@ const Numbers = struct {
         return at;
     }
 
-    /// Whether a :has() argument names the name `number` of `kind`.
-    inline fn isArgument(self: Numbers, kind: Kind, number: u32) bool {
-        return if (self.find(kind, number)) |place| place.relation.in_has else false;
+    /// The arguments of :has() that name the name `number` of `kind`.
+    inline fn argumentsNaming(self: Numbers, kind: Kind, number: u32) Arguments {
+        return if (self.find(kind, number)) |place| place.arguments else 0;
     }
 
     /// What a change of the name `number` of `kind` reaches; null when no selector mentions it.
@@ -2035,11 +2212,14 @@ const Change = struct {
     /// A set is the whole subtree (some subject names nothing), or the
     /// change reaches more sets than `SetList` holds.
     whole: bool = false,
+    /// The arguments of :has() that name one of them.
+    arguments: Arguments = 0,
 
     /// What a name reaches that was looked for by its number: `place`, or nothing for null.
     fn addFound(self: *Change, place: ?*const Numbers.Place) void {
         const reached = place orelse return;
         self.relation = self.relation.merge(reached.relation);
+        self.arguments |= reached.arguments;
         if (!reached.relation.ancestor or self.whole) return;
         const set = reached.set orelse return;
         if (set.whole or !self.sets.add(set)) self.whole = true;
@@ -2047,7 +2227,7 @@ const Change = struct {
 
     /// Debug: whether the two reach the same.
     fn eql(self: *const Change, other: *const Change) bool {
-        return @as(u8, @bitCast(self.relation)) == @as(u8, @bitCast(other.relation)) and self.whole == other.whole and std.mem.eql(*Subjects, self.sets.items[0..self.sets.len], other.sets.items[0..other.sets.len]);
+        return @as(u8, @bitCast(self.relation)) == @as(u8, @bitCast(other.relation)) and self.arguments == other.arguments and self.whole == other.whole and std.mem.eql(*Subjects, self.sets.items[0..self.sets.len], other.sets.items[0..other.sets.len]);
     }
 
     fn add(self: *Change, features: *const Features, kind: Kind, name: []const u8) void {
@@ -2055,6 +2235,7 @@ const Change = struct {
         const key = keyOf(&buffer, kind, name) orelse return; // no selector's (`Features.lookup`)
         const relation = features.names.get(key) orelse return;
         self.relation = self.relation.merge(relation);
+        if (relation.in_has) self.arguments |= features.argument_names.get(key) orelse 0;
         if (!relation.ancestor or self.whole) return;
         const set = features.descendant_sets.getPtr(key) orelse return;
         if (set.whole or !self.sets.add(set)) self.whole = true;
@@ -2125,12 +2306,39 @@ inline fn invalidateIn(node: *NodeBase, document_base: ?*NodeBase, subject_only:
 /// there, or whose update is the one under way. False when one cannot be.
 pub fn markReader(node: *NodeBase, state: *element_style.ElementStyle, document: *NodeBase, above: *NodeBase) bool {
     layoutHears(node, document);
+    return markReaderFor(node, state, above);
+}
+
+/// `markReader` for the style's sake: the layout is not told.
+fn markReaderFor(node: *NodeBase, state: *element_style.ElementStyle, above: *NodeBase) bool {
     // The rules that match it are the ones that did: none matches by a custom
     // property but in a container's style query, and where one asks for a name that
     // changed, everything below is resolved (engine.carryCustoms).
     const rules_moved = state.known.rules_moved;
     defer state.known.rules_moved = rules_moved;
     return invalidateState(node, state, true, above);
+}
+
+/// `above`, an element of the document whose own node is `document`, has other
+/// values than before for its children, and nothing below it matches otherwise:
+/// its serial stands, and each child in the flat tree is resolved again at its next
+/// read (`markReader`). Whatever a child has from it is in the child's own style, so
+/// what is further below hears of it from that one, where it comes out as another
+/// (GitHub #1929). (Its own pseudo-elements have been marked with it:
+/// `invalidateState`.) False when a child cannot be marked. `tell`: the layout hears of
+/// each, which no update under way comes to.
+pub fn markChildren(above: *NodeBase, document: *NodeBase, tell: bool) bool {
+    // (No mark below a slot leads an update to what is slotted in: it is a child of
+    // the slot's host.)
+    if (slot_helpers.slotState(above)) |slot| if (slot.assigned_nodes.items.len != 0) return false;
+    var at = if (above.is_shadow_host) (@import("../tree_helpers.zig").shadowRootForHost(above) orelse return false).firstChild() else above.firstChild();
+    while (at) |child| : (at = child.next_sibling) {
+        if (child.node_type != NodeBase.ELEMENT_NODE or !child.child_facts.styled) continue;
+        const state = element_style.existingOfNode(child) orelse continue;
+        if (tell) layoutHears(child, document);
+        if (!markReaderFor(child, state, above)) return false;
+    }
+    return true;
 }
 
 /// `invalidate` of the element `state` is of. `above`: an ancestor that needs no
@@ -2165,6 +2373,19 @@ fn markForUpdate(node: *NodeBase, state: *element_style.ElementStyle, above: ?*N
         at = parent;
     }
     return true;
+}
+
+/// An effect moves the `display` of `element`, an element of the document that `engine` is of: the next update goes to it, and to all that
+/// is in it where it has a box from there on, or has none.
+pub fn boxMayGo(element: *runtime.Instance, engine: *engine_mod.StyleEngine) void {
+    const rare = engine.rare orelse return;
+    const node = instance_bridge.getNodeBase(element) orelse return;
+    // One with no style yet hides nothing, and shows nothing that was hidden.
+    const state = styleOf(node) orelse return;
+    if (state.cached == null) return;
+    if (!markForUpdate(node, state, null)) rare.animations.updated = null;
+    rare.invalidation.pending = true;
+    rare.invalidation.reached = true;
 }
 
 /// The content box of `container`, a size query container in `document`, is another
@@ -2277,6 +2498,56 @@ inline fn layoutHearsOnce(node: *NodeBase, document: *NodeBase, engine: *engine_
 
 noinline fn layoutIsTold(node: *NodeBase, document: *NodeBase) void {
     layout_source.changedIn(document, node.registeredInstance() orelse return, .style);
+}
+
+/// Who tells the layout of `document`, if it was laid out, of the elements that a change of `root`'s names reaches: the next update of its
+/// styles, which this is for, or the change itself (null).
+fn tellsLater(root: *NodeBase) ?*engine_mod.StyleEngine.InvalidationState {
+    const document = root.getNodeDocument() orelse return null;
+    const counts = refcount.countsOfDocumentNode(document) orelse return null;
+    if (!counts.version.layout_watch) return null;
+    const engine = hooks.engineOf(document.registeredInstance() orelse return null) orelse return null;
+    return engine.tellsLater();
+}
+
+/// `node`, whose cached style is `state`'s, was marked by a change of another element's names, and is of a document whose next update tells the
+/// layout of it (`tellsLater`). False: the layout is to hear of it now, as of one without a style, without a box, or in a closed details, to
+/// which no update comes; and of one that the marks above it do not lead to, as where those of an earlier change are still.
+fn isToldLater(later: *engine_mod.StyleEngine.InvalidationState, node: *NodeBase, state: *const element_style.ElementStyle) bool {
+    if ((if (state.cached) |*cached| cached.rendered else return false) != .yes) return false;
+    var at = node;
+    while (shadowIncludingParentElement(at)) |parent| : (at = parent) {
+        const walk = (styleOf(parent) orelse return false).walk;
+        if (!walk.descendants and !walk.subtree or details_contents.skips(parent, at)) return false;
+    }
+    if (later.untold == 0) {
+        later.last_untold = @max(1, later.last_untold +% 1);
+        later.untold = later.last_untold;
+    }
+    return true;
+}
+
+/// The layout hears of each element in `root`, and of itself, whose style is marked and was made by no update since: the marks on what is above
+/// them lead there.
+pub fn tellMarked(root: *NodeBase) void {
+    const document = if (root.node_type == NodeBase.DOCUMENT_NODE) root else root.getNodeDocument() orelse return;
+    var at: ?*NodeBase = root;
+    while (at) |node| {
+        var descend = true;
+        if (node.node_type == NodeBase.ELEMENT_NODE) {
+            const state = styleOf(node);
+            if (state) |own| if (own.walk.subtree) layoutIsTold(node, document);
+            descend = node == root or if (state) |own| own.walk.descendants else false;
+        }
+        at = nextInSubtree(node, root, descend);
+    }
+}
+
+/// ... and of every element in `root`: an update of them ended early.
+pub fn tellAll(root: *NodeBase) void {
+    const document = if (root.node_type == NodeBase.DOCUMENT_NODE) root else root.getNodeDocument() orelse return;
+    var at: ?*NodeBase = root;
+    while (at) |node| : (at = nextInSubtree(node, root, true)) if (node.node_type == NodeBase.ELEMENT_NODE) layoutIsTold(node, document);
 }
 
 /// The parent element in the shadow-including tree: a shadow root's host
@@ -2440,11 +2711,12 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
     if (reads.form and !form_invalidation.attributeChanged(features, document_base, node, name, old, new, reads.subtree)) return true;
     const pseudo = features.pseudoRelation(reads.pseudo);
     change.relation = change.relation.merge(pseudo);
+    if (pseudo.in_has) change.arguments |= features.pseudoArguments(reads.pseudo);
     if (pseudo.ancestor or reads.subtree) {
         change.relation.ancestor = true;
         change.whole = true;
     }
-    if (reads.auto_dir_ancestor) if (autoDirectionAncestor(node)) |ancestor| if (!invalidate(ancestor, false)) return true;
+    if (reads.auto_dir_ancestor) if (autoDirectionAncestor(node)) |ancestor| if (!textReaderChanged(features, ancestor)) return true;
     const relation = change.relation;
     if (relation.document) return true;
     // A :has() argument names it: the anchors above it and before it
@@ -2453,7 +2725,8 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
     // ForAttributeOrPseudoStateChange; WebKit's ClassChangeInvalidation
     // through the :has() rule sets).
     if (relation.in_has) {
-        if (features.has_opaque) return true;
+        if (change.arguments & features.bounds.unbounded != 0) return true;
+        var anchors: Anchors = .{ .features = features };
         // A state the element's descendants take from it (`reads.subtree`:
         // lang, dir, headingoffset, a fieldset's disabled): the element is
         // an anchor above them as well, whose :has() rules reach its
@@ -2463,9 +2736,9 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
         // descendant's :has() anchors - the element among them; WPT's
         // css/selectors/invalidation/heading-pseudo-class-in-has-with-
         // headingoffset.html, `#ancestor:has(:heading(1)) ~ #x`).
-        if (reads.subtree) if (styleOf(node)) |state| if (!invalidateHasAnchor(features, node, state.structure)) return true;
+        if (reads.subtree) if (styleOf(node)) |state| if (!anchors.reached(node, state.structure, change.arguments & features.bounds.above, .around)) return true;
         const parent = node.parent_node orelse return true;
-        if (!walkHasAnchors(features, parent, elementSibling(node, false))) return true;
+        if (!eachHasAnchor(&anchors, features, parent, elementSibling(node, false), change.arguments, Anchors.reached) or !anchors.end()) return true;
     }
     // A name in an ancestor position reaches, under the element, the
     // descendants its rules' subjects can match (`descendant_sets`): the
@@ -2563,9 +2836,8 @@ pub fn stateReaches(features: *Features, node: *NodeBase, groups: PseudoGroups) 
     const relation = features.pseudoRelation(groups);
     if (relation.document) return false;
     if (relation.in_has) {
-        if (features.has_opaque) return false;
         const parent = node.parent_node orelse return false;
-        if (!walkHasAnchors(features, parent, elementSibling(node, false))) return false;
+        if (!walkHasAnchors(features, parent, elementSibling(node, false), features.pseudoArguments(groups))) return false;
     }
     // What asks an ancestor for its validity is known by its rules' subjects,
     // as for a class (`attributeChanged`): a form may hold most of a page.
@@ -2581,14 +2853,16 @@ pub fn stateReaches(features: *Features, node: *NodeBase, groups: PseudoGroups) 
     return invalidateSiblings(node, relation);
 }
 
-/// Elements in `node` have another state than before, which a :has() argument
-/// asks for: the anchors that can match by it are `node`, and those above and
-/// before it (Blink's PseudoStateChangedForThisAndDescendants). What is in
-/// `node` is the caller's to invalidate.
-pub fn stateInsideReaches(features: *Features, node: *NodeBase) bool {
-    if (features.has_opaque) return false;
-    if (styleOf(node)) |state| if (!invalidateHasAnchor(features, node, state.structure)) return false;
-    return walkHasAnchors(features, node.parent_node orelse return false, elementSibling(node, false));
+/// Elements in `node` have another state of `groups` than before, which a
+/// :has() argument asks for: the anchors that can match by it are `node`, and
+/// those above and before it (Blink's PseudoStateChangedForThisAndDescendants).
+/// What is in `node` is the caller's to invalidate.
+pub fn stateInsideReaches(features: *Features, node: *NodeBase, groups: PseudoGroups) bool {
+    const asked = features.pseudoArguments(groups);
+    if (asked & features.bounds.unbounded != 0) return false;
+    var anchors: Anchors = .{ .features = features };
+    if (styleOf(node)) |state| if (!anchors.reached(node, state.structure, asked & features.bounds.above, .around)) return false;
+    return eachHasAnchor(&anchors, features, node.parent_node orelse return false, elementSibling(node, false), asked & features.bounds.deep, Anchors.reached) and anchors.end();
 }
 
 /// What the sheets of a document ask of a state that something designates an element to
@@ -2625,7 +2899,7 @@ pub const StateReads = struct {
     pub fn mayAsk(self: StateReads, node: *NodeBase) bool {
         const known = self.known orelse return true;
         if (known.place.readers.whole or (known.place.hosts and node.is_shadow_host)) return true;
-        const probe: Probe = .of(&.{&known.place.readers});
+        var probe: Probe = .of(&.{&known.place.readers}, node);
         return probe.carriedBy(node);
     }
 
@@ -2646,9 +2920,9 @@ pub const StateReads = struct {
         const relation = known.place.relation;
         if (relation.document) return false;
         if (relation.in_has) {
-            if (known.features.has_opaque) return false;
+            if (known.place.arguments & known.features.bounds.unbounded != 0) return false;
             const parent = node.parent_node orelse return false;
-            if (!eachHasAnchor(reports, parent, elementSibling(node, false), Reports.anchor)) return false;
+            if (!eachHasAnchor(reports, known.features, parent, elementSibling(node, false), known.place.arguments, Reports.anchor)) return false;
         }
         reports.from(node, relation, &known.place.subjects);
         return true;
@@ -2682,7 +2956,7 @@ const Reports = struct {
         } else {
             self.own(element);
             if (relation.ancestor) {
-                const probe: Probe = .of(&.{subjects});
+                var probe: Probe = .of(&.{subjects}, element);
                 var at = nextInSubtree(element, element, true);
                 while (at) |node| : (at = nextInSubtree(node, element, true)) {
                     if (node.node_type == NodeBase.ELEMENT_NODE and probe.carriedBy(node)) self.own(node);
@@ -2706,12 +2980,14 @@ const Reports = struct {
         if (relation.sibling_subtree) self.all(node) else self.own(node);
     }
 
-    /// As `invalidateHasAnchor`: an element whose :has() may match otherwise.
-    fn anchor(self: Reports, element: *NodeBase, structure: element_style.ElementStyle.Structure) bool {
-        if (structure.has_non_subject_anchor) {
-            self.from(element, self.features.has_outer, &self.features.has_subjects);
-        } else if (structure.has_anchor) {
-            self.own(element);
+    /// As `Anchors.reached`.
+    fn anchor(self: Reports, element: *NodeBase, structure: element_style.ElementStyle.Structure, asked: Arguments, comptime _: FromChange) bool {
+        if (!structure.has_anchor and !structure.has_non_subject_anchor) return true;
+        var left = asked;
+        while (left != 0) : (left &= left - 1) {
+            const argument = &self.features.arguments.items[@ctz(left)];
+            if (!argument.isAskedOf(element)) continue;
+            if (structure.has_non_subject_anchor) self.from(element, argument.outer, &argument.subjects) else self.own(element);
         }
         return true;
     }
@@ -2899,11 +3175,17 @@ fn styleSerialOf(node: *NodeBase) u64 {
 /// combinator's the light tree: both are walked.
 fn invalidateDescendants(features: *Features, root: *NodeBase, sets: []const *const Subjects) bool {
     features.descendant_walks +%= 1;
-    const probe: Probe = .of(sets);
+    var probe: Probe = .of(sets, root);
+    const later = tellsLater(root);
     var at: ?*NodeBase = nextInSubtree(root, root, true);
     while (at) |node| : (at = nextInSubtree(node, root, true)) {
         if (node.node_type != NodeBase.ELEMENT_NODE) continue;
         if (!probe.carriedBy(node)) continue;
+        if (later) |untold| if (styleOf(node)) |state| {
+            if (!invalidateState(node, state, true, null)) return false;
+            if (!isToldLater(untold, node, state)) if (node.getNodeDocument()) |document| layoutHears(node, document);
+            continue;
+        };
         if (!invalidate(node, true)) return false;
     }
     return true;
@@ -2936,7 +3218,7 @@ fn nextInSubtree(node: *NodeBase, root: *NodeBase, descend: bool) ?*NodeBase {
     return null;
 }
 
-/// What a walk looks for in each element: a key of one of `sets` (Blink's
+/// What a walk that begins at or below `root` looks for in each element: a key of one of `sets` (Blink's
 /// InvalidationSet::InvalidatesElement, core/css/invalidation/
 /// invalidation_set.cc, which reads an element's id, classes, tag name or
 /// attributes only when the set holds that kind; and its Backing keeps one
@@ -2947,9 +3229,16 @@ const Probe = struct {
     /// The sets' one key, when together they hold one (interned:
     /// `Features.subject_keys`): compared, not hashed.
     single: ?[]const u8 = null,
+    /// Reads the elements, which are all of one Browser. (None installed: a fixture's.)
+    reader: ?element_data.NodeReader = null,
+    /// What was said of the class values met last, by their numbers: the rows of a list have the same ones.
+    asked: [16]Asked = @splat(.{}),
 
-    fn of(sets: []const *const Subjects) Probe {
+    const Asked = struct { value: attribute_values.ValueId = .empty, carried: bool = false };
+
+    fn of(sets: []const *const Subjects, root: *NodeBase) Probe {
         var probe: Probe = .{ .sets = sets };
+        if (root.registeredInstance()) |instance| probe.reader = .of(runtime.BrowserScope.ofInstance(instance));
         var single: ?[]const u8 = null;
         var many = false;
         for (sets) |set| {
@@ -2971,14 +3260,19 @@ const Probe = struct {
 
     /// Whether `node` carries a key of the sets - or may: an element with no
     /// data to read reads as carrying one.
-    fn carriedBy(self: *const Probe, node: *NodeBase) bool {
-        const element = node.registeredInstance() orelse return true;
-        const data = element_data.of(element) orelse return true;
-        if (self.kinds.tag and self.has(.tag, data.localName())) return true;
+    fn carriedBy(self: *Probe, node: *NodeBase) bool {
+        const reader = self.reader orelse return true;
         if (self.kinds.class) {
-            var classes: Tokens = .of(data.classValue());
-            while (classes.next()) |class| if (self.has(.class, class)) return true;
+            const value = reader.classIdOf(node);
+            if (value != .empty) {
+                const asked = &self.asked[@backingInt(value) % self.asked.len];
+                if (asked.value != value) asked.* = .{ .value = value, .carried = self.hasClassOf(reader.viewOf(node)) };
+                if (asked.carried) return true;
+            }
         }
+        if (!self.kinds.tag and !self.kinds.id and !self.kinds.attribute) return false;
+        const data = reader.viewOf(node);
+        if (self.kinds.tag and self.has(.tag, data.localName())) return true;
         if (self.kinds.id) {
             const id = data.idValue();
             if (id.len != 0 and self.has(.id, id)) return true;
@@ -2990,6 +3284,12 @@ const Probe = struct {
                 if (self.has(.attribute, attribute.local_name)) return true;
             }
         }
+        return false;
+    }
+
+    noinline fn hasClassOf(self: *const Probe, data: element_data.View) bool {
+        var classes: Tokens = .of(data.classValue());
+        while (classes.next()) |class| if (self.has(.class, class)) return true;
         return false;
     }
 
@@ -3184,8 +3484,8 @@ pub fn invalidateRuleSubjects(allocator: Allocator, document: *NodeBase, sheets:
 /// cannot be made.
 fn invalidateCarriers(features: *const Features, top: *NodeBase, uses: bool) bool {
     if (features.rule_subjects.keys.count() == 0 and features.rule_roots.keys.count() == 0) return true;
-    const subjects: Probe = .of(&.{&features.rule_subjects});
-    const roots: Probe = .of(&.{&features.rule_roots});
+    var subjects: Probe = .of(&.{&features.rule_subjects}, top);
+    var roots: Probe = .of(&.{&features.rule_roots}, top);
     // The node behind the element that the walk is in, whose names say all that is in it.
     var in_root = false;
     var behind: ?*NodeBase = null;
@@ -3501,6 +3801,16 @@ const TextReaders = struct {
     }
 };
 
+/// `element` reads a text that is another one now (`TextReaders.element`): its
+/// direction may be another, and that of what is in it and says none of its own.
+/// What a :dir() reaches beyond them hears of it: the anchors of a :has() and the
+/// siblings.
+fn textReaderChanged(features: *Features, element: *NodeBase) bool {
+    const direction: PseudoGroups = .{ .dir = true };
+    if (features.asksFor(direction) and !(stateReaches(features, element, direction) and stateInsideReaches(features, element, direction))) return false;
+    return invalidate(element, false);
+}
+
 fn textReaders(parent: *NodeBase) TextReaders {
     work_counts.add(.text_readers);
     const found = textReadersByName(parent);
@@ -3720,119 +4030,129 @@ fn markInserted(node: *NodeBase) bool {
     return true;
 }
 
+/// Whether `node` is a summary: asked of each node that goes from a page whose styles were read, twice, so it stands where it is asked.
+fn isSummary(node: *const NodeBase) callconv(invariant.hot) bool {
+    return node.node_type == NodeBase.ELEMENT_NODE and element_data.ofElement(node).name.styling.summary;
+}
+
 /// The summary that `parent`, a closed details, shows once `removed`, a
 /// summary, is not among its children.
 fn summaryNowShown(parent: *NodeBase, removed: *NodeBase) ?*NodeBase {
-    if (removed.node_type != NodeBase.ELEMENT_NODE or !element_data.ofElement(removed).name.is(.html, "summary")) return null;
     if (!details_contents.isDetails(parent) or details_contents.isOpen(parent)) return null;
     var child = parent.firstChild();
     while (child) |node| : (child = node.next_sibling) {
-        if (node != removed and node.node_type == NodeBase.ELEMENT_NODE and element_data.ofElement(node).name.is(.html, "summary")) return node;
+        if (node != removed and isSummary(node)) return node;
     }
     return null;
 }
 
-/// Whether inserting or removing `node` (and its subtree) can change what
-/// a :has() argument matches: an argument reads positions or matches any
-/// element, or names a class, id, attribute or type an element of the
+/// `removed`, a summary, has gone from `parent`: what the one that it shows now uses of images and fonts is looked for, whatever style it had (resource_loading).
+fn tellOfSummary(engine: *engine_mod.StyleEngine, parent: *NodeBase, removed: *NodeBase) void {
+    const resources = engine.resourceState() orelse return;
+    resources.placed(summaryNowShown(parent, removed) orelse return);
+}
+
+/// The :has() arguments that inserting or removing `node` (and its subtree)
+/// can have match otherwise, for an anchor that it came to or left, or that is
+/// beside it: one that reads positions or matches any element, or names a
+/// class, id, attribute or type that an element of the
 /// subtree has (Blink's RuleInvalidationData::
 /// NeedsHasInvalidationForInsertedOrRemovedElement over the inclusive
 /// descendants, StyleEngine::ScheduleInvalidationsForHasPseudoAffectedBy*;
 /// WebKit's ChildChangeInvalidation::invalidateForChangedElement keyed by
 /// makePseudoClassInvalidationKeys). A text or comment child reaches an
-/// argument only by position (:empty, :first-child and the rest).
-fn hasArgumentsReach(features: *Features, node: *NodeBase) bool {
-    if (features.has_universal or features.has_structural) return true;
-    var at: ?*NodeBase = node;
-    while (at) |n| {
-        if (n.node_type == NodeBase.ELEMENT_NODE) {
-            if (elementHasArgumentNames(features, n)) return true;
-            if (n.firstChild()) |child| {
-                at = child;
-                continue;
-            }
-        }
-        // The next node in tree order within `node`.
-        var up: ?*NodeBase = n;
-        at = null;
-        while (up) |u| {
-            if (u == node) break;
-            if (u.next_sibling) |next| {
-                at = next;
-                break;
-            }
-            up = u.parent_node;
-        }
+/// argument by :empty alone.
+fn argumentsReachedBy(features: *Features, node: *NodeBase) Arguments {
+    if (node.node_type != NodeBase.ELEMENT_NODE) return if (isContent(node)) features.argument_empty else 0;
+    // (What an element brings with it is further in than among the anchor's children.)
+    var found = features.argument_universal | features.argument_structural | argumentsNamingElement(features, node);
+    var at = nodeAfter(node, node);
+    while (at) |inner| : (at = nodeAfter(inner, node)) {
+        if (features.bounds.deep & ~found == 0) break;
+        if (inner.node_type == NodeBase.ELEMENT_NODE) found |= argumentsNamingElement(features, inner) & features.bounds.deep;
     }
-    return false;
+    return found;
 }
 
-/// Whether a :has() argument names `node`'s type, id, a class of its or an
+/// The next node in tree order in `root`.
+fn nodeAfter(node: *NodeBase, root: *NodeBase) ?*NodeBase {
+    if (node.firstChild()) |child| return child;
+    var up = node;
+    while (up != root) : (up = up.parent_node orelse return null) if (up.next_sibling) |next| return next;
+    return null;
+}
+
+/// The :has() arguments that name `node`'s type, id, a class of its or an
 /// attribute it has.
-fn elementHasArgumentNames(features: *Features, node: *NodeBase) bool {
-    const element = node.registeredInstance() orelse return true;
-    const data = element_data.of(element) orelse return true;
-    if (features.has_tags.count() != 0) {
+fn argumentsNamingElement(features: *Features, node: *NodeBase) Arguments {
+    const element = node.registeredInstance() orelse return features.bounds.all();
+    const data = element_data.of(element) orelse return features.bounds.all();
+    var found: Arguments = 0;
+    if (features.argument_tags.count() != 0) {
         TextQuestions.count(data.scope);
         var buffer: [key_capacity]u8 = undefined;
         const name = data.localName();
-        if (name.len > buffer.len) return true;
-        if (features.has_tags.contains(std.ascii.lowerString(buffer[0..name.len], name))) return true;
+        if (name.len > buffer.len) return features.bounds.all();
+        found = features.argument_tags.get(std.ascii.lowerString(buffer[0..name.len], name)) orelse 0;
     }
-    if (features.numbersIn(data.scope)) |numbers| if (attributesAreArguments(numbers, node, data)) |found| {
-        if (audits and found != attributesAreArgumentsByText(features, data)) invariant.fail(@src(), "whether a :has() argument names an attribute, a class or an ID of an element is not what their texts say");
-        return found;
+    if (features.numbersIn(data.scope)) |numbers| if (argumentsNamingAttributes(numbers, node, data)) |naming| {
+        if (audits and naming != argumentsNamingAttributesByText(features, data)) invariant.fail(@src(), "the :has() arguments that name an attribute, a class or an ID of an element are others by their texts");
+        return found | naming;
     };
     TextQuestions.count(data.scope);
-    return attributesAreArgumentsByText(features, data);
+    return found | argumentsNamingAttributesByText(features, data);
 }
 
-/// Whether a :has() argument names an attribute, a class or the ID of the element whose attributes `data` has, by their
+/// The :has() arguments that name an attribute, a class or the ID of the element whose attributes `data` has, by their
 /// numbers. Null when one of them has none.
-fn attributesAreArguments(numbers: *const Numbers, node: *NodeBase, data: element_data.View) ?bool {
+fn argumentsNamingAttributes(numbers: *const Numbers, node: *NodeBase, data: element_data.View) ?Arguments {
     const names = attribute_names.tableOf(data.scope);
+    var found: Arguments = 0;
     for (data.data.stored()) |entry| {
         const of: AttributeChange = .{ .node = node, .scope = data.scope, .name = entry.name, .record = attribute_names.record(names, entry.name), .old = .none, .new = entry.value };
         if (!of.isStaticLocal() and (entry.name.isStatic() or of.record.namespace_uri != null)) continue;
-        if (numbers.isArgument(.attribute, of.nameNumber() orelse return null)) return true;
+        found |= numbers.argumentsNaming(.attribute, of.nameNumber() orelse return null);
         if (entry.name == AttributeChange.class_name) {
             var alone: [1]ValueId = undefined;
-            for (of.classesOf(entry.value, &alone) orelse return null) |class| if (numbers.isArgument(.class, of.numberOf(class) orelse return null)) return true;
+            for (of.classesOf(entry.value, &alone) orelse return null) |class| found |= numbers.argumentsNaming(.class, of.numberOf(class) orelse return null);
         } else if (entry.name == AttributeChange.id_name and entry.value != .empty) {
-            if (numbers.isArgument(.id, of.numberOf(entry.value) orelse return null)) return true;
+            found |= numbers.argumentsNaming(.id, of.numberOf(entry.value) orelse return null);
         }
     }
     // The class that an SVG animation gives is no attribute's: by its text.
-    return if (data.hasAnimatedClass()) null else false;
+    return if (data.hasAnimatedClass()) null else found;
 }
 
-fn attributesAreArgumentsByText(features: *const Features, data: element_data.View) bool {
+fn argumentsNamingAttributesByText(features: *const Features, data: element_data.View) Arguments {
+    var found: Arguments = 0;
     if (data.hasAnimatedClass()) {
         var classes: Tokens = .of(data.classValue());
-        while (classes.next()) |class| if (features.lookup(.class, class).in_has) return true;
+        while (classes.next()) |class| found |= features.argumentsNaming(.class, class);
     }
     var index: usize = 0;
     while (data.attributeAt(index)) |attribute| : (index += 1) {
         if (attribute.namespace_uri != null) continue;
-        if (features.lookup(.attribute, attribute.local_name).in_has) return true;
+        found |= features.argumentsNaming(.attribute, attribute.local_name);
         if (std.mem.eql(u8, attribute.local_name, "class")) {
             var classes: Tokens = .of(attribute.value);
-            while (classes.next()) |class| if (features.lookup(.class, class).in_has) return true;
+            while (classes.next()) |class| found |= features.argumentsNaming(.class, class);
         } else if (std.mem.eql(u8, attribute.local_name, "id")) {
-            if (attribute.value.len != 0 and features.lookup(.id, attribute.value).in_has) return true;
+            if (attribute.value.len != 0) found |= features.argumentsNaming(.id, attribute.value);
         }
     }
-    return false;
+    return found;
 }
 
 /// Invalidate the :has() anchors a change at `parent` - after `before`, the
-/// last element before it among `parent`'s children, or null - may reach:
+/// last element before it among `parent`'s children, or null - may reach,
+/// where one of `asked` may match otherwise by it:
 /// up the ancestors, each one that is an anchor (WebKit's Invalidator::
 /// invalidateStyleWithMatchElement, HasRelation::Descendant: every
 /// ancestor); and at each level whose parent's children are anchors of a
-/// `+` or `~` argument, the earlier siblings that are (HasRelation::
+/// `+` or `~` argument, the siblings that are (HasRelation::
 /// IndirectSibling and SiblingDescendant: every earlier sibling of the
-/// element and of its ancestors) - the flags style matching recorded
+/// element and of its ancestors), as far as the argument looks (`Bounds`) -
+/// the flags style matching recorded
 /// bounding the walk, as Blink's StyleEngine::
 /// InvalidateAncestorsOrSiblingsAffectedByHas does by its
 /// AncestorsOrAncestorSiblingsAffectedByHas and SiblingsAffectedByHas
@@ -3849,36 +4169,130 @@ fn attributesAreArgumentsByText(features: *const Features, data: element_data.Vi
 /// up there left the change to the whole document: on espn.com, six full
 /// updates a run from lists filled before their container's first style.
 /// False to leave the change to the document: an anchor `invalidate`
-/// cannot mark.
-fn walkHasAnchors(features: *Features, from: *NodeBase, before: ?*NodeBase) bool {
-    return eachHasAnchor(features, from, before, invalidateHasAnchor);
+/// cannot mark, or an argument that is not bounded.
+fn walkHasAnchors(features: *Features, from: *NodeBase, before: ?*NodeBase, asked: Arguments) bool {
+    if (asked & features.bounds.unbounded != 0) return false;
+    var anchors: Anchors = .{ .features = features };
+    return eachHasAnchor(&anchors, features, from, before, asked, Anchors.reached) and anchors.end();
 }
 
-/// The walk of `walkHasAnchors`: `reached` is given `whom`, and each anchor with its structure.
-fn eachHasAnchor(whom: anytype, from: *NodeBase, before: ?*NodeBase, comptime reached: fn (@TypeOf(whom), *NodeBase, element_style.ElementStyle.Structure) bool) bool {
+/// Where an anchor is from a change.
+const FromChange = enum { around, beside };
+
+/// The walk of `walkHasAnchors`: `reached` is given `whom`, and each anchor with its structure, what of `asked` it may have been asked for from
+/// where it is, and that.
+fn eachHasAnchor(whom: anytype, features: *const Features, from: *NodeBase, previous: ?*NodeBase, asked: Arguments, comptime reached: fn (@TypeOf(whom), *NodeBase, element_style.ElementStyle.Structure, Arguments, comptime FromChange) bool) bool {
+    const bounds = &features.bounds;
     var parent = from;
-    var scan = before;
-    while (true) {
+    var before = previous;
+    var left = asked;
+    while (left != 0) {
         const host: ?*NodeBase = if (parent.node_type == NodeBase.ELEMENT_NODE) null else shadowHostOf(parent);
         if (parent.node_type != NodeBase.ELEMENT_NODE and host == null) return true;
         const holder = host orelse parent;
         if (holder.registeredInstance() == null) return false;
         if (styleOf(holder)) |holder_state| {
-            if (scan) |first| if (holder_state.structure.sibling_has_anchors) {
-                var at: ?*NodeBase = first;
+            if (holder_state.structure.sibling_has_anchors and left & bounds.beside() != 0) {
+                // From the last child there is, where one after the change may be an anchor too.
+                var of_each = left & bounds.beside() & bounds.placed;
+                var at = if (of_each != 0) elementAtOrBefore(parent.lastChild()) else before;
                 while (at) |sibling| : (at = elementSibling(sibling, false)) {
+                    const of_this = if (sibling == before) left & bounds.beside() else of_each;
+                    if (sibling == before) of_each |= left & bounds.before;
+                    if (of_this == 0) break;
                     if (sibling.registeredInstance() == null) return false;
                     const sibling_state = styleOf(sibling) orelse continue;
-                    if (!reached(whom, sibling, sibling_state.structure)) return false;
+                    if (!reached(whom, sibling, sibling_state.structure, of_this, .beside)) return false;
                 }
-            };
-            if (!reached(whom, holder, holder_state.structure)) return false;
+            }
+            if (left & bounds.above != 0 and !reached(whom, holder, holder_state.structure, left & bounds.above, .around)) return false;
         }
         if (host != null) return true;
-        scan = elementSibling(parent, false);
+        left &= bounds.deep;
+        before = elementSibling(parent, false);
         parent = parent.parent_node orelse return true;
     }
+    return true;
 }
+
+/// The :has() anchors that one change reaches, whose match may be another now:
+/// each itself - keeping its serial when its style comes out equal - where a
+/// rule that asks is for it, and what matches on it: its next or later
+/// siblings, and what those rules are for in it (Blink's
+/// StyleEngine::InvalidateElementAffectedByHas: SetNeedsStyleRecalc for a
+/// subject :has(), the :has() invalidation sets for a non-subject one).
+const Anchors = struct {
+    features: *Features,
+    /// The arguments with an anchor around the change whose descendants match on
+    /// it, and the uppermost one so far for each: the others are in it, so what
+    /// is in them is looked for once (`end`).
+    of_descendants: Arguments = 0,
+    uppermost: [Argument.most]*NodeBase = undefined,
+
+    /// `asked`: what `anchor` may have been asked for from where it is.
+    fn reached(self: *Anchors, anchor: *NodeBase, structure: element_style.ElementStyle.Structure, asked: Arguments, comptime place: FromChange) bool {
+        const features = self.features;
+        // Asked as what a rule is for alone? (Of a rule for a part the match
+        // sees the host's compound as its last one,
+        // `x-card:has(.a)::part(title)`: what the rule is for is in the host's tree.)
+        const as_subject = !structure.has_non_subject_anchor and !(structure.has_anchor and anchor.is_shadow_host and features.uses_part);
+        if (as_subject and !structure.has_anchor) return true;
+        var own = false;
+        var beside: Relation = .{};
+        var within: Arguments = 0;
+        var left = asked;
+        while (left != 0) : (left &= left - 1) {
+            const argument = &features.arguments.items[@ctz(left)];
+            if (!argument.isAskedOf(anchor)) continue;
+            own = own or argument.of_anchor;
+            if (as_subject) continue;
+            beside = beside.merge(argument.outer);
+            if (argument.outer.ancestor) within |= left & (~left + 1);
+        }
+        if (own and !invalidate(anchor, true)) return false;
+        switch (place) {
+            .around => {
+                self.of_descendants |= within;
+                while (within != 0) : (within &= within - 1) self.uppermost[@ctz(within)] = anchor;
+            },
+            .beside => if (within != 0 and !self.subjectsIn(anchor, within)) return false,
+        }
+        return invalidateSiblings(anchor, beside);
+    }
+
+    /// What is left to be done once each anchor was reached.
+    fn end(self: *Anchors) bool {
+        while (self.of_descendants != 0) {
+            const anchor = self.uppermost[@ctz(self.of_descendants)];
+            var its: Arguments = 0;
+            var left = self.of_descendants;
+            while (left != 0) : (left &= left - 1) {
+                if (self.uppermost[@ctz(left)] == anchor) its |= left & (~left + 1);
+            }
+            self.of_descendants &= ~its;
+            if (!self.subjectsIn(anchor, its)) return false;
+        }
+        return true;
+    }
+
+    /// What the rules that ask for one of `arguments` are for in `anchor`: the descendants
+    /// that their subjects can match (queue 233), or all of them, where one of
+    /// those names nothing.
+    ///
+    /// Once between updates, however many changes under it reach the anchor
+    /// (Blink schedules the anchor's :has() invalidation sets and walks them at
+    /// the next update; WPT's css/selectors/invalidation/has-complexity.html
+    /// appends and removes 25,000 elements under one).
+    fn subjectsIn(self: *Anchors, anchor: *NodeBase, arguments: Arguments) bool {
+        var sets: SetList = .{};
+        var left = arguments;
+        while (left != 0) : (left &= left - 1) {
+            const subjects = &self.features.arguments.items[@ctz(left)].subjects;
+            if (subjects.whole or !sets.add(subjects)) return invalidate(anchor, false);
+        }
+        return invalidateDescendantsOnce(self.features, anchor, &sets);
+    }
+};
 
 /// A shadow root's host; null for any other node.
 pub fn shadowHostOf(node: *NodeBase) ?*NodeBase {
@@ -3887,45 +4301,6 @@ pub fn shadowHostOf(node: *NodeBase) ?*NodeBase {
     if (root.vtable != &interfaces.ShadowRoot.vtable) return null;
     const host = interfaces.ShadowRoot.get_host(root) catch return null;
     return instance_bridge.getNodeBase(host);
-}
-
-/// A :has() anchor whose match may have changed: itself - keeping its
-/// serial when every :has() is in a subject compound and the anchor's
-/// style comes out equal - and, by `has_outer`, what matches on it: its
-/// subtree (through its serial), its next or later siblings (Blink's
-/// StyleEngine::InvalidateElementAffectedByHas: SetNeedsStyleRecalc for a
-/// subject :has(), the :has() invalidation sets for a non-subject one).
-fn invalidateHasAnchor(features: *Features, anchor: *NodeBase, structure: element_style.ElementStyle.Structure) bool {
-    // An anchor of :has() in subject compounds only: itself, keeping its
-    // serial when its style comes out equal (Blink's
-    // StyleEngine::InvalidateElementAffectedByHas: SetNeedsStyleRecalc
-    // with kLocalStyleChange for AffectedBySubjectHas). The sheets'
-    // has_outer is what matches on a non-subject anchor.
-    if (!structure.has_non_subject_anchor) {
-        if (!structure.has_anchor) return true;
-        // (Of a rule for a part the match sees the host's compound as its last
-        // one, `x-card:has(.a)::part(title)`: what the rule is for is in the host's tree.)
-        if (!anchor.is_shadow_host or !features.uses_part) return invalidate(anchor, true);
-    }
-    const outer = features.has_outer;
-    // A :has() in an ancestor position: the anchor as a subject, and the
-    // descendants its rules' subjects can match (queue 233), unless one of
-    // those subjects names nothing.
-    if (outer.ancestor and !features.has_subjects.whole) {
-        var own = outer;
-        own.ancestor = false;
-        if (!invalidate(anchor, keepsSubtree(own))) return false;
-        // Once between updates, however many changes under it reach the
-        // anchor (Blink schedules the anchor's :has() invalidation sets and
-        // walks them at the next update; WPT's
-        // css/selectors/invalidation/has-complexity.html appends and removes
-        // 25,000 elements under one).
-        var sets: SetList = .{};
-        _ = sets.add(&features.has_subjects);
-        if (!invalidateDescendantsOnce(features, anchor, &sets)) return false;
-        return invalidateSiblings(anchor, outer);
-    }
-    return invalidateStructural(anchor, outer);
 }
 
 /// DOM insert or remove steps for `node` under `parent`, just after its
@@ -3951,6 +4326,7 @@ pub fn childListChanged(parent: *NodeBase, node: *NodeBase, previous: ?*NodeBase
     // root forgets them all before it can be freed (WalkMemo).
     styled.features.noteSerial(parent);
     if (!inserted) styled.features.noteRemoved(node);
+    if (!inserted and isSummary(node)) tellOfSummary(styled.engine, parent, node);
     if (childListInvalidation(styled.features, parent, .of(styled.features, document, parent, .change), node, previous, next, inserted)) handled(styled.engine);
 }
 
@@ -3982,6 +4358,7 @@ pub const ChildList = struct {
         if (audits) if (parent.getNodeDocument()) |document| if (!std.meta.eql(OfParent.of(styled.features, document, parent, .audit), self.of_parent)) invariant.fail(@src(), "what several children's parent says of its styles changed between two of them");
         styled.features.noteSerial(parent);
         if (!inserted) styled.features.noteRemoved(node);
+        if (!inserted and isSummary(node)) tellOfSummary(styled.engine, parent, node);
         if (childListInvalidation(styled.features, parent, self.of_parent, node, previous, next, inserted)) handled(styled.engine);
     }
 };
@@ -3998,8 +4375,8 @@ const OfParent = union(enum) {
     /// `asked_by`: a Debug check of the answer is no question of a change's (work_counts).
     fn of(features: *const Features, document: *const NodeBase, parent: *NodeBase, comptime asked_by: enum { change, audit }) OfParent {
         // Document-wide, by what the change reaches (each a reason above):
-        // a :has() whose argument can match above its anchor;
-        if (features.has_opaque) return .document_wide;
+        // a :has() in an @scope boundary;
+        if (features.has_in_scope) return .document_wide;
         // a Document's children (a shadow root's are handled below, with every
         // structural relation taken as read), and a use element's instances,
         // which match another tree's sheets;
@@ -4065,18 +4442,18 @@ fn childListInvalidation(features: *Features, parent: *NodeBase, of_parent: OfPa
     // NeedsHasInvalidationForInsertedOrRemovedElement; WebKit's
     // ChildChangeInvalidation::traverseAddedElements and
     // traverseRemovedElements).
-    if (features.uses_has and hasArgumentsReach(features, node)) {
-        if (!walkHasAnchors(features, parent, elementAtOrBefore(previous))) return false;
+    if (features.uses_has) {
+        if (!walkHasAnchors(features, parent, elementAtOrBefore(previous), argumentsReachedBy(features, node))) return false;
     }
 
-    if (readers.element) |element| if (!invalidate(element, false)) return false;
+    if (readers.element) |element| if (!textReaderChanged(features, element)) return false;
     if (readers.select) |select| if (!form_invalidation.selectChanged(features, document, select)) return false;
     if (node.node_type == NodeBase.ELEMENT_NODE and inserted) {
         if (!markInserted(node)) return false;
     }
     // A summary that goes from a closed details leaves the next one shown,
     // below which no update resolved a style (engine.updateSubtreeWith).
-    if (!inserted) if (summaryNowShown(parent, node)) |shown| {
+    if (!inserted and isSummary(node)) if (summaryNowShown(parent, node)) |shown| {
         if (!markInserted(shown)) return false;
     };
     if (flags.goByContents()) {
@@ -4184,7 +4561,7 @@ pub fn characterDataChanged(node: *NodeBase, was_empty: bool) void {
 /// `characterDataChanged` in `document`, the node document's own node, for `moves` moves of its tree version. New data is
 /// one. Two are a Text that is the one child of its parent, in the place of a Text that was: `childListInvalidation` would
 /// look at the same elements for the one that went and for the one that came. It would find no more. :empty reads of either
-/// whether it has data, a :has() argument reads a text by nothing else (`hasArgumentsReach`), and it is no element that has
+/// whether it has data, a :has() argument reads a text by nothing else (`argumentsReachedBy`), and it is no element that has
 /// a position, a style or a style of others to reach.
 pub fn textChanged(node: *NodeBase, was_empty: bool, document: *NodeBase, comptime moves: u2) void {
     const engine = readEngine(document) orelse return;
@@ -4205,13 +4582,11 @@ pub fn textChanged(node: *NodeBase, was_empty: bool, document: *NodeBase, compti
         // A style changed by a text may bring a resource; no other element's does.
         _ = usedResourcesStale(document);
         if (readers.document_wide) return;
-        if (readers.element) |reader| if (!invalidate(reader, false)) return;
-        if (readers.select) |select| {
-            const features = featuresOf(engine) orelse return;
-            if (features.opaque_selector) return;
-            features.noteSerial(parent);
-            if (!form_invalidation.selectChanged(features, document, select)) return;
-        }
+        const features = featuresOf(engine) orelse return;
+        if (features.opaque_selector) return;
+        features.noteSerial(parent);
+        if (readers.element) |reader| if (!textReaderChanged(features, reader)) return;
+        if (readers.select) |select| if (!form_invalidation.selectChanged(features, document, select)) return;
     }
     const emptied = was_empty == isContent(node);
     if (emptied and !emptinessChanged(engine, document, parent, node)) return;
@@ -4236,14 +4611,14 @@ noinline fn emptinessChanged(engine: *engine_mod.StyleEngine, document: *const N
     const features = featuresOf(engine) orelse return false;
     const relation = features.structural.empty;
     // In an @scope boundary, or in an argument that can match above its anchor: every style's, as for a child.
-    if (features.opaque_selector or relation.document or (relation.in_has and features.has_opaque)) return false;
+    if (features.opaque_selector or relation.document or (relation.in_has and features.has_in_scope)) return false;
     const asked = if (styleOf(parent)) |state| state.structure.empty else false;
     if (!asked and !relation.in_has) return true;
     // A style changed by a text may bring a resource.
     _ = usedResourcesStale(document);
     if (relation.in_has) if (parent.parent_node) |above| {
         features.noteSerial(parent);
-        if (!walkHasAnchors(features, above, elementSibling(parent, false))) return false;
+        if (!walkHasAnchors(features, above, elementSibling(parent, false), features.argument_empty)) return false;
     };
     return !asked or invalidateStructural(parent, relation);
 }

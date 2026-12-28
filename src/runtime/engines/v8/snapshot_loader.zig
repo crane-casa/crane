@@ -124,10 +124,10 @@ const snapshot_only_flags = "--hash-seed=0 --predictable";
 /// that ruling had the cache back on for the day when it would. Pinned by
 /// tests/v8/page_realm_operations_test.zig, "what two scripts make of one text".
 /// Two scripts of one text meet in the cache only where import() would go the same
-/// way from both: their host-defined options are the address of their record, and
-/// scripts share a record when they are of one document and agree on the base URL
-/// and on every fetch option that import() reads (html/script_execution.zig,
-/// classicScriptRecord). `-Dv8-extra-flags=--no-compilation-cache` measures V8
+/// way from both: their host-defined options are the base URL and every fetch option
+/// that import() reads (engine.ScriptHostDefined; html/module_script.zig,
+/// ReferencingScript), so scripts of two documents that agree on them meet there too
+/// (GitHub #1973). `-Dv8-extra-flags=--no-compilation-cache` measures V8
 /// without it.
 ///
 /// `--no-handle-weak-ref-weakly-in-minor-gc`: a FinalizationRegistry callback

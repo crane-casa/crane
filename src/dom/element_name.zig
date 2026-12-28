@@ -174,7 +174,8 @@ pub const Styling = packed struct(u8) {
     select: bool = false,
     textarea: bool = false,
     bdi: bool = false,
-    _: bool = false,
+    /// Its going may leave another one shown in a closed details.
+    summary: bool = false,
     /// What the element's coming or going reaches beside what the selectors read of the tree.
     reaches: Reaches = .nothing,
     /// The attribute that makes the element the source anchor of a hyperlink (element_data.isHyperlink).
@@ -211,6 +212,7 @@ pub const Styling = packed struct(u8) {
             .select = isOneOf(local_name, &.{"select"}),
             .textarea = isOneOf(local_name, &.{"textarea"}),
             .bdi = isOneOf(local_name, &.{"bdi"}),
+            .summary = isOneOf(local_name, &.{"summary"}),
             .reaches = if (isOneOf(local_name, &form_names))
                 .form
             else if (isOneOf(local_name, &.{ "meta", "base" }))

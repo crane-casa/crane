@@ -114,6 +114,8 @@ const Socket = struct {
     response_text: std.ArrayList(u8) = .empty,
     /// Why no connection was made.
     outcome: platform.TransferOutcome = .ok,
+    /// An address of the server's may not be reached (`mayReach`), and there is no connection to another.
+    out_of_reach: bool = false,
     encoder: frames.Encoder = .{},
     decoder: frames.Decoder = .{},
     /// A Ping to answer once the frame being sent is done (5.5.2: "an
@@ -382,6 +384,8 @@ fn startConnection(socket: *Socket) platform.HttpError!void {
         (c.curl_easy_setopt(easy, c.CURLOPT_PREREQFUNCTION, connectionMade) != c.CURLE_OK or
             c.curl_easy_setopt(easy, c.CURLOPT_PREREQDATA, @as(*anyopaque, @ptrCast(socket))) != c.CURLE_OK))
         return error.NetworkError;
+    socket.out_of_reach = false;
+    if (socket.network.may_reach != null and !options.askBeforeConnecting(easy, socket, mayConnect)) return error.NetworkError;
     var handle_options = socket.network.handleOptions();
     handle_options.offers_http2 = socket.offer_h2;
     try options.apply(easy, socket.allocator, handle_options);
@@ -427,7 +431,8 @@ pub fn pollHandshake(handle: *platform.WebSocket) platform.HttpError!?platform.W
         if (done != c.CURLE_OK) {
             socket.outcome = switch (done) {
                 c.CURLE_COULDNT_RESOLVE_HOST, c.CURLE_COULDNT_RESOLVE_PROXY => .dns_failed,
-                c.CURLE_COULDNT_CONNECT => .connect_failed,
+                // One that is held back is none that nobody listens to.
+                c.CURLE_COULDNT_CONNECT => if (socket.out_of_reach) .other else .connect_failed,
                 c.CURLE_OPERATION_TIMEDOUT => .timed_out,
                 c.CURLE_SSL_CONNECT_ERROR, c.CURLE_PEER_FAILED_VERIFICATION, c.CURLE_SSL_CERTPROBLEM, c.CURLE_SSL_CACERT_BADFILE => .tls_failed,
                 else => .other,
@@ -492,10 +497,23 @@ fn connectionMade(clientp: ?*anyopaque, address: [*c]u8, _: [*c]u8, port: c_int,
     const socket: *Socket = @ptrCast(@alignCast(clientp orelse return c.CURL_PREREQFUNC_OK));
     const easy = socket.easy orelse return c.CURL_PREREQFUNC_OK;
     if (socket.offer_h2) socket.alpn_h2 = negotiatedH2(easy);
-    if (socket.network.may_reach) |mayReach| if (address != null and !share.multi.isProxied(easy)) {
-        if (!mayReach(socket.network.may_reach_context, .from(std.mem.span(address)), std.math.cast(u16, port) orelse 0)) return c.CURL_PREREQFUNC_ABORT;
-    };
+    if (address != null and !mayReach(socket, easy, std.mem.span(address), std.math.cast(u16, port) orelse 0)) return c.CURL_PREREQFUNC_ABORT;
+    socket.out_of_reach = false;
     return c.CURL_PREREQFUNC_OK;
+}
+
+/// options.askBeforeConnecting: whether there may be a connection to `address`.
+fn mayConnect(context: *anyopaque, address: [:0]const u8, port: u16) bool {
+    const socket: *Socket = @ptrCast(@alignCast(context));
+    return mayReach(socket, socket.easy orelse return true, address, port);
+}
+
+/// Whether the caller lets the handshake go to `address`; where it does not, that is why there is none. A proxy's address is not asked about.
+fn mayReach(socket: *Socket, easy: *c.CURL, address: []const u8, port: u16) bool {
+    const ask = socket.network.may_reach orelse return true;
+    if (share.multi.isProxied(easy) or ask(socket.network.may_reach_context, .from(address), port)) return true;
+    socket.out_of_reach = true;
+    return false;
 }
 
 /// Whether ALPN chose "h2" (curl's own answer is its HTTP/2 layer, which a

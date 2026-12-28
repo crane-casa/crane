@@ -38,6 +38,7 @@ const registry_mod = @import("registry.zig");
 const keyframes_mod = @import("keyframes.zig");
 const effect_values = @import("effect_values.zig");
 const layout_source = @import("../layout_source.zig");
+const work_counts = @import("../work_counts.zig");
 
 const Allocator = std.mem.Allocator;
 const Value = css.style_values.Value;
@@ -76,6 +77,12 @@ pub const TargetIndex = struct {
     /// `scan_max`, a scan answers before the map hashes a key (every
     /// lineage entry of every read asks).
     addresses: std.ArrayListUnmanaged(usize) = .empty,
+    /// The effects that were given something since `revision`, where nothing else has moved: their targets
+    /// alone are built again (`buildGiven`). A style change that starts a hundred transitions reads the index after each, and
+    /// went through every animation of the tab each time (GitHub #1543).
+    given: std.ArrayListUnmanaged(model.Link) = .empty,
+    /// Something else has moved, or may have: every target is built again.
+    whole: bool = true,
 
     pub const Key = struct { address: usize, generation: u64 };
 
@@ -91,13 +98,32 @@ pub const TargetIndex = struct {
     };
 
     const scan_max = 8;
+    const given_max = 64;
 
     pub fn deinit(self: *TargetIndex, allocator: Allocator) void {
         var it = self.map.valueIterator();
         while (it.next()) |stack| stack.effects.deinit(allocator);
         self.map.deinit(allocator);
         self.addresses.deinit(allocator);
+        self.given.deinit(allocator);
         self.* = .{};
+    }
+
+    /// Any effect may be another than when the index was built: a time moved, or an animation let its effect go.
+    pub fn moved(self: *TargetIndex) void {
+        self.whole = true;
+        self.given.clearRetainingCapacity();
+    }
+
+    /// `effect` was given something (`registry.effectChanged`), which moves its target and no other.
+    pub fn give(self: *TargetIndex, allocator: Allocator, effect: *const model.Effect) void {
+        if (self.whole) return;
+        const animation = effect.animationModel() orelse return self.moved();
+        // The order of a CSS animation is its place among the animation-names of its element, which moves with those of the others.
+        if (animation.class == .css_animation or self.given.items.len == given_max) return self.moved();
+        // Most is given to the one that is being started.
+        if (self.given.getLastOrNull()) |last| if (last.instance == effect.instance) return;
+        self.given.append(allocator, model.Link.to(effect.instance)) catch self.moved();
     }
 
     /// A rebuild starts: every target's list empties and KEEPS its storage,
@@ -123,6 +149,16 @@ pub const TargetIndex = struct {
         const entry = try self.map.getOrPut(allocator, key);
         if (!entry.found_existing) entry.value_ptr.* = .{};
         try entry.value_ptr.effects.append(allocator, link);
+        work_counts.add(.effects_indexed);
+    }
+
+    /// `key`'s target has no effect any more, and leaves with its storage.
+    fn drop(self: *TargetIndex, allocator: Allocator, key: Key) void {
+        const stack = self.map.getPtr(key) orelse return;
+        stack.effects.deinit(allocator);
+        _ = self.map.remove(key);
+        self.guard.noteRemoval(&self.map);
+        if (std.mem.indexOfScalar(usize, self.addresses.items, key.address)) |at| _ = self.addresses.swapRemove(at);
     }
 
     /// The rebuild ends: each target's effects in composite order, and a
@@ -219,6 +255,15 @@ fn linkLessThan(_: void, a: model.Link, b: model.Link) bool {
 fn current(registry: *registry_mod.Registry) ?*TargetIndex {
     const index = &registry.targets;
     if (index.revision == registry.values_revision) return index;
+    if (!index.whole and registry.commit == null) {
+        if (buildGiven(registry, index) catch return null) {
+            if (comptime builtin.mode == .debug) auditGiven(registry, index);
+            index.given.clearRetainingCapacity();
+            index.revision = registry.values_revision;
+            return index;
+        }
+        index.moved();
+    }
     index.begin();
     for (registry.animations.items) |link| {
         const instance = link.get() orelse continue;
@@ -243,7 +288,82 @@ fn current(registry: *registry_mod.Registry) ?*TargetIndex {
         layoutHears(entry.key_ptr.*);
     }
     index.revision = registry.values_revision;
+    // (A commit's own stack is not what the next read finds.)
+    index.whole = registry.commit != null;
+    index.given.clearRetainingCapacity();
     return index;
+}
+
+/// `current` for the targets of the effects that were given something, where nothing else has moved. False, and the index is as it
+/// may be, where one of them cannot be told of by itself.
+fn buildGiven(registry: *registry_mod.Registry, index: *TargetIndex) Allocator.Error!bool {
+    errdefer index.moved();
+    for (index.given.items) |given| {
+        const effect = hooks.effectOf(given.get() orelse return false) orelse return false;
+        const animation = effect.animationModel() orelse return false;
+        const key = keyOf(effect.targetElement() orelse return false);
+        const had = if (index.map.getPtr(key)) |stack| had: {
+            // Out of its place, and with it what was collected since.
+            var kept: usize = 0;
+            for (stack.effects.items) |link| {
+                if (link.instance == effect.instance or link.get() == null) continue;
+                stack.effects.items[kept] = link;
+                kept += 1;
+            }
+            const before = stack.effects.items.len;
+            stack.effects.shrinkRetainingCapacity(kept);
+            break :had before != 0;
+        } else false;
+        if (applies(registry, animation, effect)) {
+            try index.add(registry.allocator, key, model.Link.to(effect.instance));
+            if (!had) try index.addresses.append(registry.allocator, key.address);
+        }
+        const stack = index.map.getPtr(key) orelse continue;
+        if (stack.effects.items.len == 0) {
+            index.drop(registry.allocator, key);
+            layoutHears(key);
+            continue;
+        }
+        sorting.stable(model.Link, stack.effects.items, {}, linkLessThan);
+        const made_from = madeFrom(stack.effects.items);
+        if (made_from == stack.made_from) continue;
+        stack.made_from = made_from;
+        stack.since = registry.values_revision;
+        layoutHears(key);
+    }
+    return true;
+}
+
+/// Debug builds: the index that `buildGiven` leaves is the one that a walk over every animation makes. (Not of so many that a test
+/// waits for it.)
+fn auditGiven(registry: *registry_mod.Registry, index: *const TargetIndex) void {
+    if (registry.animations.items.len > 128) return;
+    var walked: usize = 0;
+    for (registry.animations.items) |link| {
+        const animation = hooks.animationOf(link.get() orelse continue) orelse continue;
+        const effect = animation.effectModel() orelse continue;
+        if (!applies(registry, animation, effect)) continue;
+        walked += 1;
+        const found = for (index.effectsOf(keyOf(effect.targetElement().?)) orelse &.{}) |held| {
+            if (held.instance == effect.instance and held.generation == runtime.SlabAllocator.generationOf(effect.instance)) break true;
+        } else false;
+        invariant.assert(found, @src());
+    }
+    var held: usize = 0;
+    var stacks = index.map.valueIterator();
+    while (stacks.next()) |stack| {
+        var live = true;
+        for (stack.effects.items, 0..) |link, i| {
+            // One that was collected leaves with the next that is built for its target.
+            if (link.get() == null) {
+                live = false;
+                continue;
+            }
+            held += 1;
+            if (i != 0 and live) invariant.assert(!linkLessThan({}, link, stack.effects.items[i - 1]), @src());
+        }
+    }
+    invariant.assert(held == walked, @src());
 }
 
 /// Debug builds: `effect`, which a frame leaves as it is (`Animation.timeMoved`), is in the index where it applies, and nowhere else.
@@ -780,6 +900,56 @@ fn roundDeclares(block: *const DeclarationBlock, round: Round) bool {
     return false;
 }
 
+/// One effect of the stack, where it is now.
+const Place = struct {
+    effect: *model.Effect,
+    timing: @import("timing.zig").Computed,
+    commit: ?*Commit,
+
+    /// The effect value of `longhand`, made of `keyframes`, takes the place of the value so far (5.3.4).
+    fn composite(self: *const Place, allocator: Allocator, longhand: Longhand, keyframes: []const PK, underlying: Value, composited: *Composited) Allocator.Error!void {
+        const ops: ValueOps = .{ .allocator = allocator, .longhand = longhand };
+        const result = try effect_values.effectValue(Value, ops, keyframes, .{
+            .progress = self.timing.progress,
+            .current_iteration = self.timing.current_iteration orelse 0,
+            .before_flag = self.timing.before_flag,
+        }, .{
+            .composite = switch (self.effect.composite) {
+                .replace => .replace,
+                .add => .add,
+                .accumulate => .accumulate,
+            },
+            .iteration_accumulate = self.effect.iteration_accumulate,
+        }, underlying) orelse return;
+        const slot = composited.getOrPut(allocator, longhand) catch |err| {
+            result.release();
+            return err;
+        };
+        if (slot.found_existing) slot.value_ptr.release();
+        slot.value_ptr.* = result;
+        if (self.commit) |c| if (self.effect.animationModel() == c.animation) try c.targeted.put(c.allocator, longhand, {});
+    }
+};
+
+/// `applyEffect` for the effect of a CSS transition with the keyframes that it was made with: from `start` to `end`, two computed
+/// values of the physical `longhand`. (Its keyframes were cascaded, each over a whole style of the element, for the two values that
+/// were then put in the place of what came of it: 80,000 cycles for each transition of each style; GitHub #1543. Blink's
+/// TransitionKeyframes hold the values, and its CompositorKeyframeValue the same for the compositor.)
+fn applyOwnTransition(allocator: Allocator, place: Place, base: *const ComputedStyle, longhand: Longhand, start: Value, end: Value, round: Round, composited: *Composited) Allocator.Error!void {
+    if (interpolation.animationType(longhand) == .not_animatable or isEarly(longhand) != (round == .early)) return;
+    // As for any effect (applyEffect): what is on top is moved by a transition of the property itself alone.
+    if (longhand == .overlay and !@import("css_transitions.zig").isOwnTransitionOf(place.effect, longhand)) return;
+    const frames = place.effect.keyframes.frames.items[0..2];
+    var keyframes: [2]PK = undefined;
+    for (&keyframes, frames, [_]Value{ start, end }) |*keyframe, *frame, value| keyframe.* = .{
+        .offset = frame.computed_offset,
+        .easing = if (frame.easing.value != null) &frame.easing else null,
+        .composite = null,
+        .value = value,
+    };
+    try place.composite(allocator, longhand, &keyframes, composited.get(longhand) orelse base.get(longhand), composited);
+}
+
 /// One effect of the stack (5.4.3): each target property's effect value over
 /// the underlying value so far, which it replaces.
 fn applyEffect(allocator: Allocator, effect: *model.Effect, base: *const ComputedStyle, cascader: Cascader, under: ?*const DeclarationBlock, round: Round, composited: *Composited, composited_customs: *Customs, typed: *TypedCustoms) Allocator.Error!void {
@@ -787,6 +957,11 @@ fn applyEffect(allocator: Allocator, effect: *model.Effect, base: *const Compute
     const commit = if (registry) |r| committing(r, effect) else null;
     const timing = effect.computedWith(commit != null);
     if (timing.progress == null) return;
+    const place: Place = .{ .effect = effect, .timing = timing, .commit = commit };
+    // A CSS transition's keyframes are its start and end values themselves, not their serialized text
+    // (css_transitions.ownLonghandValues): there is nothing to compute.
+    if (effect.keyframes.frames.items.len == 2) if (effect.animationModel()) |animation| if (@import("css_transitions.zig").ownLonghandValues(animation, effect)) |own|
+        return applyOwnTransition(allocator, place, base, base.physical(own.longhand), own.start, own.end, round, composited);
     // 5.3.3: the computed keyframes.
     var computed_values: std.ArrayListUnmanaged(ComputedValue) = .empty;
     defer {
@@ -800,6 +975,7 @@ fn applyEffect(allocator: Allocator, effect: *model.Effect, base: *const Compute
         const block = try frame.declarations(effect.allocator);
         if (block.entries.items.len == 0) continue;
         if (!roundDeclares(block, round)) continue;
+        work_counts.add(.keyframe_cascades);
         const style = try cascader.cascadeAbove(cascader.context, under, block, effect.tree_scope);
         defer style.destroy();
         for (block.entries.items) |*entry| {
@@ -830,19 +1006,6 @@ fn applyEffect(allocator: Allocator, effect: *model.Effect, base: *const Compute
                 v.release();
                 return err;
             };
-        }
-    }
-    // A CSS transition's keyframes are its start and end values themselves,
-    // not their serialized text (css_transitions.ownLonghandValues).
-    if (effect.animationModel()) |animation| {
-        if (@import("css_transitions.zig").ownLonghandValues(animation, effect)) |own| {
-            for (computed_values.items) |*c| {
-                if (c.longhand != base.physical(own.longhand)) continue;
-                const value = if (c.frame == 0) own.start else own.end;
-                value.retain();
-                c.value.release();
-                c.value = value;
-            }
         }
     }
     // Each target property in turn (5.3.4).
@@ -887,26 +1050,7 @@ fn applyEffect(allocator: Allocator, effect: *model.Effect, base: *const Compute
                 });
             }
         }
-        const ops: ValueOps = .{ .allocator = allocator, .longhand = seed.longhand };
-        const result = try effect_values.effectValue(Value, ops, keyframe_list.items, .{
-            .progress = timing.progress,
-            .current_iteration = timing.current_iteration orelse 0,
-            .before_flag = timing.before_flag,
-        }, .{
-            .composite = switch (effect.composite) {
-                .replace => .replace,
-                .add => .add,
-                .accumulate => .accumulate,
-            },
-            .iteration_accumulate = effect.iteration_accumulate,
-        }, underlying) orelse continue;
-        const slot = composited.getOrPut(allocator, seed.longhand) catch |err| {
-            result.release();
-            return err;
-        };
-        if (slot.found_existing) slot.value_ptr.release();
-        slot.value_ptr.* = result;
-        if (commit) |c| if (effect.animationModel() == c.animation) try c.targeted.put(c.allocator, seed.longhand, {});
+        try place.composite(allocator, seed.longhand, keyframe_list.items, underlying, composited);
     }
     // A CSS transition's custom property keyframes are its start and end
     // values themselves, as Blink's TransitionKeyframes hold their values:

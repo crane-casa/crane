@@ -1282,12 +1282,46 @@ pub const Completion = union(enum) {
 /// A field of the object whose slot it is, traced from it (`trace`, in its
 /// `traceHeldNodes`); `deinit` at the object's end.
 pub const LazyPromise = struct {
+    /// The error that a reader's or a writer's promises are rejected with when it is released: a TypeError, made when somebody first asks for it. Script asks
+    /// for few. What a pipe, a tee or a body's reader releases script never has, and an error, with the stack that it takes note of, was a tenth of what a
+    /// short pipe costs. A part of the reader or writer, one for all of its promises: they are rejected with the same error.
+    pub const Released = struct {
+        of: enum { reader, writer },
+        made: ?engine.TracedValueHold = null,
+
+        pub fn release(self: *Released) void {
+            if (self.made) |kept| kept.release();
+            self.made = null;
+        }
+
+        /// BORROWED. Undefined where it cannot be made, or kept.
+        fn get(self: *Released, owner: *runtime.Instance) Value {
+            if (self.made == null) make: {
+                const realm = Realm.of(owner) catch break :make;
+                const e = realm.typeError(switch (self.of) {
+                    .reader => "Reader was released",
+                    .writer => "Writer was released",
+                }) catch break :make;
+                defer dispose(e);
+                self.made = engine.keepValueTraced(e.realm, e.value) catch null;
+            }
+            return .{ .value = if (self.made) |kept| kept.value() else .undefined, .realm = owner.ctx };
+        }
+
+        /// From the owner's `traceHeldNodes`, whichever of its promises has the error: between two of them that are rejected with it, a collection may come.
+        pub fn trace(self: *const Released, tracer: *engine.Tracer) void {
+            if (self.made) |kept| kept.trace(tracer);
+        }
+    };
+
     /// The slot's state, and the steps waiting on it.
     internal: runtime.InternalPromise,
     /// Why it was rejected: traced, since an error routinely reaches its stream
     /// (js.slot.stored_error). Null too when it could not be kept (out of
     /// memory): undefined then.
     reason: ?TracedValue = null,
+    /// It was rejected with this instead (`rejectReleased`).
+    released: ?*Released = null,
     /// The engine's promise, once script has read it.
     made: Made = .none,
 
@@ -1319,6 +1353,7 @@ pub const LazyPromise = struct {
         const reason = self.reason;
         const made = self.made;
         self.reason = null;
+        self.released = null;
         self.made = .none;
         if (reason) |kept| kept.release();
         switch (made) {
@@ -1350,6 +1385,18 @@ pub const LazyPromise = struct {
         self.reason = TracedValue.keep(self.internal.owner, reason) catch null;
         self.internal.rejectWaiting(reason.value);
         self.settleMade(reason);
+    }
+
+    /// The slot is rejected with a reader's or a writer's TypeError at its
+    /// release ("ReadableStreamReaderGenericRelease" steps 4 to 6,
+    /// "WritableStreamDefaultWriterEnsureReadyPromiseRejected" and its
+    /// closed counterpart): settled already, it is a new promise.
+    pub fn rejectReleased(self: *LazyPromise, released: *Released) void {
+        if (!self.isPending()) self.renew();
+        // Script has the promise, or steps wait for it: they are told now.
+        if (self.made != .none or self.internal.first != null) return self.reject(released.get(self.internal.owner));
+        self.released = released;
+        self.internal.rejectWaiting(.undefined);
     }
 
     /// The promise script has, settled: after the slot's own waiting steps,
@@ -1413,6 +1460,7 @@ pub const LazyPromise = struct {
 
     /// BORROWED.
     fn reasonValue(self: *const LazyPromise) Value {
+        if (self.released) |released| return released.get(self.internal.owner);
         return if (self.reason) |reason| reason.get() else .{ .value = .undefined, .realm = self.internal.owner.ctx };
     }
 

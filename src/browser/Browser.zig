@@ -95,6 +95,7 @@ const window_agent_hooks: engine.HostHooks = blk: {
     if (engine.capabilities.html_constructor != .unsupported) hooks.htmlConstructor = html.custom_element_constructor.hooks;
     hooks.agentClusterOf = html.agent_clusters.agentClusterOf;
     hooks.crossOriginIsolatedCapability = html.agent_clusters.crossOriginIsolatedCapability;
+    hooks.scriptPartition = html.agent_clusters.scriptPartitionOf;
     if (html.webassembly_streaming.supported) hooks.compilePotentialWebAssemblyResponse = html.webassembly_streaming.compilePotentialWebAssemblyResponse;
     hooks.recordTimingInfoForUserCallback = @import("dom").script_timing.userCallbackHook;
     hooks.recordTimingInfoForPromiseResolver = @import("dom").script_timing.promiseResolverHook;
@@ -824,6 +825,8 @@ pub const Browser = struct {
         // task, and its empty spans go back when the loop is idle
         // (allocator-hardening batch A).
         event_loop.heap = scope.existingHeapEngine();
+        // Its Profile's has no loop: those of the Profile's Browsers do that for it.
+        event_loop.profile_heap = if (scope.profile) |profile| profile.existingHeapEngine() else null;
         event_loop.scope = scope;
         // The pause a CPU throttle's debt is paid in (EventLoop.throttleAfterWork).
         event_loop.pause = scope.of(runtime.BrowserPause) catch null;
@@ -999,7 +1002,7 @@ pub const Browser = struct {
         @import("dom").deferred_fetches.terminateAll(self.scope);
         if (self.scope.existing(@import("html").WorkerRegistry)) |registry| {
             registry.terminateAll();
-            registry.joinAll();
+            registry.joinThoseThatEnd();
         }
         self.agent_host.fetches.sendKept(send_limit_ms);
         self.failPendingEvaluations();
