@@ -325,7 +325,8 @@ pub const PageFonts = struct {
         const page = self.pageOf(@intCast(first >> 8)) catch return 0;
         const owner = page.owners[first & 0xFF];
         const other = self.pageOf(@intCast(second >> 8)) catch return 0;
-        return self.ofOne(owner, other.owners[second & 0xFF], first, second);
+        const asSpace = font_kerning.Kerning.asSpace;
+        return self.ofOne(owner, other.owners[second & 0xFF], asSpace(first), asSpace(second));
     }
 
     /// How wide `word` is, in 1/2048 em, where the font that has its letters shows it as one glyph: "arrow_forward" in a font of symbols is an arrow. Null for any

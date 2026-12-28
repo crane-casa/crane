@@ -1838,7 +1838,8 @@ test "two letters beside one another stand as their face has them" {
         .{ "ΑΥ", .{ 2647, 2580, 2652, 2458 } },
         // What nobody sees does not come between two letters.
         .{ "T\u{AD}o", .{ 2132, 2163, 2156, 2458 } },
-        .{ "A\u{A0}V", .{ 3470, 3301, 3453, 3687 } },
+        // (As with a space: Chrome has 3470 and 3301 in the first two faces, `Kerning.asSpace`.)
+        .{ "A\u{A0}V", .{ 3320, 3188, 3453, 3687 } },
     };
     for (rows) |row| for ([_]*const Face{ &liberation_serif, &liberation_sans, &dejavu_sans, &liberation_mono }, row[1]) |face, want| {
         const font: Font = .{ .face = face, .size = 2048 };
