@@ -96,6 +96,19 @@ pub fn matchesAboutSrcdoc(url: []const u8) bool {
     return url[prefix.len] == '?' or url[prefix.len] == '#';
 }
 
+/// Whether `url` is the address of a new tab: `chrome://newtab/` or `chrome://new-tab-page/`, whatever
+/// its query and fragment. No specification has the scheme. DevTools clients go there for an empty
+/// page (GitHub #2027): Chrome shows its own page, Firefox has `about:newtab`, and Safari no address
+/// for one.
+pub fn isNewTabPage(url: []const u8) bool {
+    const prefix = "chrome://";
+    if (!std.mem.startsWith(u8, url, prefix)) return false;
+    const end = std.mem.indexOfAnyPos(u8, url, prefix.len, "?#") orelse url.len;
+    const at = url[prefix.len..end];
+    const host = if (std.mem.endsWith(u8, at, "/")) at[0 .. at.len - 1] else at;
+    return std.ascii.eqlIgnoreCase(host, "newtab") or std.ascii.eqlIgnoreCase(host, "new-tab-page");
+}
+
 /// HTML "requires storing the policy container in history": "1. If url's
 /// scheme is "blob", then return false. 2. If url is local, then return
 /// true. 3. Return false." Fetch's local schemes are about, blob and data.
