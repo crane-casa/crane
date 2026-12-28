@@ -302,6 +302,12 @@ fn buildMediaValues(instance: *runtime.Instance, window: *runtime.Instance, scri
             .reduce => .reduce,
         };
     };
+    // Media Queries 5 12.5: "embedded documents such as iframes automatically match the color scheme of the parent document rather than the user's preference": the scheme that the frame's
+    // element is shown in (Chrome 160, Firefox 162 and Safari 27.3; css-color-adjust/rendering/dark-color-scheme/color-scheme-iframe-preferred*.html).
+    if (@import("html").focus.containerOf(instance)) |container| if (@import("dom").style.computedStyle(container, null) catch null) |held| {
+        defer held.release();
+        values.prefers_color_scheme = if (held.style.flags.used_color_scheme == .dark) .dark else .light;
+    };
     // CSS Color Adjustment 1 section 5.1 "get emulated forced colors theme
     // data": the document's node navigable's top-level traversable's. Not
     // "none": forced colors mode is active with that theme's section 5.2
