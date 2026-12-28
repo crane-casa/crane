@@ -1170,6 +1170,8 @@ pub const Drawn = struct {
         /// It, in bytes.
         shown: []const u8,
         begins_line: bool,
+        /// Its line runs to the left there: it begins at its right end.
+        goes_left: bool = false,
     };
 
     pub fn of(asked: Asked, index: Index) Allocator.Error!Drawn {
@@ -1209,7 +1211,7 @@ pub const Drawn = struct {
                 if (isSpace(own[0]) and !(self.shows_spaces and own[0] == ' ') or text_metrics.isZeroWidth(character) and !isMark(character)) continue;
                 defer self.begins_line = false;
                 // (Where a line runs to the left, a letter begins at what is its end.)
-                return .{ .character = if (isTurned(line)) mirrored(character) else character, .x = if (isTurned(line)) turned(line, x + width) else x, .y = line.top + line.baseline, .shown = own, .begins_line = self.begins_line };
+                return .{ .character = if (isTurned(line)) mirrored(character) else character, .x = if (isTurned(line)) turned(line, x + width) else x, .y = line.top + line.baseline, .shown = own, .begins_line = self.begins_line, .goes_left = isTurned(line) };
             }
             if (self.letters == null) {
                 self.letters = lettersOf(line, self.style, self.text);

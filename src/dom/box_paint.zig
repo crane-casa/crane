@@ -574,7 +574,9 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
 fn show(asked: *const Asked, it: *const box_picture.Asked, image: box_picture.Image) Error!void {
     const natural = image.natural();
     const part = if (natural.width != null and natural.height != null) layout_source.viewOf(asked.node, it.style, natural.width.?, natural.height.?) else null;
-    return it.object(image, if (part) |own| .{ .x = @floatCast(own.x), .y = @floatCast(own.y), .width = @floatCast(own.width), .height = @floatCast(own.height) } else null);
+    // (An `object`, an `embed` and an image button have no such rule in html.css, and nothing of theirs is seen outside of them in Chrome 160, Firefox 162 or Safari 27.3.)
+    const is_free = if (element_data.of(asked.node)) |data| data.name.is(.html, "img") or data.name.is(.html, "canvas") or data.name.is(.html, "video") else false;
+    return it.object(image, if (part) |own| .{ .x = @floatCast(own.x), .y = @floatCast(own.y), .width = @floatCast(own.width), .height = @floatCast(own.height) } else null, is_free);
 }
 
 /// A picture that is kept as its file alone: the poster of a video, and what an image button shows.

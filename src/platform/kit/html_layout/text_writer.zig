@@ -288,11 +288,10 @@ pub const Writer = struct {
                 // It begins where the one ends that it is joined to: the line knows how wide a run of them is, and where each begins in that by its width alone.
                 const file = &its.font.file;
                 const drawn = size * if (owner == .page) owner.page.scale else 1;
-                const goes_right = i < row.len and row[i].x > first.x;
-                const begins = joined_at orelse if (goes_right) first.x else first.x + file.advanceOf(glyph) * drawn;
+                const begins = joined_at orelse if (first.goes_left) first.x + file.advanceOf(glyph) * drawn else first.x;
                 const wide = file.advanceOf(shape.glyph) * drawn;
-                x = if (goes_right) begins else begins - wide;
-                joined_at = if (shape.to_after) (if (goes_right) begins + wide else x) else null;
+                x = if (first.goes_left) begins - wide else begins;
+                joined_at = if (!shape.to_after) null else if (first.goes_left) x else begins + wide;
                 glyph = shape.glyph;
                 for (row[i..][0 .. shape.count - 1]) |*other| shown.len += other.shown.len;
                 i += shape.count - 1;

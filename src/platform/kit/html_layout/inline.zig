@@ -907,6 +907,8 @@ noinline fn inLines(collector: *Collector, index: Index, top_separated: bool, pa
 noinline fn layoutWithFirst(ctx: *block.Context, scratch: Allocator, first: *first_line.Kept, index: Index, available: *const block.Available, top_separated: bool, parent_top: *box_tree.Strut, lines: *Lines) Allocator.Error!void {
     const tree = ctx.tree;
     first.begin(tree);
+    // (The block's own: `text-indent` is none of what a ::first-line has, CSS Pseudo 4 2.1.2.)
+    const indent = indentOf(tree, index, available.width);
     var there: Collector = .{ .ctx = ctx, .allocator = scratch, .available = available.*, .container_width = available.width, .turns = tree.get(index).style.direction == .rtl };
     var breaker: Breaker = undefined;
     var at: usize = 0;
@@ -919,9 +921,10 @@ noinline fn layoutWithFirst(ctx: *block.Context, scratch: Allocator, first: *fir
         }
         try there.collect(index);
         if (there.pieces.items.len == 0) return;
-        if (there.may_split) try there.splitLongWords(there.container_width, indentOf(tree, index, there.container_width));
+        if (there.may_split) try there.splitLongWords(there.container_width, indent);
         if (there.turns) try line_order.resolve(&there, index);
         try breaker.begin(&there, index, top_separated, parent_top);
+        breaker.indent = indent;
         breaker.first = first;
         // (One that a float has emptied is none yet.)
         while (true) {
