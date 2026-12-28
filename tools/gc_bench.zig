@@ -499,7 +499,7 @@ pub fn main(init: std.process.Init) !void {
     // must NOT also destroy it. The REPL's extra `destroy` is a latent double free
     // that its own exit path happens not to reach. No snapshot path: the one
     // built into this executable, as the console and the WPT runner restore
-    // theirs (browser process.zig `ownSnapshot`, GitHub #211) - never a file
+    // theirs (browser process.zig `own_snapshot`, GitHub #211) - never a file
     // found beside it or in the working directory. A build that carries none
     // says why when it starts.
     const browser = try Browser.init(allocator, .{});

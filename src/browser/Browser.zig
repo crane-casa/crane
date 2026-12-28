@@ -21,7 +21,7 @@
 //! - Isolate is created from snapshot (~2ms vs ~40ms fresh)
 //! - Contexts skip interface registration (already in snapshot)
 //!
-//! Every program carries this build's snapshot (process.zig `ownSnapshot`,
+//! Every program carries this build's snapshot (process.zig `own_snapshot`,
 //! GitHub #211). Write one to a file, for a host that passes it explicitly:
 //! ```bash
 //! zig build snapshot-generator -- crane_snapshot.bin

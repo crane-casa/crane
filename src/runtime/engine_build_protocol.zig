@@ -598,14 +598,20 @@ pub const Engine = struct {
     pub fn startupOfTests(b: *std.Build, options: *std.Build.Step.Options, target: std.Build.ResolvedTarget) *std.Build.Module {
         const files = b.addWriteFiles();
         const said = b.createModule(.{
-            .root_source_file = files.add("startup_data_path.zig",
-                \\export const crane_startup_data_of_tests: [*:0]const u8 = @import("startup").path ++ "";
+            .root_source_file = files.add("startup_data_path.zig", b.fmt(
+                \\const bytes = {d};
+                \\const path = @import("startup").path;
                 \\
-            ),
+                \\export const crane_startup_data_of_tests: [bytes]u8 = said: {{
+                \\    if (path.len > bytes) @compileError("the path of the engine's startup data is too long (src/runtime/engine_startup_of_tests.zig, path_bytes): " ++ path);
+                \\    var text: [bytes]u8 = @splat('/');
+                \\    @memcpy(text[bytes - path.len ..], path);
+                \\    break :said text;
+                \\}};
+                \\
+            , .{@import("engine_startup_of_tests.zig").path_bytes})),
             .target = target,
             .strip = true,
-            // It is linked with every test program, and a thread-checked one on Linux is loaded anywhere in memory: where the path is may not stand in what is only read.
-            .pic = true,
         });
         said.addImport("startup", options.createModule());
         // Rooted at a copy, as the products' is (`ProductStartup.create`).
