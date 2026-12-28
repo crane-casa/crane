@@ -138,7 +138,7 @@ pub const Controller = struct {
 
     allocator: std.mem.Allocator,
     /// The controller these are the slots of: the owner of [[finishPromise]]
-    /// and of the reason its steps carry (js.slot.finish_reason).
+    /// and of the reason its steps carry.
     instance: *runtime.Instance,
     /// Kept by a traced edge (js.slot.stream), as the stream keeps this.
     stream: *runtime.Instance,
@@ -150,17 +150,21 @@ pub const Controller = struct {
     /// too. No page has it - an abort or a cancel hands on a promise of its
     /// own - and a close, which most transforms end with, needs no engine's.
     finish_promise: ?js.LazyPromise = null,
+    /// The reason that its abort or cancel steps carry to the reaction that settles that (Blink keeps it in the reaction's callable, a traced
+    /// member).
+    finish_reason: js.Kept = .{},
 
     pub fn deinit(self: *Controller) void {
         clearAlgorithms(self);
+        self.finish_reason.clear(self.allocator);
         if (self.finish_promise) |*finish| finish.deinit();
     }
 
     /// runtime.VTable.ends_plainly: its algorithms are cleared, as those of a transform that has ended are.
     pub fn endsPlainly(state: anytype) bool {
-        comptime runtime.endKnowsFields(Controller, &.{ "allocator", "instance", "stream", "transformer", "script", "finish_promise" });
+        comptime runtime.endKnowsFields(Controller, &.{ "allocator", "instance", "stream", "transformer", "script", "finish_promise", "finish_reason" });
         const self: *const Controller = &state._embedded;
-        return self.transformer == null and (self.finish_promise == null or self.finish_promise.?.holdsNothing());
+        return self.transformer == null and !self.finish_reason.isSet() and (self.finish_promise == null or self.finish_promise.?.holdsNothing());
     }
 
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): what
@@ -169,6 +173,7 @@ pub const Controller = struct {
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const self = controllerOf(instance) orelse return;
         if (self.finish_promise) |*finish| finish.trace(tracer);
+        self.finish_reason.trace(tracer);
         if (self.transformer) |transformer| if (transformer.vtable.trace) |trace| trace(transformer.ctx, tracer);
     }
 };
@@ -472,7 +477,7 @@ pub fn controllerEnqueueCompletion(realm: Realm, controller_instance: *runtime.I
         errorWritableAndUnblockWrite(realm, c.stream, e);
         // 5.2 Throw stream.[[readable]].[[storedError]].
         const readable = srd.streamOf(stream.readable.?).?;
-        if (!readable.has_stored_error) return try js.clone(e);
+        if (!readable.stored_error.isSet()) return try js.clone(e);
         return srd.storedError(readable);
     }
     // Steps 6-7: publish backpressure.
@@ -676,21 +681,16 @@ fn finishWith(realm: Realm, stream_instance: *runtime.Instance, comptime kind: F
     clearAlgorithms(c);
     // Step 7: react, holding the stream until the flush or cancel promise
     // settles. The reason the steps use is traced from the controller until
-    // they run (js.slot.finish_reason): Blink's reaction traces it, as a
+    // they run: Blink's reaction traces it, as a
     // member of its callable; a strong hold of it was a root a flush or
     // cancel that never settles kept, with its realm (lane leak2). The
     // controller sets a finish going once ([[finishPromise]], step 2), so
-    // the slot is this reaction's.
-    if (reason) |r| try js.keepTracedChecked(c.instance, js.slot.finish_reason, r);
+    // the member is this reaction's.
+    if (reason) |r| try c.finish_reason.set(c.allocator, r);
     const steps = FinishSteps(kind);
-    realm.reactToPromised(p, stream_instance, null, steps.fulfilled, steps.rejected) catch forgetFinishReason(c);
+    realm.reactToPromised(p, stream_instance, null, steps.fulfilled, steps.rejected) catch c.finish_reason.clear(c.allocator);
     // Step 8: Return controller.[[finishPromise]].
     return &c.finish_promise.?;
-}
-
-/// The reason the abort or cancel steps use has done its work.
-fn forgetFinishReason(c: *Controller) void {
-    js.forgetTraced(c.instance, js.slot.finish_reason);
 }
 
 /// Step 7's reaction to the flush or cancel promise.
@@ -702,11 +702,10 @@ fn FinishSteps(comptime kind: FinishKind) type {
             const realm = Realm.of(stream_instance) catch return;
             const c = controllerOf(stream.controller.?).?;
             const finish_promise = if (c.finish_promise) |*finish| finish else return;
-            // The abort's or cancel's reason: undefined when its slot could
-            // not be read.
-            const reason: Value = if (kind == .close) .{ .value = .undefined, .realm = realm.ctx } else js.readTraced(realm, c.instance, js.slot.finish_reason) orelse .{ .value = .undefined, .realm = realm.ctx };
+            // The abort's or cancel's reason (a close has none).
+            const reason = c.finish_reason.getOrUndefined(realm);
             defer js.dispose(reason);
-            if (kind != .close) forgetFinishReason(c);
+            c.finish_reason.clear(c.allocator);
             switch (kind) {
                 .abort, .close => {
                     const readable = srd.streamOf(stream.readable.?).?;
@@ -743,7 +742,7 @@ fn FinishSteps(comptime kind: FinishKind) type {
             const realm = Realm.of(stream_instance) catch return;
             const c = controllerOf(stream.controller.?).?;
             const finish_promise = if (c.finish_promise) |*finish| finish else return;
-            if (kind != .close) forgetFinishReason(c);
+            c.finish_reason.clear(c.allocator);
             switch (kind) {
                 .abort, .close => srd.defaultControllerError(realm, srd.streamOf(stream.readable.?).?.controller.?, r),
                 .cancel => {

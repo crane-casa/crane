@@ -121,6 +121,7 @@ test "a pipe that nobody holds goes in a young collection" {
         // What lived through the first is as old as it can be and still young.
         for (0..2) |_| {
             ffi.v8_test_Isolate_MinorGC(page.isolate(), 1);
+            _ = ffi.v8_Isolate_RunQueuedFinalizers(page.isolate());
             try turns(&page);
         }
         const left = alive(&page) -| before;
@@ -168,7 +169,7 @@ const kept_alone = [_]struct { name: []const u8, keep: []const u8, then: []const
         .name = "the controller of the sink",
         .keep = "new ReadableStream({ cancel(e) { log.push('canceled ' + e); } }).pipeThrough(new TransformStream()).pipeTo(new WritableStream({ start(c) { kept.c = c; } })).catch((e) => log.push('failed ' + e));",
         .then = &.{"kept.c.error('no');"},
-        .log = "failed no,canceled no",
+        .log = "canceled no,failed no",
     },
     .{
         .name = "the controller of a transformer",
@@ -187,6 +188,48 @@ const kept_alone = [_]struct { name: []const u8, keep: []const u8, then: []const
         .keep = "kept.b = body('ab').tee()[1];",
         .then = &.{"kept.r = kept.b.getReader(); kept.r.read().then((x) => { log.push(x.value.length); return kept.r.read(); }).then((x) => log.push(x.done));"},
         .log = "2,true",
+    },
+    .{
+        .name = "a branch of a tee whose source has closed",
+        .keep = "kept.b = new ReadableStream({ start(c) { c.enqueue(1); c.close(); }, cancel(e) { log.push('canceled ' + e); } }).tee(); kept.b[1].cancel('one').then(() => log.push('first')); kept.r = kept.b[0].getReader(); kept.r.read().then((x) => log.push(x.value));",
+        .then = &.{"kept.r.read().then((x) => log.push(x.done)); kept.r.cancel('two').then(() => log.push('second'));"},
+        .log = "1,first,true,second",
+    },
+    .{
+        .name = "a branch of a tee, canceled long after the other",
+        .keep = "kept.b = new ReadableStream({ cancel(e) { log.push('canceled ' + e); } }).tee(); kept.b[1].cancel({ toString() { return 'one'; } }).then(() => log.push('first')); kept.b.pop();",
+        .then = &.{"kept.b[0].cancel('two').then(() => log.push('second'));"},
+        .log = "canceled two,one,first,second",
+    },
+    .{
+        .name = "a branch of a byte stream's tee, canceled long after the other",
+        .keep = "kept.b = new ReadableStream({ type: 'bytes', cancel(e) { log.push('canceled ' + e); } }).tee(); kept.b[1].cancel({ toString() { return 'one'; } }).then(() => log.push('first')); kept.b.pop();",
+        .then = &.{"kept.b[0].cancel('two').then(() => log.push('second'));"},
+        .log = "canceled two,one,first,second",
+    },
+    .{
+        .name = "a failed stream, whose error reaches it",
+        .keep = "kept.s = new ReadableStream({ start(c) { kept.c = c; } }); { const e = new Error('no'); e.s = kept.s; kept.c.error(e); }",
+        .then = &.{"kept.s.getReader().closed.catch((e) => log.push(e.s === kept.s));"},
+        .log = "true",
+    },
+    .{
+        .name = "an abort that waits for a write, whose reason reaches the stream",
+        .keep = "kept.s = new WritableStream({ write() { return new Promise((r) => { kept.wrote = r; }); }, abort(e) { log.push('aborted ' + (e.s === kept.s)); } }); kept.w = kept.s.getWriter(); kept.w.write(1).catch(() => {}); kept.w.closed.catch(() => {});",
+        .then = &.{ "kept.w.abort({ s: kept.s }).then(() => log.push('done'));", "kept.wrote();" },
+        .log = "aborted true,done",
+    },
+    .{
+        .name = "a transform that is canceled, whose cancel() waits",
+        .keep = "kept.t = new TransformStream({ cancel(e) { return new Promise((r) => { kept.done = r; }); } }); kept.w = kept.t.writable.getWriter(); kept.w.closed.catch((e) => log.push('closed ' + (e.t === kept.t)));",
+        .then = &.{ "kept.t.readable.cancel({ t: kept.t }).then(() => log.push('canceled'));", "kept.done();" },
+        .log = "canceled,closed true",
+    },
+    .{
+        .name = "a pipe whose shutdown waits for a write, with an error that reaches it",
+        .keep = "kept.s = new ReadableStream({ start(c) { kept.c = c; c.enqueue(1); } }); kept.s.pipeTo(new WritableStream({ write() { return new Promise((r) => { kept.wrote = r; }); }, abort(e) { log.push('aborted ' + (e.s === kept.s)); } })).catch((e) => log.push('failed ' + (e.s === kept.s)));",
+        .then = &.{ "kept.c.error({ s: kept.s });", "kept.wrote();" },
+        .log = "aborted true,failed true",
     },
     .{
         .name = "a request for bytes",
