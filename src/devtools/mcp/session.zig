@@ -306,6 +306,9 @@ pub const Page = struct {
     /// (logpoints.initUniverse), its Debugger enabled. OWNED; a tool asks for
     /// `universe`.
     debugger_session_id: ?[]u8 = null,
+    /// The one that is over, whose end is told before the page's own where a page closes: a question that was asked on it waits for that
+    /// (`Session.fateOf`). OWNED.
+    former_debugger_session_id: ?[]u8 = null,
     /// set_logpoints' scripts and logpoints (logpoints.zig).
     logpoints: logpoints_mod.State = .{},
     /// configure_webauthn's authenticator (McpPage's #webAuthnEnabled,
@@ -444,6 +447,7 @@ pub const Page = struct {
         self.uids.deinit(allocator);
         self.emulation.deinit(allocator);
         if (self.debugger_session_id) |id| allocator.free(id);
+        if (self.former_debugger_session_id) |id| allocator.free(id);
         self.logpoints.deinit(allocator);
         self.webauthn.deinit(allocator);
     }
@@ -1098,13 +1102,12 @@ pub const Session = struct {
         self.event(method, params, session_id) catch |err| log.warn("mcp: event {s}: {t}", .{ method, err });
     }
 
-    /// What has become of the page of `session_id`: its own, or its universe's.
+    /// What has become of the page of `session_id`: its own, or its universe's, the one it had included.
     fn fateOf(context: *anyopaque, session_id: []const u8) client_mod.Fate {
         const self: *const Session = @ptrCast(@alignCast(context));
         for (self.pages.items) |page| {
-            if (!page.crashed and !page.closed and page.standsIn() == null) continue;
-            const its = std.mem.eql(u8, page.session_id, session_id) or if (page.debugger_session_id) |universe| std.mem.eql(u8, universe, session_id) else false;
-            if (its) return if (page.closed) .closed else if (page.crashed) .crashed else if (page.dialog != null) .stands else .held;
+            for ([_]?[]const u8{ page.session_id, page.debugger_session_id, page.former_debugger_session_id }) |its| if (std.mem.eql(u8, its orelse continue, session_id))
+                return if (page.closed) .closed else if (page.crashed) .crashed else if (page.dialog != null) .stands else if (page.standsIn() != null) .held else .open;
         }
         return .open;
     }
@@ -1179,7 +1182,8 @@ pub const Session = struct {
             if (by_session.len != 0) for (self.pages.items) |page| {
                 const universe = page.debugger_session_id orelse continue;
                 if (!std.mem.eql(u8, universe, by_session)) continue;
-                self.allocator.free(universe);
+                if (page.former_debugger_session_id) |former| self.allocator.free(former);
+                page.former_debugger_session_id = universe;
                 page.debugger_session_id = null;
                 return;
             };
