@@ -1767,6 +1767,32 @@ fn checkStartupPrograms(b: *std.Build, inputs: []const std.Build.LazyPath, check
     }
 }
 
+/// Zig's compiler_rt for a program that another toolchain links, without what its C library has: `memcpy`, `memset`, `memcmp`, the math library's
+/// (tools/release/host_runtime.zig). With the settings that Zig compiles its own with.
+fn hostRuntime(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step.Compile {
+    const write = b.addRunArtifact(b.addExecutable(.{ .name = "host_runtime", .root_module = b.createModule(.{ .root_source_file = b.path("tools/release/host_runtime.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) }));
+    write.addFileArg(std.Build.LazyPath.zig_lib.path(b, "compiler_rt.zig"));
+    const root = write.addOutputFileArg("compiler_rt.zig");
+    const files = b.addWriteFiles();
+    _ = files.addCopyDirectory(std.Build.LazyPath.zig_lib.path(b, "compiler_rt"), "compiler_rt", .{ .include_extensions = &.{".zig"} });
+    const object = b.addObject(.{ .name = "compiler_rt", .root_module = b.createModule(.{
+        .root_source_file = files.addCopyFile(root, "compiler_rt.zig"),
+        .target = target,
+        .optimize = .ReleaseFast,
+        .strip = true,
+        .pic = true,
+        .no_builtin = true,
+        .stack_check = false,
+        .stack_protector = false,
+        .sanitize_c = .off,
+    }) });
+    // Each function in a section of its own: a linker takes those that the program calls.
+    object.link_function_sections = true;
+    object.link_data_sections = true;
+    object.bundle_compiler_rt = false;
+    return object;
+}
+
 /// Fail `check` naming every Compile step reachable from the steps `roots`
 /// - through its dependencies and through the artifacts it links - that
 /// links a Compile artifact built for another CPU architecture or OS (lane
@@ -4648,6 +4674,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "release_steps", .module = releaseSteps(b, target, optimize) },
             .{ .name = "release_checks", .module = b.createModule(.{ .root_source_file = b.path("tools/release/release_checks.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_bundle_archive", .module = b.createModule(.{ .root_source_file = b.path("tools/release/bundle_archive.zig"), .target = target, .optimize = optimize }) },
+            .{ .name = "release_host_runtime", .module = b.createModule(.{ .root_source_file = b.path("tools/release/host_runtime.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_sentry", .module = b.createModule(.{ .root_source_file = b.path("tools/release/sentry.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_notes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/notes.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_changes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/changes.zig"), .target = target, .optimize = optimize }) },
@@ -4678,6 +4705,7 @@ pub fn build(b: *std.Build) void {
                     options.addOptionPath("nightly_unit", b.path("tools/release/systemd/crane-nightly.service"));
                     options.addOptionPath("entitlements", b.path("tools/release/crane.entitlements"));
                     options.addOptionPath("engine_licenses", b.path("tools/release/engine_licenses.txt"));
+                    options.addOptionPath("host_runtime", hostRuntime(b, target).getEmittedBin());
                     // A small program through the whole way of a counted profile.
                     const counted = countedFixture(b, counted_profile_tool, target);
                     inline for (@typeInfo(CountedFixture).@"struct".field_names) |name| {
@@ -6026,9 +6054,10 @@ pub fn build(b: *std.Build) void {
     engine.link(b, crane_lib_release.root_module, engineRequest(crane_lib_release_modes));
     platform_build.linkArtifact(crane_lib_release.root_module, target);
     // A C program linking it with any toolchain needs the runtimes Zig's own
-    // linker would add (compiler-rt; the UBSan runtime when the C code is
-    // checked fully, as the release CLI bundles it).
-    crane_lib_release.bundle_compiler_rt = true;
+    // linker would add (compiler-rt, but for what the program's C library has;
+    // the UBSan runtime when the C code is checked fully, as the release CLI
+    // bundles it).
+    crane_lib_release.root_module.addObject(hostRuntime(b, target));
     if (production_c.compilesFull()) crane_lib_release.bundle_ubsan_rt = true;
 
     // GitHub #116: the release library ships as ONE archive - Crane's

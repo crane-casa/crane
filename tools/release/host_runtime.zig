@@ -1,0 +1,55 @@
+//! `host_runtime`: Zig's compiler_rt for the release library, without the functions that a program's C library has (GitHub #1220).
+//!
+//! A C program that links libcrane.a needs what Zig's linker would add to a Zig program: divisions of 128 bits, conversions of numbers of 16 and
+//! 128 bits, the stack's probes. Zig makes all of its compiler_rt one object, and in it are `memcpy`, `memset`, `memcmp`, `strlen` and the functions of the
+//! math library too, compiled for the target's oldest processor. A linker that takes the object for one function has them all, and a definition in a program goes
+//! before one in a shared library: not only Crane, the program that has it in it, and every library that it links, had `memcmp` a byte a step.
+//!
+//! So this writes the root file of compiler_rt anew: every function that it exports goes through one function there, `symbol`, which leaves out
+//! those of `c_library`. build.zig compiles it beside the toolchain's other files of compiler_rt, with the settings that Zig has for its own.
+//!
+//!   host_runtime <the toolchain's compiler_rt.zig> <the root file to write>
+//!
+//! std only.
+
+const std = @import("std");
+
+/// What each C library that Crane is made for has (glibc from 2.31 on, musl, macOS's libSystem): ISO C's, and `bcmp`. Those that only some have
+/// (`sincos`, `floorf128`) stay.
+pub const c_library = [_][]const u8{
+    "memcpy", "memmove", "memset", "memcmp", "bcmp",   "strlen",
+    "ceil",   "ceilf",   "ceill",  "cos",    "cosf",   "cosl",
+    "exp",    "expf",    "expl",   "exp2",   "exp2f",  "exp2l",
+    "fabs",   "fabsf",   "fabsl",  "floor",  "floorf", "floorl",
+    "fma",    "fmaf",    "fmal",   "fmax",   "fmaxf",  "fmaxl",
+    "fmin",   "fminf",   "fminl",  "fmod",   "fmodf",  "fmodl",
+    "log",    "logf",    "logl",   "log10",  "log10f", "log10l",
+    "log2",   "log2f",   "log2l",  "round",  "roundf", "roundl",
+    "sin",    "sinf",    "sinl",   "sqrt",   "sqrtf",  "sqrtl",
+    "tan",    "tanf",    "tanl",   "trunc",  "truncf", "truncl",
+};
+
+/// The line of compiler_rt.zig that begins the function every export goes through.
+const export_function = "pub inline fn symbol(comptime func: *const anyopaque, comptime name: []const u8) void {\n";
+
+/// The root file for hosts, of the toolchain's `text`. OWNED. An error where a toolchain has another way to export, which then has to be looked at.
+pub fn forHosts(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
+    const at = std.mem.indexOf(u8, text, export_function) orelse return error.NoExportFunction;
+    const inside = at + export_function.len;
+    if (std.mem.indexOf(u8, text[inside..], export_function) != null) return error.TwoExportFunctions;
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    try out.print(allocator, "{s}    if (comptime inTheCLibrary(name)) return;\n{s}\nfn inTheCLibrary(comptime name: []const u8) bool {{\n    @setEvalBranchQuota(20_000);\n    for ([_][]const u8{{", .{ text[0..inside], text[inside..] });
+    for (c_library) |name| try out.print(allocator, " \"{s}\",", .{name});
+    try out.appendSlice(allocator, " }) |its| if (std.mem.eql(u8, name, its)) return true;\n    return false;\n}\n");
+    return out.toOwnedSlice(allocator);
+}
+
+pub fn main(init: std.process.Init) !void {
+    const arena = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(arena);
+    if (args.len != 3) return error.Usage;
+    const cwd = std.Io.Dir.cwd();
+    const text = try cwd.readFileAlloc(init.io, args[1], arena, .limited(1 << 20));
+    try cwd.writeFile(init.io, .{ .sub_path = args[2], .data = try forHosts(arena, text) });
+}

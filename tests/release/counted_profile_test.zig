@@ -8,6 +8,7 @@
 const std = @import("std");
 const testing = std.testing;
 const fixtures = @import("release_fixtures");
+const symbols = @import("object_symbols.zig");
 
 /// Paths of files that build.zig made. "": this build's target has no program
 /// that is optimized as one at its link, or runs elsewhere.
@@ -128,58 +129,16 @@ test "a program that is optimized with a profile computes what it did, and its c
     try testing.expect(std.mem.indexOf(u8, refused.stderr, "index out of bounds: index 1000, len 1000") != null);
 }
 
-/// The symbols that a program's file defines, those that it hides among them, of the names `wanted`: the names that it has.
-fn definedIn(arena: std.mem.Allocator, file: []align(8) const u8, wanted: []const []const u8) ![]const u8 {
-    var found: std.ArrayList(u8) = .empty;
-    const note = struct {
-        fn note(gpa: std.mem.Allocator, into: *std.ArrayList(u8), names: []const []const u8, name: []const u8) !void {
-            for (names) |one| if (std.mem.eql(u8, one, name)) try into.print(gpa, "{s} ", .{name});
-        }
-    }.note;
-    if (std.mem.startsWith(u8, file, std.elf.MAGIC)) {
-        const head = std.mem.bytesToValue(std.elf.Elf64_Ehdr, file[0..@sizeOf(std.elf.Elf64_Ehdr)]);
-        const sections = std.mem.bytesAsSlice(std.elf.Elf64_Shdr, file[head.e_shoff..][0 .. @as(usize, head.e_shnum) * @sizeOf(std.elf.Elf64_Shdr)]);
-        for (sections) |section| {
-            if (section.sh_type != std.elf.SHT_SYMTAB) continue;
-            const names = file[sections[section.sh_link].sh_offset..];
-            for (std.mem.bytesAsSlice(std.elf.Elf64_Sym, file[section.sh_offset..][0..section.sh_size])) |symbol| {
-                if (symbol.st_shndx != std.elf.SHN_UNDEF) try note(arena, &found, wanted, std.mem.sliceTo(names[symbol.st_name..], 0));
-            }
-        }
-        return found.items;
-    }
-    const macho = std.macho;
-    const head = std.mem.bytesToValue(macho.mach_header_64, file[0..@sizeOf(macho.mach_header_64)]);
-    if (head.magic != macho.MH_MAGIC_64) return error.NoSuchFormat;
-    var at: usize = @sizeOf(macho.mach_header_64);
-    for (0..head.ncmds) |_| {
-        const command = std.mem.bytesToValue(macho.load_command, file[at..][0..@sizeOf(macho.load_command)]);
-        if (command.cmd == .SYMTAB) {
-            const table = std.mem.bytesToValue(macho.symtab_command, file[at..][0..@sizeOf(macho.symtab_command)]);
-            for (std.mem.bytesAsSlice(macho.nlist_64, file[table.symoff..][0 .. @as(usize, table.nsyms) * @sizeOf(macho.nlist_64)])) |symbol| {
-                // (N_SECT: it stands in a section of this file. A name begins with an underscore.)
-                if (symbol.n_type.bits.type != .sect) continue;
-                const name = std.mem.sliceTo(file[table.stroff + symbol.n_strx ..], 0);
-                if (name.len > 1) try note(arena, &found, wanted, name[1..]);
-            }
-        }
-        at += command.cmdsize;
-    }
-    return found.items;
-}
-
 test "a program that is optimized as one has the system's memcpy, and none of its own" {
     // Zig's are compiled for the target's oldest processor; the system's C library chooses for the one that it runs on (GitHub #1220).
     if (program.len == 0) return error.SkipZigTest;
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
     const arena = state.allocator();
-    const text = try read(arena, program);
-    const file = try arena.alignedAlloc(u8, .@"8", text.len);
-    @memcpy(file, text);
+    const file = try std.Io.Dir.cwd().readFileAllocOptions(testing.io, program, arena, .limited(16 << 20), .@"8", null);
     // The reader reads: the function that the program has under a name of its own.
-    try testing.expectEqualStrings("counted_step ", try definedIn(arena, file, &.{ "counted_step", "no such function" }));
-    try testing.expectEqualStrings("", try definedIn(arena, file, &.{ "memcpy", "memmove", "memset", "memcmp", "bcmp", "strlen" }));
+    try testing.expectEqualStrings("counted_step ", try symbols.definedIn(arena, file, &.{ "counted_step", "no such function" }));
+    try testing.expectEqualStrings("", try symbols.definedIn(arena, file, &.{ "memcpy", "memmove", "memset", "memcmp", "bcmp", "strlen" }));
 }
 
 test "a library's C code calls a function that the program hides, and hands over its arguments as it knows them" {
