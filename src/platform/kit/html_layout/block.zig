@@ -1636,7 +1636,7 @@ pub const Midway = struct {
         // it; size containment alone leaves it one (WPT css/css-contain/
         // contain-layout-baseline-001.html, contain-size-baseline-001.html).
         const no_baseline = style.layout_containment;
-        content_height = level.heightWithLegend(ctx, index, offered, contents_height);
+        content_height = @max(level.heightWithLegend(ctx, index, offered, contents_height), level.leastHeight(tree, index, contents_height));
         // The margins that end what is in it are below it where it is as high as
         // that. One that min-height makes higher has them in the room which that
         // gives, and those of one that max-height cuts, or that has its height from
@@ -1740,17 +1740,20 @@ pub const Midway = struct {
 
     /// How high the content box of the box is, if its contents are `contents` high.
     pub fn usedHeight(level: *const Midway, ctx: *const Context, index: Index, available: *const Available, contents: f64) f64 {
-        return @max(0, level.heightWithLegend(ctx, index, available, contents) - level.legend_inside);
+        return @max(0, level.heightWithLegend(ctx, index, available, contents) - level.legend_inside, level.leastHeight(ctx.tree, index, contents));
     }
 
-    /// The same with the room of a legend that its height does not know of (`legend_inside`).
-    fn heightWithLegend(level: *const Midway, ctx: *const Context, index: Index, available: *const Available, contents: f64) f64 {
+    /// A table whose lines run another way is no lower than its columns or its rows need, `contents`: turned.zig `longEnough`.
+    fn leastHeight(level: *const Midway, tree: *const Tree, index: Index, contents: f64) f64 {
+        return if (level.contents == .turned and holdsTable(tree, index)) contents else 0;
+    }
+
+    /// The same with the room of a legend that its height does not know of (`legend_inside`), and without `leastHeight`.
+    pub fn heightWithLegend(level: *const Midway, ctx: *const Context, index: Index, available: *const Available, contents: f64) f64 {
         // A table's height is that of its rows, whatever is said of it.
         if (level.contents == .table) return contents;
-        // (Nor is a table whose lines run another way lower than its columns or its rows need: turned.zig `longEnough`.)
-        const least = if (level.contents == .turned and holdsTable(ctx.tree, index)) contents else 0;
         // Its container has said it.
-        if (ctx.tree.itemOf(index)) |item| if (!std.math.isNan(item.offered.height)) return @max(level.specified_height.?, least);
+        if (ctx.tree.itemOf(index)) |item| if (!std.math.isNan(item.offered.height)) return level.specified_height.?;
         const box = ctx.tree.get(index);
         if (box.part() == .cell) return contents;
         const style = level.style;
@@ -1763,7 +1766,7 @@ pub const Midway = struct {
         if (ctx.quirks == .quirks) if (quirkFill(ctx, index, available.*, level)) |high| {
             height = @max(height, high - level.frame_v);
         };
-        return @max(height, least);
+        return height;
     }
 
     /// Whether the content box is `height` high because it is the body's, or the html element's, that
@@ -3207,6 +3210,14 @@ pub fn intrinsicOuter(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
     const asks = box.replaced != .no or style_mod.resolve(box.style, box.style.width, null) == null or isHeldByContents(box.style) or holdsTable(ctx.tree, index);
     const sizes: Intrinsic = if (asks) try intrinsicContent(ctx, index) else .{};
     return outerOf(ctx, index, if (asks) &sizes else null);
+}
+
+/// The same by what is in the box alone, whatever it says of its width.
+pub noinline fn contentsOuter(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
+    const sizes = try intrinsicContent(ctx, index);
+    const style = ctx.tree.get(index).style;
+    const pad = style_mod.paddings(style, 0);
+    return sizes.with(pad[left] + pad[right] + style.border[left] + style.border[right]);
 }
 
 /// `intrinsicOuter` of a box whose contents' widths are `sizes`, if they are asked for.

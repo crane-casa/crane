@@ -44,12 +44,16 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
     // (What is asked of its contents before it is laid out is asked of them as they will be: `block.heightOf`.)
     (try tree.keepItem(ctx.allocator, own)).offered = if (turn.crosses and !by_contents) .{ .height = high, .definite = true } else .{ .by_contents = true };
     if (turn.crosses) {
-        const said = (if (level.ratio_height != null and level.specified_height == null) try byRatio(ctx, index, own, level, available) else known) orelse level.usedHeight(ctx, index, available, try lineWithin(ctx, index, own, .{ available.width, available.height }));
+        const said = (if (level.ratio_height != null and level.specified_height == null) try byRatio(ctx, index, own, level, available) else known) orelse level.heightWithLegend(ctx, index, available, try lineWithin(ctx, index, own, .{ available.width, available.height }));
         const line = try heldByLines(ctx, index, own, try longEnough(ctx, own, said), .{ available.width, available.height });
         tree.itemOf(own).?.offered = .{ .width = line, .height = high, .definite = !by_contents };
         _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = if (by_contents) null else high, .baseline = available.baseline, .trims = ownTrims(tree.get(index).style) }, .normal);
     } else {
-        var down = known;
+        // (The rows of a table fill the least height that is said of it, as they fill a height.)
+        var down = known orelse if (block.holdsTable(tree, index)) least: {
+            const says = level.heightWithLegend(ctx, index, available, 0);
+            break :least if (says > 0) says else null;
+        } else null;
         while (true) {
             tree.itemOf(own).?.offered = .{ .width = width, .height = block.optional(down), .definite = down != null };
             _ = try block.layoutBlockLevel(ctx, own, .{ .width = width, .height = down, .baseline = available.baseline, .trims = level.child_available.trims }, .normal);
@@ -85,7 +89,7 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
     const own = tree.turnedIn(index);
     const turn = tree.turnOf(own);
     const record = try tree.keepItem(ctx.allocator, own);
-    if (!turn.crosses) return block.intrinsicOuter(ctx, own);
+    if (!turn.crosses) return byContents(ctx, own);
     const style = tree.get(index).style;
     // Its layout is that of the box around it, which may not be laid out again for a question: it has what it had then.
     const box = tree.get(own);
@@ -229,7 +233,12 @@ fn wanted(ctx: *block.Context, own: Index) Allocator.Error!block.Intrinsic {
     ctx.known = .{ .box = own, .height = if (offered.definite) block.numberOrNull(offered.height) else null };
     defer ctx.known = known;
     // (Its paddings in percent count for nothing in that, but for as much as they are where it is laid out.)
-    return (try block.intrinsicOuter(ctx, own)).with(if (ctx.sides.box == own and ctx.sides.of != 0) percentsOf(ctx.tree.get(own).style, ctx.sides.of)[0] else 0);
+    return (try byContents(ctx, own)).with(if (ctx.sides.box == own and ctx.sides.of != 0) percentsOf(ctx.tree.get(own).style, ctx.sides.of)[0] else 0);
+}
+
+/// How wide turned box `own` is by what is in it. (That of a table says how wide it is to be too, `turn.inside`: it is no wider for that where something holds it narrower.)
+fn byContents(ctx: *block.Context, own: Index) Allocator.Error!block.Intrinsic {
+    return if (block.isTable(ctx.tree.get(own).style)) block.contentsOuter(ctx, own) else block.intrinsicOuter(ctx, own);
 }
 
 /// The same of item `index`, whose lines go down or up where those around it go across: how high its contents are at the least and at the most, where it says nothing of its height (CSS Writing
