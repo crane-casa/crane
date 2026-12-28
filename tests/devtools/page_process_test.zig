@@ -1008,7 +1008,12 @@ test "pages whose processes are copies of one draw different random numbers, hav
     for (tabs) |tab| {
         const answer = try tab.evaluate(client, drawn);
         defer answer.deinit();
-        var each = std.mem.splitScalar(u8, cdp.stringAt(answer.value, "result.result.value").?, ' ');
+        // And what the engine calls itself: a page's objects have it in their names, which no other page's answer to.
+        const engine = try send(client, "Runtime.getIsolateId", "{}", tab.session);
+        defer engine.deinit();
+        const all = try std.mem.concat(allocator, u8, &.{ cdp.stringAt(answer.value, "result.result.value").?, " ", cdp.stringAt(engine.value, "result.id").? });
+        defer allocator.free(all);
+        var each = std.mem.splitScalar(u8, all, ' ');
         while (each.next()) |number| {
             const copy = try allocator.dupe(u8, number);
             const place = seen.getOrPut(allocator, copy) catch |err| {
