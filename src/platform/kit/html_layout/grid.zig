@@ -1299,7 +1299,7 @@ pub const Grid = struct {
     /// but its width is of its height where that is known: of its own, or its area's for one
     /// that says `stretch`. One that is not as wide as its area is as large as what is in it.
     pub fn fills(self: *const Grid, item: *const Item, s: usize, known: bool) bool {
-        if (item.fill[s] != .normal or self.sides[s].axis != .columns) return item.fill[s] == .always;
+        if (item.fill[s] != .normal) return item.fill[s] == .always;
         // (Until its row has a height one whose lines go down is as wide as its area, and asks for as much as its ratio makes of that: Chrome 160 and Firefox 162.)
         if (!self.isAlongItsLines(item, s)) return s == 0 and !known and (item.fill[1] != .never or self.ctx.tree.get(item.box).style.height.has_percent);
         const style = self.ctx.tree.get(item.box).style;
