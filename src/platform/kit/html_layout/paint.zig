@@ -577,14 +577,25 @@ pub const Painter = struct {
         // (From right to left the first line's piece is the row's right end: CSS Fragmentation 3 5.4, "in the direction of the containing block".)
         const is_turned = on_lines and box.style.direction == .rtl;
         const sides = if (on_lines) sidesOf(pieces, is_turned) else [2]usize{ 0, pieces.len -| 1 };
+        // What is before the line that `row` has the pieces of, or before the piece in a column.
         var before: f64 = 0;
+        var row: [2]usize = .{ 0, 0 };
         const in_first = if (on_lines and self.tree.under.count() != 0) self.tree.under.getPtr(index) else null;
         defer if (in_first != null) self.reader.onLine(null);
         for (pieces, 0..) |piece, i| {
-            // All of them in one row, of which this piece is where it stands.
-            if (is_turned) before = length - before - piece.width;
-            const whole: Rect = if (on_lines) .{ .x = piece.x - before, .y = piece.y, .width = length, .height = piece.height } else .{ .x = piece.x, .y = piece.y - before, .width = piece.width, .height = length };
-            before = if (is_turned) length - before else before + if (on_lines) piece.width else piece.height;
+            // All of them in one row, of which this piece is where it stands. (Those on one line are in the order of the text, and not from the left, where it goes both ways.)
+            if (on_lines and i == row[1]) {
+                for (pieces[row[0]..row[1]]) |other| before += other.width;
+                row = .{ i, i + 1 };
+                while (row[1] < pieces.len and @abs(pieces[row[1]].y - piece.y) < 0.5) row[1] += 1;
+            }
+            var from = before;
+            if (on_lines) for (pieces[row[0]..row[1]]) |other| {
+                if (if (is_turned) other.x > piece.x else other.x < piece.x) from += other.width;
+            };
+            if (is_turned) from = length - from - piece.width;
+            const whole: Rect = if (on_lines) .{ .x = piece.x - from, .y = piece.y, .width = length, .height = piece.height } else .{ .x = piece.x, .y = piece.y - from, .width = piece.width, .height = length };
+            if (!on_lines) before += piece.height;
             if (i >= shown or behind.len != 0 and (behind[i] < wanted[0] or behind[i] >= wanted[1])) continue;
             // (Of a row of them on the page the left one begins it, and of a column the upper one.)
             const goes_back = if (on_lines != space.crosses) space.from_right else space.from_below;
