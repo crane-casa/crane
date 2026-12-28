@@ -73,7 +73,7 @@ pub fn dispatchRaw(session: *PageSession, raw_method: []const u8, raw: []const u
         .command => |c| c,
     };
     const result = (switch (which) {
-        .webdriver => if (crane_webdriver.command(session, arena, cmd.id, cmd.params)) return true else |err| @as(anyerror![]const u8, err),
+        .webdriver => if (crane_webdriver.command(session, cmd.id, cmd.params)) return true else |err| @as(anyerror![]const u8, err),
         .watch => watchDocument(session, cmd.params),
         .dump => dumpDocument(session, arena, cmd.params),
         .served => servedMarkdown(session, arena),

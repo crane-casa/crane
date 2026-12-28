@@ -71,6 +71,7 @@ pub fn main(init: std.process.Init) !void {
     if (!page_processes or !has(rest, "--process-per-tab")) engine.initializeBeforeThreadCreation();
     // This program again, as a window's process: it ends with its session, or with its page.
     if (comptime page_processes) if (rest.len == 1 and std.mem.eql(u8, rest[0], devtools.renderer_process.argument)) {
+        // direct-allocator: a page's process has one page, whose memory is the system's when it ends; init's gpa in a Debug build has one lock for all of its threads
         devtools.renderer_process.main(std.heap.c_allocator, .{}) catch |err| {
             std.debug.print("crane-webdriver: {s} is for crane-webdriver itself to start: {t}\n", .{ devtools.renderer_process.argument, err });
             std.process.exit(2);

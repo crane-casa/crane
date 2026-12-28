@@ -33,11 +33,36 @@ pub const Params = struct {
     script: ?u64 = null,
     implicit: u64 = 0,
     top: bool = false,
+
+    /// `said` as this; null where it is not. (No client but Crane's own says it, and its timeouts are
+    /// of 53 bits, not of the protocol's 32: src/devtools/params.zig.)
+    fn read(said: json.Value) ?Params {
+        const its = if (said == .object) said.object else return null;
+        const top = its.get("top") orelse json.Value{ .bool = false };
+        return .{
+            .command = std.meta.stringToEnum(remote_end.Command, textOf(its, "command") orelse return null) orelse return null,
+            .id = textOf(its, "id") orelse return null,
+            .id2 = textOf(its, "id2") orelse return null,
+            .parameters = its.get("parameters") orelse .null,
+            .script = if (its.get("script")) |script| if (script == .null) null else timeOf(script) orelse return null else null,
+            .implicit = if (its.get("implicit")) |implicit| timeOf(implicit) orelse return null else 0,
+            .top = if (top == .bool) top.bool else return null,
+        };
+    }
+
+    fn textOf(object: json.ObjectMap, name: []const u8) ?[]const u8 {
+        const value = object.get(name) orelse return "";
+        return if (value == .string) value.string else null;
+    }
+
+    fn timeOf(value: json.Value) ?u64 {
+        return if (value == .integer) std.math.cast(u64, value.integer) else null;
+    }
 };
 
 /// Run the command `id` with `params`: it is answered here or later, once.
-pub fn command(session: *PageSession, arena: std.mem.Allocator, id: i64, params: json.Value) !void {
-    const its = json.parseFromValueLeaky(Params, arena, params, .{}) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else session.fail("Invalid parameters");
+pub fn command(session: *PageSession, id: i64, said: json.Value) !void {
+    const its = Params.read(said) orelse return session.fail("Invalid parameters");
     const browser = session.browser orelse return session.fail("Not attached to an active page");
     const state = &session.states.Crane.webdriver;
     const remote = state.remote orelse made: {
