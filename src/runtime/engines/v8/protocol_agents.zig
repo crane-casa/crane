@@ -104,6 +104,7 @@ pub fn initializeEngine(options: engine.EngineOptions) Error!void {
     // before this (ffi.v8_Isolate_New starts V8 with these same flags), or by
     // an earlier initializeEngine - it is a no-op; started with other flags,
     // which then stay in effect, it says so at err level.
+    if (options.most_threads) |most| ffi.v8_Platform_LimitWorkers(most);
     snapshot_loader.initializePlatformForRuntime();
     @import("cage_budget.zig").process().agents_end_together.store(options.agents_end_together, .monotonic);
     // [code_generation_checks]: the process's dispatchers, once, before any

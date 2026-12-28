@@ -62,6 +62,8 @@ pub const Options = struct {
     has_network: bool = true,
     /// It is a page's process, or one of a site's workers: engine.EngineOptions.agents_end_together.
     agents_end_together: bool = false,
+    /// engine.EngineOptions.most_threads.
+    most_engine_threads: ?u32 = null,
 };
 
 pub const Error = error{
@@ -158,7 +160,7 @@ pub const Process = struct {
             process_start.end();
             return error.PlatformStartFailed;
         };
-        var start: EngineStart = .{ .options = .{ .agents_end_together = options.agents_end_together } };
+        var start: EngineStart = .{ .options = .{ .agents_end_together = options.agents_end_together, .most_threads = options.most_engine_threads } };
         if (options.runs_pages) {
             startEngine(&start, options.snapshot_path) catch |err| {
                 process_start.end();

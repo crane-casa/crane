@@ -3205,6 +3205,25 @@ class ForegroundTaskRunner final : public TaskRunner {
     std::shared_ptr<TaskRunner> runner_;
 };
 
+/// Whether the task posted at `location` is an offer of help with a job (16.0.141.32 src/libplatform/default-job.cc,
+/// DefaultJobState::CallOnWorkerThread): whoever waits for the job does it, and nobody else has to.
+static bool isHelpWithJob(const SourceLocation& location) {
+    static constexpr std::string_view file = "libplatform/default-job.cc";
+    const char* name = location.FileName();
+    return name && std::string_view(name).ends_with(file);
+}
+
+/// worker_threads.zig: whether the system gives this process a thread, now.
+extern "C" bool crane_WorkerThreads_canBeMade();
+
+/// V8's worker threads are V8's own (libplatform's default platform): one at once, and the others as there is work for them. The time for
+/// them is V8's start, or that of a copy (`makeWorkers`), and no work of V8's: a thread has its maker's rights on memory with a protection
+/// key, and V8 gives all of them what the maker of the first has (default-worker-threads-task-runner.cc, baseline_pku_register_).
+///
+/// V8 goes on without a thread. Its jobs, the collector's among them, are done by the thread that waits for them; what it posts besides, by
+/// the isolate's own as a task of its loop; and the system is asked again, once a second. V8's platform ends the process where it does not get
+/// its first (the same file, CHECK(worker->started())), so it is made once there is one to be had: a page's process ended there, as it
+/// collected its garbage in a container that allows so many threads and no more (GitHub #691).
 class CranePlatform final : public Platform {
  public:
     /// `made_before_threads`: made by v8_Platform_InitializeBeforeThreadCreation,
@@ -3215,13 +3234,26 @@ class CranePlatform final : public Platform {
     /// is to be copied has them made in each copy, which has the thread alone that made it
     /// (engine.holdThreads, engine.agentCopied; GitHub #691).
     void holdWorkers(bool held) {
-        std::vector<Held> waiting;
         {
             std::lock_guard<std::mutex> guard(workers_mutex_);
             held_ = held;
-            if (!held) waiting.swap(waiting_);
         }
-        for (Held& it : waiting) PostDelayedTaskOnWorkerThreadImpl(it.priority, std::move(it.task), it.delay, SourceLocation::Current());
+        if (!held) makeWorkers();
+    }
+    /// engine.EngineOptions.most_threads. Before V8 starts, which asks for their number as it works.
+    void limitWorkers(int most) { most_workers_ = std::max(1, std::min(most, most_workers_)); }
+    /// The time for them has come, unless they are held.
+    void makeWorkers() {
+        std::vector<Held> waiting;
+        {
+            std::lock_guard<std::mutex> guard(workers_mutex_);
+            if (held_ || workers_.load(std::memory_order_relaxed)) return;
+            are_refused_ = !crane_WorkerThreads_canBeMade();
+            if (are_refused_) return;
+            workers_.store(platform::NewDefaultPlatform(most_workers_).release(), std::memory_order_release);
+            waiting.swap(waiting_);
+        }
+        for (Held& it : waiting) post(it.priority, std::move(it.task), it.delay, false, SourceLocation::Current());
     }
     Platform* backend() { return backend_.get(); }
     PageAllocator* GetPageAllocator() override { return backend_->GetPageAllocator(); }
@@ -3278,11 +3310,11 @@ class CranePlatform final : public Platform {
     void DumpWithoutCrashing() override { backend_->DumpWithoutCrashing(); }
     HighAllocationThroughputObserver* GetHighAllocationThroughputObserver() override { return backend_->GetHighAllocationThroughputObserver(); }
  protected:
-    std::unique_ptr<JobHandle> CreateJobImpl(TaskPriority priority, std::unique_ptr<JobTask> job,
-                                           const SourceLocation& location) override {
-        // (Held, a job is done by whoever joins it.)
-        Platform* workers = workersOrNull();
-        return (workers ? workers : backend_.get())->CreateJob(priority, std::move(job), location);
+    /// As V8's own platform makes one (default-platform.cc, CreateJobImpl), but that its helpers come by this one: a job that is made while the
+    /// threads are held is V8's compilers', which goes on for as long as the process.
+    std::unique_ptr<JobHandle> CreateJobImpl(TaskPriority priority, std::unique_ptr<JobTask> job, const SourceLocation&) override {
+        const int most = priority == TaskPriority::kBestEffort ? std::min(2, most_workers_) : most_workers_;
+        return platform::NewDefaultJobHandle(this, priority, std::move(job), static_cast<size_t>(most));
     }
     // The public entry points, which reach the platform's Impl overrides with
     // the priority (the Call*OnWorkerThread forms are deprecated in 15.7,
@@ -3290,15 +3322,11 @@ class CranePlatform final : public Platform {
     // priority).
     void PostTaskOnWorkerThreadImpl(TaskPriority priority, std::unique_ptr<Task> task,
                                     const SourceLocation& location) override {
-        if (Platform* workers = workersOrNull()) return workers->PostTaskOnWorkerThread(priority, std::move(task), location);
-        std::lock_guard<std::mutex> guard(workers_mutex_);
-        waiting_.push_back({priority, std::move(task), 0});
+        post(priority, std::move(task), 0, isHelpWithJob(location), location);
     }
     void PostDelayedTaskOnWorkerThreadImpl(TaskPriority priority, std::unique_ptr<Task> task,
                                            double delay, const SourceLocation& location) override {
-        if (Platform* workers = workersOrNull()) return workers->PostDelayedTaskOnWorkerThread(priority, std::move(task), delay, location);
-        std::lock_guard<std::mutex> guard(workers_mutex_);
-        waiting_.push_back({priority, std::move(task), delay});
+        post(priority, std::move(task), delay, false, location);
     }
  private:
     struct Held {
@@ -3307,26 +3335,53 @@ class CranePlatform final : public Platform {
         double delay;
     };
 
-    /// Whose worker threads V8 has: another platform of V8's own, made with the first
-    /// work for them, which a process with a small page never has. Null: they are held.
-    Platform* workersOrNull() {
-        if (Platform* made = workers_.load(std::memory_order_acquire)) return made;
-        std::lock_guard<std::mutex> guard(workers_mutex_);
-        if (held_) return nullptr;
-        if (!workers_.load(std::memory_order_relaxed)) workers_.store(platform::NewDefaultPlatform(most_workers_).release(), std::memory_order_release);
-        return workers_.load(std::memory_order_relaxed);
+    /// `is_help`: isHelpWithJob.
+    void post(TaskPriority priority, std::unique_ptr<Task> task, double delay, bool is_help, const SourceLocation& location) {
+        Platform* workers = workers_.load(std::memory_order_acquire);
+        if (!workers) {
+            std::unique_lock<std::mutex> guard(workers_mutex_);
+            workers = workers_.load(std::memory_order_relaxed);
+            if (!workers) {
+                // (There is no thread but the isolates'.)
+                Isolate* isolate = are_refused_ ? Isolate::TryGetCurrent() : nullptr;
+                const bool asks = isolate && !std::exchange(asks_again_, true);
+                if (is_help || !isolate) waiting_.push_back({priority, std::move(task), delay});
+                guard.unlock();
+                if (task) GetForegroundTaskRunner(isolate, priority)->PostDelayedTask(std::move(task), delay);
+                if (asks) GetForegroundTaskRunner(isolate, priority)->PostDelayedTask(std::make_unique<Again>(this), 1);
+                return;
+            }
+        }
+        if (delay > 0) return workers->PostDelayedTaskOnWorkerThread(priority, std::move(task), delay, location);
+        workers->PostTaskOnWorkerThread(priority, std::move(task), location);
     }
+
+    /// The system had no thread: it is asked again, by a task of an isolate's loop.
+    class Again final : public Task {
+     public:
+        explicit Again(CranePlatform* platform) : platform_(platform) {}
+        /// Whether it has run or has gone with its isolate: the next that posts may ask.
+        ~Again() override {
+            std::lock_guard<std::mutex> guard(platform_->workers_mutex_);
+            platform_->asks_again_ = false;
+        }
+        void Run() override { platform_->makeWorkers(); }
+     private:
+        CranePlatform* const platform_;
+    };
 
     /// All but the worker threads: it has none.
     std::unique_ptr<Platform> backend_;
     /// As many as V8's own platform takes by itself (libplatform's default-platform.cc
-    /// GetActualThreadPoolSize).
-    const int most_workers_ = std::max(1, std::min(16, static_cast<int>(std::thread::hardware_concurrency()) - 1));
-    /// Never deleted, as this is not (`g_platform`).
+    /// GetActualThreadPoolSize), or `limitWorkers`.
+    int most_workers_ = std::max(1, std::min(16, static_cast<int>(std::thread::hardware_concurrency()) - 1));
+    /// Another platform of V8's, whose threads they are. Never deleted, as this is not (`g_platform`).
     std::atomic<Platform*> workers_ = nullptr;
     std::mutex workers_mutex_;
-    /// Under the lock, both.
+    /// Under the lock, all four.
     bool held_ = false;
+    bool are_refused_ = false;
+    bool asks_again_ = false;
     std::vector<Held> waiting_;
     bool made_before_threads_;
 };
@@ -3819,6 +3874,7 @@ int v8_Platform_StartWithDefaultLocale(const char* flags, const char* default_lo
             // here, on this thread, which hands V8 no thread-isolated
             // allocator (CranePlatform::GetThreadIsolatedAllocator).
             if (!g_platform.platform) g_platform.platform = new CranePlatform(false);
+            static_cast<CranePlatform*>(g_platform.platform)->makeWorkers();
             V8::InitializePlatform(g_platform.platform);
             // cppgc's process start, before any agent's C++ heap is made
             // (CppHeap::Create - every isolate this file makes has one,
@@ -3874,6 +3930,14 @@ void v8_Platform_InitializeBeforeThreadCreation() {
 void v8_Platform_HoldWorkers(bool held) {
     std::lock_guard<std::mutex> guard(g_platform.mutex);
     if (g_platform.platform) static_cast<CranePlatform*>(g_platform.platform)->holdWorkers(held);
+}
+
+/// The engine protocol's EngineOptions.most_threads: no more than `most` worker threads. Nothing once V8 has started.
+void v8_Platform_LimitWorkers(uint32_t most) {
+    std::lock_guard<std::mutex> guard(g_platform.mutex);
+    if (g_platform.disposed || g_platform.started.load(std::memory_order_relaxed)) return;
+    if (!g_platform.platform) g_platform.platform = new CranePlatform(false);
+    static_cast<CranePlatform*>(g_platform.platform)->limitWorkers(static_cast<int>(std::min(most, 16u)));
 }
 
 /// Whether V8 runs - or will run, once it starts - with thread isolation:

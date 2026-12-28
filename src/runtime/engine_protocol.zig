@@ -759,6 +759,9 @@ pub const EngineOptions = struct {
     /// (`HostHooks.scriptExceededMemoryLimit`): else for as long as the engine
     /// has any, for the sake of the pages beside it.
     agents_end_together: bool = false,
+    /// How many threads the engine may have at the most for its own work, the
+    /// agents' not counted. Null: as many as it takes by itself.
+    most_threads: ?u32 = null,
 };
 
 /// How hard the host wants memory back (notifyMemoryPressure).

@@ -1188,7 +1188,7 @@ Blocking calls, from threads that a channel has of its own.
 | Operation | Signature | Notes |
 |---|---|---|
 | `startPageProcess` | `(options: *const PageProcessOptions) Error!PageProcess` | `program` (empty: this very program) with `arguments` behind its name, on the end of `channel` or of a new pair. Nothing of this process is open in it but its end of the channel and stderr. The process and the channel are owned apart. With `is_copied` it gives copies and has no page. |
-| `pageProcessRoom` | `() PageProcessRoom` | The memory that there is for them, and how many there can be: the machine's and the user's limits, a container's where it allows less. |
+| `pageProcessRoom` | `() PageProcessRoom` | The memory that there is for them, how many there can be, and how many threads all of them can have together where the system counts those: the machine's and the user's limits, a container's where it allows less. |
 | `inheritedPageChannel` | `() Error!InheritedPageChannel` | In the started process, once, before any thread: its end, and where it is asked for copies. The terminal's signals are the browser's from then on. |
 | `copyPageProcess` | `(copier, channel) Error!i64` | The browser asks for a process as that one is by now, on an end of a channel of its own: its id, for `waitPageProcess`. After an error `copier` gives none any more. |
 | `waitForPageCopy` / `copyThisProcess` | `(copier) Error!PageChannel`, `(copier, channel, threads: u32) Error!bool` | In the process that is copied: wait to be asked, and be there twice: true in the copy, which has one thread. `error.Busy` where there are more threads than the caller knows of: one of them might hold a lock. |

@@ -83,7 +83,7 @@ pub fn main(allocator: Allocator, hooks: Hooks) !noreturn {
     const copier: ?platform.PageChannel = if (inherited.copier.handle >= 0) inherited.copier else null;
     if (copier != null) @import("engine").holdThreads();
     // The engine and the hooks, before anybody has said which page it will be.
-    _ = try browser.Process.init(.{ .has_network = false, .agents_end_together = true });
+    _ = try browser.Process.init(.{ .has_network = false, .agents_end_together = true, .most_engine_threads = host_bridge.RendererPool.engine_threads });
     try live(allocator, inherited.channel, true, hooks, copier);
     platform.endProcess(0);
 }

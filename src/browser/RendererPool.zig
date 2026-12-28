@@ -80,6 +80,14 @@ pub const max_processes: u32 = 2048;
 /// macOS (docs/research/a-process-for-each-page.md, "What it costs").
 const page_process_bytes: u64 = if (platform.capabilities.page_process_copies == .unsupported) 9 << 20 else 3 << 20;
 
+/// How many threads the engine has at the most for its own work in a page's process, and in that of a site's workers
+/// (engine.EngineOptions.most_threads).
+pub const engine_threads: u32 = 2;
+
+/// What a page's process takes of the threads that a system allows: its page's, the one that reads its channel, the engine's, and
+/// in the browser's process the one at the other end.
+const threads_of_one: u32 = 3 + engine_threads;
+
 /// `limitOf` where each renderer is a process of its own (GitHub #691), and all contexts' together: a page that
 /// shares its process is lost with it, waits for it, and leaves its memory there when it closes. So each has one,
 /// until they would take a quarter of the memory or half of the processes that the system allows.
@@ -94,7 +102,8 @@ pub fn processLimitOf(requested: ?u32) u32 {
 
 pub fn processCap(room: platform.PageProcessRoom) u32 {
     const by_memory = room.memory / 4 / page_process_bytes;
-    return @intCast(std.math.clamp(@min(by_memory, room.processes / 2), chrome_min, max_processes));
+    const by_system = @min(room.processes, room.threads / threads_of_one) / 2;
+    return @intCast(std.math.clamp(@min(by_memory, by_system), chrome_min, max_processes));
 }
 
 /// Chrome's own figure for a machine with `memory_gib` of physical memory:
@@ -143,6 +152,11 @@ test "processCap: a quarter of the memory, half of the processes that there may 
     const each = page_process_bytes;
     try std.testing.expectEqual(@as(u32, 100), processCap(.{ .memory = 400 * each, .processes = plenty }));
     try std.testing.expectEqual(@as(u32, 60), processCap(.{ .memory = 400 * each, .processes = 120 }));
+    // Where the system counts threads, all of theirs together are no more than half of what it allows.
+    for ([_]u32{ 100, 400, 1024, 4096 }) |threads| {
+        const most = processCap(.{ .memory = 1 << 50, .processes = plenty, .threads = threads });
+        try std.testing.expect(most * threads_of_one <= threads / 2 and (most + 1) * threads_of_one > threads / 2 - threads_of_one);
+    }
     try std.testing.expectEqual(chrome_min, processCap(.{ .memory = 0, .processes = plenty }));
     try std.testing.expectEqual(chrome_min, processCap(.{ .memory = 400 * each, .processes = 0 }));
     try std.testing.expectEqual(max_processes, processCap(.{ .memory = 1 << 50, .processes = plenty }));

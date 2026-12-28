@@ -6112,6 +6112,8 @@ pub const PageProcessRoom = extern struct {
     memory: u64,
     /// How many there can be by the system's limits for one user and for a container.
     processes: u32,
+    /// How many threads all of them can have together, where it is threads that the system counts. The largest number: it does not.
+    threads: u32 = std.math.maxInt(u32),
 };
 
 /// Read afresh: what others of the user's programs have of it is not taken away. Any thread.

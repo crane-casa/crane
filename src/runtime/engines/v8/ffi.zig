@@ -1095,6 +1095,8 @@ pub extern fn v8_Platform_InitializeBeforeThreadCreation() void;
 /// The engine protocol's holdThreads: V8's worker threads take nothing while `held`,
 /// and none is made.
 pub extern fn v8_Platform_HoldWorkers(held: bool) void;
+/// engine.EngineOptions.most_threads. Nothing once V8 has started.
+pub extern fn v8_Platform_LimitWorkers(most: u32) void;
 /// `isolate`'s random numbers go on by `steps` (engine.agentCopied).
 pub extern fn v8_Isolate_StepRandomNumbers(isolate: *Isolate, steps: u64) void;
 /// Whether V8 runs, or will run, with thread isolation: only on a platform
