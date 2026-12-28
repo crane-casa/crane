@@ -143,7 +143,7 @@ const Running = struct {
         };
         if (step.light != .linear or in == Step.from_alpha) return its;
         const out = try self.arena.alloc(Exact, its.len);
-        for (out, its) |*to, color| to.* = lit(color, linear);
+        lit(out, its, &to_linear);
         return out;
     }
 
@@ -254,9 +254,7 @@ const Running = struct {
             },
             _ => {},
         }
-        if (step.light == .linear) for (out) |*color| {
-            color.* = lit(color.*, bent);
-        };
+        if (step.light == .linear) lit(out, out, &from_linear);
         return self.cut(out, step);
     }
 
@@ -461,11 +459,74 @@ fn colored(numbers: *const [20]f32, color: Exact) Exact {
     return out * Exact{ out[3], out[3], out[3], 1 };
 }
 
-/// `color` with each of its three parts as `how` has it.
-fn lit(color: Exact, comptime how: fn (f32) f32) Exact {
-    const alpha = color[3];
-    if (alpha <= 0) return none;
-    return .{ how(@min(1, color[0] / alpha)) * alpha, how(@min(1, color[1] / alpha)) * alpha, how(@min(1, color[2] / alpha)) * alpha, alpha };
+/// The colours of `from` with each of their three parts as `curve` has it, in `to`, which may be the same.
+fn lit(to: []Exact, from: []const Exact, curve: *const Curve) void {
+    // (What is next to one another is mostly of one colour.)
+    var last: Exact = none;
+    var made: Exact = none;
+    for (to, from) |*own, color| {
+        if (!@reduce(.And, color == last)) {
+            last = color;
+            made = curve.of(color);
+        }
+        own.* = made;
+    }
+}
+
+/// A function of 0 to 1 by its values at places as far from one another as the next, and straight between two: nowhere a 10,000th off, where a byte is a 255th. (Every pixel of a filter in linear light
+/// goes there and back, three parts of it, and a power is some hundred instructions.)
+const Curve = struct {
+    values: [steps + 2]f32,
+
+    const steps = 4096;
+
+    fn init(comptime how: fn (f32) f32) Curve {
+        @setEvalBranchQuota(10_000_000);
+        var out: Curve = undefined;
+        for (&out.values, 0..) |*value, i| value.* = how(@min(1, @as(f32, @floatFromInt(i)) / steps));
+        return out;
+    }
+
+    fn of(self: *const Curve, color: Exact) Exact {
+        const alpha = color[3];
+        if (!(alpha > 0)) return none;
+        const whole: Exact = .{ alpha, alpha, alpha, 1 };
+        const at = clamped(color / whole) * @as(Exact, @splat(steps));
+        const below = @floor(at);
+        const place: @Vector(4, u32) = @intFromFloat(below);
+        const v = &self.values;
+        const first: Exact = .{ v[place[0]], v[place[1]], v[place[2]], 1 };
+        const second: Exact = .{ v[place[0] + 1], v[place[1] + 1], v[place[2] + 1], 1 };
+        var out = (first + (at - below) * (second - first)) * whole;
+        out[3] = alpha;
+        return out;
+    }
+};
+
+const to_linear: Curve = .init(linear);
+const from_linear: Curve = .init(bent);
+
+test "the curves of the light are what their powers say" {
+    const testing = std.testing;
+    var prng: std.Random.DefaultPrng = .init(testing.random_seed);
+    const random = prng.random();
+    for (0..20_000) |i| {
+        const alpha = if (i % 3 == 0) 1 else random.float(f32);
+        const plain: [3]f32 = if (i < 256) @splat(@as(f32, @floatFromInt(i)) / 255) else .{ random.float(f32), random.float(f32), random.float(f32) };
+        const color: Exact = .{ plain[0] * alpha, plain[1] * alpha, plain[2] * alpha, alpha };
+        const light: [4]f32 = to_linear.of(color);
+        const back: [4]f32 = from_linear.of(color);
+        for (plain, light[0..3], back[0..3]) |c, one, other| {
+            try testing.expectApproxEqAbs(linear(c) * alpha, one, 1e-6);
+            try testing.expectApproxEqAbs(bent(c) * alpha, other, 1e-4);
+        }
+        try testing.expect(light[3] == alpha and back[3] == alpha);
+    }
+    // Nothing is nothing, more than all of it is all, and what is no number ends nothing.
+    try testing.expectEqual(@as([4]f32, none), @as([4]f32, to_linear.of(none)));
+    const all: [4]f32 = from_linear.of(.{ 1, 0.5, 9, 0.5 });
+    for (all) |part| try testing.expectApproxEqAbs(0.5, part, 1e-6);
+    _ = from_linear.of(.{ std.math.nan(f32), std.math.inf(f32), 0, 1 });
 }
 
 fn linear(c: f32) f32 {
