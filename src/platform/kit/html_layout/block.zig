@@ -2190,7 +2190,8 @@ pub fn baselineGiven(tree: *const Tree, child: Index, asked: box_tree.AskedBasel
 /// browsers, and so has a flex or a grid container.
 pub fn endsOnEdge(tree: *const Tree, index: Index) bool {
     const b = tree.get(index);
-    if (b.replaced != .no) return b.replaced == .textarea;
+    // (A text area: on its first line where it says so, WPT css-inline/baseline-source/baseline-source-first-textarea-001.)
+    if (b.replaced != .no) return b.replaced == .textarea and b.style.baseline_source != .first;
     if (b.html_role.isButton() or b.style.baseline_source != .auto or !style_mod.isScrollContainer(b.style)) return false;
     return b.style.display.inner == .flow or b.style.display.inner == .flow_root;
 }

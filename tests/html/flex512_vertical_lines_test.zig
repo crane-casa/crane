@@ -81,3 +81,29 @@ fn paddings() !void {
 test "the padding of a text field and of a button lies along its lines, in Chrome, Firefox and Safari alike" {
     try helpers.onFreshThread(paddings);
 }
+
+fn fields() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\document.head.insertAdjacentHTML('beforeend', '<style>body { margin: 0 } textarea { appearance: none; box-sizing: border-box; inline-size: 60px; block-size: 50px; margin: 0; border: 2px solid; padding: 3px; overflow: hidden; font: 16px/1 Ahem }</style>');
+        \\globalThis.said = ['horizontal-tb', 'vertical-rl', 'vertical-lr', 'sideways-lr'].map((mode) => ['auto', 'first'].map((source) => {
+        \\  document.body.innerHTML = `<div id=g style="block-size: 200px; inline-size: 300px; font: 20px/1 Ahem; writing-mode: ${mode}"><i id=a style="display: inline-block; inline-size: 10px">X</i><textarea id=t style="baseline-source: ${source}">XX</textarea></div>`;
+        \\  const [g, a, t] = ['g', 'a', 't'].map((id) => document.getElementById(id).getBoundingClientRect()); return [a.x - g.x, a.y - g.y, t.x - g.x, t.y - g.y].map(Math.round).join();
+        \\}).join(' ')).join('\n');
+    );
+    const said = try page.evaluate("said");
+    defer testing.allocator.free(said);
+    // Chrome 160. (Firefox 162 has the first the same but in the row for `first`, where it stands on the edge.)
+    try testing.expectEqualStrings(
+        \\0,34,10,0 0,2,10,0
+        \\165,0,150,10 177,0,150,10
+        \\15,0,0,10 3,0,0,10
+        \\34,290,0,230 2,290,0,230
+    , said);
+}
+
+test "a text area stands on its first line where baseline-source says so, whichever way its lines run" {
+    if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    try helpers.onFreshThread(fields);
+}
