@@ -66,10 +66,18 @@ pub const Finder = struct {
         } else if (self.tree.columns.getPtr(index)) |kept| {
             kind = .columns;
             const rows = kept.rowsNow();
-            for (rows, 0..) |*row, i| if (row.height < std.math.inf(f64)) try self.ofColumns(kept, row, if (i + 1 == rows.len and !endsAcross(self.tree, index)) kept.height orelse 0 else 0);
+            const end = @min(kept.height orelse 0, self.endOfPiece());
+            for (rows, 0..) |*row, i| if (row.height < std.math.inf(f64)) try self.ofColumns(kept, row, if (i + 1 == rows.len and !endsAcross(self.tree, index)) end else 0);
         } else return null;
         if (self.lines.items.len == 0) return null;
         return .{ .kind = kind, .lines = self.lines.items.ptr, .count = @intCast(self.lines.items.len), .parts = self.parts.items.ptr };
+    }
+
+    /// How far down what is in the box goes in the piece that is asked of; nowhere where it is in one.
+    fn endOfPiece(self: *const Finder) f64 {
+        if (self.pieces.len < 2) return std.math.inf(f64);
+        const above = if (self.piece == 0) self.edges[0] else 0;
+        return self.pieces[self.piece].height - above - if (self.piece + 1 == self.pieces.len) self.edges[2] else 0;
     }
 
     /// What `of` found, in a space that lies so on the page (turn.zig), as it is there.
