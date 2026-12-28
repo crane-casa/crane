@@ -462,6 +462,11 @@ pub const WorkerLink = struct {
         if (thread) |t| platform.joinThread(t);
     }
 
+    /// Whether the worker's thread has come to its end (`markEnded`).
+    pub fn hasEnded(self: *const WorkerLink) bool {
+        return self.state.load(.acquire) == .ended;
+    }
+
     /// Whether a thread is still waiting to be joined.
     pub fn hasThread(self: *WorkerLink) bool {
         std.Io.Threaded.mutexLockUncancelable(&self.thread_lock);
