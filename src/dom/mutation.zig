@@ -2412,6 +2412,8 @@ fn assertUnseenFragment(fragment: *NodeBase) void {
     const document = nodeDocument(fragment) orelse return;
     const hold = holdTeardownsFor(document);
     defer hold.release();
+    const aside: work_counts.Aside = .begin();
+    defer aside.end();
     if (document_internals.liveRanges(document)) |ranges| {
         if (range_boundaries.liveRange()) |live| {
             var walk: document_internals.LiveObjects.Walk = undefined;
@@ -3779,7 +3781,11 @@ const RangesOf = enum {
     /// `pointed` says, in `leaving` or under it.
     inline fn of(document: *NodeBase, parent: *const NodeBase, leaving: ?*const NodeBase, pointed: bool, counted: ?*CountedRange) RangesOf {
         if (pointed or parent.child_facts.range_point) return ofEvery(document, parent, leaving, counted);
-        if (node_steps.auditingNow()) invariant.assert(ofEvery(document, parent, leaving, null) == .elsewhere, @src());
+        if (node_steps.auditingNow()) {
+            const aside: work_counts.Aside = .begin();
+            defer aside.end();
+            invariant.assert(ofEvery(document, parent, leaving, null) == .elsewhere, @src());
+        }
         return .elsewhere;
     }
 
@@ -3811,7 +3817,11 @@ const RangesOf = enum {
     /// in `fragment` or under it.
     inline fn ofPassage(document: *NodeBase, fragment: *const NodeBase, parent: ?*const NodeBase, pointed: bool) RangesOf {
         if (pointed or if (parent) |node| node.child_facts.range_point else false) return ofEveryInPassage(document, fragment, parent);
-        if (node_steps.auditingNow()) invariant.assert(ofEveryInPassage(document, fragment, parent) == .elsewhere, @src());
+        if (node_steps.auditingNow()) {
+            const aside: work_counts.Aside = .begin();
+            defer aside.end();
+            invariant.assert(ofEveryInPassage(document, fragment, parent) == .elsewhere, @src());
+        }
         return .elsewhere;
     }
 

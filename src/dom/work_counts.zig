@@ -74,6 +74,23 @@ pub fn overrideForTest(counts: *Counts) @TypeOf(test_build.owned).Override {
     return test_build.owned.overrideForTest(counts);
 }
 
+/// What is counted between `begin` and `end` is taken back: a step's own check of itself, which only a test makes, is none of the work that the test counts.
+pub const Aside = struct {
+    before: if (builtin.is_test) ?Counts else void,
+
+    pub fn begin() Aside {
+        if (comptime !builtin.is_test) return .{ .before = {} };
+        return .{ .before = if (test_build.owned.get()) |counts| counts.* else null };
+    }
+
+    pub fn end(self: *const Aside) void {
+        if (comptime !builtin.is_test) return;
+        if (self.before) |before| if (test_build.owned.get()) |counts| {
+            counts.* = before;
+        };
+    }
+};
+
 /// One more of `what`, where a test counts.
 pub inline fn add(comptime what: @TypeOf(.enum_literal)) void {
     if (comptime !builtin.is_test) return;
