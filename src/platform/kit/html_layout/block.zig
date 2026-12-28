@@ -1216,7 +1216,7 @@ noinline fn takesHeight(ctx: *Context, index: Index, available: *const Available
 pub fn readsHeight(ctx: *const Context, index: Index) void {
     const tree = ctx.tree;
     const style = tree.get(index).style;
-    if (!style.height.has_percent and !style.min_height.has_percent and !style.max_height.has_percent and !style_mod.stretchesDown(style) and
+    if (!asksForHeight(style) and !style_mod.stretchesDown(style) and
         (style.position != .relative or (!style.inset[top].has_percent and !style.inset[bottom].has_percent)) and
         (style.height.kind == .length or !crossesLines(style))) return;
     var at = tree.get(index).parent;
@@ -1229,8 +1229,8 @@ pub fn readsHeight(ctx: *const Context, index: Index) void {
         // An anonymous block and an inline box are ignored by a percentage in them. (It is of
         // what such an item is offered: the height of an area is known after it was measured.)
         if (around.kind == .anonymous_block or around.kind == .inline_box) continue;
-        // Quirks Mode 3.5: a `height` goes past a block that has none of its own.
-        if (ctx.quirks != .quirks or !style.height.has_percent or !passesQuirkHeight(ctx.tree, around)) return;
+        // Quirks Mode 3.5: a `height` goes past a block that has none of its own, and so do its limits.
+        if (ctx.quirks != .quirks or !asksForHeight(style) or !passesQuirkHeight(ctx.tree, around)) return;
         if (around.style.height.kind == .length and !around.style.height.has_percent) return;
     }
 }
@@ -2104,13 +2104,19 @@ fn askedInside(box: *const Box, asked: box_tree.AskedBaseline) box_tree.AskedBas
     return if (flows or own != .last_line) own else .first;
 }
 
-/// The basis a percentage `height` of `box` resolves against: its
+/// Whether a percentage in its height, or in what that is held to, is of the height of what is around the box.
+pub fn asksForHeight(style: *const LayoutStyle) bool {
+    return style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent;
+}
+
+/// The basis a percentage `height` of `box` resolves against, and one of `min-height` and `max-height` (Chrome 160 has these too, of which Quirks Mode 3.5 says nothing): its
 /// containing block's definite height, or in quirks mode, for a box that is
 /// not absolutely positioned or table-internal, Quirks Mode 3.5's walk to
 /// the nearest ancestor whose height is not auto (Available.quirk_height).
 fn percentHeightBasis(ctx: *const Context, box: *const Box, available: Available) ?f64 {
     if (available.height) |h| return h;
-    if (ctx.quirks != .quirks or !box.style.height.has_percent) return null;
+    // (Of a picture's limits alone Chrome 160 has nothing.)
+    if (ctx.quirks != .quirks or !(box.style.height.has_percent or box.replaced == .no and asksForHeight(box.style))) return null;
     if (box.out_of_flow.isPositioned()) return null;
     if (box.style.display.box == .internal) return null;
     return available.quirk_height;
