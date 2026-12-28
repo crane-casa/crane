@@ -271,3 +271,11 @@ fn taints() !void {
 test "a custom property goes from no value to one and to none in a transition, and what an animation makes of an attribute's value loads nothing" {
     try helpers.onFreshThread(taints);
 }
+
+fn spaces() !void {
+    try answers("smallSpaces()", "3,3,3,3,3");
+}
+
+test "two spaces with a letter of no width between them are both there" {
+    try helpers.onFreshThread(spaces);
+}

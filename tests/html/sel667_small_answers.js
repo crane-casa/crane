@@ -151,3 +151,10 @@ globalThis.smallTaints = () => {
   row('to a tainted number that is the same', `${number} i { --smallW: 42; transition: --smallW 100s steps(1, start); background-image: if(style(--smallW: 42): ${url}; else: none) } @starting-style { i { --smallW: 0 } } .go { --smallW: attr(data-n type(<number>)) }`, (i, running) => { const before = getComputedStyle(i).backgroundImage !== 'none'; i.className = 'go'; return `an image before ${before}, ${running ? 'in a transition' : 'no transition'}`; });
   return said.join('\n');
 };
+// How many letters the last one of `x <c> x` stands behind, where `c` has no width: both spaces are there (CSS Text 3 4.1.1).
+globalThis.smallSpaces = () => ['\u200b', '\u00ad', '\u200d', '\u2060', '\ufeff'].map((c) => {
+  const at = smallAt(`<span style="font: 20px/1 monospace; white-space: normal">x ${c} x</span>`), span = at.firstChild, text = span.firstChild, r = document.createRange();
+  r.setStart(text, 0); r.setEnd(text, 1); const wide = r.getBoundingClientRect().width;
+  r.setStart(text, text.length - 1); r.setEnd(text, text.length);
+  const said = Math.round((r.getBoundingClientRect().x - span.getBoundingClientRect().x) / wide * 10) / 10; at.remove(); return said;
+}).join();
