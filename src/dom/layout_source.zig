@@ -1980,8 +1980,10 @@ fn asListBox(out: *LayoutStyle) void {
     const on_a_line = display.box == .internal or display.outer == .inline_;
     display.* = .{ .outer = if (on_a_line) .inline_ else .block, .inner = .flow_root, .was_inline = display.was_inline };
     if (out.overflow_x == .visible and out.overflow_y == .visible) {
-        out.overflow_x = .hidden;
-        out.overflow_y = .scroll;
+        // (Along its rows, as html.css has it.)
+        const goes_down = out.writing_mode != .horizontal_tb;
+        out.overflow_x = if (goes_down) .scroll else .hidden;
+        out.overflow_y = if (goes_down) .hidden else .scroll;
     }
     out.column_count = 0;
     out.column_width = std.math.nan(f64);
