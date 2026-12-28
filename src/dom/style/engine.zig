@@ -6604,6 +6604,7 @@ const Known = struct {
             .rendered = outcome.rendered,
         });
         if (outcome.layout_same) state.layout.restorePseudo(name, layout_was) else if (laid_out and by != .layout) @import("../layout_source.zig").changed(element, .style);
+        if (laid_out and before.rendered != .no and outcome.rendered == .no) state.layout.own = true;
         if (outcome.is_moved) @import("../layout_source.zig").changed(element, .transform);
         if (engine.resourceState()) |resources| resources.styleMade(element, true, before.style, outcome.style, before.rendered != outcome.rendered, false);
     }
@@ -7365,6 +7366,8 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
         .rendered = resolved.rendered,
     });
     if (layout_same) state.layout.restorePseudo(p, layout_was) else if (laid_out and !res.in_layout) @import("../layout_source.zig").changed(element, .style);
+    // (One that went is no child of the element's when the layout reads those, which it may do for another reason: that is the element's to say, `LayoutRead.listed`.)
+    if (laid_out and had != null and had.?.rendered != .no and resolved.rendered == .no) state.layout.own = true;
     if (laid_out and !layout_same and had != null) if (res.counts) |counts| try counts.wentBy(element, false);
     if (is_moved) @import("../layout_source.zig").changed(element, .transform);
     return &state.pseudoCached(p).?.cached;
