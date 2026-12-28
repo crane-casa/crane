@@ -222,6 +222,7 @@ const Reader = struct {
                     const length = std.unicode.utf8ByteSequenceLength(first) catch return error.NoMessage;
                     const start = self.at - 1;
                     if (self.text.len - start < length) return error.NoMessage;
+                    // utf-8: what is none is asked: half of a surrogate pair, which a page's texts may have, crosses as its escape.
                     _ = std.unicode.utf8Decode(self.text[start..][0..length]) catch return error.NoMessage;
                     self.at = start + length;
                 },

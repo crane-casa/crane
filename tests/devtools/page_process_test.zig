@@ -213,6 +213,78 @@ test "a page in a process of its own: it navigates, its script runs, and it lies
     try testing.expect(try processOf(fixture.server, one.target) != try processOf(fixture.server, other.target));
 }
 
+test "a page's texts that hold half of a surrogate pair reach its client as they are, and its process goes on" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{ .{ "/page", "<!doctype html><title>page</title><p>text", "" }, .{ "/x", "x", "" } });
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    const tab = try Tab.open(client, allocator);
+    defer tab.deinit();
+    try tab.navigateIn(client, site, "/page");
+    try tab.expect(client, loaded ++ "document.title)", "page");
+    // (No JSON reader of ours has a text for such a half: the messages are read as they stand.)
+    const texts =
+        \\(() => {
+        \\  const half = '\ud800', add = (name, more) => document.body.appendChild(Object.assign(document.createElement(name), more));
+        \\  document.title = 'title ' + half; document.body.setAttribute('class', half); document.body.append(half, new Comment(half));
+        \\  add('style', { textContent: `.x::before { content: "${half}" }` }); add('script', { textContent: `// ${half}\n//# sourceURL=${half}` }); add('input', { value: half, placeholder: half });
+        \\  console.log(half, { [half]: half }); console.error(new Error(half)); history.pushState(half, half, '#' + half); localStorage[half] = half; fetch('/x?' + half);
+        \\  return 'half ' + half;
+        \\})()
+    ;
+    const evaluated = try std.fmt.allocPrint(allocator, "{{\"returnByValue\":true,\"expression\":{f}}}", .{std.json.fmt(texts, .{})});
+    defer allocator.free(evaluated);
+    const commands = [_]struct { []const u8, []const u8 }{
+        .{ "Runtime.enable", "{}" },
+        .{ "Log.enable", "{}" },
+        .{ "Network.enable", "{}" },
+        .{ "DOM.enable", "{}" },
+        .{ "CSS.enable", "{}" },
+        .{ "Debugger.enable", "{}" },
+        .{ "Runtime.evaluate", evaluated },
+        .{ "DOM.getDocument", "{\"depth\":-1}" },
+        .{ "DOMSnapshot.captureSnapshot", "{\"computedStyles\":[\"content\"]}" },
+        .{ "Accessibility.getFullAXTree", "{}" },
+        .{ "Page.getNavigationHistory", "{}" },
+        .{ "Page.reload", "{}" },
+        .{ "Runtime.evaluate", "{\"expression\":\"Object.keys(localStorage)[0] + history.state\"}" },
+    };
+    for (commands, 5000..) |command, id| {
+        const text = try std.fmt.allocPrint(allocator, "{{\"id\":{d},\"method\":\"{s}\",\"params\":{s},\"sessionId\":\"{s}\"}}", .{ id, command[0], command[1], tab.session });
+        defer allocator.free(text);
+        try client.sendText(text);
+    }
+    var answers: usize = 0;
+    var halves: usize = 0;
+    while (answers < commands.len) {
+        const text = (try client.receive()) orelse return error.ConnectionClosed;
+        defer allocator.free(text);
+        try testing.expect(std.unicode.utf8ValidateSlice(text));
+        if (std.ascii.indexOfIgnoreCase(text, "\\ud800") != null) halves += 1;
+        if (std.mem.indexOf(u8, text, "targetCrashed") != null) return error.PageEnded;
+        if (!std.mem.startsWith(u8, text, "{\"id\":50")) continue;
+        answers += 1;
+        if (std.mem.indexOf(u8, text, "\"error\":") != null or std.mem.indexOf(u8, text, "exceptionDetails") != null) {
+            std.debug.print("{s}\n", .{text[0..@min(text.len, 600)]});
+            return error.CommandFailed;
+        }
+    }
+    try testing.expect(halves > 6);
+    // What the browser holds of it says it too.
+    try client.sendText("{\"id\":6000,\"method\":\"Target.getTargets\"}");
+    while (true) {
+        const text = (try client.receive()) orelse return error.ConnectionClosed;
+        defer allocator.free(text);
+        try testing.expect(std.unicode.utf8ValidateSlice(text) and std.mem.indexOf(u8, text, "targetCrashed") == null);
+        if (!std.mem.startsWith(u8, text, "{\"id\":6000")) continue;
+        try testing.expect(std.ascii.indexOfIgnoreCase(text, "/page#") != null);
+        break;
+    }
+}
+
 test "pages in two processes have the browser's cookies and its network" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const allocator = testing.allocator;
