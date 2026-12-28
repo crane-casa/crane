@@ -20,6 +20,8 @@ pub const HoldServer = struct {
     holds: std.atomic.Value(u32) = .init(0),
     marks: std.atomic.Value(u32) = .init(0),
     released: std.atomic.Value(bool) = .init(false),
+    /// Answers whose last byte the system has.
+    answered: std.atomic.Value(u32) = .init(0),
     /// The parts of `/parts` the test has let go.
     parts: std.atomic.Value(u32) = .init(0),
     /// Whether what `/parts` answers may be stored: set before it is asked for.
@@ -117,6 +119,7 @@ pub const HoldServer = struct {
             }
             writer.interface.writeAll("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok") catch return;
             writer.interface.flush() catch return;
+            _ = self.answered.fetchAdd(1, .acq_rel);
         }
     }
 };

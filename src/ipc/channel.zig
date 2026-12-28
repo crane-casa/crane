@@ -182,6 +182,8 @@ pub const Channel = struct {
     /// Messages written and read, for counts.
     sent: std.atomic.Value(u64) = .init(0),
     heard: std.atomic.Value(u64) = .init(0),
+    /// How often the system was given some of them: each wakes the other end, if it sleeps.
+    writes: std.atomic.Value(u64) = .init(0),
 
     const Waiting = struct {
         /// OWNED.
@@ -344,6 +346,7 @@ pub const Channel = struct {
         _ = self.sent.fetchAdd(1, .monotonic);
         var written: usize = 0;
         if (self.queue.len == 0) {
+            _ = self.writes.fetchAdd(1, .monotonic);
             written = platform.pageChannelWrite(self.stream, .from(head), .from(payload), self.side == .page) catch {
                 unlock(&self.sending);
                 self.finish(.gone);
@@ -398,6 +401,7 @@ pub const Channel = struct {
                 futexIo().futexWaitTimeout(u32, &self.writer_wake.raw, woken, .none) catch {};
                 continue;
             };
+            _ = self.writes.fetchAdd(1, .monotonic);
             const taken = platform.pageChannelWrite(self.stream, .from(waiting.bytes), .empty, true) catch 0;
             if (taken != waiting.bytes.len) return self.finish(.gone);
             lock(&self.sending);
