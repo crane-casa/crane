@@ -629,6 +629,8 @@ const crashed_answers = std.StaticStringMap(CrashedAnswer).initComptime(.{
     // one is {} in Chrome too.
     .{ "Page.startScreencast", CrashedAnswer{ .failure = .{ .code = -32000, .message = "Screencast is not supported without a renderer" } } },
     .{ "Page.stopScreencast", CrashedAnswer.empty },
+    // Nothing of it loads. (Chrome 160 the same.)
+    .{ "Page.stopLoading", CrashedAnswer.empty },
     .{ "Page.screencastFrameAck", CrashedAnswer.empty },
     .{ "Security.enable", CrashedAnswer.empty },
     .{ "Security.disable", CrashedAnswer.empty },

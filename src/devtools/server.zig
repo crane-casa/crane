@@ -2364,6 +2364,17 @@ pub const Server = struct {
         if (session.kind == .page and startsNavigation(command.method)) {
             if (session.target) |t| if (t.pending == null) self.watchNavigate(t);
         }
+        // Page.stopLoading: answered here, whatever the page's thread stands in - a loop, a dialog, a
+        // breakpoint - as Chrome's browser process answers it (PageHandler::StopLoading; Chrome 160
+        // in all three). The page carries it out behind what the session has asked of it before:
+        // what the client asks next finds it stopped.
+        if (session.kind == .page and std.mem.eql(u8, command.method, protocol.Page.stopLoading.method)) {
+            if (session.target) |t| if (t.pending == null and session.page != null) {
+                browser_target.StopLoadingTask.post(t.context.side, t.tab);
+                const reply: dispatch.Reply(protocol.Page.stopLoading) = .{ .link = session.link.retain(), .id = command.id };
+                return reply.ok(.{});
+            };
+        }
         // A page session's message: to its Browser's thread - or, its tab
         // not made yet, kept until it is (`Target.pending`).
         const page = session.page orelse return dispatch.sendError(session.link, command.id, @backingInt(json_rpc.Code.server_error), "Target is closing", null);
