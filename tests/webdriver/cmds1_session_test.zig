@@ -308,3 +308,20 @@ test "a window that a click closes is gone for the command behind the click" {
         }
     }
 }
+
+test "an element that is waited for is found in the page that comes meanwhile, in the window and in a frame" {
+    for (Client.forms) |form| {
+        errdefer std.debug.print("{t}\n", .{form});
+        var client: Client = undefined;
+        try client.start(form, &pages);
+        defer client.stop();
+        try client.expect("null", .POST, "/timeouts", std.fmt.comptimePrint("{{\"implicit\":{d}}}", .{give_up.floor_ms}));
+        try client.go("/one");
+        // (The answer comes before the page goes: the next command starts in this one.)
+        _ = try client.run("setTimeout(() => location.href = '/two', 200)");
+        _ = try client.find("iframe");
+        try client.expect("null", .POST, "/frame", "{\"id\":0}");
+        _ = try client.run("setTimeout(() => location.href = '/closes', 200)");
+        _ = try client.find("#a");
+    }
+}
