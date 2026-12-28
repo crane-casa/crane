@@ -87,6 +87,9 @@ const StubHost = struct {
     pub fn postSessionMessageBesideDialogs(self: *StubHost, ctx: ?*anyopaque, run: RunFn, drop: DropFn) bool {
         return self.post(ctx, run, drop);
     }
+    pub fn postSessionMessageOfInput(self: *StubHost, ctx: ?*anyopaque, run: RunFn, drop: DropFn) bool {
+        return self.post(ctx, run, drop);
+    }
     pub fn postSessionMessageUrgent(self: *StubHost, ctx: ?*anyopaque, run: RunFn, drop: DropFn) bool {
         return self.post(ctx, run, drop);
     }
@@ -111,6 +114,11 @@ pub fn postSessionMessage(host: *BrowserHost, ctx: ?*anyopaque, run: RunFn, drop
 /// for it asks nothing of the page (BrowserHost's of the same name).
 pub fn postSessionMessageBesideDialogs(host: *BrowserHost, ctx: ?*anyopaque, run: RunFn, drop: DropFn) bool {
     return host.postSessionMessageBesideDialogs(ctx, run, drop);
+}
+
+/// `postSessionMessage` for a client's input, which a page's own scheduler does not hold up (BrowserHost's of the same name).
+pub fn postSessionMessageOfInput(host: *BrowserHost, ctx: ?*anyopaque, run: RunFn, drop: DropFn) bool {
+    return host.postSessionMessageOfInput(ctx, run, drop);
 }
 
 /// `postSessionMessage` for a message that starts a navigation, which

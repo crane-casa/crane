@@ -1026,6 +1026,13 @@ pub const MessageTask = struct {
         if (!host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop)) return error.BrowserGone;
     }
 
+    /// `post` for the client's input (host_bridge.postSessionMessageOfInput).
+    pub fn postInput(side: *BrowserSide, session: *PageSession, raw: []const u8) !void {
+        if (side.remote) |remote| return remote.message(session, .input, raw);
+        const task = try make(side, session, raw);
+        if (!host_bridge.postSessionMessageOfInput(side.host, task, run, drop)) return error.BrowserGone;
+    }
+
     /// `post` for a message that starts a navigation (Page.navigate,
     /// Page.reload, Page.navigateToHistoryEntry): its turn runs at the
     /// Browser loop's next task boundary, after the session's earlier

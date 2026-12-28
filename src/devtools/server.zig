@@ -3027,6 +3027,8 @@ pub const Server = struct {
             browser_side.MessageTask.postUrgent(target.context.side, page, raw)
         else if (goesBesideDialogs(&command))
             browser_side.MessageTask.postBesideDialogs(target.context.side, page, raw)
+        else if (held_commands.isInputOfADialog(command.method))
+            browser_side.MessageTask.postInput(target.context.side, page, raw)
         else
             browser_side.MessageTask.post(target.context.side, page, raw);
         posted catch pageIsGone(session, command.id);
