@@ -5,11 +5,14 @@
 //! - Guarded: a page that a program opens has one context made for it, its own.
 //! - Guarded: whoever asks for a script in the first document finds the window, the document, the timers and the objects that were there before.
 //! - Guarded: a tab whose first document nobody asked for anything goes without a leak, and so does one that was asked late.
+//! - Guarded: such a document is there for as long as something holds it, whatever became of its tab.
 
 const std = @import("std");
 const testing = std.testing;
 const engine = @import("engine");
 const Browser = @import("browser").Browser;
+const dom = @import("dom");
+const runtime = @import("runtime");
 
 fn contexts() !i64 {
     const counters = try engine.diagnosticCounters(testing.allocator);
@@ -22,9 +25,9 @@ test "a page that a program opens has one context made for it" {
     const browser = try Browser.init(testing.allocator, .{});
     defer browser.deinit();
     try testing.expectEqual(0, try contexts());
-    try browser.current_context.?.loadHTML("<!doctype html><p>text", .{ .base_url = "https://example.test/" });
+    try browser.current_context.?.loadHTML("<!doctype html><p>text<script>1</script>", .{ .base_url = "https://example.test/" });
     try testing.expectEqual(1, try contexts());
-    try browser.current_context.?.loadHTML("<!doctype html><p>text", .{ .base_url = "https://example.test/next" });
+    try browser.current_context.?.loadHTML("<!doctype html><p>text<script>1</script>", .{ .base_url = "https://example.test/next" });
     try testing.expectEqual(2, try contexts());
 }
 
@@ -86,4 +89,23 @@ test "a page after a first document that was asked for something is what it was"
     defer testing.allocator.free(said);
     try testing.expectEqualStrings("text at https://example.test/", said);
     try testing.expectEqual(2, try contexts());
+}
+
+test "a first document that something holds stays when its tab goes" {
+    const browser = try Browser.init(testing.allocator, .{});
+    defer browser.deinit();
+    const other = try browser.createTab(.{});
+    const document = browser.traversableState(other).?.document.?;
+    const instance: *runtime.Instance = @ptrCast(@alignCast(document));
+    const generation = runtime.SlabAllocator.generationOf(instance);
+    var held: dom.node_holds.CountedRef = .{};
+    held.take(instance, dom.instance_bridge.getNodeBase(instance));
+    try browser.closeTab(other, .{});
+    _ = try browser.runEventLoopUntilIdle(60_000);
+    try testing.expectEqual(generation, runtime.SlabAllocator.generationOf(instance));
+    try testing.expect(!runtime.instance_lifecycle.isCleanupStarted(instance));
+    held.release(instance);
+    _ = try browser.runEventLoopUntilIdle(60_000);
+    try testing.expect(runtime.SlabAllocator.generationOf(instance) != generation or runtime.instance_lifecycle.isCleanedUp(instance));
+    try testing.expectEqual(0, try contexts());
 }

@@ -4,6 +4,8 @@
 //! - Guarded: what an object kept for a script before the context is there after it, through collections, and what it let go of is the collector's.
 //! - Guarded: a realm that ends without a context frees what was kept for a script.
 //! - Guarded: a context that cannot be made for want of memory leaves the realm as it was, and the next one who asks gets it.
+//! - Guarded: a realm that waits and cannot be made for want of memory leaves nothing, its Window either.
+//! - Guarded: a hold of the agent's teardowns that begins before the realm has its context ends after it.
 
 const std = @import("std");
 const testing = std.testing;
@@ -181,4 +183,54 @@ test "a realm whose context cannot be made waits on" {
     }
     // Each allocation of the making failed once.
     try testing.expect(left > 0 and failed > 0);
+}
+
+test "a realm that waits and cannot be made for want of memory leaves nothing" {
+    const agent = try openAgent();
+    defer engine.destroyAgent(agent);
+    const Host = struct {
+        fn create(realm: runtime.Context, _: runtime.JSValue, host: ?*anyopaque) ?*runtime.Instance {
+            const made: *?*runtime.Instance = @ptrCast(@alignCast(host.?));
+            made.* = interfaces.Window.init(std.heap.c_allocator, realm) catch null;
+            return made.*;
+        }
+    };
+    var windows: usize = 0;
+    for (0..2000) |n| {
+        var failing: testing.FailingAllocator = .init(std.heap.c_allocator, .{ .fail_index = n });
+        var window: ?*runtime.Instance = null;
+        const realm = engine.createWindowRealm(&.{
+            .agent_cluster_cross_origin_isolated = true,
+            .agent = agent,
+            .allocator = failing.allocator(),
+            .from_snapshot = false,
+            .timer = null,
+            .create_global_object = Host.create,
+            .host = @ptrCast(&window),
+            .waits = true,
+        }) catch {
+            if (window) |made| {
+                windows += 1;
+                try testing.expect(runtime.instance_lifecycle.isCleanedUp(made));
+            }
+            try testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+            continue;
+        };
+        engine.destroyWindowRealm(realm, .global_detached);
+        break;
+    } else return error.NeverMade;
+    // Something failed behind the Window's making.
+    try testing.expect(windows > 0);
+}
+
+test "a hold of the agent's teardowns that begins before the context ends after it" {
+    const agent = try openAgent();
+    defer engine.destroyAgent(agent);
+    const page = try Page.open(agent, testing.allocator);
+    defer page.close();
+    engine.deferTeardowns(page.realm);
+    try testing.expect(page.realm.engineContext() != null);
+    engine.resumeTeardowns(page.realm);
+    try page.collect();
+    try page.expect("window === globalThis", "true");
 }
