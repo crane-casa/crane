@@ -373,7 +373,9 @@ tmp/nightly/, `latest` and `index.tsv`), and each runs by hand with `test` or
   browser with one of the shared fixtures. One that looks into its own Browser
   is skipped (`browserHost`), and `Fixture.inside` runs a function on plain data
   in the page's process. A test that needs one way names it (`own_processes`,
-  `way`): `zig build test-launch -Dspec=devtools -Dpage-processes -j2`.
+  `way`). Every plain run of tests/devtools has this one behind it, as
+  `tests-devtools-page-processes`; alone:
+  `zig build test-launch -Dspec=devtools -Dpage-processes -j2`.
 
 The variants combine (`-Dsanitize-thread -Dmany-browsers`: races between two
 instances). A variant's results go beside the suite's own:

@@ -3106,6 +3106,7 @@ fn addTestRootWith(
     if (runs_engine and holdsEngineTests(launch.engine, config_name orelse name, groups)) {
         if (addEngineLateRun(builder, launch, test_exe, name, groups)) |late| step.dependOn(&late.step);
     }
+    if (addPageProcessesRun(builder, launch, test_exe, name)) |both| step.dependOn(&both.step);
     return test_exe;
 }
 
@@ -3290,6 +3291,33 @@ fn addEngineLateRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Bui
     // that sets one variable, and a cached configuration would hand later
     // builds that stale environment.
     run.addArg("--child-env=CRANE_TEST_ENGINE_EARLY=0");
+    if (std.mem.eql(u8, launch.seed, "random")) run.has_side_effects = true;
+    return run;
+}
+
+/// The remote end's tests run once more, with a process for each page (the
+/// page-processes variant): `crane` has its pages in both ways, and a client
+/// sees no difference (GitHub #691). The same executable, so nothing more is
+/// compiled; only the plain run of the whole directory has it.
+fn addPageProcessesRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Build.Step.Compile, name: []const u8) ?*std.Build.Step.Run {
+    if (launch.page_processes or launch.sanitize_thread or launch.many_browsers or launch.held_loop != null or launch.filters.len != 0) return null;
+    if (!test_suites.isSuiteOf(name, "tests/devtools")) return null;
+    const config = suiteConfig(launch.engine, name);
+    const run = b.addRunArtifact(launch.launcher);
+    run.setName(b.fmt("test {s} (a process for each page)", .{name}));
+    run.stdio = .zig_test;
+    run.addArtifactArg(test_exe);
+    run.addArg(b.fmt("--name={s}-page-processes", .{name}));
+    run.addArg(b.fmt("--batch={d}", .{launch.batch orelse config.batch}));
+    if (config.jobs orelse launch.jobs) |jobs| run.addArg(b.fmt("--jobs={d}", .{jobs}));
+    run.addArg(b.fmt("--launch-seed={s}", .{launch.seed}));
+    run.addArg(b.fmt("--timeout={d}", .{launch.timeout}));
+    for (config.slow) |slow| run.addArg(b.fmt("--slow={s}", .{slow}));
+    run.addArg(b.fmt("--out=tmp/test-launch/{s}.page-processes.jsonl", .{name}));
+    run.addArg(b.fmt("--timings=tmp/test-launch/{s}.jsonl", .{name}));
+    run.addArg("--child-env=CRANE_TEST_PAGE_PROCESSES=1");
+    addSuiteRuntimeInputs(b, run, launch, name, &.{});
+    run.setCwd(b.path("."));
     if (std.mem.eql(u8, launch.seed, "random")) run.has_side_effects = true;
     return run;
 }
