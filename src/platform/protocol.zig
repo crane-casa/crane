@@ -1908,7 +1908,7 @@ pub const TextAt = extern struct {
     /// begins.
     upstream: bool = false,
     /// `.point`: in viewport coordinates. `.below` and `.above` ask for the place that is
-    /// nearest to its `x`.
+    /// nearest to its `x`, and where the lines go down or up to its `y`.
     point: Point = .{},
     /// `.below`, `.above`, `.line_start`, `.line_end`: in what this node holds; `.none`: in
     /// the document.
