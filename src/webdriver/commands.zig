@@ -241,9 +241,11 @@ fn handleStatus(allocator: Allocator) !CommandResult {
 
 /// POST /session
 fn handleNewSession(ctx: CommandContext) !CommandResult {
-    _ = protocol.NewSessionRequest.parse(ctx.allocator, ctx.body) catch {};
+    var arena_state: std.heap.ArenaAllocator = .init(ctx.allocator);
+    defer arena_state.deinit();
+    const accepts_insecure_certs = (try protocol.NewSessionRequest.parse(arena_state.allocator(), ctx.body)).acceptsInsecureCerts();
 
-    const session = ctx.sessions.createSession() catch |err| {
+    const session = ctx.sessions.createSessionWith(.{ .accept_insecure_certs = accepts_insecure_certs }) catch |err| {
         std.log.err("Failed to create session: {}", .{err});
         return errorResponse(ctx.allocator, .session_not_created, "Failed to create browser session");
     };
@@ -293,6 +295,7 @@ fn handleNewSession(ctx: CommandContext) !CommandResult {
     const info = .{
         .sessionId = session.id,
         .capabilities = Capabilities{
+            .base = .{ .acceptInsecureCerts = accepts_insecure_certs },
             .@"se:cdp" = cdp_url,
             .@"goog:chromeOptions" = if (debugger_address) |a| .{ .debuggerAddress = a } else null,
         },

@@ -84,6 +84,8 @@ pub const Session = struct {
     pub const Options = struct {
         /// The testing APIs (BrowserConfig.enable_test_utils, GitHub #601).
         enable_test_utils: bool = false,
+        /// The capability "acceptInsecureCerts" (7.1): a certificate that nobody trusts is no error.
+        accept_insecure_certs: bool = false,
         /// Every window has a process of its own, started as this says. Null: all of them are
         /// threads of this process.
         page_processes: ?devtools.remote_renderer.Program = null,
@@ -156,6 +158,7 @@ pub const Session = struct {
         const config: browser_mod.BrowserConfig = .{
             .snapshot_path = "", // Disable snapshot for faster startup in tests
             .enable_test_utils = options.enable_test_utils,
+            .accept_insecure_certs = options.accept_insecure_certs,
             // The webdriver-active flag (8.1 step 14), from the first page on.
             .enable_automation = true,
         };
@@ -886,7 +889,16 @@ pub const SessionManager = struct {
     }
 
     pub fn createSession(self: *SessionManager) !*Session {
-        const session = try Session.init(self.allocator, .{ .enable_test_utils = self.enable_test_utils, .page_processes = self.page_processes });
+        return self.createSessionWith(.{});
+    }
+
+    /// `wanted`: what a client asks for.
+    pub fn createSessionWith(self: *SessionManager, wanted: struct { accept_insecure_certs: bool = false }) !*Session {
+        const session = try Session.init(self.allocator, .{
+            .enable_test_utils = self.enable_test_utils,
+            .accept_insecure_certs = wanted.accept_insecure_certs,
+            .page_processes = self.page_processes,
+        });
         errdefer session.deinit();
 
         try self.sessions.put(session.id, session);
