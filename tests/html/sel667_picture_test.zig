@@ -146,7 +146,7 @@ fn broughtFonts() !void {
     // With no font, with one that is none, and with its own.
     for (&seen, [_][]const u8{ "", "AAAA", encoder.encode(text, bytes) }) |*out, font| {
         const write = try std.fmt.allocPrint(allocator,
-            \\document.documentElement.innerHTML = '<head></head><body style="margin: 0"></body>'; const drawing = new Image; document.body.append(drawing);
+            \\document.documentElement.innerHTML = '<head></head><body style="margin: 0"></body>'; globalThis.drawing = new Image; document.body.append(drawing);
             \\drawing.src = 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><style>@font-face {{ font-family: own; src: url(nowhere.woff), url(data:font/ttf;base64,{s}) }}</style><text y="60" font-size="40" font-family="own, monospace">three</text></svg>`);
         , .{font});
         defer allocator.free(write);
