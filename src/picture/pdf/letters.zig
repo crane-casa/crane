@@ -93,6 +93,8 @@ const Font = struct {
     /// What the document's numbers are: an outline and a text.
     letters: std.ArrayList(Letter) = .empty,
     numbers: std.HashMapUnmanaged(Letter, u16, Letter.Context, std.hash_map.default_max_load_percentage) = .empty,
+    /// The number of a space that is only in the text (`spaceNumber`).
+    space: ?u16 = null,
     /// The outlines, each once, and which one a letter of the source has.
     shapes: std.ArrayList(truetype.Letter) = .empty,
     places: std.AutoHashMapUnmanaged(u16, u16) = .empty,
@@ -158,6 +160,19 @@ const Font = struct {
             entry.value_ptr.* = @intCast(self.shapes.items.len - 1);
         }
         return entry.value_ptr.*;
+    }
+
+    /// A letter without an outline, as wide as the font's space: a list has none for what nobody sees, and not every reader takes the distance between two letters for one.
+    fn spaceNumber(self: *Font) Allocator.Error!u16 {
+        if (self.space) |number| return number;
+        if (self.letters.items.len == 0xFFFF) return 0;
+        const units: f32 = @floatFromInt(self.units);
+        const glyph = self.source.?.glyphOf(' ');
+        try self.shapes.append(self.arena, .{ .outline = .{}, .advance = if (glyph != 0) self.source.?.advanceOf(glyph) * units else units / 4 });
+        const number: u16 = @intCast(self.letters.items.len);
+        try self.letters.append(self.arena, .{ .shape = @intCast(self.shapes.items.len - 1), .says = " " });
+        self.space = number;
+        return number;
     }
 
     fn numberOf(self: *Font, glyph: u16, says: []const u8) Allocator.Error!u16 {
@@ -369,13 +384,21 @@ pub fn draw(self: *Player, run: *const dl.GlyphRun) Error!void {
     var line: Line = .{ .out = &out, .font = font, .run = run, .matrix = m, .grid = doc.grid() };
     // A text that is read from right to left is written from left to right, as most readers take it to be (PDFium, pypdf), and says so (14.8.2.5.3, "reverse-order show strings").
     if (goes_left) try out.add("/ReversedChars BMC\n");
+    const first_said = said.starts[0];
+    // (What is before the first letter in the text is to the right of it where that goes to the left, and the run's last one there.)
+    if (!goes_left) try line.spacesBefore(spacesIn(text[0..first_said]), places[0]);
     var i: usize = 0;
     while (i < ids.len) {
         const start = starts[i];
         // Letters that are one character together.
         var end = i + 1;
         while (end < ids.len and starts[end] == start) end += 1;
-        const own = said.at(text, start);
+        const all = said.at(text, start);
+        const only = spacesIn(all);
+        // (A font may have a letter for a space, which is its own.)
+        const own = if (only == all.len) all else all[0 .. all.len - only];
+        const behind = all.len - own.len;
+        if (goes_left) try line.spacesBefore(behind, places[i]);
         const is_one = end == i + 1 or own.len == 0;
         if (!is_one) try line.begin(own);
         for (ids[i..end], places[i..end]) |id, place| {
@@ -384,8 +407,10 @@ pub fn draw(self: *Player, run: *const dl.GlyphRun) Error!void {
             if (try font.seenOf(run, id, place)) |rect| is.takeBox(.around(m, rect));
         }
         if (!is_one) try line.end();
+        if (!goes_left) try line.spaces(behind);
         i = end;
     }
+    if (goes_left) try line.spaces(spacesIn(text[0..first_said]));
     try line.close();
     if (goes_left) try out.add("EMC\n");
 
@@ -438,10 +463,17 @@ fn writeRun(content: *Content, ref: Ref, run: *const dl.GlyphRun, letters: []con
     try content.text.add(letters);
 }
 
+/// How many spaces `text` ends with, behind what else is in it.
+fn spacesIn(text: []const u8) usize {
+    var count: usize = 0;
+    while (count < text.len and text[text.len - 1 - count] == ' ') count += 1;
+    return count;
+}
+
 /// Letters in the order of a run, as lines of those that stand beside one another.
 const Line = struct {
     out: *Text,
-    font: *const Font,
+    font: *Font,
     run: *const dl.GlyphRun,
     matrix: Matrix,
     grid: shapes.Grid,
@@ -480,6 +512,21 @@ const Line = struct {
         self.has_text = true;
         try out.print("{X:0>4}", .{number});
         self.x += self.font.advanceOf(number) * size / 1000;
+    }
+
+    /// So many behind the letter that was put last.
+    fn spaces(self: *Line, count: usize) Allocator.Error!void {
+        if (count == 0 or std.math.isNan(self.y)) return;
+        const number = try self.font.spaceNumber();
+        for (0..count) |_| try self.put(number, .{ .x = @floatCast(self.x), .y = @floatCast(self.y) });
+    }
+
+    /// So many before the letter that stands at `place`.
+    fn spacesBefore(self: *Line, count: usize, place: dl.Point) Allocator.Error!void {
+        if (count == 0) return;
+        const number = try self.font.spaceNumber();
+        const wide = self.font.advanceOf(number) * self.run.size / 1000;
+        for (0..count) |n| try self.put(number, .{ .x = @floatCast(place.x - wide * @as(f64, @floatFromInt(count - n))), .y = place.y });
     }
 
     /// What comes until `end` is `says`, as one.

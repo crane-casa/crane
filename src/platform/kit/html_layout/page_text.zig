@@ -1121,6 +1121,9 @@ pub const Drawn = struct {
     has_hyphen: bool = false,
     /// Its font has something to see for U+0020 (text_writer.zig).
     shows_spaces: bool = false,
+    /// How many spaces were passed on the line since its last letter, and how many there were at the end of the line before.
+    spaces: u16 = 0,
+    last_spaces: u16 = 0,
 
     pub const Letter = struct {
         character: u21,
@@ -1130,6 +1133,8 @@ pub const Drawn = struct {
         /// It, in bytes.
         shown: []const u8,
         begins_line: bool,
+        /// How many spaces stand before it on its line, which nobody draws.
+        spaces: u16 = 0,
     };
 
     pub fn of(asked: Asked, index: Index) Allocator.Error!Drawn {
@@ -1166,10 +1171,14 @@ pub const Drawn = struct {
                 const width = font.width(own);
                 const x = self.x;
                 self.x += width;
-                if (isSpace(own[0]) and !(self.shows_spaces and own[0] == ' ') or text_metrics.isZeroWidth(character) and !isMark(character)) continue;
-                defer self.begins_line = false;
+                if (isSpace(own[0]) and !(self.shows_spaces and own[0] == ' ')) {
+                    self.spaces +|= 1;
+                    continue;
+                }
+                if (text_metrics.isZeroWidth(character) and !isMark(character)) continue;
+                defer self.begins_line, self.spaces = .{ false, 0 };
                 // (Where a line runs to the left, a letter begins at what is its end.)
-                return .{ .character = if (isTurned(line)) mirrored(character) else character, .x = if (isTurned(line)) turned(line, x + width) else x, .y = line.top + line.baseline, .shown = own, .begins_line = self.begins_line };
+                return .{ .character = if (isTurned(line)) mirrored(character) else character, .x = if (isTurned(line)) turned(line, x + width) else x, .y = line.top + line.baseline, .shown = own, .begins_line = self.begins_line, .spaces = self.spaces };
             }
             if (self.letters == null) {
                 self.letters = lettersOf(line, self.style, self.text);
@@ -1186,6 +1195,7 @@ pub const Drawn = struct {
                 self.has_hyphen = false;
                 self.letters = null;
                 self.line += 1;
+                self.last_spaces, self.spaces = .{ self.spaces, 0 };
                 continue;
             };
             self.shown = self.text.shownFor(before, self.letters.?.at - before);

@@ -272,6 +272,36 @@ test "a text that goes to the left is written from its left end, and says so" {
     }
 }
 
+test "the spaces of a text are in it, which a list has no letters for" {
+    const allocator = testing.allocator;
+    // (The font of the test has no space: a quarter of an em stands for one, 5 of 20 px here.)
+    const Case = struct { text: []const u8, starts: []const u32, lines: []const u8 };
+    for ([_]Case{
+        // Two letters 20 apart with a space between them, and one behind them.
+        .{ .text = "a b ", .starts = &.{ 0, 2 }, .lines = "<00010002" },
+        .{ .text = "  a", .starts = &.{2}, .lines = "<000100010002>" },
+    }) |case| {
+        var b: dl.Builder = .init(allocator);
+        defer b.deinit();
+        try run(&b, try b.font(.{ .data = glyphs.sample }, &.{}), case.text, 30, 30, case.starts);
+        var owned = try b.finish(.{ .x = 200, .y = 100 });
+        defer owned.deinit();
+        const bytes = try written(allocator, &.{owned.list}, .{});
+        defer allocator.free(bytes);
+        var read: Read = try .of(allocator, bytes);
+        defer read.deinit();
+        var is_said = false;
+        for (read.objects) |*object| if (object.stream) |stream| {
+            if (std.mem.find(u8, stream, "begincmap") != null) is_said = std.mem.count(u8, stream, "><0020>") == 1;
+            if (std.mem.find(u8, stream, "]TJ") != null) testing.expect(std.mem.find(u8, stream, case.lines) != null) catch |err| {
+                std.debug.print("{s}\n", .{stream});
+                return err;
+            };
+        };
+        try testing.expect(is_said);
+    }
+}
+
 test "a font that is damaged, or none, leaves a document without its letters" {
     const allocator = testing.allocator;
     for ([_][]const u8{ "no font", glyphs.sample[0 .. glyphs.sample.len / 2] }) |data| {
