@@ -291,6 +291,10 @@ test "a character that no built-in font has is as wide as in the machine's font,
             out.* = .{ .advance = if (request.weight == 700) 0.75 else if (request.has_serifs) 0.625 else 0.5 };
             return true;
         }
+
+        fn none(_: []const u8, _: *const platform.FallbackRequest, _: *platform.FallbackFont) bool {
+            return false;
+        }
     };
     const width = struct {
         fn of(style: *const platform.LayoutStyle, text: []const u8) f64 {
@@ -300,12 +304,14 @@ test "a character that no built-in font has is as wide as in the machine's font,
     var style: platform.LayoutStyle = .{ .font_size = 16, .font_generic = .sans_serif };
     // Ko kai, and a letter of Devanagari's.
     const thai = "\u{E01}";
+    // (The machine that runs this may have one.)
+    machine.of_test = .{ .find = Own.none };
+    defer machine.of_test = null;
     const before = width(&style, thai);
     const other = width(&style, "\u{915}");
     try testing.expect(before != 8);
     forget();
     machine.of_test = .{ .find = Own.font };
-    defer machine.of_test = null;
     try testing.expectEqual(8, width(&style, thai));
     try testing.expectEqual(other, width(&style, "\u{915}"));
     const asked = Own.asked.load(.monotonic);
@@ -322,7 +328,7 @@ test "a character that no built-in font has is as wide as in the machine's font,
     style.font_weight = 700;
     try testing.expectEqual(12, width(&style, thai));
     forget();
-    machine.of_test = null;
+    machine.of_test = .{ .find = Own.none };
     style = .{ .font_size = 16, .font_generic = .sans_serif };
     try testing.expectEqual(before, width(&style, thai));
 }
