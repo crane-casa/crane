@@ -281,3 +281,12 @@ fn spaces() !void {
 test "two spaces with a letter of no width between them are both there" {
     try helpers.onFreshThread(spaces);
 }
+
+fn tracks() !void {
+    // (Chrome 160, Firefox 162 and Safari 27.3 pass css/css-grid/subgrid/repeat-auto-fill-006.html, which has the second.)
+    try answers("turnedTracks()", "100px 20px / 30px 60px | 10px / subgrid [a] [x] [x] [x] [b]");
+}
+
+test "a grid whose lines go down answers for its tracks, and a subgrid whose lines do for its lines" {
+    try helpers.onFreshThread(tracks);
+}

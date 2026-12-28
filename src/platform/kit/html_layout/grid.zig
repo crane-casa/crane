@@ -327,7 +327,8 @@ pub const Kept = struct {
 /// Protocol 6.9 gridTracks: the tracks of box `index` on that axis, if it is a grid
 /// container that was laid out.
 pub fn tracksOf(tree: *const Tree, index: Index, axis: platform.GridAxis, allocator: Allocator) Allocator.Error!?platform.GridTracks {
-    const kept = tree.grid_lines.getPtr(index) orelse return null;
+    // (Of one whose lines go down they are those of the box in it that has them.)
+    const kept = tree.grid_lines.getPtr(tree.insideOf(index)) orelse return null;
     const side = &kept.sides[@intFromBool((kept.sides[0].axis == .columns) != (axis == .columns))];
     const sizes = try allocator.alloc(f64, side.tracks.len);
     for (sizes, side.tracks) |*size, edges| size.* = @abs(edges[1] - edges[0]);

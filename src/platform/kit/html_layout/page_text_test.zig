@@ -353,7 +353,7 @@ test "the space that a text begins with is there behind an image whose margin ta
     for ([_]f64{ 30, 40, 50, 60 }, 0..) |x, letter| try testing.expectEqual(x, (try of(&f, behind, letter)).caret.x);
 }
 
-test "the space that a text begins with is there behind an image that stands above all of its letters, by a margin below it or at the top of a high line" {
+test "the space that a text begins with is there behind an image that stands above all of its letters, by a margin below it or at the top of a high line (GitHub #2094)" {
     var f = try open();
     defer f.deinit();
     const style = blockOf(300);
