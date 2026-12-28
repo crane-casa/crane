@@ -93,7 +93,9 @@ pub const WaitingRealm = struct {
     pub fn end(self: *WaitingRealm) void {
         const lifecycle = runtime.instance_lifecycle;
         while (self.edges.pop()) |edge| {
-            if (!edge.hasChild()) continue;
+            // A node goes when nothing holds it (dom.refcount), and its Window has let go
+            // of the document.
+            if (!edge.hasChild() or edge.child.vtable.counted != null) continue;
             if (!lifecycle.isCleanupStarted(edge.child)) {
                 runtime.gc.onObjectFreed(edge.child);
             } else if (lifecycle.isCleanedUp(edge.child)) {
@@ -145,16 +147,16 @@ pub fn create(isolate: *ffi.Isolate, realms: *protocol_realms.WindowRealms, opti
     const window = options.create_global_object(realm, .undefined, options.host) orelse return error.OperationFailed;
     made_window = window;
     made_window_generation = runtime.SlabAllocator.generationOf(window);
-    // The realm answers for its Window from here (isRealmWindow), and its end finds it.
+    const entry = context_manager.entryOf(realm);
+    // Its end finds the Window from here, and the realm answers for it (isRealmWindow).
+    entry.window_instance = window;
     const record = runtime.Realm.init(options.allocator, .{
         .agent = @ptrCast(isolate),
         .context_type = .window,
         .global_object = @ptrCast(window),
     }) catch return error.OutOfMemory;
     realm.setRealm(record);
-    const entry = context_manager.entryOf(realm);
     entry.realm = record;
-    entry.window_instance = window;
 
     // A frame's window has the window operations of its parent's, and a popup's those of
     // its creator's (page_realm.defineOnFrame).
