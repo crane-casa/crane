@@ -1104,6 +1104,7 @@ pub const Server = struct {
         side.worker_door = door.retain();
         context.* = .{ .id = id, .host = host, .side = side, .owned = owned, .door = door, .primary = first };
         try self.contexts.append(self.allocator, context);
+        self.updateDiscovered();
         // The sessions already waiting for new workers hold this Browser's.
         self.updateWorkerHolds();
         switch (install) {
@@ -2029,6 +2030,14 @@ pub const Server = struct {
         self.allocator.destroy(target);
     }
 
+    /// Whether some session hears of the targets may be another than each context's side has it.
+    pub fn updateDiscovered(self: *Server) void {
+        const discovered = for (self.sessions.items) |s| {
+            if (s.discover != null) break true;
+        } else false;
+        for (self.contexts.items) |c| c.side.is_discovered.store(discovered, .release);
+    }
+
     /// A target's URL or title changed: targetInfoChanged to the
     /// discoverers (TargetHandler::DevToolsAgentHostChanged).
     fn targetChanged(self: *Server, target: *targets.Target) void {
@@ -2262,6 +2271,7 @@ pub const Server = struct {
         if (session.target) |t| {
             if (session.waiting) self.doneWaiting(t, session.id);
         }
+        if (session.discover != null) self.updateDiscovered();
         const waited_for_workers = session.auto_attach.enabled and session.auto_attach.wait_for_debugger;
         self.releaseSession(session);
         // Ended by its own command: freed once that command is answered
@@ -3793,6 +3803,7 @@ pub const Server = struct {
         const old_host = context.host;
         const old_owned = context.owned;
         context.side = side;
+        self.updateDiscovered();
         context.host = host;
         context.owned = true;
         context.crashed = false;

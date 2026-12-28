@@ -333,6 +333,7 @@ pub const TargetDomain = struct {
         const server = serverOf(session);
         if (session.discover) |*f| f.deinit(server.allocator);
         session.discover = null;
+        defer server.updateDiscovered();
         if (!params.discover) return .{};
         session.discover = try targets.Filter.fromParams(server.allocator, params.filter);
         if (session.discover.?.matches(.browser)) session.emit(T.targetCreated, .{ .targetInfo = server.browserInfo() });

@@ -333,6 +333,8 @@ pub const BrowserSide = struct {
     /// (Target.setAutoAttach {waitForDebuggerOnStart}); the devtools thread
     /// writes it, the Browser thread reads it when a page opens a tab.
     wait_for_debugger: std.atomic.Value(bool) = .init(false),
+    /// Whether some client hears of the targets as they change (Target.setDiscoverTargets). The devtools thread sets it.
+    is_discovered: std.atomic.Value(bool) = .init(false),
     /// Browser thread only: the fetch observer's state (fetch_observer.zig).
     fetch_state: fetch_observer.State = .{},
     /// Browser thread only: each tab's kept Log entries (domains/log.zig).
@@ -630,9 +632,11 @@ pub const BrowserSide = struct {
         switch (milestone.event) {
             // A tab that a page opened has no URL for a client before its first
             // page, as in Chrome.
-            .committed => |c| if (c.kind != .initialization or self.popup(milestone.navigable_id) == null) self.postNavigated(milestone.navigable_id, c.url, .committed, held) else letGo(self.allocator, held),
-            .stayed => |c| self.postNavigated(milestone.navigable_id, c.url, .stayed, &.{}),
-            .same_document => |c| if (if (self.popup(milestone.navigable_id)) |bc| !frames.isNew(bc) else true) self.postNavigated(milestone.navigable_id, c.url, .same_document, &.{}),
+            // What the page says behind this, its load event among it, waits until the clients have heard of the target's new address
+            // (GitHub #1757).
+            .committed => |c| if (c.kind != .initialization or self.popup(milestone.navigable_id) == null) self.postNavigated(milestone.navigable_id, c.url, .committed, self.holdForTarget(milestone.navigable_id, held)) else letGo(self.allocator, held),
+            .stayed => |c| self.postNavigated(milestone.navigable_id, c.url, .stayed, self.holdForTarget(milestone.navigable_id, &.{})),
+            .same_document => |c| if (if (self.popup(milestone.navigable_id)) |bc| !frames.isNew(bc) else true) self.postNavigated(milestone.navigable_id, c.url, .same_document, self.holdForTarget(milestone.navigable_id, &.{})),
             .navigable_destroyed => |gone| contexts.onServedEnd(self, milestone.navigable_id, gone.with),
             .unloading => {
                 for (self.sessions.items) |session| {
@@ -675,7 +679,25 @@ pub const BrowserSide = struct {
         };
     }
 
-    /// `held` (`holdForWorkers`), taken.
+    /// The links of all page halves of tab `navigable`, held, and `held`, taken, where a client hears of its target. OWNED (`letGo`).
+    fn holdForTarget(self: *BrowserSide, navigable: u64, held: []*SessionLink) []*SessionLink {
+        if (!self.is_discovered.load(.acquire)) return held;
+        var on_it: usize = 0;
+        for (self.sessions.items) |session| on_it += @intFromBool(session.tab == navigable);
+        if (on_it == 0) return held;
+        const all = self.allocator.alloc(*SessionLink, held.len + on_it) catch return held;
+        @memcpy(all[0..held.len], held);
+        self.allocator.free(held);
+        var at = held.len;
+        for (self.sessions.items) |session| if (session.tab == navigable) {
+            all[at] = session.link.retain();
+            session.link.hold();
+            at += 1;
+        };
+        return all;
+    }
+
+    /// `held` (`holdForWorkers`, `holdForTarget`), taken.
     pub fn letGo(allocator: Allocator, held: []*SessionLink) void {
         for (held) |link| {
             link.letGo();
