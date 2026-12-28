@@ -65,12 +65,16 @@ pub const Writer = struct {
         return self.writePlaced(text.lines, placed, font, style, look);
     }
 
-    /// A text with parts in another look: each has its letters, on what the painter has put there before (paint.zig `highlighted`).
+    /// A text with parts in another look: each has its letters, on what the painter has put there before (paint.zig `highlighted`). The text's own lines go on under all of it, and through it over all, and
+    /// those of a part lie on them (CSS Pseudo-Elements 4 3.6; Chrome 160, Firefox 162 and Safari 27.3).
     noinline fn writeParts(self: *Writer, text: *const page_text.Drawn, placed: []const Placed, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
         const parts = look.parts.?[0..look.part_count];
         var own: std.ArrayList(Placed) = .empty;
-        var others: std.ArrayList(Placed) = .empty;
-        for (0..parts.len + 1) |i| {
+        const is_turned = style.direction == .rtl;
+        try self.linesOf(look, text.lines, placed, font, is_turned, false);
+        for (0..parts.len + 1) |n| {
+            // (First what is in no part.)
+            const i = if (n == 0) parts.len else n - 1;
             own.clearRetainingCapacity();
             var at: usize = 0;
             for (placed) |*letter| {
@@ -83,8 +87,8 @@ pub const Writer = struct {
                 if (part == i) try own.append(self.scratch, letter.*);
             }
             if (i == parts.len) {
-                others = own;
-                break;
+                try self.lettersOf(try self.scratch.dupe(Placed, own.items), font, style, look);
+                continue;
             }
             // (The lines of the part are where its background is.)
             const rows = try self.scratch.dupe(TextLine, text.lines);
@@ -97,13 +101,19 @@ pub const Writer = struct {
             const letters = try self.scratch.dupe(Placed, own.items);
             try self.writePlaced(rows, letters, font, style, &parts[i].look);
         }
-        // The text's own lines go on under all of it.
-        try self.writePlaced(text.lines, others.items, font, style, look);
+        try self.linesOf(look, text.lines, placed, font, is_turned, true);
     }
 
     fn writePlaced(self: *Writer, rows: []const TextLine, placed: []const Placed, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
         const is_turned = style.direction == .rtl;
         try self.linesOf(look, rows, placed, font, is_turned, false);
+        try self.lettersOf(placed, font, style, look);
+        // CSS Text Decoration 3 2.1: "line-through ... drawn over text", and the others below it.
+        try self.linesOf(look, rows, placed, font, is_turned, true);
+    }
+
+    /// The letters alone, with their shadows and the marks at them.
+    fn lettersOf(self: *Writer, placed: []const Placed, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
         if (look.shadows) |shadows| {
             var i = look.shadow_count;
             while (i != 0) {
@@ -121,8 +131,6 @@ pub const Writer = struct {
         }
         if (look.color.alpha != 0 or look.stroke > 0) try self.drawLetters(placed, &inkOf(look), .{});
         if (look.emphasis != 0 and look.emphasis_color.alpha != 0) try self.emphasize(placed, font, style, look);
-        // CSS Text Decoration 3 2.1: "line-through ... drawn over text", and the others below it.
-        try self.linesOf(look, rows, placed, font, is_turned, true);
     }
 
     /// CSS Text Decoration 4 3: a mark over each letter, or under it, in the middle and outside of what the font takes of the line: half as large as the letter is. (The line has room for them: inline.zig `metricsOf`.)
