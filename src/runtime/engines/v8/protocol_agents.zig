@@ -1211,6 +1211,7 @@ const TestHooks = struct {
             @export(&holdScriptStreams, .{ .name = "crane_test_hold_script_streams" });
             @export(&holdScriptStreamEnds, .{ .name = "crane_test_hold_script_stream_ends" });
             @export(&liveScriptStreams, .{ .name = "crane_test_live_script_streams" });
+            @export(&scriptStreamSlots, .{ .name = "crane_test_script_stream_slots" });
         }
     }
 
@@ -1231,6 +1232,11 @@ const TestHooks = struct {
     fn liveScriptStreams(agent: *anyopaque) callconv(.c) usize {
         const record = recordOf(@ptrCast(@alignCast(agent))) orelse return 0;
         return record.script_streams.count;
+    }
+
+    /// How many texts that are all there the process's threads parse at a time.
+    fn scriptStreamSlots() callconv(.c) usize {
+        return @intCast(ffi.v8_ScriptStream_SlotsOfWhole());
     }
 
     fn dropNothing(_: ?*anyopaque) callconv(.c) void {}

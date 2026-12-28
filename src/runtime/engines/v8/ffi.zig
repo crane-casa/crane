@@ -6161,7 +6161,7 @@ pub const ScriptStream = opaque {};
 /// A streaming parse in `isolate` (entered); `bounded`: the copies of its text
 /// count under the process's bound, and it is refused what would pass it.
 /// `module`: it is parsed as a module's.
-/// `status`: 1 made; -1 busy (the process's four slots are held); -2 out of memory.
+/// `status`: 1 made; -1 busy (the process's slots are held: four, or as many as V8 has worker threads for a `bounded` one); -2 out of memory.
 pub extern fn v8_ScriptStream_New(isolate: *Isolate, bounded: bool, module: bool, status: *c_int) ?*ScriptStream;
 /// The parse, start to stop, on its own thread - never the agent's.
 pub extern fn v8_ScriptStream_Run(stream: *ScriptStream) void;
@@ -6183,6 +6183,7 @@ pub extern fn v8_ScriptStream_Delete(stream: *ScriptStream) void;
 pub extern fn v8_ScriptStream_BytesHeld() usize;
 /// The process's slots held (tests).
 pub extern fn v8_ScriptStream_SlotsInUse() c_int;
+pub extern fn v8_ScriptStream_SlotsOfWhole() c_int;
 // ---- end lane: orb1 ----
 
 // ---- lane: wasmweb1 (WebAssembly Web API 2: compileStreaming, instantiateStreaming) ----

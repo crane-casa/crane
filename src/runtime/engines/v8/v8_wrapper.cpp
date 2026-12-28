@@ -231,7 +231,7 @@ struct PlatformStart {
     /// its process runs with.
     int64_t flag_writes = 0;
     /// How many streaming parses (engine.scriptStream*, lane orb1) hold one
-    /// of the process's kScriptStreamSlots: claimed by v8_ScriptStream_New,
+    /// of the process's slots (scriptStreamSlots): claimed by v8_ScriptStream_New,
     /// given back by the parse's own thread when the parse has stopped
     /// (v8_ScriptStream_Run) - so at most that many parses run ([ruling
     /// orb1-18]), beside threads that have only their end left.
@@ -34510,8 +34510,15 @@ class CraneScriptSourceStream final : public ScriptCompiler::ExternalSourceStrea
     CraneScriptStream* owner_;
 };
 
-/// At most this many streaming parses in the process ([ruling orb1-18]).
+/// At most this many streaming parses in the process ([ruling orb1-18]) for those who ask while a body arrives, which may never end.
 static constexpr int kScriptStreamSlots = 4;
+/// And for a text that is all there, a page's script: as many as V8 has threads for work of its own, one fewer than the machine's processors and 16 at most.
+/// A page's modules come together, 26 large ones on github.com's, and with four slots the page's thread parsed two thirds of their text itself (GitHub #0000).
+/// Blink runs each on a thread of its pool, whose size is V8's too (bindings/core/v8/script_streamer.cc); Gecko on its pool of helpers, one for each
+/// processor (js/src/vm/HelperThreads.cpp); WebKit parses on the page's thread.
+static int scriptStreamSlots(bool whole) {
+    return whole ? std::max(kScriptStreamSlots, g_platform.platform->NumberOfWorkerThreads()) : kScriptStreamSlots;
+}
 /// The most text that the process's parses hold copies of together, but for a stream whose owner has no other way (Fetch's check): V8 owns what it is
 /// handed and keeps it until the parse stops, and whoever runs the script needs the text after that, so a parse takes its text twice while it runs.
 static constexpr size_t kScriptStreamBytes = 16 * 1024 * 1024;
@@ -34579,12 +34586,12 @@ extern "C" {
 
 /// A streaming parse of a classic Script, or of a Module (`module`), in
 /// `isolate` (entered), its task made and not yet run; `bounded`: under kScriptStreamBytes with the others.
-/// `*status`: 1 made; -1 busy (kScriptStreamSlots
-/// parses hold the process's slots); -2 out of memory.
+/// `*status`: 1 made; -1 busy (the process's slots are held, scriptStreamSlots); -2 out of memory.
 CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, bool bounded, bool module, int* status) {
+    const int slots = kScriptStreamSlots;
     int used = g_platform.script_streams.load(std::memory_order_relaxed);
     do {
-        if (used >= kScriptStreamSlots) {
+        if (used >= slots) {
             *status = -1;
             return nullptr;
         }
@@ -34735,6 +34742,11 @@ size_t v8_ScriptStream_BytesHeld() {
 /// How many of the process's slots streaming parses hold (tests).
 int v8_ScriptStream_SlotsInUse() {
     return g_platform.script_streams.load(std::memory_order_acquire);
+}
+
+/// How many there are for a text that is all there (tests).
+int v8_ScriptStream_SlotsOfWhole() {
+    return scriptStreamSlots(true);
 }
 
 } // extern "C"
