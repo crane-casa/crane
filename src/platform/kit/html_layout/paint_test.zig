@@ -153,6 +153,7 @@ test "what an inline box has behind a block in it is over what is in the block" 
     defer p.deinit();
     const tree = &p.tree;
     _, const body = try test_tree.page(tree);
+    _ = try tree.text(body, " before ");
     const span = try tree.element(body, "span", test_tree.inlineBox());
     _ = try tree.text(span, "A");
     const block = try tree.element(span, "div", test_tree.block());
@@ -160,8 +161,10 @@ test "what an inline box has behind a block in it is over what is in the block" 
     _ = try tree.text(inner, "B");
     const later = try tree.element(span, "span", test_tree.inlineBox());
     _ = try tree.text(later, "C");
-    // (The box of the block is under all that is on lines, E.2 step 4.)
-    try p.expectOrder(&.{ block, span, inner, span, later });
+    const after = try tree.element(body, "div", test_tree.block());
+    _ = try tree.text(after, "D");
+    // (The boxes of the blocks are under all that is on lines, E.2 step 4.)
+    try p.expectOrder(&.{ block, after, span, inner, span, later });
 }
 
 test "a document that is a drawing is painted" {

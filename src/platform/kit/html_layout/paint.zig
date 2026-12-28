@@ -61,6 +61,7 @@ pub const Painter = struct {
     /// The inline boxes with blocks in them, and up to which of these each is painted: what comes behind a block is over what is in that, as the box around it would be if it were parted there
     /// (CSS 2 9.2.1.1, E.2). `layer`: what they are in.
     parted: std.ArrayList(Parted) = .empty,
+    last_within: std.AutoHashMapUnmanaged(Index, usize) = .empty,
     /// Writes the letters, on the same list.
     text: text_writer.Writer,
     cuts: page_text.Cuts,
@@ -105,15 +106,16 @@ pub const Painter = struct {
         const root = self.tree.root;
         _ = try self.ask(root, .canvas, self.canvas, .{ .whole = try self.placeOf(root) });
         const last = try self.lastCells(order);
+        try self.lastWithin(order);
         for (order, 0..) |index, at| {
-            if (self.parted.items.len != 0) try self.partsBefore(index);
+            if (self.parted.items.len != 0) try self.partsBefore(index, at);
             try self.replacedBefore(index);
             try self.outlinesBefore(index);
             try self.one(index);
             // The borders that two cells share are over the backgrounds of both, and under what is in them.
             if (last.get(at)) |table| try self.tableEdges(table);
         }
-        if (self.parted.items.len != 0) try self.partsBefore(null);
+        if (self.parted.items.len != 0) try self.partsBefore(null, order.len);
         try self.replacedBefore(null);
         try self.outlinesBefore(null);
         try self.close(0);
@@ -289,19 +291,30 @@ pub const Painter = struct {
         return self.tree.get(index).part() == .cell and self.tree.collapsing.contains(self.tree.tableOf(index) orelse return false);
     }
 
-    /// `next`: the first of its parts that is not painted yet, of `count`. `at`, `passed`: how far it was looked through, and how many blocks were met (`lineIn`).
-    const Parted = struct { box: Index, layer: Index, next: u32 = 0, count: u32, at: Index = box_tree.none, passed: u32 = 0 };
-
-    /// What is seen of the inline boxes around `next` on its line, and all of those that it is not in, or that are of another layer; null is the end of the page.
-    noinline fn partsBefore(self: *Painter, next: ?Index) Error!void {
+    /// Where in `order` the last box is that is in each inline box with blocks in it, and of its layer: behind that all of the inline box is painted (`partsBefore`).
+    fn lastWithin(self: *Painter, order: []const Index) Error!void {
         const tree = self.tree;
-        const layer = if (next) |index| self.layerAround(index) else box_tree.none;
+        if (tree.line_areas.count() == 0) return;
+        for (order, 0..) |index, place| {
+            var at = index;
+            while (at != box_tree.none) : (at = tree.get(at).parent) {
+                if (tree.line_areas.contains(at)) try self.last_within.put(self.scratch(), at, place);
+                if (tree.get(at).style.top_layer or hit_test.layerOf(tree, at) != null) break;
+            }
+        }
+    }
+
+    /// `next`: the first of its parts that is not painted yet, of `count`. `last`: `lastWithin`. `at`, `passed`: how far it was looked through, and how many blocks were met (`lineIn`).
+    const Parted = struct { box: Index, last: usize, next: u32 = 0, count: u32, at: Index = box_tree.none, passed: u32 = 0 };
+
+    /// What is seen of the inline boxes around `next`, which is at `place` in the order, on its line, and all of those that nothing more comes of; null is the end of the page.
+    noinline fn partsBefore(self: *Painter, next: ?Index, place: usize) Error!void {
         // (From the outside in.)
         var i: usize = 0;
         while (i < self.parted.items.len) {
             const own = &self.parted.items[i];
-            if (next != null and layer == own.layer and isIn(tree, next.?, own.box)) {
-                if (self.lineIn(own, next.?)) |line| try self.partsUpTo(i, line + 1);
+            if (place <= own.last) {
+                if (next) |index| if (self.lineIn(own, index)) |line| try self.partsUpTo(i, line + 1);
                 i += 1;
                 continue;
             }
@@ -316,12 +329,6 @@ pub const Painter = struct {
         self.parted.items[k].next = end;
         try self.open(try self.under(own.box));
         try self.decoratePart(own.box, .box, .{ own.next, end });
-    }
-
-    fn isIn(tree: *const Tree, index: Index, box: Index) bool {
-        var at = index;
-        while (at != box_tree.none) : (at = tree.get(at).parent) if (at == box) return true;
-        return false;
     }
 
     /// How many of the blocks in the box of `own` are before `index`, which is on a line of it; null for one that is in one of the blocks. (What is on the lines comes in the order of the tree, so
@@ -584,7 +591,7 @@ pub const Painter = struct {
         }
         // One with blocks in it waits for what is on its lines (`partsBefore`): hit_test.zig has it below these, where a pointer meets it around them.
         const wanted: [2]u32 = parts orelse if (part != .box or behind.len == 0) .{ 0, std.math.maxInt(u32) } else {
-            return self.parted.append(self.scratch(), .{ .box = index, .layer = self.layerAround(index), .count = behind[behind.len - 1] + 1 });
+            return self.parted.append(self.scratch(), .{ .box = index, .last = self.last_within.get(index) orelse 0, .count = behind[behind.len - 1] + 1 });
         };
         var length: f64 = 0;
         for (pieces) |piece| length += if (on_lines) piece.width else piece.height;
