@@ -172,11 +172,12 @@ const Process = struct {
         self.relay.destroy();
         self.shared.destroy();
         self.ports[0].release();
+        // (Its thread goes on until then, and may still give a worker what came for it.)
+        self.manager.deinit();
         for (self.fetches.items) |its| its.dispatch.destroy();
         self.fetches.deinit(allocator);
         for (self.messages.items) |its| its.destroy();
         self.messages.deinit(allocator);
-        self.manager.deinit();
         self.away.destroy();
         self.ports[1].release();
         for (self.channels) |channel| channel.release();
