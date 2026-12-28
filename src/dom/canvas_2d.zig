@@ -1428,6 +1428,9 @@ test "what a bitmap has nobody makes before it is asked for, and what is cleared
     state.bitmap.resize(4, 4);
     try std.testing.expect(state.bitmap.isTransparent());
     const drawing = &state.bitmap.drawing;
+    // Part of nothing is cleared.
+    try clearRect(&state, 1, 1, 2, 2);
+    try std.testing.expect(drawing.isEmpty());
     try (canvas_path.Builder{ .allocator = allocator, .path = &state.path }).arc(2, 2, 1, 0, 6, false);
     try fill(&state, null, ._nonzero_);
     try stroke(&state, null);
