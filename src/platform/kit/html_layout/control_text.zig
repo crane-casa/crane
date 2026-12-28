@@ -203,7 +203,7 @@ pub const Asked = struct {
         kept.own = own;
         kept.shown = if (is_same) own else try scratch.dupe(u8, text.shown);
         if (text.starts) |starts| kept.starts = (try scratch.dupe(u32, starts[0 .. text.own.len + 1])).ptr;
-        return .{ .text = kept, .lines = lines, .style = style };
+        return .{ .text = kept, .lines = try @import("page_text.zig").bothWays(kept, style, lines, scratch), .style = style };
     }
 
     /// Protocol 6.9 textPlace, in the control: `frame` is the read's.

@@ -36,7 +36,7 @@ const Font = @import("text_metrics.zig").Font;
 const mirrored = @import("mirrored.zig").mirrored;
 const text_metrics = @import("text_metrics.zig");
 const Text = text_metrics.Text;
-const Line = @import("inline.zig").TextLine;
+pub const Line = @import("inline.zig").TextLine;
 
 const Allocator = std.mem.Allocator;
 const Box = box_tree.Box;
@@ -1640,6 +1640,78 @@ pub const Cuts = struct {
         try self.ends.append(self.asked.reader.scratch, .{ .text = words, .x = if (is_turned_block) to - end - wide else from + end, .y = baseline });
     }
 };
+
+/// `lines` of a control's `text`, which its layout has from left to right, as they are seen: where a text goes both ways, a line for each part of one that goes the same way, one behind the other
+/// from the left (UAX #9). In `scratch`.
+///
+/// (The caret of a control, and who looks for the letter at a point of one, have its lines from left to right yet.)
+pub fn bothWays(text: Text, style: *const LayoutStyle, lines: []const Line, scratch: Allocator) Allocator.Error![]const Line {
+    const is_rtl = style.direction == .rtl;
+    const is_any = is_rtl or for (text.own) |byte| {
+        // (No letter below U+0590 goes the other way.)
+        if (byte >= 0xD6) break true;
+    } else false;
+    if (!is_any or lines.len == 0) return lines;
+    var out: std.ArrayList(Line) = .empty;
+    var characters: std.ArrayList(bidi.Character) = .empty;
+    var places: std.ArrayList(u32) = .empty;
+    var from: usize = 0;
+    var next_line: usize = 0;
+    while (next_line < lines.len) {
+        // The paragraph from `from` on.
+        const to = std.mem.indexOfAnyPos(u8, text.own, from, "\n") orelse text.own.len;
+        characters.clearRetainingCapacity();
+        places.clearRetainingCapacity();
+        var at = from;
+        while (at < to) {
+            try places.append(scratch, @intCast(at));
+            try characters.append(scratch, .of(text_metrics.decoded(text.own, &at)));
+        }
+        const base: bidi.Level = if (style.unicode_bidi == .plaintext) bidi.firstStrong(characters.items) orelse 0 else @intFromBool(is_rtl);
+        const levels = try scratch.alloc(bidi.Level, characters.items.len);
+        try bidi.resolve(scratch, characters.items, base, levels);
+        var i: usize = 0;
+        while (next_line < lines.len and (lines[next_line].first <= to or to == text.own.len)) : (next_line += 1) {
+            const line = &lines[next_line];
+            while (i < places.items.len and places.items[i] < line.first) i += 1;
+            var end = i;
+            while (end < places.items.len and places.items[end] < line.last) end += 1;
+            if (end == i) {
+                try out.append(scratch, line.*);
+                continue;
+            }
+            const own = try scratch.dupe(bidi.Level, levels[i..end]);
+            // L1: the spaces that it ends with.
+            var k = own.len;
+            while (k > 0 and bidi.isTrailing(characters.items[i + k - 1].class)) : (k -= 1) own[k - 1] = base;
+            const order = try scratch.alloc(u32, own.len);
+            bidi.reorder(own, order);
+            var x = line.left;
+            var n: usize = 0;
+            while (n < order.len) {
+                const first = order[n];
+                var last = first;
+                n += 1;
+                while (n < order.len and own[order[n]] == own[first] and (if (own[first] & 1 == 0) order[n] == last + 1 else order[n] + 1 == last)) : (n += 1) last = order[n];
+                const least = i + @min(first, last);
+                const most = i + @max(first, last) + 1;
+                var part = line.*;
+                part.first = places.items[least];
+                part.last = if (most == end) line.last else places.items[most];
+                part.hyphen = if (most == end) line.hyphen else 0;
+                part.left = x;
+                part.right = x + part.hyphen + edgeOn(line, style, text, part.last) - edgeOn(line, style, text, part.first);
+                part.level = own[first];
+                x = part.right;
+                try out.append(scratch, part);
+            }
+            i = end;
+        }
+        from = to + 1;
+        if (from > text.own.len) from = text.own.len;
+    }
+    return out.items;
+}
 
 /// Whether the letters of `line` run from right to left.
 fn isTurned(line: *const Line) bool {
