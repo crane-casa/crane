@@ -31,11 +31,6 @@ const routes = [_]http.Route{
         "globalThis.seen = 0; (function frame() { seen++; requestAnimationFrame(frame); })();</script>" },
     .{ .path = "/moves.html", .content_type = "text/html", .body = sheet ++
         "<div id=b style='animation: go 100000s linear'>b</div><script>globalThis.seen = 0; (function frame() { b.offsetWidth; seen++; requestAnimationFrame(frame); })();</script>" },
-    // Starts a transition before its first frame, and has no other animation: the index of who animates what is built again for that element alone
-    // (GitHub #1543).
-    .{ .path = "/starts.html", .content_type = "text/html", .body = "<!doctype html><style>p { opacity: 1; transition: opacity 100000s linear } p.on { opacity: 0 }</style><p id=p>p</p><script>" ++
-        "globalThis.start = () => { const was = getComputedStyle(p).opacity; p.classList.toggle('on'); return was + ' ' + getComputedStyle(p).opacity + ' ' + document.getAnimations().length; };" ++
-        "globalThis.first = start(); globalThis.seen = 0; (function frame() { seen++; requestAnimationFrame(frame); })();</script>" },
 };
 
 const Fixture = struct {
@@ -155,16 +150,19 @@ test "a page that the back/forward cache gives back has its running animations i
     try fixture.expect("heard.join('; ')", "popstate " ++ there ++ "; pageshow " ++ there);
 }
 
-test "a page that is left takes its effects out of the index of who animates what, whether the next one is loaded or kept" {
+test "a page that goes between two frames is out of the index of who animates what when an animation begins in another" {
     const fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.goTo("/holds.html");
     try fixture.frames("2");
-    try fixture.expect("now()", there);
-    // (A Debug build holds the index that is built for one element against a walk over every animation.)
-    try fixture.goTo("/starts.html");
-    try fixture.expect("first", "1 1 1");
-    try fixture.frames("2");
-    try fixture.back(-1, "/holds.html");
-    try fixture.expect("now()", there);
+    // The first `begin` has the index built whole, with the element of the frame. After the second one element alone is built again, and the
+    // frame's document is no active one any more (GitHub #2096; a Debug build holds the index against a walk over every animation,
+    // effect_stack `auditGiven`).
+    try fixture.expect(
+        \\(() => {
+        \\  const begin = () => { const p = document.body.appendChild(document.createElement('p')); p.animate({ opacity: [0.25, 0.25] }, 100000000); return getComputedStyle(p).opacity; };
+        \\  const first = begin() + ' ' + now(); document.querySelector('iframe').remove();
+        \\  return first + ' ' + begin() + ' ' + document.getAnimations().length;
+        \\})()
+    , "0.25 " ++ there ++ " 0.25 3");
 }
