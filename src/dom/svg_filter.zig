@@ -12,6 +12,7 @@ const platform = @import("platform");
 const reflection = @import("svg_reflection.zig");
 const style_engine = @import("style/engine.zig");
 const svg_geometry = @import("svg_geometry.zig");
+const svg_use_shadow = @import("svg_use_shadow.zig");
 const svg_lengths = @import("svg_lengths.zig");
 const svg_values = @import("svg_values.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
@@ -40,10 +41,17 @@ pub const Filtered = struct {
     to: *dl.Builder,
     scratch: Allocator,
     picturing: ?*box_paint.Picturing,
+    /// Who has the letters of a picture that is a drawing.
+    writer: ?*const platform.LetterWriter = null,
+    /// Who draws an element of the document (9.15); where nobody does, an feImage of one has nothing.
+    elements: ?Elements = null,
     /// Set where a primitive has the colour of the text around it, which may be a link's that somebody has followed (15.1).
     is_tainted: ?*bool = null,
     /// What the filter is of has such a colour itself, by what is before it in the element's list.
     source_is_tainted: bool = false,
+
+    /// `draw` puts `node` on `to`, its coordinates those of a drawing's.
+    pub const Elements = struct { context: *const anyopaque, draw: *const fn (context: *const anyopaque, node: *NodeBase, to: *dl.Builder) Error!void };
 
     fn styleOf(self: *const Filtered, node: *NodeBase) Error!?style_engine.HeldStyle {
         return switch (self.styles) {
@@ -527,21 +535,60 @@ const Maker = struct {
         return .{ number(of.origin[0] + x), number(of.origin[1] + y), z };
     }
 
-    /// 9.15: a picture that comes with the page, in the rectangle of the primitive.
+    /// 9.15: a picture in the rectangle of the primitive, or an element of the document.
     ///
-    /// (An element of the page as a picture is to come, and so is a drawing.)
+    /// DEPARTURE (docs/deviations.md): an element has its 0, 0 in the corner of that rectangle. By the text it is where `use` would have it, in the coordinates of what the filter is of; so it stands
+    /// in Chrome 160 and Safari 27.3 (WPT css/filter-effects/feimage-element-ref-geometry), and Firefox 162 shows none.
     fn pictureOf(self: *const Maker, node: *NodeBase, area: *const Rect, to: *Step) Error!void {
-        const picturing = self.of.picturing orelse return;
         const element = node.instance();
-        const image = try picturing.broughtBy(element) orelse return;
-        const encoded = image.encoded orelse return;
-        if (image.vector or image.width == 0 or image.height == 0 or !(area.width > 0 and area.height > 0)) return;
-        const index = try picturing.decoded(encoded, self.of.to) orelse return;
-        const width: f64 = @floatFromInt(image.width);
-        const height: f64 = @floatFromInt(image.height);
-        const by = Drawing.fitted(reflection.preserveAspectRatio(element, .animated), .{ .x = 0, .y = 0, .width = width, .height = height }, area.width, area.height);
-        to.op = .image;
-        to.numbers[0..5].* = .{ @floatFromInt(index), number(area.x + by.e), number(area.y + by.f), number(width * by.a), number(height * by.d) };
+        const of = self.of;
+        const list = of.to;
+        if (!(area.width > 0 and area.height > 0)) return;
+        if (try svg_use_shadow.targetInDocument(of.scratch, element)) |target| {
+            const elements = of.elements orelse return;
+            if (element_data.ofNode(target)) |data| if (data.name.namespace != .svg) return;
+            try list.beginPattern();
+            try list.add(.transform, .translation(number(area.x), number(area.y)));
+            try elements.draw(elements.context, target, list);
+            try list.pop();
+            return self.drawnAs(try list.endPattern(.{ .tile = listed(area.*) }, 1), to);
+        }
+        const picturing = of.picturing orelse return;
+        const document = node.documentInstance() orelse return;
+        const picture = try picturing.referencedAt(element, document, list) orelse return;
+        const ratio = reflection.preserveAspectRatio(element, .animated);
+        switch (picture.what) {
+            .pixels => |own| {
+                const width: f64 = @floatFromInt(own.width);
+                const height: f64 = @floatFromInt(own.height);
+                if (!(width > 0 and height > 0)) return;
+                const by = Drawing.fitted(ratio, .{ .x = 0, .y = 0, .width = width, .height = height }, area.width, area.height);
+                to.op = .image;
+                to.numbers[0..5].* = .{ @floatFromInt(own.image), number(area.x + by.e), number(area.y + by.f), number(width * by.a), number(height * by.d) };
+            },
+            // One without a size of its own is as large as the rectangle, or as its ratio has it in that.
+            .drawing => |own| {
+                const allocator = switch (of.styles) {
+                    .drawing => |drawing| drawing.allocator,
+                    .source => |source| source.allocator,
+                    .page => return,
+                };
+                var size: [2]f64 = .{ area.width, area.height };
+                if (picture.width != null and picture.height != null) size = .{ picture.width.?, picture.height.? } else if (picture.ratio) |own_ratio| size = .{ own_ratio * area.height, area.height };
+                if (!(size[0] > 0 and size[1] > 0)) return;
+                const by = Drawing.fitted(ratio, .{ .x = 0, .y = 0, .width = size[0], .height = size[1] }, area.width, area.height);
+                try list.beginPattern();
+                try list.add(.transform, .{ .a = number(by.a), .b = 0, .c = 0, .d = number(by.d), .e = number(area.x + by.e), .f = number(area.y + by.f) });
+                try picturing.drawFile(@ptrCast(@alignCast(own)), allocator, of.scratch, of.writer, list, .of(0, 0, number(size[0]), number(size[1])));
+                try list.pop();
+                return self.drawnAs(try list.endPattern(.{ .tile = listed(area.*) }, 1), to);
+            },
+        }
+    }
+
+    fn drawnAs(self: *const Maker, paint: dl.Paint, to: *Step) void {
+        to.op = .pattern;
+        to.numbers[0] = self.of.to.drawn(&paint);
     }
 };
 

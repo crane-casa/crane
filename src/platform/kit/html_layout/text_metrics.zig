@@ -127,8 +127,8 @@ pub const Face = struct {
         return if (joining.isJoining(second)) self.widerBy(is_joined, first, second) else 0;
     }
 
-    noinline fn widerBy(self: *const Face, is_joined: bool, first: u21, second: u21) i16 {
-        if (self.how == .upright or !joining.isJoining(first) or !joining.joins(first, second)) return 0;
+    pub noinline fn widerBy(self: *const Face, is_joined: bool, first: u21, second: u21) i16 {
+        if (self.how == .upright or !joining.joins(first, second)) return 0;
         return if (self.page) |page| page.joined(is_joined, first, second) else machine_fonts.joined(self, is_joined, first, second);
     }
 
@@ -549,17 +549,25 @@ pub const Reading = struct {
     pub inline fn add(self: *Reading, face: *const Face, cp: u21) void {
         const own = unitsOf(face, cp);
         // (What has no width of its own is no letter.)
-        if (own == 0) return;
+        if (own == 0) return if (joining.isJoining(self.before)) self.parts(face, cp);
         self.units += @as(i64, own) + face.kerning.between(self.before, cp);
         if (joining.isJoining(cp)) {
             self.units += face.joined(self.is_joined, self.before, cp);
-            self.is_joined = joining.isJoining(self.before) and joining.joins(self.before, cp);
+            self.is_joined = joining.joins(self.before, cp);
         }
         if (self.autospace.any()) self.gaps += @intFromBool(self.autospace.isBetween(self.before, cp));
         // (None that may be joined: CSS Text 3 7.2.1, who "cannot expand text from a cursive script without breaking its cursive connections" applies no spacing "between any pair" of its letters. Chrome 160 and Firefox 162 the same; Safari 27 parts them.)
         self.letters += @intFromBool(!joining.isJoining(cp));
         self.spaces += @intFromBool(cp == ' ' or cp == 0xA0);
         self.before = cp;
+    }
+
+    /// `cp`, which has no width, is behind a letter of Arabic: a joiner has that joined, and a non-joiner has it not joined to what comes.
+    noinline fn parts(self: *Reading, face: *const Face, cp: u21) void {
+        if (cp == joining.joiner) self.units += face.widerBy(self.is_joined, self.before, cp);
+        if (cp != joining.joiner and cp != joining.non_joiner) return;
+        self.before = if (cp == joining.joiner) cp else 0;
+        self.is_joined = false;
     }
 
     /// Reads the letters and digits of ASCII that begin at `from` in `text`: where they end. Most of a page's text is read here, so there is

@@ -210,6 +210,19 @@ pub const Picturing = struct {
             const file = try self.namedFile(resource_loading.documentOf(document, url) orelse return null, document);
             return drawn(file);
         };
+        return self.pictureFrom(&its, document, to);
+    }
+
+    /// The picture that an feImage of `document` brings with it, or that its document has asked for; null for one of an element, and where it is not there.
+    pub fn referencedAt(self: *Picturing, element: *Instance, document: *Instance, to: *dl.Builder) Error!?box_picture.Picture {
+        if (try self.broughtBy(element)) |own| {
+            const encoded = own.encoded orelse return null;
+            return self.pictureFrom(&.{ .size = .{ .metadata = .{ .width = own.width, .height = own.height }, .vector = own.vector }, .encoded = @constCast(encoded) }, document, to);
+        }
+        return self.pictureFrom(&(try resource_loading.referencedImage(element) orelse return null), document, to);
+    }
+
+    fn pictureFrom(self: *Picturing, its: *const resource_loading.Fetched, document: *Instance, to: *dl.Builder) error{ OutOfMemory, TooLarge }!?box_picture.Picture {
         const size = &its.size.metadata;
         if (its.size.vector and !self.only_pixels) {
             return drawn(try self.drawingFile(its.encoded, document) orelse return null);
@@ -310,8 +323,21 @@ pub const Asked = struct {
             .to = to,
             .scratch = self.scratch,
             .picturing = self.picturing,
+            .writer = self.what.letters,
+            .elements = .{ .context = self, .draw = drawElement },
             .source_is_tainted = is_tainted,
         }, filter) catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
+    }
+
+    /// svg_filter.zig `Elements`.
+    fn drawElement(context: *const anyopaque, element: *NodeBase, to: *dl.Builder) Error!void {
+        const self: *const Asked = @ptrCast(@alignCast(context));
+        var of: Referenced = .{ .asked = self };
+        defer of.end();
+        if (!try of.begin(element)) return;
+        of.painter.to = to;
+        of.painter.corner = .{ 0, 0 };
+        return of.painter.alone(element);
     }
 
     fn findMask(context: ?*const anyopaque, url: *const css.style_values.ResourceUrl) ?box_picture.Masks.Mask {
@@ -347,7 +373,7 @@ pub const Asked = struct {
 ///
 /// A box that is zoomed is painted as if it were not, under a scale; what stays open is under the one that takes that back, for what comes in it is in px of the page.
 pub fn paint(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
-    if (asked.zoom == 1 or asked.what.part == .has_outline or asked.what.part == .link) return paintBox(asked, style);
+    if (asked.zoom == 1 or asked.what.part == .has_outline or asked.what.part == .look or asked.what.part == .link) return paintBox(asked, style);
     const by = 1 / asked.zoom;
     var what = asked.what.*;
     for ([_]*platform.Rect{ &what.box, &what.whole, &what.viewport, &what.scrolled, &what.gap }) |rect| rect.* = .{ .x = rect.x * by, .y = rect.y * by, .width = rect.width * by, .height = rect.height * by };
@@ -389,6 +415,11 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
         },
         .outline => try it.outline(),
         .has_outline => return @intFromBool(style.keyword(.outline_style) != .none),
+        .look => {
+            const Part = platform.BoxToPaint.Part;
+            const has_background = box_picture.color.used(style, .background_color).alpha > 0 or style.get(.background_image) != .keyword;
+            return @intCast(@as(i32, if (has_background) Part.background else 0) | @as(i32, if (style.keyword(.empty_cells) == .hide) Part.hides else 0));
+        },
         .contents => if (control) |kind| try control_paint.contents(&it, asked.node, kind) else try contents(asked, style),
         .marker => try besideItem(asked, &it),
         .link => if (asked.picturing.marks) |marks| if (asked.pseudo == null) try marks.of(asked.scratch, asked.node, asked.what, asked.to, asked.picturing.depth),

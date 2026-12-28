@@ -501,6 +501,9 @@ pub const List = struct {
             if (!is_own and what != .columns) _ = try self.append(.{ .kind = .below, .box = index, .parent = begin, .top = low, .bottom = low });
             self.floats_end, self.last_float = around;
         }
+        // (Nor does one end above the floats that its last line is cleared of: `<br clear="all">`.)
+        if (!holds_floats and !is_own and !is_high and what == .lines and inner_bottom > content_end + tiny and @abs(inner_bottom - self.floats_end) < 0.01)
+            _ = try self.append(.{ .kind = .below, .box = index, .parent = begin, .top = inner_bottom, .bottom = inner_bottom });
         const is_grid = what == .beside and !is_high and box.isGridContainer();
         const least = if (is_high or what == .nothing) inner_bottom - inner_top else if (is_grid) inner_bottom - content_end else @min(inner_bottom - inner_top, self.leastHeight(index, above + below));
         const rests = least > tiny or is_parted or most != null;

@@ -161,6 +161,15 @@ pub const How = struct {
     root: dl.Layer.BackdropRoot = .is,
     /// Of which the steps of the filters are, if they have any.
     list: ?*const dl.List = null,
+    /// Who draws a pattern of that list for one of them; without one they have none.
+    drawer: ?Drawer = null,
+};
+
+/// The pixels that pattern number `pattern` has in `box`, under `matrix` and whatever the pattern has for one. They are `allocator`'s, and the caller's.
+pub const Drawer = struct {
+    context: *anyopaque,
+    allocator: Allocator,
+    draw: *const fn (context: *anyopaque, pattern: u32, matrix: *const Matrix, box: Box) Allocator.Error!pixels.Pixels,
 };
 
 /// A sheet that is being drawn on.
@@ -237,7 +246,7 @@ pub const Plane = struct {
 };
 
 /// What `filters`, one after the other, make of a sheet: those pixels in `out` that they put something on, all of them there. They are the caller's.
-pub fn filtered(allocator: Allocator, list: ?*const dl.List, sheet: *const Sheet, filters: []const dl.Filter, matrix: *const Matrix, out: Box) Allocator.Error!Sheet {
+pub fn filtered(allocator: Allocator, list: ?*const dl.List, sheet: *const Sheet, filters: []const dl.Filter, matrix: *const Matrix, out: Box, drawer: ?Drawer) Allocator.Error!Sheet {
     var arena: std.heap.ArenaAllocator = .init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
@@ -294,7 +303,7 @@ pub fn filtered(allocator: Allocator, list: ?*const dl.List, sheet: *const Sheet
                     for (now.row(y, seen.left, seen.right), own) |*to, amount| to.* += dark * @as(Exact, @splat(amount * (1 - to.*[3])));
                 }
             },
-            .steps => now = try steps.run(scratch, list orelse continue, one, matrix, &now, needed),
+            .steps => now = try steps.run(scratch, list orelse continue, one, matrix, &now, needed, drawer),
             _ => {},
         }
     }
@@ -340,7 +349,7 @@ fn usedOf(sheet: *const Sheet, box: Box) Box {
 
 /// What is behind a sheet, as its backdrop filters make it, in `box`: `under` are the sheets that it sees, the innermost first, and `all` is where of them it looks. "The backdrop image is ...
 /// clipped to the border box", and what a filter asks for beyond that is the same again, turned at the edge (Filter Effects 2 2, the edge mode "mirror"; Chrome 160, Firefox 162 and Safari 27.3).
-pub fn behind(allocator: Allocator, list: ?*const dl.List, under: []const Sheet, all: Box, filters: []const dl.Filter, matrix: *const Matrix, box: Box) Allocator.Error!Sheet {
+pub fn behind(allocator: Allocator, list: ?*const dl.List, under: []const Sheet, all: Box, filters: []const dl.Filter, matrix: *const Matrix, box: Box, drawer: ?Drawer) Allocator.Error!Sheet {
     const seen: Sheet = .{ .box = all, .pixels = try pixels.alloc(allocator, all.width() * all.height()) };
     defer allocator.free(seen.pixels);
     pixels.set(seen.pixels, 0);
@@ -363,7 +372,7 @@ pub fn behind(allocator: Allocator, list: ?*const dl.List, under: []const Sheet,
             @memcpy(row, from[@intCast(needed.left - all.left)..@intCast(needed.right - all.left)]);
         } else for (row, 0..) |*pixel, x| pixel.* = from[@intCast(mirrored(needed.left + @as(i32, @intCast(x)), all.left, all.right) - all.left)];
     }
-    const made = try filtered(allocator, list, &large, filters, matrix, box);
+    const made = try filtered(allocator, list, &large, filters, matrix, box, drawer);
     defer allocator.free(made.pixels);
     const out: Sheet = .{ .box = box, .pixels = try pixels.alloc(allocator, box.width() * box.height()) };
     pixels.set(out.pixels, 0);

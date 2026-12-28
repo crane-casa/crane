@@ -76,11 +76,13 @@ pub fn sheet(into: *rules.SheetBuilder, text: []const u8) Allocator.Error!void {
                     at = read.end;
                     continue;
                 },
+                // (An @import may stand behind what is no rule.)
                 .dropped => |end| {
+                    into.goBack(position);
                     at = end;
                     continue;
                 },
-                .tokens => {},
+                .tokens => into.goBack(position),
             }
         }
         var item = try reader.tokens.sheetItem(at);

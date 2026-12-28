@@ -253,8 +253,8 @@ pub const LineBox = struct { top: f64, bottom: f64, baseline: f64, block: Index 
 pub const Pieces = struct {
     /// Its border box in each column, from the corner of the smallest rectangle around them. None: it is in one, and something in it is in another one.
     rects: []Rect,
-    /// Of an inline box, which of them are around a block in it (`Tree.block_rows`).
-    blocks: []const bool = &.{},
+    /// Of an inline box, which of the blocks in it each of them is around, from 1 on; 0 for one that is on a line (`Tree.block_rows`).
+    blocks: []const u32 = &.{},
     /// How high it is, its pieces one below the other, and how wide.
     height: f64,
     width: f64,
@@ -1937,11 +1937,11 @@ const Moving = struct {
     /// Where an inline box is that has a line which is a block's, in more than one column: its fragments, and one for each piece of that block where
     /// that stood, in the order of the columns. `own`: the fragments of box `index` as they were, which go to `to`, and `from` is how far the container of the lines went.
     /// Null where each such block is in one column.
-    fn aroundBlocks(self: *const Moving, general: Allocator, index: Index, own: []const Rect, to: []const Moves.Shift, goes: anytype, from: Point) Allocator.Error!?struct { rects: []Rect, blocks: []const bool } {
+    fn aroundBlocks(self: *const Moving, general: Allocator, index: Index, own: []const Rect, to: []const Moves.Shift, goes: anytype, from: Point) Allocator.Error!?struct { rects: []Rect, blocks: []const u32 } {
         const Piece = struct {
             rect: Rect,
             place: Place,
-            is_block: bool,
+            block: u32,
 
             fn isBefore(_: void, one: @This(), other: @This()) bool {
                 return if (one.place.row != other.place.row) one.place.row < other.place.row else one.place.column < other.place.column;
@@ -1949,10 +1949,12 @@ const Moving = struct {
         };
         var all: std.ArrayList(Piece) = .empty;
         var is_parted = false;
+        var count: u32 = 0;
         for (own, to, goes, self.tree.block_rows.get(index).?) |*rect, *shift, *line, is_block| {
+            count += @intFromBool(is_block);
             const move = if (line.line == box_tree.none) null else self.boxes.getPtr(line.line);
             if (move == null or move.?.pieces.len == 0) {
-                try all.append(self.scratch, .{ .rect = .{ .x = shift.to.x, .y = shift.to.y, .width = rect.width, .height = rect.height }, .place = line.place, .is_block = is_block });
+                try all.append(self.scratch, .{ .rect = .{ .x = shift.to.x, .y = shift.to.y, .width = rect.width, .height = rect.height }, .place = line.place, .block = if (is_block) count else 0 });
                 continue;
             }
             is_parted = true;
@@ -1964,14 +1966,14 @@ const Moving = struct {
             for (pieces, move.?.places, 0..) |*piece, place, n| {
                 const above = if (n == 0) block_box.y - rect.y else 0;
                 const below = if (n == pieces.len - 1) rect.y + rect.height - block_box.y - block_box.height else 0;
-                try all.append(self.scratch, .{ .rect = .{ .x = x + piece.x, .y = y + piece.y - above, .width = rect.width, .height = above + piece.height + below }, .place = place, .is_block = true });
+                try all.append(self.scratch, .{ .rect = .{ .x = x + piece.x, .y = y + piece.y - above, .width = rect.width, .height = above + piece.height + below }, .place = place, .block = count });
             }
         }
         if (!is_parted) return null;
         sorting.stable(Piece, all.items, {}, Piece.isBefore);
         const out = try general.alloc(Rect, all.items.len);
-        const blocks = try general.alloc(bool, all.items.len);
-        for (out, blocks, all.items) |*rect, *is_block, *piece| rect.*, is_block.* = .{ piece.rect, piece.is_block };
+        const blocks = try general.alloc(u32, all.items.len);
+        for (out, blocks, all.items) |*rect, *nth, *piece| rect.*, nth.* = .{ piece.rect, piece.block };
         return .{ .rects = out, .blocks = blocks };
     }
 

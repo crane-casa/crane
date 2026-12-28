@@ -3245,8 +3245,14 @@ pub const BoxToPaint = extern struct {
         has_outline = 8,
         /// The lines in the gaps of a grid, a flex or a multi-column container (`column-rule` and `row-rule`, CSS Gap Decorations 1). `box` is its content box, where that is scrolled to now.
         rules = 9,
+        /// What of a part of a table is to be seen: nothing is written, and the answer is `background` for one that has a background, and `hides` for a cell that shows nothing where nothing is in it
+        /// (`empty-cells`).
+        look = 10,
         /// Of an element's box on paper (`printList`), with that of each block and picture on the lines of an inline box: where it leads to, and what its place is called. Nothing is seen of that.
-        link = 10,
+        link = 11,
+
+        pub const background: i32 = 1;
+        pub const hides: i32 = 2;
     };
 };
 

@@ -1564,6 +1564,15 @@ pub fn fetchReferencedImage(element: *runtime.Instance, href: []const u8, cors: 
     }
     const style_engine = hooks.engineOf(document) orelse return;
     const state = try style_engine.ensureResourceState(document);
+    const key = referencedKey(url, cors);
+    const entry = (try state.cache.toStart(key)) orelse return;
+    entry.start(document, .image) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {}, // A failed request stays failed in this document's cache.
+    };
+}
+
+fn referencedKey(url: []const u8, cors: ?[]const u8) RequestKey {
     var key: RequestKey = .{ .url = url };
     switch (@import("available_images.zig").CorsSetting.fromAttribute(cors)) {
         .none => {},
@@ -1573,12 +1582,23 @@ pub fn fetchReferencedImage(element: *runtime.Instance, href: []const u8, cors: 
         },
         .use_credentials => key.mode = .cors,
     }
-    const entry = (try state.cache.toStart(key)) orelse return;
-    entry.start(document, .image) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => {}, // A failed request stays failed in this document's cache.
-    };
+    return key;
 }
+
+/// What `fetchReferencedImage` brought for `element`, an feImage, if it is there. BORROWED: its document's.
+pub fn referencedImage(element: *runtime.Instance) Allocator.Error!?Fetched {
+    const node = instance_bridge.getNodeBase(element) orelse return null;
+    const document = nodeDocument(node, element) orelse return null;
+    const state = (hooks.engineOf(document) orelse return null).resourceState() orelse return null;
+    const url = (try @import("../encoding_parse.zig").encodingParseAndSerialize(element, svg_resources.href(element) orelse return null)) orelse return null;
+    defer element.ctx.allocator.free(url);
+    const data = element_data.of(element) orelse return null;
+    const entry = state.cache.entries.get(referencedKey(url, if (data.findAttribute(null, "crossorigin")) |attribute| attribute.value else null)) orelse return null;
+    return .{ .size = entry.size orelse return null, .encoded = entry.encoded orelse return null };
+}
+
+/// A picture that is there: its size, and its file.
+pub const Fetched = struct { size: available_images.Size, encoded: *available_images.Encoded };
 
 /// An feImage element's href (href over xlink:href, SVG 2 §16.1.2) with its
 /// crossorigin attribute, fetched by `fetchReferencedImage`: from the
@@ -1746,7 +1766,7 @@ fn sizeOfRequested(state: *State, key: RequestKey, reader: u64) Allocator.Error!
 }
 
 /// The image that `occurrence` names in a style of `document`, if it is there. BORROWED: the document's.
-pub fn pictureOf(document: *runtime.Instance, occurrence: css.style_values.ResourceUrl) ?struct { size: available_images.Size, encoded: *available_images.Encoded } {
+pub fn pictureOf(document: *runtime.Instance, occurrence: css.style_values.ResourceUrl) ?Fetched {
     if (!occurrence.valid or occurrence.local_fragment) return null;
     const state = (hooks.engineOf(document) orelse return null).resourceState() orelse return null;
     // (As a background asks for it, or as a mask does.)

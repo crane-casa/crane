@@ -7,6 +7,7 @@ const std = @import("std");
 const dl = @import("display_list");
 const geometry = @import("geometry.zig");
 const pixels = @import("pixels.zig");
+const sheets = @import("sheets.zig");
 const modes = @import("modes.zig");
 const blurs = @import("blur.zig");
 const Plane = @import("sheets.zig").Plane;
@@ -80,7 +81,7 @@ fn onPixels(rect: *const dl.Rect, matrix: *const Matrix) Box {
 }
 
 /// What the last of the steps of `filter` has in `out`, of what `source` is. Everything is `arena`'s.
-pub fn run(arena: Allocator, list: *const dl.List, filter: *const dl.Filter, matrix: *const Matrix, source: *const Plane, out: Box) Allocator.Error!Plane {
+pub fn run(arena: Allocator, list: *const dl.List, filter: *const dl.Filter, matrix: *const Matrix, source: *const Plane, out: Box, drawer: ?sheets.Drawer) Allocator.Error!Plane {
     const steps = dl.some(list.tables.steps, filter.steps);
     const box = areaOf(filter, matrix, reachOf(steps, matrix), out);
     if (box.isEmpty()) return .{ .box = .{}, .data = &.{} };
@@ -95,6 +96,7 @@ pub fn run(arena: Allocator, list: *const dl.List, filter: *const dl.Filter, mat
         .height = box.height(),
         .made = try arena.alloc([]Exact, steps.len),
         .source = undefined,
+        .drawer = drawer,
     };
     it.source = try it.empty();
     const there = box.within(source.box);
@@ -119,6 +121,7 @@ const Running = struct {
     /// What each step made.
     made: [][]Exact,
     source: []Exact,
+    drawer: ?sheets.Drawer = null,
 
     fn empty(self: *const Running) Allocator.Error![]Exact {
         const out = try self.arena.alloc(Exact, self.width * self.height);
@@ -240,6 +243,13 @@ const Running = struct {
             .lighting => self.light(out, try self.input(step.in, step), step),
             .image => {
                 self.image(out, n);
+                return self.cut(out, step);
+            },
+            .pattern => {
+                const drawer = self.drawer orelse return out;
+                const own = try drawer.draw(drawer.context, @intFromFloat(n[0]), self.matrix, self.box);
+                defer drawer.allocator.free(own);
+                for (out, own) |*to, pixel| to.* = pixels.exact(pixel);
                 return self.cut(out, step);
             },
             _ => {},
