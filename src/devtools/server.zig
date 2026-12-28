@@ -285,6 +285,8 @@ pub const Server = struct {
     downloads: downloads_domain.State = .{},
     /// What was asked of pages whose threads may not come to it (`PageWatch`).
     page_watches: std.ArrayList(PageWatch) = .empty,
+    /// The pages that `stopHungScripts` looked after last. References.
+    stopped: std.ArrayList(*NavigateMarker) = .empty,
     /// Aborts asked for a tab, renewed while undecided (`watchAbort`).
     abort_watches: std.ArrayList(AbortWatch) = .empty,
     /// The permissions of features that Crane does not have which a client has
@@ -535,6 +537,8 @@ pub const Server = struct {
         self.downloads.deinit(self.allocator);
         for (self.page_watches.items) |w| w.release();
         self.page_watches.deinit(self.allocator);
+        _ = self.letGoOfStopped();
+        self.stopped.deinit(self.allocator);
         self.abort_watches.deinit(self.allocator);
         for (self.disposals.items) |d| d.reply.drop();
         self.disposals.deinit(self.allocator);
@@ -571,6 +575,36 @@ pub const Server = struct {
     /// For a program's own end (tools/crane.zig, GitHub #1106).
     pub fn endsWithProcess(self: *Server) void {
         self.leaves.store(true, .release);
+    }
+
+    /// Any thread: each page whose script holds its thread now, and still does `navigate_hang_ms` later,
+    /// has it stopped, as a navigation that finds one has (`watchNavigate`). A page that stands in the same
+    /// script when this is called again, seconds later, is in one that nothing stops (GitHub #1613): the
+    /// program is asked to end, as by Browser.close. (One in a process of its own has ended with that by then.)
+    pub fn stopHungScripts(self: *Server) void {
+        _ = self.postTask(HungScriptsTask, .{});
+    }
+
+    const HungScriptsTask = struct {
+        fn run(_: *HungScriptsTask, server: *Server) void {
+            if (server.letGoOfStopped()) return server.requestClose();
+            for (server.target_list.items) |target| {
+                if (target.type != .page or target.pending != null or target.crashed or target.context.disposed) continue;
+                const marker = server.watchScript(target) orelse continue;
+                server.stopped.append(server.allocator, marker) catch marker.release();
+            }
+        }
+    };
+
+    /// Whether one of the pages that `stopHungScripts` looked after last has not come out of its script.
+    fn letGoOfStopped(self: *Server) bool {
+        defer self.stopped.clearRetainingCapacity();
+        var stands = false;
+        for (self.stopped.items) |marker| {
+            if (!marker.started.load(.acquire)) stands = true;
+            marker.release();
+        }
+        return stands;
     }
 
     /// The end of the pages of `context`, a Browser that the server made.
@@ -787,19 +821,30 @@ pub const Server = struct {
     /// marker by `end_after_ms` after that, the process is ended, and the tab goes on
     /// with the navigation in another (`endPage`, `goOnElsewhere`).
     fn watchNavigate(self: *Server, target: *targets.Target) void {
-        const marker = NavigateMarker.create(self.allocator) catch return;
+        if (self.watchScript(target)) |marker| marker.release();
+    }
+
+    /// `watchNavigate`, and what goes ahead to the page's thread, for one who asks later whether that has
+    /// got there: the caller's reference. Null where nothing is watched.
+    fn watchScript(self: *Server, target: *targets.Target) ?*NavigateMarker {
+        const marker = NavigateMarker.create(self.allocator) catch return null;
         const side = target.context.side;
         var watch: PageWatch = .{ .kind = .navigation, .context = target.context, .tab = target.tab, .deadline_ms = platform.monotonicMillis() + navigate_hang_ms, .marker = marker };
         if (side.remote) |remote| {
             // Its place is taken by a number that crosses.
             marker.release();
-            watch.number = remote.mark(&marker.started) catch return marker.release();
+            watch.number = remote.mark(&marker.started) catch {
+                marker.release();
+                return null;
+            };
         } else if (!host_bridge.postSessionMessageUrgent(side.host, marker, NavigateMarker.run, NavigateMarker.drop)) {
             // Dropped (its reference gone): the Browser has ended.
             marker.release();
-            return;
+            return null;
         }
+        const kept = marker.retain();
         self.addWatch(watch);
+        return kept;
     }
 
     /// Page.close: answered here, as Chrome's browser process answers it, whatever the page's
@@ -844,7 +889,11 @@ pub const Server = struct {
     }
 
     fn endWatch(watch: PageWatch) void {
-        if (watch.number != 0) if (watch.context.side.remote) |remote| remote.forgetMarker(watch.number);
+        if (watch.number != 0) {
+            if (watch.context.side.remote) |remote| remote.forgetMarker(watch.number);
+            // The page has come to it, or has gone with all that stood before it (`letGoOfStopped`).
+            if (watch.marker) |marker| marker.started.store(true, .release);
+        }
         watch.release();
     }
 
@@ -1492,8 +1541,8 @@ pub const Server = struct {
     /// `context`'s Browser is about to go: its side stops listening, and every
     /// session on it ends (browser_side.uninstallAndWaitAborting). Devtools
     /// thread, which waits for the Browser's.
-    fn uninstallSide(_: *Server, context: *targets.Context, abort_after_ms: u32) void {
-        browser_side.uninstallAndWaitAborting(context.side, abort_after_ms, null);
+    fn uninstallSide(self: *Server, context: *targets.Context, abort_after_ms: u32) void {
+        browser_side.uninstallAndWaitAborting(context.side, abort_after_ms, null, if (context.owned) &self.leaves else null);
     }
 
     fn freeContext(self: *Server, context: *targets.Context) void {
@@ -3186,21 +3235,28 @@ pub const Server = struct {
                     while (page.link.takeNavigation()) |raw| again.append(self.allocator, .{ .connection = s.connection_id, .raw = raw }) catch self.allocator.free(raw);
                     page.link.takeExpected(self.allocator, &s.crash_held) catch {};
                 }
-                s.emit(protocol.Inspector.targetCrashed, .{});
-                s.crash_told = true;
             }
-            for (self.sessions.items) |s| {
-                const filter = s.discover orelse continue;
-                if (filter.matches(t.type)) s.emit(protocol.Target.targetCrashed, .{ .targetId = t.id.slice(), .status = end.status, .errorCode = end.code });
-            }
+            self.tellCrash(t, end);
         }
         while (self.endedTargetOf(context)) |t| {
             const why = t.ended_for.?;
             t.ended_for = null;
             switch (why) {
                 .closing => self.removeTarget(t, true),
-                .navigation => self.goOnElsewhere(t),
+                .navigation => self.goOnElsewhere(t, end),
             }
+        }
+    }
+
+    /// The page of `target` has ended: every session on it hears so, and then who discovers targets.
+    fn tellCrash(self: *Server, target: *targets.Target, end: browser_side.CrashKeep.End) void {
+        for (self.sessions.items) |s| if (s.target == target) {
+            s.emit(protocol.Inspector.targetCrashed, .{});
+            s.crash_told = true;
+        };
+        for (self.sessions.items) |s| {
+            const filter = s.discover orelse continue;
+            if (filter.matches(target.type)) s.emit(protocol.Target.targetCrashed, .{ .targetId = target.id.slice(), .status = end.status, .errorCode = end.code });
         }
     }
 
@@ -3232,7 +3288,7 @@ pub const Server = struct {
     /// Chrome's answer for a page that was left before it gave one (content/browser/devtools/
     /// devtools_session.cc kTargetClosedMessage). No other browser ends a page for a navigation:
     /// Chrome 160 answers the command and stays, Firefox 162 and Safari 27.3 never answer (GitHub #691).
-    fn goOnElsewhere(self: *Server, target: *targets.Target) void {
+    fn goOnElsewhere(self: *Server, target: *targets.Target, end: browser_side.CrashKeep.End) void {
         var navigations: std.ArrayListUnmanaged(Again) = .empty;
         defer navigations.deinit(self.allocator);
         defer for (navigations.items) |n| self.allocator.free(n.raw);
@@ -3248,13 +3304,10 @@ pub const Server = struct {
             for (left.items) |id| dispatch.sendError(s.link, id, @backingInt(json_rpc.Code.server_error), "Inspected target navigated or closed", null);
         }
         if (navigations.items.len != 0) if (self.tabAgain(target, navigations.items)) return;
-        // Who asked has gone, or there is no process for it: the page has ended, and that is what is
-        // said of it now.
+        // Nobody asked for another (`stopHungScripts`), who asked has gone, or there is no process for
+        // it: the page has ended, and that is what is said of it now.
         for (navigations.items) |n| dispatch.sendError(n.session.link, n.command, @backingInt(json_rpc.Code.server_error), "Target crashed", null);
-        for (self.sessions.items) |s| if (s.target == target) {
-            s.emit(protocol.Inspector.targetCrashed, .{});
-            s.crash_told = true;
-        };
+        self.tellCrash(target, end);
     }
 
     /// Whether the message `raw`, of a navigation, is Page.reload.
@@ -4164,7 +4217,7 @@ const Ending = struct {
 
     fn end(self: *const Ending, c: *targets.Context) void {
         const kept: ?*PageSession = if (self.kept) |k| (if (k.side == c.side) k.page else null) else null;
-        browser_side.uninstallAndWaitAborting(c.side, stopAbortAfterMs(c), kept);
+        browser_side.uninstallAndWaitAborting(c.side, stopAbortAfterMs(c), kept, if (c.owned) &self.server.leaves else null);
         if (c.owned) c.host.stop();
     }
 
@@ -4906,16 +4959,22 @@ const PageWatch = struct {
 
 /// What goes ahead of a navigation to the Browser's thread, or behind a close: run there,
 /// neither is held behind a script. Two references - the
-/// watch's and the posted marker's - the last release frees it, on either
-/// thread.
+/// watch's and the posted marker's - and that of who asks later (`watchScript`); the last
+/// release frees it, on either thread.
 const NavigateMarker = struct {
     allocator: Allocator,
     refs: std.atomic.Value(u32) = .init(2),
+    /// It ran there, or went with its Browser or its process: no script stands before it.
     started: std.atomic.Value(bool) = .init(false),
 
     fn create(allocator: Allocator) Allocator.Error!*NavigateMarker {
         const self = try allocator.create(NavigateMarker);
         self.* = .{ .allocator = allocator };
+        return self;
+    }
+
+    fn retain(self: *NavigateMarker) *NavigateMarker {
+        _ = self.refs.fetchAdd(1, .monotonic);
         return self;
     }
 
@@ -4931,6 +4990,7 @@ const NavigateMarker = struct {
 
     fn drop(context: ?*anyopaque) void {
         const self: *NavigateMarker = @ptrCast(@alignCast(context.?));
+        self.started.store(true, .release);
         self.release();
     }
 };

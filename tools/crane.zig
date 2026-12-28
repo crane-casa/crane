@@ -740,6 +740,7 @@ pub fn stopServing(logger: *Logger, host: ?*BrowserHost, servers: *Servers) void
     if (comptime devtools.enabled) {
         if (servers.devtools) |s| s.endPages();
     }
+    _ = host.leaveBehindIfStuck();
     if (comptime devtools.enabled) {
         if (servers.mcp) |h| {
             h.stop();

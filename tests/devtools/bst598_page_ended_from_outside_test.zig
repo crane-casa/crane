@@ -169,6 +169,29 @@ test "a script is stopped, and its page stays as it was" {
     try expectNoCrash(&two, from);
 }
 
+test "a page that does not answer, and whose client has left, is ended by itself: the program is not asked to end" {
+    if (!ends.supported) return error.SkipZigTest;
+    // (The input of `crane --mcp` has ended: mcp/server.zig `Stdio.afterInput`.)
+    for (std.enums.values(Hang)) |hang| {
+        errdefer std.debug.print("\nthe page: {t}\n", .{hang});
+        var two: ends.Two = .{};
+        const process = try hanging(&two, hang);
+        defer two.stop();
+        const from = two.mine.rec.log.items.len;
+        two.server.stopHungScripts();
+        if (hang == .loop) {
+            try testing.expectEqualStrings("/next", try two.mine.evaluate("location.pathname"));
+        } else {
+            _ = try two.mine.untilEnded(from);
+            try two.untilGone(process);
+        }
+        two.server.stopHungScripts();
+        try two.othersGoOn(if (hang == .loop) &.{} else &.{two.mine.target});
+        try testing.expectEqual(0, two.server.closed.load(.acquire));
+        if (hang != .loop) try two.mine.comesBack("/next");
+    }
+}
+
 test "a page that stands still is crashed by its client all the same" {
     if (!ends.supported) return error.SkipZigTest;
     var two: ends.Two = .{};
