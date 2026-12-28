@@ -97,6 +97,9 @@ pub const BrowserHost = struct {
     /// The readiness waits of `navigate` and `reload` callers, checked
     /// between the loop's turns (the spin's goal). Browser-thread only.
     readiness_waits: std.ArrayListUnmanaged(*ReadinessWait) = .empty,
+    /// Called between the loop's turns too, by one that tells another process what a turn has
+    /// changed (GitHub #691). Browser-thread only: a posted command sets it.
+    turn_hook: ?TurnHook = null,
     /// The `evaluate` calls whose evaluation runs or awaits now. Browser-
     /// thread only.
     evaluations: std.ArrayListUnmanaged(*EvaluationWaiter) = .empty,
@@ -356,6 +359,18 @@ pub const BrowserHost = struct {
             platform.joinThread(self.thread.?);
             return err;
         }
+        return self;
+    }
+
+    /// A host with no Browser, as one is whose Browser has ended: every command is dropped
+    /// (error.BrowserGone). It stands where a renderer is a process of its own
+    /// (GitHub #691): what is posted to it finds the Browser gone, never memory of
+    /// another process's. OWNED until `stop`.
+    pub fn withNoBrowser(allocator: std.mem.Allocator) std.mem.Allocator.Error!*BrowserHost {
+        const self = try allocator.create(BrowserHost);
+        self.* = .{ .allocator = allocator, .config = .{} };
+        self.started.set();
+        self.ended.set();
         return self;
     }
 
@@ -1186,13 +1201,26 @@ pub const BrowserHost = struct {
         }
     }
 
+    /// Whether this is the Browser's thread.
+    pub fn isOnThread(self: *const BrowserHost) bool {
+        return self.browser_thread.load(.acquire) == currentThreadId();
+    }
+
+    pub const TurnHook = struct {
+        context: *anyopaque,
+        run: *const fn (context: *anyopaque, b: *Browser) void,
+    };
+
     /// The spin's goal, asked between the loop's turns: the readiness waits
     /// checked, then whether the host asked the loop to stop.
     fn goalMet(context: *anyopaque) bool {
         const self: *BrowserHost = @ptrCast(@alignCast(context));
         if (self.readiness_waits.items.len > 0) self.checkReadinessWaits();
         // A crashed Browser's loop runs nothing more: its end is next.
-        if (self.browser_ptr) |b| if (b.crashed() != null) return true;
+        if (self.browser_ptr) |b| {
+            if (b.crashed() != null) return true;
+            if (self.turn_hook) |hook| hook.run(hook.context, b);
+        }
         return self.stop_requested;
     }
 

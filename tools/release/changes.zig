@@ -33,6 +33,10 @@ pub const prose = @import("prose.zig");
 /// The window's facts, in the form the prose seam reads.
 pub const Facts = struct {
     prev_tag: []const u8,
+    /// The nightly before this one, when the window begins at a release that
+    /// came out after it (`releaseSince`); null when it begins at `prev_tag`'s
+    /// nightly itself.
+    nightly_before: ?[]const u8 = null,
     prev_sha: []const u8,
     this_sha: []const u8,
     /// Oldest first.
@@ -131,6 +135,31 @@ pub fn previousNightly(tags: []const []const u8, this_tag: []const u8) ?[]const 
         if (!isNightlyTag(tag)) continue;
         if (std.mem.order(u8, tag, this_tag) != .lt) continue;
         if (best == null or std.mem.order(u8, tag, best.?) == .gt) best = tag;
+    }
+    return best;
+}
+
+/// A release at GitHub: its tag, and when it was published.
+pub const Published = struct { tag: []const u8, at: i64 };
+
+/// The newest release (`vX.Y.Z`, no pre-release) of `published` that came out
+/// after the nightly `nightly`, or null. A nightly's changes begin there and
+/// not at the nightly before: what changed up to a release is in its own
+/// notes. The caller asks whether its commit is in this nightly's history (a
+/// patch release of an older version is not).
+pub fn releaseSince(published: []const Published, nightly: []const u8) ?[]const u8 {
+    const since = for (published) |p| {
+        if (std.mem.eql(u8, p.tag, nightly)) break p.at;
+    } else return null;
+    var best: ?[]const u8 = null;
+    var best_version: std.SemanticVersion = undefined;
+    for (published) |p| {
+        const v = releaseVersion(p.tag) orelse continue;
+        if (v.pre != null or p.at <= since) continue;
+        if (best == null or v.order(best_version) == .gt) {
+            best = p.tag;
+            best_version = v;
+        }
     }
     return best;
 }
@@ -1043,6 +1072,7 @@ pub fn render(a: Allocator, repo_slug: []const u8, facts: Facts) !Rendered {
     errdefer out.deinit(a);
     var warnings: std.ArrayList([]const u8) = .empty;
     try out.print(a, "## Changes since {s}\n\n", .{facts.prev_tag});
+    if (facts.nightly_before) |nightly| try out.print(a, "{s} came out after {s}: [its notes](https://github.com/{s}/releases/tag/{s}) say what is new up to there.\n\n", .{ facts.prev_tag, nightly, repo_slug, facts.prev_tag });
     var notes: std.ArrayList(Note) = .empty;
     var fallback: std.ArrayList([]const u8) = .empty;
     for (facts.commits) |commit| {

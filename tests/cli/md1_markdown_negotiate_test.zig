@@ -17,31 +17,14 @@ const testing = std.testing;
 const crane = @import("crane");
 const cli = crane.browser_cli;
 const Site = @import("md1_site.zig").Site;
+const dump_run = @import("dump_run.zig");
+const both_ways = dump_run.both_ways;
+const runDump = dump_run.runDump;
 
 const doc_html = "<!doctype html><html lang=\"en\"><title>Doc</title><h1>Converted</h1><p>From the DOM.</p></html>";
 const doc_md = "# Doc\n\nServed as *Markdown*, as it is.\n";
 const html_only = "<!doctype html><html lang=\"en\"><title>HTML</title><h1>Only HTML</h1><img src=\"/pic.png\" alt=\"pic\"></html>";
 const negotiate_accept = "text/markdown, text/html;q=0.9, application/xhtml+xml;q=0.9, */*;q=0.8";
-
-const Run = struct {
-    code: u8,
-    out: std.Io.Writer.Allocating,
-    err: std.Io.Writer.Allocating,
-
-    fn deinit(self: *Run) void {
-        self.out.deinit();
-        self.err.deinit();
-    }
-};
-
-fn runDump(args: []const []const u8) !Run {
-    var bad: []const u8 = "";
-    const options = try cli.parse(args, &bad);
-    var run: Run = .{ .code = 0, .out = .init(testing.allocator), .err = .init(testing.allocator) };
-    errdefer run.deinit();
-    run.code = try cli.runDump(testing.allocator, "crane", options, &run.out.writer, &run.err.writer);
-    return run;
-}
 
 fn expectAccept(site: *Site, path: []const u8, comptime check: enum { negotiated, browser }) !void {
     const accept = (try site.lastAccept(testing.allocator, path)) orelse return error.NoAccept;
@@ -72,15 +55,15 @@ test "--html-markdown-negotiate asks the navigation alone - through its redirect
     defer testing.allocator.free(plain);
 
     // Off: exactly a browser's navigation request, and the page converted.
-    {
-        var run = try runDump(&.{ "--html-dump=markdown", doc });
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=markdown", doc });
         defer run.deinit();
         try testing.expectEqualStrings("# Converted\n\nFrom the DOM.\n", run.out.written());
         try expectAccept(site, "/doc", .browser);
     }
     // On: Markdown first, and the answer as served, byte for byte.
-    {
-        var run = try runDump(&.{ "--html-dump=markdown", "--html-markdown-negotiate", doc });
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--html-markdown-negotiate", doc });
         defer run.deinit();
         try testing.expectEqual(@as(u8, 0), run.code);
         try testing.expectEqualStrings(doc_md, run.out.written());
@@ -89,10 +72,10 @@ test "--html-markdown-negotiate asks the navigation alone - through its redirect
     }
     // A redirect: the next hop's request carries the header too
     // ([ruling md1-12]).
-    {
+    for (both_ways) |processes| {
         const old = try site.url(testing.allocator, "/old");
         defer testing.allocator.free(old);
-        var run = try runDump(&.{ "--html-dump=markdown", "--html-markdown-negotiate", old });
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--html-markdown-negotiate", old });
         defer run.deinit();
         try testing.expectEqualStrings(doc_md, run.out.written());
         try expectAccept(site, "/old", .negotiated);
@@ -100,8 +83,8 @@ test "--html-markdown-negotiate asks the navigation alone - through its redirect
     }
     // A server that answers HTML anyway: converted - and the page's own
     // requests carry the browser's Accept, not the navigation's.
-    {
-        var run = try runDump(&.{ "--html-dump=markdown", "--html-markdown-negotiate", "--html-markdown-images=none", plain });
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--html-markdown-negotiate", "--html-markdown-images=none", plain });
         defer run.deinit();
         try testing.expectEqualStrings("# Only HTML\n", run.out.written());
         try expectAccept(site, "/html-only", .negotiated);
@@ -110,8 +93,8 @@ test "--html-markdown-negotiate asks the navigation alone - through its redirect
     // --json names where the Markdown came from. The answer is a text
     // document, so its links dump is that document's: the page record (its
     // URL and status) and no links, and stderr is quiet.
-    {
-        var run = try runDump(&.{ "--html-dump=markdown,links", "--json", "--html-markdown-negotiate", doc });
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=markdown,links", "--json", "--html-markdown-negotiate", doc });
         defer run.deinit();
         try testing.expectEqual(@as(u8, 0), run.code);
         const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, std.mem.trimEnd(u8, run.out.written(), "\n"), .{});
@@ -127,8 +110,8 @@ test "--html-markdown-negotiate asks the navigation alone - through its redirect
     // The html dump of a negotiated answer (negotiation asks for Markdown
     // only when the markdown format is dumped): its text document's markup,
     // the Markdown as the text of one pre.
-    {
-        var run = try runDump(&.{ "--html-dump=markdown,html", "--html-markdown-negotiate", doc });
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=markdown,html", "--html-markdown-negotiate", doc });
         defer run.deinit();
         try testing.expectEqual(@as(u8, 0), run.code);
         try testing.expectEqualStrings("<!-- crane html-dump: markdown -->\n" ++ doc_md ++
@@ -144,15 +127,15 @@ test "--html-markdown-negotiate prints a text/markdown attachment, which HTML ha
     defer site.stop();
     const notes = try site.url(testing.allocator, "/notes");
     defer testing.allocator.free(notes);
-    {
-        var run = try runDump(&.{ "--html-dump=markdown", "--html-markdown-negotiate", notes });
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--html-markdown-negotiate", notes });
         defer run.deinit();
         try testing.expectEqual(@as(u8, 0), run.code);
         try testing.expectEqualStrings(doc_md, run.out.written());
         try testing.expectEqualStrings("", run.err.written());
     }
-    {
-        var run = try runDump(&.{ "--html-dump=markdown,links", "--json", "--html-markdown-negotiate", notes });
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=markdown,links", "--json", "--html-markdown-negotiate", notes });
         defer run.deinit();
         const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, std.mem.trimEnd(u8, run.out.written(), "\n"), .{});
         defer parsed.deinit();

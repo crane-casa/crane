@@ -170,6 +170,29 @@ pub const Traced = struct {
     }
 };
 
+/// `Traced` for a place that is known when the program is compiled: one byte of its owner, where the name of the place took thirty more. For an object that
+/// pages make by the thousand.
+pub fn TracedAt(comptime slot: engine.TracedSlot) type {
+    return struct {
+        const Self = @This();
+
+        drawn: bool = false,
+
+        /// `Traced.hold`.
+        pub fn hold(self: *Self, owner: *runtime.Instance, child: *runtime.Instance) engine.Error!void {
+            try engine.traceChildChecked(owner, child, slot);
+            self.drawn = true;
+        }
+
+        /// `Traced.release`.
+        pub fn release(self: *Self, owner: *runtime.Instance) void {
+            if (!self.drawn) return;
+            engine.forgetTracedChild(owner, slot);
+            self.drawn = false;
+        }
+    };
+}
+
 /// A link to an Instance that may be freed without telling the holder.
 ///
 /// The slab recycles addresses, so a pointer alone cannot say whether it still

@@ -22,6 +22,8 @@ pub const HoldServer = struct {
     released: std.atomic.Value(bool) = .init(false),
     /// The parts of `/parts` the test has let go.
     parts: std.atomic.Value(u32) = .init(0),
+    /// Whether what `/parts` answers may be stored: set before it is asked for.
+    is_storable: bool = false,
     /// Connection threads still running.
     live: std.atomic.Value(u32) = .init(0),
 
@@ -99,7 +101,8 @@ pub const HoldServer = struct {
             const in_parts = std.mem.startsWith(u8, head, "GET /parts");
             reader.interface.toss(end);
             if (in_parts) {
-                for ([_][]const u8{ "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 12\r\n\r\n", "first ", "second" }, 1..) |part, number| {
+                const says = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 12\r\n";
+                for ([_][]const u8{ if (self.is_storable) says ++ "Cache-Control: max-age=600\r\n\r\n" else says ++ "\r\n", "first ", "second" }, 1..) |part, number| {
                     while (self.parts.load(.acquire) < number and !self.released.load(.acquire)) clock.sleep(std.time.ns_per_ms / 2);
                     writer.interface.writeAll(part) catch return;
                     writer.interface.flush() catch return;

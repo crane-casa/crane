@@ -278,3 +278,29 @@ test "parseMimeType - empty parameters between semicolons are skipped, and parsi
         try std.testing.expect(std.mem.eql(u16, serialized, expected));
     }
 }
+
+test "minimizing a supported MIME type, and its essence alone" {
+    const allocator = std.testing.allocator;
+    const mime = @import("mimesniff");
+    const cases = [_][2][]const u8{
+        .{ "text/javascript", "text/javascript" },
+        .{ "Application/X-JavaScript; a=b", "text/javascript" },
+        .{ "application/json", "application/json" },
+        .{ "text/json", "application/json" },
+        .{ "application/ld+json;charset=utf-8", "application/json" },
+        .{ "image/svg+xml", "image/svg+xml" },
+        .{ "text/xml", "application/xml" },
+        .{ "application/xhtml+xml", "application/xml" },
+        .{ "text/html;charset=utf-8", "text/html" },
+        .{ "x/y", "x/y" },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        var parsed = (try mime.parseMimeType(allocator, case[0])) orelse return error.NoType;
+        defer parsed.deinit();
+        const minimized = try mime.minimizeSupportedMimeType(allocator, &parsed);
+        defer allocator.free(minimized);
+        try std.testing.expectEqualStrings(case[1], minimized);
+        try std.testing.expectEqualStrings(case[1], mime.minimizeEssence(case[1]));
+    }
+}

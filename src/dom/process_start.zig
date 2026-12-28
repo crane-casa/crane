@@ -12,6 +12,7 @@ pub const State = start.State;
 pub const get = start.get;
 pub const begin = start.begin;
 pub const finish = start.finish;
+pub const finishWithoutEngine = start.finishWithoutEngine;
 pub const end = start.end;
 pub const waitUntilStarted = start.waitUntilStarted;
 pub const MemoryHoldOff = start.MemoryHoldOff;

@@ -377,6 +377,8 @@ pub const BrowserScope = struct {
         /// dom.frame_reads.Reads: what the frames around a document answered in the read that is going on, asked for with each size and each style
         /// in a frame (GitHub #1373).
         frame_reads,
+        /// dom.storage_events.Listeners: who hears of web storage, asked for with each write (GitHub #714).
+        storage_listeners,
     };
     const slot_count = @typeInfo(Slot).@"enum".field_names.len;
 

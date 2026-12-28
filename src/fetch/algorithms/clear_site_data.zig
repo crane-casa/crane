@@ -28,6 +28,7 @@ const cookiestore = @import("cookiestore");
 const cookies = @import("cookies.zig");
 const HeaderList = @import("../internal/header_list.zig").HeaderList;
 const InternalRequest = @import("../internal/request.zig").InternalRequest;
+const NetworkContext = @import("../network/network_context.zig").NetworkContext;
 const mixed_content = @import("../mixed_content.zig");
 const origins = @import("../internal/origins.zig");
 
@@ -89,11 +90,16 @@ pub const Clearer = struct {
 /// involved: golden rule 2, the browsers (all three). Matching is exact and
 /// case-sensitive in all three.
 pub fn parseHeader(headers: *const HeaderList) Types {
+    return parseFields(headers.iterator());
+}
+
+/// `parseHeader` over a response's fields, each with a `name` and a `value`.
+fn parseFields(fields: anytype) Types {
     // 1. Let types be an empty list.
     var types: Types = .{};
     // 2-3. Each `Clear-Site-Data` header's value, in order - several header
     // lines combine, as a header list's values do.
-    for (headers.iterator()) |header| {
+    for (fields) |header| {
         if (!std.ascii.eqlIgnoreCase(header.name, header_name)) continue;
         var elements = std.mem.splitScalar(u8, header.value, ',');
         while (elements.next()) |raw| {
@@ -124,8 +130,19 @@ pub fn parseHeader(headers: *const HeaderList) Types {
 /// 4.2 "clear site data for response", for the response to `request` whose
 /// header list is `headers`: the request's jar and its Browser's `Clearer`
 /// clear steps 4-6 for the response URL's origin.
+///
+/// In a page's process the browser's has cleared the cookies, the passwords and the HTTP
+/// cache by now (network/relay.zig, `clearSiteDataFor`), and this one what else it keeps.
 pub fn clearSiteDataForResponse(allocator: Allocator, request: *const InternalRequest, headers: *const HeaderList) Allocator.Error!void {
-    const response_url = request.currentUrl();
+    const network = request.network;
+    const is_here = network == null or network.?.channel == null;
+    return clearSiteDataFor(allocator, &.of(request), headers.iterator(), if (is_here) request.cookie_jar else null, network, @intFromPtr(request));
+}
+
+/// The same, for a request of which `facts` are true (cookies.zig), and `fields` those of its
+/// response; `writer` is `Site.writer`.
+pub fn clearSiteDataFor(allocator: Allocator, facts: *const cookies.Facts, fields: anytype, jar: ?*cookiestore.CookieJar, network_context: ?*NetworkContext, writer: usize) Allocator.Error!void {
+    const response_url = facts.currentUrl();
     // 1. If response's url is not an a priori authenticated URL, then
     // break. (Chrome checks network::IsUrlPotentiallyTrustworthy, WebKit
     // shouldTreatAsPotentiallyTrustworthy: the same answer for every URL
@@ -134,22 +151,25 @@ pub fn clearSiteDataForResponse(allocator: Allocator, request: *const InternalRe
     // 2. Let types be the result of parsing response's Clear-Site-Data
     // header. Nothing recognized: nothing to clear (Chrome's ParseHeader
     // returns false, "No recognized types specified").
-    const types = parseHeader(headers);
+    const types = parseFields(fields);
     if (types.isEmpty()) return;
     // 3. Let origin be response's url's origin. An opaque one names no
     // storage (Chrome: "Not supported for unique origins").
     const origin = try origins.serializedOriginOf(allocator, response_url);
     defer allocator.free(origin);
     if (std.mem.eql(u8, origin, "null")) return;
-    var partition = cookies.partitionOf(allocator, request) catch return error.OutOfMemory;
+    var partition = cookies.partitionBy(allocator, facts) catch return error.OutOfMemory;
     defer if (partition) |*own| own.deinit();
     // A request that nobody's page made, a Browser's own, has no site above it but its origin's.
-    if (partition == null and request.network_partition_key == null)
+    if (partition == null and facts.top_level_site == null)
         partition = .{ .top_level_site = (cookiestore.siteOf(allocator, response_url) catch return error.OutOfMemory) orelse return, .allocator = allocator };
-    // 4-6. Prepare, clear each type, reload: the cookies and the passwords here, the rest the Browser's.
-    if (types.cookies) cookies.clearResponseCookies(allocator, request, partition) catch return error.OutOfMemory;
-    const network = request.network orelse return;
+    // 4-6. Prepare, clear each type, reload: the cookies (4.2.4 steps 1 to 3, of the jar that
+    // the request is sent with) and the passwords here, the rest the Browser's.
+    if (types.cookies) if (jar) |its| {
+        _ = cookiestore.clearSiteCookies(allocator, its, response_url, partition) catch return error.OutOfMemory;
+    };
+    const network = network_context orelse return;
     if (types.cookies) if (partition) |own| try network.auth_entries.removeSite(own.top_level_site, response_url);
     const clearer = network.site_data orelse return;
-    clearer.clear(clearer.context, .{ .origin = origin, .partition = partition, .writer = @intFromPtr(request) }, types);
+    clearer.clear(clearer.context, .{ .origin = origin, .partition = partition, .writer = writer }, types);
 }

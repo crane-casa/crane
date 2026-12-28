@@ -317,7 +317,7 @@ pub const IDBTransaction = struct {
     pub fn backingTransaction(self: *Self) IDBError!*backing_store.Transaction {
         if (self.backing_txn) |txn| return txn;
         const store = try self.db.backingStore();
-        const txn = store.begin() catch |err| return backing_store.idbError(err);
+        const txn = (if (self.server_id) |id| store.beginFor(id) else store.begin()) catch |err| return backing_store.idbError(err);
         if (self.db.backing) |durable| txn.revoked = &durable.revoked;
         self.backing_txn = txn;
         return txn;
@@ -633,7 +633,7 @@ pub const IDBTransaction = struct {
     pub fn commitsOnSequence(self: *Self) bool {
         if (self.mode == .readonly or self.commitBegun()) return false;
         const store = self.db.backingStore() catch return false;
-        return store.sequence != null;
+        return store.writesLater();
     }
 
     /// Whether what it changed is the store's already: written, or on the
@@ -695,7 +695,7 @@ pub const IDBTransaction = struct {
             self.written = {};
             return;
         };
-        if (txn.backing.sequence != null and txn.hasChanges()) {
+        if (txn.backing.writesLater() and txn.hasChanges()) {
             const told = endpoint != null;
             const taken = endpoint;
             endpoint = null;

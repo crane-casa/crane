@@ -85,17 +85,15 @@ test "queue 64: a request waiting for one of its host's six connections is sent 
     defer scheduler.deinit();
 
     var hold_buf: [64]u8 = undefined;
-    var hold = get(try server.url(&hold_buf, "/hold"));
-    hold.network = &context;
+    const hold = get(try server.url(&hold_buf, "/hold"));
     var mark_buf: [64]u8 = undefined;
-    var mark = get(try server.url(&mark_buf, "/mark"));
-    mark.network = &context;
+    const mark = get(try server.url(&mark_buf, "/mark"));
 
     // Six held by the server take the destination's six connections
     // (network_context.max_connections_per_host); the seventh waits for one.
     var outcomes: [7]Outcome = @splat(.{});
-    for (outcomes[0..6]) |*o| _ = try scheduler.start(testing.allocator, &hold, Outcome.record, o);
-    _ = try scheduler.start(testing.allocator, &mark, Outcome.record, &outcomes[6]);
+    for (outcomes[0..6]) |*o| _ = try scheduler.start(testing.allocator, &hold, &.{ .network = &context }, Outcome.record, o);
+    _ = try scheduler.start(testing.allocator, &mark, &.{ .network = &context }, Outcome.record, &outcomes[6]);
     try testing.expect(waitFor(&server.holds, 6, 10_000));
     try testing.expectEqual(@as(u32, 0), server.marks.load(.acquire));
 
@@ -145,10 +143,9 @@ test "queue 86: a response that arrives while the agent waits wakes it, with no 
     scheduler.setWake(waker.wakeTarget());
 
     var hold_buf: [64]u8 = undefined;
-    var hold = get(try server.url(&hold_buf, "/hold"));
-    hold.network = &context;
+    const hold = get(try server.url(&hold_buf, "/hold"));
     var outcome: Outcome = .{};
-    _ = try scheduler.start(testing.allocator, &hold, Outcome.record, &outcome);
+    _ = try scheduler.start(testing.allocator, &hold, &.{ .network = &context }, Outcome.record, &outcome);
     try testing.expect(waitFor(&server.holds, 1, 10_000));
     const before = waker.count.load(.acquire);
 

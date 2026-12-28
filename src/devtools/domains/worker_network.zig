@@ -154,6 +154,7 @@ pub fn enable(session: *WorkerSession, params: N.enable.Params) !N.enable.Result
     state.resources.?.setLimits(total, one);
     state.max_post_data_size = network_resources.mostPostData(params.maxPostDataSize, one);
     session.network.enabled = true;
+    session.link.hearNetwork(true);
     // Headers and rules set while disabled apply from now on.
     try apply(session);
     return .{};
@@ -163,6 +164,7 @@ pub fn enable(session: *WorkerSession, params: N.enable.Params) !N.enable.Result
 /// cleared.
 pub fn disable(session: *WorkerSession, _: N.disable.Params) !N.disable.Result {
     clear(session);
+    session.link.hearNetwork(false);
     return .{};
 }
 

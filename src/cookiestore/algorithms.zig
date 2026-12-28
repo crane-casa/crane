@@ -10,6 +10,7 @@
 //! - create a CookieListItem
 
 const std = @import("std");
+const invariant = @import("invariant");
 const clock = @import("clock");
 const Cookie = @import("cookie.zig").Cookie;
 const SameSite = @import("cookie.zig").SameSite;
@@ -129,21 +130,24 @@ pub fn queryCookies(
     // empty one. A null name alone means no filter.
     const normalized_name = if (name) |n| normalizeCookieNameOrValue(n) else null;
 
+    const options: RetrieveOptions = .{
+        .host = url_host,
+        .path = url_path,
+        .is_http = false, // CookieStore API is non-HTTP
+        .is_secure = true, // Assume secure context (required by spec)
+        .same_site = same_site,
+        .partition_key = partition,
+        .name = normalized_name,
+    };
+    if (jar.away) |away| return away.query(allocator, options);
+
     // Retrieve cookies from jar (non-HTTP API, so HttpOnly filtered out) -
     // copies, owned once the jar is released (a worker's fetch can store on
     // another thread meanwhile).
     var cookies = blk: {
         jar.lock();
         defer jar.unlock();
-        break :blk try jar.retrieve(.{
-            .host = url_host,
-            .path = url_path,
-            .is_http = false, // CookieStore API is non-HTTP
-            .is_secure = true, // Assume secure context (required by spec)
-            .same_site = same_site,
-            .partition_key = partition,
-            .name = normalized_name,
-        });
+        break :blk try jar.retrieve(options);
     };
     defer {
         for (cookies.items) |*c| c.deinit();
@@ -204,6 +208,11 @@ pub fn setCookieObserved(
     url_host: []const u8,
     options: SetCookieOptions,
 ) !void {
+    if (jar.away) |away| {
+        // An observer is a test's, beside a jar of its own.
+        invariant.assert(observer == null, @src());
+        return away.set(allocator, url_host, options);
+    }
     // Step 1-2: Normalize name and value
     const name = normalizeCookieNameOrValue(options.name);
     const value = normalizeCookieNameOrValue(options.value);

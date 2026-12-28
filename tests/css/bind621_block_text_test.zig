@@ -191,6 +191,7 @@ test "the declarations of a block read in one go are those that are read one by 
         var together: DeclarationBlock = .init(testing.allocator);
         defer together.deinit();
         var seen: DeclarationBlock.Seen = .empty;
+        defer seen.deinit(testing.allocator);
         var inside: BlockText = .{ .text = text.items };
         const stop = try together.addTexts(options, &inside, &seen);
 
@@ -206,7 +207,10 @@ test "the declarations of a block read in one go are those that are read one by 
         try testing.expectEqual(single.length(), together.length());
         try testing.expect(together.interchangeable(&single));
         try testing.expectEqual(single.kind, together.kind);
-        try testing.expectEqual(together.seenIn(), seen);
+        var again: DeclarationBlock.Seen = .empty;
+        defer again.deinit(testing.allocator);
+        again.readAgain(&together);
+        try testing.expectEqual(again.longhands, seen.longhands);
         if (stop != .end) continue;
         whole += 1;
         var tokens = try DeclarationBlock.parse(options, text.items[0..inside.at]);

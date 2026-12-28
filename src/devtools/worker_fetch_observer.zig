@@ -109,6 +109,8 @@ const Info = struct {
     /// The current hop's response came over the network (its ExtraInfo
     /// went).
     extra_info: bool = false,
+    /// What the network has said of the current hop.
+    answered: events.Answered = .{},
     /// responseReceived went; bytes before it are announced with it.
     response_seen: bool = false,
     pending_data: u64 = 0,
@@ -128,6 +130,7 @@ const Info = struct {
     fn deinit(self: *Info, allocator: Allocator) void {
         if (self.redirect) |*r| r.deinit(allocator);
         self.redirect = null;
+        self.answered.forget(allocator);
     }
 };
 
@@ -193,6 +196,8 @@ pub fn observerFor(relay: *WorkerRelay) observer.Observer {
         .will_send_request = willSendRequest,
         .redirect_received = redirectReceived,
         .served_from_cache = servedFromCache,
+        .hears_certificate = hearsCertificate,
+        .watches = watches,
         .request_sent = requestSent,
         .response_head_received = responseHeadReceived,
         .response_received = responseReceived,
@@ -211,13 +216,19 @@ fn relayOf(context: *anyopaque) *WorkerRelay {
     return @ptrCast(@alignCast(context));
 }
 
-fn idPrefix(relay: *const WorkerRelay) u64 {
-    return 100000 + relay.id;
+fn idPrefix(worker: u64) u64 {
+    return 100000 + worker;
 }
 
 /// The Network.RequestId text of the worker's request `id`.
 pub fn requestIdText(relay: *const WorkerRelay, id: u64, buffer: *[48]u8) []const u8 {
-    return std.fmt.bufPrint(buffer, "{d}.{d}", .{ idPrefix(relay), id }) catch "";
+    return requestIdTextFor(relay.id, id, buffer);
+}
+
+/// `requestIdText` for the worker whose relay has the number `worker`, in whichever process it is
+/// (remote_renderer.zig).
+pub fn requestIdTextFor(worker: u64, id: u64, buffer: *[48]u8) []const u8 {
+    return std.fmt.bufPrint(buffer, "{d}.{d}", .{ idPrefix(worker), id }) catch "";
 }
 
 /// The request id `text` names, if `requestIdText` could have printed it for
@@ -227,20 +238,31 @@ pub fn parseRequestId(relay: *const WorkerRelay, text: []const u8) ?u64 {
     if (relay.target_id) |target| if (target.eql(text)) return relay.net.script.id;
     const dot = std.mem.indexOfScalar(u8, text, '.') orelse return null;
     const prefix = std.fmt.parseInt(u64, text[0..dot], 10) catch return null;
-    if (prefix != idPrefix(relay)) return null;
+    if (prefix != idPrefix(relay.id)) return null;
     return std.fmt.parseInt(u64, text[dot + 1 ..], 10) catch null;
 }
 
-/// The relay's sessions with Network enabled.
-fn sessionsOn(relay: *WorkerRelay, out: []*WorkerSession) []*WorkerSession {
-    var n: usize = 0;
-    for (relay.sessions.items) |s| {
-        if (!s.network.enabled) continue;
-        if (n == out.len) break;
-        out[n] = s;
-        n += 1;
+/// The relay's sessions with Network enabled, one after another. (What they are told is sent later: none leaves its list meanwhile.)
+const Hearing = struct {
+    rest: []const *WorkerSession,
+
+    pub fn next(self: *Hearing) ?*WorkerSession {
+        while (self.rest.len > 0) {
+            const session = self.rest[0];
+            self.rest = self.rest[1..];
+            if (session.network.enabled) return session;
+        }
+        return null;
     }
-    return out[0..n];
+
+    pub fn isEmpty(self: Hearing) bool {
+        var others = self;
+        return others.next() == null;
+    }
+};
+
+fn sessionsOn(relay: *WorkerRelay) Hearing {
+    return .{ .rest = relay.sessions.items };
 }
 
 fn endRequest(relay: *WorkerRelay, id: u64) void {
@@ -279,16 +301,15 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
     // Its owner's sessions heard of it (`scriptAsked`).
     if (mainScriptStarts(relay, request, id)) return id;
 
-    var buffer: [16]*WorkerSession = undefined;
-    const list = sessionsOn(relay, &buffer);
-    if (list.len == 0) return id;
+    var sessions = sessionsOn(relay);
+    if (sessions.isEmpty()) return id;
     var arena_state = std.heap.ArenaAllocator.init(relay.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const post_bytes = events.postBytesOf(request);
     var id_buffer: [48]u8 = undefined;
     const request_id = requestIdText(relay, id, &id_buffer);
-    for (list) |s| {
+    while (sessions.next()) |s| {
         // The session keeps the request's record for getRequestPostData
         // and its body to come.
         if (s.network.resources) |*res| res.requestWillBeSent(id, 0, post_bytes, if (events.resourceTypeOf(request) == .Script) utf_8 else null) catch {};
@@ -304,7 +325,7 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
             .wallTime = events.wallSeconds(),
             .initiator = .{ .type = .script },
             .redirectHasExtraInfo = redirect_extra_info,
-            .redirectResponse = if (redirect) |*r| r.toResponse(0) else null,
+            .redirectResponse = if (redirect) |*r| r.toResponse() else null,
             .type = networkTypeOf(relay, request),
             .hasUserGesture = request.user_activation,
         });
@@ -330,8 +351,8 @@ fn preflightStarts(relay: *WorkerRelay, request: *const InternalRequest, id: u64
 /// of the worker's as the one it is for.
 fn preflightEvent(relay: *WorkerRelay, request: *const InternalRequest, comptime E: type, params: E.Params) void {
     if (relay.kind == .dedicated) return PageExtraInfo.post(relay, request.network, E.method, json_rpc.encodeParams(relay.allocator, E, params) catch return);
-    var buffer: [16]*WorkerSession = undefined;
-    for (sessionsOn(relay, &buffer)) |s| s.emit(E, params);
+    var sessions = sessionsOn(relay);
+    while (sessions.next()) |s| s.emit(E, params);
 }
 
 /// Whether `request` (its id `id`) is the start of the relay's main script:
@@ -386,13 +407,12 @@ pub fn scriptAsked(door: *WorkerDoor, target: ids.Token, asked: inspection.Asked
         // This is its owner worker's thread: its sessions are here to read.
         const owner = door.relayOf(asked.parent) orelse return;
         defer owner.release();
-        var buffer: [16]*WorkerSession = undefined;
-        const list = sessionsOn(owner, &buffer);
-        if (list.len == 0) return;
+        var sessions = sessionsOn(owner);
+        if (sessions.isEmpty()) return;
         var arena_state = std.heap.ArenaAllocator.init(door.allocator);
         defer arena_state.deinit();
         const params = scriptRequest(arena_state.allocator(), &target, asked, door.browser_token) catch return;
-        for (list) |s| s.emit(N.requestWillBeSent, params);
+        while (sessions.next()) |s| s.emit(N.requestWillBeSent, params);
         return;
     }
     // A Window's: its Browser's thread, and its DevTools' side of the Browser.
@@ -477,16 +497,15 @@ pub fn tellScript(relay: *WorkerRelay) void {
     defer if (kept) |*h| h.deinit(relay.allocator);
     if (!script.fetched) return;
     const target = relay.target_id orelse return;
-    var buffer: [16]*WorkerSession = undefined;
-    const list = sessionsOn(relay, &buffer);
-    if (list.len == 0) return;
+    var sessions = sessionsOn(relay);
+    if (sessions.isEmpty()) return;
 
     // One that came with the start, or that nobody waited for as it came.
     if (kept == null) kept = givenHead(relay.allocator, script) catch return;
     const head = &kept.?;
     // A nested worker's ExtraInfo reaches no page (PageExtraInfo).
     const has_extra_info = state.extra_info and relay.parent == 0;
-    for (list) |s| {
+    while (sessions.next()) |s| {
         if (relay.kind == .service) s.emit(N.requestWillBeSent, .{
             .requestId = &target.text,
             .loaderId = "",
@@ -509,7 +528,7 @@ pub fn tellScript(relay: *WorkerRelay) void {
             .loaderId = "",
             .timestamp = events.monotonicSeconds(),
             .type = .Script,
-            .response = head.toResponse(0),
+            .response = head.toResponse(),
             .hasExtraInfo = has_extra_info,
         });
         if (script.failed) {
@@ -584,8 +603,8 @@ const OwnerEvent = struct {
     fn run(data: ?*anyopaque) void {
         const self: *OwnerEvent = @ptrCast(@alignCast(data.?));
         defer drop(data);
-        var buffer: [16]*WorkerSession = undefined;
-        for (sessionsOn(self.owner, &buffer)) |s| {
+        var sessions = sessionsOn(self.owner);
+        while (sessions.next()) |s| {
             s.link.send(json_rpc.encodeRawEvent(s.link.allocator, self.method, self.params, s.link.sessionId()) catch continue);
         }
     }
@@ -607,16 +626,16 @@ fn webSocket(context: *anyopaque, id: u64, _: *anyopaque, event: observer.WebSoc
         named = relay.net.next_request;
         relay.net.next_request += 1;
     }
-    var buffer: [16]*WorkerSession = undefined;
     var id_buffer: [48]u8 = undefined;
-    @import("websocket_events.zig").tell(relay.allocator, sessionsOn(relay, &buffer), requestIdText(relay, named, &id_buffer), event);
+    @import("websocket_events.zig").tell(relay.allocator, sessionsOn(relay), requestIdText(relay, named, &id_buffer), event);
     return named;
 }
 
 fn redirectReceived(context: *anyopaque, request: *const InternalRequest, response: *const InternalResponse) void {
     const relay = relayOf(context);
     const info = relay.net.requests.getPtr(request.request_id) orelse return;
-    const head = events.Head.of(relay.allocator, response) catch return;
+    var head = events.Head.of(relay.allocator, response) catch return;
+    head.connection = info.answered.take();
     if (info.redirect) |*old| old.deinit(relay.allocator);
     info.redirect = head;
     info.redirect_extra_info = info.extra_info;
@@ -625,17 +644,36 @@ fn redirectReceived(context: *anyopaque, request: *const InternalRequest, respon
 
 fn servedFromCache(context: *anyopaque, request: *const InternalRequest) void {
     const relay = relayOf(context);
-    var buffer: [16]*WorkerSession = undefined;
     var id_buffer: [48]u8 = undefined;
-    for (sessionsOn(relay, &buffer)) |s| {
+    var sessions = sessionsOn(relay);
+    while (sessions.next()) |s| {
         s.emit(N.requestServedFromCache, .{ .requestId = requestIdText(relay, request.request_id, &id_buffer) });
     }
+}
+
+/// Whether a session hears of the answer to `request`: the worker's, or its page's of its script.
+fn hearsCertificate(context: *anyopaque, request: *const InternalRequest) bool {
+    const relay = relayOf(context);
+    return isMainScript(relay, request) or !sessionsOn(relay).isEmpty();
+}
+
+/// fetch_observer's `watches`, for whom `extraInfo` tells: a worker's main script is named by
+/// its target (`networkIdOf`), which a request of 0 says.
+fn watches(context: *anyopaque, request: *const InternalRequest) ?fetch.network.NetworkRequest.Watched {
+    const relay = relayOf(context);
+    const main = isMainScript(relay, request);
+    const its_own = relay.kind == .service and !main;
+    // A nested worker's reach no page, and a shared worker's page is not known here.
+    if (!its_own and (relay.kind == .shared or relay.parent != 0)) return null;
+    return .{ .request = if (main) 0 else request.request_id, .tab = if (its_own) 0 else relay.tab, .worker = relay.id };
 }
 
 /// Network.requestWillBeSentExtraInfo: the headers as they went over the
 /// network (fetch_observer's requestSent, the same event).
 fn requestSent(context: *anyopaque, request: *const InternalRequest, network_request: *const fetch.network.NetworkRequest) void {
     const relay = relayOf(context);
+    if (relay.net.requests.getPtr(request.request_id)) |info| info.answered.goes(relay.allocator);
+    if (fetch_observer.isToldElsewhere(request)) return;
     const main = isMainScript(relay, request);
     if (relay.kind == .shared and !main) return;
     var arena_state = std.heap.ArenaAllocator.init(relay.allocator);
@@ -658,8 +696,11 @@ fn requestSent(context: *anyopaque, request: *const InternalRequest, network_req
 fn responseHeadReceived(context: *anyopaque, request: *const InternalRequest, network_response: *const fetch.network.NetworkResponse) void {
     const relay = relayOf(context);
     const main = isMainScript(relay, request);
+    const info = relay.net.requests.getPtr(request.request_id);
+    if (info) |i| i.answered.comes(relay.allocator, network_response);
     if (relay.kind == .shared and !main) return;
-    if (relay.net.requests.getPtr(request.request_id)) |info| info.extra_info = true;
+    if (info) |i| i.extra_info = true;
+    if (fetch_observer.isToldElsewhere(request)) return;
     var arena_state = std.heap.ArenaAllocator.init(relay.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -685,8 +726,8 @@ fn extraInfo(relay: *WorkerRelay, request: *const InternalRequest, main: bool, c
     switch (relay.kind) {
         .shared => {},
         .service => {
-            var buffer: [16]*WorkerSession = undefined;
-            for (sessionsOn(relay, &buffer)) |s| s.emit(E, params);
+            var sessions = sessionsOn(relay);
+            while (sessions.next()) |s| s.emit(E, params);
         },
         .dedicated => PageExtraInfo.post(relay, request.network, E.method, json_rpc.encodeParams(relay.allocator, E, params) catch return),
     }
@@ -700,15 +741,20 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
         // For the sessions that will wait for the worker, if there are any.
         const script = &relay.net.script;
         if (info) |i| script.extra_info = i.extra_info;
-        if (relay.willBeHeld() and script.head == null) script.head = events.Head.of(relay.allocator, response) catch null;
+        if (relay.willBeHeld() and script.head == null) {
+            script.head = events.Head.of(relay.allocator, response) catch null;
+            if (info) |i| if (script.head) |*head| {
+                head.connection = i.answered.take();
+            };
+        }
         return;
     }
     const preflight = request.preflight_of != null;
-    var buffer: [16]*WorkerSession = undefined;
-    const list = sessionsOn(relay, &buffer);
-    if (list.len == 0 and !preflight) return;
+    var sessions = sessionsOn(relay);
+    if (sessions.isEmpty() and !preflight) return;
     var head = events.Head.answering(relay.allocator, request, response) catch return;
     defer head.deinit(relay.allocator);
+    if (info) |i| head.connection = i.answered.take();
     var id_buffer: [48]u8 = undefined;
     const request_id = requestIdText(relay, request.request_id, &id_buffer);
     // A shared worker's request has no ExtraInfo (result-chrome-4.txt).
@@ -718,13 +764,13 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
         .loaderId = "",
         .timestamp = events.monotonicSeconds(),
         .type = events.answeredTypeOf(request),
-        .response = head.toResponse(0),
+        .response = head.toResponse(),
         .hasExtraInfo = has_extra_info,
     });
     const pending = if (info) |i| i.pending_data else 0;
     if (info) |i| i.pending_data = 0;
     const static_data = events.isStaticData(request);
-    for (list) |s| {
+    while (sessions.next()) |s| {
         if (s.network.resources) |*res| res.responseReceived(request.request_id, head.mime_type, head.charset) catch {};
         if (static_data) s.emit(N.requestServedFromCache, .{ .requestId = request_id });
         s.emit(N.responseReceived, .{
@@ -732,7 +778,7 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
             .loaderId = "",
             .timestamp = events.monotonicSeconds(),
             .type = networkTypeOf(relay, request),
-            .response = head.toResponse(0),
+            .response = head.toResponse(),
             .hasExtraInfo = has_extra_info,
         });
         if (pending > 0) s.emit(N.dataReceived, .{ .requestId = request_id, .timestamp = events.monotonicSeconds(), .dataLength = @intCast(pending), .encodedDataLength = 0 });
@@ -746,9 +792,9 @@ fn dataReceived(context: *anyopaque, request: *const InternalRequest, bytes: []c
     if (!announce) info.?.pending_data += bytes.len;
     // The worker's host hands the whole text over (`tellScript`).
     if (isMainScript(relay, request)) return;
-    var buffer: [16]*WorkerSession = undefined;
     var id_buffer: [48]u8 = undefined;
-    for (sessionsOn(relay, &buffer)) |s| {
+    var sessions = sessionsOn(relay);
+    while (sessions.next()) |s| {
         if (s.network.resources) |*res| res.addData(request.request_id, bytes);
         if (announce) s.emit(N.dataReceived, .{
             .requestId = requestIdText(relay, request.request_id, &id_buffer),
@@ -763,28 +809,29 @@ fn dataReceived(context: *anyopaque, request: *const InternalRequest, bytes: []c
 /// EventSource.
 fn eventSourceMessage(context: *anyopaque, _: *const InternalRequest, message: *const observer.EventSourceMessage) void {
     const relay = relayOf(context);
-    var buffer: [16]*WorkerSession = undefined;
     var id_buffer: [48]u8 = undefined;
-    for (sessionsOn(relay, &buffer)) |s| s.emit(N.eventSourceMessageReceived, events.messageReceived(requestIdText(relay, message.request_id, &id_buffer), message));
+    var sessions = sessionsOn(relay);
+    while (sessions.next()) |s| s.emit(N.eventSourceMessageReceived, events.messageReceived(requestIdText(relay, message.request_id, &id_buffer), message));
 }
 
 fn loadingFinished(context: *anyopaque, request: *const InternalRequest, encoded_length: u64) void {
     const relay = relayOf(context);
+    const head_size: u64 = if (relay.net.requests.getPtr(request.request_id)) |info| info.answered.head_size else 0;
     endRequest(relay, request.request_id);
     relay.holds.table.forget(request.request_id);
     if (isMainScript(relay, request)) {
-        relay.net.script.encoded_length = encoded_length;
+        relay.net.script.encoded_length = head_size + encoded_length;
         return;
     }
-    var buffer: [16]*WorkerSession = undefined;
     var id_buffer: [48]u8 = undefined;
     if (request.preflight_of != null) return preflightEvent(relay, request, N.loadingFinished, .{
         .requestId = requestIdText(relay, request.request_id, &id_buffer),
         .timestamp = events.monotonicSeconds(),
         .encodedDataLength = 0,
     });
-    const reported_length: u64 = if (events.isStaticData(request)) 0 else encoded_length;
-    for (sessionsOn(relay, &buffer)) |s| {
+    const reported_length: u64 = if (events.isStaticData(request)) 0 else head_size + encoded_length;
+    var sessions = sessionsOn(relay);
+    while (sessions.next()) |s| {
         if (s.network.resources) |*res| res.finished(request.request_id);
         s.emit(N.loadingFinished, .{
             .requestId = requestIdText(relay, request.request_id, &id_buffer),
@@ -800,7 +847,6 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
     endRequest(relay, request.request_id);
     relay.holds.table.forget(request.request_id);
     if (isMainScript(relay, request)) return tellOwnerItFailed(relay, if (canceled) "net::ERR_ABORTED" else error_text, canceled);
-    var buffer: [16]*WorkerSession = undefined;
     var id_buffer: [48]u8 = undefined;
     if (request.preflight_of != null) return preflightEvent(relay, request, N.loadingFailed, .{
         .requestId = requestIdText(relay, request.request_id, &id_buffer),
@@ -813,7 +859,8 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
     defer arena_state.deinit();
     const refusal: ?refusals.Told = if (canceled) null else refusals.of(arena_state.allocator(), request, "") catch null;
     const failure: Failure = .of(request, error_text, canceled, refused, refusal);
-    for (sessionsOn(relay, &buffer)) |s| {
+    var sessions = sessionsOn(relay);
+    while (sessions.next()) |s| {
         s.emit(N.loadingFailed, .{
             .requestId = requestIdText(relay, request.request_id, &id_buffer),
             .timestamp = events.monotonicSeconds(),
@@ -1276,9 +1323,9 @@ fn hold(relay: *WorkerRelay, holder: Holder, request: *const InternalRequest, ne
         .network_id = networkIdOf(relay, request, isMainScript(relay, request), &network_buffer),
     }) catch return true;
     switch (holder) {
-        .own => |e| e.session.emit(F.requestPaused, params),
-        .page => |e| e.session.emit(F.requestPaused, params),
-        .browser => |e| e.emit(F.requestPaused, params),
+        .own => |e| fetch_interception.sayPaused(e.session.link, params, network_request),
+        .page => |e| fetch_interception.sayPaused(e.session.link, params, network_request),
+        .browser => |e| fetch_interception.sayPaused(e.link, params, network_request),
     }
     return true;
 }

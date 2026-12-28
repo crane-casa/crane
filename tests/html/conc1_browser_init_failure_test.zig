@@ -100,12 +100,12 @@ const Registrations = struct {
     fn of(profile: *Profile) Registrations {
         var storage_hearers: usize = 0;
         if (profile.scope.existing(dom.browser_state.UserAgentStorage)) |user_agent_storage| {
-            var it = user_agent_storage.hearers;
+            var it = user_agent_storage.hearers.first;
             while (it) |hearer| : (it = hearer.next) storage_hearers += 1;
         }
         var jar_hearers: usize = 0;
         if (profile.scope.existing(cookiestore.CookieJar)) |jar| {
-            var it = jar.hearers;
+            var it = jar.hearers.first;
             while (it) |hearer| : (it = hearer.next) jar_hearers += 1;
         }
         return .{

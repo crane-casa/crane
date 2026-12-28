@@ -583,9 +583,13 @@ pub const protocol = struct {
         c.system_trust_store = .emulated;
         // Reserved address space for each Browser's heap (6.11): kit/posix.
         c.address_space = .native;
+        // A thread's class of service (6.4): kit/posix.
+        c.thread_qos = posix.thread_qos;
         // The remote debugging transport (6.12): kit/posix's loopback
         // listener and inherited pipes.
         if (devtools_transport_built_in) c.devtools_transport = .native;
+        // A process for each page (6.13): kit/posix.
+        c.page_processes = .native;
         // kit/memory_clipboard per Browser. Deviation: nothing leaves the
         // Browser and nothing another application copies arrives.
         c.clipboard = .emulated;
@@ -870,6 +874,7 @@ pub const protocol = struct {
     pub const pollWebSocketHandshake = curl.pollWebSocketHandshake;
     pub const webSocketHandshakeText = curl.webSocketHandshakeText;
     pub const receiveWebSocketFrame = curl.receiveWebSocketFrame;
+    pub const webSocketWaits = curl.webSocketWaits;
     pub const sendWebSocketFrame = curl.sendWebSocketFrame;
     pub const closeWebSocket = curl.closeWebSocket;
     pub const releaseWebSocket = curl.releaseWebSocket;
@@ -1384,6 +1389,15 @@ pub const protocol = struct {
     pub const devtoolsTlsRead = devtools_transport.devtoolsTlsRead;
     pub const devtoolsTlsWrite = devtools_transport.devtoolsTlsWrite;
     pub const devtoolsTlsClose = devtools_transport.devtoolsTlsClose;
+    pub const startPageProcess = posix.startPageProcess;
+    pub const inheritedPageChannel = posix.inheritedPageChannel;
+    pub const waitPageProcess = posix.waitPageProcess;
+    pub const killPageProcess = posix.killPageProcess;
+    pub const newPageChannelPair = posix.newPageChannelPair;
+    pub const pageChannelRead = posix.pageChannelRead;
+    pub const pageChannelWrite = posix.pageChannelWrite;
+    pub const pageChannelShutdown = posix.pageChannelShutdown;
+    pub const pageChannelClose = posix.pageChannelClose;
 };
 
 // The adapter's own tests, for src-platform_adapter (build.zig; lane core1):

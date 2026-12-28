@@ -330,9 +330,14 @@ const Server = struct {
     }
 };
 
-/// A GET with no proxy (whatever the host's environment says).
-fn get(url: []const u8, context: *network.NetworkContext) NetworkRequest {
-    return .{ .url = url, .method = "GET", .headers = &.{}, .body = null, .proxy = .{ .url = "" }, .network = context };
+fn get(url: []const u8) NetworkRequest {
+    return .{ .url = url, .method = "GET", .headers = &.{}, .body = null };
+}
+
+/// On `context`'s connections, with no proxy (whatever the host's environment
+/// says).
+fn direct(context: *network.NetworkContext) network.Route {
+    return .{ .proxy = .{ .url = "" }, .network = context };
 }
 
 /// One transfer's end, as its agent heard it, and whether the stub still
@@ -387,9 +392,9 @@ fn waitForHeldLookups(count: u32) !void {
 /// held: the network thread is not waiting for it.
 fn quickTransferCompletesWhileHeld(scheduler: *NetworkScheduler, context: *network.NetworkContext, server: *Server) !void {
     var buf: [96]u8 = undefined;
-    const request = get(try server.url(&buf, quick_name), context);
+    const request = get(try server.url(&buf, quick_name));
     var outcome: Outcome = .{};
-    _ = try scheduler.start(testing.allocator, &request, Outcome.record, &outcome);
+    _ = try scheduler.start(testing.allocator, &request, &direct(context), Outcome.record, &outcome);
     if (!waitForEnd(scheduler, &outcome, 10_000)) return error.NetworkThreadWaitedForAnotherHostsLookup;
     try testing.expectEqual(@as(?NetworkError, null), outcome.err);
     try testing.expect(outcome.body_ok);
@@ -420,9 +425,9 @@ test "a loopback transfer looks its IP literal up on macOS, and only there" {
 
     const before = stub.literals.load(.acquire);
     var buf: [96]u8 = undefined;
-    const request = get(try server.url(&buf, "127.0.0.1"), &context);
+    const request = get(try server.url(&buf, "127.0.0.1"));
     var outcome: Outcome = .{};
-    _ = try scheduler.start(testing.allocator, &request, Outcome.record, &outcome);
+    _ = try scheduler.start(testing.allocator, &request, &direct(&context), Outcome.record, &outcome);
     if (!waitForEnd(&scheduler, &outcome, 10_000)) return error.LoopbackTransferNeverEnded;
     try testing.expect(outcome.body_ok);
     const looked_up = stub.literals.load(.acquire) - before;
@@ -453,9 +458,9 @@ test "while one host's lookup is held, a transfer to another host completes on t
     defer stub.end();
 
     var held_buf: [96]u8 = undefined;
-    const held = get(try server.url(&held_buf, held_name), &context);
+    const held = get(try server.url(&held_buf, held_name));
     var held_outcome: Outcome = .{};
-    _ = try scheduler.start(testing.allocator, &held, Outcome.record, &held_outcome);
+    _ = try scheduler.start(testing.allocator, &held, &direct(&context), Outcome.record, &held_outcome);
     try waitForHeldLookup();
 
     try quickTransferCompletesWhileHeld(&scheduler, &context, &server);
@@ -487,9 +492,9 @@ test "#479: transfers that look up one name at the same time all end as a name t
     defer stub.end();
 
     var buf: [96]u8 = undefined;
-    const request = get(try server.url(&buf, absent_name), &context);
+    const request = get(try server.url(&buf, absent_name));
     var outcomes: [3]Outcome = @splat(.{});
-    for (&outcomes) |*outcome| _ = try scheduler.start(testing.allocator, &request, Outcome.record, outcome);
+    for (&outcomes) |*outcome| _ = try scheduler.start(testing.allocator, &request, &direct(&context), Outcome.record, outcome);
     // Each is waiting for a lookup of its own before the first one hears.
     try waitForHeldLookups(outcomes.len);
     stub.release();
@@ -502,7 +507,7 @@ test "#479: transfers that look up one name at the same time all end as a name t
     }
     // One that comes after them finds the failed lookup where it starts.
     var later: Outcome = .{};
-    _ = try scheduler.start(testing.allocator, &request, Outcome.record, &later);
+    _ = try scheduler.start(testing.allocator, &request, &direct(&context), Outcome.record, &later);
     if (!waitForEnd(&scheduler, &later, 10_000)) return error.TransferNeverEnded;
     try testing.expectEqual(@as(?NetworkError, NetworkError.DnsResolutionFailed), later.err);
 }
@@ -521,13 +526,13 @@ test "a lookup that does not answer fails its transfer at the request's connect 
     defer stub.end();
 
     var held_buf: [96]u8 = undefined;
-    var held = get(try server.url(&held_buf, held_name), &context);
+    var held = get(try server.url(&held_buf, held_name));
     // curl's connect timeout covers the name lookup (CURLOPT_CONNECTTIMEOUT:
     // "the entire connection phase - name resolves, connect, handshakes").
     held.connect_timeout_ms = 300;
     const started_ms = clock.monotonicMillis();
     var held_outcome: Outcome = .{};
-    _ = try scheduler.start(testing.allocator, &held, Outcome.record, &held_outcome);
+    _ = try scheduler.start(testing.allocator, &held, &direct(&context), Outcome.record, &held_outcome);
     try waitForHeldLookup();
     if (!waitForEnd(&scheduler, &held_outcome, 10_000)) return error.LookupHadNoTimeout;
     try testing.expectEqual(@as(?NetworkError, NetworkError.RequestTimeout), held_outcome.err);
@@ -555,9 +560,9 @@ test "a transfer cancelled during its lookup leaves the network thread free whil
     defer stub.end();
 
     var held_buf: [96]u8 = undefined;
-    const held = get(try server.url(&held_buf, held_name), &context);
+    const held = get(try server.url(&held_buf, held_name));
     var held_outcome: Outcome = .{};
-    const job = try scheduler.start(testing.allocator, &held, Outcome.record, &held_outcome);
+    const job = try scheduler.start(testing.allocator, &held, &direct(&context), Outcome.record, &held_outcome);
     try waitForHeldLookup();
     scheduler.cancel(job);
 
@@ -834,9 +839,9 @@ test "a Browser's network ends without waiting for a lookup in flight, and the l
     // read, which pins it: the held lookup's pipe may take its number, never
     // its identity.
     var quick_buf: [96]u8 = undefined;
-    const quick = get(try server.url(&quick_buf, "127.0.0.1"), &context);
+    const quick = get(try server.url(&quick_buf, "127.0.0.1"));
     var quick_outcome: Outcome = .{};
-    _ = try scheduler.start(testing.allocator, &quick, Outcome.record, &quick_outcome);
+    _ = try scheduler.start(testing.allocator, &quick, &direct(&context), Outcome.record, &quick_outcome);
     if (!waitForEnd(&scheduler, &quick_outcome, 10_000)) return error.QuickTransferNeverEnded;
     try testing.expect(quick_outcome.body_ok);
     var pins: Pins = .{};
@@ -844,9 +849,9 @@ test "a Browser's network ends without waiting for a lookup in flight, and the l
     const before = Descriptors.read(&pins);
     try pins.hold(before.open, &before);
     var held_buf: [96]u8 = undefined;
-    const held = get(try server.url(&held_buf, held_name), &context);
+    const held = get(try server.url(&held_buf, held_name));
     var held_outcome: Outcome = .{};
-    _ = try scheduler.start(testing.allocator, &held, Outcome.record, &held_outcome);
+    _ = try scheduler.start(testing.allocator, &held, &direct(&context), Outcome.record, &held_outcome);
     try waitForHeldLookup();
     // The lookup's own descriptors: its wakeup - the descriptors of that kind
     // open now that were not, as the same file, before ("THE ABANDONED

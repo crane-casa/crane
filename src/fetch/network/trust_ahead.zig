@@ -23,7 +23,7 @@ const Reader = struct {
 // process-wide: the thread that reads the platform's trust store ahead is one for the process, as what it reads is; joined when the process lets go of its network
 var reader: Reader = .{};
 
-/// This process will need the platform's trust anchors, or most likely will. Any thread, any number of times: the first has them read, and returns at once.
+/// This process will need the platform's trust anchors. Any thread, any number of times: the first has them read, and returns at once.
 pub fn begin() void {
     const thread = platform.readTrustAnchorsAhead() orelse return;
     std.Io.Threaded.mutexLockUncancelable(&reader.mutex);

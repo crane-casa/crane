@@ -48,6 +48,44 @@ fn ownGlobal(isolate: *ffi.Isolate, context: *ffi.Context, value: runtime.JSValu
     return value_operations.ownHandle(isolate, context, value);
 }
 
+/// Engine table `clonePlainData`.
+pub fn clonePlainData(realm: runtime.Context, value: runtime.JSValue) EngineError!?runtime.JSValue {
+    // (Any other is a value of its own, and no object.)
+    if (value != .handle) return null;
+    const entered = try engine.enterRealm(realm);
+    defer entered.leaveAgent();
+    defer entered.leaveScope();
+    const made: runtime.JSValue = .{ .handle = .{ .ptr = @ptrCast(serializable_objects.clonePlainData(entered.isolate, realm, @ptrCast(@alignCast(value.handle.ptr))) orelse return null) } };
+    if (comptime @import("builtin").mode == .debug) auditClone(realm, value, made);
+    return made;
+}
+
+/// The clone of `value` that is made of the value itself is the one that goes through its record. Both go through one more, so that what V8 has in two
+/// ways - a whole number in a box and without - is one.
+fn auditClone(realm: runtime.Context, value: runtime.JSValue, made: runtime.JSValue) void {
+    const Bytes = struct {
+        fn of(target: runtime.Context, from: runtime.JSValue, rounds: u8) ?[]u8 {
+            const allocator = target.allocator;
+            const nobody = struct {
+                fn check(_: ?*anyopaque, _: *runtime.Instance) runtime.TransferableState {
+                    return .not_transferable;
+                }
+            }.check;
+            var record = structuredSerializeWithTransfer(target, from, &.{}, nobody, null, allocator) catch return null;
+            defer record.deinit(allocator);
+            if (rounds == 0) return allocator.dupe(u8, record.serialized) catch null;
+            const again = structuredDeserializeWithOptions(target, record.serialized, .{ .attachments = record.attachments }) catch return null;
+            defer if (again == .handle) ffi.v8_Global_Dispose(@ptrCast(@alignCast(again.handle.ptr)));
+            return of(target, again, rounds - 1);
+        }
+    };
+    const want = Bytes.of(realm, value, 1) orelse return;
+    defer realm.allocator.free(want);
+    const got = Bytes.of(realm, made, 1) orelse return;
+    defer realm.allocator.free(got);
+    if (!std.mem.eql(u8, want, got)) @import("invariant").fail(@src(), "a clone that is made of the value itself is not the one that goes through its record");
+}
+
 /// Engine table `structuredSerializeWithTransfer`.
 pub fn structuredSerializeWithTransfer(
     realm: runtime.Context,
@@ -231,7 +269,11 @@ pub fn structuredDeserializeWithOptions(realm: runtime.Context, serialized: []co
     // targetRealm's agent cluster, which a WebAssembly.Module's record must
     // name, and a SharedArrayBuffer's.
     const sharing = sharingOf(&realm);
+    var owed: @import("kept_answers.zig").Owed = undefined;
+    owed.begin(entered.isolate, realm.allocator);
+    defer owed.end();
     const value = ffi.v8_Value_DeserializeWithSharedMemory(serialized.ptr, serialized.len, data.ptr, data.len, &code, host.hostObjectSteps(), &sharing, if (options.shared_memory) |memory| @ptrCast(memory) else null) orelse
         return EngineError.DataCloneError;
+    owed.pay(entered.isolate);
     return .{ .handle = .{ .ptr = @ptrCast(value) } };
 }
