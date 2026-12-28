@@ -16,6 +16,7 @@ const pages = [_]Page{
     .{ "/file", "a file", "Content-Disposition: attachment\r\n" },
     .{ "/alerts", "<!doctype html><title>alerts</title><script>answer = confirm('is it you?')</script>", "" },
     .{ "/cookies", "<!doctype html><title>cookies</title><script>document.cookie = 'seen=by all'</script>", "Set-Cookie: hidden=from script; HttpOnly; Path=/cookies\r\n" },
+    .{ "/closes", "<!doctype html><title>closes</title><a id=a href='javascript:window.close()'>close</a>", "" },
     .{ "/asks", "<!doctype html><title>asks</title><script>onbeforeunload = e => e.preventDefault()</script><button id=b>b</button>", "" },
 };
 
@@ -282,5 +283,28 @@ test "a command asks one thing of the page's browser" {
         try client.expect("\"one\"", .GET, "/title", "");
         _ = try client.say(.POST, "/element", "{\"using\":\"css selector\",\"value\":\"h1\"}");
         try testing.expectEqual(before + 2, session.client.next_id);
+    }
+}
+
+test "a window that a click closes is gone for the command behind the click" {
+    for (Client.forms) |form| {
+        errdefer std.debug.print("{t}\n", .{form});
+        var client: Client = undefined;
+        try client.start(form, &pages);
+        defer client.stop();
+        try client.go("/one");
+        const first = (try client.handles())[0];
+        for (0..3) |_| {
+            _ = try client.say(.POST, "/window/new", "{\"type\":\"tab\"}");
+            try client.switchTo((try client.handles())[1]);
+            try client.go("/closes");
+            const link = try client.find("#a");
+            try client.expect("null", .POST, try client.format("/element/{s}/click", .{link}), "{}");
+            const left = try client.handles();
+            try testing.expectEqual(1, left.len);
+            try testing.expectEqualStrings(first, left[0]);
+            try client.expect("no such window", .GET, "/title", "");
+            try client.switchTo(first);
+        }
     }
 }
