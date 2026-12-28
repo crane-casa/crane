@@ -10698,7 +10698,7 @@ fn addProgram(b: *std.Build, engine: *const engine_build.Engine, request: Progra
     };
 
     const compiled = b.addExecutable(.{ .name = request.name, .root_module = program });
-    compiled.lto = kit_build.compiledForLink(program.resolved_target.?.result);
+    kit_build.compileForLink(compiled);
 
     const exe, const optimized = linkWhole(b, engine, request, compiled, request.name, request.counts);
     var made: Program = .{ .exe = exe, .program = program, .lto = lto, .counted = optimized.report };
@@ -10752,7 +10752,7 @@ fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Buil
                 .link_libc = true,
                 .imports = &.{.{ .name = "options", .module = options.createModule() }},
             }) });
-            compiled.lto = kit_build.compiledForLink(for_target.result);
+            kit_build.compileForLink(compiled);
             return compiled;
         }
         fn program(owner: *std.Build, optimizer: *std.Build.Step.Compile, compiled: *std.Build.Step.Compile, name: []const u8, counts: kit_build.Counts) Made {
