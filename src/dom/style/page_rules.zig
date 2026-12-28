@@ -101,7 +101,7 @@ fn sizeOf(text: []const u8) ?Paper {
     if (count != 0) out.size = .{ lengths[0], lengths[count - 1] };
     if (out.size) |*size| {
         if (!(size[0] > 0 and size[1] > 0)) return null;
-        if (out.orientation) |way| size.* = if (way == .landscape) .{ @max(size[0], size[1]), @min(size[0], size[1]) } else .{ @min(size[0], size[1]), @max(size[0], size[1]) };
+        if (out.orientation) |way| if ((way == .landscape) != (size[0] > size[1])) std.mem.swap(f64, &size[0], &size[1]);
     }
     return out;
 }
