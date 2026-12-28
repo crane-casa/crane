@@ -837,13 +837,15 @@ pub const Item = struct {
         available_height: f64 = nan,
         height: f64 = nan,
         definite: bool = false,
+        /// Which of its lines it was asked for.
+        asked: AskedBaseline = .first,
         width: f64 = nan,
-        /// Where its first or its last line is then, where its lines go down (`Tree.baselineOf`).
+        /// Where that line is then, where its lines go down (`Tree.baselineOf`).
         baseline: f64 = nan,
 
         /// Whether it answers what `question` asks, which has no width in it.
         pub fn isOf(self: *const Across, question: *const Across) bool {
-            return self.height == question.height and self.definite == question.definite and self.available_width == question.available_width and same(self.available_height, question.available_height);
+            return self.height == question.height and self.definite == question.definite and self.asked == question.asked and self.available_width == question.available_width and same(self.available_height, question.available_height);
         }
     };
 

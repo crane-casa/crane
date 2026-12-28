@@ -1357,7 +1357,7 @@ pub const Midway = struct {
             content_width = within(style, content_width, cb_width, extra_h, sizes, fill);
         } else {
             // A table's auto width is its content's (CSS Tables 3 3.9.1):
-            // shrink-to-fit. So is a button's: "if the computed value of
+            // shrink-to-fit, but between two insets where its alignment says `stretch`. So is a button's: "if the computed value of
             // 'inline-size' is 'auto', then the used value is the fit-content inline size"
             // (HTML 15.5.3), but between two insets (Chrome and Firefox); and a list box's, of
             // which the text says nothing, in all three browsers. And so is that
@@ -1365,7 +1365,7 @@ pub const Midway = struct {
             // or the rows, make it, its "block size" (CSS Writing Modes 4 7.3); and of what is aligned
             // in the room beside it.
             const of_contents = isOfContents(across) or box.html_role.isButton() or box.html_role == .list_box or (crossesLines(style) and (box.isItemContainer() or tree.turnedIn(index) != box_tree.none));
-            const width_mode: WidthMode = if (part == .table) .shrink else if (stretched != null) .normal else if (of_contents or holds_table) .shrink else mode;
+            const width_mode: WidthMode = if (stretched != null) .normal else if (part == .table or of_contents or holds_table) .shrink else mode;
             // From its content: a change inside it may change its width
             // (incremental.zig lays it out again).
             box.flags.shrink = width_mode == .shrink or isNamed(style.width);
@@ -3029,7 +3029,7 @@ pub fn intrinsicContent(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
     const across = ctx.across;
     if (columns.asksFor(ctx.tree.get(index).style)) ctx.across = .{};
     if (ctx.tree.turnedIn(index) != box_tree.none) {
-        out = try turned.widths(ctx, index);
+        out = try turned.widths(ctx, index, null);
     } else if (ctx.tree.get(index).isFlexContainer()) {
         out = try flex.intrinsic(ctx, index);
     } else if (ctx.tree.get(index).part() == .table) {

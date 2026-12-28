@@ -58,8 +58,9 @@ fn ownTrims(style: *const platform.LayoutStyle) box_tree.Trims {
     return .{ .start = style.text_box_trim_start, .end = style.text_box_trim_end };
 }
 
-/// How wide the content box of box `index` is at the least and at the most by what is in its turned box.
-pub noinline fn widths(ctx: *block.Context, index: Index) Allocator.Error!block.Intrinsic {
+/// How wide the content box of box `index` is at the least and at the most by what is in its turned box. Where its line is then says `Tree.askedBaselineOf`, for who names the one that
+/// is `asked` for.
+pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?box_tree.AskedBaseline) Allocator.Error!block.Intrinsic {
     const tree = ctx.tree;
     const own = tree.turnedIn(index);
     const turn = tree.turnOf(own);
@@ -86,11 +87,11 @@ pub noinline fn widths(ctx: *block.Context, index: Index) Allocator.Error!block.
         const wide = if (style_mod.holdsHeight(style)) block.Midway.contained(tree, index, 0) else try lineWithin(ctx, index, own, around);
         break :held style_mod.clamp(style, wide, style.min_height, style.max_height, around[1], style_mod.sizingExtra(style, pad, style.border, false));
     };
-    const question: box_tree.Item.Across = .{ .available_width = 0, .height = line };
+    const question: box_tree.Item.Across = .{ .available_width = 0, .height = line, .asked = asked orelse tree.itemOf(own).?.across.asked };
     if (!tree.itemOf(own).?.across.isOf(&question)) {
         tree.itemOf(own).?.offered = .{ .width = line, .by_contents = true };
-        _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = null, .baseline = box.more.asked, .trims = ownTrims(style) }, .normal);
-        tree.itemOf(own).?.across = .{ .available_width = 0, .height = line, .width = tree.get(own).height, .baseline = tree.get(own).baseline };
+        _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = null, .baseline = question.asked, .trims = ownTrims(style) }, .normal);
+        tree.itemOf(own).?.across = .{ .available_width = 0, .height = line, .asked = question.asked, .width = tree.get(own).height, .baseline = tree.get(own).baseline };
     }
     // (Of a list box as many rows as it shows: the boxes are as that layout left them, or as the last one did that asked the same.)
     var width = if (tree.get(index).html_role == .list_box) list_box.heightOf(tree, index) else tree.itemOf(own).?.across.width;
@@ -163,6 +164,9 @@ fn lineWithin(ctx: *block.Context, index: Index, own: Index, around: [2]?f64) Al
     const most = if (tree.get(index).part() == .cell) fixed(style, &style.max_height, style_mod.sizingExtra(style, pad, style.border, false)) orelse std.math.inf(f64) else std.math.inf(f64);
     const by_contents = @max(wants.min, @min(wants.max, inside, most));
     if (known_room != null or !(style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent)) return by_contents;
+    // (An item of a grid stands in a row, whose height is known once it is sized: until then the percentage says nothing, CSS Sizing 3 5.2.1.)
+    const parent = tree.get(index).parent;
+    if (parent != box_tree.none and tree.get(parent).isGridContainer()) return by_contents;
     // "In such cases a percentage of the containing block's inline size cannot be defined [...] an additional constraint is used as a fallback in place of the available inline space for calculations
     // that require a definite available inline space" (7.3.1): a part of the same room. (So have it Chrome 160, Firefox 162 and Safari 27.3.)
     const extra = style_mod.sizingExtra(style, pad, style.border, false);
