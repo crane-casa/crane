@@ -34588,7 +34588,7 @@ extern "C" {
 /// `isolate` (entered), its task made and not yet run; `bounded`: under kScriptStreamBytes with the others.
 /// `*status`: 1 made; -1 busy (the process's slots are held, scriptStreamSlots); -2 out of memory.
 CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, bool bounded, bool module, int* status) {
-    const int slots = kScriptStreamSlots;
+    const int slots = scriptStreamSlots(bounded);
     int used = g_platform.script_streams.load(std::memory_order_relaxed);
     do {
         if (used >= slots) {
