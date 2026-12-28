@@ -197,18 +197,23 @@ pub const Font = struct {
     pub fn over(self: Font, edge: platform.TextEdge) f64 {
         return switch (edge) {
             .text, .ideographic => self.ascent(),
-            .cap => self.face.cap_height * self.size / units_per_em,
-            .ex => self.xHeight(),
-            .alphabetic => 0,
+            .cap => self.face.cap_height * self.size / units_per_em - self.raised(),
+            .ex => self.xHeight() - self.raised(),
+            .alphabetic => -self.raised(),
             .ideographic_ink => self.ascent() - (self.ascent() + self.descent()) / 10,
         };
+    }
+
+    /// How far the baseline that lines go by is over the alphabetic one: where that is their middle.
+    fn raised(self: Font) f64 {
+        return if (self.central) self.half() - exact(self.face.descent * self.size / units_per_em) else 0;
     }
 
     /// The same of how far below it.
     pub fn under(self: Font, edge: platform.TextEdge) f64 {
         return switch (edge) {
             .text, .ideographic, .cap, .ex => self.descent(),
-            .alphabetic => 0,
+            .alphabetic => self.raised(),
             .ideographic_ink => self.descent() - (self.ascent() + self.descent()) / 10,
         };
     }

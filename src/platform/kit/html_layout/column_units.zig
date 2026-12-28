@@ -1114,7 +1114,10 @@ pub const List = struct {
             }
             _ = try self.append(.{ .kind = .line, .appeal = if (is_below_float) .perfect else before.appeal, .forced = before.forced, .avoid = avoid, .box = index, .parent = parent, .link = @intCast(of_run), .count = @intCast(n), .top = corner.y + line.top, .bottom = corner.y + line.bottom, .above = if (is_below_float) .float else .other });
             if (trims.any() and !std.math.isNan(line.baseline)) {
-                const own: [2]f64 = .{ if (trims.start) line.baseline - font.over(style.text_box_over) else 0, if (trims.end) line.bottom - line.top - line.baseline - font.under(style.text_box_under) else 0 };
+                // (What is over the line may be at its last side.)
+                const over, const under = .{ font.over(style.text_box_over), font.under(style.text_box_under) };
+                const first, const last = if (tree.has_turned and tree.spaceOf(index).overIsLast()) .{ under, over } else .{ over, under };
+                const own: [2]f64 = .{ if (trims.start) line.baseline - first else 0, if (trims.end) line.bottom - line.top - line.baseline - last else 0 };
                 try self.trimmed.put(self.scratch, units[n], own);
                 self.most_trimmed = @max(self.most_trimmed, own[0] + own[1]);
             }

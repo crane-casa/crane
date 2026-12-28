@@ -63,3 +63,13 @@ test "a combined text is one letter of a line, whatever is in it (WPT css-writin
         .{ .what = "a line ends before it and behind it where it would among its letters", .page = "<div style=\"writing-mode:vertical-rl;font-size:10px;line-height:10px;height:10px\"><span t=a>\u{3042}</span><span t=b style=\"text-combine-upright:all\">12</span><span t=c>\u{3042}</span></div>", .browser = "a=20,0,10,10 | b=10,0,10,10 | c=0,0,10,10" },
     });
 }
+
+test "lines that go down are trimmed on the side that they come from and on the one that they go to, by the edges of their letters there (CSS Inline 3 6.2; GitHub #1431)" {
+    // Letters of 20 px on lines of 60, 16 px over their baseline and 4 under it. Lines that go down go by the middle of that; what is over a letter is to the right, and in `vertical-lr` the lines come from the left.
+    try test_page.expectBrowser(&.{
+        .{ .what = "from the right, both, text", .page = "<div t=a style=\"display:inline-block;writing-mode:vertical-rl;font-size:20px;line-height:60px;text-box-trim:trim-both;text-box-edge:text\">X<br>X</div>", .browser = "a=0,0,80,20" },
+        .{ .what = "from the right, both, cap alphabetic", .page = "<div t=a style=\"display:inline-block;writing-mode:vertical-rl;font-size:20px;line-height:60px;text-box-trim:trim-both;text-box-edge:cap alphabetic\">X<br><span t=b>X</span></div>", .browser = "a=0,0,76,20 | b=-4,0,20,20" },
+        .{ .what = "from the left, the first side, cap alphabetic", .page = "<div t=a style=\"display:inline-block;writing-mode:vertical-lr;font-size:20px;line-height:60px;text-box-trim:trim-start;text-box-edge:cap alphabetic\"><span t=b>X</span><br>X</div>", .browser = "a=0,0,96,20 | b=-4,0,20,20" },
+        .{ .what = "from the left, the last side, cap alphabetic", .page = "<div t=a style=\"display:inline-block;writing-mode:vertical-lr;font-size:20px;line-height:60px;text-box-trim:trim-end;text-box-edge:cap alphabetic\"><span t=b>X</span><br>X</div>", .browser = "a=0,0,100,20 | b=20,0,20,20" },
+    });
+}

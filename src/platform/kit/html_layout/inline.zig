@@ -2350,8 +2350,10 @@ fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: 
             }
             const font = Font.of(b.style);
             // (An inline box is as high as its `text-box-trim` says, wherever it stands, and what it is in no lower: CSS Inline 3 6.2. A text has the style of the box that it is in.)
-            const ascent = font.over(if (b.kind == .inline_box and b.style.text_box_trim_start) b.style.text_box_over else .text);
-            const descent = font.under(if (b.kind == .inline_box and b.style.text_box_trim_end) b.style.text_box_under else .text);
+            // (What is over the line may be at its last side.)
+            const trims_over, const trims_under = if (b.kind != .inline_box) .{ false, false } else if (is_last) .{ b.style.text_box_trim_end, b.style.text_box_trim_start } else .{ b.style.text_box_trim_start, b.style.text_box_trim_end };
+            const ascent = font.over(if (trims_over) b.style.text_box_over else .text);
+            const descent = font.under(if (trims_under) b.style.text_box_under else .text);
             // A text stands where the inline box around it does.
             const on = if (b.kind == .inline_box) box_index else b.parent;
             const baseline = if (on != box_tree.none and tree.get(on).kind == .inline_box) inline_baseline: {
