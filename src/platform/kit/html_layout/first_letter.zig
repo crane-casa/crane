@@ -97,9 +97,11 @@ pub fn arrange(b: *Builder, index: Index) Allocator.Error!void {
 /// Whether what is in `box` is on the first line of the block that it is in, and a box beside that is not asked; null where the line begins with it, or in it, and nobody else's letter is there.
 /// "The first letter must occur on the first formatted line", and that "of a table-cell or inline-block cannot be the first letter of an ancestor".
 fn enters(box: *const Box) ?bool {
+    // (A letter that has a box by a block inside of this one is that block's, wherever it stands: the rest of its text does not begin with another.)
+    if (box.node_kind == .first_letter) return null;
     if (box.out_of_flow != .no or box.node_kind == .marker) return false;
     if (box.kind == .text) return false;
-    if (box.kind == .line_break or box.kind == .atomic_inline or box.replaced != .no or box.node_kind == .first_letter) return null;
+    if (box.kind == .line_break or box.kind == .atomic_inline or box.replaced != .no) return null;
     if (box.isItemContainer() or box.part().isInTable() or box.style.display.box == .normal and box.style.display.inner == .table) return null;
     return true;
 }
