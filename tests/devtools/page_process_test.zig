@@ -564,6 +564,49 @@ test "a shared worker is one for the pages of a site in all their processes, in 
     try expectNoWorkersProcess(fixture.server);
 }
 
+/// What a worker says of the tab that it is of.
+const says = "const says = () => new Date(0).getHours() + ' ' + (1234.5).toLocaleString() + (navigator.onLine ? ' on line' : ' off line'); ";
+
+test "a shared worker has the time zone and the locale that a client gives its page, and is off line with it, though it runs in a process of its own" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{
+        .{ "/page", "a page", "" },
+        // (Its nested worker is of the same tab.)
+        .{ "/shared.js", says ++ "const nested = new Worker('/nested.js'); onconnect = (e) => { const port = e.ports[0]; port.onmessage = () => nested.postMessage(0); nested.onmessage = (m) => port.postMessage(says() + ', ' + m.data); };", "Content-Type: text/javascript\r\n" },
+        .{ "/nested.js", says ++ "onmessage = () => postMessage(says());", "Content-Type: text/javascript\r\n" },
+    });
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    // Two tabs of one site, whose workers are in one process: only the first is given something.
+    const one = try Tab.open(client, allocator);
+    defer one.deinit();
+    const other = try Tab.open(client, allocator);
+    defer other.deinit();
+    for ([_]Tab{ one, other }, [_][]const u8{ "one", "other" }) |tab, name| {
+        try tab.navigateIn(client, site, "/page");
+        var buffer: [512]u8 = undefined;
+        const asks = "globalThis.ask = () => new Promise((r) => { worker.port.onmessage = (e) => r(e.data); worker.port.postMessage(0); })";
+        try tab.expect(client, try std.fmt.bufPrint(&buffer, "{s}(globalThis.worker = new SharedWorker('/shared.js', '{s}'), {s}, 'made'))", .{ loaded, name, asks }), "made");
+    }
+    const machine = try other.evaluate(client, "ask()");
+    defer machine.deinit();
+    (try one.evaluate(client, "ask()")).deinit();
+    (try send(client, "Emulation.setTimezoneOverride", "{\"timezoneId\":\"Asia/Tokyo\"}", one.session)).deinit();
+    for ([_]struct { []const u8, []const u8, []const u8 }{
+        .{ "Emulation.setLocaleOverride", "{\"locale\":\"de-DE\"}", "9 1.234,5 on line, 9 1.234,5 on line" },
+        .{ "Network.emulateNetworkConditions", "{\"offline\":true,\"latency\":0,\"downloadThroughput\":-1,\"uploadThroughput\":-1}", "9 1.234,5 off line, 9 1.234,5 off line" },
+        .{ "Network.emulateNetworkConditions", "{\"offline\":false,\"latency\":0,\"downloadThroughput\":-1,\"uploadThroughput\":-1}", "9 1.234,5 on line, 9 1.234,5 on line" },
+    }) |given| {
+        errdefer std.debug.print("\n{s} {s}\n", .{ given[0], given[1] });
+        (try send(client, given[0], given[1], one.session)).deinit();
+        try one.expect(client, "ask()", given[2]);
+        try other.expect(client, "ask()", cdp.stringAt(machine.value, "result.result.value").?);
+    }
+}
+
 fn expectNoWorkersProcess(server: *devtools.Server) !void {
     const ending: give_up.Deadline = .default();
     while (try Look.at(server, .workers) != null) if (!ending.on("the end of the workers' process with its last page")) return error.StillThere;
