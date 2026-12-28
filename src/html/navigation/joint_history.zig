@@ -192,6 +192,10 @@ pub const Entry = struct {
     /// document's markup, which a traversal loads again rather than the
     /// srcdoc attribute's current value. Owned.
     resource: ?[]u8 = null,
+    /// It had such markup, and the history was told without it: a tab's next
+    /// page, where one ended, has that of the pages that were nearest
+    /// (devtools/held_tab.zig). The attribute's current value stands in for it.
+    markup_left_out: bool = false,
     /// The document state's about base URL (HTML "document state"): the
     /// initiator's document base URL snapshotted when the navigation to
     /// about:srcdoc or about:blank started, restored on back/forward traversal
@@ -280,6 +284,8 @@ pub const Entry = struct {
     /// stands in for the entry of the nested history its navigable took up
     /// (`takeUp`), until a navigation of the navigable commits.
     stands_in: bool = false,
+    /// `HistoryEntries.version` as what is told of it last changed (`HistoryEntries.changed`).
+    version: u64 = 0,
     /// Where the history has it (`HistoryEntries`).
     links: history_entries.Links = .{},
 
@@ -353,6 +359,7 @@ pub const Entry = struct {
             .protect_url = self.protect_url,
             .keepable_response = self.keepable_response,
             .until = self.until,
+            .markup_left_out = self.markup_left_out,
         };
         errdefer copy.deinit(allocator);
         copy.url = try allocator.dupe(u8, self.url);
@@ -615,6 +622,7 @@ pub const Described = struct {
     api_id: [36]u8,
     origin: []const u8,
     resource: ?[]const u8,
+    markup_left_out: bool,
     about_base_url: ?[]const u8,
     initiator_origin: ?[]const u8,
     request_referrer: ?[]const u8,
@@ -686,6 +694,7 @@ pub const Described = struct {
             .api_id = entry.api_id,
             .origin = entry.origin,
             .resource = entry.resource,
+            .markup_left_out = entry.markup_left_out,
             .about_base_url = entry.about_base_url,
             .initiator_origin = entry.initiator_origin,
             .request_referrer = entry.request_referrer,
@@ -716,6 +725,7 @@ pub const Described = struct {
             .scroll_position = self.scroll_position,
             .protect_url = self.protect_url,
             .keepable_response = self.keepable_response,
+            .markup_left_out = self.markup_left_out,
         };
         errdefer made.deinit(allocator);
         made.url = try allocator.dupe(u8, self.url);
@@ -1385,7 +1395,7 @@ pub const JointHistory = struct {
 
     /// `history.scrollRestoration` of `entry`, one of this history's.
     pub fn setScrollRestoration(self: *JointHistory, entry: *Entry, manual: bool) void {
-        self.entries.version += 1;
+        self.entries.changed(entry);
         entry.scroll_restoration_manual = manual;
     }
 
@@ -1397,8 +1407,8 @@ pub const JointHistory = struct {
     /// after-transition-intercept-handler-modifies.html: "state should be
     /// saved before intercept handlers run", Chrome, Firefox and Safari 1/1).
     pub fn saveScrollPosition(self: *JointHistory, navigable: u64, x: f64, y: f64) void {
-        self.entries.version += 1;
         const entry = self.displayedEntry(navigable) orelse return;
+        self.entries.changed(entry);
         entry.scroll_position = .{ x, y };
     }
 
@@ -1828,15 +1838,17 @@ pub const JointHistory = struct {
     /// `entry` leaves its step: the browser's record of the step, if it has
     /// it, goes to another entry of the step - with none, the step goes too.
     fn handOnRecord(self: *JointHistory, entry: *Entry) void {
-        self.entries.version += 1;
         if (entry.navigation_entry == null or entry.pending) return;
         var others = self.entries.ofStep(entry.step);
         while (others.next()) |other| {
             if (other == entry or other.navigation_entry != null) continue;
+            self.entries.changed(other);
+            self.entries.changed(entry);
             other.navigation_entry = entry.navigation_entry;
             entry.navigation_entry = null;
             return;
         }
+        self.entries.changed(entry);
         entry.navigation_entry.?.deinit(self.allocator);
         entry.navigation_entry = null;
     }
@@ -2148,6 +2160,7 @@ pub const JointHistory = struct {
         entry.document = active.document;
         // The document state is shared, so its resource and about base URL are too.
         if (active.resource) |r| entry.resource = try allocator.dupe(u8, r);
+        entry.markup_left_out = active.markup_left_out;
         if (active.about_base_url) |u| entry.about_base_url = try allocator.dupe(u8, u);
         // And so are its initiator origin and request referrer.
         if (active.initiator_origin) |o| entry.initiator_origin = try allocator.dupe(u8, o);
@@ -2446,9 +2459,11 @@ pub const JointHistory = struct {
     /// Record whether `document_state`'s document came from a response the
     /// back/forward cache may keep - on every entry of the state.
     pub fn setKeepableResponse(self: *JointHistory, document_state: u64, keepable: bool) void {
-        self.entries.version += 1;
         var entries = self.entries.ofState(document_state);
-        while (entries.next()) |entry| entry.keepable_response = keepable;
+        while (entries.next()) |entry| {
+            self.entries.changed(entry);
+            entry.keepable_response = keepable;
+        }
     }
 
     /// Whether an entry of `document_state` is still in the history.
@@ -2467,10 +2482,10 @@ pub const JointHistory = struct {
     /// history policy container becomes a clone of `container` - on every
     /// entry of the state.
     pub fn setHistoryPolicyContainer(self: *JointHistory, document_state: u64, container: *const PolicyContainer) !void {
-        self.entries.version += 1;
         var entries = self.entries.ofState(document_state);
         while (entries.next()) |entry| {
             const copy = try container.clone(self.allocator);
+            self.entries.changed(entry);
             entry.dropHistoryPolicyContainer();
             entry.history_policy_container = copy;
         }
@@ -2480,11 +2495,11 @@ pub const JointHistory = struct {
     /// `document_state`'s not restored reasons become `reasons` (taken) - a
     /// copy on every entry of the state. Out of memory, an entry keeps none.
     pub fn setNotRestoredReasons(self: *JointHistory, document_state: u64, reasons: NotRestoredReasons) void {
-        self.entries.version += 1;
         var owned = reasons;
         defer owned.deinit(self.allocator);
         var entries = self.entries.ofState(document_state);
         while (entries.next()) |entry| {
+            self.entries.changed(entry);
             entry.dropNotRestoredReasons(self.allocator);
             entry.not_restored_reasons = owned.clone(self.allocator) catch null;
         }
@@ -2522,9 +2537,11 @@ pub const JointHistory = struct {
     ///
     /// Out of memory, an entry keeps what it had.
     pub fn addNotRestoredReason(self: *JointHistory, document_state: u64, node: ?u32, reason: NotRestoredReason) void {
-        self.entries.version += 1;
         var entries = self.entries.ofState(document_state);
-        while (entries.next()) |entry| entry.addNotRestoredReason(self.allocator, node, reason) catch {};
+        while (entries.next()) |entry| {
+            self.entries.changed(entry);
+            entry.addNotRestoredReason(self.allocator, node, reason) catch {};
+        }
     }
 
     /// The not restored reasons of the document state of the entry whose id
@@ -2552,12 +2569,12 @@ pub const JointHistory = struct {
     /// navigation.updateCurrentEntry() and navigate()'s state: `navigable`'s
     /// current entry's navigation API state becomes `api_state` (taken).
     pub fn setCurrentApiState(self: *JointHistory, navigable: u64, api_state: SerializedState) !void {
-        self.entries.version += 1;
         var owned = api_state;
         const entry = self.currentEntry(navigable) orelse {
             owned.deinit(self.allocator);
             return error.NoCurrentEntry;
         };
+        self.entries.changed(entry);
         entry.api_state.deinit(self.allocator);
         entry.api_state = owned;
     }
@@ -2566,7 +2583,6 @@ pub const JointHistory = struct {
     /// serialization, which can run script that changes the current entry.
     /// Takes `api_state` on every path, including a removed entry.
     pub fn setEntryApiState(self: *JointHistory, entry_id: u64, api_state: SerializedState) void {
-        self.entries.version += 1;
         var owned = api_state;
         const entry = self.entryById(entry_id) orelse {
             // Disposed NavigationHistoryEntries currently expose undefined
@@ -2574,6 +2590,7 @@ pub const JointHistory = struct {
             owned.deinit(self.allocator);
             return;
         };
+        self.entries.changed(entry);
         entry.api_state.deinit(self.allocator);
         entry.api_state = owned;
     }
@@ -2596,9 +2613,9 @@ pub const JointHistory = struct {
     /// `document_state` (`Entry.initiator_origin`): copies on every entry of
     /// the state. Out of memory, an entry keeps none.
     pub fn setInitiator(self: *JointHistory, document_state: u64, initiator_origin: ?[]const u8, request_referrer: ?[]const u8) void {
-        self.entries.version += 1;
         var entries = self.entries.ofState(document_state);
         while (entries.next()) |entry| {
+            self.entries.changed(entry);
             entry.dropInitiator(self.allocator);
             entry.initiator_origin = if (initiator_origin) |o| self.allocator.dupe(u8, o) catch null else null;
             entry.request_referrer = if (request_referrer) |r| self.allocator.dupe(u8, r) catch null else null;
@@ -2609,11 +2626,12 @@ pub const JointHistory = struct {
     /// state's resource of the entry `entry_id` (a cross-document finalize's
     /// new entry, before its navigable's current entry is it).
     pub fn setEntryResource(self: *JointHistory, entry_id: u64, resource: ?[]const u8) !void {
-        self.entries.version += 1;
         const entry = self.entryById(entry_id) orelse return error.NoCurrentEntry;
         const copy: ?[]u8 = if (resource) |r| try self.allocator.dupe(u8, r) else null;
+        self.entries.changed(entry);
         if (entry.resource) |old| self.allocator.free(old);
         entry.resource = copy;
+        entry.markup_left_out = false;
     }
 
     /// HTML 7.4.6.5 "save persisted state" step 2: `bytes` (taken, owned by
@@ -2621,11 +2639,11 @@ pub const JointHistory = struct {
     /// state of the entry `entry_id`, replacing what it held. False, and
     /// `bytes` freed, when the entry is gone.
     pub fn setPersistedUserState(self: *JointHistory, entry_id: u64, bytes: ?[]u8) bool {
-        self.entries.version += 1;
         const entry = self.entryById(entry_id) orelse {
             if (bytes) |b| self.allocator.free(b);
             return false;
         };
+        self.entries.changed(entry);
         if (entry.persisted_user_state) |old| self.allocator.free(old);
         entry.persisted_user_state = bytes;
         return true;
@@ -2641,19 +2659,20 @@ pub const JointHistory = struct {
     /// Record `resource` - a srcdoc document's markup - as the document
     /// state's resource of `navigable`'s current entry.
     pub fn setCurrentResource(self: *JointHistory, navigable: u64, resource: ?[]const u8) !void {
-        self.entries.version += 1;
         const entry = self.currentEntry(navigable) orelse return error.NoCurrentEntry;
         const copy: ?[]u8 = if (resource) |r| try self.allocator.dupe(u8, r) else null;
+        self.entries.changed(entry);
         if (entry.resource) |old| self.allocator.free(old);
         entry.resource = copy;
+        entry.markup_left_out = false;
     }
 
     /// Record `url` as the document state's about base URL of `entry_id`
     /// (HTML "navigate" step 22.3 / "document state"'s about base URL).
     pub fn setEntryAboutBaseUrl(self: *JointHistory, entry_id: u64, url: ?[]const u8) !void {
-        self.entries.version += 1;
         const entry = self.entryById(entry_id) orelse return error.NoCurrentEntry;
         const copy: ?[]u8 = if (url) |u| try self.allocator.dupe(u8, u) else null;
+        self.entries.changed(entry);
         if (entry.about_base_url) |old| self.allocator.free(old);
         entry.about_base_url = copy;
     }
@@ -2661,9 +2680,9 @@ pub const JointHistory = struct {
     /// Record `url` as the document state's about base URL of `navigable`'s
     /// current entry.
     pub fn setCurrentAboutBaseUrl(self: *JointHistory, navigable: u64, url: ?[]const u8) !void {
-        self.entries.version += 1;
         const entry = self.currentEntry(navigable) orelse return error.NoCurrentEntry;
         const copy: ?[]u8 = if (url) |u| try self.allocator.dupe(u8, u) else null;
+        self.entries.changed(entry);
         if (entry.about_base_url) |old| self.allocator.free(old);
         entry.about_base_url = copy;
     }
@@ -2728,6 +2747,7 @@ pub const JointHistory = struct {
                 // container and an activation of its own, if any.
                 if (current.resource) |r| self.allocator.free(r);
                 current.resource = null;
+                current.markup_left_out = false;
                 if (current.about_base_url) |u| self.allocator.free(u);
                 current.about_base_url = null;
                 current.dropInitiator(self.allocator);
@@ -2749,8 +2769,13 @@ pub const JointHistory = struct {
 
     /// The record of `step`: the one its introducing entry carries.
     fn stepRecord(self: *JointHistory, step: u32) ?*NavigationEntryRecord {
+        return &(self.recorded(step) orelse return null).navigation_entry.?;
+    }
+
+    /// The entry that carries the record of `step`.
+    fn recorded(self: *JointHistory, step: u32) ?*Entry {
         var entries = self.entries.ofStep(step);
-        while (entries.next()) |entry| if (entry.navigation_entry) |*record| return record;
+        while (entries.next()) |entry| if (entry.navigation_entry != null) return entry;
         return null;
     }
 
@@ -2761,7 +2786,7 @@ pub const JointHistory = struct {
     /// then records its own (`recordNavigationEntry`). Out of memory: no
     /// record.
     fn introduceStep(self: *JointHistory, entry: *Entry, transition: ?NavigationEntryRecord.Transition) void {
-        self.entries.version += 1;
+        self.entries.changed(entry);
         var record: NavigationEntryRecord = if (self.stepRecord(self.current_step)) |from|
             from.clone(self.allocator) catch return
         else
@@ -2781,10 +2806,11 @@ pub const JointHistory = struct {
     /// the entry that is the step's - whole, as a replace in a frame keeps
     /// it, until a top-level commit records its own (`recordNavigationEntry`).
     fn takeStepRecord(self: *JointHistory, entry: *Entry) void {
-        self.entries.version += 1;
         var others = self.entries.ofStep(entry.step);
         while (others.next()) |other| {
             if (other == entry or other.navigation_entry == null) continue;
+            self.entries.changed(entry);
+            self.entries.changed(other);
             entry.navigation_entry = other.navigation_entry;
             other.navigation_entry = null;
             return;
@@ -2798,10 +2824,10 @@ pub const JointHistory = struct {
     /// which has no title yet. Nothing when the entry introduced no step,
     /// or out of memory.
     pub fn recordNavigationEntry(self: *JointHistory, entry_id: u64, transition: NavigationEntryRecord.Transition, user_typed_url: []const u8) void {
-        self.entries.version += 1;
         const entry = self.entryById(entry_id) orelse return;
         const record = if (entry.navigation_entry) |*r| r else return;
         const owned = self.allocator.dupe(u8, user_typed_url) catch return;
+        self.entries.changed(entry);
         self.allocator.free(record.user_typed_url);
         record.user_typed_url = owned;
         self.allocator.free(record.title);
@@ -2833,15 +2859,19 @@ pub const JointHistory = struct {
     /// (`introduceStep`), and the entry before keeps its own (Chrome 160,
     /// wpt-results/lanes/str652/old4-evidence/chrome160-titles.txt).
     pub fn recordTitle(self: *JointHistory, title: []const u8) void {
-        self.entries.version += 1;
         const top = self.top_navigable orelse return;
-        const record = if (self.lastPending(top)) |entry| blk: {
-            if (entry.pending_replaces != 0) break :blk self.stepRecord(self.viewStep()) orelse return;
-            if (entry.navigation_entry == null) entry.navigation_entry = .{};
-            break :blk &entry.navigation_entry.?;
-        } else self.stepRecord(self.viewStep()) orelse return;
+        const entry = if (self.lastPending(top)) |entry| blk: {
+            if (entry.pending_replaces != 0) break :blk self.recorded(self.viewStep()) orelse return;
+            if (entry.navigation_entry == null) {
+                self.entries.changed(entry);
+                entry.navigation_entry = .{};
+            }
+            break :blk entry;
+        } else self.recorded(self.viewStep()) orelse return;
+        const record = &entry.navigation_entry.?;
         if (std.mem.eql(u8, record.title, title)) return;
         const owned = self.allocator.dupe(u8, title) catch return;
+        self.entries.changed(entry);
         self.allocator.free(record.title);
         record.title = owned;
     }
@@ -2854,9 +2884,9 @@ pub const JointHistory = struct {
     /// commits it as an existing entry, its transition untouched (Chrome
     /// 160, the probe's "reload" and "script" cases).
     pub fn recordReload(self: *JointHistory) void {
-        self.entries.version += 1;
-        const record = self.stepRecord(self.current_step) orelse return;
-        record.transition = .reload;
+        const entry = self.recorded(self.current_step) orelse return;
+        self.entries.changed(entry);
+        entry.navigation_entry.?.transition = .reload;
     }
 
     /// The traversable's history, saved past its documents (`Saved`; GH
@@ -2906,35 +2936,82 @@ pub const JointHistory = struct {
         return .{ .entries = try entries.toOwnedSlice(allocator), .nested = saved_nested, .top = top, .current_step = self.usedStepAtOrBefore(shown) orelse shown, .next_id = self.next_id };
     }
 
-    /// The history as `save` would save it now, described; it stays as it is. What a page's
-    /// process tells the browser of each change (`told`). In list order, so that an entry
-    /// that has not changed is described with the same bytes.
+    /// The history as `save` would save it now, described; it stays as it is. In list order.
     pub fn describe(self: *JointHistory, arena: Allocator) !Description {
+        const lines = try self.describeLines(arena);
+        const entries = try arena.alloc(Described, lines.items.len);
+        for (lines.items, entries) |*line, *entry| entry.* = try line.described(arena);
+        var description = lines.description;
+        description.entries = entries;
+        return description;
+    }
+
+    /// An entry as `describe` has it, or most of the time as it is: that is told by its id to whoever knows it.
+    pub const Line = struct {
+        entry: *const Entry,
+        step: u32,
+        until: ?u32,
+        /// Where it is not the entry's own (`altered`).
+        record: ?Described.Record = null,
+        /// It is told otherwise than it is: `Entry.version` says nothing of that.
+        altered: bool = false,
+
+        pub fn described(self: *const Line, arena: Allocator) Allocator.Error!Described {
+            var entry: Described = try .of(self.entry, arena);
+            entry.step = self.step;
+            entry.until = self.until;
+            if (self.altered) entry.record = self.record;
+            return entry;
+        }
+
+        fn alter(self: *Line) void {
+            if (self.altered) return;
+            self.altered = true;
+            self.record = if (self.entry.navigation_entry) |*record| .of(record) else null;
+        }
+    };
+
+    pub const Lines = struct {
+        items: []const Line,
+        /// All but its entries.
+        description: Description,
+    };
+
+    /// `describe`, with a line for each entry in the place of its description: what a page's process tells the browser of each change
+    /// is made of these (devtools/held_tab.zig).
+    pub fn describeLines(self: *JointHistory, arena: Allocator) !Lines {
         const top = self.top_navigable orelse return error.NoTraversable;
         const shown = self.committedStep();
         const goes_to = self.viewStep();
-        var entries: std.ArrayListUnmanaged(Described) = .empty;
+        var lines: std.ArrayListUnmanaged(Line) = try .initCapacity(arena, self.entries.len());
         var current_step: ?u32 = null;
         var listed_step: ?u32 = null;
+        // Most entries are of the same navigable as the one before.
+        var asked: struct { navigable: u64, outlives: bool } = .{ .navigable = top, .outlives = true };
         var all = self.entries.all();
         while (all.next()) |entry| {
-            if (entry.pending or !self.outlivesDocument(entry.navigable)) continue;
-            try entries.append(arena, try .of(entry, arena));
+            if (entry.pending) continue;
+            if (entry.navigable != asked.navigable) asked = .{ .navigable = entry.navigable, .outlives = self.outlivesDocument(entry.navigable) };
+            if (!asked.outlives) continue;
+            lines.appendAssumeCapacity(.{ .entry = entry, .step = entry.step, .until = entry.until });
             if (entry.step <= shown) current_step = @max(current_step orelse 0, entry.step);
             if (entry.step <= goes_to) listed_step = @max(listed_step orelse 0, entry.step);
         }
         // The browser's record of a step goes on with another entry of it where the entry that has it
         // goes with its frame (`handOnRecord`).
-        all = self.entries.all();
-        while (all.next()) |entry| {
-            if (entry.pending or entry.navigation_entry == null or self.outlivesDocument(entry.navigable)) continue;
-            var others = self.entries.ofStep(entry.step);
-            const heir = while (others.next()) |other| {
-                if (other.navigation_entry == null and self.outlivesDocument(other.navigable)) break other;
-            } else continue;
-            for (entries.items) |*described| if (described.id == heir.id) {
-                described.record = .of(&entry.navigation_entry.?);
-            };
+        if (self.entries.nested.count() > 0) {
+            all = self.entries.all();
+            while (all.next()) |entry| {
+                if (entry.pending or entry.navigation_entry == null or self.outlivesDocument(entry.navigable)) continue;
+                var others = self.entries.ofStep(entry.step);
+                const heir = while (others.next()) |other| {
+                    if (other.navigation_entry == null and self.outlivesDocument(other.navigable)) break other;
+                } else continue;
+                for (lines.items) |*line| if (line.entry == heir) {
+                    line.alter();
+                    line.record = .of(&entry.navigation_entry.?);
+                };
+            }
         }
         // One that a script has made and that nothing has listed yet stands where it will be listed
         // (`listPending`), as the documents' views have it: the script may never come to its end. In all
@@ -2943,44 +3020,41 @@ pub const JointHistory = struct {
         var record: Described.Record = if (self.stepRecord(at)) |it| .of(it) else .of(&.{});
         for (self.entries.pending.items) |entry| {
             const goes_on = self.outlivesDocument(entry.navigable);
-            var described: Described = try .of(entry, arena);
+            const own: ?Described.Record = if (entry.navigation_entry) |*it| .of(it) else null;
             if (entry.pending_push) {
                 var kept: usize = 0;
-                for (entries.items) |other| {
-                    if (other.step > at) continue;
-                    entries.items[kept] = other;
-                    if (other.until) |last| if (last >= at) {
-                        entries.items[kept].until = null;
+                for (lines.items) |line| {
+                    if (line.step > at) continue;
+                    lines.items[kept] = line;
+                    if (line.until) |last| if (last >= at) {
+                        lines.items[kept].alter();
+                        lines.items[kept].until = null;
                     };
                     kept += 1;
                 }
-                entries.shrinkRetainingCapacity(kept);
+                lines.shrinkRetainingCapacity(kept);
                 at += 1;
                 record.id = entry.id;
                 if (entry.navigable == top) record.transition = entry.pending_transition orelse .link;
-                if (described.record) |own| record.title = own.title;
+                if (own) |its| record.title = its.title;
                 if (!goes_on) continue;
-                described.step = at;
-                described.record = record;
-                try entries.append(arena, described);
+                lines.appendAssumeCapacity(.{ .entry = entry, .step = at, .until = null, .record = record, .altered = true });
                 current_step = at;
-            } else if (goes_on) for (entries.items) |*place| if (place.id == entry.pending_replaces) {
-                described.step = place.step;
-                described.until = place.until;
-                described.record = place.record;
-                place.* = described;
+            } else if (goes_on) for (lines.items) |*line| if (line.entry.id == entry.pending_replaces) {
+                line.alter();
+                line.entry = entry;
                 break;
             };
         }
         var nested: std.ArrayListUnmanaged(Description.DescribedNested) = .empty;
-        for (self.entries.states.keys()) |state| for (self.entries.nestedIn(state)) |of| {
+        if (self.entries.nested.count() > 0) for (self.entries.states.keys()) |state| for (self.entries.nestedIn(state)) |of| {
             if (!self.outlivesDocument(of.navigable)) continue;
-            for (entries.items) |*entry| {
-                if (entry.document_state == state) break;
+            for (lines.items) |*line| {
+                if (line.entry.document_state == state) break;
             } else continue;
             try nested.append(arena, .{ .navigable = of.navigable, .document_state = of.document_state, .name = of.name, .place = of.place });
         };
-        return .{ .entries = entries.items, .nested = nested.items, .top = top, .current_step = current_step orelse shown, .listed_step = if (at == shown) listed_step orelse goes_to else current_step orelse at, .next_id = self.next_id };
+        return .{ .items = lines.items, .description = .{ .entries = &.{}, .nested = nested.items, .top = top, .current_step = current_step orelse shown, .listed_step = if (at == shown) listed_step orelse goes_to else current_step orelse at, .next_id = self.next_id } };
     }
 
     /// Whether the entries of `navigable` stay once its document has gone, and those of the
@@ -3589,11 +3663,13 @@ pub const JointHistory = struct {
     /// load that separates the two readings, passes in Chrome and Safari
     /// only (a 2-of-3 majority).
     pub fn forgetDocumentWithPolicy(self: *JointHistory, document: *anyopaque, referrer_policy: ?ReferrerPolicy) void {
-        self.entries.version += 1;
         const state = self.entries.stateOf(document) orelse return;
         const protect = if (referrer_policy) |policy| protectsUrl(policy) else false;
         var entries = self.entries.ofState(state);
-        while (entries.next()) |entry| entry.protect_url = protect;
+        while (entries.next()) |entry| {
+            self.entries.changed(entry);
+            entry.protect_url = protect;
+        }
         self.entries.setDocument(state, null);
     }
 

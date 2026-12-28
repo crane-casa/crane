@@ -3303,10 +3303,16 @@ fn abortActiveDocumentTask(context: ?*anyopaque) void {
 /// document's reload by an initiator of its own origin; an initiator of the
 /// parent's origin. The content is the container's srcdoc attribute value
 /// then, "" with none (its srcdoc_value).
+///
+/// A traversal to an entry that had its markup, and whose history was told
+/// without it (joint_history.Entry.markup_left_out), loads it too.
 fn aboutSrcdocResource(record: *Navigation) !?[]u8 {
     const element_ptr = record.integration.iframe_element orelse return null;
     const element: *runtime.Instance = @ptrCast(@alignCast(element_ptr));
     const allowed = allowed: {
+        if (record.traversal_entry != 0) if (record.integration.browsing_context) |bc| if (bc.jointHistory() catch null) |history| {
+            if (history.entryById(record.traversal_entry)) |entry| if (entry.markup_left_out) break :allowed true;
+        };
         // The initiator: navigate step 4's initiator origin snapshot - its
         // serialization (`request_origin`, which every fetched navigation
         // has) with its record when the navigation kept one.
