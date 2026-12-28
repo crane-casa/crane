@@ -100,12 +100,14 @@ pub const Painter = struct {
     pub fn page(self: *Painter, given: []const Index) Error!void {
         if (self.tree.root == box_tree.none) return;
         const order = try self.byDepth(given);
-        const last = try self.lastCells(order);
         if (self.tree.sheets) |sheets| {
+            const read = try sheets_mod.inReadingOrder(self.tree, self.scratch(), order);
+            const last = try self.lastCells(read);
             try self.canvasOfSheets(sheets);
-            try self.onSheets(sheets, order, &last);
+            try self.onSheets(sheets, read, &last);
         } else {
             const root = self.tree.root;
+            const last = try self.lastCells(order);
             _ = try self.ask(root, .canvas, self.canvas, .{ .whole = try self.placeOf(root) });
             for (order, 0..) |_, at| try self.oneOf(order, at, &last);
         }

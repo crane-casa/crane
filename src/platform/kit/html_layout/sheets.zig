@@ -135,6 +135,58 @@ pub const Copies = struct {
     }
 };
 
+/// `order` with the rows of each table in the order that they stand in: a page may have its footer before the rows that it is below (HTML 4 asked for that), and who copies the text of a
+/// document has it as it was painted.
+pub fn inReadingOrder(tree: *const Tree, scratch: Allocator, order: []const Index) Allocator.Error![]const Index {
+    var out = order;
+    var seen: std.AutoHashMapUnmanaged(Index, void) = .empty;
+    for (order) |index| {
+        const own = tree.get(index);
+        if (own.part() != .row_group or own.style.display.internal != .table_footer_group) continue;
+        const has_more = found: {
+            var at = own.next_sibling;
+            while (at != box_tree.none) : (at = tree.get(at).next_sibling) {
+                const other = tree.get(at);
+                if (other.part() == .row_group and other.style.display.internal != .table_footer_group) break :found true;
+            }
+            break :found false;
+        };
+        if (!has_more or (try seen.getOrPut(scratch, index)).found_existing) continue;
+        // In each stretch of what is in the table the footer goes last.
+        const all = try scratch.alloc(Index, order.len);
+        const late = try scratch.alloc(Index, order.len);
+        var count: usize = 0;
+        var waiting: usize = 0;
+        for (out) |one| {
+            const where = placeIn(tree, one, own.parent, index);
+            if (where == .footer) {
+                late[waiting] = one;
+                waiting += 1;
+                continue;
+            }
+            if (where == .outside and waiting != 0) {
+                @memcpy(all[count..][0..waiting], late[0..waiting]);
+                count += waiting;
+                waiting = 0;
+            }
+            all[count] = one;
+            count += 1;
+        }
+        @memcpy(all[count..][0..waiting], late[0..waiting]);
+        out = all;
+    }
+    return out;
+}
+
+fn placeIn(tree: *const Tree, index: Index, table: Index, footer: Index) enum { outside, inside, footer } {
+    var at = index;
+    while (at != box_tree.none) : (at = tree.get(at).parent) {
+        if (at == footer) return .footer;
+        if (at == table) return .inside;
+    }
+    return .outside;
+}
+
 /// The boxes around the root element's box, which is made.
 pub fn put(builder: *box_tree.Builder) Allocator.Error!void {
     const tree = builder.tree;

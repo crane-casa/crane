@@ -160,6 +160,8 @@ test "the header of a table is on each sheet that the table goes on on" {
     const footer = "<table t=t style=\"border-spacing:0;width:100px\"><tbody><tr style=\"break-inside:avoid\"><td t=a " ++ style ++ "></td></tr><tr style=\"break-inside:avoid\"><td t=b " ++ style ++ "></td></tr><tr style=\"break-inside:avoid\"><td t=c " ++ style ++ "></td></tr></tbody>" ++
         "<tfoot t=f><tr><td style=\"padding:0;height:20px\"></td></tr></tfoot></table><div t=d style=\"height:10px\"></div>";
     try expect(footer, "t=0:0,0,100,100 t=1:0,0,100,50 a=0:0,0,100,30 b=0:0,30,100,30 c=1:0,0,100,30 f=1:0,30,100,20 f=0:0,60,100,20 d=1:0,50,200,10 2");
+    // Who reads it reads it there, though the page has it before the rows.
+    try expect("<table style=\"border-spacing:0;width:100px\"><tfoot t=f><tr><td t=g style=\"padding:0;height:20px\"></td></tr></tfoot><tbody t=b><tr><td t=a style=\"padding:0;height:20px\"></td></tr></tbody></table>", "b=0:0,0,100,20 a=0:0,0,100,20 f=0:0,20,100,20 g=0:0,20,100,20 1");
     // One that takes more than a quarter of the sheet is there once.
     try expect("<table style=\"border-spacing:0;width:100px\"><thead t=h><tr><td style=\"padding:0;height:30px\"></td></tr></thead><tbody><tr><td t=a style=\"padding:0;height:50px\"></td></tr><tr style=\"break-inside:avoid\"><td t=b style=\"padding:0;height:50px\"></td></tr></tbody></table>", "h=0:0,0,100,30 a=0:0,30,100,50 b=1:0,0,100,50 2");
 }
