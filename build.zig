@@ -11144,6 +11144,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     });
     cookiestore_mod.addImport("clock", clock_mod);
     cookiestore_mod.addImport("host", host_mod);
+    cookiestore_mod.addImport("infra", infra_mod);
 
     // Runtime module (WebIDL runtime infrastructure)
     const runtime_mod = graphModule(b, public, "runtime", .{

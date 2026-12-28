@@ -40,6 +40,7 @@
 const std = @import("std");
 const invariant = @import("invariant");
 const fs = @import("fs");
+const infra = @import("infra");
 const platform = @import("platform");
 const profile_mod = @import("profile.zig");
 
@@ -920,9 +921,9 @@ pub const UserAgentStorage = struct {
 
     allocator: std.mem.Allocator,
     /// The maps' lock (`lock`, `lockFor`). LOCK ORDER: this `mutex`, then
-    /// `hearers_mutex` - a checkpoint tells the other Browsers while it
+    /// that of `hearers` - a checkpoint tells the other Browsers while it
     /// holds the maps (storage.cached_area; GH #413 #413-5b); nothing takes
-    /// `hearers_mutex` and then this one.
+    /// that one and then this.
     mutex: std.Io.Mutex = .init,
     /// Whether `mutex` is held (`lock`, `unlock`): `memory`'s Debug check.
     held: bool = false,
@@ -940,15 +941,12 @@ pub const UserAgentStorage = struct {
     /// `shared`). False - every Browser's own - keeps the window thread's
     /// unlocked maps.
     shared: bool = false,
-    /// The Browsers told of a change one of them made to a shared area
-    /// (`hear`, `stopHearing`, `tell`): one Hearer each, for the storage
-    /// event (HTML 12.2.1 broadcast, whose Storage objects are every
-    /// Browser's of the Profile). Guarded by `hearers_mutex`, never held
-    /// across a hook.
-    hearers: ?*Hearer = null,
-    /// LOCK ORDER: `mutex`, then this one (above); `hear`, `stopHearing`
-    /// and `tell` take it alone, and no hook runs while it is held.
-    hearers_mutex: std.Io.Mutex = .init,
+    /// The Browsers and the pages' processes (away.zig) told of a change one
+    /// of them made to a shared area (`hear`, `stopHearing`, `tell`): one
+    /// Hearer each, for the storage event (HTML 12.2.1 broadcast, whose
+    /// Storage objects are every Browser's of the Profile). No hook runs
+    /// under its lock.
+    hearers: infra.Hearers(Hearer) = .{},
     /// How many hearers `hearers` holds, read without its lock
     /// (`hearersCount`): a writer alone in its Profile tells nobody (GH #413,
     /// #413-5b).
@@ -1041,19 +1039,20 @@ pub const UserAgentStorage = struct {
     }
 
     /// A Browser told of the changes the others make to a shared area: its
-    /// hook runs on the changing thread, outside `hearers_mutex`, and may
+    /// hook runs on the changing thread, outside the list's lock, and may
     /// copy and post, never run script. A checkpoint tells while it holds
     /// `mutex` (storage.cached_area: notices posted in the shared area's
     /// apply order), so a hook never takes `mutex`.
     pub const Hearer = struct {
         context: *anyopaque,
         changed: *const fn (context: *anyopaque, change: *const Change) void,
-        next: ?*Hearer = null,
         /// From `hear` to `stopHearing`: read and written on its Browser's
         /// thread alone, which calls both.
         hears: bool = false,
-        /// Calls of `changed` under way, which `stopHearing` waits out.
+        /// The list's (infra.Hearers), these three.
+        next: ?*Hearer = null,
         calls: std.atomic.Value(u32) = .init(0),
+        leaves: bool = false,
     };
 
     /// A change to a shared local storage area, BORROWED for a hook's call:
@@ -1080,10 +1079,7 @@ pub const UserAgentStorage = struct {
     /// `hearer` is told of every change another Browser makes from now
     /// until `stopHearing`.
     pub fn hear(self: *UserAgentStorage, hearer: *Hearer) void {
-        std.Io.Threaded.mutexLockUncancelable(&self.hearers_mutex);
-        defer std.Io.Threaded.mutexUnlock(&self.hearers_mutex);
-        hearer.next = self.hearers;
-        self.hearers = hearer;
+        self.hearers.add(hearer);
         hearer.hears = true;
         _ = self.hearers_count.fetchAdd(1, .acq_rel);
     }
@@ -1104,51 +1100,19 @@ pub const UserAgentStorage = struct {
     /// `hearer` hears nothing more: once this returns, no call to its hook
     /// is under way or will start. Never from inside its own hook.
     pub fn stopHearing(self: *UserAgentStorage, hearer: *Hearer) void {
-        {
-            std.Io.Threaded.mutexLockUncancelable(&self.hearers_mutex);
-            defer std.Io.Threaded.mutexUnlock(&self.hearers_mutex);
-            var link = &self.hearers;
-            while (link.*) |current| : (link = &current.next) {
-                if (current == hearer) {
-                    link.* = current.next;
-                    _ = self.hearers_count.fetchSub(1, .acq_rel);
-                    break;
-                }
-            }
-            hearer.next = null;
-            hearer.hears = false;
-        }
-        while (hearer.calls.load(.acquire) != 0) std.Thread.yield() catch {};
+        if (self.hearers.remove(hearer)) _ = self.hearers_count.fetchSub(1, .acq_rel);
+        hearer.hears = false;
     }
-
-    /// The most hearers told of one change: one per Browser of a Profile,
-    /// which its renderer pool caps far below this.
-    const max_hearers = 64;
 
     /// Tell every hearer but `except` (the changing Browser's) of `change`,
     /// outside every lock of the storage.
     pub fn tell(self: *UserAgentStorage, except: ?*const Hearer, change: *const Change) void {
-        var told: [max_hearers]*Hearer = undefined;
-        var told_count: usize = 0;
-        {
-            std.Io.Threaded.mutexLockUncancelable(&self.hearers_mutex);
-            defer std.Io.Threaded.mutexUnlock(&self.hearers_mutex);
-            var next = self.hearers;
-            while (next) |hearer| : (next = hearer.next) {
-                if (hearer == except) continue;
-                if (told_count == told.len) {
-                    std.log.scoped(.storage).warn("a storage change reaches only the first {d} hearers", .{told.len});
-                    break;
-                }
-                _ = hearer.calls.fetchAdd(1, .acq_rel);
-                told[told_count] = hearer;
-                told_count += 1;
+        const To = struct {
+            fn call(said: *const Change, hearer: *Hearer) void {
+                hearer.changed(hearer.context, said);
             }
-        }
-        for (told[0..told_count]) |hearer| {
-            hearer.changed(hearer.context, change);
-            _ = hearer.calls.fetchSub(1, .acq_rel);
-        }
+        };
+        self.hearers.tell(except, change, To.call);
     }
 
     /// `tell` from the Browser whose hearer is `own`: nothing when no other
