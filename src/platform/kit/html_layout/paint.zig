@@ -525,8 +525,8 @@ pub const Painter = struct {
         return self.decoratePart(index, part, null);
     }
 
-    /// The same of its lines from the `lines[0]`th block in it to the `lines[1]`th; null for all of them.
-    fn decoratePart(self: *Painter, index: Index, part: platform.BoxToPaint.Part, lines: ?[2]u32) Error!void {
+    /// The same of its lines from behind `parts[0]` of the blocks in it to those behind `parts[1]`; null for all of them.
+    fn decoratePart(self: *Painter, index: Index, part: platform.BoxToPaint.Part, parts: ?[2]u32) Error!void {
         const box = self.tree.get(index);
         if (box.kind != .inline_box and self.tree.piecesOf(index) == null) {
             var place = try self.placeOf(index);
@@ -559,7 +559,7 @@ pub const Painter = struct {
             behind = has.behind;
         }
         // What is behind the first block waits for what is in that (`partsBefore`).
-        const wanted: [2]u32 = lines orelse if (part != .box or behind.len == 0 or behind[behind.len - 1] == 0) .{ 0, std.math.maxInt(u32) } else first: {
+        const wanted: [2]u32 = parts orelse if (part != .box or behind.len == 0 or behind[behind.len - 1] == 0) .{ 0, std.math.maxInt(u32) } else first: {
             try self.parted.append(self.scratch(), .{ .box = index, .layer = self.layerAround(index), .next = 1, .count = behind[behind.len - 1] + 1 });
             break :first .{ 0, 1 };
         };
