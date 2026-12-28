@@ -20,6 +20,7 @@
 //! one message's text and writes back what `handle` returns.
 
 const std = @import("std");
+const json_reader = @import("../json_reader.zig");
 const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const json = std.json;
@@ -186,7 +187,7 @@ pub const Protocol = struct {
     /// `handle`, for a transport that does something while a call rests. Null as well: the client has taken the request back.
     pub fn handleWith(self: *Protocol, arena: Allocator, text: []const u8, idle: ?Request.Idle) Allocator.Error!?[]u8 {
         if (self.handler.heard) |heard| heard(self.handler.context);
-        const parsed = json.parseFromSliceLeaky(json.Value, arena, text, .{}) catch {
+        const parsed = json_reader.parse(arena, text) catch {
             return try errorMessage(arena, .null, .parse_error, "Parse error", null);
         };
         if (parsed != .object) return try errorMessage(arena, .null, .invalid_request, "Invalid Request", null);
@@ -280,7 +281,7 @@ pub const Protocol = struct {
     /// once (#initialRoots); null when the call need not wait.
     pub fn rootsWaitRequest(self: *Protocol, arena: Allocator, text: []const u8) Allocator.Error!?[]u8 {
         if (!self.client_roots or self.roots_listed or self.roots_waited) return null;
-        const parsed = json.parseFromSliceLeaky(json.Value, arena, text, .{}) catch return null;
+        const parsed = json_reader.parse(arena, text) catch return null;
         if (parsed != .object) return null;
         const method = parsed.object.get("method") orelse return null;
         if (method != .string or !std.mem.eql(u8, method.string, "tools/call") or parsed.object.get("id") == null) return null;
@@ -618,7 +619,7 @@ fn isId(id: json.Value) bool {
 
 /// The tools/call that `text` is, if it is one: whose, and of which version.
 pub fn toolCalled(arena: Allocator, text: []const u8) ?struct { id: json.Value, tool: []const u8, modern: bool } {
-    const parsed = json.parseFromSliceLeaky(json.Value, arena, text, .{}) catch return null;
+    const parsed = json_reader.parse(arena, text) catch return null;
     if (parsed != .object) return null;
     const method = parsed.object.get("method") orelse return null;
     if (method != .string or !std.mem.eql(u8, method.string, "tools/call")) return null;

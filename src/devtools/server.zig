@@ -2223,7 +2223,9 @@ pub const Server = struct {
     // ------------------------------------------------------------------
 
     fn handleMessage(self: *Server, connection: *Connection, raw: []const u8) void {
-        var arena_state = std.heap.ArenaAllocator.init(self.allocator);
+        var room: [json_rpc.message_room]u8 = undefined;
+        var first: std.heap.BufferFirstAllocator = .init(&room, self.allocator);
+        var arena_state = std.heap.ArenaAllocator.init(first.allocator());
         defer arena_state.deinit();
         const arena = arena_state.allocator();
         const fallback_link = if (connection.implicit_session) |s| s.link else return;

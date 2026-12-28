@@ -12,7 +12,16 @@ const Value = std.json.Value;
 
 /// `text`'s value, which stands in `arena` with all that it points to.
 pub fn parse(arena: Allocator, text: []const u8) !Value {
-    return std.json.parseFromSliceLeaky(Value, arena, text, .{});
+    return try quick(arena, text) orelse std.json.parseFromSliceLeaky(Value, arena, text, .{});
+}
+
+/// `parse` into an arena of the value's own, which its `deinit` frees.
+pub fn parseOwned(allocator: Allocator, text: []const u8) !std.json.Parsed(Value) {
+    const arena = try allocator.create(std.heap.ArenaAllocator);
+    errdefer allocator.destroy(arena);
+    arena.* = .init(allocator);
+    errdefer arena.deinit();
+    return .{ .arena = arena, .value = try parse(arena.allocator(), text) };
 }
 
 /// Null: std.json is to say.
