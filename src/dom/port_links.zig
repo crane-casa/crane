@@ -417,8 +417,8 @@ pub const PortLink = struct {
         const alone = try Channel.create(self.allocator);
         self.lock();
         const place = self.places.getPtr(name);
-        const missing: ?u64 = if (place) |its| switch (its.state) {
-            .stands_in, .closed => std.math.sub(u64, its.said, taken) catch null,
+        const missing: ?u32 = if (place) |its| switch (its.state) {
+            .stands_in, .closed => if (std.math.sub(u64, its.said, taken)) |left| std.math.cast(u32, left) else |_| null,
             .went_back, .coming_back => null,
         } else null;
         if (missing == null) {
