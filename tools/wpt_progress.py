@@ -4002,14 +4002,15 @@ def _check_history_sources():
     into wpt-results/<lane>-<sha>/ is that lane's commit's result. A record re-read from
     the same journal moves nothing and names nothing."""
     import tempfile
-    global HISTORY, RESULTS, STATE, git_head
-    saved = (HISTORY, RESULTS, STATE, git_head)
+    global HISTORY, RESULTS, STATE, git_head, wpt_revision_at
+    saved = (HISTORY, RESULTS, STATE, git_head, wpt_revision_at)
     try:
         with tempfile.TemporaryDirectory() as d:
             HISTORY = os.path.join(d, 'h.json')
             RESULTS = os.path.join(d, 'wpt-results')
             STATE = os.path.join(d, 'state.json')
             git_head = lambda: 'cef789b3a'
+            wpt_revision_at = lambda commit: None   # one of these commits is a real one
             os.makedirs(os.path.join(RESULTS, 'flakes-3d0cf4ef0'))
             wl = ['a.html', 'b.html', 'c.html']
 
@@ -4065,6 +4066,31 @@ def _check_history_sources():
             assert g['sources'][0]['moved'] == 0 and g['sources'][0]['files'] == 1, 'subtests moved, status did not'
             assert g['head'] == '1a2b3c4d5'
 
+            # A whole run of another commit is a generation also when it says the same
+            # of every file: the page names the commit that its results are of, and a
+            # release needs one of its own. Of a part of the files it is none.
+            same = [{'path': p, 'status': records[p]['status'], 'passed': records[p]['passed']} for p in wl]
+            os.makedirs(os.path.join(RESULTS, 'ab-5e6f70819'))
+            write('ab-5e6f70819/journal.jsonl', same[:2], 4_000)
+            records, _ = load_results()
+            h = record_generation(wl, records, {})
+            assert len(h['generations']) == 3 and h['generations'][-1]['regenerations'] == 1, 'a part of the files'
+            os.makedirs(os.path.join(RESULTS, 'sweep-9a8b7c6d5e'))
+            write('sweep-9a8b7c6d5e/journal.jsonl', same, 5_000)
+            records, _ = load_results()
+            h = record_generation(wl, records, {})
+            g = h['generations'][-1]
+            assert g['n'] == 4 and g['head'] == '9a8b7c6d5e' and g['moves'] == {}, g
+            assert g['sources'] == [{'label': 'sweep-9a8b7c6d5e', 'journal': 'journal.jsonl',
+                                     'commit': '9a8b7c6d5e', 'files': 3, 'moved': 0}], g['sources']
+            assert 'no file changed status' in render_history(h)
+            # The same commit's results once more, under a shorter name of it: none.
+            os.makedirs(os.path.join(RESULTS, 'again-9a8b7c6d5'))
+            write('again-9a8b7c6d5/journal.jsonl', same, 6_000)
+            records, _ = load_results()
+            h = record_generation(wl, records, {})
+            assert len(h['generations']) == 4 and h['generations'][-1]['regenerations'] == 1
+
             # A label with no commit in it names no commit, and the head falls back
             # to the checkout.
             assert commit_of_label('scratch') is None
@@ -4076,7 +4102,7 @@ def _check_history_sources():
             out = render_history(h)
             assert 'ab-1a2b3c4d5' in out and 'flakes-3d0cf4ef0' in out
     finally:
-        HISTORY, RESULTS, STATE, git_head = saved
+        HISTORY, RESULTS, STATE, git_head, wpt_revision_at = saved
 
 
 _EXEMPTION_FIXTURE = """# a comment
