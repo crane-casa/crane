@@ -2827,13 +2827,16 @@ pub const JointHistory = struct {
     pub fn describe(self: *JointHistory, arena: Allocator) !Description {
         const top = self.top_navigable orelse return error.NoTraversable;
         const shown = self.committedStep();
+        const goes_to = self.viewStep();
         var entries: std.ArrayListUnmanaged(Described) = .empty;
         var current_step: ?u32 = null;
+        var listed_step: ?u32 = null;
         var all = self.entries.all();
         while (all.next()) |entry| {
             if (entry.pending or !self.outlivesDocument(entry.navigable)) continue;
             try entries.append(arena, try .of(entry, arena));
             if (entry.step <= shown) current_step = @max(current_step orelse 0, entry.step);
+            if (entry.step <= goes_to) listed_step = @max(listed_step orelse 0, entry.step);
         }
         // The browser's record of a step goes on with another entry of it where the entry that has it
         // goes with its frame (`handOnRecord`).
@@ -2892,7 +2895,7 @@ pub const JointHistory = struct {
             } else continue;
             try nested.append(arena, .{ .navigable = of.navigable, .document_state = of.document_state, .name = of.name, .place = of.place });
         };
-        return .{ .entries = entries.items, .nested = nested.items, .top = top, .current_step = current_step orelse shown, .listed_step = if (at == shown) self.viewStep() else at, .next_id = self.next_id };
+        return .{ .entries = entries.items, .nested = nested.items, .top = top, .current_step = current_step orelse shown, .listed_step = if (at == shown) listed_step orelse goes_to else current_step orelse at, .next_id = self.next_id };
     }
 
     /// Whether the entries of `navigable` stay once its document has gone, and those of the
