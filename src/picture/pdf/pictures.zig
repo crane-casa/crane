@@ -18,8 +18,13 @@ const Error = files.Error;
 pub const Pictures = struct {
     allocator: Allocator,
     known: std.AutoHashMapUnmanaged(Key, Ref) = .empty,
+    /// Those that were made here or are in a list more than once, by what is on them: a shadow on each sheet, say, of what stands there on every one.
+    same: std.AutoHashMapUnmanaged(Print, Ref) = .empty,
 
     const Key = struct { pixels: usize, width: u32, height: u32, is_smooth: bool, times: u32 };
+
+    /// Two hashes of the pixels, 128 bits: two pictures that differ have not the same in any document that was ever made.
+    const Print = struct { hashes: [2]u64, width: u32, height: u32, is_smooth: bool };
 
     pub fn init(allocator: Allocator) Pictures {
         return .{ .allocator = allocator };
@@ -27,6 +32,7 @@ pub const Pictures = struct {
 
     pub fn deinit(self: *Pictures) void {
         self.known.deinit(self.allocator);
+        self.same.deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -113,6 +119,16 @@ fn head(out: *Text, width: u32, height: u32, space: []const u8, is_smooth: bool)
 
 /// `width * height * 4` bytes, red, green, blue and alpha, not multiplied with it, as an image and, where it is see-through, its mask.
 pub fn addPixels(doc: *documents.Document, pixels: []const u8, width: u32, height: u32, is_smooth: bool) Error!Ref {
+    const its = &doc.pictures;
+    const print: Pictures.Print = .{ .hashes = .{ std.hash.Wyhash.hash(0, pixels), std.hash.Wyhash.hash(1, pixels) }, .width = width, .height = height, .is_smooth = is_smooth };
+    if (its.same.get(print)) |ref| return ref;
+    try its.same.ensureUnusedCapacity(its.allocator, 1);
+    const ref = try addNew(doc, pixels, width, height, is_smooth);
+    its.same.putAssumeCapacity(print, ref);
+    return ref;
+}
+
+fn addNew(doc: *documents.Document, pixels: []const u8, width: u32, height: u32, is_smooth: bool) Error!Ref {
     const four = std.mem.bytesAsSlice([4]u8, pixels);
     var is_opaque = true;
     var is_grey = true;

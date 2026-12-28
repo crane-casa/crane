@@ -390,6 +390,35 @@ test "a page has what is on it of a long list, and no letters of the others" {
     }
 }
 
+test "what is made a picture and stands on each page is in the document once" {
+    const allocator = testing.allocator;
+    var b: dl.Builder = .init(allocator);
+    defer b.deinit();
+    const blur = try b.filtersOf(&.{.{ .kind = .blur, .numbers = @as([2]f32, .{ 3, 3 }) ++ @as([18]f32, @splat(0)) }});
+    for (0..4) |n| {
+        const place: dl.Rect = .of(20, 100 * @as(f32, @floatFromInt(n)) + 40, 30, 10);
+        try b.add(.layer, .{ .bounds = place, .filters = blur });
+        // (The last is another one.)
+        try b.add(.fill_rect, .{ .rect = place, .paint = .of(if (n == 3) .hex(0x336699) else .black) });
+        try b.pop();
+    }
+    var owned = try b.finish(.{ .x = 100, .y = 400 });
+    defer owned.deinit();
+    var parts: [4]root.Part = undefined;
+    var pages: [4]root.Page = undefined;
+    for (&parts, &pages, 0..) |*part, *page, n| {
+        part.* = .{ .list = &owned.list, .area = .of(0, 100 * @as(f32, @floatFromInt(n)), 100, 100) };
+        page.* = .{ .width = 100, .height = 100, .parts = part[0..1] };
+    }
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try root.write(allocator, &out.writer, &pages, .{ .draw = draw });
+    var read: Read = try .of(allocator, out.written());
+    defer read.deinit();
+    // Two pictures, each as its colours and as how much of them is seen.
+    try testing.expectEqual(4, read.countOf("/Subtype/Image"));
+}
+
 test "colours that all change at one place are on both sides of it" {
     const allocator = testing.allocator;
     var b: dl.Builder = .init(allocator);
