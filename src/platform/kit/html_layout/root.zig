@@ -864,16 +864,16 @@ pub const Layout = struct {
     /// of which settles one more container: the next lays the document out with
     /// what is in the containers, whose sizes stay as they are, and is the last.
     /// Nothing that a container holds changes the size that is asked for
-    /// (`size_containment`). But a box that stands beside a float may be narrower for being higher (GitHub #2074).
+    /// (`size_containment`). But a box that stands beside a float may be narrower for being higher, and one that has a line in it stands by that (GitHub #2074).
     fn tooMany(doc: *const DocumentLayout, rounds: usize) bool {
         return rounds > 16 + 2 * doc.containers.count();
     }
 
-    /// GitHub #2074, and nothing else: the last pass of `doc` was at the limit of its rounds, and the container whose size still changed then stands beside a float.
-    /// What is in it is not laid out in the size that it has then, and another layout may have another.
+    /// GitHub #2074, and nothing else: the last pass of `doc` was at the limit of its rounds, and the container whose size still changed then stands beside a float, or by a line that is in it: a line that
+    /// stands lower makes what is around it higher, and one that fills that is as high. What is in it is not laid out in the size that it has then, and another layout may have another.
     pub fn goesRound(doc: *const DocumentLayout) bool {
-        const index = doc.tree.of(doc.goes_round) orelse return false;
-        return doc.tree.get(index).flags.beside_floats;
+        const box = doc.tree.get(doc.tree.of(doc.goes_round) orelse return false);
+        return box.flags.beside_floats or !std.math.isNan(box.baseline);
     }
 
     fn giveUp(doc: *DocumentLayout) void {
