@@ -352,6 +352,11 @@ pub const Fixture = struct {
             const count = try holders.getOrPutValue(testing.allocator, style, 0);
             count.value_ptr.* += 1;
         }
+        // (Nor are those that the boxes on a first line have there theirs: first_line.zig `Kept`.)
+        for (tree.first_lines.values()) |*line| for (line.boxes.items) |*one| {
+            const count = try holders.getOrPutValue(testing.allocator, one.style, 0);
+            count.value_ptr.* += 1;
+        };
         for (tree.styles.set.keys()) |kept| try testing.expectEqual(holders.get(&kept.style) orelse 0, kept.refs);
     }
 };

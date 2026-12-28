@@ -1502,19 +1502,19 @@ const Moving = struct {
         var places: std.ArrayList(Place) = .empty;
         var here = runner.places[i];
         // (Those around it that have their borders in each column have them around its piece there.)
-        const frames = self.filling.list.frames(unit.parent);
+        const framesIn = breaks.Runner.framesIn;
         // One that says how high it is, and has a box in it that stands across, is no higher for the columns above and below that.
         const rest = &units[unit.link - 1];
         var remains = if (rest.kind == .rest and rest.fills) box.height else inf;
         for (all) |*one| {
             if (one.unit <= i) continue;
             if (one.unit > unit.link) break;
-            const piece = @min(remains, (if (self.endsAbove(i, one.unit)) one.stops else one.bottom - frames[1]) - here.y);
+            const piece = @min(remains, (if (self.endsAbove(i, one.unit)) one.stops else one.bottom - framesIn(runner, unit.parent, here.column)[1]) - here.y);
             remains -= @max(0, piece);
             if (box.style.frames_each_piece) remains += unit.size() + units[unit.link].size();
             try rects.append(self.scratch, self.pieceAt(here, unit.x, box.width, piece));
             try places.append(self.scratch, here);
-            here = one.to.down(frames[0]);
+            here = one.to.down(framesIn(runner, unit.parent, one.to.column)[0]);
         }
         try rects.append(self.scratch, self.pieceAt(here, unit.x, box.width, @min(remains, runner.ends[unit.link].y - here.y)));
         try places.append(self.scratch, here);
