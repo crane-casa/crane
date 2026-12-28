@@ -38,6 +38,7 @@ const font_kerning = @import("font_kerning.zig");
 const capitals = @import("capitals.zig");
 const line_breaks = @import("line_breaks.zig");
 const machine_fonts = @import("machine_fonts.zig");
+const joining = @import("glyphs").joining;
 const PageFonts = @import("page_fonts.zig").PageFonts;
 
 pub const units_per_em: f64 = 2048;
@@ -119,6 +120,14 @@ pub const Face = struct {
             };
         }
     };
+
+    /// What stands between `first` and `second` beside their advances, where they are next to one another: what the font has between the two, and by how much both are another shape where they are
+    /// joined (Arabic).
+    pub inline fn between(self: *const Face, first: u21, second: u21) i16 {
+        // inline: a line's measure asks this of each two of its letters
+        const own = self.kerning.between(first, second);
+        return if (joining.isJoining(second) and self.page == null and self.how != .upright) own +| machine_fonts.joined(self, first, second) else own;
+    }
 
     fn of(comptime face: Face) Face {
         var whole = face;
@@ -419,7 +428,7 @@ pub const Font = struct {
 
     /// What stands between `first` and `second` beside their advances, where they are next to one another.
     pub fn between(self: Font, first: u21, second: u21) f64 {
-        const own = @as(f64, @floatFromInt(self.face.kerning.between(first, second))) * self.size / units_per_em;
+        const own = @as(f64, @floatFromInt(self.face.between(first, second))) * self.size / units_per_em;
         return if (self.autospace.any() and self.autospace.isBetween(first, second)) own + self.size / 8 else own;
     }
 
@@ -532,7 +541,7 @@ pub const Reading = struct {
         const own = unitsOf(face, cp);
         // (What has no width of its own is no letter.)
         if (own == 0) return;
-        self.units += @as(i64, own) + face.kerning.between(self.before, cp);
+        self.units += @as(i64, own) + face.between(self.before, cp);
         if (self.autospace.any()) self.gaps += @intFromBool(self.autospace.isBetween(self.before, cp));
         self.letters += 1;
         self.spaces += @intFromBool(cp == ' ' or cp == 0xA0);

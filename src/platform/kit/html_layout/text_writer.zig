@@ -34,6 +34,8 @@ pub const Writer = struct {
     built_in: [glyphs.builtin.count]?Font = @splat(null),
     /// Those of the machine, by the letter and what its text is like; null for one that none has.
     of_machine: std.AutoHashMapUnmanaged(u64, ?*const Font) = .empty,
+    /// The shapes of those that have letters which are joined.
+    forms: std.AutoHashMapUnmanaged(*const Font, glyphs.joining.Forms) = .empty,
     /// The text that is written now, and what it is taken for where nobody says its language (`languageByLetters`).
     shown: []const u8 = "",
     guess: []const u8 = "zh-Hans",
@@ -259,6 +261,8 @@ pub const Writer = struct {
         // Of the letter that marks stand on, with those that do already.
         var base: ?[4]f64 = null;
         const middle: ?Middle = .of(font, style);
+        // Where the last letter begins that may be joined to the next one.
+        var joined_at: ?f64 = null;
         var i: usize = 0;
         while (i < row.len) {
             const first = &row[i];
@@ -280,6 +284,20 @@ pub const Writer = struct {
             const its, var glyph = try self.glyphOf(owner, style, look, character) orelse continue;
             var x = first.x;
             var shown = first.shown;
+            if (owner == .installed and glyphs.joining.isJoining(character) and !glyphs.joining.isTransparent(character) and font.face.how != .upright) if (try self.shapeOf(its.font, row, i - 1, glyph)) |shape| {
+                glyph = shape.glyph;
+                for (row[i..][0 .. shape.count - 1]) |*other| {
+                    x = @min(x, other.x);
+                    shown.len += other.shown.len;
+                }
+                i += shape.count - 1;
+                // It begins where the one ends that it is joined to: the line knows how wide both are together, and where each begins in that to a few units of the font.
+                const wide = its.font.file.advanceOf(glyph) * size;
+                if (shape.to_before) if (joined_at) |before| if (before > x) {
+                    x = before - wide;
+                };
+                joined_at = x;
+            };
             const stands: Stands = .of(first.character);
             // (A mark stands as the letter does that it is on.)
             var is_upright = if (middle) |own| if (stands != .no and i > 1 and all.items.len != 0) all.items[all.items.len - 1].is_upright else own.isUprightThere(first.character) else false;
@@ -323,6 +341,53 @@ pub const Writer = struct {
         }
     }
 
+    const Shape = struct { glyph: u16, count: usize, to_before: bool };
+
+    /// How letter `at` of `row` looks in `font`, whose letter `glyph` it is by itself: joined to those beside it, marks aside (glyphs/joining.zig), or one with those behind it.
+    noinline fn shapeOf(self: *Writer, font: *const Font, row: []const page_text.Drawn.Letter, at: usize, glyph: u16) Error!?Shape {
+        const joining = glyphs.joining;
+        const entry = try self.forms.getOrPut(self.scratch, font);
+        if (!entry.found_existing) {
+            entry.value_ptr.* = .{};
+            entry.value_ptr.* = try .of(self.scratch, &font.file);
+        }
+        const forms = entry.value_ptr;
+        const form = formOf(row, at);
+        var ids: [6]u16 = undefined;
+        ids[0] = forms.shaped(glyph, form);
+        var count: usize = 1;
+        while (count < ids.len and at + count < row.len and isBeside(&row[at + count - 1], &row[at + count]) and joining.isJoining(row[at + count].character)) : (count += 1) {
+            const other = font.file.glyphOf(row[at + count].character);
+            if (other == 0) break;
+            ids[count] = forms.shaped(other, formOf(row, at + count));
+        }
+        const to_before = form == .final or form == .medial;
+        if (forms.together(ids[0..count])) |one| if (one.glyph < font.file.glyph_count) return .{ .glyph = one.glyph, .count = one.count, .to_before = to_before };
+        return .{ .glyph = if (ids[0] < font.file.glyph_count) ids[0] else glyph, .count = 1, .to_before = to_before };
+    }
+
+    /// Whether `b` is behind `a` in the text.
+    fn isBeside(a: *const page_text.Drawn.Letter, b: *const page_text.Drawn.Letter) bool {
+        return a.shown.ptr + a.shown.len == b.shown.ptr;
+    }
+
+    /// The shape of letter `at` of `row`, by the nearest letters on both sides that are no marks.
+    fn formOf(row: []const page_text.Drawn.Letter, at: usize) glyphs.joining.Form {
+        const joining = glyphs.joining;
+        var before = at;
+        while (before != 0 and isBeside(&row[before - 1], &row[before])) {
+            before -= 1;
+            if (!joining.isTransparent(row[before].character)) break;
+        }
+        var after = at;
+        while (after + 1 < row.len and isBeside(&row[after], &row[after + 1])) {
+            after += 1;
+            if (!joining.isTransparent(row[after].character)) break;
+        }
+        const own = row[at].character;
+        return .of(before != at and joining.joins(row[before].character, own), after != at and joining.joins(own, row[after].character));
+    }
+
     /// Where a mark stands that is a character of its own, "e" and U+0301 for "é" (Unicode's combining classes 230, 220 and 202, and those that go through).
     const Stands = enum {
         no,
@@ -336,6 +401,9 @@ pub const Writer = struct {
                 0x300...0x314, 0x33D...0x344, 0x346, 0x34A...0x34C, 0x350...0x352, 0x357, 0x35B, 0x363...0x36F, 0x1AB0...0x1AB4, 0x1DC0...0x1DC1, 0x20D0...0x20D1, 0x20D6...0x20D7 => .above,
                 0x316...0x319, 0x31C...0x320, 0x323...0x326, 0x329...0x333, 0x339...0x33C, 0x347...0x349, 0x34D...0x34E, 0x353...0x356 => .below,
                 0x327, 0x328, 0x334...0x338, 0x591...0x5C7 => .through,
+                // Arabic's vowels and other marks (Unicode's combining classes 27 to 35, 220 and 230), for a font whose own places are not read (`GPOS`, `mark`).
+                0x64B, 0x64C, 0x64E, 0x64F, 0x651...0x654, 0x657...0x65B, 0x65D, 0x65E, 0x670, 0x610...0x61A => .above,
+                0x64D, 0x650, 0x655, 0x656, 0x65C, 0x65F => .below,
                 // (Those of the other scripts have a place of their own beside each letter, which only the font knows: they are where it draws them by themselves.)
                 else => .no,
             };

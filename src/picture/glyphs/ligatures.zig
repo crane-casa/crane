@@ -21,9 +21,13 @@ pub const Ligatures = struct {
 
     /// `asked`: the features that a style says something of (substitutes.zig).
     pub fn of(allocator: Allocator, gsub: []const u8, asked: []const Feature) Error!Ligatures {
+        return ofScript(allocator, gsub, asked, "latn");
+    }
+
+    pub fn ofScript(allocator: Allocator, gsub: []const u8, asked: []const Feature, script: *const [4]u8) Error!Ligatures {
         var lookups: [most]u16 = undefined;
         var count: usize = 0;
-        const language = try languageOf(gsub) orelse return .{};
+        const language = try languageOf(gsub, script) orelse return .{};
         const features = try bytes.from(gsub, try u16At(gsub, 6));
         for (0..@as(usize, try u16At(language, 4)) + 1) |i| {
             // The one that a language cannot do without, and then the others.
@@ -75,15 +79,15 @@ pub const Ligatures = struct {
         self.* = undefined;
     }
 
-    /// Latin's own, or what the font has for every script.
-    pub fn languageOf(gsub: []const u8) bytes.Error!?[]const u8 {
+    /// The script's own, or what the font has for every one.
+    pub fn languageOf(gsub: []const u8, wanted: *const [4]u8) bytes.Error!?[]const u8 {
         const scripts = try bytes.from(gsub, try u16At(gsub, 4));
         var own: ?usize = null;
         var other: ?usize = null;
         for (0..try u16At(scripts, 0)) |i| {
             const record = try bytes.some(scripts, 2 + 6 * i, 6);
             const at = try u16At(record, 4);
-            if (std.mem.eql(u8, record[0..4], "latn")) own = at;
+            if (std.mem.eql(u8, record[0..4], wanted)) own = at;
             if (std.mem.eql(u8, record[0..4], "DFLT") or (other == null and std.mem.eql(u8, record[0..4], "dflt"))) other = at;
         }
         const script = try bytes.from(scripts, own orelse other orelse return null);

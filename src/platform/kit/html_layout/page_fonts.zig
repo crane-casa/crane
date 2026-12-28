@@ -230,7 +230,7 @@ pub const PageFonts = struct {
     fn ofOne(self: *const PageFonts, owner: u8, other: u8, first: u21, second: u21) i16 {
         if (owner != other or owner == nobody) return 0;
         return switch (self.list[owner]) {
-            .installed => |installed| installed.kerning.between(first, second),
+            .installed => |installed| installed.between(first, second),
             .page => |face| of: {
                 const as_one = if (face.ligatures) face.advances.ligatures.between(first, second) else null;
                 const units = as_one orelse face.advances.pairs.between(first, second);
