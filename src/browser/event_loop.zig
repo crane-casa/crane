@@ -196,6 +196,11 @@ pub const EventLoop = struct {
     /// goes with the loop's end, dropped. Null for a loop whose host keeps
     /// no such flag.
     agent_killed: ?*const std.atomic.Value(bool) = null,
+    /// Asked on the loop's thread at each boundary once the agent is killed:
+    /// whether the loop is that thread's still, or another one's, which goes on
+    /// without it (`leave`; BrowserHost.askWhoEnds). It returns when the loop
+    /// is this thread's to touch. Null for a loop that nobody leaves behind.
+    owner: ?Owner = null,
     /// A timer callback's script killed the agent, as `afterTimerTask`'s
     /// check found: the timer poll running now stops (`killedAfterTimer`
     /// reads it, so a callback costs one load of the flag; GH #418).
@@ -1608,6 +1613,8 @@ pub const EventLoop = struct {
                 .gone => self.runOrDrop(task, after),
             }
         }
+        // And at the boundary after the last one, before the batch goes.
+        _ = self.agentKilled();
         return true;
     }
 
@@ -1648,10 +1655,28 @@ pub const EventLoop = struct {
         return !queue.isEmpty() or queue.finalizersWaiting();
     }
 
+    pub const Owner = struct {
+        context: *anyopaque,
+        ask: *const fn (context: *anyopaque) void,
+    };
+
     /// Whether the loop's agent is killed - its script reached its memory
     /// limit, or its host ended it (`agent_killed`): one load, at every task
-    /// boundary.
+    /// boundary. With the agent killed it is settled here whose the loop is
+    /// (`owner`), before the queues are touched. Not with a script beneath, as
+    /// where a command asks for turns in a pause: that one may never end, and
+    /// such a turn is refused (`in_run_once`).
     pub inline fn agentKilled(self: *const Self) bool {
+        if (self.isKilled()) {
+            @branchHint(.unlikely);
+            if (self.owner) |owner| if (!engine.hasRunningScript(self.agent)) owner.ask(owner.context);
+            return true;
+        }
+        return false;
+    }
+
+    /// `agentKilled` inside a task.
+    fn isKilled(self: *const Self) bool {
         const flag = self.agent_killed orelse return false;
         return flag.load(.acquire);
     }
@@ -2813,6 +2838,13 @@ pub const EventLoop = struct {
         // "Update the rendering" is queued by `queueRenderingTask`, which
         // places it at its refresh moment.
         invariant.assert(task.source != .rendering, @src());
+        // Nothing runs behind the kill, and the queues may be another thread's by now (`owner`): what a task
+        // queues on its way out goes at once.
+        if (self.isKilled()) {
+            @branchHint(.unlikely);
+            if (task.drop) |drop| drop(task.context);
+            return;
+        }
         // An input event from outside the page: its own queue (stated at
         // TaskSource.user_input).
         if (task.source == .user_input) {
@@ -2857,6 +2889,12 @@ pub const EventLoop = struct {
     pub fn queueRenderingTask(self: *Self, task: Task, due_ns: i64) void {
         invariant.assert(task.source == .rendering, @src());
         invariant.assert(task.document == null, @src());
+        // As in `queueTask`.
+        if (self.isKilled()) {
+            @branchHint(.unlikely);
+            if (task.drop) |drop| drop(task.context);
+            return;
+        }
         const at = blk: {
             // A drain walks the queue by index: never insert under it.
             if (self.draining) break :blk self.tasks.items.len;
@@ -3705,6 +3743,97 @@ test "a loop that is left while a task of its drain runs drops what the drain ha
 
 test "a loop that is left while it runs what other threads posted drops what it has not come to, and not what it ran" {
     try LeftInTask.check(.batch);
+}
+
+/// The task that a loop's thread stands in comes to its end just while another thread leaves the loop.
+const ReturnsMeanwhile = struct {
+    loop: *EventLoop,
+    stands: std.Io.Event = .unset,
+    may_go: std.Io.Event = .unset,
+    /// The loop's thread has asked whose the loop is, or it has gone on without that and is through.
+    is_back: std.Io.Event = .unset,
+    is_left: std.Io.Event = .unset,
+    /// What the task queues on its way out.
+    late: Behind = .{},
+    behind: [3]Behind = @splat(.{}),
+
+    const Behind = struct {
+        of: ?*ReturnsMeanwhile = null,
+        drops: u32 = 0,
+        dropped_by: std.Thread.Id = 0,
+
+        fn run(_: ?*anyopaque) void {}
+
+        fn drop(data: ?*anyopaque) void {
+            const self: *Behind = @ptrCast(@alignCast(data.?));
+            self.drops += 1;
+            self.dropped_by = std.Thread.getCurrentId();
+            const of = self.of orelse return;
+            // The first one: `leave` is in the middle of its work.
+            of.may_go.set(testing.io);
+            of.is_back.waitUncancelable(testing.io);
+        }
+    };
+
+    fn stand(data: ?*anyopaque) void {
+        const self: *ReturnsMeanwhile = @ptrCast(@alignCast(data.?));
+        self.stands.set(testing.io);
+        self.may_go.waitUncancelable(testing.io);
+        self.loop.eventLoop().queueTask(.{ .callback = &Behind.run, .context = &self.late, .drop = &Behind.drop, .source = .internal });
+    }
+
+    fn ask(context: *anyopaque) void {
+        const self: *ReturnsMeanwhile = @ptrCast(@alignCast(context));
+        self.is_back.set(testing.io);
+        self.is_left.waitUncancelable(testing.io);
+    }
+
+    fn leave(self: *ReturnsMeanwhile, killed: *std.atomic.Value(bool), by: *std.Thread.Id) void {
+        by.* = std.Thread.getCurrentId();
+        self.stands.waitUncancelable(testing.io);
+        killed.store(true, .release);
+        self.loop.leave();
+        self.is_left.set(testing.io);
+    }
+
+    fn check(way: enum { drain, batch }) !void {
+        var loop = try testLoop();
+        defer endTestLoop(&loop);
+        var killed: std.atomic.Value(bool) = .init(false);
+        loop.agent_killed = &killed;
+        var self: ReturnsMeanwhile = .{ .loop = &loop };
+        self.behind[0].of = &self;
+        loop.owner = .{ .context = &self, .ask = ask };
+        _ = loop.taskSink().post(.{ .run = &stand, .drop = &Behind.drop, .data = &self, .source = .internal });
+        for (&self.behind) |*one| _ = loop.taskSink().post(.{ .run = &Behind.run, .drop = &Behind.drop, .data = one, .source = .internal });
+        var other: std.Thread.Id = 0;
+        const thread: std.Thread = try .spawn(.{}, leave, .{ &self, &killed, &other });
+        switch (way) {
+            .drain => {
+                loop.takePosted();
+                try testing.expect(loop.drainTasks(TestDocument.classify, noCheckpoint));
+            },
+            .batch => try testing.expect(loop.runPostedWith(TestDocument.classify, noCheckpoint)),
+        }
+        self.is_back.set(testing.io);
+        thread.join();
+        // Each once, and by who has the loop.
+        for (&self.behind, 0..) |*one, i| {
+            errdefer std.debug.print("the task {d} behind: dropped {d} times\n", .{ i, one.drops });
+            try testing.expectEqual(1, one.drops);
+            try testing.expectEqual(other, one.dropped_by);
+        }
+        // Nothing is queued behind the kill.
+        try testing.expectEqual(1, self.late.drops);
+    }
+};
+
+test "a task that ends while another thread leaves the loop of a drain leaves the queues to that thread" {
+    try ReturnsMeanwhile.check(.drain);
+}
+
+test "a task that ends while another thread leaves the loop of a batch leaves the queues to that thread" {
+    try ReturnsMeanwhile.check(.batch);
 }
 
 test "the steps between tasks stop once one of them kills the agent: the urgent posts behind it stay for the loop's end to drop" {
