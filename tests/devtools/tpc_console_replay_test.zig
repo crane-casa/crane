@@ -47,12 +47,8 @@ const Harness = struct {
 
     fn sinkPost(context: *anyopaque, side: *devtools.BrowserSide, event: devtools.browser_side.TargetEvent) void {
         _ = context;
-        switch (event) {
-            // The event owns its URL and its title (TargetSink.post).
-            .navigated => |navigated| side.allocator.free(navigated.url),
-            .title_changed => |changed| side.allocator.free(changed.title),
-            else => {},
-        }
+        // What it carries is its own (TargetSink.post).
+        event.deinit(side.allocator);
     }
 
     /// Navigate the tab as the browser UI does, until its document loaded.
