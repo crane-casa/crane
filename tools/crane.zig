@@ -611,7 +611,7 @@ pub fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: br
                 .user_data_dir = options.user_data_dir,
                 .user_agent = options.user_agent orelse "",
                 .default_host = own_host,
-                .page_processes = if (processes) .{ .keeps_one_ready = true, .started = options.page_process } else null,
+                .page_processes = if (comptime !browser_cli.page_processes_built_in) null else if (processes) .{ .keeps_one_ready = true, .started = options.page_process } else null,
                 .first_window = browser_cli.firstWindow(&options),
                 .log = if (processes) .{ .context = &logger, .write = writePageLog } else null,
                 .context_config = config,

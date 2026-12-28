@@ -476,7 +476,7 @@ pub const BackingStore = struct {
     sequence: ?*sequence_mod.StorageSequence = null,
     /// In a page's process (GitHub #691): the browser, which has the store.
     /// BORROWED (`DatabaseChannel.serve`, before any realm).
-    away: ?*away_mod.DatabaseChannel = null,
+    away: ?@import("ipc").Only(*away_mod.DatabaseChannel) = null,
     /// The store's log has grown large, and transactions that read hold it
     /// (platform.compactStore): each lets go of its snapshot after every
     /// read, until the log was emptied (GitHub #1902).
@@ -688,7 +688,7 @@ pub const CommitJob = struct {
     /// server's: a stopped sequence drops it here, and the drop lets go of
     /// its hold). The job is the sequence's and its waiter's from here.
     pub fn post(self: *CommitJob) void {
-        if (self.transaction) |transaction| return self.backing.away.?.write(self, transaction);
+        if (self.transaction) |transaction| if (self.backing.away) |away| return away.write(self, transaction);
         self.backing.sequence.?.post(&self.job);
     }
 
@@ -857,7 +857,7 @@ pub const Transaction = struct {
     /// Null in a page's process, whose reads are the browser's.
     store: ?*platform.Store,
     /// In a page's process: its snapshot.
-    reads: ?away_mod.DatabaseChannel.Reads = null,
+    reads: ?@import("ipc").Only(away_mod.DatabaseChannel.Reads) = null,
     /// Taken at the first read (`view`), and ended as the commit begins:
     /// nothing is read after that, and what the commit writes is copied from
     /// the store's log at once only if nobody reads from it (GitHub #1902).
@@ -1092,7 +1092,7 @@ pub const Transaction = struct {
         /// The next change to look at is behind it (forward) or before it.
         change_at: Changes.Place = .{},
         /// In a page's process: the browser's snapshot, walked. OWNED (`gpa`).
-        far: ?*away_mod.DatabaseChannel.Walk = null,
+        far: ?@import("ipc").Only(*away_mod.DatabaseChannel.Walk) = null,
 
         pub fn close(self: *Iterator) void {
             self.dropHeld();

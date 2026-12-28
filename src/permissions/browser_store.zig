@@ -32,7 +32,7 @@ pub const BrowserStore = struct {
     hearers: ?*Hearer = null,
     /// In a page's process: this is a copy of what the browser's has for the keys that were
     /// asked for (away.zig; GitHub #691). Set before anything reads it. BORROWED.
-    away: ?*PermissionChannel = null,
+    away: ?@import("ipc").Only(*PermissionChannel) = null,
     /// There, under `mutex`: whose the tasks of `replace` are (`gather`). A share of it.
     gathering: ?*ChangeBatch = null,
 
