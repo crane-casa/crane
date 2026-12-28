@@ -1,8 +1,9 @@
 //! What a page's process says to a client goes through the browser's as the text that it is, a message of the DevTools
 //! protocol (GitHub #691). The process is not trusted: a text that is no JSON would end the client's connection, and with it
 //! every other page's, and one that names another session would speak for another page. So the browser reads each before it
-//! goes on (`isMessageOf`): the whole grammar of RFC 8259, in UTF-8, and at the end of the outermost object the session that the
-//! process speaks for, once.
+//! goes on (`read`): the whole grammar of RFC 8259, in UTF-8, and in the outermost object the session that the process speaks
+//! for, once, and which command it answers or what event it is. What of that a session takes from the process is
+//! RemoteRenderer's to say (`pass`).
 //!
 //! Chrome's browser process writes a renderer's messages anew, from CBOR to JSON, and names the session itself
 //! (content/browser/devtools/devtools_session.cc, DispatchProtocolResponseOrNotification, AppendSessionId). WebKit's UI process
@@ -15,14 +16,25 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
-/// Whether `text` is one JSON object and nothing beside it, with `"sessionId":"<session_id>"` in it, or with no such name at all
-/// where that is empty (the session of a socket of its own). OutOfMemory: it stands too deep in itself to say.
-pub fn isMessageOf(allocator: Allocator, text: []const u8, session_id: []const u8) Allocator.Error!bool {
+/// What a message is.
+pub const Said = union(enum) {
+    /// The answer to the command of this number.
+    answer: i64,
+    /// The event of this name: a part of the text.
+    event: []const u8,
+    /// An error of no command's: there was no memory for one.
+    failure,
+};
+
+/// `text` as one message of the session `session_id`: one JSON object and nothing beside it, with `"sessionId":"<session_id>"` in
+/// it, or with no such name at all where that is empty (the session of a socket of its own). Null: it is none. OutOfMemory: it
+/// stands too deep in itself to say.
+pub fn read(allocator: Allocator, text: []const u8, session_id: []const u8) Allocator.Error!?Said {
     var reader: Reader = .{ .text = text, .session_id = session_id };
     defer reader.open.deinit(allocator);
     return reader.message(allocator) catch |err| switch (err) {
         error.OutOfMemory => |e| return e,
-        error.NoMessage => false,
+        error.NoMessage => null,
     };
 }
 
@@ -36,16 +48,20 @@ const Reader = struct {
     open: std.ArrayListUnmanaged(u64) = .empty,
     depth: usize = 0,
     is_named: bool = false,
+    said: ?Said = null,
+    is_failure: bool = false,
 
-    fn message(self: *Reader, allocator: Allocator) Error!bool {
-        if (self.text.len == 0 or self.text[0] != '{') return false;
+    fn message(self: *Reader, allocator: Allocator) Error!Said {
+        if (self.text.len == 0 or self.text[0] != '{') return error.NoMessage;
         // A value, then what may follow it, until the outermost object has ended.
         while (true) {
             if (try self.value(allocator)) continue;
             while (self.follows()) |goes_on| {
                 if (goes_on) break;
             } else |err| return err;
-            if (self.depth == 0) return self.at == self.text.len and self.is_named == (self.session_id.len != 0);
+            if (self.depth != 0) continue;
+            if (self.at != self.text.len or self.is_named != (self.session_id.len != 0)) return error.NoMessage;
+            return self.said orelse if (self.is_failure) .failure else error.NoMessage;
         }
     }
 
@@ -115,7 +131,7 @@ const Reader = struct {
         self.depth += 1;
     }
 
-    /// The name of an object's member, and its colon. The outermost's `sessionId` is read whole.
+    /// The name of an object's member, and its colon. What the outermost says of the message is read with its value.
     fn name(self: *Reader) Error!void {
         if (try self.next() != '"') return error.NoMessage;
         const its = try self.string();
@@ -123,11 +139,28 @@ const Reader = struct {
         if (self.depth != 1) return;
         // Whoever reads a name with an escape in it reads another one than stands there.
         if (std.mem.indexOfScalar(u8, its, '\\') != null) return error.NoMessage;
-        if (!std.mem.eql(u8, its, "sessionId")) return;
-        if (self.is_named or self.peek() != '"') return error.NoMessage;
-        const rest = self.text[self.at + 1 ..];
-        if (self.session_id.len == 0 or rest.len <= self.session_id.len or !std.mem.startsWith(u8, rest, self.session_id) or rest[self.session_id.len] != '"') return error.NoMessage;
-        self.is_named = true;
+        const rest = self.text[self.at..];
+        if (std.mem.eql(u8, its, "sessionId")) {
+            if (self.is_named or self.session_id.len == 0) return error.NoMessage;
+            if (!std.mem.eql(u8, self.session_id, try quoted(rest))) return error.NoMessage;
+            self.is_named = true;
+        } else if (std.mem.eql(u8, its, "method")) {
+            if (self.said != null) return error.NoMessage;
+            self.said = .{ .event = try quoted(rest) };
+        } else if (std.mem.eql(u8, its, "id")) {
+            if (self.said != null) return error.NoMessage;
+            // A whole number as the client wrote it: 1.0 and 1e0 are 1 as well to whoever reads them.
+            const end = std.mem.indexOfAny(u8, rest, ",}") orelse return error.NoMessage;
+            for (rest[0..end], 0..) |c, i| if (!std.ascii.isDigit(c) and !(c == '-' and i == 0)) return error.NoMessage;
+            self.said = .{ .answer = std.fmt.parseInt(i64, rest[0..end], 10) catch return error.NoMessage };
+        } else if (std.mem.eql(u8, its, "error")) self.is_failure = true;
+    }
+
+    /// The string that `rest` begins with, which has no escape in it: another one would read it as another text.
+    fn quoted(rest: []const u8) Error![]const u8 {
+        if (rest.len == 0 or rest[0] != '"') return error.NoMessage;
+        const end = std.mem.indexOfAny(u8, rest[1..], "\"\\") orelse return error.NoMessage;
+        return if (rest[1 + end] == '"') rest[1..][0..end] else error.NoMessage;
     }
 
     fn word(self: *Reader, comptime rest: []const u8) Error!void {
@@ -206,10 +239,35 @@ const Reader = struct {
 const testing = std.testing;
 
 fn expect(is_one: bool, text: []const u8, session_id: []const u8) !void {
-    testing.expectEqual(is_one, try isMessageOf(testing.allocator, text, session_id)) catch |err| {
+    testing.expectEqual(is_one, try read(testing.allocator, text, session_id) != null) catch |err| {
         std.debug.print("{s}\n", .{text});
         return err;
     };
+}
+
+test "a message is the answer to a command, an event, or an error of no command's: one of them, said once" {
+    const allocator = testing.allocator;
+    try testing.expectEqual(7, (try read(allocator, "{\"id\":7,\"result\":{\"id\":8,\"method\":\"A.b\"}}", "")).?.answer);
+    try testing.expectEqual(-7, (try read(allocator, "{\"sessionId\":\"S\",\"error\":{\"code\":1},\"id\":-7}", "S")).?.answer);
+    try testing.expectEqualStrings("Page.loadEventFired", (try read(allocator, "{\"params\":{\"id\":1},\"method\":\"Page.loadEventFired\"}", "")).?.event);
+    try testing.expect((try read(allocator, "{\"error\":{\"code\":1,\"message\":\"Out of memory\"}}", "")).? == .failure);
+    for ([_][]const u8{
+        "{}",
+        "{\"result\":{}}",
+        "{\"id\":7,\"method\":\"A.b\"}",
+        "{\"id\":7,\"id\":8}",
+        "{\"method\":\"A.b\",\"method\":\"C.d\"}",
+        "{\"method\":\"A.b\",\"id\":7}",
+        // What is no whole number, and what is one to some who read it.
+        "{\"id\":\"7\"}",
+        "{\"id\":7.0}",
+        "{\"id\":7e0}",
+        "{\"id\":null}",
+        "{\"id\":-}",
+        "{\"id\":99999999999999999999}",
+        "{\"method\":5}",
+        "{\"method\":\"\\u0041.b\"}",
+    }) |text| try expect(false, text, "");
 }
 
 test "a message of a session is one object that names it once, at its outermost" {
@@ -227,7 +285,6 @@ test "a message of a session is one object that names it once, at its outermost"
         try expect(false, text, "");
     }
     try expect(true, "{\"id\":1,\"result\":{}}", "");
-    try expect(true, "{}", "");
 }
 
 test "what is no JSON, or more than one, or another session's, goes to nobody" {
@@ -267,54 +324,70 @@ test "what is no JSON, or more than one, or another session's, goes to nobody" {
         "{\"id\":.5,\"sessionId\":\"S\"}",
         "{\"id\":NaN,\"sessionId\":\"S\"}",
         "{\"id\":tru,\"sessionId\":\"S\"}",
-        "{\"a\":\"\\x\",\"sessionId\":\"S\"}",
-        "{\"a\":\"\\u12g4\",\"sessionId\":\"S\"}",
-        "{\"a\":\"a\nb\",\"sessionId\":\"S\"}",
-        "{\"a\":\"a\x00b\",\"sessionId\":\"S\"}",
+        "{\"id\":1,\"a\":\"\\x\",\"sessionId\":\"S\"}",
+        "{\"id\":1,\"a\":\"\\u12g4\",\"sessionId\":\"S\"}",
+        "{\"id\":1,\"a\":\"a\nb\",\"sessionId\":\"S\"}",
+        "{\"id\":1,\"a\":\"a\x00b\",\"sessionId\":\"S\"}",
         // Text that is no UTF-8: a byte alone, one too few, too long a form, a surrogate, more than there are.
-        "{\"a\":\"\x80\",\"sessionId\":\"S\"}",
-        "{\"a\":\"\xe2\x82\",\"sessionId\":\"S\"}",
-        "{\"a\":\"\xc0\xaf\",\"sessionId\":\"S\"}",
-        "{\"a\":\"\xed\xa0\x80\",\"sessionId\":\"S\"}",
-        "{\"a\":\"\xf4\x90\x80\x80\",\"sessionId\":\"S\"}",
-        "{\"a\":\"in the middle of a text that is longer than one vector \xff of it\",\"sessionId\":\"S\"}",
+        "{\"id\":1,\"a\":\"\x80\",\"sessionId\":\"S\"}",
+        "{\"id\":1,\"a\":\"\xe2\x82\",\"sessionId\":\"S\"}",
+        "{\"id\":1,\"a\":\"\xc0\xaf\",\"sessionId\":\"S\"}",
+        "{\"id\":1,\"a\":\"\xed\xa0\x80\",\"sessionId\":\"S\"}",
+        "{\"id\":1,\"a\":\"\xf4\x90\x80\x80\",\"sessionId\":\"S\"}",
+        "{\"id\":1,\"a\":\"in the middle of a text that is longer than one vector \xff of it\",\"sessionId\":\"S\"}",
     }) |text| try expect(false, text, "S");
+}
+
+/// Whether the standard library's reader finds a message in `text`.
+fn isOneByStd(text: []const u8) bool {
+    if (!std.unicode.utf8ValidateSlice(text)) return false;
+    const parsed = std.json.parseFromSlice(std.json.Value, testing.allocator, text, .{ .duplicate_field_behavior = .use_last }) catch return false;
+    defer parsed.deinit();
+    if (parsed.value != .object) return false;
+    const id = parsed.value.object.get("id");
+    const method = parsed.value.object.get("method");
+    if (id != null and method != null) return false;
+    if (id) |its| return its == .integer;
+    return if (method) |its| its == .string else parsed.value.object.contains("error");
 }
 
 test "it says what the standard library says of any text, and stands in itself as deep as it likes" {
     // Changed in one byte, or cut, a message is one where std's reader says so. (But for half of a surrogate pair as an escape,
     // which JSON has, and V8 writes, and std has no text for.)
-    const whole = "{\"method\":\"A.b\",\"params\":{\"c\":[1,-2.5e3,true,null,\"\\u00e4 \u{20ac}\\n\"],\"d\":{\"e\":\"f\"}},\"id\":7}";
     var prng: std.Random.DefaultPrng = .init(testing.random_seed);
     const random = prng.random();
-    var buffer: [whole.len]u8 = undefined;
-    for (0..4000) |round| {
-        @memcpy(&buffer, whole);
+    for ([_][]const u8{
+        "{\"method\":\"A.b\",\"params\":{\"c\":[1,-2.5e3,true,null,\"\\u00e4 \u{20ac}\\n\"],\"d\":{\"e\":\"f\"}}}",
+        "{\"id\":7,\"result\":{\"c\":[1,-2.5e3,true,null,\"\\u00e4 \u{20ac}\\n\"],\"d\":{\"e\":\"f\"}}}",
+    }) |whole| for (0..2000) |round| {
+        var buffer: [128]u8 = undefined;
+        const text = buffer[0..whole.len];
+        @memcpy(text, whole);
         if (round % 8 == 0) {
-            const cut = buffer[0..random.uintAtMost(usize, whole.len)];
+            const cut = text[0..random.uintAtMost(usize, whole.len)];
             try expect(cut.len == whole.len, cut, "");
             continue;
         }
         const at = random.uintLessThan(usize, whole.len);
-        buffer[at] = if (random.boolean()) random.int(u8) else whole[random.uintLessThan(usize, whole.len)];
+        text[at] = if (random.boolean()) random.int(u8) else whole[random.uintLessThan(usize, whole.len)];
         // (std takes white space between two values, and an escape in a name: no message of ours has either.)
         var is_plain = true;
         var in_string = false;
-        for (buffer, 0..) |c, i| {
-            if (c == '"' and (i == 0 or buffer[i - 1] != '\\')) in_string = !in_string;
+        for (text, 0..) |c, i| {
+            if (c == '"' and (i == 0 or text[i - 1] != '\\')) in_string = !in_string;
             if (!in_string and std.ascii.isWhitespace(c)) is_plain = false;
         }
-        if (!is_plain or std.mem.count(u8, &buffer, "\\") != std.mem.count(u8, whole, "\\")) continue;
-        try expect(std.unicode.utf8ValidateSlice(&buffer) and try std.json.validate(testing.allocator, &buffer), &buffer, "");
-    }
+        if (!is_plain or std.mem.count(u8, text, "\\") != std.mem.count(u8, whole, "\\")) continue;
+        try expect(isOneByStd(text), text, "");
+    };
     const deep = 100_000;
     var nested: std.ArrayListUnmanaged(u8) = .empty;
     defer nested.deinit(testing.allocator);
-    try nested.appendSlice(testing.allocator, "{\"a\":");
+    try nested.appendSlice(testing.allocator, "{\"id\":1,\"a\":");
     try nested.appendNTimes(testing.allocator, '[', deep);
     try nested.appendNTimes(testing.allocator, ']', deep);
     try nested.appendSlice(testing.allocator, ",\"sessionId\":\"S\"}");
     try expect(true, nested.items, "S");
-    nested.items[5 + deep + 7] = '}';
+    nested.items[12 + deep + 7] = '}';
     try expect(false, nested.items, "S");
 }

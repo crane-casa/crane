@@ -1556,6 +1556,13 @@ pub const Server = struct {
         return null;
     }
 
+    /// Whether `navigable` is one of `context`'s: the page of its tab `tab`, or a frame in one. A page's process names what it speaks
+    /// of itself (GitHub #691), and could name another one's: a client hears of its own alone.
+    pub fn isIts(self: *Server, context: *targets.Context, tab: host_bridge.TabId, navigable: u64) bool {
+        const remote = context.side.remote orelse return true;
+        return remote.gave(navigable) or (navigable == tab and self.pageTargetOf(context, tab) != null);
+    }
+
     /// A tab became known (host event tab_created): its tab and page
     /// targets, targetCreated for the discoverers, auto-attach.
     ///
@@ -1577,8 +1584,9 @@ pub const Server = struct {
         };
         const window_id = self.next_window_id;
         self.next_window_id += 1;
-        const opener: ?ids.Token = if (opened_by) |o| ids.frameId(context.side.token, o.tab) else null;
-        const opener_frame: ?ids.Token = if (opened_by) |o| ids.frameId(context.side.token, o.navigable) else null;
+        const opener_tab = if (opened_by) |o| if (self.isIts(context, o.tab, o.tab) and self.isIts(context, o.tab, o.navigable)) o else null else null;
+        const opener: ?ids.Token = if (opener_tab) |o| ids.frameId(context.side.token, o.tab) else null;
+        const opener_frame: ?ids.Token = if (opener_tab) |o| ids.frameId(context.side.token, o.navigable) else null;
         // Chrome's: a tab that a page opened has no URL before its first page
         // commits (GitHub #1245).
         const url = if (opened_by != null) "" else "about:blank";
@@ -2701,6 +2709,8 @@ pub const Server = struct {
         // agent was sent).
         if (session.kind == .worker) {
             const half = session.worker orelse return;
+            // Its answer is awaited, where another process has the worker (RemoteRenderer.attachWorker).
+            _ = half.link.expect(command.id);
             // Fetch on a shared or service worker's session: answered here,
             // as Chrome's browser-side FetchHandler answers it for every
             // target - a detach or a disable takes effect while the worker's
@@ -2842,7 +2852,7 @@ pub const Server = struct {
         // It crashed and this thread has not heard of it: the command waits with those in
         // flight (its `crashed` event takes it from the link).
         if (if (context.side.remote) |remote| remote.crashed() else host_bridge.hostCrashed(context.host)) return;
-        session.page.?.link.answered(id);
+        _ = session.page.?.link.answered(id);
         dispatch.sendError(session.link, id, @backingInt(json_rpc.Code.server_error), "Target closed", null);
     }
 
@@ -3748,7 +3758,7 @@ pub const Server = struct {
                 target.parent_id = page.id;
                 target.page_number = page.page_number;
             }
-            if (relay.frame != 0) target.parent_frame_id = ids.frameId(context.side.token, relay.frame);
+            if (relay.frame != 0 and self.isIts(context, relay.tab, relay.frame)) target.parent_frame_id = ids.frameId(context.side.token, relay.frame);
         }
         self.target_list.append(self.allocator, target) catch {
             self.freeTarget(target);

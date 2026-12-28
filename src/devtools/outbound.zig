@@ -378,6 +378,8 @@ pub const SessionLink = struct {
     tracks: bool = false,
     expect_lock: std.Io.Mutex = .init,
     expected: std.ArrayListUnmanaged(i64) = .empty,
+    /// There was no memory for one of them, once. Under the same lock.
+    is_not_all: bool = false,
     /// A page half's: its session has sessions on workers, which end on the devtools thread as
     /// the page is left. Written there.
     has_workers: std.atomic.Value(bool) = .init(false),
@@ -486,7 +488,9 @@ pub const SessionLink = struct {
             defer self.allocator.free(message);
             return if (waiting) |request| away.say_paused(away.context, away.line, message, request) else away.say(away.context, away.line, message);
         }
-        if (self.tracks) if (responseId(message)) |id| self.answered(id);
+        if (self.tracks) if (responseId(message)) |id| {
+            _ = self.answered(id);
+        };
         if (self.holds.load(.acquire) != 0 and self.keep(message)) return;
         self.outbound.pushLinked(&self.ended, message);
     }
@@ -541,7 +545,10 @@ pub const SessionLink = struct {
         if (!self.tracks) return true;
         std.Io.Threaded.mutexLockUncancelable(&self.expect_lock);
         defer std.Io.Threaded.mutexUnlock(&self.expect_lock);
-        self.expected.append(self.allocator, id) catch return false;
+        self.expected.append(self.allocator, id) catch {
+            self.is_not_all = true;
+            return false;
+        };
         return true;
     }
 
@@ -565,8 +572,9 @@ pub const SessionLink = struct {
         return navigation.raw;
     }
 
-    /// `id`'s answer will not come through this link (it went elsewhere).
-    pub fn answered(self: *SessionLink, id: i64) void {
+    /// `id` has its answer, through this link or elsewhere. False: it was not awaited, or had one. (True of any where
+    /// one could not be noted: `expect`.)
+    pub fn answered(self: *SessionLink, id: i64) bool {
         std.Io.Threaded.mutexLockUncancelable(&self.expect_lock);
         defer std.Io.Threaded.mutexUnlock(&self.expect_lock);
         for (self.navigations.items, 0..) |navigation, i| if (navigation.id == id) {
@@ -576,8 +584,9 @@ pub const SessionLink = struct {
         };
         for (self.expected.items, 0..) |e, i| if (e == id) {
             _ = self.expected.orderedRemove(i);
-            return;
+            return true;
         };
+        return self.is_not_all;
     }
 
     /// The ids still awaiting an answer, in the order they were expected,
@@ -837,7 +846,7 @@ test "a tracking link forgets each id its response answers, keeps the rest in or
     defer again.release();
     again.tracks = true;
     for ([_]i64{ 7, 8, 9 }) |id| again.expectNavigation(id, "{\"method\":\"Page.navigate\"}");
-    again.answered(7);
+    try std.testing.expect(again.answered(7) and !again.answered(7));
     const taken_back = again.takeNavigation().?;
     defer std.testing.allocator.free(taken_back);
     try std.testing.expectEqualStrings("{\"method\":\"Page.navigate\"}", taken_back);

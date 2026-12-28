@@ -5218,6 +5218,8 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "browser", .module = testing_graph.browser },
                 .{ .name = "engine", .module = testing_graph.engine },
                 .{ .name = "platform", .module = testing_graph.platform },
+                // What a page's process says, for a test that says it falsely.
+                .{ .name = "ipc", .module = testing_graph.ipc },
                 // The Browser's WebAuthn ceremonies, which lane webauthn1's
                 // tests count (webauthn1_ceremony_test.zig).
                 .{ .name = "credentials", .module = testing_graph.credentials },

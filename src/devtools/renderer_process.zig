@@ -259,7 +259,8 @@ const RendererProcess = struct {
         const side = try BrowserSide.create(self.allocator, host, start.token, start.context_id, .{ .context = self, .post = postEvent });
         side.own_token = start.own_token;
         self.side = side;
-        self.fetches = try .create(self.allocator, start.token);
+        // The names that it gives to its workers' targets are its own.
+        self.fetches = try .create(self.allocator, start.own_token);
         // The browser's session holds the requests of pages in several processes.
         self.fetches.?.next_job.store(start.first_id, .monotonic);
         self.door = try .create(self.allocator, .{ .context = self, .post = postWorkerEvent }, start.token, self.fetches.?);
