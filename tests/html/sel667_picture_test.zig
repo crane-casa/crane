@@ -121,6 +121,8 @@ const pages = [_]struct { []const u8, []const Pixel }{
     .{ "<style>@import url(\"data:text/css,div{background:%23ff0000}\") supports(display: grid); @import url(\"data:text/css,div{background:%230000ff}\") supports(display: nonsense);</style><div style='width: 60px; height: 60px'></div>", &.{.{ 30, 30, 0xFF0000 }} },
     // The marker of a list item that is a ::before has a style of its own.
     .{ "<style>p { margin: 0 0 0 60px; font: 40px/40px monospace } p::before { content: '\u{A0}'; display: list-item; background: #00ff00 } p::before::marker { content: '\u{2588}'; color: #ff0000 }</style><p></p>", &.{ .{ 45, 20, 0xFF0000 }, .{ 100, 20, 0x00FF00 } } },
+    // The line under a text is as many whole pixels thick as there are in a tenth of its size.
+    .{ "<p style='margin: 0; font: 18px/60px serif; text-decoration: underline #ff0000'>&nbsp;&nbsp;</p><p style='margin: 0; font: 48px/60px serif; text-decoration: underline #ff0000'>&nbsp;&nbsp;</p>", &.{ .{ 3, 36, 0xFFFFFF }, .{ 3, 37, 0xFF0000 }, .{ 3, 38, 0xFFFFFF }, .{ 3, 108, 0xFFFFFF }, .{ 3, 109, 0xFF0000 }, .{ 3, 112, 0xFF0000 }, .{ 3, 113, 0xFFFFFF } } },
     // A zoomed box stands on whole pixels of the page, and its images too.
     .{ "<div style='padding: 13px; width: 40px'><div style='zoom: 2; border: 10px solid; border-image: linear-gradient(#ff0000, #ff0000) 2; border-image-outset: 5px'></div></div>", &.{ .{ 2, 30, 0xFFFFFF }, .{ 3, 30, 0xFF0000 }, .{ 62, 30, 0xFF0000 }, .{ 63, 30, 0xFFFFFF } } },
 };

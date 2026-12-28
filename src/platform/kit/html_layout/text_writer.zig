@@ -691,9 +691,9 @@ pub const Writer = struct {
         const all = look.lines orelse return;
         for (all[0..look.line_count]) |*line| {
             if ((line.where == .through) != through or line.color.alpha == 0) continue;
-            // 2.4: "auto: the user agent chooses an appropriate thickness". A tenth of the letters' size is Blink's (`TextDecorationInfo::ComputeThickness`) and WebKit's
-            // (`computeUnderlineOffset`, a sixteenth more or less); Gecko asks the font, which says much the same for most.
-            const usual = @max(1, @floor(@max(1, line.font_size / 10) + 0.25));
+            // 2.4: "auto: the user agent chooses an appropriate thickness". Whole pixels of a tenth of the letters' size, as in Chrome 160: 1 for 18 px, 2 for 28, 4 for 48. Safari 27.3
+            // has a sixteenth and what there is more (2, 2 and 3), and Firefox 162 what the font says (1, 1 and 2).
+            const usual = @max(1, @floor(line.font_size / 10 + 1e-6));
             const by_font = if (line.place_by_font or line.thickness_by_font) underlineOf(placed) else null;
             const thick = if (line.thickness_by_font and by_font != null) @max(1, by_font.?[1] * line.font_size) else if (std.math.isNan(line.thickness)) usual else @max(1, line.thickness);
             const ascent = if (std.math.isNan(line.ascent)) font.ascent() else line.ascent;
