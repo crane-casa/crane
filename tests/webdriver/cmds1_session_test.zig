@@ -163,7 +163,8 @@ test "a prompt that a script opens waits for the client, and one that nobody han
             try client.expect(its[2], .GET, "/alert/text", "");
             try client.expect("null", .POST, "/alert/accept", "");
         }
-        try client.expectRun("[\"true\",\"\"]", "return [window.name, document.querySelector('#i').value]");
+        // (The key goes on to what it types once its handler does.)
+        try client.expectRun("[\"true\",\"k\"]", "return [window.name, document.querySelector('#i').value]");
         // One of a page that loads: the navigation is done.
         try client.go("/alerts");
         try client.expect("\"is it you?\"", .GET, "/alert/text", "");
