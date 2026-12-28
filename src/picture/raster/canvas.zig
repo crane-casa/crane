@@ -485,7 +485,7 @@ pub const Canvas = struct {
         if (box.isEmpty() and other.isEmpty()) return;
         self.scan.begin(if (box.isEmpty()) other else if (other.isEmpty()) box else .{ .left = @min(box.left, other.left), .top = @min(box.top, other.top), .right = @max(box.right, other.right), .bottom = @max(box.bottom, other.bottom) });
         try self.addRoundRect(outer, .snapped);
-        try self.addRoundRect(inner, .snapped);
+        try self.addPlaced(inner, self.holeOnPixels(&outer.rect, &inner.rect));
         return self.fillScan(.evenodd, paint);
     }
 
@@ -693,13 +693,35 @@ pub const Canvas = struct {
 
     /// Its edges on the scan.
     pub fn addRoundRect(self: *Canvas, shape: *const dl.RoundRect, edges: dl.Edges) Allocator.Error!void {
+        return self.addPlaced(shape, self.onPixels(shape, edges));
+    }
+
+    /// The whole pixels that the hole `inner` of `outer` is on (`geometry.holeSnapped`), as `onPixels`.
+    fn holeOnPixels(self: *const Canvas, outer: *const dl.Rect, inner: *const dl.Rect) ?Box {
+        const m = &self.now.matrix;
+        if (!m.keepsRectangles()) return null;
+        var x: [2][2]f64 = undefined;
+        var y: [2][2]f64 = undefined;
+        for ([2]*const dl.Rect{ outer, inner }, &x, &y) |r, *across, *down| {
+            const a = m.apply(.{ .x = r.x, .y = r.y });
+            const b = m.apply(.{ .x = @as(f64, r.x) + r.width, .y = @as(f64, r.y) + r.height });
+            across.* = .{ @min(a.x, b.x), @max(a.x, b.x) };
+            down.* = .{ @min(a.y, b.y), @max(a.y, b.y) };
+        }
+        const left, const right = geometry.holeSnapped(x[0], x[1]);
+        const top, const bottom = geometry.holeSnapped(y[0], y[1]);
+        return .{ .left = geometry.whole(left), .top = geometry.whole(top), .right = geometry.whole(right), .bottom = geometry.whole(bottom) };
+    }
+
+    /// Its edges on the scan, on the whole pixels `on`, or where it is.
+    fn addPlaced(self: *Canvas, shape: *const dl.RoundRect, on: ?Box) Allocator.Error!void {
         const m = &self.now.matrix;
         const r = &shape.rect;
         var x0: f64 = r.x;
         var y0: f64 = r.y;
         var x1 = x0 + r.width;
         var y1 = y0 + r.height;
-        if (self.onPixels(shape, edges)) |box| {
+        if (on) |box| {
             if (box.isEmpty()) return;
             // The same corners, on the box as it now is: seen back through the matrix, whose scale the radii have.
             const back = m.inverse() orelse return;

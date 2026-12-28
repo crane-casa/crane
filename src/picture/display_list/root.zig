@@ -350,6 +350,8 @@ pub const StepOp = enum(u32) {
 
 pub const FillRect = extern struct { rect: Rect, paint: Paint, edges: Edges = .snapped };
 pub const FillRoundRect = extern struct { shape: RoundRect, paint: Paint };
+/// What is between two of them. The hole is inside of `outer` where both are on whole pixels: each of its sides is at the nearest one, but where it is one of `outer` it is that,
+/// and it has no pixel at the least (`Edges.snapped`), since what is around it has all that there is.
 pub const FillRing = extern struct { outer: RoundRect, inner: RoundRect, paint: Paint };
 
 pub const FillRule = enum(u32) { nonzero, evenodd, _ };
