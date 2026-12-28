@@ -1652,6 +1652,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         out.picker_open = now.picker_open;
         out.details = now.details;
         out.details_open = now.details_open;
+        out.details_own = now.details_own;
         out.line_break_ideographic = now.line_break_ideographic;
         out.size_container = source.isContainer(resolved.node, held.style);
         if (out.appearance_none and isTicked(resolved.node)) {
@@ -1693,6 +1694,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         .fieldset => asFieldset(out),
         .list_box => asListBox(out),
     }
+    if (isPartOfTable(out.display) and isButton(resolved.node)) asButton(out);
     if (out.display.box == .contents and hasNoContents(resolved.node) or representsNothing(resolved.node)) out.display.box = .none;
     if (showsItsText(resolved.node)) asItsText(resolved.node, out);
     if (out.size_containment == .none and isOnALine(out.display)) containAtomic(held.style, resolved.node, out);
@@ -2164,6 +2166,24 @@ fn asFieldset(out: *LayoutStyle) void {
     display.* = .{ .outer = if (on_a_line) .inline_ else .block, .inner = .flow_root, .was_inline = display.was_inline };
 }
 
+/// HTML 15.5.3, button layout: a button whose `display` is none of a grid's, a flex container's, `none` and `contents` acts as an `inline-block` where it is an inline one, and as `flow-root` else. As a
+/// table, a part of one or a ruby it would have none of that: any other display comes to the same without this.
+fn asButton(out: *LayoutStyle) void {
+    const display = &out.display;
+    const on_a_line = display.box == .internal or display.outer == .inline_;
+    display.* = .{ .outer = if (on_a_line) .inline_ else .block, .inner = .flow_root, .was_inline = display.was_inline };
+}
+
+fn isPartOfTable(display: platform.LayoutDisplay) bool {
+    return display.box == .internal or display.box == .normal and (display.inner == .table or display.inner == .ruby);
+}
+
+/// Whether `element` has button layout (HTML 15.5.3): a button, or an input that is one. (An input of another kind draws itself, whatever its `display` has in it.)
+fn isButton(element: *Instance) bool {
+    const data = element_data.of(element) orelse return false;
+    return data.name.is(.html, "button") or data.name.is(.html, "input");
+}
+
 /// `out`, the style of a foreignObject, as its box has it: a block, "implicitly absolutely-positioned for the purposes of CSS layout" (12.1), which holds and
 /// stacks what is in it as a transformed one does. What the drawing does of it itself, its clip path and which side it shows, is the drawing's.
 fn asForeign(out: *LayoutStyle) void {
@@ -2300,7 +2320,7 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     if (Effects.isFiltered(held.style) and isDocumentElement(element)) return 0;
     // (Nor has one that is laid out by more than its style: `ownDisplay`, `asItsText`, `skipsNothing`, `containAtomic`, `rememberedSize`.)
     // (How large the lengths of a zoomed one are, what it is in says too: `zoomOf`.)
-    if (held.style.flags.zoomed or saysLogical(held.style) or isEmphasizedByLanguage(held.style) or ownDisplay(element) != .its_styles or showsItsText(element) or representsNothing(element) or held.style.display().box == .contents or containmentAsksWhose(held.style) or source.isAskedForSize(id, held.style)) return 0;
+    if (held.style.flags.zoomed or saysLogical(held.style) or isEmphasizedByLanguage(held.style) or ownDisplay(element) != .its_styles or showsItsText(element) or representsNothing(element) or held.style.display().box == .contents or isPartOfTable(displayOf(held.style.display())) and isButton(element) or containmentAsksWhose(held.style) or source.isAskedForSize(id, held.style)) return 0;
     // (Nor which rules are for its first letter.)
     if (element_style.existingOf(element)) |state| if (state.cached) |*cached| if (cached.generated.ofText()) return 0;
     if (source.holdsSize(held.style) and !source.isContainer(element, held.style)) return 0;
@@ -2387,7 +2407,7 @@ fn mayDiffer(state: *const element_style.ElementStyle, computed: *const Computed
 
 /// What an element's box takes from HTML's state rather than its style
 /// (`elementState`).
-const ElementState = packed struct(u6) {
+const ElementState = packed struct(u7) {
     line_if_empty: bool = false,
     base_select: bool = false,
     picker_open: bool = false,
@@ -2395,6 +2415,8 @@ const ElementState = packed struct(u6) {
     /// change. Another's is another style (`NumberedStyle`).
     details: bool = false,
     details_open: bool = false,
+    /// (`styleChanged` answers yes wherever it is so.)
+    details_own: bool = false,
     /// Not in `bits` either: a language that moves says so (`languageMoved`).
     line_break_ideographic: bool = false,
 
