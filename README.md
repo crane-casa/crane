@@ -27,9 +27,9 @@ Crane implements the web platform in Zig - DOM, the HTML parser, the CSS cascade
 >
 > Crane does not accept pull requests. A security vulnerability goes to a [private security advisory](https://github.com/crane-casa/crane/security/advisories/new) ([`SECURITY.md`](SECURITY.md)), never to a discussion.
 
-**Status:** [Crane 0.1.0](https://github.com/crane-casa/crane/releases/tag/v0.1.0) is the first release (2026-12-15). This README describes `main`, which runs ahead of it: the page dump (`--dump-dom`, `--html-dump`), the MCP tools `get_page_markdown` and `list_page_links`, and approximate geometry are in the nightlies only. What 0.1.0 does is in [the README as released](https://github.com/crane-casa/crane/blob/v0.1.0/README.md); everything since is in the [changelog](CHANGELOG.md).
+**Status:** [Crane 0.2.0](https://github.com/crane-casa/crane/releases/tag/v0.2.0) is the newest release (2026-12-28). This README describes `main`, which runs ahead of it. What 0.2.0 does is in [the README as released](https://github.com/crane-casa/crane/blob/v0.2.0/README.md), what is new in it in the [changelog](CHANGELOG.md).
 
-**No layout or pixel rendering in 0.1, by design.** Everything non-visual follows the same specifications and algorithms as Chrome, Firefox and Safari; geometry belongs to a renderer behind the platform protocol's layout capability ([`docs/platform-protocol.md`](docs/platform-protocol.md), 6.9); `main` ships an approximate one ([`src/platform/kit/html_layout/`](src/platform/kit/html_layout/)).
+**Crane draws no pixels, by design.** Everything non-visual follows the same specifications and algorithms as Chrome, Firefox and Safari. Where things are on the page - for a click, a scroll, a drag, `getBoundingClientRect()` - it answers from an approximate layout of its own ([`src/platform/kit/html_layout/`](src/platform/kit/html_layout/)). A renderer can take its place behind the platform protocol's layout capability ([`docs/platform-protocol.md`](docs/platform-protocol.md), 6.9).
 
 ---
 
@@ -37,7 +37,7 @@ Crane implements the web platform in Zig - DOM, the HTML parser, the CSS cascade
 
 ```bash
 curl -fsSL https://crane.casa/install | bash
-crane --version                                   # crane 0.1.0 (<commit>)
+crane --version                                   # crane 0.2.0 (<commit>)
 ```
 
 - **Runs on:** macOS 13 or newer (Apple silicon and Intel) and Linux with glibc 2.31 or newer (x86_64 and arm64). Elsewhere, [build from source](#build-from-source).
@@ -73,7 +73,7 @@ const browser = await puppeteer.launch({ executablePath: "/Users/<you>/.local/bi
 **A page as HTML, Markdown or links** - loads, waits, prints, exits:
 
 ```bash
-crane --dump-dom https://example.com                            # the HTML, as Chrome's headless --dump-dom
+crane --dump-dom https://example.com                            # the HTML, as it stands after the page's scripts
 crane --html-dump=markdown --html-markdown-mode=fit URL         # the main content as Markdown
 crane --html-dump=markdown,links --json URL1 URL2               # several pages, one JSON object each
 ```
@@ -88,26 +88,26 @@ Every switch, the Markdown rules and the link records: [`docs/cli.md`](docs/cli.
 
 ## Results
 
-Measured continuously and published at [crane-casa.github.io/crane](https://crane-casa.github.io/crane/). Crane 0.1.0 was released on these, measured at the release commit (2026-12-15):
+Measured continuously and published at [crane-casa.github.io/crane](https://crane-casa.github.io/crane/). Crane 0.2.0 was released on these, measured at the release commit ({{GEN_DATE}}):
 
 | | |
 |---|---|
-| **[Web Platform Tests](https://crane-casa.github.io/crane/)** | **1,908,694 of 1,916,818 WPT subtests pass (99.58%)** across 15,158 WPT files (98.9% outside `encoding/`; 96.1% mean per file), and **0 files block the 0.1 gate**. Against Lightpanda's nightly of the same day, on the 18,539 test URLs both run, Crane is ahead in 148 of 155 areas. |
-| **[Performance and memory](https://crane-casa.github.io/crane/performance/)** | On Linux, Crane uses 6% of Chrome's steady memory, 4% of Firefox's, 32% of Lightpanda's and 14% of Ladybird's, and 165%, 175%, 618% and 130% of their instructions (geometric means, round 19L). |
-| **[MCP parity](https://crane-casa.github.io/crane/mcp/)** | Against `chrome-devtools-mcp` 1.13.0: 107 of 121 cases equal, 14 differing only where expected; 64 of its 66 tools (WebMCP's two are planned for 0.5). |
-| **[JavaScript frameworks](https://crane-casa.github.io/crane/frameworks/)** | Each framework's own test suite, run in Crane beside Chrome. |
+| **[Web Platform Tests](https://crane-casa.github.io/crane/)** | **{{GEN_PASSED}} of {{GEN_ALL}} WPT subtests pass ({{GEN_RATE}})** across {{GEN_FILES}} WPT files ({{GEN_RATE_NO_ENCODING}} outside `encoding/`; {{GEN_RATE_MEAN}} mean per file). **{{GEN_BLOCKING}} files block the gate**; none crashes. |
+| **[Performance and memory](https://crane-casa.github.io/crane/performance/)** | Time, memory, instructions and cycles, test by test and round by round: Crane beside Chrome, Firefox, Ladybird and Lightpanda on Linux and beside Safari on a Mac, with where Crane is slower. |
+| **[MCP parity](https://crane-casa.github.io/crane/mcp/)** | Against `chrome-devtools-mcp` {{MCP_VERSION}}: {{MCP_EQUAL}} of {{MCP_CASES}} cases equal, {{MCP_EXPECTED}} differing only where expected; 64 of its 66 tools (WebMCP's two are planned for 0.5). |
+| **[JavaScript frameworks](https://crane-casa.github.io/crane/frameworks/)** | Each framework's own test suite, run in Crane and in Chrome. Firefox and Safari have not been run. |
 
-**The 0.1 gate:** no file in the worklist ([`tests/wpt_0_1_worklist.txt`](tests/wpt_0_1_worklist.txt), with its crashtests) times out, errors, crashes, or passes none of its subtests, run by the production WPT runner (Crane exactly as `crane-release` builds it). 408 files are exempt, each under one of six kinds - all three browsers intentionally differ from the spec, a test bug filed upstream, `needs-renderer`, `needs-decoder`, `follows-majority`, `single-shipper` - with its evidence in [`tools/wpt_gate_exemptions.txt`](tools/wpt_gate_exemptions.txt). Crane's own tests (2,545 files) are in the gate too, reported apart and never counted as WPT subtests, with 0 blocking.
+**The gate:** a file in the worklist ([`tests/wpt_0_1_worklist.txt`](tests/wpt_0_1_worklist.txt), with its crashtests) blocks when it times out, errors, crashes, or passes none of its subtests, run by the production WPT runner (Crane exactly as `crane-release` builds it). 0.1 was released with none that blocks. 0.2's list has {{GEN_FILES_MORE}} files more, most of them about layout: {{GEN_BLOCKING}} block, none of them by a crash. {{GEN_EXEMPT}} files are exempt, each under one of six kinds - all three browsers intentionally differ from the spec, a test bug filed upstream, `needs-renderer`, `needs-decoder`, `follows-majority`, `single-shipper` - with its evidence in [`tools/wpt_gate_exemptions.txt`](tools/wpt_gate_exemptions.txt). Crane's own tests ({{GEN_OWN_FILES}} files) are in the gate too, reported apart and never counted as WPT subtests, with {{GEN_OWN_BLOCKING}} blocking.
 
 ---
 
-## What 0.1 ships
+## What 0.2 ships
 
-1. **The `crane` CLI:** CDP and MCP on by default. One binary with every external library compiled in - V8 with its ICU data, Chromium's `libc++`, libcurl with BoringSSL, nghttp2, zlib, Brotli, Mbed TLS, libjpeg-turbo, libwebp, dav1d, Expat, NanoSVG and SQLite - loading only the system's C library and, on macOS, the system frameworks (`zig build check-release-linkage`). ReleaseSafe; its debug information ships as a separate asset, for crash traces with file and line.
+1. **The `crane` CLI:** a headless browser with CDP and MCP on by default, and a page as HTML, Markdown or links. One binary with every external library compiled in - V8 with its ICU data, Chromium's `libc++`, libcurl with BoringSSL, nghttp2, zlib, Brotli, Mbed TLS, libjpeg-turbo, libwebp, dav1d, Expat, NanoSVG and SQLite - loading only the system's C library and, on macOS, the system frameworks (`zig build check-release-linkage`). ReleaseSafe; its debug information ships as a separate asset, for crash traces with file and line.
 2. **`crane-lib`:** the Zig module (`crane`) and the C ABI as a static library (`libcrane.a` + [`include/crane.h`](include/crane.h); the `crane-c` module for Zig callers).
 3. **The WebDriver remote end** (`crane-webdriver`, built from source).
 
-**Not in 0.1** ([`docs/roadmap.toml`](docs/roadmap.toml), the 0.2 milestone): layout and pixel rendering - geometry (`getBoundingClientRect`, `elementFromPoint`, scrolling by position) and canvas pixels; media decoders, which are the host's to supply (a file that needs one is exempt as `needs-decoder`). Planned for 0.5: WebMCP and its two MCP tools, HTTP/3 and WebTransport, WebRTC, WebGL, WebGPU and the Web Speech API.
+**Not in 0.2** ([`docs/roadmap.toml`](docs/roadmap.toml)): pixels - a canvas draws nothing, and there are no screenshots; an exact layout (Arabic and Hindi letters are measured one by one, CSS anchors and `shape-outside` place nothing, justified text is not spread, and vertical writing is laid out in horizontal lines); media decoders, which are the host's to supply (a file that needs one is exempt as `needs-decoder`). Planned for 0.5: WebMCP and its two MCP tools, HTTP/3 and WebTransport, WebRTC, WebGL, WebGPU and the Web Speech API.
 
 ---
 
