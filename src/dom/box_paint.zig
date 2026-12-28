@@ -530,7 +530,8 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
         .canvas => try canvas(asked, style),
         .box => {
             try it.decorations(asked.prints(style) and !(asked.pseudo == null and isOnCanvas(asked.source, asked.node, style)));
-            if (isChosenRow(asked)) try asked.to.add(.fill_rect, .{ .rect = it.box.border, .paint = .of(.hex(if (style.flags.used_color_scheme == .dark) 0x545454 else 0xCECECE)) });
+            // (A background of the page's own is seen, as the rule of the browser's sheet for a chosen option is under it in Chrome 160 and Firefox 162.)
+            if (isChosenRow(asked) and box_picture.color.used(style, .background_color).alpha == 0) try asked.to.add(.fill_rect, .{ .rect = it.box.border, .paint = .of(.hex(if (style.flags.used_color_scheme == .dark) 0x545454 else 0xCECECE)) });
             // (One that is written, or a picture, the layout has in the box.)
             if (is_marker) try control_paint.marker(&it, true, style.keyword(.direction) == .rtl);
             // (Two sheets: the box's letters go on the second.)
@@ -1010,7 +1011,8 @@ fn clipByPath(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
     const value = style.get(.clip_path);
     if (value == .keyword) return 0;
     const what = asked.what;
-    const box = what.box;
+    // (Of an inline box on several lines this is its part on the first one.)
+    const box = what.whole;
     if (value != .shape) {
         const node = bridge.getNodeBase(asked.node) orelse return 0;
         var of: Referenced = .{ .asked = asked };

@@ -131,7 +131,13 @@ pub const Painter = struct {
         try self.findIsolated(order);
         const root = self.tree.root;
         // (The background of the canvas is the root element's.)
-        if (self.isolated.contains(root)) try self.open(&.{.{ .kind = .isolation, .box = root }});
+        // What the root element is seen through, this is seen through too: "the root element group" has the canvas with it (Compositing 1 3.2.1.1; Chrome 160 and Safari 27.3 with an opacity, Chrome
+        // and Firefox 162 with a filter). Not where that turns or cuts off the element's box.
+        var first: std.ArrayList(Held) = .empty;
+        if (self.isolated.contains(root)) try first.append(self.scratch(), .{ .kind = .isolation, .box = root });
+        const its = self.tree.get(root).style;
+        if (self.tree.sheets == null and its.stacks and !its.clip_path and self.tree.get(root).node.id != 0 and (!self.tree.any_moved or self.matrices().around(root, .own) == null)) try first.append(self.scratch(), .{ .kind = .group, .box = root });
+        if (first.items.len != 0) try self.open(first.items);
         if (self.tree.sheets) |sheets| {
             const read = try sheets_mod.inReadingOrder(self.tree, self.scratch(), order);
             var ends = try self.tableEnds(read);
@@ -737,13 +743,15 @@ pub const Painter = struct {
         if (box.style.top_layer and (box.replaced != .no or box.style.content_visibility_hidden) and box.kind != .text) try self.backdropBehind(index);
         // (What is not seen itself may have something in it that is, which is another box.)
         const is_group = box.kind != .text and box.style.stacks;
-        if (box.style.visibility != .visible and !is_group) return;
+        // (Nor has a drawing to be, for what is in it: each shape says it of itself.)
+        const has_shapes = box.replaced == .svg and box.kind != .text;
+        if (box.style.visibility != .visible and !is_group and !has_shapes) return;
         if (self.tree.any_moved and self.isTurnedAway(index)) return;
         try self.open(try self.under(index));
         if (self.tree.has_first_lines and (box.kind == .text or box.kind == .inline_box)) try self.firstLine(index);
         if (box.kind == .atomic_inline) try self.cutLines(index);
         if (self.cuts.hides(index)) return;
-        if (box.style.visibility != .visible) return;
+        if (box.style.visibility != .visible) return if (has_shapes) self.replacedContents(index);
         if (box.kind == .text) return self.letters(index);
         // (An anonymous box is no element: nothing is seen of it, but for a picture in what is generated, and the sign for one that is not there.)
         if (box.html_role == .turned) {
@@ -947,7 +955,13 @@ pub const Painter = struct {
     fn marginsOf(self: *const Painter, index: Index) [4]f64 {
         const box = self.tree.get(index);
         var margin = box.margin;
-        if (box.out_of_flow == .no and box.parent != box_tree.none and self.tree.get(box.parent).kind != .inline_box) {
+        if (box.kind == .inline_box) {
+            // (Those above and below move nothing on a line, and are there all the same.)
+            var holder = box.parent;
+            while (holder != box_tree.none and self.tree.get(holder).kind == .inline_box) holder = self.tree.get(holder).parent;
+            const asked = style_mod.margins(box.style, if (holder == box_tree.none) 0 else self.tree.get(holder).width);
+            for (&margin, asked) |*side, its| side.* = its orelse 0;
+        } else if (box.out_of_flow == .no and box.parent != box_tree.none and self.tree.get(box.parent).kind != .inline_box) {
             const holder = self.tree.get(box.parent);
             const border = self.tree.borderOf(box.parent);
             const asked = style_mod.margins(box.style, @max(0, holder.width - border[1] - border[3] - holder.padding[1] - holder.padding[3]));
@@ -1389,7 +1403,7 @@ pub const Painter = struct {
                 .transform => try self.addMatrix(&(self.matrices().upTo(index, .flat).?)),
                 .group => {
                     const place = try self.placeOf(index);
-                    held.opened = try self.ask(index, .group, place, .{ .whole = place });
+                    held.opened = try self.ask(index, .group, place, .{ .whole = try self.firstOf(index, place) });
                 },
                 .isolation => try self.to.add(.layer, .{ .bounds = .of(-1e6, -1e6, 2e6, 2e6) }),
                 .clip => try self.addClip(index),
@@ -1710,6 +1724,15 @@ pub const Painter = struct {
         try self.alongLines(space, text);
         try self.text.write(text, font, style, look);
         return self.alongPage(space);
+    }
+
+    /// Of an inline box on several lines, which is at `place` with all of them, its part on the first one: a clip path is about that (Chrome 160 and Firefox 162: WPT css/css-masking/clip-path/
+    /// clip-path-reference-box-004.html).
+    fn firstOf(self: *Painter, index: Index, place: Rect) Error!Rect {
+        const box = self.tree.get(index);
+        if (box.kind != .inline_box or box.fragment_count < 2 or !box.style.clip_path) return place;
+        const pieces = try fragments.placesOf(self.tree, self.frame, index, self.scratch());
+        return if (pieces.len == 0) place else pieces[0];
     }
 
     /// What comes is written as the lines have it that lie as `space` does, up to `alongPage`. Letters are turned to one side or the other and are never seen in a mirror, as `vertical-lr` would

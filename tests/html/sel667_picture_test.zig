@@ -97,6 +97,15 @@ const pages = [_]struct { []const u8, []const Pixel }{
     // The first letter of a block is that of the base of a ruby, and the marker of a list item that stands on a line as a block is beside it.
     .{ "<style>div::first-letter { color: #ff0000 } rt { font-size: 0; line-height: 0 }</style><div style='font: 40px/40px monospace; color: #0000ff'><ruby>\u{2588}\u{2588}<rt></rt></ruby></div>", &.{ .{ 10, 20, 0xFF0000 }, .{ 35, 20, 0x0000FF } } },
     .{ "<style>p::marker { content: '\u{2588}'; color: #ff0000 }</style><p style='margin: 0 0 0 60px; display: inline flow-root list-item; font: 40px/40px monospace; width: 40px; background: #00ff00'>&nbsp;</p>", &.{ .{ 45, 20, 0xFF0000 }, .{ 70, 20, 0x00FF00 } } },
+    // What the root element is seen through, its background on the canvas is seen through too.
+    .{ "<style>html { background: #000000; opacity: 0.5 }</style>", &.{.{ 100, 100, 0x808080 }} },
+    .{ "<style>html { background: #000000; filter: invert(1) } div { width: 50px; height: 50px; background: #ff0000 }</style><div></div>", &.{ .{ 25, 25, 0x00FFFF }, .{ 100, 100, 0xFFFFFF } } },
+    // A drawing that is hidden, and a shape in it that is not.
+    .{ "<svg width=60 height=60 style='visibility: hidden; display: block; background: #ff0000'><rect width=30 height=60 fill='#0000ff' style='visibility: visible'/><rect x=30 width=30 height=60 fill='#00ff00'/></svg>", &.{ .{ 15, 30, 0x0000FF }, .{ 45, 30, 0xFFFFFF } } },
+    // A clip path about the first line's part of an inline box, and about its margins.
+    .{ "<div style='font: 40px/40px monospace; width: 60px'><span style='background: #ff0000; clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%)'>&nbsp;&nbsp; &nbsp;&nbsp;</span></div>", &.{ .{ 20, 20, 0xFF0000 }, .{ 20, 70, 0xFFFFFF } } },
+    // A picture that may stand out of its box is not cut off by its round corners.
+    .{ "<img style='display: block; width: 30px; height: 60px; object-fit: none; object-position: 0 0; overflow: visible; border-radius: 50%' src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2260%22 height=%2260%22><rect width=%2260%22 height=%2260%22 fill=%22red%22/></svg>'>", &.{ .{ 2, 2, 0xFF0000 }, .{ 50, 50, 0xFF0000 } } },
     // A zoomed box stands on whole pixels of the page, and its images too.
     .{ "<div style='padding: 13px; width: 40px'><div style='zoom: 2; border: 10px solid; border-image: linear-gradient(#ff0000, #ff0000) 2; border-image-outset: 5px'></div></div>", &.{ .{ 2, 30, 0xFFFFFF }, .{ 3, 30, 0xFF0000 }, .{ 62, 30, 0xFF0000 }, .{ 63, 30, 0xFFFFFF } } },
 };
