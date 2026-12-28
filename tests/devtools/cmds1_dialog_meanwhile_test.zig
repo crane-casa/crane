@@ -159,6 +159,19 @@ test "a page that is asked for beside another page's open dialog is not made, an
     try testing.expect(!made.is_error);
 }
 
+/// The client has heard of page `id`.
+fn listed(h: *Harness, id: u32) !void {
+    const line = try std.fmt.allocPrint(h.arena.allocator(), "\n{d}: ", .{id});
+    const waiting: give_up.Deadline = .default();
+    while (true) {
+        const pages = try h.tool("list_pages", "{}");
+        if (std.mem.indexOf(u8, pages.text, line) != null) return;
+        errdefer std.debug.print("{s}\n", .{pages.text});
+        try waiting.check("the page that was opened");
+        std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+    }
+}
+
 test "a page that is opened by one that says something right after is known to stand with it" {
     var h: Harness = .{};
     try h.start();
@@ -166,6 +179,8 @@ test "a page that is opened by one that says something right after is known to s
     // The thread goes from the one to the other without a turn for what a client sends.
     try h.evaluateBetweenCalls("setTimeout(() => { open('about:blank'); alert('meanwhile') }, 0)");
     try standing(&h);
+    // The server tells of a new page behind what the page that opened it says next (GitHub #2137).
+    try listed(&h, 2);
     const said = try h.tool("take_snapshot", "{\"pageId\":2}");
     errdefer std.debug.print("{s}\n", .{said.text});
     try testing.expect(said.is_error and std.mem.indexOf(u8, said.text, "A dialog is open on page 1 (" ++ dialog ++ ")") != null);
