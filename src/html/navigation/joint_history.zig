@@ -359,6 +359,7 @@ pub const Entry = struct {
             .protect_url = self.protect_url,
             .keepable_response = self.keepable_response,
             .until = self.until,
+            .markup_left_out = self.markup_left_out,
         };
         errdefer copy.deinit(allocator);
         copy.url = try allocator.dupe(u8, self.url);
@@ -724,6 +725,7 @@ pub const Described = struct {
             .scroll_position = self.scroll_position,
             .protect_url = self.protect_url,
             .keepable_response = self.keepable_response,
+            .markup_left_out = self.markup_left_out,
         };
         errdefer made.deinit(allocator);
         made.url = try allocator.dupe(u8, self.url);
@@ -2158,6 +2160,7 @@ pub const JointHistory = struct {
         entry.document = active.document;
         // The document state is shared, so its resource and about base URL are too.
         if (active.resource) |r| entry.resource = try allocator.dupe(u8, r);
+        entry.markup_left_out = active.markup_left_out;
         if (active.about_base_url) |u| entry.about_base_url = try allocator.dupe(u8, u);
         // And so are its initiator origin and request referrer.
         if (active.initiator_origin) |o| entry.initiator_origin = try allocator.dupe(u8, o);
@@ -2628,6 +2631,7 @@ pub const JointHistory = struct {
         self.entries.changed(entry);
         if (entry.resource) |old| self.allocator.free(old);
         entry.resource = copy;
+        entry.markup_left_out = false;
     }
 
     /// HTML 7.4.6.5 "save persisted state" step 2: `bytes` (taken, owned by
@@ -2660,6 +2664,7 @@ pub const JointHistory = struct {
         self.entries.changed(entry);
         if (entry.resource) |old| self.allocator.free(old);
         entry.resource = copy;
+        entry.markup_left_out = false;
     }
 
     /// Record `url` as the document state's about base URL of `entry_id`
@@ -2742,6 +2747,7 @@ pub const JointHistory = struct {
                 // container and an activation of its own, if any.
                 if (current.resource) |r| self.allocator.free(r);
                 current.resource = null;
+                current.markup_left_out = false;
                 if (current.about_base_url) |u| self.allocator.free(u);
                 current.about_base_url = null;
                 current.dropInitiator(self.allocator);

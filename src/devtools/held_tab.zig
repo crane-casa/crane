@@ -18,6 +18,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 /// (Public for the tests.)
 pub const joint_history = @import("html").navigation.joint_history;
+const navigate_steps = @import("html").navigation.navigate_steps;
 const viewport = @import("browser").viewport;
 const wire = @import("ipc").wire;
 const sorting = @import("sorting");
@@ -32,14 +33,15 @@ pub const max_bytes = 256 * 1024 * 1024;
 /// About what the lists of `Held` take for one entry.
 const entry_cost = 128;
 
-/// How many bytes of what pages keep in the entries of a tab - their states, what their form controls had - its page's process has the browser hold.
-/// That of the entries nearest to the one shown is told, and the others stay with the page: it goes on with all of it, and its tab's next page, if it
-/// ends, has the nearest.
+/// How many bytes of what pages keep in the entries of a tab its page's process has the browser hold: their states, what their form controls had, the markup
+/// of their srcdoc documents. That of the entries nearest to the one shown is told, and the others stay with the page: it goes on with all of it, and its
+/// tab's next page, if it ends, has the nearest.
 ///
-/// The specification has no limit for a state. In all three browsers the browser's process holds them too: WebKit gives a page 64 MB for all that it ever
-/// adds, and a QuotaExceededError behind them (WebCore/page/History.cpp, `defaultTotalStateObjectPayloadLimit`), Firefox 16 MB for one, and an error for a
-/// longer one (nsDocShell.cpp, browser.history.maxStateObjectSize), and Chrome's pushState() (blink's history.cc) none. A page that works in the one is
-/// not refused here, and none makes the browser hold more than this (all three read December 28, 2026).
+/// The specification has no limit for a state. In all three browsers the browser's process holds them too. WebKit gives a page 64 MB for all that it ever
+/// adds, and a QuotaExceededError behind them (WebCore/page/History.cpp, `defaultTotalStateObjectPayloadLimit`), Firefox 16 MB for one state, and an error
+/// for a longer one (nsDocShell.cpp, browser.history.maxStateObjectSize), and Chrome's pushState() (blink's history.cc) no limit. Of a hundred states of
+/// 3 MB Chrome 160 and Firefox 162 take all, and Safari 27.3 the first 22 (asked December 28, 2026). So none is refused here, and no page makes the browser
+/// hold more than this.
 pub const most_kept = 64 * 1024 * 1024;
 
 /// What has changed of a tab's session history since the last word of it.
@@ -123,9 +125,14 @@ pub const Teller = struct {
     }
 };
 
-/// How many bytes that is told of `entry` are what its page keeps in it.
+/// How many bytes that is told of `entry` are what its page keeps in it, or what its frame has as an attribute.
 fn keptIn(entry: *const joint_history.Entry) usize {
-    return lengthOf(&entry.state) + lengthOf(&entry.api_state) + if (entry.persisted_user_state) |bytes| bytes.len else 0;
+    var bytes = lengthOf(&entry.state) + lengthOf(&entry.api_state);
+    if (entry.persisted_user_state) |its| bytes += its.len;
+    if (entry.resource) |markup| if (navigate_steps.matchesAboutSrcdoc(entry.url)) {
+        bytes += markup.len;
+    };
+    return bytes;
 }
 
 fn lengthOf(state: *const joint_history.SerializedState) usize {
@@ -135,12 +142,16 @@ fn lengthOf(state: *const joint_history.SerializedState) usize {
     };
 }
 
-/// `entry` without that: as it is where a page never gave it anything.
+/// `entry` without that: as it is where a page never gave it anything, and with its frame's attribute in the place of its markup.
 fn bare(entry: joint_history.Described) joint_history.Described {
     var made = entry;
     made.state = .null;
     made.api_state = .undefined;
     made.persisted_user_state = null;
+    if (entry.resource != null and navigate_steps.matchesAboutSrcdoc(entry.url)) {
+        made.resource = null;
+        made.markup_left_out = true;
+    }
     return made;
 }
 
