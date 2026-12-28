@@ -11799,9 +11799,15 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase, untold: bool) !bool 
 }
 
 /// The serials that the children of element `node` may hold: its style's, and that of what is between it and them (`holderName`).
-fn serialsOf(node: *NodeBase) [2]u32 {
+// inline: an update asks it of each element that it comes to, before it and behind it, and two comparisons say of nearly all that nothing is between.
+inline fn serialsOf(node: *NodeBase) [2]u32 {
     const own = cachedSerialOf(node);
     const element = instanceOf(node) orelse return .{ own, 0 };
+    if (element.vtable != &interfaces.HTMLSelectElement.vtable and element.vtable != &interfaces.HTMLDetailsElement.vtable) return .{ own, 0 };
+    return serialsAround(element, own);
+}
+
+noinline fn serialsAround(element: *runtime.Instance, own: u32) [2]u32 {
     const name = holderName(element) orelse return .{ own, 0 };
     // (A select that nobody has styled yet has no state.)
     const holder = (element_style.existingOf(element) orelse return .{ own, 0 }).pseudoCached(name) orelse return .{ own, 0 };
@@ -12162,7 +12168,12 @@ const UpdateWalk = struct {
         const list_item = own.style.display().list_item;
         for ([_]restyle_memo.Key.Part{ .marker, .before, .after }) |part| {
             const name = @tagName(part);
-            if (!own.generated.has(name)) continue;
+            if (!switch (part) {
+                .marker => own.generated.marker,
+                .before => own.generated.before,
+                .after => own.generated.after,
+                else => unreachable,
+            }) continue;
             if (state.pseudoCached(name) == null and (!self.generated.? or part == .marker and !list_item)) continue;
             if (Known.ofPseudo(&reader.prepared.?, element, state, part, known.place.path)) |outcome| {
                 try Known.takePseudo(&outcome, &reader.prepared.?, node, element, state, part, .update);
