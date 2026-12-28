@@ -1777,7 +1777,8 @@ pub const Painter = struct {
         return if (place.from == .baseline) place.shift else null;
     }
 
-    /// Whether text box `index` is the first one with letters in `around`, or the last one.
+    /// Whether text box `index` is the first one with letters of `around`, or the last one. What is around a block begins and ends in it anew: a line is propagated to the inline boxes that
+    /// the lines of each block are in (CSS Text Decoration 3 2.1), and an inline box that a block stands in has a part before it and a part behind it.
     fn isOutermost(self: *const Painter, around: Index, index: Index, which: enum { first, last }) bool {
         const tree = self.tree;
         var at = index;
@@ -1785,6 +1786,7 @@ pub const Painter = struct {
             const parent = tree.get(at).parent;
             if (parent == box_tree.none) return false;
             var is_behind = false;
+            var before = false;
             var it = tree.children(parent);
             while (it.next()) |child| {
                 if (child == at) {
@@ -1794,8 +1796,17 @@ pub const Painter = struct {
                 }
                 if (which == .last and !is_behind) continue;
                 const box = tree.get(child);
-                if (box.inFlow() and box.kind != .line_break and (box.kind != .text or tree.fragmentsOf(box).len != 0)) return false;
+                if (!box.inFlow()) continue;
+                if (box.isBlockLevel()) {
+                    if (which == .last) break;
+                    before = false;
+                } else if (box.kind != .line_break and (box.kind != .text or tree.fragmentsOf(box).len != 0)) {
+                    if (which == .last) return false;
+                    before = true;
+                }
             }
+            if (before) return false;
+            if (tree.get(parent).kind != .inline_box) return true;
             at = parent;
         }
         return true;

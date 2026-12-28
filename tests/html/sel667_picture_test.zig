@@ -86,6 +86,8 @@ const pages = [_]struct { []const u8, []const Pixel }{
     .{ "<table style='border-spacing: 0'><tr style='background: #ff0000'><td rowspan=2 style='width: 40px; height: 60px; padding: 0'><td style='width: 40px; height: 30px; padding: 0'><tr style='background: #0000ff'><td style='height: 30px; padding: 0'></table>", &.{ .{ 10, 10, 0xFF0000 }, .{ 10, 45, 0xFF0000 }, .{ 50, 10, 0xFF0000 }, .{ 50, 45, 0x0000FF } } },
     // The line through a text throws a shadow as its letters do.
     .{ "<div style='font: 40px/40px monospace; text-decoration: line-through 10px #ff0000; text-shadow: 0 50px #00ff00'>&nbsp;&nbsp;</div>", &.{ .{ 10, 23, 0xFF0000 }, .{ 10, 45, 0xFFFFFF }, .{ 10, 73, 0x00FF00 } } },
+    // A line that is shorter than its text is so in each block that the element is around.
+    .{ "<div style='font: 40px/40px monospace'><s style='text-decoration: line-through 10px #ff0000; text-decoration-inset: 10px'>&nbsp;&nbsp;<div>&nbsp;&nbsp;</div>&nbsp;&nbsp;</s></div>", &.{ .{ 5, 23, 0xFFFFFF }, .{ 20, 23, 0xFF0000 }, .{ 43, 23, 0xFFFFFF }, .{ 5, 63, 0xFFFFFF }, .{ 20, 63, 0xFF0000 }, .{ 43, 63, 0xFFFFFF }, .{ 5, 103, 0xFFFFFF }, .{ 20, 103, 0xFF0000 } } },
     // A zoomed box stands on whole pixels of the page, and its images too.
     .{ "<div style='padding: 13px; width: 40px'><div style='zoom: 2; border: 10px solid; border-image: linear-gradient(#ff0000, #ff0000) 2; border-image-outset: 5px'></div></div>", &.{ .{ 2, 30, 0xFFFFFF }, .{ 3, 30, 0xFF0000 }, .{ 62, 30, 0xFF0000 }, .{ 63, 30, 0xFFFFFF } } },
 };
