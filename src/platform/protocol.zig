@@ -2439,6 +2439,8 @@ pub const LayoutStyle = extern struct {
     /// another make a new line of columns below the first (`column-wrap`, 4.4), as far away as `row_gap`, which is 1em for `normal` too.
     column_height: f64 = std.math.nan(f64),
     columns_wrap: bool = false,
+    /// `display: -webkit-box`, whose items have no `align-self`: what they are aligned by is the container's alone.
+    is_webkit_box: bool = false,
     /// `column-fill: auto`: one column is filled after the other. Else they are about as high as each other.
     column_fill_auto: bool = false,
     /// `column-span: all`: the box stands across the columns that it is in.

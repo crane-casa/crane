@@ -3711,6 +3711,9 @@ fn standsIn(tree: *const Tree, index: Index, static: box_tree.Static) box_tree.S
     out.y_edge = on_y.edge;
     out.x = room.x + along(on_x.edge, room.width);
     out.y = room.y + along(on_y.edge, room.height);
+    for (&out.safe, [2]*const Alignment{ &on_x, &on_y }, [2]f64{ room.width, room.height }) |*safe, alignment, length| {
+        safe.* = if (alignment.overflow == .safe) .{ .room = length, .edge = if (alignment.from_last) .last else .first } else null;
+    }
     return out;
 }
 
@@ -3880,7 +3883,7 @@ pub fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     else if (inset_right) |r|
         cb.x + cb.width - r - placed.width - placed.margin[right]
     else
-        fromStatic(stands.x_edge, static_x, placed.margin[left], placed.width, placed.margin[right]);
+        fromStatic(stands.x_edge, stands.safe[0], static_x, placed.margin[left], placed.width, placed.margin[right]);
     const y = if (down)
         cb.y + placed.margin[top] + on_y.beginsAt(inset_top.?, inset_bottom.?, cb.height, placed.margin[top] + placed.height + placed.margin[bottom], margins[top] != null and margins[bottom] != null, scrollableTo(tree, holder, tree.spaceOf(index), .down, cb.height))
     else if (inset_top) |t|
@@ -3888,7 +3891,7 @@ pub fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     else if (inset_bottom) |b|
         cb.y + cb.height - b - placed.height - placed.margin[bottom]
     else
-        fromStatic(stands.y_edge, static_y, placed.margin[top], placed.height, placed.margin[bottom]);
+        fromStatic(stands.y_edge, stands.safe[1], static_y, placed.margin[top], placed.height, placed.margin[bottom]);
     // Kept relative to its frame, as every box.
     const from = tree.flowOrigin(index);
     placed.x = x - from.x;
@@ -3900,8 +3903,9 @@ pub fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
 }
 
 /// Where a positioned box is on an axis on which it has no inset: `at` is the
-/// `edge` of its margin box there.
-fn fromStatic(edge: box_tree.Static.Edge, at: f64, before: f64, size: f64, after: f64) f64 {
+/// `edge` of its margin box there. One that is `safe` stands at the edge that says where there is no room for it.
+fn fromStatic(edge: box_tree.Static.Edge, safe: ?box_tree.Static.Start, at: f64, before: f64, size: f64, after: f64) f64 {
+    if (safe) |start| if (before + size + after > start.room) return fromStatic(start.edge, null, at - along(edge, start.room) + along(start.edge, start.room), before, size, after);
     return switch (edge) {
         .first => at + before,
         .middle => at - (before + size + after) / 2 + before,

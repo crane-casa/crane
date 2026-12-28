@@ -281,6 +281,8 @@ pub const Kept = struct {
         times: u32,
         /// Where each track begins and ends, from the left or the top of the content box.
         tracks: []const [2]f64,
+        /// Where the only line is of a grid without a track there.
+        only: f64 = 0,
         /// Which of them are none (7.2.3.2), of one that has rules.
         collapsed: []const bool = &.{},
 
@@ -289,8 +291,8 @@ pub const Kept = struct {
         fn between(self: *const Edges, from: ?i32, to: ?i32, room: [2]f64) [2]f64 {
             var edges = if (self.far) [2]f64{ room[1], room[0] } else room;
             // (Between the track that ends at a line and the one that begins there is the gap.)
-            if (self.place(from)) |at| edges[0] = if (at < self.tracks.len) self.tracks[at][0] else self.tracks[at - 1][1];
-            if (self.place(to)) |at| edges[1] = if (at > 0) self.tracks[at - 1][1] else self.tracks[at][0];
+            if (self.place(from)) |at| edges[0] = if (self.tracks.len == 0) self.only else if (at < self.tracks.len) self.tracks[at][0] else self.tracks[at - 1][1];
+            if (self.place(to)) |at| edges[1] = if (self.tracks.len == 0) self.only else if (at > 0) self.tracks[at - 1][1] else self.tracks[at][0];
             if (self.far) std.mem.swap(f64, &edges[0], &edges[1]);
             return .{ edges[0], @max(edges[0], edges[1]) };
         }
@@ -298,7 +300,7 @@ pub const Kept = struct {
         /// How many tracks are before that line, null for one that the grid does not have.
         fn place(self: *const Edges, line: ?i32) ?usize {
             const at = (line orelse return null) - self.first;
-            return if (self.tracks.len == 0 or at < 0 or at > self.tracks.len) null else @intCast(at);
+            return if (at < 0 or at > self.tracks.len) null else @intCast(at);
         }
 
         /// The left and the right end, or the top and the bottom one, of all of them; null
@@ -2735,6 +2737,7 @@ pub const Grid = struct {
                 .first = -@as(i32, @intCast(side.before)),
                 .times = side.times,
                 .tracks = tracks,
+                .only = if (side.far) side.size orelse 0 else 0,
                 .collapsed = collapsed: {
                     if (!self.style.has_rules) break :collapsed &.{};
                     const all = try allocator.alloc(bool, side.tracks.len);

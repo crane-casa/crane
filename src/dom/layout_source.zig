@@ -3700,6 +3700,7 @@ fn lineCount(value: Value) u16 {
 /// vertical. (What an item says to it, `-webkit-box-flex` and
 /// `-webkit-box-ordinal-group`, is not read.)
 fn legacyBox(computed: Read, out: *LayoutStyle) void {
+    out.is_webkit_box = true;
     out.flex_direction = switch (computed.keyword(._webkit_box_orient)) {
         .vertical, .block_axis => .column,
         else => .row,
