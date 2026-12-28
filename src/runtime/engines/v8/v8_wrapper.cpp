@@ -8,6 +8,7 @@
 // - REPL (persistent handles for context, isolate, etc.)
 // - Namespace bindings (callbacks convert Local→Global→Local)
 
+#include <algorithm>
 #include <atomic>
 #include <array>
 #include <cassert>
@@ -3226,10 +3227,10 @@ static bool isHelpWithJob(const SourceLocation& location) {
     return name && std::string_view(name).ends_with(file);
 }
 
-/// Whether the job made at `location` is of a collection (V8's src/heap), which it ends with.
+/// Whether the job made at `location` is of a collection (V8's src/heap, and src/handles for the wrappers), which it ends with.
 static bool isOfCollection(const SourceLocation& location) {
     const char* name = location.FileName();
-    return name && std::string_view(name).find("src/heap/") != std::string_view::npos;
+    return name && (std::string_view(name).find("src/heap/") != std::string_view::npos || std::string_view(name).find("src/handles/") != std::string_view::npos);
 }
 
 /// worker_threads.zig: whether the system gives this process a thread, now.
@@ -3274,6 +3275,7 @@ class CranePlatform final : public Platform {
             if (are_refused_) return;
             workers_.store(platform::NewDefaultPlatform(most_workers_).release(), std::memory_order_release);
             waiting.swap(waiting_);
+            offers_ = 0;
         }
         for (Held& it : waiting) post(it.priority, std::move(it.task), it.delay, false, SourceLocation::Current());
     }
@@ -3363,7 +3365,13 @@ class CranePlatform final : public Platform {
         TaskPriority priority;
         std::unique_ptr<Task> task;
         double delay;
+        /// isHelpWithJob.
+        bool is_help;
     };
+
+    /// So many offers of help wait at the most: each of an isolate's three compilers has two, and one that is made anew, as a collection may have
+    /// it, has two others. Beyond that the oldest goes, whose job is over as a rule; else that compiler has one helper less until it is made anew.
+    static constexpr size_t most_offers_ = 64;
 
     /// `is_help`: isHelpWithJob.
     void post(TaskPriority priority, std::unique_ptr<Task> task, double delay, bool is_help, const SourceLocation& location) {
@@ -3375,7 +3383,14 @@ class CranePlatform final : public Platform {
                 // (There is no thread but the isolates'.)
                 Isolate* isolate = are_refused_ ? Isolate::TryGetCurrent() : nullptr;
                 const bool asks = isolate && !std::exchange(asks_again_, true);
-                if (is_help || !isolate) waiting_.push_back({priority, std::move(task), delay});
+                if (is_help || !isolate) waiting_.push_back({priority, std::move(task), delay, is_help});
+                std::unique_ptr<Task> oldest;
+                if (is_help && ++offers_ > most_offers_) {
+                    auto first = std::find_if(waiting_.begin(), waiting_.end(), [](const Held& it) { return it.is_help; });
+                    oldest = std::move(first->task);
+                    waiting_.erase(first);
+                    offers_--;
+                }
                 guard.unlock();
                 if (task) GetForegroundTaskRunner(isolate, priority)->PostDelayedTask(std::move(task), delay);
                 if (asks) GetForegroundTaskRunner(isolate, priority)->PostDelayedTask(std::make_unique<Again>(this), 1);
@@ -3410,11 +3425,13 @@ class CranePlatform final : public Platform {
     /// Another platform of V8's, whose threads they are. Never deleted, as this is not (`g_platform`).
     std::atomic<Platform*> workers_ = nullptr;
     std::mutex workers_mutex_;
-    /// Under the lock, all four.
+    /// Under the lock, all five.
     bool held_ = false;
     bool are_refused_ = false;
     bool asks_again_ = false;
     std::vector<Held> waiting_;
+    /// How many of `waiting_` are offers of help.
+    size_t offers_ = 0;
     bool made_before_threads_;
 };
 
