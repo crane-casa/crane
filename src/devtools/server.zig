@@ -1043,6 +1043,9 @@ pub const Server = struct {
         }
         // (At the start there is none, and this is it.)
         const is_default = first == self.default_context;
+        // What its pages name beside their frames has a half that no frame's has, as one that takes a crashed one's place
+        // gets its own (`reviveRenderer`): a worker of the first tab had that tab's name.
+        context.side.own_token = self.freshToken().low() ^ self.token_high;
         context.side.remote = try self.startRemote(context.side, program, config, is_default);
         // It is told now which of its workers wait for their clients (`addContextWith` had nobody to tell),
         // and whose its requests wait for.
