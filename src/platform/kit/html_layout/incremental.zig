@@ -1882,7 +1882,7 @@ const Pass = struct {
     /// it holds and what it is painted with: nothing is laid out for that where
     /// nothing positioned is in it.
     fn isLaidOutAs(old: *const LayoutStyle, new: *const LayoutStyle) bool {
-        const effects = [_][]const u8{ "holds", "stacks", "transformed", "preserves_3d", "hides_back", "clip_path" };
+        const effects = [_][]const u8{ "holds", "stacks", "blends", "transformed", "preserves_3d", "hides_back", "clip_path" };
         const differ = inline for (effects) |field| {
             if (@field(old, field) != @field(new, field)) break true;
         } else false;

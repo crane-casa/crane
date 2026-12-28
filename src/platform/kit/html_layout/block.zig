@@ -1540,7 +1540,7 @@ pub const Midway = struct {
         // min-height, a zero or auto height, no border or padding and no in-flow
         // content. A zero height does not stop it, though any height stops the
         // last child's bottom margin adjoining the box's (bottom_separated).
-        const zero_height = (specified_height orelse 0) == 0 and style_mod.resolveOr(style, style.min_height, available.height, 0) <= 0;
+        const zero_height = (specified_height orelse 0) == 0 and style_mod.resolveOr(style, style.min_height, height_basis, 0) <= 0;
         const may_collapse_through = !top_separated and zero_height and frame_v == 0;
         box.baseline = std.math.nan(f64);
 
@@ -1820,7 +1820,7 @@ pub const Midway = struct {
         var height = level.specified_height orelse contained(ctx.tree, index, contents);
         // CSS Sizing 4 4.3: its automatic minimum is what its contents take.
         if (level.ratio_height) |h| height = if (style.min_height.kind == .auto and !style_mod.scrolls(style.overflow_y)) @max(height, h) else h;
-        height = withinHeight(style, height, available.height, level.extra_v, level.ofItself(ctx.tree, index, contents));
+        height = withinHeight(style, height, percentHeightBasis(ctx, box, available.*), level.extra_v, level.ofItself(ctx.tree, index, contents));
         // Quirks Mode 3.6 and 3.7: the root fills the viewport, the body the
         // root - each at least its normal size.
         if (ctx.quirks == .quirks) if (quirkFill(ctx, index, available.*, level)) |high| {
