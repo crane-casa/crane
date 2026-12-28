@@ -1375,7 +1375,31 @@ pub const Cuts = struct {
             if (at == block) break;
             at = tree.get(at).next_sibling;
         }
-        try self.cut(row.items, &how, is_last or clamp_end.len != 0 and self.isBeforeCut(block));
+        const is_clamped = clamp_end.len != 0 and (is_last or self.isBeforeCut(block));
+        if (is_clamped and row.items.len != 0) if (self.blankBelow(row.items[row.items.len - 1], block)) |y| {
+            const wide = Font.of(how.style).width(clamp_end);
+            try self.cut(row.items, &how, false);
+            return self.ends.append(scratch, .{ .text = clamp_end, .x = if (how.style.direction == .rtl) to - wide else from, .y = y });
+        };
+        try self.cut(row.items, &how, is_clamped);
+    }
+
+    /// The baseline of the last line of `block` that is seen, where nothing is on that: two line breaks of the text are behind `row`, the last one with something on it, and the block goes on below it.
+    fn blankBelow(self: *const Cuts, row: Row, block: Index) ?f64 {
+        if (!row.is_text) return null;
+        const tree = self.asked.tree;
+        const line = self.lineOf(row);
+        const own = box_tree.shownOf(tree, self.asked.reader, row.box).own;
+        var at: usize = line.last;
+        if (at != 0 and own[at - 1] == '\n') at -= 1;
+        if (!std.mem.startsWith(u8, own[at..], "\n\n")) return null;
+        const box = tree.get(block);
+        const rect = self.asked.rectOf(block);
+        const end = rect.y + rect.height - box.border()[style_mod.bottom] - box.padding[style_mod.bottom];
+        const font: Font = .of(box.style);
+        const height = style_mod.lineHeight(box.style, font);
+        if (end - (line.top + line.height) < height / 2) return null;
+        return end - height + style_mod.leadingAbove(height - (font.ascent() + font.descent())) + font.ascent();
     }
 
     /// Whether all lines of `block` are there, and what comes behind it in the line-clamp container around it is cut off.

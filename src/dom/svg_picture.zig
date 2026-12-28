@@ -61,12 +61,12 @@ pub const Painter = struct {
         const to = self.to;
         const place = drawing.place;
         if (place.width <= 0 or place.height <= 0 or !drawing.showsAnything(drawing.svg)) return;
-        const clips = try drawing.clipsItself(drawing.svg);
-        if (clips) try to.add(.clip_rect, .{ .shape = .{ .rect = listed(place) } });
+        const clip = try drawing.clipOf(drawing.svg, place);
+        if (clip) |own| try to.add(.clip_rect, .{ .shape = .{ .rect = listed(own) } });
         try self.move(Matrix.identity.translate(place.x, place.y).multiply(try drawing.own(drawing.svg, .svg)));
         try self.inside(drawing.svg, .svg);
         try to.pop();
-        if (clips) try to.pop();
+        if (clip != null) try to.pop();
     }
 
     /// What is in `node`, each one in its order.
@@ -152,12 +152,13 @@ pub const Painter = struct {
         const to = self.to;
         var opened: u32 = 0;
         // 8.2: one with a viewport of its own shows nothing beyond it.
-        if (kind.hasViewport() and style.keyword(.overflow_x) != .visible) {
+        if (kind.hasViewport()) seen: {
             const size = try drawing.sizeOf(node);
+            const seen_in = try drawing.clipOf(node, .{ .width = size[0], .height = size[1] }) orelse break :seen;
             const back = try drawing.viewBoxInverse(node, size);
             var path: canvas_path.Path = .{};
             const build: canvas_path.Builder = .{ .allocator = self.scratch, .path = &path, .transform = back };
-            try build.rect(0, 0, size[0], size[1]);
+            try build.rect(seen_in.x, seen_in.y, seen_in.width, seen_in.height);
             try to.add(.clip_path, .{ .path = try box_paint.pathOf(to, path.commands.items) });
             opened += 1;
         }
@@ -467,12 +468,12 @@ pub const Painter = struct {
         defer self.in_marker = false;
         for (all) |*marker| {
             try self.move(marker.placed);
-            const clips = try drawing.clipsItself(marker.element);
-            if (clips) try self.to.add(.clip_rect, .{ .shape = .{ .rect = .of(0, 0, number(marker.size[0]), number(marker.size[1])) } });
+            const clip = try drawing.clipOf(marker.element, .{ .width = marker.size[0], .height = marker.size[1] });
+            if (clip) |own| try self.to.add(.clip_rect, .{ .shape = .{ .rect = listed(own) } });
             try self.move(marker.view);
             try self.inside(marker.element, .container);
             try self.to.pop();
-            if (clips) try self.to.pop();
+            if (clip != null) try self.to.pop();
             try self.to.pop();
         }
     }

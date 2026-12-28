@@ -985,7 +985,7 @@ pub const Drawing = struct {
         const at: Point = if (outside) |seen| (seen.invert() orelse return).apply(.{ .x = x, .y = y }) else .{ .x = x, .y = y };
         // An outermost svg element that clips does so at its content box. One that does not is asked where it has its box alone, which is
         // where the layout finds it (Chrome and Firefox find what is drawn outside of it too, Safari does not).
-        if (try self.clipsItself(self.svg) and !Box.ofRect(self.place).has(at)) return;
+        if (try self.clipOf(self.svg, self.place)) |seen_in| if (!Box.ofRect(seen_in).has(at)) return;
         const first = out.items.len;
         if (self.memo != null) if (try self.itemsOf()) |items| {
             const its: Point = .{ .x = at.x - self.place.x, .y = at.y - self.place.y };
@@ -2269,11 +2269,21 @@ pub const Drawing = struct {
     /// element has (Chrome, Firefox).
     pub const Clipped = union(enum) { node: *NodeBase, box: [2]f64 };
 
-    /// Whether an element with a viewport shows nothing beyond it.
-    pub fn clipsItself(self: *Drawing, node: *NodeBase) Error!bool {
-        const held = (try self.styleOf(node)) orelse return false;
+    /// Where what is in `node`, whose viewport is `place`, is seen: null for one that shows all of it, and endless on an axis on which it does.
+    pub fn clipOf(self: *Drawing, node: *NodeBase, place: Rect) Error!?Rect {
+        const held = (try self.styleOf(node)) orelse return null;
         defer held.release();
-        return held.style.keyword(.overflow_x) != .visible;
+        return clipBy(held.style, place);
+    }
+
+    fn clipBy(style: *const ComputedStyle, place: Rect) ?Rect {
+        const across = style.keyword(.overflow_x) != .visible;
+        const down = style.keyword(.overflow_y) != .visible;
+        if (!across and !down) return null;
+        var out = place;
+        if (!across) out.x, out.width = .{ -1e7, 2e7 };
+        if (!down) out.y, out.height = .{ -1e7, 2e7 };
+        return out;
     }
 
     /// Whether `node` shows anything at a point: `at` in the coordinates that `around` takes those around `node` to, `own_point` in its
@@ -2282,11 +2292,13 @@ pub const Drawing = struct {
         const held = (try self.styleOf(node)) orelse return true;
         defer held.release();
         if (displayed(held.style, kind) == .stripped) return true;
-        if (kind.hasViewport() and held.style.keyword(.overflow_x) != .visible) {
+        if (kind.hasViewport()) {
             const size = try self.sizeOf(node);
-            const view = try self.viewBoxInverse(node, size);
-            const placed = (around.multiply((try self.own(node, kind)).multiply(view)).invert() orelse return false).apply(at);
-            if (!(Box{ .left = 0, .top = 0, .right = size[0], .bottom = size[1] }).has(placed)) return false;
+            if (clipBy(held.style, .{ .width = size[0], .height = size[1] })) |seen_in| {
+                const view = try self.viewBoxInverse(node, size);
+                const placed = (around.multiply((try self.own(node, kind)).multiply(view)).invert() orelse return false).apply(at);
+                if (!Box.ofRect(seen_in).has(placed)) return false;
+            }
         }
         return self.isInClip(node, held.style, .{ .node = node }, own_point, depth);
     }
@@ -2399,11 +2411,13 @@ pub const Drawing = struct {
         const held = (try self.styleOf(node)) orelse return left;
         defer held.release();
         if (displayed(held.style, kind) == .stripped) return left;
-        if (kind.hasViewport() and held.style.keyword(.overflow_x) != .visible) {
+        if (kind.hasViewport()) {
             const size = try self.sizeOf(node);
-            var view: Bounds = .{};
-            view.mapped(.{ .left = 0, .top = 0, .right = size[0], .bottom = size[1] }, matrix.multiply(try self.viewBoxInverse(node, size)));
-            left = left.within(view.box orelse return null) orelse return null;
+            if (clipBy(held.style, .{ .width = size[0], .height = size[1] })) |seen_in| {
+                var view: Bounds = .{};
+                view.mapped(.ofRect(seen_in), matrix.multiply(try self.viewBoxInverse(node, size)));
+                left = left.within(view.box orelse return null) orelse return null;
+            }
         }
         var clip: Bounds = .{};
         if (!try self.clipBounds(node, held.style, .{ .node = node }, matrix, &clip, 0)) return left;
@@ -2616,12 +2630,12 @@ pub const Drawing = struct {
                 of_marker.add(try self.bounds(one, inner.multiply(try self.own(one, child_kind)), .{ .stroke = true, .clipped = parts.clipped }));
             }
             const drawn = of_marker.box orelse continue;
-            if (!try self.clipsItself(marker.element)) {
+            const seen_in = try self.clipOf(marker.element, .{ .width = marker.size[0], .height = marker.size[1] }) orelse {
                 box.add(drawn);
                 continue;
-            }
+            };
             var tile: Bounds = .{};
-            tile.mapped(.{ .left = 0, .top = 0, .right = marker.size[0], .bottom = marker.size[1] }, placed);
+            tile.mapped(.ofRect(seen_in), placed);
             box.add(drawn.within(tile.box orelse continue));
         }
     }
