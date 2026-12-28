@@ -32,6 +32,8 @@ pub const Box = struct {
     window: dl.Rect = .{},
     /// What a scroll container scrolls, where that is now: what `background-attachment: local` goes by.
     scrolled: ?dl.Rect = null,
+    /// Of a row of a table, a column or a group: how far its background goes where a cell of it goes on beyond it. (Its images are placed in `whole`.)
+    cells: ?dl.Rect = null,
 
     pub fn of(border: dl.Rect) Box {
         return .{ .border = border, .whole = border };

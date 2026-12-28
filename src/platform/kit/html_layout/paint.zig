@@ -990,8 +990,10 @@ pub const Painter = struct {
             }
             if (part == .box and box.part() != .none) {
                 if (box.part() == .cell and try self.hidesEmpty(index)) return;
-                if (try self.behindCells(index, &.{place})) {
-                    try self.cutOut(index, try self.ask(index, part, place, .{ .whole = place }));
+                if (try self.behindCells(index, &.{place})) |cells| {
+                    // (All of a cell that goes on in the next row has the background of its own one: Chrome 160 and Firefox 162.)
+                    const is_beyond = cells.width > 0 and (cells.x < place.x - 0.5 or cells.y < place.y - 0.5 or cells.x + cells.width > place.x + place.width + 0.5 or cells.y + cells.height > place.y + place.height + 0.5);
+                    try self.cutOut(index, try self.ask(index, part, place, .{ .whole = place, .cells = if (is_beyond) cells else .{} }));
                     return self.to.pop();
                 }
             }
@@ -1001,7 +1003,7 @@ pub const Painter = struct {
         const space = self.tree.spaceOf(index);
         const on_lines = box.kind == .inline_box;
         var pieces = try fragments.placesOf(self.tree, self.frame, index, self.scratch());
-        const is_behind = part == .box and box.part() != .none and try self.behindCells(index, pieces);
+        const is_behind = part == .box and box.part() != .none and try self.behindCells(index, pieces) != null;
         for (pieces) |*piece| piece.* = seenFrom(space, piece.*);
         if (self.tree.captions.contains(index)) pieces = try self.withoutCaptions(index, space, pieces);
         // (One with a block in it that is in several columns has a piece for each of these, and no more fragments than before.)
@@ -1069,17 +1071,17 @@ pub const Painter = struct {
     }
 
     /// A background of a row, a column or a group of them, which is at `place`, is seen behind its cells, and not between them (CSS 2 17.5.1: "the background of the table shows through" there): the
-    /// clip is opened. False for a box that has none, and for any other.
+    /// clip is opened, and the answer is all that its cells are in. Null for a box that has none, and for any other.
     ///
     /// `places`: its pieces.
-    fn behindCells(self: *Painter, index: Index, places: []const Rect) Error!bool {
+    fn behindCells(self: *Painter, index: Index, places: []const Rect) Error!?Rect {
         const tree = self.tree;
         const part = tree.get(index).part();
         const of_columns = part == .column or part == .column_group;
-        if (part != .row and part != .row_group and !of_columns) return false;
+        if (part != .row and part != .row_group and !of_columns) return null;
         const nowhere: Rect = .{};
-        if (try self.ask(index, .look, nowhere, .{ .whole = nowhere }) & @as(u32, platform.BoxToPaint.Part.background) == 0) return false;
-        const within = if (of_columns) tree.tableOf(index) orelse return false else index;
+        if (try self.ask(index, .look, nowhere, .{ .whole = nowhere }) & @as(u32, platform.BoxToPaint.Part.background) == 0) return null;
+        const within = if (of_columns) tree.tableOf(index) orelse return null else index;
         // As the table's lines have them.
         const space = self.linesIn(within);
         var cells: std.ArrayList(Rect) = .empty;
@@ -1108,7 +1110,13 @@ pub const Painter = struct {
         }
         if (cells.items.len == 0) {
             try self.to.add(.clip_rect, .{ .shape = .{ .rect = .{ .x = 0, .y = 0, .width = 0, .height = 0 } } });
-            return true;
+            return nowhere;
+        }
+        var all = cells.items[0];
+        for (cells.items[1..]) |cell| {
+            const right, const bottom = .{ @max(all.x + all.width, cell.x + cell.width), @max(all.y + all.height, cell.y + cell.height) };
+            all.x, all.y = .{ @min(all.x, cell.x), @min(all.y, cell.y) };
+            all.width, all.height = .{ right - all.x, bottom - all.y };
         }
         try self.to.beginPath();
         for (cells.items) |cell| {
@@ -1120,7 +1128,7 @@ pub const Painter = struct {
             try self.to.close();
         }
         try self.to.add(.clip_path, .{ .path = try self.to.endPath() });
-        return true;
+        return all;
     }
 
     /// `pieces` of table `index` but for its captions: its border and its background are around its rows (CSS Tables 3 2).
@@ -1233,7 +1241,7 @@ pub const Painter = struct {
         return self.alongPage(space);
     }
 
-    const Piece = struct { whole: Rect, begins: bool = true, ends: bool = true, on_lines: bool = false, gap: Rect = .{}, in_pieces: bool = false };
+    const Piece = struct { whole: Rect, begins: bool = true, ends: bool = true, on_lines: bool = false, gap: Rect = .{}, in_pieces: bool = false, cells: Rect = .{} };
 
     /// How many commands the source left open.
     fn ask(self: *Painter, index: Index, part: platform.BoxToPaint.Part, place: Rect, piece: Piece) Error!u32 {
@@ -1250,6 +1258,7 @@ pub const Painter = struct {
             .ends = piece.ends,
             .on_lines = piece.on_lines,
             .gap = piece.gap,
+            .cells = piece.cells,
             .in_pieces = piece.in_pieces,
             .has_edges = part == .box and self.hasEdges(index),
             .viewport = self.window(index),

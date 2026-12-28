@@ -373,6 +373,7 @@ pub const Asked = struct {
         box.is_cut = if (what.on_lines) .{ false, !what.ends, false, !what.begins } else .{ !what.begins, false, !what.ends, false };
         box.window = rectOf(what.viewport);
         if (what.scrolled.width > 0) box.scrolled = rectOf(what.scrolled);
+        if (what.cells.width > 0) box.cells = rectOf(what.cells);
         return .{ .style = style, .box = box, .to = self.to, .scratch = self.scratch, .gap = rectOf(what.gap), .has_edges = what.has_edges, .zoom = number(self.zoom), .pictures = .{ .context = @constCast(self), .find = findPicture, .draw = drawPicture, .choose = chooseImage }, .filters = .{ .context = self, .find = findFilter }, .masks = .{ .context = self, .find = findMask, .draw = drawMask } };
     }
 
@@ -453,7 +454,7 @@ pub fn paint(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
     if (asked.zoom == 1 or asked.what.part == .has_outline or asked.what.part == .look or asked.what.part == .link) return paintBox(asked, style);
     const by = 1 / asked.zoom;
     var what = asked.what.*;
-    for ([_]*platform.Rect{ &what.box, &what.whole, &what.viewport, &what.scrolled, &what.gap }) |rect| rect.* = .{ .x = rect.x * by, .y = rect.y * by, .width = rect.width * by, .height = rect.height * by };
+    for ([_]*platform.Rect{ &what.box, &what.whole, &what.viewport, &what.scrolled, &what.gap, &what.cells }) |rect| rect.* = .{ .x = rect.x * by, .y = rect.y * by, .width = rect.width * by, .height = rect.height * by };
     for (&what.border, &what.padding, &what.margin) |*border, *padding, *margin| {
         border.* *= by;
         padding.* *= by;

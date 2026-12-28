@@ -22,7 +22,7 @@ const layers = css.image_layers;
 
 /// Under the border, but for what is seen through the letters alone (`throughLetters`).
 pub fn box(asked: *const Asked, own: *const Shapes) Error!void {
-    return paint(asked, own, null);
+    return paint(asked, own, asked.box.cells);
 }
 
 /// Whether a layer is seen through the letters of the box alone (Backgrounds 4 2.8, `background-clip: text`).
