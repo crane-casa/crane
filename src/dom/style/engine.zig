@@ -5679,20 +5679,29 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // child reads (`sameForChildren`), not only when it is the same:
             // Blink's kNonInherited difference leaves the children alone. Other
             // custom properties are taken down to the styles that do not read
-            // them, and the ones that do are marked (`carryCustoms`).
+            // them, and the ones that do are marked (`carryCustoms`). And where a
+            // child does read another value, the children alone are marked
+            // (`childrenHear`), each of which is asked the same then.
             var child_explicit_inheritance = false;
+            var children_heard = false;
             if (keep_eligible) if (state.cached) |*old| {
-                if (old.base == null and resolved.base == null and old.rendered == resolved.rendered and
-                    !resolved.transitions_changed and component == old.animations and sameForChildren(old.style, resolved.style, old.child_explicit_inheritance) and
-                    (sameCustoms(old.style, resolved.style) or carryCustoms(&res, e, entry.node, old, resolved.style, has_root and i == lineage.items.len - 1)))
-                {
-                    serial = old.serial;
-                    child_explicit_inheritance = old.child_explicit_inheritance;
-                    // Its own values moved (a style change event): the base
-                    // serial advances, as it does at every change - only the
-                    // serial its children compare stays. The same style
-                    // keeps both.
-                    if (old.style == resolved.style or old.style.nonInheritedEqual(resolved.style)) base_serial = old.base_serial;
+                if (old.base == null and resolved.base == null and old.rendered == resolved.rendered and !resolved.transitions_changed and component == old.animations) {
+                    const is_root = has_root and i == lineage.items.len - 1;
+                    if (sameForChildren(old.style, resolved.style, old.child_explicit_inheritance)) {
+                        if (sameCustoms(old.style, resolved.style) or carryCustoms(&res, e, entry.node, old, resolved.style, is_root)) {
+                            serial = old.serial;
+                            child_explicit_inheritance = old.child_explicit_inheritance;
+                            // Its own values moved (a style change event): the base
+                            // serial advances, as it does at every change - only the
+                            // serial its children compare stays. The same style
+                            // keeps both.
+                            if (old.style == resolved.style or old.style.nonInheritedEqual(resolved.style)) base_serial = old.base_serial;
+                        }
+                    } else if (childrenHear(&res, e, entry.node, old.style, resolved.style, is_root)) {
+                        serial = old.serial;
+                        child_explicit_inheritance = old.child_explicit_inheritance;
+                        children_heard = true;
+                    }
                 }
             };
             // GitHub #547: a laid-out document's layout reads the children's
@@ -5702,7 +5711,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // the rules alone, and nobody else comes to it - but in an update,
             // which tells of each (`told_alone`, GitHub #1086).
             const laid_out = @import("../refcount.zig").layoutWatched(res.document);
-            const reaches_layout = laid_out and serial != serial_before;
+            const reaches_layout = laid_out and (serial != serial_before or children_heard);
             const told_alone = res.in_walk and i == 0 and pseudo == null;
             // GitHub #637: whether a value the layout reads moved, decided
             // here, where the old and the new style are both at hand - Blink's
@@ -6254,6 +6263,29 @@ fn sameForChildren(a: *const ComputedStyle, b: *const ComputedStyle, explicit: b
     if (!a.get(.justify_items).eql(b.get(.justify_items))) return false;
     if (isQueryContainer(a) or isQueryContainer(b)) return false;
     return true;
+}
+
+/// `element`'s style comes out as `style`, of which a child may read another value than
+/// of `old`, and all that is below it matches as it did (GitHub #1929): its children in
+/// the flat tree are resolved again, and what is below one of them only where that one
+/// comes out as another for its own children. The padding of a body, of which one child
+/// says `inherit`, had the whole page resolved again. (So Blink's StyleRecalcChange goes
+/// from an element to its children, and on from there by what each of them comes to.)
+/// False where something further below reads its values itself.
+fn childrenHear(res: *Resolution, element: *runtime.Instance, node: *NodeBase, old: *const ComputedStyle, style: *ComputedStyle, is_root: bool) bool {
+    // Lengths in `rem` and the page's color scheme are made of the root element's.
+    if (is_root and !(old.inheritedEqual(style) and old.flags == style.flags)) return false;
+    // An @container query asks the nearest container that has a name, or a kind; and
+    // one for a style asks any element, whose values its own lengths are made of.
+    if (isQueryContainer(old) or isQueryContainer(style)) return false;
+    const features = (res.engine.invalidationFeatures() catch null) orelse return false;
+    if (features.asks_styles) return false;
+    // A highlight's style inherits from those of all the elements above.
+    if (res.engine.rare) |rare| if (rare.highlights_read) return false;
+    // Its options inherit from its picker.
+    if (selectKind(element) == .drop_down) return false;
+    if (!sameCustoms(old, style)) return false;
+    return invalidation.markChildren(node, instance_bridge.getNodeBase(res.document) orelse return false);
 }
 
 /// Whether `new`, an element's style resolved again, has the inherited custom
