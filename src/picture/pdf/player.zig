@@ -40,13 +40,20 @@ pub const Player = struct {
     is_unseen: bool = false,
     /// How deep frames are in one another.
     depth: u32 = 0,
+    /// What the filters around this make of each colour, the one that comes last first (`sheets.openFilters`).
+    tints: std.ArrayList(Tint) = .empty,
 
     pub const Now = struct {
         /// From the list to the paper.
         matrix: Matrix,
         /// Nothing outside of this is seen.
         clip: Box,
+        /// So many of `tints` are of what is around this.
+        tints: u32 = 0,
     };
+
+    /// `dl.Filter.numbers` of a `color_matrix`.
+    pub const Tint = [20]f32;
 
     const Level = struct {
         before: Now,
@@ -63,6 +70,7 @@ pub const Player = struct {
             else => {},
         };
         self.levels.deinit(self.doc.allocator);
+        self.tints.deinit(self.doc.allocator);
         self.path.deinit();
         self.* = undefined;
     }
@@ -191,8 +199,32 @@ pub const Player = struct {
         self.levels.appendAssumeCapacity(.{ .before = before, .opened = if (opens) .clip else .nothing });
     }
 
-    pub fn rgbOf(color: dl.Color) contents.Rgb {
-        return .{ std.math.clamp(color.red, 0, 1), std.math.clamp(color.green, 0, 1), std.math.clamp(color.blue, 0, 1) };
+    /// `color` as it is seen here.
+    pub fn rgbOf(self: *const Player, color: dl.Color) contents.Rgb {
+        var out: [3]f64 = .{ std.math.clamp(color.red, 0, 1), std.math.clamp(color.green, 0, 1), std.math.clamp(color.blue, 0, 1) };
+        self.tintIt(&out);
+        return .{ @floatCast(out[0]), @floatCast(out[1]), @floatCast(out[2]) };
+    }
+
+    /// The same of one that is in the range of colours already.
+    pub fn tintIt(self: *const Player, color: *[3]f64) void {
+        var i = self.now.tints;
+        while (i > 0) {
+            i -= 1;
+            color.* = tinted(&self.tints.items[i], color.*);
+        }
+    }
+
+    pub fn tinted(by: *const Tint, color: [3]f64) [3]f64 {
+        var out: [3]f64 = undefined;
+        for (&out, 0..) |*to, row| to.* = std.math.clamp(by[5 * row] * color[0] + by[5 * row + 1] * color[1] + by[5 * row + 2] * color[2] + by[5 * row + 4], 0, 1);
+        return out;
+    }
+
+    /// This one draws something of `outer`, which is seen as what is there.
+    pub fn takeTints(self: *Player, outer: *const Player) Allocator.Error!void {
+        try self.tints.appendSlice(self.doc.allocator, outer.tints.items[0..outer.now.tints]);
+        self.now.tints = outer.now.tints;
     }
 
     /// Fills the path that was made, which is within `is`.
@@ -201,7 +233,7 @@ pub const Player = struct {
         const content = self.content;
         if (paint.kind == .color) {
             try self.doc.setState(content, paint.color.alpha, .Normal, null);
-            try content.fillColor(rgbOf(paint.color));
+            try content.fillColor(self.rgbOf(paint.color));
             try content.text.add(self.path.bytes.items);
             try content.text.add(if (rule == .evenodd) "f*\n" else "f\n");
             return;
@@ -217,7 +249,7 @@ pub const Player = struct {
         switch (paint.kind) {
             .color => {
                 try self.doc.setState(self.content, paint.color.alpha, .Normal, mask);
-                try self.content.fillColor(rgbOf(paint.color));
+                try self.content.fillColor(self.rgbOf(paint.color));
                 try is.write(&self.content.text);
                 try self.content.text.add("f\n");
             },
@@ -283,7 +315,7 @@ pub const Player = struct {
         try content.save();
         if (paint.kind == .color) {
             try self.doc.setState(content, paint.color.alpha, .Normal, null);
-            try content.strokeColor(rgbOf(paint.color));
+            try content.strokeColor(self.rgbOf(paint.color));
             if (font) |ref| try content.use(.font, ref);
             try content.text.add(drawing);
         } else {
@@ -313,6 +345,7 @@ pub const Player = struct {
             const put: Matrix = .{ .a = is.width() / own.width(), .d = is.height() / own.height(), .e = is.left - own.left * is.width() / own.width(), .f = is.top - own.top * is.height() / own.height() };
             to = put.multiply(to);
         }
+        if (self.now.tints != 0 and try sheets.picture(self, image, is)) return;
         try self.doc.pictures.draw(self, image, to);
     }
 
@@ -333,6 +366,7 @@ pub const Player = struct {
             inner.places = self.places;
             inner.is_unseen = self.is_unseen;
             inner.depth = self.depth + 1;
+            try inner.takeTints(self);
             try inner.play(framed.list.main);
             return self.content.unclip();
         }

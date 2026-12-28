@@ -419,6 +419,69 @@ test "what is made a picture and stands on each page is in the document once" {
     try testing.expectEqual(4, read.countOf("/Subtype/Image"));
 }
 
+/// The document of `b`'s list on one page. OWNED.
+fn onePage(b: *dl.Builder, width: f32, height: f32) ![]u8 {
+    var owned = try b.finish(.{ .x = width, .y = height });
+    defer owned.deinit();
+    return written(testing.allocator, &.{owned.list}, .{ .draw = draw });
+}
+
+test "a filter of colours alone, and the shadow of one, leave what they are of as it is, in other colours" {
+    const allocator = testing.allocator;
+    var b: dl.Builder = .init(allocator);
+    defer b.deinit();
+    const font = try b.font(.{ .data = glyphs.sample }, &.{});
+    const grey: [20]f32 = .{ 0.2126, 0.7152, 0.0722, 0, 0, 0.2126, 0.7152, 0.0722, 0, 0, 0.2126, 0.7152, 0.0722, 0, 0, 0, 0, 0, 1, 0 };
+    const other: [20]f32 = .{ -1, 0, 0, 0, 1, 0, -1, 0, 0, 1, 0, 0, -1, 0, 1, 0, 0, 0, 0.5, 0 };
+    const cast: [20]f32 = [8]f32{ 5, 5, 2, 0, 1, 0, 0, 1 } ++ @as([12]f32, @splat(0));
+    // Green, seen grey and then the other way round, half as much of it.
+    try b.add(.layer, .{ .bounds = .of(0, 0, 100, 40), .filters = try b.filtersOf(&.{ .{ .kind = .color_matrix, .numbers = grey }, .{ .kind = .color_matrix, .numbers = other } }) });
+    try b.add(.fill_rect, .{ .rect = .of(0, 0, 100, 40), .paint = .of(.hex(0x00ff00)) });
+    try b.pop();
+    // Its shadow is the one picture that there is.
+    try b.add(.layer, .{ .bounds = .of(0, 50, 100, 40), .filters = try b.filtersOf(&.{ .{ .kind = .color_matrix, .numbers = grey }, .{ .kind = .drop_shadow, .numbers = cast } }) });
+    try run(&b, font, "abc", 10, 80, &.{ 0, 1, 2 });
+    try b.pop();
+    const bytes = try onePage(&b, 100, 100);
+    defer allocator.free(bytes);
+    var read: Read = try .of(allocator, bytes);
+    defer read.deinit();
+    const page = for (read.objects) |*object| {
+        if (object.has("/Type/Page/")) break object;
+    } else unreachable;
+    const text = read.objects[try std.fmt.parseInt(usize, Read.numberAfter(page.body, "/Contents "), 10) - 1].stream.?;
+    // (The first is a sheet, for it is seen through; 1 less 0.7152.)
+    var found = false;
+    for (read.objects) |*object| if (object.has("/Subtype/Form")) {
+        found = found or std.mem.find(u8, object.stream.?, ".285 g\n") != null;
+    };
+    try testing.expect(found);
+    try testing.expectEqual(1, std.mem.count(u8, text, "TJ"));
+    try testing.expectEqual(0, std.mem.count(u8, text, "3 Tr"));
+    try testing.expectEqual(2, read.countOf("/Subtype/Image"));
+}
+
+test "a filter that mixes colours in another way than a sheet does is a picture" {
+    const allocator = testing.allocator;
+    const half: [20]f32 = .{ 0.5, 0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0, 1, 0 };
+    var by_colour = half;
+    by_colour[15] = 1;
+    for ([_][20]f32{ half, by_colour }, [_]dl.Mode{ .multiply, .normal }) |numbers, mode| {
+        var b: dl.Builder = .init(allocator);
+        defer b.deinit();
+        try b.add(.layer, .{ .bounds = .of(0, 0, 50, 50), .filters = try b.filtersOf(&.{.{ .kind = .color_matrix, .numbers = numbers }}) });
+        try b.add(.layer, .{ .bounds = .of(0, 0, 50, 50), .mode = mode });
+        try b.add(.fill_rect, .{ .rect = .of(0, 0, 50, 50), .paint = .of(.hex(0x336699)) });
+        try b.pop();
+        try b.pop();
+        const bytes = try onePage(&b, 50, 50);
+        defer allocator.free(bytes);
+        var read: Read = try .of(allocator, bytes);
+        defer read.deinit();
+        try testing.expect(read.countOf("/Subtype/Image") > 0);
+    }
+}
+
 test "colours that all change at one place are on both sides of it" {
     const allocator = testing.allocator;
     var b: dl.Builder = .init(allocator);
