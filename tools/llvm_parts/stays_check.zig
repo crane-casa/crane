@@ -34,6 +34,7 @@ const main_text =
     \\pub fn main() void {
     \\    const word = other.words[other.count() % other.words.len];
     \\    std.debug.print("{s} {d} {d}\n", .{ word, other.twice(u32, 21), other.least(&.{ 3, 1, 2 }) catch 0 });
+    \\    std.debug.print("{s}\n", .{other.told(other.count())});
     \\}
     \\
 ;
@@ -53,6 +54,22 @@ const other_text =
     \\    for (of) |x| found = @min(found orelse x, x);
     \\    return found orelse error.Empty;
     \\}
+    \\const Pair = struct { a: u16, b: u32 = 3 };
+    \\var pair: Pair = .{ .a = 4 };
+    \\const Kind = enum(u8) { low, even, high };
+    \\fn kindOf(n: usize) Kind {
+    \\    return switch (n) {
+    \\        0, 1, 2 => .low,
+    \\        4, 6, 8, 10 => .even,
+    \\        else => .high,
+    \\    };
+    \\}
+    \\var text: [64]u8 = undefined;
+    \\pub noinline fn told(n: usize) []const u8 {
+    \\    pair.b += @intCast(n);
+    \\    return std.fmt.bufPrint(&text, "{t} {d} {d} {d:.1}", .{ kindOf(n), pair.a + pair.b, @src().line, scale }) catch "";
+    \\}
+    \\const scale: f64 = 1.5;
     \\
 ;
 
@@ -64,13 +81,22 @@ fn changed(comptime text: []const u8, comptime from: []const u8, comptime to: []
 
 const edits = [_]Edit{
     .{ .said = "as it is", .changed = parts },
-    .{ .said = "a comment", .other = "// A line more.\n" ++ other_text, .changed = 0 },
+    .{ .said = "a comment at the end", .other = other_text ++ "// A line more.\n", .changed = 0 },
     .{ .said = "another number in one function", .other = changed(other_text, "usize = 5", "usize = 7"), .changed = 1 },
     .{ .said = "a function that does not compile", .other = changed(other_text, "usize = 5", "usize = \"\""), .changed = 0, .wrong = true },
     .{ .said = "mended, and a function more that main calls", .main = changed(main_text, "    const word", "    other.shout();\n    const word"), .other = other_text ++ "pub noinline fn shout() void {\n    std.debug.print(\"loud\\n\", .{});\n}\n", .changed = parts / 2 },
     .{ .said = "a generic function for another type too", .main = changed(main_text, "other.twice(u32, 21)", "other.twice(u32, 21) + other.twice(u8, 4)"), .changed = parts / 2 },
     .{ .said = "a word more in a table", .other = changed(other_text, "\"two\"", "\"two\", \"three\""), .changed = parts / 2 },
     .{ .said = "as it was", .changed = parts / 2 },
+    .{ .said = "a function that says its line, one line further down", .other = "\n" ++ other_text, .changed = parts / 2 },
+    .{ .said = "another first value of a variable", .other = changed(other_text, ".{ .a = 4 }", ".{ .a = 5 }"), .changed = parts / 2 },
+    .{ .said = "a member more in a structure", .other = changed(other_text, "b: u32 = 3 }", "b: u32 = 3, c: u64 = 1 }"), .changed = parts / 2 },
+    .{ .said = "another number behind the point", .other = changed(other_text, "f64 = 1.5", "f64 = 2.5"), .changed = parts / 2 },
+    .{ .said = "a function that may be copied into its callers", .other = changed(other_text, "pub noinline fn count", "pub fn count"), .changed = parts / 2 },
+    .{ .said = "one that is called as C calls", .other = changed(other_text, "fn kindOf(n: usize) Kind {", "fn kindOf(n: usize) callconv(.c) Kind {"), .changed = parts / 2 },
+    .{ .said = "another way through a switch", .other = changed(other_text, "0, 1, 2 => .low", "0, 1, 2, 5 => .low"), .changed = parts / 2 },
+    .{ .said = "another name of an enumeration's", .other = changed(changed(other_text, "even, high", "even, tall"), "else => .high", "else => .tall"), .changed = parts / 2 },
+    .{ .said = "and all as it was", .changed = parts / 2 },
 };
 
 /// `argv`: the compiler, the directory of its library and its global cache. `work`: a directory for
@@ -98,7 +124,7 @@ pub fn run(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: [
         if (edit.wrong) continue;
         var others: usize = 0;
         for (stayed.?.sums, fresh.?.sums, &before, 0..) |a, b, *last, part| {
-            if (!std.mem.eql(u8, a, b)) return try std.fmt.allocPrint(arena, "after \"{s}\" part {d} of the compiler that stays is not that of one from nothing", .{ edit.said, part });
+            if (!std.mem.eql(u8, a, b)) return try std.fmt.allocPrint(arena, "after \"{s}\" part {d} of the compiler that stays is not that of one from nothing: {s}/{{stayed,fresh}}-{d}/part{d}.bc", .{ edit.said, part, work, number, part });
             if (!std.mem.eql(u8, a, last.*)) others += 1;
             last.* = a;
         }
@@ -106,6 +132,7 @@ pub fn run(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: [
         // A part that says what it said before is neither made nor compared again (known.zig).
         if (stayed.?.made != others) return try std.fmt.allocPrint(arena, "after \"{s}\" {d} parts were made again, and {d} are others", .{ edit.said, stayed.?.made, others });
         std.debug.print("llvm_parts: {s}: {d} of {d} parts for LLVM\n", .{ edit.said, others, parts });
+        for ([_][]const u8{ "stayed", "fresh" }) |who| try Io.Dir.cwd().deleteTree(io, try std.fmt.allocPrint(arena, "{s}/{s}-{d}", .{ work, who, number }));
     }
     return null;
 }
@@ -121,10 +148,10 @@ fn write(arena: Allocator, io: Io, work: []const u8, name: []const u8, text: []c
 /// The parts' sums, and how many of them were written now.
 const Made = struct { sums: [parts][]const u8, made: usize };
 
-/// Null when the program did not compile. Says why, unless it is `wrong`.
+/// Null when the program did not compile. Says why, unless it is `wrong`. The parts are in the
+/// directory `name`.
 fn ask(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: []const []const u8, name: []const u8, stay_in: ?[]const u8, wrong: bool) !?Made {
     const out = try std.fs.path.join(arena, &.{ work, name });
-    defer Io.Dir.cwd().deleteTree(io, out) catch {};
     try Io.Dir.cwd().createDirPath(io, out);
     var command: std.ArrayList([]const u8) = .empty;
     try command.appendSlice(arena, &.{ tool, "--least=1" });

@@ -1412,7 +1412,7 @@ fn patchPrograms(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build
         }
         stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
     }
-    for (launch.test_exes.items, launch.test_runs.items) |program, run| if (patched.contains(program)) run.addArg("--patched");
+    for (launch.test_exes.items, launch.test_runs.items) |program, run| if (patched.get(program)) |own| run.addPrefixedFileArg("--patched=", own[0].sum);
 }
 
 /// Has LLVM make every Debug program and library that has no debug information. The

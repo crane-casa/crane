@@ -174,10 +174,12 @@ const Args = struct {
     /// build.zig's -Dstrip-tests): a failure says that its trace has no line
     /// numbers, and how to get them (`stripped_note`).
     stripped: bool = false,
-    /// A compiler that stays has put changes into the executable (`--patched`,
-    /// build.zig's -Dstay): a failure says that the lines of its trace may be
-    /// others (`patched_note`).
-    patched: bool = false,
+    /// A compiler that stays has put changes into the executable
+    /// (`--patched=FILE`, build.zig's -Dstay): a failure says that the lines of
+    /// its trace may be others (`patched_note`). The file has other bytes when
+    /// the executable has, and is read for the digest seed in its place: such an
+    /// executable has some hundred megabytes, and one follows each edit.
+    patched: ?[]const u8 = null,
 
     fn parse(arena: std.mem.Allocator, args: []const []const u8) !Args {
         var a: Args = .{};
@@ -252,8 +254,8 @@ const Args = struct {
                 a.report_only = true;
             } else if (std.mem.eql(u8, arg, "--stripped")) {
                 a.stripped = true;
-            } else if (std.mem.eql(u8, arg, "--patched")) {
-                a.patched = true;
+            } else if (value(arg, "--patched=")) |v| {
+                a.patched = v;
             } else if (value(arg, "--verify=")) |v| {
                 try verify.append(arena, v);
             } else if (value(arg, "--verify-batched=")) |v| {
@@ -428,8 +430,9 @@ const usage =
     \\                    never with another group's: each suite of one executable keeps its batching
     \\                    (repeatable; the longest prefix wins; the rest take --batch)
     \\  --stripped        the executable has no debug information (build.zig's -Dstrip-tests): a failure says so
-    \\  --patched         a compiler that stays has put changes into it (build.zig's -Dstay): a failure says that
-    \\                    the line numbers of its trace may be others
+    \\  --patched=FILE    a compiler that stays has put changes into it (build.zig's -Dstay): a failure says that
+    \\                    the line numbers of its trace may be others. FILE is another one with each change:
+    \\                    the digest seed is of it
     \\  --plain=PREFIX    with --many-browsers: the tests whose names start with PREFIX run without the
     \\                    busy Browser (a suite that links no V8 as an executable of its own; repeatable)
     \\
@@ -493,8 +496,8 @@ test "args: --patched, an executable that a compiler that stays has changed (Git
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    try std.testing.expect((try Args.parse(arena, &.{ "x", "--patched" })).patched);
-    try std.testing.expect(!(try Args.parse(arena, &.{"x"})).patched);
+    try std.testing.expectEqualStrings("which.sum", (try Args.parse(arena, &.{ "x", "--patched=which.sum" })).patched.?);
+    try std.testing.expectEqual(null, (try Args.parse(arena, &.{"x"})).patched);
     try std.testing.expect(std.mem.indexOf(u8, patched_note, "-Dstay") != null);
 }
 
@@ -756,7 +759,7 @@ pub fn main(init: std.process.Init) !void {
     const name = args.name orelse std.fs.path.basename(exe);
     const seed: u64 = switch (args.seedSpec()) {
         .value => |v| v,
-        .digest => seedFromFile(io, exe) catch |err|
+        .digest => seedFromFile(io, args.patched orelse exe) catch |err|
             launcherFailure(out, "could not read {s} for its seed: {f}", .{ name, exe, child_mod.FmtError{ .err = err } }),
         .random => seed: {
             var bytes: [8]u8 = undefined;
@@ -1038,7 +1041,7 @@ pub fn main(init: std.process.Init) !void {
             "test_launcher: {s}{s}: {s}seed 0x{x}, batch {d}: PASS {d} SKIP {d} FAIL {d} ORDER-DEPENDENT {d} FLAKY {d} NOT-RUN {d} LAUNCHER-ERROR {d}; wall {d:.1} s, child CPU {d:.1} s, {d} processes, peak child RSS {d} MB\n",
             .{ name, variants, note.written(), seed, args.batch, c.pass, c.skip, c.fail, c.order_dependent, c.flaky, c.not_run, c.launcher_error, fmtSeconds(wall_ns), cpu_s, run.processes.load(.monotonic), rss_mb },
         );
-        if (c.bad() != 0) try out.print("  replay: {s}\n{s}", .{ replay, if (args.stripped) stripped_note else if (args.patched) patched_note else "" });
+        if (c.bad() != 0) try out.print("  replay: {s}\n{s}", .{ replay, if (args.stripped) stripped_note else if (args.patched != null) patched_note else "" });
         if (exit_failures != 0) try out.print("  {d} test processes exited non-zero after exit\n", .{exit_failures});
         if (stray_pipes != 0) try out.print("  closed {d} pipe ends inherited from a racing spawn of the build runner (spawn.zig)\n", .{stray_pipes});
     } else try out.print(
