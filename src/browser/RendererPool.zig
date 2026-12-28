@@ -146,8 +146,8 @@ test "processCap: a quarter of the memory, half of the processes that there may 
     try std.testing.expectEqual(chrome_min, processCap(.{ .memory = 0, .processes = plenty }));
     try std.testing.expectEqual(chrome_min, processCap(.{ .memory = 400 * each, .processes = 0 }));
     try std.testing.expectEqual(max_processes, processCap(.{ .memory = 1 << 50, .processes = plenty }));
-    // A container of 512 MB, and Chrome's own figure for it is 3.
-    try std.testing.expect(processCap(.{ .memory = 512 << 20, .processes = 1024 }) >= 21);
+    // A container of 512 MB (macOS has none, and its pages' processes take more), and Chrome's own figure for it is 3.
+    try std.testing.expect(processCap(.{ .memory = 512 << 20, .processes = 1024 }) >= if (page_process_bytes > 3 << 20) 14 else 42);
 }
 
 test "limitOf: this machine's defaultCap when none is given, else the value kept between 1 and Chrome's maximum" {
