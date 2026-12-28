@@ -197,6 +197,9 @@ pub const NetworkContext = struct {
     /// A transfer has ended since the memory that the network used was last
     /// given back. Under `mutex`.
     memory_due: bool = false,
+    /// Who gives back what is free in the heap of whose this context is, at
+    /// each look (`tidy`): `givesBackBy`. Under `mutex`.
+    heap: ?MemoryReleaser = null,
     /// Whether a Profile's Browsers share this context (`shareIn`), and so
     /// configure it with `configureShared`.
     shared: bool = false,
@@ -968,9 +971,11 @@ pub const NetworkContext = struct {
             self.letGoOf(pool);
         }
         var doomed: ?*Pool = null;
+        var heap: ?MemoryReleaser = null;
         const at_rest = at_rest: {
             std.Io.Threaded.mutexLockUncancelable(&self.mutex);
             defer std.Io.Threaded.mutexUnlock(&self.mutex);
+            heap = self.heap;
             self.capIdlePools(&doomed);
             self.sweepPools(now_ns, &doomed);
             var due: u64 = Tidier.never;
@@ -986,7 +991,28 @@ pub const NetworkContext = struct {
             break :at_rest true;
         };
         destroyPools(self.allocator, doomed);
+        if (heap) |its| if (!its.release(its.context)) self.lookAgain(now_ns, false);
         if (at_rest) self.giveBack(now_ns);
+    }
+
+    /// `releaser` gives back what is free in the heap of whose this context is, on
+    /// the network's thread, some seconds after a transfer (`Keeping.look_ns`) and
+    /// for as long as it says that there is more. For a Profile whose pages are in
+    /// processes of their own: where a Browser has it, that one's loop does this as
+    /// it falls idle.
+    pub fn givesBackBy(self: *NetworkContext, releaser: MemoryReleaser) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        self.heap = releaser;
+    }
+
+    /// The network thread looks once more, at its pace; `memory`: for what the
+    /// network used, too (`giveBack`).
+    fn lookAgain(self: *NetworkContext, now_ns: u64, memory: bool) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        if (memory) self.memory_due = true;
+        self.tidyBy(now_ns +| self.keeping.look_ns);
     }
 
     /// The last connection has gone and nothing runs: what they held goes from
@@ -994,11 +1020,7 @@ pub const NetworkContext = struct {
     /// moment ago, at the next look.
     fn giveBack(self: *NetworkContext, now_ns: u64) void {
         const memory = self.memory orelse return;
-        if (memory.release(memory.context)) return;
-        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
-        defer std.Io.Threaded.mutexUnlock(&self.mutex);
-        self.memory_due = true;
-        self.tidyBy(now_ns +| self.keeping.look_ns);
+        if (!memory.release(memory.context)) self.lookAgain(now_ns, true);
     }
 
     /// The pool that `before` puts first, held as a transfer holds one: its
