@@ -14,6 +14,7 @@
 //!
 //! Spec: https://drafts.csswg.org/web-animations-1/#update-animations-and-send-events
 const std = @import("std");
+const builtin = @import("builtin");
 const sorting = @import("sorting");
 const runtime = @import("runtime");
 const engine = @import("engine");
@@ -199,6 +200,8 @@ pub const Registry = struct {
     serial_epoch_end: u64 = @import("effect_stack.zig").serial_epoch_span,
     /// The effects per target for `values_revision` (effect_stack.zig).
     targets: @import("effect_stack.zig").TargetIndex = .{},
+    /// Debug builds: the properties that style change events looked at (css_transitions.Run.property). A test reads it.
+    properties_asked: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
     /// commitStyles' partial effect stack, armed for one style read
     /// (effect_stack.Commit; root.commitStyles). Borrowed.
     commit: ?*@import("effect_stack.zig").Commit = null,
