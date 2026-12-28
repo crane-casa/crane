@@ -3851,10 +3851,13 @@ pub const Builder = struct {
         if (run.legend) {
             var legend = anonymousStyle(style);
             legend.line_if_empty = true;
+            legend.writing_mode = .horizontal_tb;
             const legend_style = try self.tree.styles.intern(self.allocator, &legend);
             _ = try self.append(run.parent, .{ .node = .none, .node_kind = .none, .kind = .block, .style = legend_style });
         }
         var contents = anonymousStyle(style);
+        // (Of an element with no box, whose lines may run otherwise than those here: nothing turns in its two boxes, as nothing does in a table's.)
+        contents.writing_mode = .horizontal_tb;
         if (!style.details_open) {
             contents.content_visibility_hidden = true;
             contents.size_containment = .size;
