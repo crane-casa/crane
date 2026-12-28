@@ -1,8 +1,7 @@
 //! Page.printToPDF (GitHub #717): the page on paper as a PDF file. PrintHandler of Chrome 160, whose words and limits these are, each asked of it; Firefox 162 and Safari 27.3 have no such protocol, and
 //! print with their own defaults (WebDriver's Print Page, 17.3).
 //!
-//! What the page loads only where it comes near the window is loaded first, as Chrome does, and the answer waits for that. A document has no tags yet, whatever `generateTaggedPDF` says, and no
-//! headers and footers: a client that asks for these is told so.
+//! What the page loads only where it comes near the window is loaded first, as Chrome does, and the answer waits for that. A document has no tags yet, whatever `generateTaggedPDF` says.
 
 const std = @import("std");
 const invariant = @import("invariant");
@@ -22,8 +21,9 @@ pub const Waiting = std.ArrayListUnmanaged(*Wait);
 const Wait = struct {
     session: *PageSession,
     reply: Reply(P.printToPDF),
-    /// Its ranges are its own.
+    /// Its ranges and its templates are its own.
     request: page_print.Request,
+    arena: std.heap.ArenaAllocator,
     as_stream: bool,
     timer: runtime.TimerId = 0,
     /// How often it looked, and how often in a row the page was at rest.
@@ -32,7 +32,7 @@ const Wait = struct {
 
     fn end(self: *Wait) void {
         const allocator = self.session.allocator;
-        allocator.free(self.request.ranges);
+        self.arena.deinit();
         allocator.destroy(self);
     }
 };
@@ -61,9 +61,13 @@ pub fn printToPDF(session: *PageSession, params: P.printToPDF.Params, reply: Rep
         const prints = &session.states.Page.prints;
         try prints.ensureUnusedCapacity(allocator, 1);
         const wait = try allocator.create(Wait);
-        errdefer allocator.destroy(wait);
-        wait.* = .{ .session = session, .reply = reply, .request = request, .as_stream = as_stream };
-        wait.request.ranges = try allocator.dupe(Range, request.ranges);
+        wait.* = .{ .session = session, .reply = reply, .request = request, .as_stream = as_stream, .arena = .init(allocator) };
+        errdefer wait.end();
+        const arena = wait.arena.allocator();
+        wait.request.ranges = try arena.dupe(Range, request.ranges);
+        if (wait.request.margins_have) |*templates| inline for (.{ &templates.header, &templates.footer }) |template| if (template.*) |text| {
+            template.* = try arena.dupe(u8, text);
+        };
         if (!arm(wait)) {
             wait.end();
             break :wait;
@@ -139,7 +143,7 @@ fn read(session: *PageSession, params: P.printToPDF.Params) !page_print.Request 
         request.margins[i] = own;
     };
     if (params.landscape orelse false) std.mem.swap(f64, &request.width, &request.height);
-    if (params.displayHeaderFooter orelse false) return session.fail("Headers and footers are not supported yet");
+    if (params.displayHeaderFooter orelse false) request.margins_have = .{ .header = params.headerTemplate, .footer = params.footerTemplate, .has_backgrounds = request.has_backgrounds };
     // (PDF's own limit, at 72 units to the inch: ISO 32000-2, Annex C.)
     const most = 200;
     if (request.width > most or request.height > most) return session.fail("Printing failed");

@@ -19,6 +19,8 @@ pub const Marks = struct {
     keep: Allocator,
     /// Whether the backgrounds are printed that a page does not insist on (`print-color-adjust`).
     has_backgrounds: bool,
+    /// Whether this is of the page, whose places links lead to, and not of what is printed in the margins of a sheet (html.print_margins).
+    is_page: bool = true,
     headings: std.ArrayList(Heading) = .empty,
     /// The address of the page without what is behind `#`; null until a link asks.
     address: ?[]const u8 = null,
@@ -27,11 +29,12 @@ pub const Marks = struct {
 
     /// Piece `what` of the box of `element`, in the page itself or (`depth` more than 0) in a frame of it.
     pub fn of(self: *Marks, scratch: Allocator, element: *Instance, what: *const platform.BoxToPaint, to: *dl.Builder, depth: u32) (Allocator.Error || error{TooLarge})!void {
+        const is_page = depth == 0 and self.is_page;
         const data = element_data.of(element) orelse return;
         const attribute = accessibility.attribute;
         const at: dl.Point = .{ .x = number(what.box.x), .y = number(what.box.y) };
         const box: dl.Rect = .of(at.x, at.y, number(what.box.width), number(what.box.height));
-        if (what.begins and depth == 0) {
+        if (what.begins and is_page) {
             if (attribute(element, "id")) |id| if (id.len != 0) try to.place(id, at);
             if (data.name.is(.html, "a")) if (attribute(element, "name")) |name| if (name.len != 0) try to.place(name, at);
             if (levelOf(data.name)) |level| try self.heading(element, level, at);
@@ -41,12 +44,12 @@ pub const Marks = struct {
         if (!is_link) return;
         const url = (accessibility_tree.linkUrl(scratch, element) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else {}) orelse return;
         if (std.ascii.startsWithIgnoreCase(url, "javascript:")) return;
-        try to.add(.link, .{ .rect = box, .target = try to.textOf(try self.inPage(scratch, element, url, depth) orelse url) });
+        try to.add(.link, .{ .rect = box, .target = try to.textOf(try self.inPage(scratch, element, url, is_page) orelse url) });
     }
 
     /// `#` and the name of the place that `url` leads to, if that is in the page itself.
-    fn inPage(self: *Marks, scratch: Allocator, element: *Instance, url: []const u8, depth: u32) Allocator.Error!?[]const u8 {
-        if (depth != 0) return null;
+    fn inPage(self: *Marks, scratch: Allocator, element: *Instance, url: []const u8, is_page: bool) Allocator.Error!?[]const u8 {
+        if (!is_page) return null;
         const hash = std.mem.indexOfScalar(u8, url, '#') orelse return null;
         const own = self.address orelse own: {
             const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return null;

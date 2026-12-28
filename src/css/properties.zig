@@ -1936,6 +1936,9 @@ const legacy_aliases = .{
     .{ "-webkit-mask-box-image-source", Property{ .longhand = .mask_border_source } },
     .{ "-webkit-mask-box-image-width", Property{ .longhand = .mask_border_width } },
     .{ "-webkit-text-size-adjust", Property{ .longhand = .text_size_adjust } },
+    // The name of `print-color-adjust` before CSS Color Adjustment had one: most style sheets for paper that want their colours say this, and many say nothing else. Chrome 160 and Safari 27.3 have
+    // it, Firefox 162 does not.
+    .{ "-webkit-print-color-adjust", Property{ .longhand = .print_color_adjust } },
 };
 
 /// Names exposed by CSSStyleProperties as attributes, but not as separate

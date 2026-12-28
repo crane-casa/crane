@@ -158,6 +158,7 @@ pub const usage =
     \\                                   (default screenshot.png)
     \\  --print-to-pdf[=<file>]          The page on paper, as PDF: Letter, backgrounds
     \\                                   printed (default output.pdf)
+    \\  --pdf-header-footer              Date, title, address and number on each sheet
     \\  --html-dump-selector=<css>       Only the first element the selector matches
     \\  --html-dump-max-bytes=<n>        Cut each dump at about n bytes, then [truncated]
     \\  --html-markdown-mode=raw|fit     fit also drops page chrome (nav, footers, asides)

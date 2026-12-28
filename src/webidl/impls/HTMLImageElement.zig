@@ -1047,7 +1047,7 @@ fn updateTheImageData(instance: *runtime.Instance) void {
     // not fully active (an inactive history entry's, a removed iframe's)
     // still loads, as before - nothing here resumes an update when its
     // document becomes fully active again.
-    if (!hasBrowsingContext(instance)) return waitForFullyActive(instance);
+    if (!hasBrowsingContext(instance)) return if (!showBroughtImage(instance)) waitForFullyActive(instance);
     dimensionSourceMoved(instance);
 
     // Steps 3–7: only a plain src can reuse the document's list before
@@ -1146,6 +1146,26 @@ fn reuseAvailableImage(instance: *runtime.Instance) bool {
     // owns task_url from here, including failure and cancellation paths.
     owned_url = false;
     queueImageTask(instance, internal.load_generation, .{ .cached = task_url }, allocator);
+    return true;
+}
+
+/// An img of what is printed in the margins of a sheet (html.print_margins), whose document no window shows and nothing is fetched for: the picture that its `data:` address brings is there at
+/// once, and nobody hears of it. False for any other img and any other address.
+fn showBroughtImage(instance: *runtime.Instance) bool {
+    const document = (interfaces.Node.get_ownerDocument(instance) catch null) orelse return false;
+    if (dom.style.paperOf(document) == null) return false;
+    const allocator = instance.ctx.allocator;
+    const image = available_images.ofData(allocator, attributeValue(instance, "src") orelse return false) orelse return false;
+    const internal = getOrCreateInternal(instance) catch {
+        image.release();
+        return false;
+    };
+    waitForFullyActive(instance);
+    internal.abortPending();
+    internal.current.deinit(allocator);
+    internal.current = .{ .state = .completely_available, .image = image, .generation = internal.load_generation };
+    dimensionSourceMoved(instance);
+    naturalSizeChanged(instance);
     return true;
 }
 
