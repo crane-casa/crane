@@ -32,6 +32,9 @@ pub fn sidesOf(ctx: *const block.Context, index: Index) Sides {
     const around = tree.frameOf(index);
     if (around == none) return sides;
     const given = tree.trims.get(around) orelse return sides;
+    // Lines that lie across those of the block around, or begin at its other side, have neither edge where that has it: what would go is beside its own first line. (Chrome 160
+    // takes it off at the edges of the block that has them; Firefox 162 trims nothing yet; Safari 27 not asked.)
+    if (tree.has_turned and tree.turnedIn(index) != none) return sides;
     const border = box.border();
     if (given.start and !sides.start and border[top] == 0 and box.padding[top] == 0) sides.start = isAtEnd(ctx, around, index, .start);
     if (given.end and !sides.end and border[bottom] == 0 and box.padding[bottom] == 0) sides.end = isAtEnd(ctx, around, index, .end);

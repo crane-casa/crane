@@ -29,6 +29,8 @@ test "what is trimmed of a block is trimmed of the block that it begins or ends 
         .{ .what = "by the edges of the innermost", .page = "<div t=a style=\"line-height:20px;text-box-trim:trim-end\"><div t=b style=\"text-box-edge:cap alphabetic\">AA</div></div>", .browser = "a=0,0,400,13 | b=0,0,400,13" },
         .{ .what = "a block in an inline box", .page = "<div t=a style=\"line-height:20px;text-box-trim:trim-both\"><span><div t=b>AA</div></span>BB</div>", .browser = "a=0,0,400,30 | b=0,0,400,15" },
         .{ .what = "not in a flex container", .page = "<div t=a style=\"line-height:20px;text-box-trim:trim-both;display:flex\"><div t=b>AA</div></div>", .browser = "a=0,0,400,20 | b=0,0,20,20" },
+        // (Chrome 160 makes b 10 px high.)
+        .{ .what = "nor of lines that lie across", .page = "<div t=a style=\"writing-mode:vertical-lr;height:50px;width:fit-content;line-height:20px;text-box-trim:trim-both\"><div t=b style=\"writing-mode:horizontal-tb\">AA</div></div>", .browser = "a=0,0,20,50 | b=0,0,20,20" },
         .{ .what = "of an item", .page = "<div t=a style=\"line-height:20px;display:flex\"><div t=b style=\"text-box-trim:trim-both\">AA</div></div>", .browser = "a=0,0,400,10 | b=0,0,20,10" },
     });
 }
