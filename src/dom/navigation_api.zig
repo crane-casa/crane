@@ -32,6 +32,7 @@ const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const fire_event = @import("fire_event.zig");
 const navigation_objects = @import("navigation_objects.zig");
+const work_counts = @import("work_counts.zig");
 const joint_history = @import("html_core").navigation.joint_history;
 
 /// A NavigationType.
@@ -243,6 +244,7 @@ pub fn informAboutChildNavigableDestruction(window: *runtime.Instance) void {
 /// unloads itself ("unload a document and its descendants" step 6.1).
 /// Script runs: the caller checks its navigable afterwards.
 pub fn firePageSwap(window: *runtime.Instance, swap: PageSwap) void {
+    work_counts.add(.pageswaps_made);
     // Steps 2-4: the activation, from "displayedDocument's relevant global
     // object's navigation API" - made here if script never asked for it,
     // since the activation's old entry is the entry that navigation API
