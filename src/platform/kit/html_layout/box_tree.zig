@@ -1189,6 +1189,8 @@ pub const Tree = struct {
     /// The body whose overflow is the viewport's, if one's was when the document was laid
     /// out last (fragments.bodyOfViewport).
     viewport_body: Index = none,
+    /// The document's body element (source.zig `bodyAmong`): of another one that has a box the viewport has nothing.
+    body: u64 = 0,
     /// Each node's box.
     by_node: std.AutoArrayHashMapUnmanaged(u64, Index) = .empty,
     /// Each display: contents element generated, by id: the node whose box's
@@ -3419,9 +3421,12 @@ pub const Builder = struct {
     fn principal(self: *Builder, root: LayoutNode, style: *const LayoutStyle) Allocator.Error!Tree.Flow {
         const kept = &self.tree.lines_of;
         kept.* = .{ .root = .of(style) };
+        self.tree.body = 0;
         const local, const space = self.reader.name(root);
         if (space != .html or !std.mem.eql(u8, local, "html")) return kept.root;
-        for (try self.reader.children(root)) |child| {
+        const inside = try self.reader.children(root);
+        self.tree.body = self.reader.bodyAmong(inside);
+        for (inside) |child| {
             if (self.reader.kind(child) != .element) continue;
             const named, const its_space = self.reader.name(child);
             if (its_space != .html or !std.mem.eql(u8, named, "body")) continue;

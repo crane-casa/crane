@@ -28,6 +28,16 @@ pub const Reader = struct {
         return self.childrenWith(&buffer, node);
     }
 
+    /// The document's body element, by the children of its html element: "the first of [these] that is either a body element or a frameset element" (HTML 3.1.4), whether it has a box or not; 0 without one.
+    pub fn bodyAmong(self: Reader, all: []const LayoutNode) u64 {
+        for (all) |child| {
+            if (self.kind(child) != .element) continue;
+            const named, const space = self.name(child);
+            if (space == .html and (std.mem.eql(u8, named, "body") or std.mem.eql(u8, named, "frameset"))) return child.id;
+        }
+        return 0;
+    }
+
     fn childrenWith(self: Reader, buffer: *[64]LayoutNode, node: LayoutNode) Allocator.Error![]const LayoutNode {
         const count = self.source.children(self.source.context, node, buffer, buffer.len);
         if (count <= buffer.len) return try self.scratch.dupe(LayoutNode, buffer[0..count]);

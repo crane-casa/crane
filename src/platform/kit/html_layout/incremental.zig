@@ -2443,6 +2443,8 @@ const Pass = struct {
         const tree = self.tree;
         // (The page was laid out with nothing in it in the round before: its root element has no box.)
         if (tree.root == none) return;
+        const root = tree.get(tree.root).node;
+        if (tree.get(tree.root).html_role == .root and self.generated.contains(root.id)) tree.body = self.reader.bodyAmong(try self.reader.children(root));
         // How the lines of the page run may be by another body now.
         const first = firstBody(tree, tree.root);
         const node = if (first == none) 0 else tree.get(first).node.id;
