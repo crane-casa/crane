@@ -30,8 +30,8 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
     const turn = tree.turnOf(own);
     const width = level.child_available.width;
     const known = level.child_available.height;
-    // (One that is as wide as its contents has no width that a part of it could be of.)
-    const by_contents = isByContents(tree.get(index), block.givenTo(tree, index).width, available.width);
+    // (One that is as wide as its contents has no width that a part of it could be of; that of a ratio is one, as a height by a ratio is: CSS Sizing 4 5.1.)
+    const by_contents = level.style.aspect_ratio <= 0 and isByContents(tree.get(index), block.givenTo(tree, index).width, available.width);
     // (The paddings that it has are the element's, and are of what those of this are. The layout cache does not know of it.)
     const sides = ctx.sides;
     defer ctx.sides = sides;
@@ -45,8 +45,15 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
     // (What is asked of its contents before it is laid out is asked of them as they will be: `block.heightOf`.)
     (try tree.keepItem(ctx.allocator, own)).offered = if (turn.crosses and !by_contents) .{ .height = high, .definite = true } else .{ .by_contents = true };
     if (turn.crosses) {
-        const said = (if (level.ratio_height != null and level.specified_height == null) try byRatio(ctx, index, own, level, available) else known) orelse level.heightWithLegend(ctx, index, available, try lineWithin(ctx, index, own, .{ available.width, available.height }));
-        const line = try heldByLines(ctx, index, own, try longEnough(ctx, own, said), .{ available.width, available.height });
+        const around: [2]?f64 = .{ available.width, available.height };
+        const said = (if (level.ratio_height != null and level.specified_height == null) ratio: {
+            const line = try byRatio(ctx, index, own, level, available);
+            // (What it says in percent of its height comes before the ratio, where there is a room that this is of.)
+            const held = ofRoom(ctx, index, own, around, line) orelse break :ratio line;
+            level.ratio_height = held;
+            break :ratio held;
+        } else known) orelse level.heightWithLegend(ctx, index, available, try lineWithin(ctx, index, own, around));
+        const line = try heldByLines(ctx, index, own, try longEnough(ctx, own, said), around);
         tree.itemOf(own).?.offered = .{ .width = line, .height = high, .definite = !by_contents };
         _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = if (by_contents) null else high, .baseline = available.baseline, .trims = ownTrims(tree.get(index).style) }, .normal);
     } else {
@@ -309,14 +316,23 @@ fn lineWithin(ctx: *block.Context, index: Index, own: Index, around: [2]?f64) Al
     // (The largest height of a cell holds its lines, as the largest width of one in a horizontal table does.)
     const most = if (tree.get(index).part() == .cell) fixed(style, &style.max_height, style_mod.sizingExtra(style, pad, style.border, false)) orelse std.math.inf(f64) else std.math.inf(f64);
     const by_contents = @max(wants.min, @min(wants.max, room.inside, most));
-    if (room.is_known or !(style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent)) return by_contents;
+    return ofRoom(ctx, index, own, around, by_contents) orelse by_contents;
+}
+
+/// How long the lines of box `index` are, `line` without that, where it says something of its height in percent and that of what is around it is not known. Null for any other box.
+fn ofRoom(ctx: *const block.Context, index: Index, own: Index, around: [2]?f64, line: f64) ?f64 {
+    const tree = ctx.tree;
+    const style = tree.get(index).style;
+    if (!(style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent)) return null;
+    const room = roomFor(ctx, index, own, around);
+    if (room.is_known) return null;
     // (An item of a grid stands in a row, whose height is known once it is sized: until then the percentage says nothing, CSS Sizing 3 5.2.1.)
     const parent = tree.get(index).parent;
-    if (parent != box_tree.none and tree.get(parent).isGridContainer()) return by_contents;
+    if (parent != box_tree.none and tree.get(parent).isGridContainer()) return null;
     // "In such cases a percentage of the containing block's inline size cannot be defined [...] an additional constraint is used as a fallback in place of the available inline space for calculations
     // that require a definite available inline space" (7.3.1): a part of the same room. (So have it Chrome 160, Firefox 162 and Safari 27.3.)
-    const extra = style_mod.sizingExtra(style, pad, style.border, false);
-    const said = if (style.height.has_percent) style_mod.contentSize(style, style.height, room.all, extra) orelse by_contents else by_contents;
+    const extra = style_mod.sizingExtra(style, style_mod.paddings(style, around[0] orelse 0), style.border, false);
+    const said = if (style.height.has_percent) style_mod.contentSize(style, style.height, room.all, extra) orelse line else line;
     return style_mod.clamp(style, said, style.min_height, style.max_height, room.all, extra);
 }
 

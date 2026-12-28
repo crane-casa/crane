@@ -1282,7 +1282,7 @@ const Grid = struct {
         const around = pad[top] + pad[bottom] + style.border[top] + style.border[bottom] + outer - measured.height;
         const extra = style_mod.sizingExtra(style, pad, style.border, false);
         item.takes[1] = .{ .least = self.leastOf(item, 1, outer, around, extra), .min = outer, .max = outer };
-        if (!block.crossesLines(style) or (style.height.kind != .auto and !style.height.has_percent)) return;
+        if (!block.crossesLines(style) or (style.height.kind != .auto and style.height.kind != .fit_content and !style.height.has_percent)) return;
         // One whose lines go down takes as much as these want there, as any does across. (A part of a row that is by what is in it is no height yet: CSS Sizing 3 5.2.1.)
         const lines = try turned.linesOf(self.ctx, item.box) orelse return;
         const beside = outer - measured.height + pad[top] + pad[bottom] + style.border[top] + style.border[bottom];
