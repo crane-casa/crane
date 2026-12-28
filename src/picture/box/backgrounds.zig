@@ -153,7 +153,8 @@ fn layer(asked: *const Asked, own: *const Shapes, image: *const Image, i: usize,
     const origin = layers.atUsed(style.get(where.origin), i);
     const scrolled = if (isLocal(attachment)) asked.box.scrolled else null;
     const exact = if (is_fixed) asked.box.window else switch (if (origin == .image_keyword) origin.image_keyword else .padding_box) {
-        .border_box, .stroke_box, .view_box => if (scrolled) |all_of_it| shapes.inset(all_of_it, shapes.negative(asked.box.borders)) else own.border.rect,
+        .view_box => asked.view_box orelse own.border.rect,
+        .border_box, .stroke_box => if (scrolled) |all_of_it| shapes.inset(all_of_it, shapes.negative(asked.box.borders)) else own.border.rect,
         .content_box, .fill_box => if (scrolled) |all_of_it| shapes.inset(all_of_it, asked.box.paddings) else own.content.rect,
         else => scrolled orelse own.padding.rect,
     };
@@ -240,6 +241,7 @@ pub fn mask(asked: *const Asked) Error!void {
             const shape: shapes.Edge = if (clip == .image_keyword) switch (clip.image_keyword) {
                 .padding_box => own.padding,
                 .content_box, .fill_box => own.content,
+                .view_box => if (asked.view_box) |rect| .{ .rect = rect } else own.border,
                 .no_clip => .{ .rect = everywhere },
                 else => own.border,
             } else own.border;

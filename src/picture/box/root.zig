@@ -101,6 +101,8 @@ pub const Asked = struct {
     gap: dl.Rect = .{},
     /// It is no box, but an element in an SVG drawing.
     is_drawn: bool = false,
+    /// The viewport that it is in then, from the origin of its coordinates: what `view-box` names (Masking 1 7.6). That of a box is its border box.
+    view_box: ?dl.Rect = null,
     /// How many px of the page one of these is: a box that is zoomed is painted under a scale.
     zoom: f32 = 1,
 

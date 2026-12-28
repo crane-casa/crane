@@ -90,6 +90,8 @@ const pages = [_]struct { []const u8, []const Pixel }{
     .{ "<div style='font: 40px/40px monospace'><s style='text-decoration: line-through 10px #ff0000; text-decoration-inset: 10px'>&nbsp;&nbsp;<div>&nbsp;&nbsp;</div>&nbsp;&nbsp;</s></div>", &.{ .{ 5, 23, 0xFFFFFF }, .{ 20, 23, 0xFF0000 }, .{ 43, 23, 0xFFFFFF }, .{ 5, 63, 0xFFFFFF }, .{ 20, 63, 0xFF0000 }, .{ 43, 63, 0xFFFFFF }, .{ 5, 103, 0xFFFFFF }, .{ 20, 103, 0xFF0000 } } },
     // A `mask` element whose parts are as wide as a part of their drawing, which says no size.
     .{ "<div style='width: 60px; height: 60px; background: #0000ff; mask-image: url(#m)'></div><svg style='position: absolute'><mask id=m><rect width='10%' height='100%' fill='#ffffff'/></mask></svg>", &.{ .{ 15, 30, 0x0000FF }, .{ 45, 30, 0xFFFFFF } } },
+    // An image that is the mask of a shape, from the corner of the drawing and not from the shape's.
+    .{ "<svg width=200 height=150 style='position: absolute'><rect x=30 y=30 width=100 height=60 fill='#0000ff' style='mask: linear-gradient(#000, #000) 0 0 / 60px 60px no-repeat view-box'/></svg>", &.{ .{ 25, 25, 0xFFFFFF }, .{ 35, 35, 0x0000FF }, .{ 55, 55, 0x0000FF }, .{ 65, 55, 0xFFFFFF }, .{ 55, 65, 0xFFFFFF } } },
     // A stroke that does not scale is no part of the box that the element turns around.
     .{ "<svg width=200 height=150 style='position: absolute'><rect id=target x=50 y=90 width=50 height=50 fill='#00ff00' stroke='#0000ff' stroke-width=20 style='vector-effect: non-scaling-stroke; transform-box: border-box; transform: translateY(-100%)'/></svg>", &.{ .{ 75, 65, 0x00FF00 }, .{ 75, 34, 0x0000FF }, .{ 75, 26, 0xFFFFFF } } },
     // A zoomed box stands on whole pixels of the page, and its images too.
