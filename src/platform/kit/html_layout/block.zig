@@ -3571,7 +3571,9 @@ pub fn standOf(tree: *const Tree, container: Index, item: Index, axis: Axis, own
     }
     if (axis == .down) return .{ .at = edgeBaseline(tree, container, size) };
     if (style.letters != .along_lines) return .{ .at = size / 2 };
-    return .{ .at = if (tree.spaceOf(container).from_below) 0 else size };
+    // (Under vertical lines of the page is to their left, under horizontal ones below them.)
+    const space = tree.spaceOf(container);
+    return .{ .at = if (!space.crosses or space.from_below) 0 else size };
 }
 
 /// Whether a box begins at its right edge, or at its bottom one (CSS Writing Modes 4 6.4).
