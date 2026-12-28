@@ -389,6 +389,13 @@ fn networkIdOf(relay: *const WorkerRelay, request: *const InternalRequest, main:
 /// frame's network idleness does not count it: it is no page's request
 /// (fetch_observer's, W5).
 pub fn scriptAsked(door: *WorkerDoor, target: ids.Token, asked: inspection.Asked) void {
+    // A page's of another process: the browser has its sessions.
+    if (asked.elsewhere) |page| {
+        var arena_state: std.heap.ArenaAllocator = .init(door.allocator);
+        defer arena_state.deinit();
+        const params = scriptRequest(arena_state.allocator(), &target, asked, page.frame_token) catch return;
+        return door.tellPage(page, .request_will_be_sent, json_rpc.encodeParams(door.allocator, N.requestWillBeSent, params) catch return);
+    }
     if (asked.parent != 0) {
         // This is its owner worker's thread: its sessions are here to read.
         const owner = door.relayOf(asked.parent) orelse return;
@@ -563,6 +570,7 @@ fn tellOwnerItFailed(relay: *WorkerRelay, error_text: []const u8, canceled: bool
         .errorText = error_text,
         .canceled = canceled,
     }) catch return;
+    if (relay.elsewhere) |page| return relay.door.tellPage(page, .loading_failed, params);
     if (relay.parent != 0) return OwnerEvent.post(relay, N.loadingFailed.method, params);
     PageExtraInfo.post(relay, relay.owner_network, N.loadingFailed.method, params);
 }
@@ -644,9 +652,11 @@ fn servedFromCache(context: *anyopaque, request: *const InternalRequest) void {
 fn watches(context: *anyopaque, request: *const InternalRequest) ?fetch.network.NetworkRequest.Watched {
     const relay = relayOf(context);
     const main = isMainScript(relay, request);
+    // A shared worker's page is told of its script alone, by the browser, which knows it by the worker.
+    if (relay.kind == .shared) return if (main and relay.elsewhere != null) .{ .request = 0, .tab = 0, .worker = relay.id } else null;
     const its_own = relay.kind == .service and !main;
-    // A nested worker's reach no page, and a shared worker's page is not known here.
-    if (!its_own and (relay.kind == .shared or relay.parent != 0)) return null;
+    // A nested worker's reach no page.
+    if (!its_own and relay.parent != 0) return null;
     return .{ .request = if (main) 0 else request.request_id, .tab = if (its_own) 0 else relay.tab, .worker = relay.id };
 }
 
@@ -1269,7 +1279,7 @@ fn frameIdOf(relay: *const WorkerRelay, request: *const InternalRequest, buffer:
         buffer.* = id.text;
         return buffer;
     }
-    buffer.* = ids.frameId(relay.door.browser_token, relay.frame).text;
+    buffer.* = ids.frameId(if (relay.elsewhere) |page| page.frame_token else relay.door.browser_token, relay.frame).text;
     return buffer;
 }
 

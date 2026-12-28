@@ -67,6 +67,12 @@ pub const WorkerEvent = union(enum) {
     run_if_waiting: struct { relay: *WorkerRelay, session_id: [32]u8 },
     /// The worker is ending: its sessions detach, its target goes.
     destroyed: *WorkerRelay,
+    /// The sessions of a page of another process hear what becomes of the script of a
+    /// shared worker that it made in this one (GitHub #691). `params` is OWNED by the event.
+    page_hears: struct { page: inspection.PageElsewhere, event: ScriptEvent, params: []u8 },
+
+    /// Of a script's request, in its owner's sessions (worker_fetch_observer.zig `scriptAsked`).
+    pub const ScriptEvent = enum { request_will_be_sent, loading_failed };
 
     /// The event will not be handled (the server's inbox closed): what it
     /// carries goes. A hold no session took is released - a held worker
@@ -81,6 +87,7 @@ pub const WorkerEvent = union(enum) {
             },
             .run_if_waiting => |e| e.relay.release(),
             .destroyed => |relay| relay.release(),
+            .page_hears => |e| allocator.free(e.params),
         }
     }
 };
@@ -424,6 +431,13 @@ pub const WorkerDoor = struct {
         return target.text;
     }
 
+    /// `WorkerEvent.page_hears`. `params` is taken, this allocator's. Any thread.
+    pub fn tellPage(self: *WorkerDoor, page: inspection.PageElsewhere, event: WorkerEvent.ScriptEvent, params: []u8) void {
+        self.lock();
+        defer self.unlock();
+        if (!self.postLocked(.{ .page_hears = .{ .page = page, .event = event, .params = params } })) self.allocator.free(params);
+    }
+
     /// The relay `id`, retained for the caller, while its worker runs. Any
     /// thread.
     pub fn relayOf(self: *WorkerDoor, id: u64) ?*WorkerRelay {
@@ -452,6 +466,8 @@ pub const WorkerRelay = struct {
     /// worker's creator's frame, which its script's held request names
     /// (worker_fetch_observer frameIdOf).
     frame: u64,
+    /// A shared worker's creator, where that is a page of another process.
+    elsewhere: ?inspection.PageElsewhere = null,
     parent: u64,
     /// The URL the worker was made with. OWNED.
     script_url: []u8,
@@ -545,6 +561,7 @@ pub const WorkerRelay = struct {
             .kind = opening.kind,
             .tab = opening.tab,
             .frame = opening.frame,
+            .elsewhere = opening.elsewhere,
             .parent = opening.parent,
             .script_url = url,
             .link = opening.link.retain(),
@@ -558,7 +575,7 @@ pub const WorkerRelay = struct {
     }
 
     /// The record of a worker of `remote`'s process, which it calls `id` there.
-    pub fn createRemote(door: *WorkerDoor, remote: *RemoteRenderer, id: u64, kind: inspection.Kind, tab: u64, frame: u64, parent: u64, script_url: []const u8, target_id: ids.Token) Allocator.Error!*WorkerRelay {
+    pub fn createRemote(door: *WorkerDoor, remote: *RemoteRenderer, id: u64, kind: inspection.Kind, tab: u64, frame: u64, elsewhere: ?inspection.PageElsewhere, parent: u64, script_url: []const u8, target_id: ids.Token) Allocator.Error!*WorkerRelay {
         const allocator = door.allocator;
         const url = try allocator.dupe(u8, script_url);
         errdefer allocator.free(url);
@@ -574,6 +591,7 @@ pub const WorkerRelay = struct {
             .kind = kind,
             .tab = tab,
             .frame = frame,
+            .elsewhere = elsewhere,
             .parent = parent,
             .script_url = url,
             .link = null,

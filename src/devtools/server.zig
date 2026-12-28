@@ -2940,6 +2940,12 @@ pub const Server = struct {
         switch (event) {
             .process_gone => invariant.fail(@src(), "it was handled above"),
             .log => |l| self.writeLog(context, l.tab, l.text),
+            // (Its tab may be another page's by now, or nobody's.)
+            .page_hears => |e| if (context.workers != 0) for (self.target_list.items) |t| {
+                if (t.type != .page or t.tab != e.page.tab or t.context.side.token != e.page.frame_token or t.context.group() != context.group()) continue;
+                if (t.context.side.remote) |remote| remote.tellTab(t.tab, e.method, e.params);
+                break;
+            },
             .tab_created => |e| self.addTab(context, e.tab, e.opened_by, e.has_opener, false, e.held),
             .tab_destroyed => |e| if (self.pageTargetOf(context, e.tab)) |t| self.removeTarget(t, true),
             .tab_made => |e| {
@@ -3715,6 +3721,8 @@ pub const Server = struct {
                 // targetDestroyed (TargetHandler::DevToolsAgentHostDestroyed).
                 self.removeTarget(target, false);
             },
+            // (Said in a page's process, to this one: RemoteRenderer, `TargetEvent.page_hears`.)
+            .page_hears => event.drop(self.allocator),
         }
     }
 
@@ -4216,6 +4224,7 @@ const TargetEventTask = struct {
             },
             .title_changed => |e| allocator.free(e.title),
             .log => |l| allocator.free(l.text),
+            .page_hears => |e| allocator.free(e.params),
             .download => |change| change.destroy(),
             .process_gone => |remote| remote.release(),
             else => {},

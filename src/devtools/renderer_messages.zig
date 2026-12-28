@@ -20,8 +20,10 @@ const NetworkContext = fetch.network.NetworkContext;
 
 pub const TabId = host_bridge.TabId;
 const TargetEvent = @import("browser_side.zig").TargetEvent;
-const WorkerDoor = @import("worker_relay.zig").WorkerDoor;
+const worker_relay = @import("worker_relay.zig");
+const WorkerDoor = worker_relay.WorkerDoor;
 const WorkerKind = @import("html").worker_inspection.Kind;
+const PageElsewhere = @import("html").worker_inspection.PageElsewhere;
 const page_domains = @import("domains/page_domains.zig");
 const fetch_domain = @import("domains/fetch.zig");
 const held_tab = @import("held_tab.zig");
@@ -288,10 +290,12 @@ pub const ToBrowser = union(enum) {
     log: struct { tab: TabId, text: []const u8 },
 
     /// Its workers (worker_relay.WorkerEvent), each by a number that it has from here on.
-    worker_created: struct { worker: u64, kind: WorkerKind, tab: TabId, frame: u64, parent: u64, url: []const u8, target_id: [32]u8 },
+    worker_created: struct { worker: u64, kind: WorkerKind, tab: TabId, frame: u64, elsewhere: ?PageElsewhere, parent: u64, url: []const u8, target_id: [32]u8 },
     worker_started: struct { worker: u64, url: []const u8, held: bool },
     worker_runs_if_waiting: struct { worker: u64, session_id: [32]u8 },
     worker_destroyed: u64,
+    /// The sessions of a page of another process, which made a shared worker in this one, hear of its script.
+    page_hears: struct { page: PageElsewhere, event: worker_relay.WorkerEvent.ScriptEvent, params: []const u8 },
 };
 
 test "a configuration crosses whole" {

@@ -474,6 +474,7 @@ const RendererProcess = struct {
                     .kind = relay.kind,
                     .tab = relay.tab,
                     .frame = relay.frame,
+                    .elsewhere = relay.elsewhere,
                     .parent = relay.parent,
                     .url = relay.script_url,
                     .target_id = relay.target_id.?.text,
@@ -500,6 +501,10 @@ const RendererProcess = struct {
                     self.tell(.{ .worker_destroyed = relay.id });
                     one.value.release();
                 }
+            },
+            .page_hears => |e| {
+                defer self.allocator.free(e.params);
+                self.tell(.{ .page_hears = .{ .page = e.page, .event = e.event, .params = e.params } });
             },
         }
     }
@@ -647,7 +652,7 @@ const RendererProcess = struct {
             .dialog_opening => |e| self.tell(.{ .dialog_opening = e.tab }),
             .dialog_closed => |e| self.tell(.{ .dialog_closed = e.tab }),
             // The browser's words to itself (`MakeTab` says the first of them here).
-            .tab_made, .log, .process_gone => invariant.fail(@src(), "these are the browser's own"),
+            .tab_made, .log, .page_hears, .process_gone => invariant.fail(@src(), "these are the browser's own"),
             .download => |change| {
                 defer change.destroy();
                 const told = &change.told;

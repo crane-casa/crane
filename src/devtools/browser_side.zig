@@ -89,6 +89,9 @@ pub const TargetEvent = union(enum) {
     /// What a page of a process of its own logs (renderer_messages.zig). `text` is OWNED by the
     /// event.
     log: struct { tab: host_bridge.TabId, text: []u8 },
+    /// The network's news for the sessions of a page of another renderer: of the script of a
+    /// shared worker that it made in this one, a process of its own. `params` is OWNED by the event.
+    page_hears: struct { page: worker_inspection.PageElsewhere, method: []const u8, params: []u8 },
     /// A page's process has gone, however it went, and the thread that heard it ends:
     /// it is to be joined (Server.joinRenderer). A reference, the event's.
     process_gone: *RemoteRenderer,

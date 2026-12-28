@@ -128,6 +128,8 @@ pub const SharedWorkerRelay = struct {
     home: ?*WorkerProcesses.Home = null,
     /// The homes that this process has asked, by their numbers.
     asked: std.AutoArrayHashMapUnmanaged(u64, void) = .empty,
+    /// The half of its frames' DevTools ids that it has (OutsideSettings.frame_token). Set before `channel` runs.
+    frame_token: ?u64 = null,
 
     /// What a home is told as soon as its process is there: a `ToProcess`, and the port of a `connect`, whose own names it no more.
     pub const Waiting = struct {
@@ -303,7 +305,9 @@ pub const SharedWorkerRelay = struct {
             break :home home;
         };
         home.asked += 1;
-        self.tellHome(home, .{ .connect = .{ .client = self.number, .number = number, .what = what } }, end);
+        var said = what;
+        said.outside.frame_token = self.frame_token;
+        self.tellHome(home, .{ .connect = .{ .client = self.number, .number = number, .what = said } }, end);
     }
 };
 
