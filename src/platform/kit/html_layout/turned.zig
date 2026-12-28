@@ -312,6 +312,12 @@ fn roomFor(ctx: *const block.Context, index: Index, own: Index, around: [2]?f64)
     return .{ .all = room, .inside = room - (margins[top] orelse 0) - (margins[bottom] orelse 0) - pad[top] - pad[bottom] - style.border[top] - style.border[bottom], .is_known = known != null };
 }
 
+/// The room that there is along the lines of box `index`, whose lines cross those around it and of whose height nobody knows a whole.
+pub fn roomAlong(ctx: *const block.Context, index: Index) ?f64 {
+    const own = ctx.tree.turnedIn(index);
+    return if (own == box_tree.none or ctx.tree.itemOf(own) == null) null else roomFor(ctx, index, own, .{ null, null }).all;
+}
+
 /// How long the lines of box `index` are that says nothing of its height, or says it by its contents: as long as these want, in the room that what is
 /// around it leaves, `around` wide and high, or where that height is not known `roomAround` (CSS Writing Modes 4 7.3.2, 7.3.3).
 fn lineWithin(ctx: *block.Context, index: Index, own: Index, around: [2]?f64) Allocator.Error!f64 {

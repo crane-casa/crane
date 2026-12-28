@@ -1804,11 +1804,12 @@ const Grid = struct {
             // "If a box's size on the axis depends on the size of an intrinsically-sized track ...
             // such an item does not participate in baseline alignment, and instead uses its
             // fallback alignment": so it is where its edge is what it would stand by, in Chrome and
-            // Firefox. One with a line in it does.
+            // Firefox. One with a line in it does. (That is a `safe` one: CSS Align 3 9.3.)
             if (!is_lender and (style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent) and
                 (block.crossesLines(style) or std.math.isNan(baseline)) and self.heightAlone(item) == null)
             {
                 item.place[1] = if (group == 0) .start else .end;
+                item.safe[1] = true;
                 continue;
             }
             const margins = style_mod.margins(style, self.areaOf(item, 0));
@@ -2010,6 +2011,7 @@ const Grid = struct {
                 // (As for rows: `shareBaselines`.)
                 if (std.math.isNan(own) and (style.width.has_percent or style.min_width.has_percent or style.max_width.has_percent) and !self.isAlone(item, 0)) {
                     item.place[0] = if ((item.place[0] == .first_baseline) != self.beginsAtTheEnd(item)) .start else .end;
+                    item.safe[0] = true;
                     continue;
                 }
                 const found = style_mod.margins(style, 0);

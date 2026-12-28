@@ -906,7 +906,16 @@ const Flex = struct {
     fn definiteBase(self: *const Flex, style: *const LayoutStyle, item: *const Item) ?f64 {
         const basis = self.basisOf(style);
         if (basis.kind == .stretch) return self.filling(item);
-        return style_mod.contentSize(style, basis, self.definiteMain(), if (self.axes.across) item.extra_width else item.extra_height);
+        return style_mod.contentSize(style, basis, self.wholeOf(item, &.{basis}), if (self.axes.across) item.extra_width else item.extra_height);
+    }
+
+    /// What a percentage in one of `lengths` of `item` on the main axis is of: how large the container is there; and where nothing says that of a column, the room that there is for an item
+    /// whose lines go down ("an additional constraint is used as a fallback", CSS Writing Modes 4 7.3.1; Chrome 160 and Firefox 162).
+    fn wholeOf(self: *const Flex, item: *const Item, lengths: []const LayoutLength) ?f64 {
+        if (self.definiteMain()) |main| return main;
+        if (self.axes.across or !self.goesDown(item)) return null;
+        for (lengths) |length| if (length.has_percent) return turned.roomAlong(self.ctx, item.box);
+        return null;
     }
 
     /// The size on the main axis of the content box of an `item` that fills its container
@@ -960,7 +969,7 @@ const Flex = struct {
     fn specified(self: *const Flex, box: *const Box, item: *const Item) ?f64 {
         const across = self.axes.across;
         const style = box.style;
-        const basis = if (replaced.isControl(box.replaced)) 0 else self.definiteMain();
+        const basis = if (replaced.isControl(box.replaced)) 0 else self.wholeOf(item, &.{style.height});
         return style_mod.contentSize(style, if (across) style.width else style.height, basis, if (across) item.extra_width else item.extra_height);
     }
 
@@ -1000,7 +1009,7 @@ const Flex = struct {
         const style = box.style;
         const across = self.axes.across;
         const extra = if (across) item.extra_width else item.extra_height;
-        const main = self.definiteMain();
+        const main = self.wholeOf(item, &.{ style.min_height, style.max_height });
         const contents: Contents = if (item.asks) try self.contentsOf(box, item) else .{};
         const basis = self.basisOf(style);
         // `fit-content`: of the room that the line has for it alone.
