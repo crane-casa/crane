@@ -906,7 +906,10 @@ const Flex = struct {
     fn definiteBase(self: *const Flex, style: *const LayoutStyle, item: *const Item) ?f64 {
         const basis = self.basisOf(style);
         if (basis.kind == .stretch) return self.filling(item);
-        return style_mod.contentSize(style, basis, self.wholeOf(item, &.{basis}), if (self.axes.across) item.extra_width else item.extra_height);
+        const base = style_mod.contentSize(style, basis, self.wholeOf(item, &.{basis}), if (self.axes.across) item.extra_width else item.extra_height) orelse return null;
+        // (A table or a fieldset with other lines has its borders and paddings inside, and its width and its height count them already: turn.zig `outside`.)
+        if (self.ctx.tree.has_turned and style.flex_basis.kind == .length and style.box_sizing == .content_box) return base + turned.frameInside(self.ctx.tree, item.box)[@intFromBool(!self.axes.across)];
+        return base;
     }
 
     /// What a percentage in one of `lengths` of `item` on the main axis is of: how large the container is there; and where nothing says that of a column, the room that there is for an item

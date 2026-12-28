@@ -243,6 +243,18 @@ pub noinline fn percentSides(tree: *const box_tree.Tree, index: Index, of: f64) 
     return if (tree.turnOf(own).crosses) .{ sides[1], sides[0] } else sides;
 }
 
+/// How wide and how high the borders and the paddings are that the turned box in box `index` has in its place: a table's and a fieldset's.
+pub noinline fn frameInside(tree: *const box_tree.Tree, index: Index) [2]f64 {
+    const own = tree.framedIn(index);
+    if (own == box_tree.none) return @splat(0);
+    const style = tree.get(own).style;
+    const collapses = style.border_collapse and block.isTable(style);
+    const pad: [4]f64 = if (collapses) @splat(0) else style_mod.paddings(style, 0);
+    const border = tree.get(own).border();
+    const along, const down = .{ pad[left] + pad[right] + border[left] + border[right], pad[top] + pad[bottom] + border[top] + border[bottom] };
+    return if (tree.turnOf(own).crosses) .{ down, along } else .{ along, down };
+}
+
 /// How much wider and higher a box of `style` is for what its paddings have in percent, of `of`. (A table whose borders are those of its cells has none.)
 fn percentsOf(style: *const platform.LayoutStyle, of: f64) [2]f64 {
     if (!style_mod.hasPercentSides(style) or (style.border_collapse and block.isTable(style))) return @splat(0);

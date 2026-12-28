@@ -1231,6 +1231,8 @@ const Grid = struct {
     fn leastOf(self: *const Grid, item: *const Item, s: usize, outer: f64, around: f64, extra: f64) f64 {
         const style = self.ctx.tree.get(item.box).style;
         const own = if (s == 0) &style.width else &style.height;
+        // (No size that a table says makes it narrower than its columns, or lower than its rows.)
+        if (block.isTable(style) or block.holdsTable(self.ctx.tree, item.box)) return outer;
         switch (own.kind) {
             .length => if (!own.has_percent) return outer,
             // (Across its lines a size that is called so is an automatic one, CSS Sizing 3 3.2.)
