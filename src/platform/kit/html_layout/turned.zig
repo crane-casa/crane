@@ -180,6 +180,8 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
         question.width = if (question.definite and asked == null) neededBy(tree, own) else if (question.available_width != 0) question.available_width else tree.get(own).height;
         question.baseline = tree.get(own).baseline;
         tree.itemOf(own).?.across = question;
+        // (The box around it may answer as before and not be laid out: what is in this one can reach elsewhere all the same.)
+        tree.invalidateOverflow(index);
     }
     // (Of a list box as many rows as it shows: the boxes are as that layout left them, or as the last one did that asked the same.)
     const contents = if (tree.get(index).html_role == .list_box) list_box.heightOf(tree, index) else tree.itemOf(own).?.across.width;
