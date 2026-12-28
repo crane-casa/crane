@@ -58,11 +58,18 @@ pub const Kerning = struct {
         return self.ascii_ends[row - 1][@as(u1, @truncate(second >> 6))] >> @as(u6, @truncate(second)) & 1 != 0;
     }
 
+    /// A space that does not break stands beside a letter as any space does: `&nbsp;` is another character to keep two words on one line, and not to have them further apart. (Firefox 162 has nothing
+    /// between a letter and either of the two. In Chrome 160 a font's own pairs of a space count for U+0020 alone, for few fonts name the other one: "A V" is narrower there than "A&nbsp;V".
+    /// docs/deviations.md.)
+    pub fn asSpace(cp: u21) u21 {
+        return if (cp == 0xA0) ' ' else cp;
+    }
+
     noinline fn ofPair(self: *const Kerning, first: u21, second: u21) i16 {
         if (self.seen) |own| return own.between(second, first);
-        const row = self.rowOf(first) orelse return 0;
+        const row = self.rowOf(asSpace(first)) orelse return 0;
         const start = self.starts[row];
-        const at = find(self.seconds[start..self.starts[row + 1]], second) orelse return 0;
+        const at = find(self.seconds[start..self.starts[row + 1]], asSpace(second)) orelse return 0;
         return self.units[start + at];
     }
 

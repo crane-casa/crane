@@ -384,7 +384,7 @@ pub fn picture(arena: Allocator) ![]const u8 {
         const color: [4]u8 = if (edge) .{ 40, 40, 40, 255 } else if (hole) .{ 0, 0, 0, 0 } else if (y < 20) (if (x < 30) .{ 230, 60, 60, 255 } else .{ 60, 180, 80, 255 }) else (if (x < 30) .{ 60, 100, 220, 255 } else .{ 240, 200, 60, 255 });
         pixels[(y * width + x) * 4 ..][0..4].* = color;
     };
-    return png.encode(arena, width, height, &.{ .whole = pixels }, null);
+    return png.encode(arena, width, height, pixels, null);
 }
 
 test "every page has a name of its own, which is that of a file" {

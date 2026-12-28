@@ -2326,6 +2326,8 @@ pub const LayoutStyle = extern struct {
     ruby_under: bool = false,
     /// `ruby-align` (4.3): how the narrower of a base and what is said of it stands beside the other.
     ruby_align: RubyAlign = .space_around,
+    /// `ruby-overhang` is `spaces`: a small text goes over the spaces beside its own alone, and not over letters (CSS Ruby 1 5.1). Inherited.
+    ruby_over_spaces: bool = false,
     /// Between which letters a justified line has room (CSS Text 4 7.4).
     text_justify: TextJustify = .auto,
     /// For a layout alone, of the box around such a one: its letters stand apart, so that its line is full. A source leaves it.
@@ -3132,6 +3134,14 @@ pub const LayoutSource = extern struct {
     /// that is no box's, or whose box is in the page, may be among them.
     /// Optional: a renderer has them in the tree's order when null.
     topLayer: ?*const fn (context: ?*anyopaque, document: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 = null,
+    /// The elements and pseudo-elements in `document` that are stacking contexts for
+    /// what is animated on them, whatever its value is now ("the user agent must act as
+    /// if the will-change property ... includes all the properties animated", CSS
+    /// Animations 1 3): the count, of which the first `capacity` are written to `out`,
+    /// one of them more than once if several animations say so. A renderer asks at each
+    /// read of what is above what: no box moves by it, and nothing reports it. One whose
+    /// style makes a stacking context may be among them (`LayoutStyle.stacks`). Optional.
+    animatedLayers: ?*const fn (context: ?*anyopaque, document: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 = null,
     /// The content box of `node`'s box, one with `LayoutStyle.size_container`, is
     /// `width` by `height` px now, which it was not when this was told last - 0 on
     /// an axis that `size_containment` does not hold -, or `node` has no such box
@@ -3232,7 +3242,8 @@ pub const LayoutSource = extern struct {
     /// How the letters look that `node` shows, a Text or a box with generated text; false where nobody sees them (`visibility`). Asked as `paint` is. Optional: black.
     textLook: ?*const fn (context: ?*anyopaque, node: LayoutNode, out: *TextLook) callconv(.c) bool = null,
     /// The ::marker of list item `node`, `none` for one without: `children` leaves out one that stands outside of the item and moves nothing in it. Its style, its text and
-    /// what `paint` has for it are asked as those of any node. Asked as `paint` is. Optional.
+    /// what `paint` has for it are asked as those of any node. Asked as `paint` is; and of a ::before or an ::after that is a list item when its box is made, for which `children`
+    /// has nothing. Optional.
     markerOf: ?*const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) LayoutNode = null,
     /// What a control says that `text` does not have: the hint in an empty field, the option that a drop-down box shows, the date in a field for one. False: nothing. It stands
     /// in the control's line (`textPlace`), in its own letters. Asked as `paint` is. Optional.

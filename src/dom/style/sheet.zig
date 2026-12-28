@@ -1145,6 +1145,8 @@ pub const Contents = struct {
         attribute: std.StringHashMapUnmanaged(std.ArrayList(u32)) = .empty,
         universal: std.ArrayList(u32) = .empty,
         pseudo: std.ArrayList(u32) = .empty,
+        /// Those of them for the marker of a ::before or of an ::after (`styledPseudoElementOf`), which a request for one reads alone.
+        nested: std.ArrayList(u32) = .empty,
         /// Rules whose subject compound has ::slotted() (CSS Scoping 3.2.2),
         /// matched against the elements assigned to the sheet's slots.
         slotted: std.ArrayList(u32) = .empty,
@@ -1663,11 +1665,17 @@ pub const Contents = struct {
         return true;
     }
 
+    /// The rules that a request for the pseudo-element `name` reads, one that makes no box of its own wherever a rule says so (`isGenerated`), or is in one that
+    /// does. (A rule for any marker is none of the marker of a ::before: the matcher finds both names of a rule, and only one of them there.)
+    pub fn pseudoRules(self: *const Contents, name: []const u8) []const u32 {
+        return if (isNested(name)) self.buckets.nested.items else self.buckets.pseudo.items;
+    }
+
     pub fn collectCandidates(self: *const Contents, element: *const ElementKeys, pseudo: ?[]const u8, quirks: bool, out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
         const by_name = self.findsByName(element, quirks);
         if (pseudo) |name| {
             if (isGenerated(name)) return self.buckets.generated.collect(element, by_name, out, allocator);
-            return out.appendSlice(allocator, self.buckets.pseudo.items);
+            return out.appendSlice(allocator, self.pseudoRules(name));
         }
         try out.appendSlice(allocator, self.buckets.universal.items);
         // Dedicated pseudo-class buckets (Blink RuleSet::AddRule): :autofill
@@ -2205,6 +2213,7 @@ const Filing = struct {
             if (std.mem.eql(u8, name, "slotted")) return b.slotted.append(a, index);
             if (std.mem.eql(u8, name, "part")) return b.part.append(a, index);
             try b.pseudo.append(a, index);
+            if (isNested(rule.pseudo.?)) try b.nested.append(a, index);
             if (!isGenerated(name)) return;
             // The subject compound's most selective key, in the element
             // rules' order: ID, class, attribute name, type.
@@ -2695,6 +2704,11 @@ pub fn isGenerated(name: []const u8) bool {
     return Generated.of(name) != Generated{};
 }
 
+/// Whether a pseudo-element of a pseudo-element has the name.
+fn isNested(name: []const u8) bool {
+    return std.mem.endsWith(u8, name, "::marker");
+}
+
 fn pseudoElementOf(compound: *const selector.CompoundSelector) ?[]const u8 {
     for (compound.simple_selectors) |*simple| switch (simple.*) {
         .PseudoElement => |p| return p.name,
@@ -2704,21 +2718,32 @@ fn pseudoElementOf(compound: *const selector.CompoundSelector) ?[]const u8 {
 }
 
 /// The pseudo-element a rule styles: the compound's, or - after ::slotted()
-/// or ::part(), which select elements - the one that follows, if any.
+/// or ::part(), which select elements - the one that follows, if any. The marker
+/// of a ::before is `before::marker`: neither its rule nor any `::marker`'s is the
+/// other's (CSS Pseudo 4 4.1).
 fn styledPseudoElementOf(compound: *const selector.CompoundSelector) ?[]const u8 {
     var found: ?[]const u8 = null;
     for (compound.simple_selectors) |*simple| switch (simple.*) {
         .PseudoElement => |p| {
             const selects_element = std.mem.eql(u8, p.name, "slotted") or std.mem.eql(u8, p.name, "part");
-            if (found == null and selects_element) {
+            if ((found == null or found.?.len == 0) and selects_element) {
                 found = "";
                 continue;
             }
-            return p.name;
+            const around = found orelse "";
+            if (around.len == 0) {
+                found = p.name;
+                continue;
+            }
+            const is_marker = std.mem.eql(u8, p.name, "marker");
+            if (is_marker and std.mem.eql(u8, around, "before")) return "before::marker";
+            if (is_marker and std.mem.eql(u8, around, "after")) return "after::marker";
+            return around;
         },
         else => {},
     };
-    return null;
+    const name = found orelse return null;
+    return if (name.len == 0) null else name;
 }
 
 // ============================================================================
@@ -2790,6 +2815,20 @@ test "::before, ::after and ::marker rules are filed by their subject's key; oth
     out.clearRetainingCapacity();
     try contents.collectCandidates(&.{ .id = "", .class_name = "", .local_name_lower = "input", .attribute_names = &.{} }, "placeholder", false, &out, testing.allocator);
     try testing.expectEqual(@as(usize, 6), out.items.len);
+}
+
+test "a rule for the marker of a ::before is none of a ::marker's or of a ::before's, and theirs are none of its" {
+    const contents = try Contents.parse(testing.allocator,
+        \\li::marker { color: red }
+        \\li::before { content: "a"; display: list-item }
+        \\li::before::marker { color: red }
+        \\li::after::marker { color: red }
+    , .{});
+    defer contents.destroy();
+    try testing.expectEqualStrings("before::marker", contents.rules.items[2].pseudo.?);
+    try testing.expectEqualStrings("after::marker", contents.rules.items[3].pseudo.?);
+    try testing.expectEqualSlices(u32, &.{ 2, 3 }, contents.pseudoRules("before::marker"));
+    try testing.expectEqual(@as(usize, 4), contents.pseudoRules("placeholder").len);
 }
 
 test "::slotted() and ::part() rules are filed apart, with the pseudo-element they style" {

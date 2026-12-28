@@ -477,6 +477,8 @@ pub const Filling = struct {
     at_fold: u32 = 0,
     lack: f64 = inf,
     is_empty: bool = false,
+    /// `Folded.low`.
+    low: Place = .{ .row = column_units.across },
     appeal: column_units.Appeal = .perfect,
     /// And where what of it is in each of them begins, from the corner of its content box.
     corners: []const Point = &.{},
@@ -982,7 +984,7 @@ pub const Filling = struct {
         @memset(self.runner.taken, 0);
         const kept = self.tree.columns.getPtr(self.index).?;
         const y = try self.all(&kept.contents, null);
-        return .{ .folds = self.at_fold, .y = y, .lack = self.lack, .appeal = if (self.is_empty) .last_resort else self.appeal };
+        return .{ .folds = self.at_fold, .y = y, .lack = self.lack, .appeal = if (self.is_empty) .last_resort else self.appeal, .low = self.low };
     }
 
     /// How high all of them are: as high as `known` says, or for who does not know it yet by
@@ -998,6 +1000,7 @@ pub const Filling = struct {
         self.lack = inf;
         self.is_empty = false;
         self.appeal = .perfect;
+        self.low = .{ .row = column_units.across };
         self.tallest = 0;
         var is_below_across = false;
         var first = main.first;
@@ -1055,7 +1058,10 @@ pub const Filling = struct {
             above += margin + box.height;
             const here: Place = .{ .row = column_units.across, .column = self.at_fold, .y = y + margin };
             self.runner.places[last] = here;
-            if (here.y + box.height > self.roomIn(self.at_fold) + column_units.tiny) try self.partAcross(last, y > 0) else y = here.y + box.height;
+            // (What is in it may go over its end, and has its breaks too: beside what is below the box, which begins where that ends.)
+            const link = units[last].link;
+            const height = if (link == column_units.no_unit) box.height else @max(box.height, self.list.reachOf(link));
+            if (here.y + height > self.roomIn(self.at_fold) + column_units.tiny) try self.partAcross(last, height, y > 0) else y = here.y + box.height;
             if (self.isParted(last)) {
                 y = self.runner.ends[last].y;
                 self.at_fold = self.runner.ends[last].column;
@@ -1089,12 +1095,12 @@ pub const Filling = struct {
     }
 
     /// Unit `i`, a box that stands across the columns and has no room in the one of the container around this one that it begins in, goes on in the next
-    /// ones of that, or begins there. `has_above`: something is above it.
-    fn partAcross(self: *Filling, i: u32, has_above: bool) Allocator.Error!void {
+    /// ones of that, or begins there. `height`: with what is in it. `has_above`: something is above it.
+    fn partAcross(self: *Filling, i: u32, height: f64, has_above: bool) Allocator.Error!void {
         const runner = &self.runner;
         const unit = &self.list.units.items[i];
         const here = runner.places[i];
-        const rooms = try self.roomsFor(here.column, unit.size());
+        const rooms = try self.roomsFor(here.column, height);
         const flow = &self.list.flows.items[unit.link];
         self.list.units.items[flow.first].appeal = if (has_above) .perfect else .last_resort;
         const stuck = runner.stuck.items.len;
@@ -1106,6 +1112,7 @@ pub const Filling = struct {
         };
         runner.places[i] = runner.places[flow.first];
         runner.ends[i] = out.end;
+        self.low = self.low.later(runner.far[flow.first]);
         if (here.column == 0 and out.broke) {
             self.lack = @min(self.lack, out.lack);
             self.appeal = self.appeal.worst(out.appeal);
@@ -1311,8 +1318,9 @@ pub const Filling = struct {
 };
 
 /// What of a container is in columns of another: in how many more than the first, how far down it goes in the last of them, what that first one lacks for
-/// all of it, and how good the place is where what is in it is parted there: the worst one where nothing has room.
-pub const Folded = struct { folds: u32, y: f64, lack: f64, appeal: column_units.Appeal };
+/// all of it, and how good the place is where what is in it is parted there: the worst one where nothing has room. `low`: how far what is in a box across it
+/// goes that goes over its end.
+pub const Folded = struct { folds: u32, y: f64, lack: f64, appeal: column_units.Appeal, low: Place };
 
 /// How often a height is tried, and in how many columns of another a container may go on.
 const most_tries = 200;
@@ -1424,7 +1432,8 @@ pub fn spannedBy(tree: *const Tree, box: *const Box) Index {
     while (at != box_tree.none) : (at = tree.get(at).parent) {
         const around = tree.get(at);
         if (isContainer(around)) return if (tree.sheets != null and tree.sheets.?.container == at) box_tree.none else at;
-        if (around.kind != .block and around.kind != .anonymous_block) return box_tree.none;
+        // (One in an inline box does too: it is a block of the container's, CSS 2 9.2.1.1.)
+        if (around.kind != .block and around.kind != .anonymous_block and around.kind != .inline_box) return box_tree.none;
         // (One that stands across has a formatting context of its own; and where such a one does
         // not, there is no container around it, nor around this one.)
         if (around.style.column_span or around.holdsFixed() or block.establishesBfc(tree, around)) return box_tree.none;

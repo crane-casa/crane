@@ -507,11 +507,6 @@ pub const Box = struct {
         };
     }
 
-    /// Whether it makes a stacking context, for what is in it is painted at its place among those around it.
-    pub fn stacks(self: *const Box) bool {
-        return self.holdsPositioned() or (self.style.stacks and self.kind != .text);
-    }
-
     /// Whether it is the box of a "transformable element" (CSS Transforms 1 3): of an element or a pseudo-element that has one of its
     /// own. (A text box has its parent's style, and an anonymous one none.)
     pub fn isTransformable(self: *const Box) bool {
@@ -1166,6 +1161,9 @@ pub const Tree = struct {
     moves: ?*moved_mod.Moves = null,
     /// Those there are, in the order that `paint_order` has them.
     top_order: std.ArrayList(LayoutNode) = .empty,
+    /// The elements whose animations make stacking contexts of their boxes (LayoutSource.animatedLayers), and those boxes, as `paint_order` has them.
+    animated: std.ArrayList(LayoutNode) = .empty,
+    animated_boxes: std.AutoArrayHashMapUnmanaged(Index, void) = .empty,
     /// How many boxes are size containers (LayoutStyle.size_container).
     containers: u32 = 0,
     /// Whether the contents of one are read after the source was told how large
@@ -1191,6 +1189,8 @@ pub const Tree = struct {
     /// The body whose overflow is the viewport's, if one's was when the document was laid
     /// out last (fragments.bodyOfViewport).
     viewport_body: Index = none,
+    /// The document's body element (source.zig `bodyAmong`): of another one that has a box the viewport has nothing.
+    body: u64 = 0,
     /// Each node's box.
     by_node: std.AutoArrayHashMapUnmanaged(u64, Index) = .empty,
     /// Each display: contents element generated, by id: the node whose box's
@@ -1329,6 +1329,8 @@ pub const Tree = struct {
         self.items.deinit(allocator);
         self.free_items.deinit(allocator);
         self.top_order.deinit(allocator);
+        self.animated.deinit(allocator);
+        self.animated_boxes.deinit(allocator);
         self.waiting.deinit(allocator);
         self.unsaid.deinit(allocator);
         self.sized.deinit(allocator);
@@ -1707,6 +1709,14 @@ pub const Tree = struct {
         if (self.paint_order) |order| allocator.free(order);
         self.paint_order = null;
         self.top_order.clearRetainingCapacity();
+        self.animated.clearRetainingCapacity();
+        self.animated_boxes.clearRetainingCapacity();
+    }
+
+    /// Whether what is in box `index` is one picture, for its style or for what is animated on its element.
+    pub fn isLayered(self: *const Tree, index: Index) bool {
+        const box = self.get(index);
+        return box.kind != .text and (box.style.stacks or (self.animated_boxes.count() != 0 and self.animated_boxes.contains(index)));
     }
 
     /// Append `child` (unlinked) as `parent`'s last child.
@@ -3411,9 +3421,12 @@ pub const Builder = struct {
     fn principal(self: *Builder, root: LayoutNode, style: *const LayoutStyle) Allocator.Error!Tree.Flow {
         const kept = &self.tree.lines_of;
         kept.* = .{ .root = .of(style) };
+        self.tree.body = 0;
         const local, const space = self.reader.name(root);
         if (space != .html or !std.mem.eql(u8, local, "html")) return kept.root;
-        for (try self.reader.children(root)) |child| {
+        const inside = try self.reader.children(root);
+        self.tree.body = self.reader.bodyAmong(inside);
+        for (inside) |child| {
             if (self.reader.kind(child) != .element) continue;
             const named, const its_space = self.reader.name(child);
             if (its_space != .html or !std.mem.eql(u8, named, "body")) continue;
@@ -3758,8 +3771,17 @@ pub const Builder = struct {
     /// Content 3 1.1).
     pub noinline fn write(self: *Builder, index: Index) Allocator.Error!void {
         const tree = self.tree;
+        const its = tree.get(index);
+        if (its.style.display.list_item and (its.node_kind == .before or its.node_kind == .after)) try self.markerIn(tree.insideOf(index), its.node);
         const content = self.reader.text(tree.get(index).node);
         return self.writeIn(tree.insideOf(index), content, style_mod.picturesOf(tree.nodeStyle(index)));
+    }
+
+    /// The marker of the pseudo-element `item`, a list item, whose box is `parent`: there is one for it as for an element's (CSS Pseudo 4 4.1).
+    noinline fn markerIn(self: *Builder, parent: Index, item: LayoutNode) Allocator.Error!void {
+        const source = self.reader.source;
+        const marker = (source.markerOf orelse return)(source.context, item);
+        if (marker.id != 0) try self.childOf(parent, marker, self.tree.get(parent).style);
     }
 
     fn writeIn(self: *Builder, index: Index, content: []const u8, pictures: []const platform.LayoutPicture) Allocator.Error!void {
@@ -4877,6 +4899,7 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.word_break = parent.word_break;
     style.ruby_under = parent.ruby_under;
     style.ruby_align = parent.ruby_align;
+    style.ruby_over_spaces = parent.ruby_over_spaces;
     style.text_justify = parent.text_justify;
     style.line_break = parent.line_break;
     style.line_break_ideographic = parent.line_break_ideographic;

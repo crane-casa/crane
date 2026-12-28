@@ -424,6 +424,19 @@ pub const List = struct {
         return &self.flows.items[low];
     }
 
+    /// How far down flow `id` goes from its top, and what goes over the end of a box in it.
+    pub fn reachOf(self: *const List, id: u32) f64 {
+        const flow = &self.flows.items[id];
+        var out = flow.top;
+        for (self.units.items[flow.first..flow.last]) |*unit| {
+            out = @max(out, unit.bottom);
+            if (unit.kind == .beside) for (self.flows.items[unit.link..][0..unit.count], unit.link..) |*inner, inner_id| {
+                out = @max(out, inner.top + self.reachOf(@intCast(inner_id)));
+            };
+        }
+        return out - flow.top;
+    }
+
     /// How much of the top of a sheet is taken by the headers of the tables that unit `i` is in, if it is behind these.
     pub fn headroom(self: *const List, i: u32) f64 {
         return self.taken(i, .above);
@@ -591,7 +604,7 @@ pub const List = struct {
     fn mostHeight(self: *const List, index: Index, frame: f64) ?f64 {
         const box = self.tree.get(index);
         if (box.style.max_height.kind != .length or box.part() != .none) return null;
-        const basis: ?f64 = if (std.math.isNan(box.cache.height)) null else box.cache.height;
+        const basis = block_mod.heightAround(box);
         return style_mod.contentSize(box.style, box.style.max_height, basis, if (box.style.box_sizing == .border_box) frame else 0);
     }
 
@@ -606,7 +619,7 @@ pub const List = struct {
             .table, .row_group => return 0,
             else => {},
         }
-        const basis: ?f64 = if (std.math.isNan(box.cache.height)) null else box.cache.height;
+        const basis = block_mod.heightAround(box);
         const least = style_mod.contentSize(box.style, box.style.min_height, basis, if (box.style.box_sizing == .border_box) frame else 0) orelse 0;
         return @max(least, self.heightByRatio(index) orelse 0);
     }
@@ -732,8 +745,7 @@ pub const List = struct {
                 continue;
             }
             if (self.isAcross(child)) {
-                const flow = if (self.is_inner) try self.addFlow(.{ .what = .box, .box = child, .corner = own, .appeal = .last_resort, .top = own.y }) else no_unit;
-                _ = try self.append(.{ .kind = .across, .box = child, .parent = parent, .link = flow, .x = own.x, .top = own.y, .bottom = own.y + c.height });
+                try self.putAcross(child, own, parent);
                 before = box_tree.none;
                 is_broken = false;
             } else {
@@ -754,6 +766,12 @@ pub const List = struct {
             out = own.y + c.height;
         }
         return out;
+    }
+
+    /// Box `index`, whose border box has its corner at `corner`, stands across the columns.
+    fn putAcross(self: *List, index: Index, corner: Point, parent: u32) Allocator.Error!void {
+        const flow = if (self.is_inner) try self.addFlow(.{ .what = .box, .box = index, .corner = corner, .appeal = .last_resort, .top = corner.y }) else no_unit;
+        _ = try self.append(.{ .kind = .across, .box = index, .parent = parent, .link = flow, .x = corner.x, .top = corner.y, .bottom = corner.y + self.tree.get(index).height });
     }
 
     /// A positioned box is met in the flow of a box whose content box has its corner at `corner`.
@@ -884,13 +902,23 @@ pub const List = struct {
 
     /// Whether a box in box `index` stands across the columns.
     fn holdsAcross(self: *const List, index: Index) bool {
-        var it = self.tree.children(index);
-        while (it.next()) |child| {
-            const box = self.tree.get(child);
-            if (box.kind != .block and box.kind != .anonymous_block) continue;
-            if (self.isAcross(child) or (!box.style.column_span and self.insideOf(child) == .blocks and self.holdsAcross(child))) return true;
+        if (self.insideOf(index) == .lines) {
+            for (self.tree.line_boxes.get(index) orelse &.{}) |*line| if (line.block != box_tree.none and self.isOrHoldsAcross(line.block)) return true;
+            return false;
         }
+        var it = self.tree.children(index);
+        while (it.next()) |child| if (self.isOrHoldsAcross(child)) return true;
         return false;
+    }
+
+    fn isOrHoldsAcross(self: *const List, index: Index) bool {
+        const box = self.tree.get(index);
+        if (box.kind != .block and box.kind != .anonymous_block) return false;
+        if (box.style.column_span) return self.isAcross(index);
+        return switch (self.insideOf(index)) {
+            .blocks, .lines => self.holdsAcross(index),
+            else => false,
+        };
     }
 
     /// The caption that table `index` begins or ends with, if one does.
@@ -1278,6 +1306,12 @@ pub const List = struct {
             units[n] = @intCast(self.units.items.len);
             if (line.block != box_tree.none) {
                 const c = tree.get(line.block);
+                if (self.isAcross(line.block)) {
+                    try self.putAcross(line.block, .{ .x = corner.x + c.x, .y = corner.y + c.y }, parent);
+                    is_first = true;
+                    above = box_tree.none;
+                    continue;
+                }
                 try self.putBox(line.block, .{ .x = corner.x + c.x, .y = corner.y + c.y }, parent, avoid, before);
                 if (c.height > 0) {
                     run[counted] = units[n];

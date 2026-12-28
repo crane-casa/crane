@@ -3812,7 +3812,7 @@ const FirstWalk = struct {
 pub fn pseudoTargetMatches(wanted: []const u8, pseudo: *const selector.PseudoElementSelector, originating: *NodeBase) bool {
     const open = std.mem.indexOfScalar(u8, wanted, '(');
     const wanted_name = if (open) |i| wanted[0..i] else wanted;
-    if (!std.ascii.eqlIgnoreCase(wanted_name, pseudo.name)) return false;
+    if (!std.ascii.eqlIgnoreCase(wanted_name, pseudo.name)) return isOfNested(wanted_name, pseudo.name);
     const named = pseudo.isNamedViewTransition() or std.mem.eql(u8, pseudo.name, "highlight");
     if (!named) return true;
     // A named pseudo-element is always resolved for a name.
@@ -3830,6 +3830,13 @@ pub fn pseudoTargetMatches(wanted: []const u8, pseudo: *const selector.PseudoEle
         return @import("style/hooks.zig").viewTransitionClasses(element, argument, pseudo.class_arguments);
     }
     return true;
+}
+
+/// Whether `name` is one of the two pseudo-elements that a rule for the marker of a ::before or an ::after names, `wanted`: `before::marker` (CSS Pseudo 4 4.1).
+/// Which rules are asked is the sheet's to say (sheet.zig `styledPseudoElementOf`): one for `::marker` alone is none of them.
+noinline fn isOfNested(wanted: []const u8, name: []const u8) bool {
+    const at = std.mem.indexOf(u8, wanted, "::") orelse return false;
+    return std.mem.eql(u8, wanted[0..at], name) or std.mem.eql(u8, wanted[at + 2 ..], name);
 }
 
 fn instanceOf(node: *NodeBase) ?*runtime.Instance {

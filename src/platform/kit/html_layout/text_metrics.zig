@@ -41,6 +41,7 @@ const line_break_classes = @import("line_break_classes.zig");
 const line_breaks = @import("line_breaks.zig");
 const machine_fonts = @import("machine_fonts.zig");
 const joining = @import("glyphs").joining;
+const compositions = @import("glyphs").compositions;
 const PageFonts = @import("page_fonts.zig").PageFonts;
 
 pub const units_per_em: f64 = 2048;
@@ -154,7 +155,18 @@ pub const Face = struct {
         }
     };
 
+    /// What `font-size-adjust` measures it by, in 1/2048 em.
+    pub fn measure(self: *const Face, by: platform.LayoutFontMeasure) f64 {
+        return switch (by) {
+            .ex_height => self.x_height,
+            .cap_height => self.cap_height,
+            .ch_width => @floatFromInt(self.advances['0' - 0x20]),
+            .ic_width, .ic_height => units_per_em,
+        };
+    }
+
     /// How much wider a text is for `second`, which is joined to `first` in it: each of the two is another shape than by itself (Arabic). `is_joined`: `first` is so to the letter before it.
+    // inline: the letters of most texts are read past it one by one, and one comparison says that a letter is none of Arabic.
     pub inline fn joined(self: *const Face, is_joined: bool, first: u21, second: u21) i16 {
         // inline: a line's measure asks this of each two of its letters
         return if (joining.isJoining(second)) self.widerBy(is_joined, first, second) else 0;
@@ -331,13 +343,7 @@ pub const Font = struct {
     /// have no measure of 水: it is an em, as for the unit `ic` (CSS Values 4 6.1.1). The size is one that an f32 has, as the figure of the font is that
     /// `from-font` was made of (platform.FontMetrics): so that is the size that the font has without it.
     noinline fn adjusted(style: *const platform.LayoutStyle, face: *const Face) f64 {
-        const own: f64 = switch (style.font_size_adjust_by) {
-            .ex_height => face.x_height,
-            .cap_height => face.cap_height,
-            .ch_width => @floatFromInt(face.advances['0' - 0x20]),
-            .ic_width, .ic_height => units_per_em,
-        };
-        return @as(f32, @floatCast(@min(style.font_size * style.font_size_adjust * units_per_em / own, platform.max_layout_length)));
+        return @as(f32, @floatCast(@min(style.font_size * style.font_size_adjust * units_per_em / face.measure(style.font_size_adjust_by), platform.max_layout_length)));
     }
 
     /// How far the font goes above the baseline and below it, the A and the D of CSS 2 10.8.1: as the font says, and no whole px (GitHub #1664). So has WebKit
@@ -636,6 +642,7 @@ pub const Reading = struct {
 
     pub inline fn add(self: *Reading, face: *const Face, cp: u21) void {
         if (cp >= 0x200D and (self.emoji.count != 0 or emoji.mayGoOn(cp))) if (self.goesOn(face, cp)) return;
+        if (cp >= 0x300 and compositions.mayEnd(cp)) if (self.composes(face, cp)) return;
         const own = unitsOf(face, cp);
         // (What has no width of its own is no letter.)
         if (own == 0) return if (joining.isJoining(self.before)) self.parts(face, cp);
@@ -665,6 +672,14 @@ pub const Reading = struct {
         };
         self.units += @as(i32, units) - self.emoji_units;
         self.emoji_units = units;
+        return true;
+    }
+
+    /// Whether `cp`, a mark or a part of a Korean syllable, is one letter with the one before it.
+    noinline fn composes(self: *Reading, face: *const Face, cp: u21) bool {
+        const one = oneFor(face, self.before, cp) orelse return false;
+        self.units += @as(i32, unitsOf(face, one)) - unitsOf(face, self.before);
+        self.before = one;
         return true;
     }
 
@@ -822,6 +837,7 @@ pub fn lastLetter(text: []const u8) u21 {
 
 /// Whether `cp` has room of its own and is a part of the letter before it for a reader all the same (UAX #29, SpacingMark): vowels and signs of the scripts of India and
 /// of those that come from them, among them the two that are letters where a line may end.
+// inline: asked of each letter of a text, and one comparison is the answer for those of Latin.
 pub inline fn isSpacingMark(cp: u21) bool {
     if (cp < 0x903 or cp >= 0x1D000) return false;
     return switch (cp) {
@@ -997,6 +1013,26 @@ test "a place in what is shown leads back to its letter, and a letter to what is
 
 pub fn unitsOf(face: *const Face, cp: u21) callconv(hot) u16 {
     return if (cp >= 0x20 and cp <= 0xFF) face.advances[cp - 0x20] else unitsPast(face, cp);
+}
+
+/// The one letter that a text in `face` shows for `first` and the mark or the part `second` behind it (glyphs/compositions.zig); null where it shows the two. A font of the page's shows it that has it,
+/// where it is the one that `first` is in, or `first` is in none of them: "considering canonical equivalents" (CSS Fonts 4 5.3, cluster matching).
+pub fn oneFor(face: *const Face, first: u21, second: u21) ?u21 {
+    const one = compositions.of(first, second) orelse return null;
+    if (face.page orelse if (face.base) |base| base.page else null) |fonts| {
+        const own = fonts.fontOf(one);
+        const plain = fonts.fontOf(first);
+        return switch (own) {
+            .page => |its| if (plain != .page or plain.page == its) one else null,
+            .installed => |its| if (plain != .page and hasOne(its.face, one)) one else null,
+        };
+    }
+    return if (hasOne(face.base orelse face, one)) one else null;
+}
+
+/// Whether `face`, an installed one, or the machine has a letter for `cp`, as far as that is known without asking.
+fn hasOne(face: *const Face, cp: u21) bool {
+    return isWide(cp) or hasCharacter(face, cp);
 }
 
 /// Whether `face`, an installed one, has a glyph of its own for `cp`.
@@ -1802,7 +1838,8 @@ test "two letters beside one another stand as their face has them" {
         .{ "ΑΥ", .{ 2647, 2580, 2652, 2458 } },
         // What nobody sees does not come between two letters.
         .{ "T\u{AD}o", .{ 2132, 2163, 2156, 2458 } },
-        .{ "A\u{A0}V", .{ 3470, 3301, 3453, 3687 } },
+        // (As with a space: Chrome has 3470 and 3301 in the first two faces, `Kerning.asSpace`.)
+        .{ "A\u{A0}V", .{ 3320, 3188, 3453, 3687 } },
     };
     for (rows) |row| for ([_]*const Face{ &liberation_serif, &liberation_sans, &dejavu_sans, &liberation_mono }, row[1]) |face, want| {
         const font: Font = .{ .face = face, .size = 2048 };
@@ -1908,4 +1945,15 @@ test "a style whose families are settled has the face that its list means" {
         style.font_weight = 700;
         try testing.expectEqual(faceFor(list, generic, .{ .bold = true }), Font.of(&style).face);
     };
+}
+
+test "a letter and its mark, and the parts of a Korean syllable, are as wide as the one letter for them" {
+    const style: platform.LayoutStyle = .{ .font_size = 20, .font_generic = .sans_serif };
+    const font: Font = .of(&style);
+    for ([_][2][]const u8{
+        .{ "e\u{301}a", "\u{E9}a" },
+        .{ "\u{304B}\u{3099}", "\u{304C}" },
+        .{ "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}", "\u{D55C}\u{AE00}" },
+        .{ "\u{399}\u{308}\u{301}", "\u{3AA}\u{301}" },
+    }) |pair| try std.testing.expectEqual(font.width(pair[1]), font.width(pair[0]));
 }

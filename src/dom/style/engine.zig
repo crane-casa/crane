@@ -943,6 +943,8 @@ pub const StyleEngine = struct {
         /// A layout asked for the language of a text, whose `line-break` goes by it
         /// (layout_source.zig `elementState`).
         language_laid_out: bool = false,
+        /// A box of it was laid out to skip its contents (layout_source.skipsAnything).
+        skips_laid_out: bool = false,
         /// The figures of the fonts that lengths in ex, cap and ch were made of,
         /// from the first such length on (font_figures.zig).
         font_figures: ?font_figures.Known = null,
@@ -7558,9 +7560,14 @@ pub fn childrenInheritFromPseudo(node: *NodeBase) bool {
 
 /// The pseudo-element of `element` that is between it and children of it in the flat tree of a browser, and whose style those inherit: a drop-down select's ::picker(select), and a details
 /// element's ::details-content where a rule of the page is for that. (It has the style of the element otherwise, as far as they inherit any of it.)
-fn holderName(element: *runtime.Instance) ?[]const u8 {
-    if (selectKind(element) == .drop_down) return "picker";
-    if (element.stateAs(interfaces.HTMLDetailsElement.State) == null) return null;
+// inline: each read and each update of an element asks it, and two comparisons answer for nearly all of them.
+inline fn holderName(element: *runtime.Instance) ?[]const u8 {
+    if (element.vtable != &interfaces.HTMLSelectElement.vtable and element.vtable != &interfaces.HTMLDetailsElement.vtable) return null;
+    return nameOfHolder(element);
+}
+
+noinline fn nameOfHolder(element: *runtime.Instance) ?[]const u8 {
+    if (element.vtable == &interfaces.HTMLSelectElement.vtable) return if (selectKind(element) == .drop_down) "picker" else null;
     const state = element_style.existingOf(element) orelse return null;
     return if ((state.cached orelse return null).generated.details_content) "details-content" else null;
 }
@@ -10149,9 +10156,9 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
         if (res.engine.rare) |rare| if (rare.fullscreen_rules) {
             try matchContents(recording, res, &matcher, element, node, &keys, ua.fullscreen, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 19, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
         };
-        // The rule for a ::marker, among no other's candidates (marker.css).
-        if (pseudo) |p| if (std.mem.eql(u8, p, "marker")) {
-            try matchContents(recording, res, &matcher, element, node, &keys, ua.marker, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 18, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
+        // The rule for a ::marker, among no other's candidates (marker.css): that of a ::before too.
+        if (pseudo) |p| if (std.mem.endsWith(u8, p, "marker")) {
+            try matchContents(recording, res, &matcher, element, node, &keys, ua.marker, "marker", is_html, quirks, .{ .origin = .user_agent, .order = 1 << 18, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
         };
         // View Transitions 1 §7.1.1: the dynamic view transition style sheet,
         // "in the user-agent origin, ordered after the global view
@@ -10531,7 +10538,7 @@ const SpecificityOverride = enum { zero };
 /// A shadow tree's rules that can match its host: those filed with no key
 /// (a featureless host has no id, class or type to file them under).
 fn matchHostRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, host: *runtime.Instance, contents: *const Contents, pseudo: ?[]const u8, base: css.cascade.Source, active_sheet: *const ActiveSheet) Error!void {
-    const candidates = if (pseudo != null) contents.buckets.pseudo.items else contents.buckets.universal.items;
+    const candidates = if (pseudo) |name| contents.pseudoRules(name) else contents.buckets.universal.items;
     // The sheet applies to the host's shadow tree: its implicit scope is
     // found there (the host, featureless), not in the host's own tree.
     var subject: ScopeRoot = undefined;
@@ -11795,7 +11802,8 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase, untold: bool) !bool 
 }
 
 /// The serials that the children of element `node` may hold: its style's, and that of what is between it and them (`holderName`).
-fn serialsOf(node: *NodeBase) [2]u32 {
+// inline: an update asks it of each element that it comes to, before it and behind it.
+inline fn serialsOf(node: *NodeBase) [2]u32 {
     const own = cachedSerialOf(node);
     const element = instanceOf(node) orelse return .{ own, 0 };
     const name = holderName(element) orelse return .{ own, 0 };
@@ -12158,7 +12166,12 @@ const UpdateWalk = struct {
         const list_item = own.style.display().list_item;
         for ([_]restyle_memo.Key.Part{ .marker, .before, .after }) |part| {
             const name = @tagName(part);
-            if (!own.generated.has(name)) continue;
+            if (!switch (part) {
+                .marker => own.generated.marker,
+                .before => own.generated.before,
+                .after => own.generated.after,
+                else => unreachable,
+            }) continue;
             if (state.pseudoCached(name) == null and (!self.generated.? or part == .marker and !list_item)) continue;
             if (Known.ofPseudo(&reader.prepared.?, element, state, part, known.place.path)) |outcome| {
                 try Known.takePseudo(&outcome, &reader.prepared.?, node, element, state, part, .update);

@@ -143,6 +143,7 @@ pub const Letters = struct {
     }
 
     /// `at`, or behind the end of a line of the source that is there and is no space (`line_breaks.unbroken`).
+    // inline: asked before each letter of a line, and the byte before is ASCII for most.
     inline fn behindBreak(self: *const Letters, at: usize) usize {
         const own = self.text.own;
         if (!self.collapses or at == 0 or own[at - 1] < 0x80 or at >= own.len or own[at] > ' ') return at;

@@ -144,7 +144,10 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     }
     offer.height = block.numberOrNull(box.cache.height);
     tree.itemOf(index).?.offered = before.given;
+    const restricted = ctx.restricted;
+    ctx.restricted = if (box.part() == .cell and measured.restricted and !before.given.definite) index else box_tree.none;
     _ = try block.layoutBlockLevel(ctx, index, offer, if (box.flags.mode_shrink) .shrink else .normal);
+    ctx.restricted = restricted;
     const now = tree.get(index);
     if (now.width != box.width or now.height != box.height or !std.meta.eql(now.margin, box.margin)) return false;
     if (tree.itemOf(index).?.contents.height != before.contents.height or !Item.same(now.baseline, box.baseline)) return false;
@@ -402,7 +405,7 @@ const Table = struct {
     mode: block.WidthMode = .shrink,
     /// `Context.known` as it was.
     known_before: block.Known,
-    /// `Context.measuring` and `restricted` as they were before a cell is measured.
+    /// `Context.measuring` and `restricted` as they were before a cell is measured, or laid out.
     measuring: bool = false,
     restricted: Index = box_tree.none,
 
@@ -689,6 +692,7 @@ const Table = struct {
                 try keepMeasure(ctx, self.asked, &self.offer, ctx.tree.itemOf(self.asked).?.offered.width, self.isRestricted(ctx.tree.get(self.asked).style));
             },
             .place => {
+                ctx.restricted = self.restricted;
                 self.place(&self.cells[self.at]);
                 self.at += 1;
             },
@@ -1134,6 +1138,9 @@ const Table = struct {
             // than what is in it (Chrome).
             .definite = cell.is_held or (self.has_height and (height > cell.contents or (height == 0 and cell.contents == 0))),
         };
+        // (Where it is as high as what is in it, what took no room for that takes none either: Chrome 160 and Safari 27.3.)
+        self.restricted = self.ctx.restricted;
+        self.ctx.restricted = if (!item.offered.definite and self.isRestricted(self.ctx.tree.get(cell.box).style)) cell.box else box_tree.none;
     }
 
     /// The rows that `cell`, of the one that is laid out now, is over, and what is between them: nothing if that one is hidden.

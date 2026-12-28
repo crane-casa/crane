@@ -5,6 +5,7 @@ const std = @import("std");
 const glyphs = @import("glyphs");
 const platform = @import("platform");
 const line_break_classes = @import("line_break_classes.zig");
+const hot = @import("invariant").hot;
 
 const Emojis = platform.LayoutStyle.Emojis;
 
@@ -60,9 +61,8 @@ pub const Sequence = struct {
     }
 };
 
-/// Whether `cp` may go on with an emoji, whatever is before it.
-pub inline fn mayGoOn(cp: u21) bool {
-    // inline: a text's measure asks this of each character that is no letter of Latin
+/// Whether `cp` may go on with an emoji, whatever is before it. (A text's measure asks it of each character that is no letter of Latin.)
+pub fn mayGoOn(cp: u21) callconv(hot) bool {
     return cp == joiner or cp == key_cap or (cp >= as_text and (cp <= as_picture or cp >= 0x1F1E6));
 }
 

@@ -136,7 +136,7 @@ pub const Painter = struct {
         var first: std.ArrayList(Held) = .empty;
         if (self.isolated.contains(root)) try first.append(self.scratch(), .{ .kind = .isolation, .box = root });
         const its = self.tree.get(root).style;
-        if (self.tree.sheets == null and its.stacks and !its.clip_path and self.tree.get(root).node.id != 0 and (!self.tree.any_moved or self.matrices().around(root, .own) == null)) try first.append(self.scratch(), .{ .kind = .group, .box = root });
+        if (self.tree.sheets == null and self.tree.isLayered(root) and !its.clip_path and self.tree.get(root).node.id != 0 and (!self.tree.any_moved or self.matrices().around(root, .own) == null)) try first.append(self.scratch(), .{ .kind = .group, .box = root });
         if (first.items.len != 0) try self.open(first.items);
         if (self.tree.sheets) |sheets| {
             const read = try sheets_mod.inReadingOrder(self.tree, self.scratch(), order);
@@ -742,7 +742,7 @@ pub const Painter = struct {
         if (self.tree.isSuppressed(index)) return;
         if (box.style.top_layer and (box.replaced != .no or box.style.content_visibility_hidden) and box.kind != .text) try self.backdropBehind(index);
         // (What is not seen itself may have something in it that is, which is another box.)
-        const is_group = box.kind != .text and box.style.stacks;
+        const is_group = self.tree.isLayered(index);
         // (Nor has a drawing to be, for what is in it: each shape says it of itself.)
         const has_shapes = box.replaced == .svg and box.kind != .text;
         if (box.style.visibility != .visible and !is_group and !has_shapes) return;
@@ -1363,7 +1363,7 @@ pub const Painter = struct {
                 }
                 try out.append(allocator, .{ .kind = .transform, .box = outer });
             }
-            if ((box.style.stacks or box.out_of_flow.isPositioned()) and box.node.id != 0) {
+            if ((tree.isLayered(outer) or box.out_of_flow.isPositioned()) and box.node.id != 0) {
                 if (box.holdsFixed()) {
                     try out.appendSlice(allocator, loose.items);
                     loose.clearRetainingCapacity();
@@ -1450,7 +1450,6 @@ pub const Painter = struct {
         const count = @min(places.len, pieces.len);
         // (As the box's space has them.)
         const space = self.tree.spaceOf(index);
-        const canvas = seenFrom(space, self.canvas);
         for (places) |*place| place.* = seenFrom(space, place.*);
         try self.to.beginPath();
         // (How far down the box each begins; or each is one of its own.)
@@ -1461,10 +1460,10 @@ pub const Painter = struct {
             const above = @max(0, if (is_framed) shows.edges.top else shows.edges.top - before);
             const below = @max(0, if (is_framed) size.height - shows.edges.bottom else before + place.height - shows.edges.bottom);
             const clips_down = shows.edges.top != -std.math.inf(f64) or shows.edges.bottom != std.math.inf(f64);
-            const left = @max(place.x + shows.edges.left, canvas.x - 1);
-            const right = @min(place.x + place.width - @min(size.width - shows.edges.right, place.width), canvas.x + canvas.width + 1);
-            const top = if (clips_down) place.y + above else canvas.y - 1;
-            const bottom = if (clips_down) place.y + place.height - below else canvas.y + canvas.height + 1;
+            const left = @max(place.x + shows.edges.left, -far);
+            const right = @min(place.x + place.width - @min(size.width - shows.edges.right, place.width), far);
+            const top = if (clips_down) place.y + above else -far;
+            const bottom = if (clips_down) place.y + place.height - below else far;
             before += place.height;
             if (right <= left or bottom <= top) continue;
             const at = space.rect(.{ .x = left, .y = top, .width = right - left, .height = bottom - top });
@@ -1475,17 +1474,16 @@ pub const Painter = struct {
         try self.to.add(.clip_path, .{ .path = try self.to.endPath() });
     }
 
+    /// Where a clip ends on an axis on which it clips nothing. (Not at the canvas: what is beyond that may be moved into it, by a transform or a filter around the box.)
+    const far = 1e6;
+
     fn addClip(self: *Painter, index: Index) Error!void {
         const size = self.tree.sizeOf(index);
         const shows = scroll_mod.shows(self.tree, index, size).?;
         if (self.tree.piecesOf(index)) |pieces| return self.addClipOfPieces(index, &shows, pieces);
         const space = self.tree.spaceOf(index);
         const at = self.tree.cornerOf(index).scrolled(self.frame.scrolledBy(self.tree, index)).edges(shows.edges);
-        // An axis on which it clips nothing ends where the canvas does.
-        const left = @max(at.left, self.canvas.x - 1);
-        const top = @max(at.top, self.canvas.y - 1);
-        const right = @min(at.right, self.canvas.x + self.canvas.width + 1);
-        const bottom = @min(at.bottom, self.canvas.y + self.canvas.height + 1);
+        const left, const top, const right, const bottom = .{ @max(at.left, -far), @max(at.top, -far), @min(at.right, far), @min(at.bottom, far) };
         var clip: dl.ClipRect = .{ .shape = .{ .rect = rectOf(.{ .x = left, .y = top, .width = @max(0, right - left), .height = @max(0, bottom - top) }) } };
         if (self.corners.inside(index, shows)) |own| {
             const on_page = if (space.isNone()) own else corners_mod.turned(&own, space.back());
@@ -1784,8 +1782,7 @@ pub const Painter = struct {
             };
             // (Of one that is on several lines each piece of the text is as long as the piece of it.)
             if (!line.clones and (line.inset_percent[0] != 0 or line.inset_percent[1] != 0)) {
-                var length: f64 = 0;
-                for (tree.fragmentsOf(tree.get(owner))) |*piece| length += piece.width;
+                const length = self.decorated(owner);
                 for (&line.inset, &line.inset_percent) |*to, *percent| {
                     to.* += percent.* * length / 100;
                     percent.* = 0;
@@ -1795,6 +1792,32 @@ pub const Painter = struct {
                 line.inset[i] = 0;
                 line.inset_percent[i] = 0;
             };
+        }
+    }
+
+    /// How long the lines of box `owner` are together: of a block, those of the texts in it that they are at.
+    noinline fn decorated(self: *const Painter, owner: Index) f64 {
+        const tree = self.tree;
+        var length: f64 = 0;
+        for (tree.fragmentsOf(tree.get(owner))) |*piece| length += piece.width;
+        if (tree.get(owner).kind == .inline_box) return length;
+        var at = owner;
+        while (true) {
+            const box = tree.get(at);
+            const goes_in = at == owner or box.kind == .inline_box or box.inFlow() and box.isBlockLevel();
+            if (box.kind == .text) for (tree.shownFragments(at)) |*piece| {
+                length += piece.width;
+            };
+            if (goes_in and box.first_child != box_tree.none) {
+                at = box.first_child;
+                continue;
+            }
+            while (tree.get(at).next_sibling == box_tree.none) {
+                if (at == owner) return length;
+                at = tree.get(at).parent;
+            }
+            if (at == owner) return length;
+            at = tree.get(at).next_sibling;
         }
     }
 

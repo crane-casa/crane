@@ -137,6 +137,25 @@ test "boxes are painted in the order of CSS 2 Appendix E" {
     try p.expectOrder(&.{ under, body, block, float, line, auto, over });
 }
 
+test "what is animated on an element makes a stacking context of its box, and no layout hears of it" {
+    var p: Painted = try .init();
+    defer p.deinit();
+    const tree = &p.tree;
+    _, const body = try test_tree.page(tree);
+    const held = try tree.element(body, "div", sized(test_tree.block(), 10, 10));
+    const inside = try tree.element(held, "div", placed(sized(test_tree.block(), 10, 10), 1));
+    const after = try tree.element(body, "div", placed(sized(test_tree.block(), 10, 10), 0));
+    try p.expectOrder(&.{ held, after, inside });
+    try tree.animated.append(tree.allocator, held);
+    try p.expectOrder(&.{ held, inside, after });
+    // (More of them than there is room for at first, some twice, and one without a box.)
+    for (0..20) |_| try tree.animated.append(tree.allocator, after);
+    try tree.animated.append(tree.allocator, 9999);
+    try p.expectOrder(&.{ held, inside, after });
+    tree.animated.clearRetainingCapacity();
+    try p.expectOrder(&.{ held, after, inside });
+}
+
 test "nothing is seen of an inline box around a block in it, however high the line of that is (CSS 2 9.2.1.1)" {
     var p: Painted = try .init();
     defer p.deinit();
@@ -308,6 +327,21 @@ test "a box among vertical lines clips what is in it where it is" {
             return error.AnotherClip;
         }
     }
+}
+
+test "a clip goes on beyond the canvas, from where a transform or a filter around it may bring what is there" {
+    var p: Painted = try .init();
+    defer p.deinit();
+    const tree = &p.tree;
+    _, const body = try test_tree.page(tree);
+    var clips = sized(test_tree.block(), 200, 50);
+    clips.overflow_x = .hidden;
+    clips.overflow_y = .hidden;
+    clips.margin[3] = .fixed(-300);
+    _ = try tree.element(try tree.element(body, "div", clips), "div", sized(test_tree.block(), 300, 300));
+    const said = try p.lines();
+    defer testing.allocator.free(said);
+    try testing.expect(std.mem.indexOf(u8, said, "clip_rect -300 0 200 50") != null);
 }
 
 test "nothing is seen of a box that is not visible, and what is in it may be" {
