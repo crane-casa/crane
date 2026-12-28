@@ -124,6 +124,9 @@ const mover =
     \\  const said = [path(frame), frame.visibilityState, path(await frame.navigate('/next')), path(await find()), (await find()).id !== frame.id];
     \\  // The one that has gone, and one that it may not have the focus of.
     \\  for (const refused of [() => frame.navigate('/plain'), async () => (await find()).focus()]) said.push(await refused().then(String, (error) => error.name));
+    \\  // What brings no document: a navigation that comes to nothing, and one within the document that is there.
+    \\  const next = await find();
+    \\  said.push(await next.navigate('view-source://example.com').then(String, (error) => error.name), (await next.navigate('/next#within')).id === next.id);
     \\  e.ports[0].postMessage(said.join(' '));
     \\})());
 ;
@@ -135,7 +138,7 @@ test "a service worker moves a frame of a page in another process, at the word o
     defer two.stop();
     _ = try two.other.evaluate("navigator.serviceWorker.register('/mover.js').then(" ++ activated ++ ").then(() => 'activated')");
     _ = try two.mine.evaluate("new Promise((done) => { globalThis.frame = document.createElement('iframe'); frame.src = '/plain?framed'; frame.onload = () => done('there'); document.body.append(frame); })");
-    try testing.expectEqualStrings("/plain visible /next /next true TypeError InvalidAccessError", try two.other.evaluate("new Promise((done) => { const channel = new MessageChannel(); channel.port1.onmessage = (e) => done(e.data); navigator.serviceWorker.ready.then((r) => r.active.postMessage('', [channel.port2])); })"));
+    try testing.expectEqualStrings("/plain visible /next /next true TypeError InvalidAccessError TypeError true", try two.other.evaluate("new Promise((done) => { const channel = new MessageChannel(); channel.port1.onmessage = (e) => done(e.data); navigator.serviceWorker.ready.then((r) => r.active.postMessage('', [channel.port2])); })"));
     try testing.expectEqualStrings("next", try two.mine.evaluate("frame.contentDocument.title"));
 }
 
