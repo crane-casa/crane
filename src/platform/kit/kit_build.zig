@@ -205,6 +205,9 @@ pub const LinkedCode = struct {
     /// How much of a counted profile must fit, in percent: with less the report
     /// says that the profile is too old (tools/counted_bar.zig).
     least_counted_percent: u8,
+    /// How many bytes its optimization may hold, when it leaves the machine code to others
+    /// (`std.Build.Step.max_rss`); 0 says nothing.
+    memory: u64 = 0,
 };
 
 /// How often the blocks of a program run, for the optimizer that makes it one
@@ -337,9 +340,7 @@ pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode, leaves: std.meta.Tag(Le
     run.addArg("--unresolved-symbols=ignore-all");
     switch (leaves) {
         .code => {
-            // 13.0 GB for the release crane on x86-64 Linux in December 2026, with a profile that
-            // fits 56 %, and a fifth more.
-            run.step.max_rss = 15_600_000_000;
+            run.step.max_rss = linked.memory;
             run.addArg("--lto-emit-llvm");
             made.leaves = .{ .code = run.addPrefixedOutputFileArg("-o", b.fmt("{s}.optimized.bc", .{linked.name})) };
         },

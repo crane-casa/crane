@@ -56,6 +56,8 @@ pub const Programs = struct {
     /// (`std.Build.Step.max_rss`); 0 says nothing.
     analysis_memory: u64 = 0,
     llvm_memory: u64 = 0,
+    /// The second of a release without debug information, for the first of LLVM's optimizations.
+    llvm_memory_bare: u64 = 0,
     /// The same of a part of a release, for its machine code (`machineCode`).
     machine_code_memory: u64 = 0,
     /// The modules below one that many programs import, described once.
@@ -120,7 +122,7 @@ pub const Programs = struct {
         const analysed = self.analyse(program, 1, true);
         const llvm = b.addRunArtifact(self.tool);
         llvm.setName(b.fmt("LLVM {s}, before its link", .{nameOf(program)}));
-        llvm.step.max_rss = self.llvm_memory;
+        llvm.step.max_rss = if (program.root_module.strip == true) self.llvm_memory_bare else self.llvm_memory;
         llvm.addArg("optimized");
         llvm.addFileArg2(analysed.copied.?, .{ .prefix = "--copied=" });
         llvm.addFileArg2(analysed.sums[0], .{ .prefix = "--sum=" });
