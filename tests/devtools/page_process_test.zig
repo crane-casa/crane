@@ -1249,6 +1249,70 @@ test "pages whose processes are copies of one draw different random numbers, hav
     try tabs[2].expect(client, loaded ++ "'again')", "again");
 }
 
+/// How many pieces of code V8 has made for the page's functions, its baseline compiler's and its optimizing one's: a heap snapshot lists them.
+fn compiledCode(client: *cdp.Client, tab: Tab) !usize {
+    const allocator = tab.allocator;
+    (try send(client, "HeapProfiler.takeHeapSnapshot", "{}", tab.session)).deinit();
+    // Its pieces came before the answer.
+    var whole: std.ArrayList(u8) = .empty;
+    defer whole.deinit(allocator);
+    const piece = "HeapProfiler.addHeapSnapshotChunk";
+    var pieces: usize = 0;
+    for (client.queued.items) |text| pieces += @intFromBool(std.mem.indexOf(u8, text[0..@min(text.len, 100)], piece) != null);
+    for (0..pieces) |_| {
+        const event = try client.waitEventOn(piece, tab.session);
+        defer event.deinit();
+        try whole.appendSlice(allocator, cdp.stringAt(event.value, "params.chunk").?);
+    }
+    const Snapshot = struct { snapshot: struct { meta: struct { node_fields: []const []const u8 } }, nodes: []const u64, strings: []const []const u8 };
+    const read = try std.json.parseFromSlice(Snapshot, allocator, whole.items, .{ .ignore_unknown_fields = true });
+    defer read.deinit();
+    const fields = read.value.snapshot.meta.node_fields;
+    const name = for (fields, 0..) |field, i| {
+        if (std.mem.eql(u8, field, "name")) break i;
+    } else return error.NoNames;
+    var found: usize = 0;
+    var at = name;
+    while (at < read.value.nodes.len) : (at += fields.len) found += @intFromBool(std.mem.eql(u8, read.value.strings[read.value.nodes[at]], "system / InstructionStream"));
+    return found;
+}
+
+test "V8's optimizing compiler makes code for a page's hot functions in the third tab as in the first, in one process and in processes that are copies" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const functions = 6;
+    for ([_]bool{ false, true }) |processes| {
+        const profile = try browser.Profile.create(allocator, .{ .watches_memory = false });
+        defer profile.release();
+        const server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = if (processes) .{ .keeps_one_ready = true } else null, .default_profile = profile });
+        defer server.stop();
+        var path_buffer: [96]u8 = undefined;
+        const client = try cdp.Client.openWebSocket(allocator, server.port, try std.fmt.bufPrint(&path_buffer, "/devtools/browser/{s}", .{server.browser_id.slice()}), null);
+        defer client.close();
+        var tabs: [3]Tab = undefined;
+        var made: usize = 0;
+        defer for (tabs[0..made]) |tab| tab.deinit();
+        for (&tabs) |*tab| {
+            tab.* = try .open(client, allocator);
+            made += 1;
+            // One waits for the next tab from here on, and it is that one's copy where the system has such.
+            const waiting: give_up.Deadline = .default();
+            while (processes and try Look.at(server, .ready) == null) try waiting.check("a process that waits ready");
+        }
+        for ([_]Tab{ tabs[0], tabs[2] }) |tab| {
+            errdefer std.debug.print("\nthe tab {s}, with processes: {}\n", .{ if (std.mem.eql(u8, tab.target, tabs[0].target)) "that is the first" else "that is the third", processes });
+            try tab.expect(client, std.fmt.comptimePrint("globalThis.hot = Array.from({{ length: {d} }}, (_, c) => new Function('n', 'let s = ' + c + '; for (let i = 0; i < n; i++) s = (s + i * 3) | 0; return s;')); String(hot.length)", .{functions}), std.fmt.comptimePrint("{d}", .{functions}));
+            const before = try compiledCode(client, tab);
+            // A baseline compiler's piece for each, and an optimizing one's, once a thread has had the time for that.
+            const compiling: give_up.Deadline = .default();
+            while (try compiledCode(client, tab) < before + 2 * functions) {
+                try compiling.check("the code of the page's hot functions");
+                try tab.expect(client, "for (const f of hot) for (let k = 0; k < 2000; k++) f(1000); 'ran'", "ran");
+            }
+        }
+    }
+}
+
 test "the system's memory runs short: the browser tells its pages, and lets the process go that waits ready" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const fixture = try Fixture.startWith(testing.allocator, .{ .keeps_one_ready = true });
