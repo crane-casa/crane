@@ -630,22 +630,56 @@ test "args: server mode takes the digest seed and ignores the build runner's --s
 /// The digest seed: a hash of the executable's bytes. The same build of a
 /// suite gets the same plan; a rebuilt one, a new plan. (The hash need not
 /// be stable across Zig versions: a replay names the seed itself.)
+///
+/// It is taken 256 bytes at a time, in one vector: the launcher is a Debug
+/// build, whose Wyhash takes 9 instructions for each byte, and a test program
+/// has 256 MB, or over a GB with its debug information. Of the 3.9 billion
+/// instructions before the first test of tests/html, 2.3 were for this
+/// (x86-64 Linux; GitHub #2043).
 fn seedFromFile(io: Io, path: []const u8) !u64 {
     const file = try Io.Dir.cwd().openFile(io, path, .{});
     defer file.close(io);
     var buf: [1 << 16]u8 = undefined;
-    var r = file.reader(io, &buf);
-    var h = std.hash.Wyhash.init(0x6372616e65); // "crane"
+    var r = file.reader(io, &.{});
+    var digest: Digest = .{};
     while (true) {
-        const chunk = r.interface.peekGreedy(1) catch |err| switch (err) {
-            error.EndOfStream => break,
-            error.ReadFailed => return r.err.?,
-        };
-        h.update(chunk);
-        r.interface.toss(chunk.len);
+        const had = r.interface.readSliceShort(&buf) catch return r.err.?;
+        digest.update(buf[0..had]);
+        if (had < buf.len) break;
     }
-    return h.final();
+    return digest.final();
 }
+
+/// A hash of a file's bytes, which come in whole blocks but for the last.
+const Digest = struct {
+    lanes: Lanes = @splat(0x811c9dc5),
+    length: u64 = 0,
+
+    const Lanes = @Vector(64, u32);
+    const block = @sizeOf(Lanes);
+
+    fn update(self: *Digest, bytes: []const u8) void {
+        self.length += bytes.len;
+        var lanes = self.lanes;
+        var at: usize = 0;
+        while (at + block <= bytes.len) : (at += block) lanes = step(lanes, bytes[at..][0..block]);
+        if (at < bytes.len) {
+            var last: [block]u8 = @splat(0);
+            @memcpy(last[0 .. bytes.len - at], bytes[at..]);
+            lanes = step(lanes, &last);
+        }
+        self.lanes = lanes;
+    }
+
+    /// FNV-1a's step for each 32 bits: another word leaves another state, whatever comes after it.
+    inline fn step(lanes: Lanes, bytes: *const [block]u8) Lanes {
+        return (lanes ^ @as(Lanes, @bitCast(bytes.*))) *% @as(Lanes, @splat(0x01000193));
+    }
+
+    fn final(self: *const Digest) u64 {
+        return std.hash.Wyhash.hash(self.length, std.mem.asBytes(&@as([64]u32, self.lanes)));
+    }
+};
 
 test "the digest seed is a function of the executable's bytes" {
     var tmp = testing.tmpDir(.{});
@@ -661,6 +695,32 @@ test "the digest seed is a function of the executable's bytes" {
     const a = try seedFromFile(testing.io, paths[0]);
     try testing.expectEqual(a, try seedFromFile(testing.io, paths[1]));
     try testing.expect(a != try seedFromFile(testing.io, paths[2]));
+}
+
+test "one other byte anywhere, or one more, is another digest seed, over many reads of the file" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}/program", .{tmp.sub_path});
+    defer testing.allocator.free(path);
+    const bytes = try testing.allocator.alloc(u8, (3 << 16) + 1000);
+    defer testing.allocator.free(bytes);
+    var random_state = std.Random.DefaultPrng.init(testing.random_seed);
+    random_state.random().bytes(bytes);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "program", .data = bytes });
+    const seed = try seedFromFile(testing.io, path);
+    try testing.expectEqual(seed, try seedFromFile(testing.io, path));
+    for ([_]usize{ 0, 255, 256, (1 << 16) - 1, 1 << 16, (2 << 16) + 77, 3 << 16, bytes.len - 1 }) |at| {
+        bytes[at] ^= 0x10;
+        defer bytes[at] ^= 0x10;
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "program", .data = bytes });
+        try testing.expect(seed != try seedFromFile(testing.io, path));
+    }
+    // The bytes that fill up the last block are none of the file's.
+    bytes[bytes.len - 1] = 0;
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "program", .data = bytes });
+    const with_zero = try seedFromFile(testing.io, path);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "program", .data = bytes[0 .. bytes.len - 1] });
+    try testing.expect(with_zero != try seedFromFile(testing.io, path));
 }
 
 const Printer = struct {
