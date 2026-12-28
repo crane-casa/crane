@@ -2581,6 +2581,17 @@ pub fn stateReaches(features: *Features, node: *NodeBase, groups: PseudoGroups) 
     return invalidateSiblings(node, relation);
 }
 
+/// The text that `reader` reads is another one (`TextReaders.element`): its own style, those of what is in it, and, as its direction may be by that text, what the sheets
+/// reach by :dir() from it (Blink's HTMLElement::AdjustDirectionalityIfNeededAfterChildrenChanged, whose PseudoStateChanged(kPseudoDir) is for each element that has another).
+fn readerReaches(features: *Features, reader: *NodeBase) bool {
+    if (!invalidate(reader, false)) return false;
+    const relation = features.pseudoRelation(.{ .dir = true });
+    if (relation == Relation{}) return true;
+    if (features.opaque_selector) return false;
+    features.noteSerial(reader);
+    return stateReaches(features, reader, .{ .dir = true }) and (!relation.in_has or stateInsideReaches(features, reader));
+}
+
 /// Elements in `node` have another state than before, which a :has() argument
 /// asks for: the anchors that can match by it are `node`, and those above and
 /// before it (Blink's PseudoStateChangedForThisAndDescendants). What is in
@@ -4069,7 +4080,7 @@ fn childListInvalidation(features: *Features, parent: *NodeBase, of_parent: OfPa
         if (!walkHasAnchors(features, parent, elementAtOrBefore(previous))) return false;
     }
 
-    if (readers.element) |element| if (!invalidate(element, false)) return false;
+    if (readers.element) |element| if (!readerReaches(features, element)) return false;
     if (readers.select) |select| if (!form_invalidation.selectChanged(features, document, select)) return false;
     if (node.node_type == NodeBase.ELEMENT_NODE and inserted) {
         if (!markInserted(node)) return false;
@@ -4205,7 +4216,7 @@ pub fn textChanged(node: *NodeBase, was_empty: bool, document: *NodeBase, compti
         // A style changed by a text may bring a resource; no other element's does.
         _ = usedResourcesStale(document);
         if (readers.document_wide) return;
-        if (readers.element) |reader| if (!invalidate(reader, false)) return;
+        if (readers.element) |reader| if (!readerReaches(featuresOf(engine) orelse return, reader)) return;
         if (readers.select) |select| {
             const features = featuresOf(engine) orelse return;
             if (features.opaque_selector) return;
