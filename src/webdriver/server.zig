@@ -294,21 +294,35 @@ pub const Server = struct {
     /// Send raw HTTP response
     fn sendRawResponse(self: *Server, io: std.Io, stream: net.Stream, status_code: u16, body: []const u8) !void {
         _ = self;
-        const status_text = switch (status_code) {
-            200 => "OK",
-            400 => "Bad Request",
-            404 => "Not Found",
-            413 => "Payload Too Large",
-            500 => "Internal Server Error",
-            else => "Unknown",
-        };
-
         var response_buf: [256]u8 = undefined;
         var writer = stream.writer(io, &response_buf);
         // A client that has gone away gets nothing more; that is not an error
         // of this server's.
-        writer.interface.print("HTTP/1.1 {d} {s}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{ status_code, status_text, body.len }) catch return;
-        writer.interface.writeAll(body) catch return;
+        writeResponse(&writer.interface, status_code, body) catch return;
         writer.interface.flush() catch return;
     }
 };
+
+/// WebDriver 6.3, "send a response".
+fn writeResponse(out: *std.Io.Writer, status_code: u16, body: []const u8) std.Io.Writer.Error!void {
+    const status_text = switch (status_code) {
+        200 => "OK",
+        400 => "Bad Request",
+        404 => "Not Found",
+        413 => "Payload Too Large",
+        500 => "Internal Server Error",
+        else => "Unknown",
+    };
+    try out.print("HTTP/1.1 {d} {s}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{ status_code, status_text, body.len });
+    try out.writeAll(body);
+}
+
+test "an answer is JSON that nobody keeps" {
+    var buffer: [512]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buffer);
+    try writeResponse(&out, 200, "{\"value\":null}");
+    const text = out.buffered();
+    try std.testing.expect(std.mem.startsWith(u8, text, "HTTP/1.1 200 OK\r\n"));
+    for ([_][]const u8{ "\r\nContent-Type: application/json; charset=utf-8\r\n", "\r\nCache-Control: no-cache\r\n", "\r\nContent-Length: 14\r\n" }) |line| try std.testing.expect(std.mem.indexOf(u8, text, line) != null);
+    try std.testing.expect(std.mem.endsWith(u8, text, "\r\n\r\n{\"value\":null}"));
+}
