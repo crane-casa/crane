@@ -334,8 +334,11 @@ pub const Player = struct {
         const canvas = self.canvas;
         try canvas.beginSheet(box, matrix);
         const back = matrix.inverse() orelse return canvas.endSheet();
-        // What the box is, in the pattern's space.
-        const seen = rectOf(&back, box) orelse return canvas.endSheet();
+        // What the box is, in the pattern's space. Where that goes out of sight within the box, there are more tiles before than anybody could draw.
+        const seen = rectOf(&back, box) orelse {
+            try self.sampled(pattern, matrix, box);
+            return canvas.endSheet();
+        };
         const across = numbersOf(seen[0], seen[2], pattern.tile.x, pattern.tile.width, pattern.step.x);
         const down = numbersOf(seen[1], seen[3], pattern.tile.y, pattern.tile.height, pattern.step.y);
         const columns = across[1] - across[0] + 1;
@@ -360,6 +363,7 @@ pub const Player = struct {
         return canvas.endSheet();
     }
 
+    /// Null: a corner of the box is where nothing of that space is.
     fn rectOf(back: *const Matrix, box: Box) ?[4]f64 {
         var out: [4]f64 = .{ std.math.inf(f64), std.math.inf(f64), -std.math.inf(f64), -std.math.inf(f64) };
         for ([_]i32{ box.left, box.right }) |x| for ([_]i32{ box.top, box.bottom }) |y| {
@@ -371,10 +375,24 @@ pub const Player = struct {
         return out;
     }
 
+    /// How long a step of 1 across and one down are where they are longest in `box`.
+    fn scalesIn(matrix: *const Matrix, box: Box) geometry.P {
+        if (matrix.isAffine()) return matrix.scales();
+        var out: geometry.P = .{};
+        const back = matrix.inverse() orelse return out;
+        for ([_]i32{ box.left, box.right }) |x| for ([_]i32{ box.top, box.bottom }) |y| {
+            const corner: geometry.P = .{ .x = @floatFromInt(x), .y = @floatFromInt(y) };
+            if (back.depthOf(corner) <= 0) continue;
+            const scales = matrix.near(back.apply(corner)).scales();
+            out = .{ .x = @max(out.x, scales.x), .y = @max(out.y, scales.y) };
+        };
+        return out;
+    }
+
     /// Very many small tiles: one of them is drawn as a picture as large as it is to be seen, and that is put down again and again, between its pixels.
     fn sampled(self: *Player, pattern: *const dl.Pattern, matrix: *const Matrix, box: Box) Allocator.Error!void {
         const canvas = self.canvas;
-        const scales = matrix.scales();
+        const scales = scalesIn(matrix, box);
         const step_x = if (pattern.step.x > 0) pattern.step.x else pattern.tile.width;
         const step_y = if (pattern.step.y > 0) pattern.step.y else pattern.tile.height;
         const width = @max(1, @min(2048, @ceil(step_x * scales.x)));
