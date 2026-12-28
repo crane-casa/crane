@@ -1440,6 +1440,24 @@ test "what a page has loaded leaves no memory in the browser's process: what its
     }
 }
 
+test "a server that has ended is asked for no process any more, though its Profile and the thread that starts its service workers go on" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const fixture = try Fixture.start(testing.allocator);
+    const profile = fixture.profile;
+    profile.retain();
+    defer profile.release();
+    {
+        defer fixture.stop();
+        try fixture.pagesAnswer();
+    }
+    // As that thread asks (service_worker/away_host.zig `start`).
+    const processes = profile.scope.existing(@import("html").worker_processes.WorkerProcesses).?;
+    processes.lock();
+    defer processes.unlock();
+    try testing.expect(processes.maker == null);
+    try testing.expectEqual(null, try processes.homeOf("http://a.test"));
+}
+
 test "a server that cannot start leaves no page's process behind" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const fixture = try Fixture.start(testing.allocator);
