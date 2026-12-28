@@ -1201,6 +1201,7 @@ fn checkOneTargetPerCompile(b: *std.Build, graph: *ModuleGraph, check: *std.Buil
 /// Fail `check` for each library that has many C files compiled one by one, each of
 /// which reads the same headers again (kit_build.zig `inUnits`).
 fn checkCFilesInUnits(b: *std.Build, compile: *std.Build.Step.Compile, check: *std.Build.Step) void {
+    if (!kit_build.hasUnits(compile.root_module.optimize orelse .debug)) return;
     var count: usize = 0;
     for (compile.root_module.link_objects.items) |object| switch (object) {
         .c_source_files => |files| if (files.root != .generated) {
