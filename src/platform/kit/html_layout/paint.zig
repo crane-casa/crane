@@ -837,15 +837,15 @@ pub const Painter = struct {
 
     /// A picture in the `content` of a pseudo-element, or its marker's (box_tree.zig `write`).
     fn generatedPicture(self: *Painter, index: Index) Error!void {
-        const parent = self.tree.get(index).parent;
-        const node = self.tree.get(parent).node;
-        if (node.id == 0) return;
+        // (It may be in boxes of nobody in that: in a cell, where the pseudo-element is a table.)
+        const tree = self.tree;
+        var around = tree.get(index).parent;
+        while (around != box_tree.none and tree.get(around).node.id == 0) around = tree.get(around).parent;
+        if (around == box_tree.none) return;
+        const node = tree.get(around).node;
         var which: u32 = 0;
-        var it = self.tree.children(parent);
-        while (it.next()) |child| {
-            if (child == index) break;
-            if (self.tree.get(child).replaced == .image) which += 1;
-        }
+        var at = tree.get(around).first_child;
+        while (at != index and at != box_tree.none) : (at = tree.following(at, around)) which += @intFromBool(tree.get(at).replaced == .image);
         const place = try self.placeOf(index);
         _ = try self.askOf(node, .{ .part = .contents, .box = place, .whole = place, .viewport = self.window(), .picture = which });
     }

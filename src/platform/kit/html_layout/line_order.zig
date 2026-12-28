@@ -364,7 +364,7 @@ pub const Placing = struct {
                 try self.mark(piece);
                 if (std.mem.lastIndexOfScalar(Index, self.open.items, piece.box)) |place_of| _ = self.open.orderedRemove(place_of);
             },
-            .word, .space => if (!piece.skipped) try self.leaves.append(self.scratch, .{ .piece = i, .level = piece.level, .trails = piece.trails }),
+            .word, .space => if (!piece.skipped and !self.isControl(piece)) try self.leaves.append(self.scratch, .{ .piece = i, .level = piece.level, .trails = piece.trails }),
             // (Its box is the `<wbr>`'s, which has nothing else in it.)
             .word_break => try self.leaves.append(self.scratch, .{ .piece = i, .empty = piece.box, .trails = true }),
             .atomic => try self.leaves.append(self.scratch, .{ .piece = i, .level = piece.level, .trails = false }),
@@ -406,6 +406,20 @@ pub const Placing = struct {
             .open, .close, .word_break, .out_of_flow => {},
         };
         return base;
+    }
+
+    /// Whether `piece` is of characters alone that say how those behind them are ordered. "Remove all RLE, LRE, RLO, LRO, PDF, and BN characters" (UAX #9 X9): they stand nowhere, and a box that begins
+    /// with one begins where its first letter is.
+    fn isControl(self: *const Placing, piece: *const Piece) bool {
+        if (piece.width != 0 or piece.len == 0) return false;
+        const shown = box_tree.shownOf(self.ctx.tree, self.ctx.reader, piece.box).shown;
+        const own = shown[@min(piece.from, shown.len)..@min(piece.from + piece.len, shown.len)];
+        var at: usize = 0;
+        while (at < own.len) switch (text_metrics.decoded(own, &at)) {
+            0x202A...0x202E => {},
+            else => return false,
+        };
+        return true;
     }
 
     /// Where the box of `piece` begins or ends, if that is an isolate.
