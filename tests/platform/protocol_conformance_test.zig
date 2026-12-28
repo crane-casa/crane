@@ -196,6 +196,22 @@ test "withoutCapabilities forces exactly the named capabilities unsupported" {
     try testing.expectEqual(platform.Support.native, without.layout);
 }
 
+test "a build without processes for pages has no copies of one either" {
+    const without = comptime blk: {
+        var all_native: platform.Capabilities = undefined;
+        for (@typeInfo(platform.Capabilities).@"struct".field_names) |field_name| @field(all_native, field_name) = .native;
+        break :blk .{ platform.withoutCapabilities(all_native, &.{"page_processes"}), platform.withoutCapabilities(all_native, &.{"page_process_copies"}) };
+    };
+    // Crane in one process (GitHub #2149): on iOS, inside other programs, or because whoever builds it says so.
+    try testing.expectEqual(platform.Support.unsupported, without[0].page_processes);
+    try testing.expectEqual(platform.Support.unsupported, without[0].page_process_copies);
+    // The other way round each process is started by itself, as on macOS.
+    try testing.expectEqual(platform.Support.native, without[1].page_processes);
+    try testing.expectEqual(platform.Support.unsupported, without[1].page_process_copies);
+    // And so it is in the build that this one is, whatever its platform says of itself.
+    if (platform.capabilities.page_processes == .unsupported) try testing.expectEqual(platform.Support.unsupported, platform.capabilities.page_process_copies);
+}
+
 test "every capability -Dplatform-without names is unsupported in this build" {
     inline for (platform_options.platform_without) |name| {
         try testing.expectEqual(platform.Support.unsupported, @field(platform.capabilities, name));

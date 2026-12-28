@@ -320,8 +320,8 @@ system state (defaults allowed), console output.
 | `deflate_decoding` | native (the zlib build.zig.zon pins, linked by the bundled libcurl); unsupported with -Dsystem-curl | same | same | Fetch's gzip and deflate content codings decode with Zig's std.compress.flate (slower: 1.317x the instructions on a 1 MB body) |
 | `thread_qos` | native | unsupported | as its host OS | default priority |
 | `resident_memory` | native | native | native | diagnostics report nothing |
-| `page_processes` | native on macOS, unsupported on iOS (6.13) | native | native | every page runs in the browser's one process: `--process-per-tab` is refused, and nobody sees another difference |
-| `page_process_copies` | unsupported | native with glibc, but where threads are checked | as linux, on Linux | a page's process is the program started once more, and holds what it makes at its start for itself |
+| `page_processes` | native on macOS, unsupported on iOS (6.13) | native | native | every page runs in the browser's one process: `--process-per-tab` is refused, and nobody sees another difference. `-Dplatform-without=page_processes` builds Crane so on any platform (GitHub #2149) |
+| `page_process_copies` | unsupported | native with glibc, but where threads are checked | as linux, on Linux | a page's process is the program started once more, and holds what it makes at its start for itself. Taken out with `page_processes` |
 | `address_space` | native (kit/posix: VM tags, MADV_FREE_REUSABLE / REUSE) | native (kit/posix: VMA names, MADV_NOHUGEPAGE on the node cage) | native (the host OS's) | no Browser heap: `Browser.init` fails with NotSupported (6.11); no page sees the difference |
 | `layout` | unsupported (headless) | unsupported | unsupported (headless) | CSSOM View with no layout box: zero boxes, no hit (6.9) |
 | `os_permissions` | native: the OS permission system, per app (section 8) | unsupported (no OS permission system: Crane's store and the platform's policy) | emulated (Crane's store; scripted policy, section 9) | a request in the prompt state is denied |
