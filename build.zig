@@ -1231,11 +1231,13 @@ fn checkCFilesOncePerCompile(b: *std.Build, graph: *ModuleGraph, check: *std.Bui
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
     for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
+    var ways: CFileWays = .empty;
     while (stack.pop()) |step| {
         if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
         stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
         const compile = step.cast(std.Build.Step.Compile) orelse continue;
         checkCFilesInUnits(b, compile, check);
+        noteCFileWays(b, compile, &ways);
         // How often each file is named, and by which module first.
         const Named = struct { times: usize, by: *std.Build.Module };
         var files: std.StringArrayHashMapUnmanaged(Named) = .empty;
@@ -1245,6 +1247,10 @@ fn checkCFilesOncePerCompile(b: *std.Build, graph: *ModuleGraph, check: *std.Bui
                 const root: std.Build.LazyPath, const names: []const []const u8 = switch (object) {
                     .c_source_file => |c| .{ c.file, &one },
                     .c_source_files => |c| .{ c.root, c.files },
+                    .other_step => |library| {
+                        stack.append(b.allocator, &library.step) catch @panic("OOM");
+                        continue;
+                    },
                     else => continue,
                 };
                 for (names) |name| {
@@ -1258,6 +1264,30 @@ fn checkCFilesOncePerCompile(b: *std.Build, graph: *ModuleGraph, check: *std.Bui
             .{ compile.name, file, named.times, moduleRootName(b, named.by) },
         )).step);
     }
+    for (ways.keys(), ways.values()) |file, by| if (by.count() > 1) check.dependOn(&b.addFail(b.fmt(
+        "a Debug build compiles {s} in {d} ways, for {s}: what several programs link is a library of its own, with the same flags for all of them, and is compiled once (GitHub #1453; engine_build_protocol.zig LinkRequest.of_debug_programs)",
+        .{ file, by.count(), std.mem.join(b.allocator, ", ", by.values()) catch @panic("OOM") },
+    )).step);
+}
+
+/// Each C file that a Debug build compiles by itself, for one target, with the ways in
+/// which it does and a program that has each: flags, and the program itself where the file
+/// is one of its own and not a library's.
+const CFileWays = std.StringArrayHashMapUnmanaged(std.StringArrayHashMapUnmanaged([]const u8));
+
+fn noteCFileWays(b: *std.Build, compile: *std.Build.Step.Compile, ways: *CFileWays) void {
+    const root = compile.root_module;
+    if ((root.optimize orelse .debug) != .debug) return;
+    const own_library = compile.kind == .lib and root.root_source_file == null;
+    // What an embedder links (libcrane.a) has it inside.
+    if (compile.kind == .lib and !own_library) return;
+    for (root.link_objects.items) |object| if (object == .c_source_file) {
+        const c = object.c_source_file;
+        const file = b.fmt("{s} for {s}", .{ sourceFileName(b, c.file, ""), if (root.resolved_target) |target| targetName(b, target) else "the build machine" });
+        const way = b.fmt("{s}, {any}, {s}", .{ std.mem.join(b.allocator, " ", c.flags) catch @panic("OOM"), root.sanitize_c, if (own_library) "a library" else compile.name });
+        const known = ways.getOrPutValue(b.allocator, file, .empty) catch @panic("OOM");
+        _ = known.value_ptr.getOrPutValue(b.allocator, way, compile.name) catch @panic("OOM");
+    };
 }
 
 /// `path` with `name` under it, as text that is the same for the same file.
