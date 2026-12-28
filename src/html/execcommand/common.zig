@@ -457,6 +457,7 @@ pub const Edit = struct {
             while (walk.nextEntry()) |range| {
                 const entry = adjusted.get(range) orelse continue;
                 if (runtime.SlabAllocator.generationOf(range) != entry.generation) continue;
+                dom.work_counts.add(.ranges_rewritten);
                 live.?.set_start(range, entry.start.node, entry.start.offset);
                 live.?.set_end(range, entry.end.node, entry.end.offset);
             }
