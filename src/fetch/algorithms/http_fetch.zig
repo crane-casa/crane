@@ -2457,7 +2457,7 @@ fn buildNetworkRequest(allocator: Allocator, request: *InternalRequest, added: [
         },
         .verbose = false,
         .owned_values = owned_values,
-        .cookies = if (httpNetworkFetchUsesCookies(request) and !has(clientHeaders(request), "Cookie")) cookies.factsFor(request) else null,
+        .cookies = if (httpNetworkFetchUsesCookies(request)) cookies.factsFor(request) else null,
         .cookie_given = has(clientHeaders(request), "Cookie"),
     };
 }
@@ -2882,7 +2882,7 @@ pub fn clearPreflightEntries(allocator: Allocator, request: *const InternalReque
     if (context.channel) |channel| {
         const stripped_url = try withoutUserinfo(allocator, request.currentUrl());
         defer if (stripped_url) |url| allocator.free(url);
-        return channel.forgetPreflight(partition, origin, withoutFragment(stripped_url orelse request.currentUrl()));
+        channel.forgetPreflight(partition, origin, withoutFragment(stripped_url orelse request.currentUrl()));
     }
     context.preflight_cache.clear(.{ .network_partition_key = partition, .origin = origin, .url = withoutFragment(request.currentUrl()) });
 }
@@ -2970,7 +2970,9 @@ fn preflightAllows(allocator: Allocator, request: *InternalRequest, network_resp
 
     // 8-15. Cache the permissions, each with its own monotonic expiry - but
     // those that were asked for before the cache was cleared (GitHub #1214).
-    if (request.network) |context| if (request.network_partition_key) |partition| if (context.channel == null and context.preflight_cache.clearings.load(.acquire) == request.preflight_clearings) {
+    // (The browser's process keeps those of a server for every page: relayed.zig. What a
+    // client answered in its place is for this page alone, and it is not told of that.)
+    if (request.network) |context| if (request.network_partition_key) |partition| if ((context.channel == null or network_response.is_clients) and context.preflight_cache.clearings.load(.acquire) == request.preflight_clearings) {
         const origin = try request.serializeOrigin(allocator);
         defer allocator.free(origin);
         const age_value = try response.header_list.get(allocator, "Access-Control-Max-Age");

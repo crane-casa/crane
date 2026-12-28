@@ -5461,6 +5461,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "permissions", .module = testing_graph.permissions },
             .{ .name = "ipc", .module = testing_graph.ipc },
             .{ .name = "platform", .module = testing_graph.platform },
+            .{ .name = "runtime", .module = testing_graph.runtime },
         };
         addTestFilesFromDir(b, test_step, "tests/permissions", target, &permissions_imports, false, test_selection) catch |err| {
             std.debug.print("Warning: Failed to add permissions test files: {}\n", .{err});

@@ -90,6 +90,8 @@ pub const NetworkScheduler = scheduler.NetworkScheduler;
 pub const NetworkContext = network_context.NetworkContext;
 /// The icons of a browser context's pages that were not there.
 pub const MissingIcons = @import("missing_icons.zig").MissingIcons;
+/// What a client gave a browser context's requests that no page may choose.
+pub const GivenHeaders = @import("given_headers.zig").GivenHeaders;
 /// A Browser's fetch observer (NetworkContext.observer).
 pub const observer = @import("observer.zig");
 

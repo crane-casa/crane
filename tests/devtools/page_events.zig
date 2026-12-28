@@ -6,6 +6,7 @@
 //! str652_frame_events_test.zig).
 
 const std = @import("std");
+const platform = @import("platform");
 const testing = std.testing;
 const give_up = @import("give_up");
 const Allocator = std.mem.Allocator;
@@ -338,6 +339,9 @@ pub const Site = struct {
 pub const memory_limit = 48 * 1024 * 1024;
 
 pub const ServerOptions = @FieldType(devtools.Server, "options");
+
+/// Whether each page has a process of its own (`Fixture.own_processes`; GitHub #691): a client is told the same in both forms.
+pub const forms: []const bool = if (platform.capabilities.page_processes == .unsupported) &.{false} else &.{ false, true };
 
 /// A Browser with one tab, the remote end on it - with room for the renderer
 /// that a crashed tab is loaded again in - a client, and a session on the tab.

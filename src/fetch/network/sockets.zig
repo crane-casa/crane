@@ -19,6 +19,7 @@ const Allocator = std.mem.Allocator;
 const platform = @import("platform");
 const address_space = @import("address_space.zig");
 const messages = @import("messages.zig");
+const GivenHeaders = @import("given_headers.zig").GivenHeaders;
 const NetworkContext = @import("network_context.zig").NetworkContext;
 const NetworkChannel = @import("channel.zig").NetworkChannel;
 const NetworkRelay = @import("relay.zig").NetworkRelay;
@@ -557,7 +558,7 @@ pub const RelayedSocket = struct {
 };
 
 /// Why a socket that a page's process asks for is not opened, if it is not.
-pub fn refusal(asked: *const messages.Socket.Open) ?[]const u8 {
+pub fn refusal(asked: *const messages.Socket.Open, given: *GivenHeaders) ?[]const u8 {
     const url = asked.url;
     if (!std.ascii.startsWithIgnoreCase(url, "ws://") and !std.ascii.startsWithIgnoreCase(url, "wss://")) return "a URL that is no WS(S) one";
     for (url) |byte| if (byte <= 0x20 or byte >= 0x7F) return "a URL with a character that none has";
@@ -566,12 +567,13 @@ pub fn refusal(asked: *const messages.Socket.Open) ?[]const u8 {
         if (!messages.isToken(header.name)) return "a header's name that is none";
         if (!isValue(header.value)) return "a header's value that has another line";
         for (own_headers) |name| if (std.ascii.eqlIgnoreCase(header.name, name)) return "a header that is the handshake's own";
+        if (std.ascii.eqlIgnoreCase(header.name, "Host") and !given.has(header.name, header.value)) return "a host that no client gave";
     }
     return null;
 }
 
 /// RFC 6455 4.1: what the handshake says of itself.
-const own_headers = [_][]const u8{ "Host", "Connection", "Upgrade", "Sec-WebSocket-Key", "Sec-WebSocket-Version", "Sec-WebSocket-Extensions", "Content-Length", "Transfer-Encoding" };
+const own_headers = [_][]const u8{ "Connection", "Upgrade", "Sec-WebSocket-Key", "Sec-WebSocket-Version", "Sec-WebSocket-Extensions", "Content-Length", "Transfer-Encoding" };
 
 fn isValue(text: []const u8) bool {
     return std.mem.indexOfAny(u8, text, "\r\n\x00") == null;

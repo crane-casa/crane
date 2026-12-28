@@ -65,6 +65,10 @@ pub const FromPage = union(enum) {
     /// What a CORS preflight of `origin` to `url` allowed is forgotten: the request that it
     /// was for has failed (main fetch 12).
     forget_preflight: struct { partition: []const u8, origin: []const u8, url: []const u8 },
+    /// Whether one to `url` that `ask` stands for is not needed, as an earlier one allowed that
+    /// (`NetworkChannel.remembersPreflight`). A call, which a `bool` answers.
+    remembers_preflight: struct { url: []const u8, ask: NetworkRequest.PreflightAsk },
+    icon: Icon,
     socket: Socket.Ask,
 
     pub const Start = struct {
@@ -74,27 +78,55 @@ pub const FromPage = union(enum) {
         body_len: u64,
     };
     pub const Piece = struct { id: Id, bytes: []const u8 };
+
+    /// Of the icon at `url`, for a page below the site `site` (missing_icons.zig): it was not
+    /// there, or is asked for once more. And as calls, which a `bool` answers: whether it is known
+    /// that it is not there; and whether a client of the browser's has been told so (`tells`), who
+    /// is after this, in whatever browser context (NetworkRelay.Watcher.icon_told) - `tells_again`:
+    /// a page was loaded past the cache.
+    pub const Icon = struct {
+        what: What,
+        site: []const u8,
+        url: []const u8,
+
+        pub const What = enum { missing, again, is_missing, tells, tells_again };
+    };
+
+    /// Whether the page waits for an answer.
+    pub fn isCall(self: *const FromPage) bool {
+        return switch (self.*) {
+            .remembers_preflight => true,
+            .icon => |*its| switch (its.what) {
+                .missing, .again => false,
+                .is_missing, .tells, .tells_again => true,
+            },
+            else => false,
+        };
+    }
 };
 
 pub const FromBrowser = union(enum) {
-    head: struct { id: Id, head: Head },
-    data: struct {
-        id: Id,
-        bytes: []const u8,
-        /// How many bytes of the body have arrived so far, before their content
-        /// codings were undone (HTTP-network fetch 18.1.1.1.8).
-        encoded: u64,
-    },
-    end: End,
-    /// Head, body and end at once: a small answer that was all there. One message wakes the
-    /// page's process once.
-    whole: struct { head: Head, bytes: []const u8, end: End },
+    news: News,
     socket: Socket.News,
 
-    pub const End = struct {
+    /// What there is of an answer that the page was not told of yet, all of it at once: its
+    /// agent hears in one turn what came together, as it does in one process, and one message
+    /// wakes its process once.
+    pub const News = struct {
         id: Id,
+        /// Once, with the first.
+        head: ?Head = null,
+        /// More of the body, `piece_len` at most: one that is longer takes more messages.
+        bytes: []const u8 = "",
+        /// How many bytes of the body have arrived so far, before their content
+        /// codings were undone (HTTP-network fetch 18.1.1.1.8).
+        encoded: u64 = 0,
+        /// With the last.
+        end: ?End = null,
+    };
+
+    pub const End = struct {
         result: NetworkError!void,
-        encoded: u64,
         /// The monotonic clock, which all processes of a machine share.
         at_ns: u64,
         requests_sent: u32,
@@ -289,10 +321,11 @@ pub const Head = struct {
     connection_reused: bool,
     queue_wait_ms: f64,
 
-    // A field that `NetworkResponse` gets has to cross as well.
+    // A field that `NetworkResponse` gets has to cross as well. (`is_clients`: what crosses is
+    // the network's.)
     comptime {
         for (@typeInfo(NetworkResponse).@"struct".field_names) |name| {
-            if (std.mem.eql(u8, name, "allocator") or std.mem.eql(u8, name, "body")) continue;
+            if (std.mem.eql(u8, name, "allocator") or std.mem.eql(u8, name, "body") or std.mem.eql(u8, name, "is_clients")) continue;
             if (!@hasField(Head, name)) @compileError("NetworkResponse." ++ name ++ " does not cross to the page's process: messages.Head has no such field");
         }
     }
@@ -307,6 +340,7 @@ pub const Head = struct {
     /// OWNED, as a response is.
     pub fn toResponse(self: *const Head, allocator: Allocator) Allocator.Error!NetworkResponse {
         var response: NetworkResponse = undefined;
+        response.is_clients = false;
         inline for (@typeInfo(Head).@"struct".field_names) |name| @field(response, name) = if (comptime std.mem.eql(u8, name, "headers")) &.{} else @field(self, name);
         response.allocator = allocator;
         response.body = null;
@@ -397,7 +431,7 @@ test "what a request says is what the browser's process hears" {
         .cache = .{ .partition = "https://a.test", .mode = .no_cache, .credentialed = true, .may_wait = true, .hold = true },
         .password_ask = .{ .partition = "https://a.test", .realm = "r" },
         .proxy_password_for = 3,
-        .preflight = .{ .partition = "https://a.test", .origin = "https://b.test", .method = "PUT", .headers = &.{.{ .name = "x", .value = "y" }}, .includes_credentials = true, .is_always_needed = true },
+        .preflight = .{ .partition = "https://a.test", .origin = "https://b.test", .method = "PUT", .headers = &.{.{ .name = "x", .value = "y" }}, .goes_out = true, .includes_credentials = true, .is_always_needed = true },
         .watched = .{ .request = 1, .tab = 2, .worker = 3 },
     };
     const said: Request = .of(&request);

@@ -40,7 +40,8 @@ const cookies = @import("cookies.zig");
 const events = @import("network_events.zig");
 const json_rpc = @import("json_rpc.zig");
 const said_by_a_page = @import("said_by_a_page.zig");
-const requestIdTextFor = @import("fetch_observer.zig").requestIdTextFor;
+const fetch_observer = @import("fetch_observer.zig");
+const requestIdTextFor = fetch_observer.requestIdTextFor;
 const Watched = fetch.network.NetworkRequest.Watched;
 const N = @import("protocol/root.zig").Network;
 const BrowserSide = browser_side.BrowserSide;
@@ -402,7 +403,7 @@ pub const RemoteRenderer = struct {
         errdefer side.release();
         // (Its reference is made with the thread, below.)
         relays.shared_workers.frame_token = side.token;
-        relays.network.watcher = .{ .context = self, .sent = NetworkTold.sent, .answered = NetworkTold.answered, .release = NetworkTold.release };
+        relays.network.watcher = .{ .context = self, .sent = NetworkTold.sent, .answered = NetworkTold.answered, .icon_told = NetworkTold.iconTold, .release = NetworkTold.release };
         errdefer relays.network.watcher = null;
         channel.listen(.devtools, .{ .context = self, .heard = heard });
         // (One that has gone already is heard of as at any other time: Server.beginsAgain.)
@@ -767,7 +768,26 @@ pub const RemoteRenderer = struct {
         if (session.line == 0) return error.BrowserGone;
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena.deinit();
+        self.noteHeaders(arena.allocator(), raw);
         try self.tell(.{ .message = .{ .line = session.line, .order = order, .raw = self.told_cookies.untell(self.allocator, arena.allocator(), raw) } });
+    }
+
+    /// The headers that a client's command `raw` gives the page's requests go out with them, whatever
+    /// they are: before the page's process hears of them, for that one may not choose each
+    /// (fetch.network.GivenHeaders). (What Fetch.continueRequest gives is asked for its names there,
+    /// domains/fetch.zig.)
+    fn noteHeaders(self: *RemoteRenderer, arena: Allocator, raw: []const u8) void {
+        const method = N.setExtraHTTPHeaders.method;
+        if (std.mem.indexOf(u8, raw, method) == null) return;
+        const command = std.json.parseFromSliceLeaky(std.json.Value, arena, raw, .{}) catch return;
+        if (command != .object) return;
+        const name = command.object.get("method") orelse return;
+        const params = command.object.get("params") orelse return;
+        if (name != .string or !std.mem.eql(u8, name.string, method) or params != .object) return;
+        const headers = params.object.get("headers") orelse return;
+        const network = self.profile.scope.existing(fetch.network.NetworkContext) orelse return;
+        // (No memory for one: the requests with it fail.)
+        if (headers == .object) for (headers.object.keys(), headers.object.values()) |key, value| if (value == .string) network.given_headers.note(key, value.string) catch {};
     }
 
     /// `worker_session.AttachTask`: whether it was said.
@@ -793,6 +813,7 @@ pub const RemoteRenderer = struct {
         if (session.line == 0) return false;
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena.deinit();
+        self.noteHeaders(arena.allocator(), raw);
         self.tell(.{ .worker_message = .{ .line = session.line, .at_once = at_once, .raw = self.told_cookies.untell(self.allocator, arena.allocator(), raw) } }) catch return false;
         return true;
     }
@@ -1129,6 +1150,11 @@ pub const RemoteRenderer = struct {
 
         fn release(context: *anyopaque) void {
             of(context).release();
+        }
+
+        /// (The channel's thread, which holds the record.)
+        fn iconTold(context: *anyopaque, url: []const u8, again: bool) bool {
+            return fetch_observer.iconTold(of(context).side, url, again);
         }
 
         fn sent(context: *anyopaque, watched: Watched, url: []const u8, headers: []const fetch.network.NetworkRequest.Header) void {

@@ -1073,6 +1073,11 @@ fn interceptingDoor(side: *BrowserSide) ?*WorkerDoor {
     return door;
 }
 
+/// Whether a client may hold `side`'s requests now.
+pub fn mayHold(side: *BrowserSide) bool {
+    return interceptingDoor(side) != null;
+}
+
 /// The browser sessions' clock now, as a factory made now notes it (a
 /// navigation's as it starts, a document's at its commit): 0 - which no
 /// entry reaches - when no browser session has Fetch enabled, as any entry
