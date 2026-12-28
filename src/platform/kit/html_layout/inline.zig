@@ -801,7 +801,7 @@ fn breaksAnywhere(style: *const LayoutStyle) bool {
 }
 
 /// Where the text of `style` has a line end (CSS Text 3 5.1, 5.2).
-fn rulesOf(style: *const LayoutStyle) line_breaks.Rules {
+pub fn rulesOf(style: *const LayoutStyle) line_breaks.Rules {
     return .{
         .words = switch (style.word_break) {
             .normal, .break_word => .normal,

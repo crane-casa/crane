@@ -27,7 +27,9 @@ const columns = @import("columns.zig");
 const first_letter = @import("first_letter.zig");
 const first_line = @import("first_line.zig");
 const fragments = @import("fragments.zig");
+const inline_layout = @import("inline.zig");
 const letters_mod = @import("letters.zig");
+const line_breaks = @import("line_breaks.zig");
 const source_mod = @import("source.zig");
 const style_mod = @import("style.zig");
 const Font = @import("text_metrics.zig").Font;
@@ -1292,6 +1294,17 @@ pub const Cuts = struct {
         return false;
     }
 
+    /// How far the letters of text `index` are below the baseline of the line; 0 where they stand by its edges.
+    fn shiftOf(self: *const Cuts, index: Index) f64 {
+        const tree = self.asked.tree;
+        const around = tree.get(index).parent;
+        if (around == box_tree.none or tree.get(around).kind != .inline_box) return 0;
+        const style = tree.get(around).style;
+        const own = inline_layout.metricsOf(style, .of(style));
+        const place = inline_layout.alignOf(tree, around, own.above, own.below);
+        return if (place.from == .baseline) place.shift else 0;
+    }
+
     const Row = struct { box: Index, line: usize, is_text: bool = true };
 
     /// How the lines of the block are cut: `from` and `to` are its content edges, and those that are too long end with `cut_end`, the last one that is seen with `clamp_end` where there is more.
@@ -1348,6 +1361,10 @@ pub const Cuts = struct {
             } else if (box.kind == .inline_box and box.first_child != box_tree.none) {
                 at = box.first_child;
                 continue;
+            } else if (box.kind != .inline_box and box.inFlow() and box.parent != block) {
+                // (A block in an inline box has lines of its own, which are between these.)
+                try self.cut(row.items, &how, false);
+                row.clearRetainingCapacity();
             }
             while (tree.get(at).next_sibling == box_tree.none) {
                 at = tree.get(at).parent;
@@ -1356,8 +1373,81 @@ pub const Cuts = struct {
             if (at == block) break;
             at = tree.get(at).next_sibling;
         }
-        // (Where this block's lines all are there, it may be the next block that is cut off: its first lines have no "…" then.)
-        try self.cut(row.items, &how, is_last);
+        try self.cut(row.items, &how, is_last or clamp_end.len != 0 and self.isBeforeCut(block));
+    }
+
+    /// Whether all lines of `block` are there, and what comes behind it in the line-clamp container around it is cut off.
+    fn isBeforeCut(self: *const Cuts, block: Index) bool {
+        const tree = self.asked.tree;
+        if (tree.suppressed.count() == 0) return false;
+        var at = block;
+        while (true) {
+            while (tree.get(at).next_sibling == box_tree.none) {
+                if (tree.get(at).style.line_clamp != 0 and tree.get(at).kind != .text) return false;
+                at = tree.get(at).parent;
+                if (at == box_tree.none) return false;
+            }
+            if (tree.get(at).style.line_clamp != 0 and tree.get(at).kind != .text) return false;
+            at = tree.get(at).next_sibling;
+            // The first box from there on that is on a line, or is one by itself.
+            while (true) {
+                const box = tree.get(at);
+                if (box.inFlow()) {
+                    if (tree.isSuppressed(at)) return true;
+                    if (box.kind == .atomic_inline or box.replaced != .no or box.kind == .text and box.fragment_count != 0) return false;
+                    if (box.first_child != box_tree.none) {
+                        at = box.first_child;
+                        continue;
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    /// How far what stays of a line goes that ends with a "…" for the lines behind it: "by displacing content from the end of the line as if wrapping, until the last soft wrap opportunity that would still
+    /// allow the entire block overflow ellipsis to fit on the line" (CSS Overflow 4 5.3), and all of it where it has room for that.
+    fn wrapped(self: *const Cuts, rows: []const Row, from: f64, to: f64, room: f64, is_turned_block: bool) Allocator.Error!f64 {
+        const tree = self.asked.tree;
+        var before: line_breaks.Before = .{};
+        // Where the last letter ends that is no space, and where it did at the last place where a line may end.
+        var end: f64 = 0;
+        var last: f64 = 0;
+        // A word may be parted anywhere where it has no room on a line.
+        var parts = false;
+        for (rows) |row| {
+            const line = self.lineOf(row);
+            const style = tree.get(row.box).style;
+            const wraps = style.text_wrap_mode == .wrap;
+            if (!row.is_text) {
+                if (before.takesObject() and tree.get(tree.get(row.box).parent).style.text_wrap_mode == .wrap) last = end;
+                const reach = if (is_turned_block) to - line.left else line.right - from;
+                if (reach > room) return if (last == 0 and parts) room else last;
+                end = @max(end, reach);
+                continue;
+            }
+            parts = parts or wraps and style.overflow_wrap != .normal;
+            const rules = inline_layout.rulesOf(style);
+            const text = box_tree.shownOf(tree, self.asked.reader, row.box);
+            const is_turned = isTurned(line);
+            var letters = lettersOf(line, style, text);
+            while (letters.next()) |letter| {
+                const shown = text.shownFor(letter.from, letters.at - letter.from);
+                var at: usize = 0;
+                while (at < shown.len) {
+                    const is_first = at == 0;
+                    const cp = text_metrics.decoded(shown, &at);
+                    if (before.takes(rules, cp, shown[at..]) and is_first and wraps) last = end;
+                }
+                if (isSpace(text.own[letter.from])) continue;
+                const left = if (is_turned) turned(line, letter.right) else letter.left;
+                const right = if (is_turned) turned(line, letter.left) else letter.right;
+                const reach = if (is_turned_block) to - left else right - from;
+                if (reach > room) return if (last == 0 and parts) room else last;
+                end = @max(end, reach);
+            }
+        }
+        return std.math.inf(f64);
     }
 
     fn lineOf(self: *const Cuts, row: Row) *Line {
@@ -1412,8 +1502,10 @@ pub const Cuts = struct {
                 least = @min(least, if (is_turned_block) to - left else right - from);
             }
         }
-        const most = @max(room, least);
+        const most = if (is_clamped) try self.wrapped(rows, from, to, room, is_turned_block) else @max(room, least);
         var baseline = first.top + first.baseline;
+        // (The spaces that end a text are before what comes in the next one.)
+        var behind_space: f64 = 0;
         for (rows) |row| {
             const line = self.lineOf(row);
             if (!row.is_text) {
@@ -1421,19 +1513,20 @@ pub const Cuts = struct {
                 if (reach > most) try self.hidden.put(self.asked.reader.scratch, row.box, {}) else end = @max(end, reach);
                 continue;
             }
-            baseline = line.top + line.baseline;
+            // "The ellipsis is styled and baseline-aligned according to the block."
+            baseline = line.top + line.baseline - self.shiftOf(row.box);
             const text = box_tree.shownOf(self.asked.tree, self.asked.reader, row.box);
             const is_turned = isTurned(line);
             var letters = lettersOf(line, self.asked.tree.get(row.box).style, text);
             // The letters that stay are the first ones, or, where the text runs against the block, the last ones.
             var kept: ?struct { first: usize, last: usize, left: f64, right: f64 } = null;
-            var behind_space: f64 = 0;
             while (letters.next()) |letter| {
                 const left = if (is_turned) turned(line, letter.right) else letter.left;
                 const right = if (is_turned) turned(line, letter.left) else letter.right;
                 const reach = if (is_turned_block) to - left else right - from;
                 // (A space counts with a letter behind it, whether that stays or not: those that end a line hang there.)
-                if (behind_space > end and !isSpace(text.own[letter.from])) end = behind_space;
+                // (Before a "…" for the lines behind this one they are as where the line wraps: none.)
+                if (!is_clamped and behind_space > end and !isSpace(text.own[letter.from])) end = behind_space;
                 if (reach > most) continue;
                 if (kept) |*all| {
                     all.last = letters.at;
