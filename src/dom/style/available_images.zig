@@ -86,6 +86,8 @@ pub fn decodeResponse(response: *const fetch.internal.InternalResponse, element:
         .sizeless = size.sizeless,
         .ratio = size.ratio,
         .lacks = size.lacks,
+        .is_sideways = size.is_sideways,
+        .seen = .{ size.seen_width, size.seen_height },
         .cors_same_origin = response.response_type != .@"opaque" and response.response_type != .opaqueredirect,
         .encoded = encoded,
         // HTML decode() step 2.3: "decoding does not need to be performed
@@ -132,7 +134,7 @@ pub fn ofData(allocator: Allocator, address: []const u8) ?*Image {
     defer allocator.free(mime);
     const encoded = Encoded.create(allocator, read.body, mime) catch return null;
     defer encoded.release();
-    return Image.create(allocator, .{ .width = size.width, .height = size.height, .sizeless = size.sizeless, .ratio = size.ratio, .lacks = size.lacks, .cors_same_origin = true, .encoded = encoded, .vector = isVector(mime) }) catch null;
+    return Image.create(allocator, .{ .width = size.width, .height = size.height, .sizeless = size.sizeless, .ratio = size.ratio, .lacks = size.lacks, .is_sideways = size.is_sideways, .seen = .{ size.seen_width, size.seen_height }, .cors_same_origin = true, .encoded = encoded, .vector = isVector(mime) }) catch null;
 }
 
 /// How large an image is, for who keeps nothing else of it.
@@ -140,6 +142,12 @@ pub const Size = struct {
     metadata: platform.ImageMetadata,
     /// An SVG: no resolution of a raster is its natural one.
     vector: bool,
+
+    /// Its width and height in CSS pixels, at a density of one.
+    pub fn seen(self: *const Size) [2]f64 {
+        const its = &self.metadata;
+        return if (its.seen_width > 0) .{ @floatFromInt(its.seen_width), @floatFromInt(its.seen_height) } else .{ @floatFromInt(its.width), @floatFromInt(its.height) };
+    }
 };
 
 /// How large the image is that `response` brought (`decodeResponse`); null where there is none.
@@ -176,6 +184,8 @@ pub const Encoded = struct {
     refs: std.atomic.Value(u32) = .init(1),
     bytes: []u8,
     mime: []u8,
+    /// When it came, by the process's clock in ms: an animated picture is played from then on.
+    came_at: u64,
 
     /// With copies of `bytes` and `mime`.
     pub fn create(allocator: Allocator, bytes: []const u8, mime: []const u8) Allocator.Error!*Encoded {
@@ -190,7 +200,7 @@ pub const Encoded = struct {
         const own_mime = try allocator.dupe(u8, mime);
         errdefer allocator.free(own_mime);
         const self = try allocator.create(Encoded);
-        self.* = .{ .allocator = allocator, .bytes = bytes, .mime = own_mime };
+        self.* = .{ .allocator = allocator, .bytes = bytes, .mime = own_mime, .came_at = platform.monotonicNow().ns / std.time.ns_per_ms };
         return self;
     }
 
@@ -212,9 +222,26 @@ pub const Encoded = struct {
     /// Decode the pixels, with `allocator` (OWNED by the caller). Any
     /// thread: the platform's decodeImage is stateless.
     pub fn decode(self: *const Encoded, allocator: Allocator, colors: platform.ImageLimits.Colors) platform.ImageError!platform.DecodedImage {
+        return self.decodeBy(allocator, colors, 0, false);
+    }
+
+    /// The same as somebody sees it now, in the colours of the screen: an animated picture has its first frame alone for a canvas. `as_stored`: `image-orientation: none`.
+    pub fn decodeNow(self: *const Encoded, allocator: Allocator, as_stored: bool) platform.ImageError!platform.DecodedImage {
+        return self.decodeBy(allocator, .srgb, platform.monotonicNow().ns / std.time.ns_per_ms -| self.came_at, as_stored);
+    }
+
+    fn decodeBy(self: *const Encoded, allocator: Allocator, colors: platform.ImageLimits.Colors, time: u64, as_stored: bool) platform.ImageError!platform.DecodedImage {
         var limits = image_limits;
         limits.colors = colors;
+        limits.time = time;
+        limits.is_turned = !as_stored;
         return platform.decodeImage(allocator, platform.Str.from(self.mime), platform.Bytes.from(self.bytes), limits);
+    }
+
+    /// Whether somebody may see something else than the first frame, turned as the file says.
+    pub fn isSeenOtherwise(self: *const Encoded, as_stored: bool) bool {
+        const said = platform.decodeImageMetadata(platform.Str.from(self.mime), platform.Bytes.from(self.bytes), image_limits) catch return false;
+        return said.moves or as_stored and said.is_turned;
     }
 };
 
@@ -238,6 +265,9 @@ pub const Image = struct {
     sizeless: bool = false,
     ratio: f64 = 0,
     lacks: platform.ImageMetadata.Lacks = .nothing,
+    is_sideways: bool = false,
+    /// platform.ImageMetadata.seen_width and seen_height.
+    seen: [2]u32 = .{ 0, 0 },
     /// The decoded pixels, the decode's own allocation, adopted with no copy;
     /// empty while it has none: not decoded yet, a decode that failed, or gone
     /// for others (`Pixels`).
@@ -272,6 +302,20 @@ pub const Image = struct {
     memory: ?*runtime.gc.ExternalMemory,
     told: usize = 0,
 
+    /// Its size and what else its header says of it.
+    pub fn sizeOf(self: *const Image) Size {
+        return .{ .metadata = .{
+            .width = self.width,
+            .height = self.height,
+            .sizeless = self.sizeless,
+            .ratio = self.ratio,
+            .lacks = self.lacks,
+            .is_sideways = self.is_sideways,
+            .seen_width = self.seen[0],
+            .seen_height = self.seen[1],
+        }, .vector = self.vector };
+    }
+
     const Listed = struct {
         cache: *Cache,
         /// The entry's own, borrowed.
@@ -294,6 +338,8 @@ pub const Image = struct {
         sizeless: bool = false,
         ratio: f64 = 0,
         lacks: platform.ImageMetadata.Lacks = .nothing,
+        is_sideways: bool = false,
+        seen: [2]u32 = .{ 0, 0 },
         /// Decoded pixels, adopted on success; or none, with `encoded`.
         pixels: []u8 = &.{},
         cors_same_origin: bool,
@@ -316,6 +362,8 @@ pub const Image = struct {
             .sizeless = data.sizeless,
             .ratio = data.ratio,
             .lacks = data.lacks,
+            .is_sideways = data.is_sideways,
+            .seen = data.seen,
             .pixels = data.pixels,
             .cors_same_origin = data.cors_same_origin,
             .status = data.status,

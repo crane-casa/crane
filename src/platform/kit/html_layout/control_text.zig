@@ -205,7 +205,7 @@ pub const Asked = struct {
         kept.own = own;
         kept.shown = if (is_same) own else try scratch.dupe(u8, text.shown);
         if (text.starts) |starts| kept.starts = (try scratch.dupe(u32, starts[0 .. text.own.len + 1])).ptr;
-        return .{ .text = kept, .lines = lines, .style = style };
+        return .{ .text = kept, .lines = try @import("page_text.zig").bothWays(kept, style, lines, scratch), .style = style };
     }
 
     /// Protocol 6.9 textPlace, in the control: `frame` is the read's.
@@ -289,6 +289,8 @@ fn keyOf(box: *const Box, width: f64, text: *const Text) u64 {
 /// as high as its baseline is made of (replaced.zig).
 fn styleOf(box: *const Box) platform.LayoutStyle {
     var style = box_tree.anonymousStyle(box.style);
+    // (`dir=auto` has each paragraph of a text area run as its own first letter says, HTML 15.3.6.)
+    if (box.style.unicode_bidi == .plaintext) style.unicode_bidi = .plaintext;
     if (box.replaced == .text_input) {
         style.white_space_collapse = .preserve;
         style.text_wrap_mode = .nowrap;

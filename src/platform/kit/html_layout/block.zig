@@ -1544,7 +1544,7 @@ pub const Midway = struct {
         // min-height, a zero or auto height, no border or padding and no in-flow
         // content. A zero height does not stop it, though any height stops the
         // last child's bottom margin adjoining the box's (bottom_separated).
-        const zero_height = (specified_height orelse 0) == 0 and style_mod.resolveOr(style, style.min_height, available.height, 0) <= 0;
+        const zero_height = (specified_height orelse 0) == 0 and style_mod.resolveOr(style, style.min_height, height_basis, 0) <= 0;
         const may_collapse_through = !top_separated and zero_height and frame_v == 0;
         box.baseline = std.math.nan(f64);
 
@@ -1824,7 +1824,7 @@ pub const Midway = struct {
         var height = level.specified_height orelse contained(ctx.tree, index, contents);
         // CSS Sizing 4 4.3: its automatic minimum is what its contents take.
         if (level.ratio_height) |h| height = if (style.min_height.kind == .auto and !style_mod.scrolls(style.overflow_y)) @max(height, h) else h;
-        height = withinHeight(style, height, available.height, level.extra_v, level.ofItself(ctx.tree, index, contents));
+        height = withinHeight(style, height, percentHeightBasis(ctx, box, available.*), level.extra_v, level.ofItself(ctx.tree, index, contents));
         // Quirks Mode 3.6 and 3.7: the root fills the viewport, the body the
         // root - each at least its normal size.
         if (ctx.quirks == .quirks) if (quirkFill(ctx, index, available.*, level)) |high| {
@@ -2029,7 +2029,7 @@ fn isLineOfMarker(tree: *const Tree, index: Index) bool {
 }
 
 /// How far a line of box `index` goes above and below its baseline that nothing is on: its strut, and the pictures of the marker beside it.
-fn loneLine(tree: *const Tree, index: Index) box_tree.Marker {
+pub fn loneLine(tree: *const Tree, index: Index) box_tree.Marker {
     const style = tree.get(index).style;
     const font: text_metrics.Font = .of(style);
     const height = style_mod.lineHeight(style, font);
@@ -2633,13 +2633,14 @@ noinline fn besideFloats(ctx: *Context, child: Index, available: *const Availabl
         // The sides of its border box. A negative margin has it go over a side of the box that it is in only where no float is
         // beside it, on either side. (Chrome and Firefox; BlockLayoutAlgorithm::LayoutNewFormattingContext, nsBlockFrame::
         // ReplacedElementISizeToClear's caller. The text leaves open where it stands beside one.)
-        const own_l = @max(l, from + @max(0, at_left));
+        var own_l = @max(l, from + @max(0, at_left));
         const own_r = @min(r, to - @max(0, at_right));
         const is_alone = l <= from and r >= to;
         const fits = is_alone or fits: {
             const needed = least orelse try leastWidth(ctx, child, available);
             least = needed;
-            // (The margin at the line's end is out of the room if it has to be.)
+            // (The margin at the line's end is out of the room if it has to be: the box is at the line's start then.)
+            if (rtl) own_l = @min(own_l, own_r - needed);
             break :fits needed <= (if (rtl) own_r - l else r - own_l) + rounding(needed);
         };
         if (fits) {
@@ -2699,7 +2700,12 @@ fn leastWidth(ctx: *Context, child: Index, available: *const Available) Allocato
     const own = style_mod.contentSize(style, style.width, available.width, extra_h);
     const asks = isHeldByContents(style) or (own == null and (isNamed(style.width) or isTable(style) or (isOfContents(asksAcross(ctx.tree, box)) and (style.aspect_ratio <= 0 or height == null))));
     const sizes: ?Intrinsic = if (asks) try widthsAs(ctx, .{ .box = child, .height = height, .quirk_height = height }) else null;
-    const width = own orelse if (sizes) |of| (if (style.width.kind == .max_content) of.max else of.min) else if (style.aspect_ratio > 0 and height != null) ratioWidth(style, height.?, extra_h, extra_v) else 0;
+    const width = own orelse if (sizes) |of| (if (style.width.kind == .max_content) of.max else of.min) else if (style.aspect_ratio > 0 and height != null) ratioWidth(style, height.?, extra_h, extra_v) else narrowest: {
+        // One whose width is automatic is so wide at the least that it and its margins come to nothing (CSS 2 10.3.3): with negative ones it does not fit where that is more than there is
+        // (WPT css/CSS2/floats/floats-wrap-bfc-with-margin-001.html; Chrome, Firefox and Safari).
+        const sides = style_mod.margins(style, available.width);
+        break :narrowest @max(0, -(sides[left] orelse 0) - (sides[right] orelse 0) - frame);
+    };
     return frame + within(style, width, available.width, extra_h, sizes, width);
 }
 
@@ -3717,7 +3723,8 @@ fn standsIn(tree: *const Tree, index: Index, static: box_tree.Static) box_tree.S
     out.x = room.x + along(on_x.edge, room.width);
     out.y = room.y + along(on_y.edge, room.height);
     for (&out.safe, [2]*const Alignment{ &on_x, &on_y }, [2]f64{ room.width, room.height }) |*safe, alignment, length| {
-        safe.* = if (alignment.overflow == .safe) .{ .room = length, .edge = if (alignment.from_last) .last else .first } else null;
+        // (In a rectangle that is no room at all everything is unsafe: a block's own, between what is above it and what is below it. Chrome 160 and Firefox 162.)
+        safe.* = if (alignment.overflow == .safe and length > 0) .{ .room = length, .edge = if (alignment.from_last) .last else .first } else null;
     }
     return out;
 }

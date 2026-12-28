@@ -27,6 +27,7 @@ const generated_text = @import("style/generated_text.zig");
 const available_images = @import("style/available_images.zig");
 const resource_loading = @import("style/resource_loading.zig");
 const style_engine = @import("style/engine.zig");
+const svg_fragments = @import("svg_fragments.zig");
 const svg_resources = @import("style/svg_resources.zig");
 const svg_filter = @import("svg_filter.zig");
 const svg_geometry = @import("svg_geometry.zig");
@@ -58,6 +59,9 @@ pub const Picturing = struct {
     images: std.AutoHashMapUnmanaged(*const anyopaque, ?u32) = .empty,
     /// The files that are drawings, read.
     drawings: std.AutoArrayHashMapUnmanaged(Shown, *DrawingFile) = .empty,
+    /// The ones that are as they are in their files, and whether those are asked for now: `image-orientation: none` (CSS Images 3 5.1).
+    stored: std.AutoHashMapUnmanaged(*const anyopaque, ?u32) = .empty,
+    as_stored: bool = false,
     /// Those that a style names with an element of them, which is no mask: each is a picture as well.
     // tombstones: short-lived - one picture's, in its arena.
     named: std.AutoHashMapUnmanaged(*const svg_resources.Resource, *DrawingFile) = .empty,
@@ -136,6 +140,7 @@ pub const Picturing = struct {
             engine.runInRealm(file.owner.ctx, DrawingFile.read, file) catch {};
         };
         self.images.clearRetainingCapacity();
+        self.stored.clearRetainingCapacity();
         return true;
     }
 
@@ -167,6 +172,17 @@ pub const Picturing = struct {
         fn read(context: ?*anyopaque) void {
             const self: *DrawingFile = @ptrCast(@alignCast(context.?));
             _ = svg_resources.parseDocument(self.owner.ctx.allocator, self.owner, self.owner.ctx, self.file.?.bytes, self.file.?.mime, self.url, &self.document) catch {};
+            // (No task of this document ever runs.)
+            const document = self.document.get() orelse return;
+            @import("svg_use_shadow.zig").buildNow(document);
+            // HTML 7.4.6.3: the element that the fragment of the picture's URL names is this document's target (`:target`), where nobody navigates to it.
+            const base = self.root() orelse return;
+            const mark = std.mem.indexOfScalar(u8, self.url, '#') orelse return;
+            if (self.url.len == mark + 1) return;
+            const fragment = self.owner.ctx.allocator.dupe(u8, self.url[mark + 1 ..]) catch return;
+            defer self.owner.ctx.allocator.free(fragment);
+            const target = svg_fragments.elementById(base, fragment) orelse svg_fragments.elementById(base, std.Uri.percentDecodeInPlace(fragment)) orelse return;
+            @import("target_element.zig").set(document, target.registeredInstance());
         }
     };
 
@@ -191,6 +207,9 @@ pub const Picturing = struct {
         const root = file.root() orelse return;
         // 8.6: "A value of zero disables rendering of the element."
         if (svg_reflection.text(root.instance(), "viewBox", .animated)) |given| if (svg_values.parseViewBox(given)) |box| if (box.width == 0 or box.height == 0) return;
+        const as_stored = self.as_stored;
+        self.as_stored = false;
+        defer self.as_stored = as_stored;
         const its = (svg_geometry.Drawing.beginFile(allocator, root, .{ at.width, at.height }, file.file != null, self.drawing_host) catch return error.OutOfMemory) orelse return;
         defer its.end();
         try to.add(.clip_rect, .{ .shape = .{ .rect = at } });
@@ -222,7 +241,7 @@ pub const Picturing = struct {
     /// The picture `image` that `element` of a drawing in `document` names.
     pub fn imageOf(self: *Picturing, element: *Instance, image_: *const available_images.Image, document: *Instance, to: *dl.Builder) Error!?box_picture.Picture {
         const encoded = image_.encoded orelse return null;
-        return self.pictureFrom(&.{ .size = .{ .metadata = .{ .width = image_.width, .height = image_.height }, .vector = image_.vector }, .encoded = @constCast(encoded) }, svg_resources.href(element) orelse "", document, to);
+        return self.pictureFrom(&.{ .size = image_.sizeOf(), .encoded = @constCast(encoded) }, svg_resources.href(element) orelse "", document, to);
     }
 
     /// The picture that an feImage of `document` brings with it, or that its document has asked for; null for one of an element, and where it is not there.
@@ -237,9 +256,10 @@ pub const Picturing = struct {
             return drawn(try self.drawingFile(its.encoded, url, document) orelse return null);
         }
         const number_of_it = try self.decoded(its.encoded, to) orelse return null;
-        const width: f64 = @floatFromInt(size.width);
-        const height: f64 = @floatFromInt(size.height);
-        return .{ .width = width, .height = height, .ratio = if (height > 0) width / height else null, .what = .{ .pixels = .{ .image = number_of_it, .width = size.width, .height = size.height } } };
+        const across, const down = self.standing(.{ size.width, size.height }, size.is_sideways);
+        var width, var height = its.size.seen();
+        if (self.as_stored and size.is_sideways) std.mem.swap(f64, &width, &height);
+        return .{ .width = width, .height = height, .ratio = if (height > 0) width / height else null, .what = .{ .pixels = .{ .image = number_of_it, .width = across, .height = down } } };
     }
 
     /// A picture that is a drawing, as large as its root says (SVG 2 7.12), which the image that a script reads has rounded and filled up.
@@ -255,12 +275,26 @@ pub const Picturing = struct {
         return if (picture.ratio) |ratio| .{ ratio * area[1], area[1] } else area;
     }
 
+    /// `size`, a picture's as its file has it turned, for who shows it now.
+    fn standing(self: *const Picturing, size: [2]u32, is_sideways: bool) [2]u32 {
+        return if (self.as_stored and is_sideways) .{ size[1], size[0] } else size;
+    }
+
+    fn naturalOf(self: *const Picturing, natural: platform.NaturalSize) box_picture.Natural {
+        const swaps = self.as_stored and natural.is_sideways;
+        return .{
+            .width = if (natural.has_width) (if (swaps) natural.height else natural.width) else null,
+            .height = if (natural.has_height) (if (swaps) natural.width else natural.height) else null,
+            .ratio = if (natural.ratio > 0) natural.ratio else null,
+        };
+    }
+
     /// The image of a file, decoded.
     pub fn decoded(self: *Picturing, file: *const available_images.Encoded, to: *dl.Builder) error{ OutOfMemory, TooLarge }!?u32 {
-        const entry = try self.images.getOrPut(self.keep, file);
+        const entry = try (if (self.as_stored) &self.stored else &self.images).getOrPut(self.keep, file);
         if (entry.found_existing) return entry.value_ptr.*;
         entry.value_ptr.* = null;
-        const its = file.decode(self.keep, .srgb) catch |err| switch (err) {
+        const its = file.decodeNow(self.keep, self.as_stored) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return null,
         };
@@ -316,7 +350,12 @@ pub const Asked = struct {
         box.is_cut = if (what.on_lines) .{ false, !what.ends, false, !what.begins } else .{ !what.begins, false, !what.ends, false };
         box.window = rectOf(what.viewport);
         if (what.scrolled.width > 0) box.scrolled = rectOf(what.scrolled);
-        return .{ .style = style, .box = box, .to = self.to, .scratch = self.scratch, .gap = rectOf(what.gap), .has_edges = what.has_edges, .pictures = .{ .context = @constCast(self), .find = findPicture, .draw = drawPicture }, .filters = .{ .context = self, .find = findFilter }, .masks = .{ .context = self, .find = findMask, .draw = drawMask } };
+        return .{ .style = style, .box = box, .to = self.to, .scratch = self.scratch, .gap = rectOf(what.gap), .has_edges = what.has_edges, .pictures = .{ .context = @constCast(self), .find = findPicture, .draw = drawPicture, .choose = chooseImage }, .filters = .{ .context = self, .find = findFilter }, .masks = .{ .context = self, .find = findMask, .draw = drawMask } };
+    }
+
+    fn chooseImage(context: ?*anyopaque, set: *const css.image_values.Set) ?*const css.image_values.Candidate {
+        const self: *const Asked = @ptrCast(@alignCast(context.?));
+        return resource_loading.chosenOf(documentOf(self.node) orelse return null, set);
     }
 
     fn findPicture(context: ?*anyopaque, url: *const css.style_values.ResourceUrl, to: *dl.Builder) box_picture.Error!?box_picture.Picture {
@@ -411,6 +450,9 @@ pub fn paint(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
 }
 
 fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
+    const as_stored = asked.picturing.as_stored;
+    asked.picturing.as_stored = style.keyword(.image_orientation) == .none;
+    defer asked.picturing.as_stored = as_stored;
     var it = asked.styled(style);
     const control = if (asked.pseudo == null) control_paint.kindOf(asked.node) else null;
     if (control != null) {
@@ -467,8 +509,10 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
             var sheet: Referenced = .{ .asked = asked };
             defer sheet.end();
             if (try sheet.clipSheet(style)) it.cut = sheet.cut();
+            if (asked.what.in_pieces) return it.endGroupOfPieces();
             try it.endGroup();
         },
+        .mask => try it.maskPiece(),
     }
     return 0;
 }
@@ -640,15 +684,18 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
     if (data.name.is(.html, "video")) return filePicture(asked, style, image_sources.posterOf(asked.node) orelse return, attributeOf(data, "poster"));
     if (data.name.is(.html, "input")) return filePicture(asked, style, image_sources.buttonPicture(asked.node) orelse return missing(asked, style, image_sources.buttonInstead(asked.node)), attributeOf(data, "src"));
     const is_image = data.name.is(.html, "img");
-    if (is_image) if (image_sources.imageDrawing(asked.node)) |shown| {
-        const natural = (image_sources.imageSize(asked.node) orelse return).natural();
-        const file = try asked.picturing.drawingFile(shown.encoded, shown.url, documentOf(asked.node) orelse return) orelse return;
+    if (is_image) if (image_sources.imageFile(asked.node)) |shown| if (shown.is_drawing or shown.encoded.isSeenOtherwise(asked.picturing.as_stored)) {
         var it = asked.styled(style);
+        // (A drawing without a size has none for `object-fit` either, though the element is 300 by 150 px by it.)
+        if (shown.is_drawing) return show(asked, &it, .{ .picture = Picturing.drawn(try asked.picturing.drawingFile(shown.encoded, shown.url, documentOf(asked.node) orelse return) orelse return) orelse return });
+        const said = (image_sources.imageSize(asked.node) orelse return).natural();
+        const natural = asked.picturing.naturalOf(said);
+        const width, const height = asked.picturing.standing(shown.size, said.is_sideways);
         return show(asked, &it, .{ .picture = .{
-            .width = if (natural.has_width) natural.width else null,
-            .height = if (natural.has_height) natural.height else null,
-            .ratio = if (natural.ratio > 0) natural.ratio else null,
-            .what = .{ .drawing = file },
+            .width = natural.width,
+            .height = natural.height,
+            .ratio = natural.ratio,
+            .what = .{ .pixels = .{ .image = try asked.picturing.decoded(shown.encoded, asked.to) orelse return, .width = width, .height = height } },
         } });
     };
     const usability: image_sources.Usability = if (is_image) image_sources.imageUsability(asked.node, .srgb, .now) else if (data.name.is(.html, "canvas")) image_sources.canvasUsability(asked.node) else return;
@@ -678,16 +725,15 @@ fn attributeOf(data: anytype, name: []const u8) []const u8 {
 /// A picture that is kept as its file alone: the poster of a video, and what an image button shows. `url` is what the element calls it.
 fn filePicture(asked: *const Asked, style: *const ComputedStyle, image: *const available_images.Image, url: []const u8) Error!void {
     const encoded = image.encoded orelse return;
-    const natural = image_sources.Picture.of(image).natural();
     var it = asked.styled(style);
+    if (image.vector) return show(asked, &it, .{ .picture = Picturing.drawn(try asked.picturing.drawingFile(encoded, url, documentOf(asked.node) orelse return) orelse return) orelse return });
+    const natural = asked.picturing.naturalOf(image_sources.Picture.of(image).natural());
+    const width, const height = asked.picturing.standing(.{ image.width, image.height }, image.is_sideways);
     return show(asked, &it, .{ .picture = .{
-        .width = if (natural.has_width) natural.width else null,
-        .height = if (natural.has_height) natural.height else null,
-        .ratio = if (natural.ratio > 0) natural.ratio else null,
-        .what = if (image.vector)
-            .{ .drawing = try asked.picturing.drawingFile(encoded, url, documentOf(asked.node) orelse return) orelse return }
-        else
-            .{ .pixels = .{ .image = try asked.picturing.decoded(encoded, asked.to) orelse return, .width = image.width, .height = image.height } },
+        .width = natural.width,
+        .height = natural.height,
+        .ratio = natural.ratio,
+        .what = .{ .pixels = .{ .image = try asked.picturing.decoded(encoded, asked.to) orelse return, .width = width, .height = height } },
     } });
 }
 
@@ -1098,6 +1144,8 @@ pub fn textParts(source: *Source, picturing: *Picturing, scratch: Allocator, ele
     @memset(styles, null);
     defer for (styles) |held| if (held) |own| own.release();
     for (marks) |*mark| if (styles[mark.layer] == null) {
+        // "none: the content ... must not be selected" (CSS UI 4 6.1): what a selection goes over all the same nobody sees selected.
+        if (all.layers.items[mark.layer].is_selection and !selects(source, element)) continue;
         styles[mark.layer] = try source.readStyleOf(element, all.layers.items[mark.layer].name);
     };
     var parts: std.ArrayList(platform.TextPart) = .empty;
@@ -1111,13 +1159,20 @@ pub fn textParts(source: *Source, picturing: *Picturing, scratch: Allocator, ele
             for (marks) |*mark| {
                 if (mark.layer == i and mark.from <= from and mark.to >= to) break;
             } else continue;
-            any = true;
             const style = (held orelse continue).style;
+            any = true;
             var background = box_picture.color.used(style, .background_color);
-            // (What no rule says anything of is as light blue as on macOS in every browser, and its letters as they are: Linux has them white on a darker one.)
-            if (layer.is_selection and !style.flags.has_own_look) background = .{ .red = 0.2, .green = 0.5, .blue = 1, .alpha = 0.35 };
+            // What no rule says anything of has the system's colours (CSS Pseudo-Elements 4 3.3.1).
+            const is_plain = layer.is_selection and !style.flags.has_own_look;
+            if (is_plain) {
+                background = systemColor(style, .highlight);
+                part.look.color = systemColor(style, .highlighttext);
+            }
             part.background = over(background, part.background);
-            if (!style.flags.highlight_current_color) part.look.color = box_picture.color.used(style, ._webkit_text_fill_color);
+            // 3.2: "Vendor-prefixed properties such as -webkit-text-fill-color are not applicable to the highlight pseudo-elements." (The letters have no outline then either, whatever they have beside
+            // it: Chrome 160, Firefox 162 and Safari 27.3.)
+            if (!is_plain and !style.flags.highlight_current_color) part.look.color = box_picture.color.used(style, .color);
+            if (!layer.is_selection or style.flags.has_own_look) part.look.stroke = 0;
             try addLines(picturing, scratch, style);
             try shadowsOf(picturing, scratch, style);
             try shadows.appendSlice(scratch, picturing.shadows.items);
@@ -1135,7 +1190,29 @@ pub fn textParts(source: *Source, picturing: *Picturing, scratch: Allocator, ele
     out.part_count = @intCast(parts.items.len);
 }
 
+/// Whether a selection shows the text of `element` selected: `user-select` is not inherited, but `auto` "computes to none if the computed value on the parent is none". What is inert is as with
+/// `none` ("the user agent must act as if the node were absent for the purposes of targeting user interaction events, may ignore the node for the purposes of [...] text selection", HTML 6.3).
+fn selects(source: *Source, element: *Instance) bool {
+    if (@import("html").focus.isHostInert(element)) return false;
+    var at: ?*NodeBase = bridge.getNodeBase(element);
+    while (at) |node| : (at = node.parent_node) {
+        if (node.node_type != NodeBase.ELEMENT_NODE) return true;
+        const held = (source.readStyleOf(node.instance(), null) catch return true) orelse return true;
+        defer held.release();
+        switch (held.style.keyword(.user_select)) {
+            .none => return false,
+            .auto => {},
+            else => return true,
+        }
+    }
+    return true;
+}
+
 /// `color` on `under`.
+fn systemColor(style: *const ComputedStyle, color: css.color.SystemColor) dl.Color {
+    return box_picture.color.of(color.colorIn(style.flags.used_color_scheme, style.flags.forced_colors_active));
+}
+
 fn over(color: dl.Color, under: dl.Color) dl.Color {
     const alpha = color.alpha + under.alpha * (1 - color.alpha);
     if (alpha <= 0) return color;

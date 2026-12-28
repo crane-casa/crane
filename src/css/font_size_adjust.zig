@@ -14,6 +14,8 @@ pub const Metric = enum {
     ch_width,
     ic_width,
     ic_height,
+    /// How high a "0" is that is set upright, for the `ch` unit: `font-size-adjust` has no word for it.
+    ch_height,
 
     pub fn name(self: Metric) []const u8 {
         return switch (self) {
@@ -22,6 +24,7 @@ pub const Metric = enum {
             .ch_width => "ch-width",
             .ic_width => "ic-width",
             .ic_height => "ic-height",
+            .ch_height => unreachable,
         };
     }
     fn parse(stream: *properties.Stream) ?Metric {
@@ -29,6 +32,7 @@ pub const Metric = enum {
         if (token.token_type != .ident) return null;
         inline for (@typeInfo(Metric).@"enum".field_values) |field_value| {
             const metric: Metric = @fromBackingInt(@intCast(field_value));
+            if (metric == .ch_height) continue;
             if (tokens.nameEql(token.value, metric.name())) {
                 _ = stream.next();
                 return metric;

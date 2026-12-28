@@ -130,6 +130,8 @@ pub const Area = struct {
 pub fn reveal(node: *Instance, how: Reveal) Revealed {
     // What is around it has its contents first, where it skips them: that is where it will be.
     @import("relevant_contents.zig").reveal(node);
+    // (What `content-visibility: hidden` skips is shown to nobody, and nothing scrolls to it: Chrome 160, Firefox 162 and Safari 27.3.)
+    if (dom.style.content_visibility.isInSkipped(node)) return .no_box;
     // "Let target bounding border box be the box represented by the return value
     // of invoking Element's getBoundingClientRect()", and its scroll margin
     // (CSS Scroll Snap 1 4.3 and 5.1).
@@ -320,10 +322,13 @@ fn sidesOf(element: *Instance, which: enum { margin, padding }, basis: Point) ?A
         .margin => .{ .scroll_margin_left, .scroll_margin_top, .scroll_margin_right, .scroll_margin_bottom },
         .padding => .{ .scroll_padding_left, .scroll_padding_top, .scroll_padding_right, .scroll_padding_bottom },
     };
+    // (A length is of the element's own px, and what is around it in those of the page.)
+    const zoom = dom.zoom.used(element);
     var sides: [4]f64 = undefined;
     var any = false;
     for (&sides, names, 0..) |*side, name, i| {
-        side.* = dom.layout_source.usedLength(element.ctx.allocator, held.style.get(name), if (i % 2 == 0) basis.x else basis.y);
+        const whole = if (i % 2 == 0) basis.x else basis.y;
+        side.* = zoom * dom.layout_source.usedLength(element.ctx.allocator, held.style.get(name), whole / zoom);
         any = any or side.* != 0;
     }
     return if (any) .{ .left = sides[0], .top = sides[1], .right = sides[2], .bottom = sides[3] } else null;

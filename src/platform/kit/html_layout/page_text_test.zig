@@ -3,6 +3,7 @@
 const std = @import("std");
 const platform = @import("platform");
 const test_tree = @import("test_tree.zig");
+const page_text = @import("page_text.zig");
 const Fixture = @import("incremental_test.zig").Fixture;
 
 const testing = std.testing;
@@ -336,6 +337,46 @@ test "the space before a letter that is not shown is one with the space that the
         try testing.expectEqual(row[1], place.caret.x);
         try testing.expectEqual(Found{ text, row[0] }, try at(&f, line, row[1] + 1, place.caret.y + 5));
     };
+}
+
+test "the space that a text begins with is there behind an image whose margin takes back some of its room" {
+    var f = try open();
+    defer f.deinit();
+    const style = blockOf(300);
+    const box = try f.tree.element(3, "div", style);
+    var over = spanOf(style);
+    over.margin[1] = LayoutLength.fixed(-10);
+    const image = try f.tree.element(box, "img", over);
+    f.tree.setNatural(image, .{ .has_width = true, .width = 40, .has_height = true, .height = 20 });
+    const behind = try f.tree.text(box, " cd");
+    try f.start();
+    for ([_]f64{ 30, 40, 50, 60 }, 0..) |x, letter| try testing.expectEqual(x, (try of(&f, behind, letter)).caret.x);
+}
+
+test "the lines of a control are in the order that they are read in: a part for all that goes the same way" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const Part = struct { u32, u32, f64, f64, u8 };
+    const Row = struct { []const u8, platform.LayoutStyle.Direction, platform.LayoutStyle.UnicodeBidi, []const Part };
+    for ([_]Row{
+        .{ "ab cd", .ltr, .normal, &.{.{ 0, 5, 0, 50, 0 }} },
+        // Digits and signs alone, from right to left: "@", "123" and "!".
+        .{ "!123@", .rtl, .normal, &.{ .{ 4, 5, 0, 10, 1 }, .{ 1, 4, 10, 40, 2 }, .{ 0, 1, 40, 50, 1 } } },
+        // By the first letter of each paragraph, and one of signs alone is from left to right.
+        .{ "...!", .rtl, .plaintext, &.{.{ 0, 4, 0, 40, 0 }} },
+        .{ "a \u{5D0}\u{5D1}", .ltr, .normal, &.{ .{ 0, 2, 0, 20, 0 }, .{ 2, 6, 20, 40, 1 } } },
+        .{ "\u{5D0}\u{5D1} a", .ltr, .plaintext, &.{ .{ 5, 6, 0, 10, 2 }, .{ 0, 5, 10, 40, 1 } } },
+    }) |row| {
+        errdefer std.debug.print("{s}\n", .{row[0]});
+        var style = blockOf(300);
+        style.direction = row[1];
+        style.unicode_bidi = row[2];
+        const letters: f64 = @floatFromInt(try std.unicode.utf8CountCodepoints(row[0]));
+        const lines = [_]page_text.Line{.{ .first = 0, .last = @intCast(row[0].len), .left = 0, .right = 10 * letters, .top = 0, .height = 10, .baseline = 8 }};
+        const parts = try page_text.bothWays(.same(row[0]), &style, &lines, arena.allocator());
+        try testing.expectEqual(row[3].len, parts.len);
+        for (row[3], parts) |want, part| try testing.expectEqual(want, Part{ part.first, part.last, part.left, part.right, part.level });
+    }
 }
 
 test "a line that begins farther to the right than the one before it ends is a line of its own" {

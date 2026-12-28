@@ -145,8 +145,19 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     const now = tree.get(index);
     if (now.width != box.width or now.height != box.height or !std.meta.eql(now.margin, box.margin)) return false;
     if (tree.itemOf(index).?.contents.height != before.contents.height or !Item.same(now.baseline, box.baseline)) return false;
+    if (box.part() == .cell and isOnBaseline(box.style) and hasContents(tree, index) != before.held_contents) return false;
     try tree.setContentShift(ctx.allocator, index, shift);
     return true;
+}
+
+/// Whether anything in cell `index` is in its flow: else nothing in it is moved, and a positioned box in it stays where it would be at its top (Chrome 160, Firefox 162 and Safari 27.3).
+fn hasContents(tree: *const Tree, index: Index) bool {
+    var it = tree.children(index);
+    while (it.next()) |child| {
+        const box = tree.get(child);
+        if (!box.out_of_flow.isPositioned() and (box.kind != .text or tree.shownFragments(child).len != 0)) return true;
+    }
+    return false;
 }
 
 /// Whether the container of table `index` measured it at another width than it has now, as its item.
@@ -1120,6 +1131,7 @@ const Table = struct {
         var below: ?f64 = null;
         for (cells) |*cell| {
             const box = tree.get(cell.box);
+            tree.itemOf(cell.box).?.held_contents = hasContents(tree, cell.box);
             const end = box.padding[bottom] + box.style.border[bottom];
             if (ownBaseline(tree, cell)) |own| ascent = @max(ascent orelse own, own) else below = @min(below orelse end, end);
         }
@@ -1145,18 +1157,8 @@ const Table = struct {
     /// `baselineOf` once the cell is laid out as high as it is.
     fn ownBaseline(tree: *const Tree, cell: *const Cell) ?f64 {
         const box = tree.get(cell.box);
-        if (!isOnBaseline(box.style) or !hasContents(tree, cell.box)) return null;
+        if (!isOnBaseline(box.style) or !tree.itemOf(cell.box).?.held_contents) return null;
         return box.baselineOrNull() orelse box.style.border[top] + box.padding[top] + tree.itemOf(cell.box).?.contents.height;
-    }
-
-    /// Whether anything in cell `index` is in its flow: else nothing in it is moved, and a positioned box in it stays where it would be at its top (Chrome 160, Firefox 162 and Safari 27.3).
-    fn hasContents(tree: *const Tree, index: Index) bool {
-        var it = tree.children(index);
-        while (it.next()) |child| {
-            const box = tree.get(child);
-            if (!box.out_of_flow.isPositioned() and (box.kind != .text or tree.shownFragments(child).len != 0)) return true;
-        }
-        return false;
     }
 
     /// 3.11 has it as CSS 2 17.5.3: the baseline of a table is that of its first row, or of its last one for who asks for that.

@@ -1510,6 +1510,7 @@ fn fetchImports(load: *Load, sheet: *Sheet, text: []const u8, base: []const u8) 
 /// style element's own), resolving them against `base`.
 fn fetchRequests(load: *Load, sheet: ?*Sheet, requests: []const css.import_rules.ImportRequest, base: ?[]const u8) void {
     for (requests, 0..) |request, index| {
+        if (dom.style.rules.blocksImport(load.allocator, request.conditions)) continue;
         // CSS Values "fetch a style resource" step 1: "If that failed,
         // return" - an import whose URL does not parse is not fetched.
         const url = resolve(load.element, request.url, base) orelse continue;

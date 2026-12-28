@@ -9,8 +9,8 @@
 //! Firefox and Safari both descend from Netscape's decoder and agree with
 //! each other where Chrome differs, so most rules below are theirs.
 //!
-//! - The default image of an animated GIF is its first frame (animation is
-//!   a later batch), drawn onto a transparent canvas of the logical screen's
+//! - Asked for a time (`ImageLimits.time`) an animated GIF is as it is then (`Played`, animation.zig).
+//! - The default image of an animated GIF is its first frame, drawn onto a transparent canvas of the logical screen's
 //!   size. Nothing after the first frame's data is read.
 //! - The logical screen (18): when the first frame is wider or taller than
 //!   the screen, or the file is GIF87a, the screen becomes the first frame's
@@ -77,6 +77,7 @@
 
 const std = @import("std");
 const platform = @import("platform");
+const animation = @import("animation.zig");
 
 const ImageError = platform.ImageError;
 
@@ -133,6 +134,8 @@ const Head = struct {
     width: u32,
     height: u32,
     flags: u8,
+    /// A Graphic Control Extension, or one that says how often it is played, stands before the first image: there may be more.
+    moves: bool,
 };
 
 fn readHead(bytes: []const u8, limits: platform.ImageLimits) ImageError!Head {
@@ -155,11 +158,13 @@ fn readHead(bytes: []const u8, limits: platform.ImageLimits) ImageError!Head {
     // Blocks up to the first image. 23: the Graphic Control Extension's
     // scope is the next graphic rendering block; the last one wins.
     var transparent: ?u8 = null;
+    var moves = false;
     while (true) {
         const introducer = r.byte() orelse return error.Corrupt;
         switch (introducer) {
             0x21 => {
                 const label = r.byte() orelse return error.Corrupt;
+                moves = moves or label == 0xf9 or label == 0xff;
                 try readExtension(&r, label, &transparent);
             },
             0x2c => break,
@@ -202,6 +207,7 @@ fn readHead(bytes: []const u8, limits: platform.ImageLimits) ImageError!Head {
         .width = width,
         .height = height,
         .flags = flags,
+        .moves = moves,
     };
 }
 
@@ -210,11 +216,118 @@ fn readHead(bytes: []const u8, limits: platform.ImageLimits) ImageError!Head {
 /// allocates nothing.
 pub fn metadata(bytes: []const u8, limits: platform.ImageLimits) ImageError!platform.ImageMetadata {
     const head = try readHead(bytes, limits);
-    return .{ .width = head.screen_width, .height = head.screen_height };
+    return .{ .width = head.screen_width, .height = head.screen_height, .moves = head.moves };
+}
+
+/// All of its images, as far as the file has them whole.
+const Played = struct {
+    allocator: std.mem.Allocator,
+    bytes: []const u8,
+    head: Head,
+    frames: std.ArrayList(animation.Frame) = .empty,
+    /// Of each: where its colour table or its data begins, the flags of its descriptor, and which index is no colour.
+    places: std.ArrayList(struct { at: usize, flags: u8, transparent: ?u8 }) = .empty,
+    /// 0: without an end.
+    plays: u32 = 1,
+
+    fn deinit(self: *Played) void {
+        self.frames.deinit(self.allocator);
+        self.places.deinit(self.allocator);
+    }
+
+    /// Reads on from the first image. (What is wrong behind that ends the animation there, as in the three browsers.)
+    fn read(self: *Played) error{OutOfMemory}!void {
+        var r: Reader = .{ .bytes = self.bytes, .pos = 13 };
+        if (self.head.global) |table| r.pos += table.len;
+        // 23: of the next image.
+        var control: struct { delay: u32 = 0, leaves: @FieldType(animation.Frame, "leaves") = .itself, transparent: ?u8 = null } = .{};
+        while (r.byte()) |introducer| switch (introducer) {
+            0x21 => {
+                const label = r.byte() orelse return;
+                const size = r.byte() orelse return;
+                if (size == 0) continue;
+                const data = r.take(size) orelse return;
+                if (label == 0xf9 and size >= 4) control = .{
+                    .delay = @as(u32, readU16(data, 1)) * 10,
+                    // ("Restore to previous" is 3, and 4 too, which some encoders wrote: Blink, Gecko.)
+                    .leaves = switch (data[0] >> 2 & 7) {
+                        2 => .nothing,
+                        3, 4 => .what_was,
+                        else => .itself,
+                    },
+                    .transparent = if (data[0] & 1 != 0) data[3] else null,
+                };
+                if (label == 0xff and size == 11 and (std.mem.eql(u8, data, "NETSCAPE2.0") or std.mem.eql(u8, data, "ANIMEXTS1.0"))) {
+                    // How often it is played again; 0 has no end.
+                    while (r.byte()) |len| {
+                        if (len == 0) break;
+                        const own = r.take(len) orelse return;
+                        if (len >= 3 and own[0] & 7 == 1) self.plays = if (readU16(own, 1) == 0) 0 else @as(u32, readU16(own, 1)) + 1;
+                    }
+                } else r.skipSubBlocks() orelse return;
+            },
+            0x2c => {
+                const descriptor = r.take(9) orelse return;
+                const flags = descriptor[8];
+                const at = r.pos;
+                if (flags & 0x80 != 0) _ = r.take(3 * (@as(usize, 2) << @intCast(flags & 7))) orelse return;
+                _ = r.byte() orelse return;
+                r.skipSubBlocks() orelse return;
+                const is_first = self.frames.items.len == 0;
+                const width: u32 = readU16(descriptor, 4);
+                const height: u32 = readU16(descriptor, 6);
+                try self.frames.append(self.allocator, .{
+                    .x = if (is_first) self.head.x else readU16(descriptor, 0),
+                    .y = if (is_first) self.head.y else readU16(descriptor, 2),
+                    .width = if (is_first) self.head.width else if (width == 0) self.head.screen_width else width,
+                    .height = if (is_first) self.head.height else if (height == 0) self.head.screen_height else height,
+                    .delay = control.delay,
+                    .leaves = control.leaves,
+                    .blends = control.transparent != null,
+                });
+                try self.places.append(self.allocator, .{ .at = at, .flags = flags, .transparent = control.transparent });
+                control = .{};
+            },
+            else => return,
+        };
+    }
+
+    pub fn draw(self: *const Played, i: usize, canvas: []u8) ImageError!void {
+        const frame = &self.frames.items[i];
+        const place = &self.places.items[i];
+        var r: Reader = .{ .bytes = self.bytes, .pos = place.at };
+        var any_pixel = false;
+        decodeFrame(self.allocator, &r, .{
+            .pixels = canvas,
+            .screen_width = self.head.screen_width,
+            .screen_height = self.head.screen_height,
+            .x = frame.x,
+            .y = frame.y,
+            .width = frame.width,
+            .height = frame.height,
+            .interlaced = place.flags & 0x40 != 0,
+            .colors = &.{},
+            .transparent = place.transparent,
+            .rows_left = frame.height,
+        }, self.head.global, place.flags, &any_pixel) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory;
+    }
+};
+
+/// As it is `limits.time` ms after it began to play; null for one that has no second image.
+fn decodeAt(allocator: std.mem.Allocator, bytes: []const u8, head: *const Head, time: u64) ImageError!?platform.DecodedImage {
+    var played: Played = .{ .allocator = allocator, .bytes = bytes, .head = head.* };
+    defer played.deinit();
+    try played.read();
+    const frames = played.frames.items;
+    const wanted = animation.frameAt(frames, played.plays, time);
+    if (wanted == 0) return null;
+    const pixels = try animation.composed(allocator, head.screen_width, head.screen_height, frames, wanted, &played);
+    return .{ .width = head.screen_width, .height = head.screen_height, .pixels = .from(pixels), .status = .complete, .empty = false };
 }
 
 pub fn decode(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.ImageLimits) ImageError!platform.DecodedImage {
     const head = try readHead(bytes, limits);
+    if (limits.time != 0 and head.moves) if (try decodeAt(allocator, bytes, &head, limits.time)) |image| return image;
     var r = head.reader;
     const screen_width = head.screen_width;
     const screen_height = head.screen_height;

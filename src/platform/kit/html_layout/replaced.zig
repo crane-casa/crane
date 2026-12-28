@@ -304,18 +304,24 @@ fn dropDownHeight(style: *const platform.LayoutStyle, font: text_metrics.Font) f
 /// kind, and what size containment leaves of it.
 pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize {
     var natural = uncontained(box, own);
+    if (natural.is_sideways and box.style.pictures_as_stored) std.mem.swap(f64, &natural.width, &natural.height);
     if (box.style.space != 0 or box.style.writing_mode != .horizontal_tb) natural = turn.turnNatural(natural, box.style, box.replaced.isControl());
     return if (box.style.size_containment == .none) natural else containedSize(box, natural);
 }
 
 /// CSS Contain 2 3.1 and 3.2: a replaced element with size containment has a natural
 /// width (and with `contain: size` a height) of 0 and no natural ratio, or what
-/// `contain-intrinsic-size` says (CSS Sizing 4 5.1). A control of a form and the
-/// controls of a sound keep the size that they are drawn in: the browsers differ for
-/// each kind of those (Chrome 160 and Firefox 162).
+/// `contain-intrinsic-size` says (CSS Sizing 4 5.1). A control of a form keeps the size
+/// that it is drawn in, for the browsers differ for each kind of those (Chrome 160 and
+/// Firefox 162), but a drop-down box, which is as wide as one without an option.
 noinline fn containedSize(box: *const Box, natural: platform.NaturalSize) platform.NaturalSize {
-    if (isControl(box.replaced) or box.replaced == .audio) return natural;
     const style = box.style;
+    if (box.replaced == .select) {
+        var out = natural;
+        out.width = @max(0, style.contain_intrinsic_width) + @as(f64, if (style.appearance_none) 0 else drop_down_start + drop_down_end);
+        return out;
+    }
+    if (isControl(box.replaced)) return natural;
     const both = style.size_containment == .size;
     return .{
         .has_width = true,

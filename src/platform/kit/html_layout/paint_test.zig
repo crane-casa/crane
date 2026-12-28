@@ -187,6 +187,33 @@ test "a marker is painted with the texts, right before those of its item" {
     try p.expectOrder(&.{ first.box, second.box, last.box, behind, float.box, float.marker, float.line, first.marker, first.line, second.marker, second.line, last.marker, over });
 }
 
+test "a stacking context is a sheet of its own where something in it is mixed with what is under it" {
+    var p: Painted = try .init();
+    defer p.deinit();
+    const tree = &p.tree;
+    _, const body = try test_tree.page(tree);
+    var blends = sized(test_tree.block(), 10, 10);
+    blends.stacks = true;
+    blends.blends = true;
+    const context = try tree.element(body, "div", placed(sized(test_tree.block(), 50, 50), 1));
+    // (One that is no context holds nothing apart.)
+    const between = try tree.element(context, "div", placed(sized(test_tree.block(), 50, 50), null));
+    const mixed = try tree.element(between, "div", blends);
+    const beside = try tree.element(body, "div", placed(sized(test_tree.block(), 50, 50), 1));
+    var buffer: [64]u8 = undefined;
+    try testing.expectEqualStrings("layer", try p.around(context, &buffer));
+    try testing.expectEqualStrings("layer", try p.around(mixed, &buffer));
+    try testing.expectEqualStrings("", try p.around(beside, &buffer));
+    // One right in the page is mixed with what is on that, and not with what a sheet of paper or a window has under it.
+    var q: Painted = try .init();
+    defer q.deinit();
+    _, const its_body = try test_tree.page(&q.tree);
+    const alone = try q.tree.element(its_body, "div", sized(test_tree.block(), 10, 10));
+    const outer = try q.tree.element(its_body, "div", blends);
+    try testing.expectEqualStrings("layer", try q.around(alone, &buffer));
+    try testing.expectEqualStrings("layer", try q.around(outer, &buffer));
+}
+
 test "what overflows a box that clips is under its clip, and what the box does not hold is not" {
     var p: Painted = try .init();
     defer p.deinit();

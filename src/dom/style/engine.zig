@@ -7816,6 +7816,14 @@ fn noteAttributeRead(element: *runtime.Instance) void {
     if (element_style.existingOf(element)) |state| state.structure.reads_attributes = true;
 }
 
+/// Whether `name` is the name that an HTML element has `said` for in an HTML document: in lower case, as in a selector (HTML 4.16.2), so that nothing
+/// reaches an attribute that a script has given a name with capitals (`setAttributeNS`), as in Chrome 160, Firefox 162 and Safari 27.3.
+fn isLowered(name: []const u8, said: []const u8) bool {
+    if (name.len != said.len) return false;
+    for (name, said) |letter, other| if (letter != std.ascii.toLower(other)) return false;
+    return true;
+}
+
 /// attr() on a pseudo-element reads its originating element. The cascade
 /// calls this synchronously; no computed value keeps the context pointer.
 fn contentAttribute(context: *const anyopaque, name: []const u8) ?[]const u8 {
@@ -7828,7 +7836,7 @@ fn contentAttribute(context: *const anyopaque, name: []const u8) ?[]const u8 {
     var it = value.attributeIterator();
     while (it.nextName()) |entry| {
         if (entry.namespace_uri != null) continue;
-        const matches = if (is_html) std.ascii.eqlIgnoreCase(entry.local_name, name) else std.mem.eql(u8, entry.local_name, name);
+        const matches = if (is_html) isLowered(entry.local_name, name) else std.mem.eql(u8, entry.local_name, name);
         if (matches) return it.value();
     }
     return null;
@@ -7863,7 +7871,7 @@ fn scopedContentAttribute(context: *const anyopaque, declaration_scope: u64, map
     var iterator = data.attributeIterator();
     while (iterator.nextName()) |entry| {
         if (!std.mem.eql(u8, namespace, entry.namespace_uri orelse "")) continue;
-        const matches = if (is_html) std.ascii.eqlIgnoreCase(entry.local_name, name) else std.mem.eql(u8, entry.local_name, name);
+        const matches = if (is_html) isLowered(entry.local_name, name) else std.mem.eql(u8, entry.local_name, name);
         if (!matches) continue;
         return .{
             .origin = @intFromPtr(element),
@@ -8524,11 +8532,10 @@ const ContainerEvaluation = struct {
                     return if (css.cascade.tokensEqual(current.?.computed().text, expected.?.computed().text)) .true else .false;
                 }
                 const value = current orelse return .false;
-                const query = (try self.substitute(a, plain.value)) orelse return .false;
-                // TODO(maj3): a registered property with a syntax compares
-                // its query value computed under the registration (as if()
-                // does, cascade.Builder.queryValueMatchesCallback); here the
-                // substituted tokens are compared.
+                var query = (try self.substitute(a, plain.value)) orelse return .false;
+                if (self.registration(plain.name)) |entry| if (!entry.syntax.universal) {
+                    query = (try self.computeTyped(a, &entry.syntax, query)) orelse return .false;
+                };
                 return if (css.cascade.tokensEqual(value.computed().text, query)) .true else .false;
             },
             // 6.2 "To evaluate a <style-range>": a custom property name is
@@ -8553,6 +8560,22 @@ const ContainerEvaluation = struct {
     fn registration(self: *const ContainerEvaluation, name: []const u8) ?*const css.registered_properties.Snapshot.Entry {
         const snapshot = self.container.style.registered orelse return null;
         return snapshot.find(name);
+    }
+
+    /// What `text`, the value of a query, computes to for a registered property whose syntax is `syntax`; null where it is none of that. (As css.cascade's `queryValueMatchesCallback` has it for if().)
+    fn computeTyped(self: *const ContainerEvaluation, a: Allocator, syntax: anytype, text: []const u8) Error!?[]const u8 {
+        const value = (try syntax.parseValue(.{ .allocator = a }, text)) orelse return null;
+        var around = self.unitsAround();
+        const style_ = self.container.style;
+        const computed = try value.compute(a, .{
+            .math = self.mathContextWith(&around),
+            .color = .{ .scheme = style_.flags.used_color_scheme, .forced_colors = style_.flags.forced_colors_active },
+            .writing_mode = style_.keyword(.writing_mode),
+            .direction = style_.keyword(.direction),
+        });
+        var out: std.ArrayList(u8) = .empty;
+        try computed.serialize(&out, a);
+        return out.items;
     }
 
     /// The container's parent's computed value of `name` (inherit and unset:
@@ -12034,12 +12057,12 @@ pub fn visitFontRules(document: *runtime.Instance, callback: anytype) !void {
     }
 }
 
-/// `visit(context, rule)` for each @font-feature-values rule of the document's sheets that holds, in their order. (Of a shadow tree's: APPROXIMATION, none.)
-pub fn visitFeatureValues(document: *runtime.Instance, context: *anyopaque, visit: *const fn (context: *anyopaque, rule: *style_rules.Rule) void) anyerror!void {
+/// `visit(context, rule, layer)` for each @font-feature-values rule of the document's sheets that holds, in their order, and how strong its cascade layer is. (Of a shadow tree's: APPROXIMATION, none.)
+pub fn visitFeatureValues(document: *runtime.Instance, context: *anyopaque, visit: *const fn (context: *anyopaque, rule: *style_rules.Rule, layer: u16) void) anyerror!void {
     const engine = hooks.engineOf(document) orelse return;
     const active = try engine.ensureActive(document);
-    for (active.sheets.items) |sheet| for (sheet.contents.feature_rules.items) |entry| {
-        if (sheet.contents.conditionHolds(entry.condition, &active.media)) visit(context, entry.rule);
+    for (active.sheets.items) |*sheet| for (sheet.contents.feature_rules.items) |entry| {
+        if (sheet.contents.conditionHolds(entry.condition, &active.media)) visit(context, entry.rule, if (entry.layer) |own| sheet.layer_order[own] else sheet.import_layer orelse css.cascade.unlayered);
     };
 }
 

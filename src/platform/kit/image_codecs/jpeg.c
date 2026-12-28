@@ -282,32 +282,11 @@ int crane_jpeg_decode(struct crane_jpeg *self, unsigned char *pixels, uint32_t *
     return result;
 }
 
-static uint32_t tiff_uint(const unsigned char *p, unsigned size, int little) {
-    uint32_t value = 0;
-    for (unsigned i = 0; i < size; ++i)
-        value = (value << 8) | p[little ? size - 1 - i : i];
-    return value;
-}
-
-unsigned char crane_jpeg_orientation(struct crane_jpeg *self) {
+const unsigned char *crane_jpeg_exif(const struct crane_jpeg *self, size_t *length) {
     for (jpeg_saved_marker_ptr marker = self->decoder.marker_list; marker; marker = marker->next) {
         if (marker->marker != JPEG_APP0 + 1 || marker->data_length < 14 || memcmp(marker->data, "Exif\0\0", 6)) continue;
-        const unsigned char *tiff = marker->data + 6;
-        size_t length = marker->data_length - 6;
-        int little = tiff[0] == 'I' && tiff[1] == 'I';
-        if (!little && !(tiff[0] == 'M' && tiff[1] == 'M')) continue;
-        if (tiff_uint(tiff + 2, 2, little) != 42) continue;
-        size_t offset = tiff_uint(tiff + 4, 4, little);
-        if (offset > length - 2) continue;
-        unsigned count = tiff_uint(tiff + offset, 2, little);
-        offset += 2;
-        if (count > (length - offset) / 12) continue;
-        for (unsigned i = 0; i < count; ++i, offset += 12) {
-            const unsigned char *entry = tiff + offset;
-            if (tiff_uint(entry, 2, little) != 0x112 || tiff_uint(entry + 2, 2, little) != 3 || tiff_uint(entry + 4, 4, little) != 1) continue;
-            unsigned value = tiff_uint(entry + 8, 2, little);
-            if (value >= 1 && value <= 8) return (unsigned char)value;
-        }
+        *length = marker->data_length - 6;
+        return marker->data + 6;
     }
-    return 1;
+    return NULL;
 }

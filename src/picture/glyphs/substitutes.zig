@@ -12,7 +12,11 @@ const u32At = bytes.u32At;
 pub const Feature = struct { tag: [4]u8, value: u32 };
 
 /// What a text has without asking, as kit/sfnt/substitutes.zig has it.
-const by_themselves = [_]Feature{ .{ .tag = "ccmp".*, .value = 1 }, .{ .tag = "rlig".*, .value = 1 }, .{ .tag = "liga".*, .value = 1 }, .{ .tag = "clig".*, .value = 1 }, .{ .tag = "calt".*, .value = 1 } };
+const by_themselves = [_]Feature{
+    .{ .tag = "ccmp".*, .value = 1 }, .{ .tag = "locl".*, .value = 1 }, .{ .tag = "rlig".*, .value = 1 }, .{ .tag = "rclt".*, .value = 1 },
+    .{ .tag = "liga".*, .value = 1 }, .{ .tag = "clig".*, .value = 1 }, .{ .tag = "calt".*, .value = 1 }, .{ .tag = "kern".*, .value = 1 },
+    .{ .tag = "mark".*, .value = 1 }, .{ .tag = "mkmk".*, .value = 1 },
+};
 const most_features = 64;
 
 /// Whether the last word of `features` on `tag` is no.

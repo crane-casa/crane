@@ -621,7 +621,7 @@ pub const List = struct {
         if (index != self.container) {
             if (box.replaced != .no or box.kind == .atomic_inline) return .whole;
             switch (box.html_role) {
-                .input_button, .button, .drawing, .frameset, .foreign_object, .list_box => return .whole,
+                .input_button, .button, .ticked, .drawing, .frameset, .foreign_object, .list_box => return .whole,
                 .other, .root, .body, .table, .cell, .column, .word_break, .alternative, .fieldset, .legend, .option, .drawn_option, .option_group, .group_label, .turned => {},
             }
             // "Scrollable elements", which "the UA may treat as monolithic" (CSS Fragmentation 3
@@ -788,7 +788,7 @@ pub const List = struct {
     fn asks(self: *const List, index: Index, which: End) Allocator.Error!LayoutStyle.ColumnBreak {
         const box = self.tree.get(index);
         const own = self.askedHere(if (which == .first) box.style.break_before else box.style.break_after);
-        if (own == .always or !box.isFrame()) return own;
+        if (own == .always or !box.isFrame() or box.style.layout_containment) return own;
         const inner = switch (self.insideOf(index)) {
             .nothing, .whole, .columns => return own,
             .lines => lines: {

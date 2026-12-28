@@ -47,7 +47,8 @@ fn isBlockContainer(box: *const box_tree.Box) bool {
     };
 }
 
-/// Whether no line of `around` comes before box `index` in it, or behind it.
+/// Whether the first line of box `index` is that of `around`, or its last one the last there: that of its first block or its last one, "if that has one" (CSS Pseudo-Elements 4 2.1.1). So a block with
+/// nothing in it before the text has no line that is trimmed, nor is another one (WPT text-box-trim-half-leading-block-box-001.html: Chrome, Firefox and Safari).
 fn isAtEnd(ctx: *const block.Context, around: Index, index: Index, side: enum { start, end }) bool {
     const tree = ctx.tree;
     var at = index;
@@ -58,15 +59,19 @@ fn isAtEnd(ctx: *const block.Context, around: Index, index: Index, side: enum { 
             var it = tree.children(parent);
             while (it.next()) |child| {
                 if (child == at) break;
-                if (mayHaveLine(ctx, child)) return false;
+                if (isBlockOfFlow(tree.get(child)) or mayHaveLine(ctx, child)) return false;
             }
         } else {
             var next = tree.get(at).next_sibling;
-            while (next != none) : (next = tree.get(next).next_sibling) if (mayHaveLine(ctx, next)) return false;
+            while (next != none) : (next = tree.get(next).next_sibling) if (isBlockOfFlow(tree.get(next)) or mayHaveLine(ctx, next)) return false;
         }
         at = parent;
     }
     return true;
+}
+
+fn isBlockOfFlow(box: *const box_tree.Box) bool {
+    return box.kind == .block and box.node.id != 0 and box.inFlow();
 }
 
 /// Whether some line of the block container around box `index`, or of a block in that, is there for what is in this box.
@@ -115,16 +120,21 @@ pub fn edgesOf(style: *const LayoutStyle, font: text_metrics.Font) [2]f64 {
     const em = if (ascent + descent > 0) style.font_size / (ascent + descent) else 1;
     // (On a line that goes by its middle both are from there.)
     const middle = if (font.central) font.centre() else 0;
+    // A font may say where its ideographs are (BASE), and what of that is ink.
+    const face = font.face;
+    const by = font.size / text_metrics.units_per_em;
+    const said_under = if (style.text_box.under == .ideographic_ink) face.ideographic_ink_under else face.ideographic;
+    const said_over = if (style.text_box.over == .ideographic_ink) face.ideographic_ink_over else face.ideographic_over orelse if (face.ideographic) |own| own + text_metrics.units_per_em else null;
     return .{
         switch (style.text_box.over) {
             .text, .alphabetic => ascent,
-            .ideographic, .ideographic_ink => ascent * em,
+            .ideographic, .ideographic_ink => if (said_over) |own| own * by - middle else ascent * em,
             .cap => font.capHeight() - middle,
             .ex => font.xHeight() - middle,
         },
         switch (style.text_box.under) {
             .text, .cap, .ex => descent,
-            .ideographic, .ideographic_ink => descent * em,
+            .ideographic, .ideographic_ink => if (said_under) |own| middle - own * by else descent * em,
             .alphabetic => middle,
         },
     };

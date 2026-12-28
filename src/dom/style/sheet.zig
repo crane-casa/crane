@@ -1064,7 +1064,7 @@ pub const Contents = struct {
     /// Its @page rules (page_rules.zig).
     page_rules: std.ArrayList(FontRuleData) = .empty,
     /// Its @font-feature-values rules (font_features.zig).
-    feature_rules: std.ArrayList(FontRuleData) = .empty,
+    feature_rules: std.ArrayList(KeyframesRuleData) = .empty,
     /// Properties and Values §2.1: registration order ignores layer rank.
     property_rules: std.ArrayList(PropertyRuleData) = .empty,
     /// CSS Animations 1 §3: the @keyframes rules, in order of appearance.
@@ -2019,7 +2019,7 @@ const Compiler = struct {
             },
             .font_feature_values => {
                 self.contents.other_global_rules = true;
-                try self.contents.feature_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition });
+                try self.contents.feature_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition, .layer = layer });
             },
             // Counter Styles 3 2: for the texts of counters and of markers
             // (generated_text.zig).

@@ -172,6 +172,8 @@ pub const Collector = struct {
     paragraphs: std.ArrayList(line_order.Paragraph) = .empty,
     /// An inline box with an edge has it on each of its lines.
     has_frames: bool = false,
+    /// Some text has fonts of the page's own and says nothing of how high its lines are: they are as high as each font that is on them has them.
+    mixes_fonts: bool = false,
 
     fn emit(self: *Collector, piece: Piece) Allocator.Error!void {
         try self.append(piece);
@@ -460,6 +462,7 @@ pub const Collector = struct {
         // Between two letters or digits of ASCII a line ends in these alone.
         const whole = rules.words != .break_all and rules.strictness != .anywhere;
         if (wrap and style.overflow_wrap != .normal) self.may_split = true;
+        if (style.fonts != null and style.line_height.kind == .normal) self.mixes_fonts = true;
         var it: Passage = .{ .index = index, .font = font, .word = .{ .autospace = font.autospace } };
         // A text is shaped as one through the elements that it is in, as far as its font goes (Blink's InlineNode::ShapeText).
         if (self.letter) |last| if (last.face == face and last.size == font.size) {
@@ -897,7 +900,7 @@ pub fn layout(ctx: *block.Context, index: Index, available: *const block.Availab
 /// is on the stack once for each inline-block in another while they are
 /// collected (box_tree.max_depth).
 noinline fn inLines(collector: *Collector, index: Index, top_separated: bool, parent_top: *box_tree.Strut, lines: *Lines) Allocator.Error!void {
-    if (collector.may_split) try collector.splitLongWords(collector.container_width, indentOf(collector.ctx.tree, index, collector.container_width));
+    if (collector.may_split) try collector.splitLongWords(collector.container_width, Indents.of(collector.ctx.tree, index, collector.container_width).first);
     // (A control is asked for its lines, and has them from left to right yet.)
     if (collector.ctx.lines_of_text != null) collector.turns = false;
     if (collector.turns) try line_order.resolve(collector, index);
@@ -914,7 +917,7 @@ noinline fn layoutWithFirst(ctx: *block.Context, scratch: Allocator, first: *fir
     const tree = ctx.tree;
     first.begin(tree);
     // (The block's own: `text-indent` is none of what a ::first-line has, CSS Pseudo 4 2.1.2.)
-    const indent = indentOf(tree, index, available.width);
+    const indents: Indents = .of(tree, index, available.width);
     var there: Collector = .{ .ctx = ctx, .allocator = scratch, .available = available.*, .container_width = available.width, .turns = tree.get(index).style.direction == .rtl };
     var breaker: Breaker = undefined;
     var at: usize = 0;
@@ -927,10 +930,10 @@ noinline fn layoutWithFirst(ctx: *block.Context, scratch: Allocator, first: *fir
         }
         try there.collect(index);
         if (there.pieces.items.len == 0) return;
-        if (there.may_split) try there.splitLongWords(there.container_width, indent);
+        if (there.may_split) try there.splitLongWords(there.container_width, indents.first);
         if (there.turns) try line_order.resolve(&there, index);
         try breaker.begin(&there, index, top_separated, parent_top);
-        breaker.indent = indent;
+        breaker.indents = indents;
         breaker.first = first;
         // (One that a float has emptied is none yet.)
         while (true) {
@@ -977,16 +980,25 @@ noinline fn layoutWithFirst(ctx: *block.Context, scratch: Allocator, first: *fir
     lines.* = breaker.result;
 }
 
-/// The indent of the first line of `index`'s inline content, which is `width`
-/// wide. An indent is of the first line of a block (CSS Text 3 8.1), which is
-/// not that of an anonymous one after another block in it.
-fn indentOf(tree: *const Tree, index: Index, width: f64) f64 {
-    const box = tree.get(index);
-    const indent = style_mod.resolveOr(box.style, box.style.text_indent, width, 0);
-    if (indent == 0 or box.kind != .anonymous_block or tree.isFirstInFlow(index)) return indent;
-    // (Around the text of a flex container or a grid it is an item, whose first line this is.)
-    return if (box.parent != box_tree.none and tree.get(box.parent).isItemContainer()) indent else 0;
-}
+/// The indent of each line of a block's inline content (CSS Text 4 8.1): of its first one, of those behind a forced break, and of the others.
+const Indents = struct {
+    first: f64 = 0,
+    behind_break: f64 = 0,
+    other: f64 = 0,
+
+    /// Those of `index`, which is `width` wide. An indent is of the first line of a block, which is not that of an anonymous one after another block in it.
+    fn of(tree: *const Tree, index: Index, width: f64) Indents {
+        const box = tree.get(index);
+        const style = box.style;
+        const indent = style_mod.resolveOr(style, style.text_indent, width, 0);
+        if (indent == 0) return .{};
+        // (Around the text of a flex container or a grid it is an item, whose first line this is.)
+        const is_first = box.kind != .anonymous_block or tree.isFirstInFlow(index) or (box.parent != box_tree.none and tree.get(box.parent).isItemContainer());
+        const affected: f64 = if (style.indent_hangs) 0 else indent;
+        const rest: f64 = if (style.indent_hangs) indent else 0;
+        return .{ .first = if (is_first) affected else rest, .behind_break = if (style.indents_each) affected else rest, .other = rest };
+    }
+};
 
 /// A line of a text, for who asks where in it something is
 /// (`block.Context.lines_of_text`): from the content box's origin.
@@ -1276,10 +1288,13 @@ const Breaker = struct {
     open: std.ArrayList(Index) = .empty,
     /// Some inline box has its edges on each of its lines (`Collector.has_frames`).
     has_frames: bool = false,
+    /// Some text has fonts of the page's own and says nothing of how high its lines are: they are as high as each font that is on them has them.
+    mixes_fonts: bool = false,
     lines: std.ArrayList(Line) = .empty,
-    /// The first one's. `indents_next`: the lines so far end with one that a float has emptied, and the next has the indent.
-    indent: f64 = 0,
+    indents: Indents = .{},
+    /// `indents_next`: the lines so far end with one that a float has emptied, and the next has the first one's indent. `behind_break`: the next one is behind a forced break.
     indents_next: bool = false,
+    behind_break: bool = false,
     /// What the lines so far come to.
     result: Lines = .{},
     /// The same with the blocks among them, and the container's own top margin,
@@ -1328,11 +1343,12 @@ const Breaker = struct {
             .marker = tree.markerOn(index),
             .has_block = collector.has_block,
             .trims = if (tree.has_trims) tree.trims.get(index) orelse .{} else .{},
-            .indent = indentOf(tree, index, collector.container_width),
+            .indents = .of(tree, index, collector.container_width),
             .stack = .{ .at_top = !top_separated },
             .parent_top = parent_top,
             .paragraphs = collector.paragraphs.items,
             .has_frames = collector.has_frames,
+            .mixes_fonts = collector.mixes_fonts,
         };
         try self.lines.ensureTotalCapacity(self.allocator, 4);
     }
@@ -1345,6 +1361,7 @@ const Breaker = struct {
         self.tabs = null;
         self.has_block = collector.has_block;
         self.has_frames = collector.has_frames;
+        self.mixes_fonts = self.mixes_fonts or collector.mixes_fonts;
         self.paragraphs = collector.paragraphs.items;
     }
 
@@ -1824,7 +1841,7 @@ const Breaker = struct {
         defer self.indents_next = indents and start != 0;
         while (start < pieces.len and pieces[start].kind != .block and self.lines.items.len < self.most) {
             const narrow = if (self.lines.items.len >= self.narrow_from) self.narrow else 0;
-            const indent = if (indents) self.indent else 0;
+            const indent = if (indents) self.indents.first else if (self.behind_break) self.indents.behind_break else self.indents.other;
             // The edges of the boxes that the line begins in and that have them on each of their lines: it begins behind the first ones, and has room for the others.
             const frames = if (self.has_frames) framesOf(self.ctx.tree, self.open.items) else [2]f64{ 0, 0 };
             const from = indent + frames[0];
@@ -2081,6 +2098,7 @@ const Breaker = struct {
                 self.stack.collapses_through = false;
             }
             indents = indents and emptied;
+            if (!emptied) self.behind_break = last.kind == .forced_break;
             start = end;
         }
         begun.* = start;
@@ -2205,7 +2223,9 @@ const Breaker = struct {
                 // (A space that collapses is behind one that does not here, and hangs with it.)
                 if (!p.hangs and !(p.collapsible and width != null)) break;
                 const before = if (width) |own| own[0] else 0;
-                width = .{ before + p.width, if (width) |own| own[1] else p.hangs_always };
+                // (By itself: what is assigned to is written before it is read again.)
+                const always = if (width) |own| own[1] else p.hangs_always;
+                width = .{ before + p.width, always };
             },
             .open, .close, .out_of_flow, .forced_break, .word_break => {},
             else => break,
@@ -2420,6 +2440,43 @@ const Breaker = struct {
         try extent.add(self.allocator, self.ctx.tree, holder, .{}, self.strut.above, self.strut.below);
     }
 
+    /// Text box `text`, whose element has no box, stands on the line with the line height of that element, as if it were in an inline box of it alone (Chrome 160, Firefox 162 and Safari 27.3 each make
+    /// one there: Blink's `LayoutText` has an "inline wrapper for display: contents").
+    noinline fn countAlone(self: *const Breaker, extent: *Extent, text: Index) Allocator.Error!void {
+        const tree = self.ctx.tree;
+        const style = tree.get(text).style;
+        const holder = tree.get(text).parent;
+        const outer = tree.get(holder).style;
+        if (style == outer or (style_mod.sameText(style, outer) and std.meta.eql(style.line_height, outer.line_height))) return;
+        const m = metricsOf(style, Font.of(style));
+        const its = metricsOf(outer, Font.of(outer));
+        const alignment: Align = if (tree.get(holder).kind == .inline_box) alignOf(tree, holder, its.above, its.below) else .{};
+        try extent.add(self.allocator, tree, holder, alignment, m.above, m.below);
+    }
+
+    /// What the fonts beside the first one that word `p` has letters of add to its line under `line-height: normal`: "When an element contains text that is rendered in more than one font, user agents
+    /// may determine the normal line-height value according to the largest" of them (CSS 2 10.8.1). So Chrome, Firefox and Safari do it (WPT css/CSS2/visudet/line-height-205.html).
+    noinline fn countFonts(self: *const Breaker, extent: *Extent, p: *const Piece) Allocator.Error!void {
+        const tree = self.ctx.tree;
+        const style = tree.get(p.box).style;
+        if (style.fonts == null or style.line_height.kind != .normal) return;
+        const font = Font.of(style);
+        const fonts = font.face.page orelse return;
+        const shown = box_tree.shownOf(tree, self.ctx.reader, p.box).shown;
+        const from = @min(p.from, shown.len);
+        var room: [4]*const text_metrics.Face = undefined;
+        for (fonts.othersIn(shown[from..@min(from + p.len, shown.len)], &room)) |face| {
+            var other = font;
+            other.face = face;
+            const m = metricsOf(style, other);
+            const holder = tree.get(p.box).parent;
+            const its = tree.get(holder);
+            const own = metricsOf(its.style, Font.of(its.style));
+            const alignment: Align = if (its.kind == .inline_box) alignOf(tree, holder, own.above, own.below) else .{};
+            try extent.add(self.allocator, tree, holder, alignment, m.above, m.below);
+        }
+    }
+
     /// What inline box `index`, with its line height, adds to a line.
     fn countBox(self: *const Breaker, extent: *Extent, index: Index) Allocator.Error!void {
         const tree = self.ctx.tree;
@@ -2483,7 +2540,12 @@ const Breaker = struct {
                     const base = atomicBaseline(tree, p.box);
                     try extent.add(self.allocator, tree, p.box, alignOf(tree, p.box, base, outer_height - base), base, outer_height - base);
                 },
-                .word, .space, .forced_break, .close, .out_of_flow, .block, .word_break => {},
+                .word, .space => {
+                    // (In a document that has an element with `display: contents` alone.)
+                    if (tree.contents.count() != 0 and !quirky) try self.countAlone(extent, p.box);
+                    if (self.mixes_fonts and p.kind == .word) try self.countFonts(extent, p);
+                },
+                .forced_break, .close, .out_of_flow, .block, .word_break => {},
             }
         }
         if (!visible) return false;
@@ -2542,7 +2604,7 @@ pub fn aloneOnLine(tree: *const Tree, container: Index, child: Index, available:
     const style = tree.get(container).style;
     const band_left, const band_right = bandAt(&available, available.width, style_mod.lineHeight(style, Font.of(style)), y, style.direction == .rtl);
     var indent = style_mod.resolveOr(style, style.text_indent, available.width, 0);
-    if (indent != 0 and !tree.isFirstInFlow(child)) indent = 0;
+    if (indent != 0 and tree.isFirstInFlow(child) == style.indent_hangs) indent = 0;
     const at = band_left + aligned(style, style.direction == .rtl, band_right - band_left - indent, true);
     return if (style.direction == .rtl) at else at + indent;
 }
@@ -3068,7 +3130,8 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
     var run_space: f64 = 0;
     // A margin of the first line, once something is on it. A percentage of it
     // counts for nothing here (CSS Text 3 8.1).
-    var indent = indentOf(collector.ctx.tree, index, 0);
+    const indents: Indents = .of(collector.ctx.tree, index, 0);
+    var indent = indents.first;
     var letters: Collector.Letters = .{};
     // The last thing on the line is a letter that a line may end behind.
     var taken_apart = false;
@@ -3095,7 +3158,7 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                     line += indent;
                     run += indent;
                 }
-                indent = 0;
+                indent = if (p.kind == .forced_break) indents.behind_break else indents.other;
                 out.max = @max(out.max, line - trailing_space + floats.most);
                 floats = .{};
                 line = frames;
@@ -3198,6 +3261,8 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
     }
     out.max = @max(out.max, line - trailing_space + floats.most);
     out.min = @max(out.min, run - run_space);
+    // (A hanging indent is of each line but the first, and as narrow as it can be the text has some.)
+    if (indents.other > 0 and indents.first == 0) out.min = @min(out.min + indents.other, @max(out.max, out.min));
     // "the effective max-content size is floored by the min-content size" (CSS Sizing 3 2.1): an indent of less than nothing makes a line
     // narrower than a word on it, or than the float beside it. (Chrome 160 the same; Firefox 162 has no such floor.)
     out.max = @max(out.max, out.min);

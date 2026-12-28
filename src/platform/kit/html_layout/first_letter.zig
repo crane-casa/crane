@@ -131,13 +131,13 @@ fn letterIn(text: []const u8, style: *const LayoutStyle, of_two: bool) Found {
         '\n' => if (keeps_breaks) return .ends else {
             from += 1;
         },
-        0xC2 => if (from + 1 < text.len and text[from + 1] == 0xA0) {
-            from += 2;
-        } else break,
         else => break,
     };
     if (from == text.len) return .nothing;
     var at = from;
+    // (A text that begins with a space of another kind, as U+00A0 or U+2003, has no first letter: css-backgrounds/first-letter-space-not-selected.html, in all three browsers.)
+    if (isSpace(text_metrics.decoded(text, &at))) return .ends;
+    at = from;
     var marked = from;
     while (at < text.len) {
         var next = at;

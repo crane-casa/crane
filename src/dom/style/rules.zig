@@ -140,8 +140,10 @@ pub const Import = struct {
     media: MediaQueryList,
     /// `layer`: the anonymous layer ("" here); `layer(name)`: its name.
     layer: ?[]u8 = null,
-    /// supports(<condition>)'s text (not evaluated: stated in sheet.zig).
+    /// supports(<condition>)'s text.
     supports: ?[]u8 = null,
+    /// ... which does not hold: nothing is fetched for the rule (`blocksImport`).
+    is_blocked: bool = false,
     /// CSS Values 5 §4.1.1: the url()'s request modifiers, owned; their
     /// steps change the import's request (css.import_rules reads the same).
     modifiers: css.style_values.RequestModifiers = .{},
@@ -1263,7 +1265,7 @@ pub fn build(options: BuildOptions, parsed: *const css.rules.Rule, position: Pos
     }
     if (std.mem.eql(u8, name, "supports")) {
         if (!parsed.has_block) return null;
-        const holds = css.supports.supportsConditionInMode(a, parsed.prelude, options.parse.quirks, &selectorSupported, options.parse.namespaces);
+        const holds = css.supports.supportsRule(a, parsed.prelude, options.parse.quirks, &selectorSupported, options.parse.namespaces);
         const rule = try make(a, try a.dupe(u8, std.mem.trim(u8, parsed.prelude, " \t\n\r\x0c")), .{ .supports = .{ .holds = holds } });
         errdefer rule.unref();
         try buildChildren(options, rule, parsed.children);
@@ -1681,42 +1683,71 @@ fn buildImport(a: Allocator, prelude_text: []const u8) Allocator.Error!?*Rule {
         }
     } else return null;
     rest = std.mem.trim(u8, rest, " \t\n\r\x0c");
+    const conditions = ImportConditions.of(rest) orelse return null;
     var layer: ?[]u8 = null;
     defer if (!keep) if (layer) |l| a.free(l);
-    // A layer() that holds no <layer-name> is not the optional layer part:
-    // it, and all that follows it, is the <import-conditions> - and a
-    // supports() is the conditions' first part only - so it all reads as
-    // the <media-query-list>, its first query a <general-enclosed>
-    // (CSS Cascade 5 §2.4; Chrome, Firefox and Safari keep the rule, its
-    // media "not all" or the layer() as written: css/css-cascade/parsing/
-    // layer-import-parsing.html, css/cssom/CSSImportRule-layer-false-positive.html).
-    var conditions = true;
-    if (std.ascii.startsWithIgnoreCase(rest, "layer(")) {
-        const end = matchingParen(rest, "layer".len) orelse rest.len;
-        const n = std.mem.trim(u8, rest["layer(".len..@min(end, rest.len)], " ");
-        if (end < rest.len and isLayerName(n)) {
-            layer = try a.dupe(u8, n);
-            rest = std.mem.trim(u8, rest[end + 1 ..], " \t\n\r\x0c");
-        } else conditions = false;
-    } else if (rest.len >= 5 and std.ascii.eqlIgnoreCase(rest[0..5], "layer") and (rest.len == 5 or rest[5] == ' ')) {
-        layer = try a.dupe(u8, "");
-        rest = std.mem.trim(u8, rest[5..], " \t\n\r\x0c");
-    }
+    if (conditions.layer) |name| layer = try a.dupe(u8, name);
     var supports: ?[]u8 = null;
     defer if (!keep) if (supports) |t| a.free(t);
-    if (conditions and std.ascii.startsWithIgnoreCase(rest, "supports(")) {
-        const end = matchingParen(rest, "supports".len) orelse return null;
-        supports = try a.dupe(u8, std.mem.trim(u8, rest["supports(".len..end], " "));
-        rest = std.mem.trim(u8, rest[end + 1 ..], " \t\n\r\x0c");
-    }
-    var media = try MediaQueryList.parse(a, rest);
+    if (conditions.supports) |text| supports = try a.dupe(u8, text);
+    var media = try MediaQueryList.parse(a, conditions.media);
     errdefer media.deinit();
     const owned_href = try href.toOwnedSlice(a);
     errdefer a.free(owned_href);
-    const rule = try make(a, try a.dupe(u8, prelude_text), .{ .import = .{ .href = owned_href, .media = media, .layer = layer, .supports = supports, .modifiers = modifiers } });
+    const rule = try make(a, try a.dupe(u8, prelude_text), .{ .import = .{ .href = owned_href, .media = media, .layer = layer, .supports = supports, .is_blocked = conditions.isBlocked(a), .modifiers = modifiers } });
     keep = true;
     return rule;
 }
+
+/// Whether an import whose rule says `conditions` behind its URL (css.import_rules.ImportRequest) has a supports() that does not hold: "the UA must not fetch the style sheet [...] and must return
+/// null for the import rule's CSSImportRule.styleSheet value" (CSS Cascade 5 2.1).
+pub fn blocksImport(allocator: Allocator, conditions: []const u8) bool {
+    const own = ImportConditions.of(std.mem.trim(u8, conditions, " \t\n\r\x0c")) orelse return false;
+    return own.isBlocked(allocator);
+}
+
+/// What an @import rule says behind its URL. BORROWED: of its text.
+const ImportConditions = struct {
+    layer: ?[]const u8 = null,
+    supports: ?[]const u8 = null,
+    media: []const u8 = "",
+
+    fn of(text: []const u8) ?ImportConditions {
+        var out: ImportConditions = .{};
+        var rest = text;
+        // A layer() that holds no <layer-name> is not the optional layer part:
+        // it, and all that follows it, is the <import-conditions> - and a
+        // supports() is the conditions' first part only - so it all reads as
+        // the <media-query-list>, its first query a <general-enclosed>
+        // (CSS Cascade 5 §2.4; Chrome, Firefox and Safari keep the rule, its
+        // media "not all" or the layer() as written: css/css-cascade/parsing/
+        // layer-import-parsing.html, css/cssom/CSSImportRule-layer-false-positive.html).
+        var conditions = true;
+        if (std.ascii.startsWithIgnoreCase(rest, "layer(")) {
+            const end = matchingParen(rest, "layer".len) orelse rest.len;
+            const n = std.mem.trim(u8, rest["layer(".len..@min(end, rest.len)], " ");
+            if (end < rest.len and isLayerName(n)) {
+                out.layer = n;
+                rest = std.mem.trim(u8, rest[end + 1 ..], " \t\n\r\x0c");
+            } else conditions = false;
+        } else if (rest.len >= 5 and std.ascii.eqlIgnoreCase(rest[0..5], "layer") and (rest.len == 5 or rest[5] == ' ')) {
+            out.layer = "";
+            rest = std.mem.trim(u8, rest[5..], " \t\n\r\x0c");
+        }
+        if (conditions and std.ascii.startsWithIgnoreCase(rest, "supports(")) {
+            const end = matchingParen(rest, "supports".len) orelse return null;
+            out.supports = std.mem.trim(u8, rest["supports(".len..end], " ");
+            rest = std.mem.trim(u8, rest[end + 1 ..], " \t\n\r\x0c");
+        }
+        out.media = rest;
+        return out;
+    }
+
+    fn isBlocked(self: *const ImportConditions, allocator: Allocator) bool {
+        // ("If a <declaration> is given in place of a <supports-condition>, it must be interpreted as a <supports-decl>".)
+        return !css.supports.supportsCondition(allocator, self.supports orelse return false, &selectorSupported, null);
+    }
+};
 
 /// The index just past the string starting at `start`, its value decoded
 /// into `out`; null when it is not closed.

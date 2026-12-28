@@ -67,6 +67,8 @@ pub const Painter = struct {
     /// (CSS 2 9.2.1.1, E.2). `layer`: what they are in.
     parted: std.ArrayList(Parted) = .empty,
     last_within: std.AutoHashMapUnmanaged(Index, usize) = .empty,
+    /// The stacking contexts with something in them that has a `mix-blend-mode`, by their boxes.
+    isolated: std.AutoHashMapUnmanaged(Index, void) = .empty,
     /// Writes the letters, on the same list.
     text: text_writer.Writer,
     cuts: page_text.Cuts,
@@ -96,6 +98,8 @@ pub const Painter = struct {
             transform,
             /// An opacity, a filter, a clip path.
             group,
+            /// A stacking context with something in it that is mixed with what is under it there, and with nothing beyond (`isolated`).
+            isolation,
             /// Its overflow.
             clip,
             /// What is seen on several sheets of paper, on the one that is number `box`.
@@ -115,6 +119,10 @@ pub const Painter = struct {
     pub fn page(self: *Painter, given: []const Index) Error!void {
         if (self.tree.root == box_tree.none) return;
         const order = try self.byDepth(given);
+        try self.findIsolated(order);
+        const root = self.tree.root;
+        // (The background of the canvas is the root element's.)
+        if (self.isolated.contains(root)) try self.open(&.{.{ .kind = .isolation, .box = root }});
         if (self.tree.sheets) |sheets| {
             const read = try sheets_mod.inReadingOrder(self.tree, self.scratch(), order);
             var ends = try self.tableEnds(read);
@@ -122,7 +130,6 @@ pub const Painter = struct {
             try self.canvasOfSheets(sheets);
             try self.onSheets(sheets, read, &ends);
         } else {
-            const root = self.tree.root;
             _ = try self.ask(root, .canvas, self.canvas, .{ .whole = try self.placeOf(root) });
             var ends = try self.tableEnds(order);
             try self.lastWithin(order);
@@ -201,6 +208,20 @@ pub const Painter = struct {
                 try self.close(0);
             }
             at = end;
+        }
+    }
+
+    /// Compositing 1 3.2: "Everything in CSS that creates a stacking context must be considered an 'isolated' group", and the page's is one. It is a sheet of its own only where something in it is
+    /// mixed: there it is seen what that is mixed with.
+    fn findIsolated(self: *Painter, order: []const Index) Error!void {
+        const tree = self.tree;
+        if (!tree.any_blends) return;
+        for (order) |index| {
+            const box = tree.get(index);
+            if (box.kind == .text or !box.style.blends or box.style.top_layer) continue;
+            var at = box.parent;
+            while (at != box_tree.none and tree.get(at).parent != box_tree.none and !hit_test.isStackingContext(tree, at)) at = tree.get(at).parent;
+            if (at != box_tree.none) try self.isolated.put(self.scratch(), at, {});
         }
     }
 
@@ -476,7 +497,7 @@ pub const Painter = struct {
             const node = if (box.html_role == .turned) self.tree.get(box.parent).node else box.node;
             if (node.id == 0) continue;
             const at = space.rect(strip.rect);
-            _ = try self.askOf(node, .{ .part = .edge, .box = at, .whole = at, .viewport = self.window(), .side = @intCast(space.side(strip.side)) });
+            _ = try self.askOf(node, .{ .part = .edge, .box = at, .whole = at, .viewport = self.window(strip.box), .side = @intCast(space.side(strip.side)) });
         }
     }
 
@@ -567,6 +588,7 @@ pub const Painter = struct {
     fn one(self: *Painter, index: Index) Error!void {
         const box = self.tree.get(index);
         if (self.tree.isSuppressed(index)) return;
+        if (box.style.top_layer and (box.replaced != .no or box.style.content_visibility_hidden) and box.kind != .text) try self.backdropBehind(index);
         // (What is not seen itself may have something in it that is, which is another box.)
         const is_group = box.kind != .text and box.style.stacks;
         if (box.style.visibility != .visible and !is_group) return;
@@ -594,6 +616,8 @@ pub const Painter = struct {
             const waits = box.out_of_flow == .no and box.isBlockLevel() and hit_test.layerOf(self.tree, index) == null and box.parent != box_tree.none and !self.tree.get(box.parent).isItemContainer();
             if (waits) try self.replaced_blocks.append(self.scratch(), .{ .box = index, .layer = self.layerAround(index) }) else try self.replacedContents(index);
         }
+        // (A column has no outline: of its properties only four apply, CSS 2 17.3.)
+        if (box.part() == .column or box.part() == .column_group) return;
         const nowhere: Rect = .{};
         if (try self.ask(index, .has_outline, nowhere, .{ .whole = nowhere }) != 0) try self.outlines.append(self.scratch(), .{ .box = index, .layer = self.layerAround(index) });
     }
@@ -605,12 +629,28 @@ pub const Painter = struct {
         for (try fragments.placesOf(tree, self.frame, index, self.scratch()), 0..) |own, i| {
             // (The line of a block in an inline box is less than nothing high where its margins are.)
             const piece: Rect = .{ .x = own.x, .y = own.y, .width = own.width, .height = @max(0, own.height) };
-            _ = try self.askOf(tree.get(index).node, .{ .part = .link, .box = piece, .whole = piece, .viewport = self.window(), .begins = is_first and i == 0 });
+            _ = try self.askOf(tree.get(index).node, .{ .part = .link, .box = piece, .whole = piece, .viewport = self.window(index), .begins = is_first and i == 0 });
             if (tree.get(index).kind == .inline_box) continue;
             var at = tree.get(index).parent;
             while (at != box_tree.none and tree.get(at).kind == .inline_box) : (at = tree.get(at).parent) {
-                if (tree.get(at).node_kind == .element) _ = try self.askOf(tree.get(at).node, .{ .part = .link, .box = piece, .whole = piece, .viewport = self.window(), .begins = false });
+                if (tree.get(at).node_kind == .element) _ = try self.askOf(tree.get(at).node, .{ .part = .link, .box = piece, .whole = piece, .viewport = self.window(at), .begins = false });
             }
+        }
+    }
+
+    /// The ::backdrop of box `index` in the top layer, which has no boxes in it as others have (`img[popover]`, a video in fullscreen, `content-visibility: hidden`).
+    ///
+    /// APPROXIMATION: it is as large as the window, whatever the page says of its place, and no pointer meets it.
+    noinline fn backdropBehind(self: *Painter, index: Index) Error!void {
+        for (try self.reader.children(self.tree.get(index).node)) |child| {
+            if (self.reader.kind(child) != .backdrop) continue;
+            var values: platform.LayoutStyle = .{};
+            if (!self.reader.style(child, &values) or values.display.box == .none or values.visibility != .visible) continue;
+            // (It is beside the element, whose own transform and opacity it has no part in.)
+            try self.close(0);
+            const window_: Rect = .{ .width = self.frame.viewport.width, .height = self.frame.viewport.height };
+            const opened = try self.askOf(child, .{ .part = .box, .box = window_, .whole = window_, .viewport = window_ });
+            for (0..opened) |_| try self.to.pop();
         }
     }
 
@@ -626,7 +666,7 @@ pub const Painter = struct {
         defer self.reader.onLine(null);
         for (1..kept.blocks.items.len + 1) |count| {
             self.reader.onFirstLine(kept, count);
-            const opened = try self.askOf(kept.holder, .{ .part = .box, .box = place, .whole = place, .viewport = self.window(), .on_lines = !space.crosses });
+            const opened = try self.askOf(kept.holder, .{ .part = .box, .box = place, .whole = place, .viewport = self.window(index), .on_lines = !space.crosses });
             for (0..opened) |_| try self.to.pop();
         }
     }
@@ -682,14 +722,23 @@ pub const Painter = struct {
     }
 
     fn askRules(self: *Painter, index: Index, at: Rect, found: *const platform.GapLines) Error!void {
-        _ = try self.askOf(self.tree.get(index).node, .{ .part = .rules, .box = at, .whole = at, .viewport = self.window(), .gaps = found });
+        _ = try self.askOf(self.tree.get(index).node, .{ .part = .rules, .box = at, .whole = at, .viewport = self.window(index), .gaps = found });
     }
 
     /// Whether the box, or one that it is in, shows its back and says that nothing is seen there.
+    /// Whether nothing is seen of what is drawn on the plane of box `index`: by a matrix around it that has no inverse ("the element and its content must not be displayed", CSS Transforms 1 9), or
+    /// for the plane shows its back. One of its own in the space of the boxes around it does not turn with theirs.
     fn isTurnedAway(self: *const Painter, index: Index) bool {
         const all = self.matrices();
+        const tree = self.tree;
         var at = index;
-        while (at != box_tree.none) : (at = self.tree.get(at).parent) if (self.tree.get(at).kind != .text and all.isTurnedAway(at)) return true;
+        var is_apart = false;
+        while (at != box_tree.none) : (at = tree.get(at).parent) {
+            const box = tree.get(at);
+            if (box.kind == .text) continue;
+            if (all.isFlattened(at) or !is_apart and all.isTurnedAway(at)) return true;
+            if (box.node.id != 0) is_apart = all.isInSpace(at) and (is_apart or box.style.transformed or box.style.holds == .transformable);
+        }
         return false;
     }
 
@@ -744,6 +793,21 @@ pub const Painter = struct {
     fn paddingsOf(self: *const Painter, index: Index) [4]f64 {
         const framed = self.tree.framedIn(index);
         return if (framed == box_tree.none) self.tree.spaceOf(index).sidesOut(f64, self.tree.get(index).padding) else self.linesIn(index).sidesOut(f64, self.tree.get(framed).padding);
+    }
+
+    /// (A margin that had to give way, because more is said than there is room for (CSS 2 10.3.3), is as wide as it was asked to be in the margin box of a clip path, in Chrome 160, Firefox 162 and
+    /// Safari 27.3 alike.)
+    fn marginsOf(self: *const Painter, index: Index) [4]f64 {
+        const box = self.tree.get(index);
+        var margin = box.margin;
+        if (box.out_of_flow == .no and box.parent != box_tree.none and self.tree.get(box.parent).kind != .inline_box) {
+            const holder = self.tree.get(box.parent);
+            const border = self.tree.borderOf(box.parent);
+            const asked = style_mod.margins(box.style, @max(0, holder.width - border[1] - border[3] - holder.padding[1] - holder.padding[3]));
+            const end: usize = if (holder.style.direction == .rtl) style_mod.left else style_mod.right;
+            if (asked[end]) |its| margin[end] = its;
+        }
+        return self.tree.spaceOf(index).sidesOut(f64, margin);
     }
 
     // What the source writes.
@@ -985,7 +1049,7 @@ pub const Painter = struct {
         return self.alongPage(space);
     }
 
-    const Piece = struct { whole: Rect, begins: bool = true, ends: bool = true, on_lines: bool = false, gap: Rect = .{} };
+    const Piece = struct { whole: Rect, begins: bool = true, ends: bool = true, on_lines: bool = false, gap: Rect = .{}, in_pieces: bool = false };
 
     /// How many commands the source left open.
     fn ask(self: *Painter, index: Index, part: platform.BoxToPaint.Part, place: Rect, piece: Piece) Error!u32 {
@@ -996,14 +1060,15 @@ pub const Painter = struct {
             .box = place,
             .border = self.bordersOf(index),
             .padding = self.paddingsOf(index),
-            .margin = self.tree.spaceOf(index).sidesOut(f64, box.margin),
+            .margin = self.marginsOf(index),
             .whole = piece.whole,
             .begins = piece.begins,
             .ends = piece.ends,
             .on_lines = piece.on_lines,
             .gap = piece.gap,
+            .in_pieces = piece.in_pieces,
             .has_edges = part == .box and self.hasEdges(index),
-            .viewport = self.window(),
+            .viewport = self.window(index),
             .scrolled = if (part == .box and fragments.isScrollContainer(self.tree, index)) self.scrolledArea(index, place) else .{},
         };
         return self.askOf(box.node, what);
@@ -1032,8 +1097,12 @@ pub const Painter = struct {
     }
 
     /// (None under a transform: there `background-attachment: fixed` "is treated as if it had a value of scroll", CSS Transforms 1 3.)
-    fn window(self: *const Painter) Rect {
-        for (self.held.items) |*held| if (held.kind == .transform) return .{};
+    fn window(self: *const Painter, index: Index) Rect {
+        if (self.tree.any_moved) {
+            // (One that moves nothing, `translate(0)`, is one too.)
+            var at = index;
+            while (at != box_tree.none) : (at = self.tree.get(at).parent) if (self.tree.get(at).style.transformed) return .{};
+        }
         return .{ .width = self.frame.viewport.width, .height = self.frame.viewport.height };
     }
 
@@ -1063,6 +1132,9 @@ pub const Painter = struct {
         }
         var out: std.ArrayList(Held) = .empty;
         var loose: std.ArrayList(Held) = .empty;
+        const has_isolated = self.isolated.count() != 0;
+        const outermost = around.getLast();
+        if (has_isolated and tree.get(outermost).parent == box_tree.none and self.isolated.contains(outermost)) try out.append(allocator, .{ .kind = .isolation, .box = outermost });
         while (around.pop()) |outer| {
             const box = tree.get(outer);
             // (What is around that is moved is where it is, and holds what is moved.)
@@ -1090,6 +1162,7 @@ pub const Painter = struct {
                 }
                 try out.append(allocator, .{ .kind = .group, .box = outer });
             }
+            if (has_isolated and tree.get(outer).parent != box_tree.none and self.isolated.contains(outer)) try out.append(allocator, .{ .kind = .isolation, .box = outer });
             if (outer == index) continue;
             if (std.mem.indexOfScalar(Index, clips.items, outer) != null) try loose.append(allocator, .{ .kind = .clip, .box = outer });
         }
@@ -1123,6 +1196,7 @@ pub const Painter = struct {
                     const place = try self.placeOf(index);
                     held.opened = try self.ask(index, .group, place, .{ .whole = place });
                 },
+                .isolation => try self.to.add(.layer, .{ .bounds = .of(-1e6, -1e6, 2e6, 2e6) }),
                 .clip => try self.addClip(index),
                 .sheet => held.opened = try self.addSheet(&self.copy.?),
             }
@@ -1136,7 +1210,10 @@ pub const Painter = struct {
             if (held.opened == 0) continue;
             if (held.kind == .group) {
                 const place = try self.placeOf(held.box);
-                _ = try self.ask(held.box, .group_end, place, .{ .whole = place });
+                const in_pieces = self.tree.get(held.box).kind == .inline_box or self.tree.piecesOf(held.box) != null;
+                const sheets = try self.ask(held.box, .group_end, place, .{ .whole = place, .in_pieces = in_pieces });
+                if (sheets != 0) try self.decorate(held.box, .mask);
+                for (0..sheets) |_| try self.to.pop();
             }
             for (0..held.opened) |_| try self.to.pop();
         }
@@ -1226,7 +1303,7 @@ pub const Painter = struct {
         const node = self.tree.get(self.tree.get(index).parent).node;
         if (node.id == 0) return;
         const place = try self.placeOf(index);
-        _ = try self.askOf(node, .{ .part = .contents, .box = place, .whole = place, .viewport = self.window() });
+        _ = try self.askOf(node, .{ .part = .contents, .box = place, .whole = place, .viewport = self.window(index) });
     }
 
     /// A picture in the `content` of a pseudo-element, or its marker's (box_tree.zig `write`).
@@ -1241,7 +1318,7 @@ pub const Painter = struct {
         var at = tree.get(around).first_child;
         while (at != index and at != box_tree.none) : (at = tree.following(at, around)) which += @intFromBool(tree.get(at).replaced == .image);
         const place = try self.placeOf(index);
-        _ = try self.askOf(node, .{ .part = .contents, .box = place, .whole = place, .viewport = self.window(), .picture = which });
+        _ = try self.askOf(node, .{ .part = .contents, .box = place, .whole = place, .viewport = self.window(index), .picture = which });
     }
 
     // What stands beside a list item, and in a control.
@@ -1269,12 +1346,12 @@ pub const Painter = struct {
         // "The marker box is outside the principal block box" (CSS 2 12.5.1): beside its border, in the three browsers.
         const start = if (is_turned) place.x + place.width else place.x;
         const font: text_metrics.Font = .of(style);
-        const baseline = try self.firstBaseline(index) orelse place.y + border[0] + padding[0] + style_mod.leadingAbove(style_mod.lineHeight(style, font) - font.ascent() - font.descent()) + font.ascent();
+        const baseline = try self.firstBaseline(index) orelse place.y + border[0] + padding[0] + @import("block.zig").loneLine(self.tree, index).above;
         const text = try self.scratch().dupe(u8, if (style.text_transform == .none) reader.text(node) else reader.shownText(node, .none).shown);
         if (text.len == 0) {
             const at: Rect = .{ .x = start, .y = baseline - font.ascent(), .height = font.ascent() + font.descent() };
             // (`whole`: its baseline. APPROXIMATION: a picture is turned with the line, as the signs are.)
-            var what: platform.BoxToPaint = .{ .part = .marker, .box = at, .whole = .{ .x = start, .y = @round(baseline) }, .viewport = self.window(), .side = @intFromBool(is_turned) };
+            var what: platform.BoxToPaint = .{ .part = .marker, .box = at, .whole = .{ .x = start, .y = @round(baseline) }, .viewport = self.window(index), .side = @intFromBool(is_turned) };
             if (!space.isNone()) {
                 if (space.overIsLast()) {
                     what.box.y = -at.y - at.height;
@@ -1303,6 +1380,10 @@ pub const Painter = struct {
                 const lines = try asked.linesOf(at);
                 if (lines.len != 0) return lines[0].top + lines[0].baseline;
             } else if (is_in_flow and box.kind == .atomic_inline) {
+                // (It is on the line somewhere, not always on the baseline: that is what the block has whose line it is.)
+                var holder = box.parent;
+                while (holder != index and tree.get(holder).kind == .inline_box) holder = tree.get(holder).parent;
+                if (tree.get(holder).baselineOrNull()) |down| return (try self.seenPlaceOf(holder)).y + down;
                 const place = try self.seenPlaceOf(at);
                 return place.y + (box.baselineOrNull() orelse place.height);
             } else if (is_in_flow and box.first_child != box_tree.none and (at == tree.turnedIn(index) or tree.turnedIn(at) == box_tree.none)) {
@@ -1327,16 +1408,19 @@ pub const Painter = struct {
         // It is seen in the padding box alone.
         const inside: Rect = .{ .x = place.x + border[3], .y = place.y + border[0], .width = place.width - border[1] - border[3], .height = place.height - border[0] - border[2] };
         const asked: control_text.Asked = .{ .doc = self.doc, .allocator = self.doc_allocator, .src = source, .index = index };
-        if (control_text.isControl(box)) {
+        const is_field = control_text.isControl(box);
+        var label: platform.ControlLabel = .{};
+        const has_label = if (source.controlLabel) |ask_label| ask_label(source.context, box.node, &label) else false;
+        // (A text area's own text is its hint while it has no other, for how high that is: so the hint is asked for first.)
+        if (is_field and !(has_label and label.hint != null)) {
             var look: platform.TextLook = .{};
             if (source.textLook) |ask_look| if (!ask_look(source.context, box.node, &look)) return;
             if (try asked.shown(self.frame, self.scratch())) |shown| return self.fieldLines(index, inside, &shown, &look);
+            if (has_label and !source.controlLabel.?(source.context, box.node, &label)) return;
         }
-        const ask_label = source.controlLabel orelse return;
-        var label: platform.ControlLabel = .{};
-        if (!ask_label(source.context, box.node, &label)) return;
+        if (!has_label) return;
         const text = try self.scratch().dupe(u8, label.text.slice());
-        if (label.hint) |*values| if (control_text.isControl(box)) return self.fieldLines(index, inside, &try asked.hint(self.frame, self.scratch(), text, values), &label.look);
+        if (label.hint) |*values| if (is_field) return self.fieldLines(index, inside, &try asked.hint(self.frame, self.scratch(), text, values), &label.look);
         const font: text_metrics.Font = .of(box.style);
         const space = self.linesOfControl(index);
         const seen = seenFrom(space, inside);

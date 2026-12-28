@@ -2717,8 +2717,8 @@ const UsedFonts = struct {
         }
         if (node.node_type != NodeBase.ELEMENT_NODE) return;
         try self.selectControl(selection, instance);
-        for ([_][]const u8{ "before", "after" }) |pseudo| {
-            // No rule makes it: no box, no text (engine.pseudoMayGenerate).
+        for ([_][]const u8{ "before", "after", "marker" }) |pseudo| {
+            // No rule makes it: no box, no text (engine.pseudoMayGenerate). (And a marker without a rule has the font of its item.)
             if (!@import("engine.zig").pseudoMayGenerate(instance, pseudo)) continue;
             ResourceSelection.noteRead(selection);
             const held = (try @import("engine.zig").computedStyle(instance, pseudo)) orelse continue;
@@ -2726,15 +2726,37 @@ const UsedFonts = struct {
             const style = held.style;
             if (style.display().box == .none or style.display().box == .contents) continue;
             const content = style.get(.content);
-            if (content != .content) continue;
+            if (content != .content) {
+                if (pseudo[0] == 'm' and try @import("engine.zig").generatedTextSelectsFonts(selection, instance)) switch (@import("generated_text.zig").Marker.of(style)) {
+                    .nothing, .bullet, .disclosure => {},
+                    .string => |string| try self.selectText(style, string),
+                    .number => |number| try self.selectNumber(style, instance, number.style),
+                };
+                continue;
+            }
             // Reads the originating element and its ancestors: the
             // pseudo-element's style stays held across them.
             if (!try @import("engine.zig").generatedTextSelectsFonts(selection, instance)) continue;
             const visual_end = content.content.alternate orelse content.content.items.len;
             for (content.content.items[0..visual_end]) |item| {
-                if (item.kind == .text) try self.selectText(style, item.text);
+                switch (item.kind) {
+                    .text => try self.selectText(style, item.text),
+                    .counter => try self.selectNumber(style, instance, std.mem.trim(u8, item.text[if (std.mem.lastIndexOfScalar(u8, item.text, ',')) |comma| comma + 1 else 0..], " )")),
+                    .quote => try self.selectText(style, "\u{201c}\u{201d}\u{2018}\u{2019}"),
+                    else => {},
+                }
             }
         }
+    }
+
+    /// The faces that a number in the counter style `name` needs: which number it is, only the layout knows. A page's own style has the symbols that its rule says, and
+    /// of the others all but those of a script have digits and letters of ASCII.
+    fn selectNumber(self: *UsedFonts, style: *const css.computed_style.ComputedStyle, element: *runtime.Instance, name: []const u8) !void {
+        try self.selectText(style, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-.");
+        const engine_mod = @import("engine.zig");
+        const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
+        const rule = engine_mod.counterStyleOf(hooks.engineOf(document) orelse return, name, engine_mod.treeScopeOf(element)) orelse return;
+        for ([_]css.counter_style_descriptors.Descriptor{ .symbols, .additive_symbols, .prefix, .suffix, .negative, .pad }) |descriptor| try self.selectText(style, rule.get(descriptor));
     }
 
     fn selectText(self: *UsedFonts, style: *const css.computed_style.ComputedStyle, content: []const u8) !void {
@@ -3057,8 +3079,8 @@ pub const Set = struct {
     }
 
     /// What the first face of the family `name` that is there says of itself, for `request`, and how high its lines are; `absent` where no face of that name is
-    /// loaded that has a space (CSS Fonts 4 5.1, "first available font"), and `undeclared` where there is none at all.
-    pub fn figuresOf(self: *Set, name: []const u8, request: MatchRequest) Allocator.Error!union(enum) {
+    /// loaded that has `letter`, a space (CSS Fonts 4 5.1, "first available font") or a "0", and `undeclared` where there is none at all.
+    pub fn figuresOf(self: *Set, name: []const u8, request: MatchRequest, letter: enum { space, zero }) Allocator.Error!union(enum) {
         font: struct { metrics: platform.FontMetrics, line: @import("layout_fonts.zig").Line },
         absent,
         undeclared,
@@ -3068,12 +3090,12 @@ pub const Set = struct {
         defer self.giveDescribed(described);
         const at = Described.indexIn(described.families, name) orelse return .undeclared;
         for (described.choose(&described.families[at], request)) |place| {
-            if (!textIntersects(described.faces[place].ranges, " ")) continue;
+            if (!textIntersects(described.faces[place].ranges, if (letter == .space) " " else "0")) continue;
             const face = described.faceAt(place) orelse continue;
             const metrics = (face.font orelse {
                 // "The first available font ... is used for font-relative units" (CSS Fonts 4 5.1), in a box without a text too: 10ex of a rule's font has it loaded,
                 // in Chrome (FontFallbackList::PrimarySimpleFontData), in Firefox (gfxFontGroup::GetFirstValidFont) and in Safari (FontCascadeFonts::primaryFont).
-                if (face.status == .unloaded and !face.binary) try self.wantFigures(name, request);
+                if (face.status == .unloaded and !face.binary and letter == .space) try self.wantFigures(name, request);
                 continue;
             }).metrics;
             return .{ .font = .{ .metrics = metrics, .line = .of(face, &metrics) } };

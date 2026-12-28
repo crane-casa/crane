@@ -231,7 +231,7 @@ pub const Painter = struct {
         const masked: Masked = .{ .painter = self, .node = node, .box = inner, .viewport = try drawing.viewportAround(node) };
         var box: box_picture.Box = .of(listed(outer));
         box.paddings = .{ inner.y - outer.y, outer.x + outer.width - inner.x - inner.width, outer.y + outer.height - inner.y - inner.height, inner.x - outer.x };
-        var it: box_picture.Asked = .{ .style = held.style, .box = box, .to = self.to, .scratch = self.scratch, .masks = .{ .context = &masked, .find = Masked.find, .draw = Masked.draw }, .pictures = .{ .context = @constCast(&masked), .find = Masked.findPicture, .draw = Masked.drawPicture }, .is_drawn = true };
+        var it: box_picture.Asked = .{ .style = held.style, .box = box, .to = self.to, .scratch = self.scratch, .masks = .{ .context = &masked, .find = Masked.find, .draw = Masked.draw }, .pictures = .{ .context = @constCast(&masked), .find = Masked.findPicture, .draw = Masked.drawPicture, .choose = Masked.chooseImage }, .is_drawn = true };
         var cut: ClipSheet = undefined;
         if (self.sheetOfClip(node, held.style.get(.clip_path))) |clip| {
             cut = .{ .painter = self, .clip = clip, .clipped = .{ .node = node } };
@@ -253,6 +253,11 @@ pub const Painter = struct {
             // (A mask may name itself: as deep as patterns go.)
             if (self.painter.patterns >= dl.max_pattern_level) return null;
             return maskOf(self.node, url);
+        }
+
+        fn chooseImage(context: ?*anyopaque, set: *const css.image_values.Set) ?*const css.image_values.Candidate {
+            const self: *const Masked = @ptrCast(@alignCast(context.?));
+            return @import("style/resource_loading.zig").chosenOf(self.node.documentInstance() orelse return null, set);
         }
 
         fn findPicture(context: ?*anyopaque, url: *const css.style_values.ResourceUrl, to: *dl.Builder) box_picture.Error!?box_picture.Picture {
@@ -484,6 +489,9 @@ pub const Painter = struct {
         const element = node.instance();
         const image = image_sources.svgPicture(element) orelse try picturing.broughtBy(element) orelse return;
         const document = node.documentInstance() orelse return;
+        const as_stored = picturing.as_stored;
+        picturing.as_stored = style.keyword(.image_orientation) == .none;
+        defer picturing.as_stored = as_stored;
         const own = try picturing.imageOf(element, image, document, self.to) orelse return;
         const around = (try self.drawing.bounds(node, .identity, .{ .fill = true })) orelse return;
         const box: Rect = .{ .x = around.left, .y = around.top, .width = around.right - around.left, .height = around.bottom - around.top };
@@ -535,6 +543,9 @@ pub const Painter = struct {
         };
         const data = character_data.dataOf(run.node.registeredInstance() orelse return) orelse return;
         const transform = style.textTransform();
+        // (All of the text: which letters begin a word is to be seen in that alone.)
+        var shown: shown_text.Shown = .{};
+        if (!transform.isNone()) try shown.of(self.scratch, data, transform, selector_matching.languageOf(run.element), .{});
         const all = try self.scratch.alloc(platform.LetterWriter.PlacedLetter, end - first);
         var count: usize = 0;
         for (first..end) |i| {
@@ -544,9 +555,8 @@ pub const Painter = struct {
             // (White space that is kept is a space: svg_geometry.zig `addText`.)
             if (own.len == 1 and std.ascii.isWhitespace(own[0])) continue;
             if (!transform.isNone()) {
-                var shown: shown_text.Shown = .{};
-                try shown.of(self.scratch, own, transform, selector_matching.languageOf(run.element), .{});
-                own = shown.text.items;
+                const starts = shown.starts.items;
+                own = if (starts.len == 0) shown.text.items[text.from[i].first..text.from[i].end] else shown.text.items[starts[text.from[i].first]..starts[text.from[i].end]];
             }
             const turn = letter.rotation(text.mode);
             const way = std.math.degreesToRadians(turn);
@@ -558,7 +568,35 @@ pub const Painter = struct {
         }
         if (count == 0) return;
         const asked = layout_source.textStyle(self.drawing.svg, style);
+        if (!self.as_clip and style.get(.text_shadow) == .text_shadow) try self.shadows(writer, &asked, all[0..count], &ink, style);
         if (!writer.write(writer.context, &asked, all.ptr, @intCast(count), &ink)) return error.OutOfMemory;
+    }
+
+    /// The shadows of `letters`, the last one under the others (CSS Text Decoration 4 4.1): each of what is painted of them, their insides or their edges or both.
+    noinline fn shadows(self: *Painter, writer: *const platform.LetterWriter, asked: *const platform.LayoutStyle, letters_: []const platform.LetterWriter.PlacedLetter, ink: *const platform.LetterWriter.Ink, style: *const ComputedStyle) Error!void {
+        const all = style.get(.text_shadow).text_shadow.items;
+        var i = all.len;
+        while (i > 0) {
+            i -= 1;
+            const shadow = &all[i];
+            var numbers_: [3]f64 = @splat(0);
+            for (shadow.lengths[0..shadow.count], numbers_[0..shadow.count]) |length, *to| to.* = try box_picture.lengths.of(self.scratch, length, 0) orelse 0;
+            const color = if (shadow.color) |own| try box_picture.color.within(self.scratch, style, own) else box_picture.color.used(style, .color);
+            if (color.alpha == 0) continue;
+            var under = ink.*;
+            const none: dl.Color = dl.Color.black.withAlpha(0);
+            under.fill = .of(if (ink.fill.kind == .color and ink.fill.color.alpha == 0) none else color);
+            under.stroke = .of(color);
+            const blurs = numbers_[2] > 0;
+            if (blurs) {
+                const sigma = number(numbers_[2] / 2);
+                try self.to.add(.layer, .{ .bounds = .of(-1e6, -1e6, 2e6, 2e6), .filters = try self.to.filtersOf(&.{.{ .kind = .blur, .numbers = @as([2]f32, .{ sigma, sigma }) ++ @as([18]f32, @splat(0)) }}) });
+            }
+            try self.move(Matrix.identity.translate(numbers_[0], numbers_[1]));
+            if (!writer.write(writer.context, asked, letters_.ptr, @intCast(letters_.len), &under)) return error.OutOfMemory;
+            try self.to.pop();
+            if (blurs) try self.to.pop();
+        }
     }
 
     fn strokeIsFirst(style: *const ComputedStyle) bool {

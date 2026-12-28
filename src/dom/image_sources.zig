@@ -375,15 +375,22 @@ pub const Picture = struct {
     sizeless: bool = false,
     ratio: f64 = 0,
     lacks: platform.ImageMetadata.Lacks = .nothing,
+    is_sideways: bool = false,
 
     pub fn of(image: *const available_images.Image) Picture {
-        return .{ .width = @floatFromInt(image.width), .height = @floatFromInt(image.height), .sizeless = image.sizeless, .ratio = image.ratio, .lacks = image.lacks };
+        return ofSize(&image.sizeOf());
+    }
+
+    pub fn ofSize(size: *const available_images.Size) Picture {
+        const width, const height = size.seen();
+        const its = &size.metadata;
+        return .{ .width = width, .height = height, .sizeless = its.sizeless, .ratio = its.ratio, .lacks = its.lacks, .is_sideways = its.is_sideways };
     }
 
     /// ... as a layout asks for it. One with neither a size nor a ratio is as wide as the default and as high, but nothing holds the two together.
     pub fn natural(self: Picture) platform.NaturalSize {
         if (!self.sizeless) return switch (self.lacks) {
-            .nothing => .{ .has_width = true, .has_height = true, .width = self.width, .height = self.height, .ratio = if (self.width > 0 and self.height > 0) 0 else self.ratio },
+            .nothing => .{ .has_width = true, .has_height = true, .width = self.width, .height = self.height, .ratio = if (self.width > 0 and self.height > 0) 0 else self.ratio, .is_sideways = self.is_sideways },
             .width => .{ .has_height = true, .height = self.height },
             .height => .{ .has_width = true, .width = self.width },
         };
@@ -522,10 +529,10 @@ pub fn installImageElement(
 }
 
 /// A picture's file and its URL, whose fragment may say what of it is shown (svg_view.zig). BORROWED.
-pub const File = struct { encoded: *available_images.Encoded, url: []const u8 };
+pub const File = struct { encoded: *available_images.Encoded, url: []const u8, is_drawing: bool, size: [2]u32 };
 
-/// The file of an img element's image where that is a drawing, which nobody decodes to pixels. Null for any other.
-pub fn imageDrawing(image: *runtime.Instance) ?File {
+/// The file of an img element's image; null for one that shows none, or that was made of pixels.
+pub fn imageFile(image: *runtime.Instance) ?File {
     const step = implementation.read().image_file orelse return null;
     return step(image);
 }

@@ -1863,7 +1863,7 @@ const Pass = struct {
         // What the fixed boxes in it are placed in (box_tree.OutOfFlow).
         if (old.layout_containment != new.layout_containment or old.paint_containment != new.paint_containment) return true;
         if (old.is_picture != new.is_picture or (new.is_picture and !std.meta.eql(old.pictures.?[0].size, new.pictures.?[0].size))) return true;
-        if (old.base_select != new.base_select or old.picker_open != new.picker_open) return true;
+        if (old.holds_generated != new.holds_generated or old.base_select != new.base_select or old.picker_open != new.picker_open) return true;
         // When its contents are read.
         if (old.size_container != new.size_container) return true;
         // Open or closed; and the block its contents are in is made from its style.
@@ -1882,7 +1882,7 @@ const Pass = struct {
     /// it holds and what it is painted with: nothing is laid out for that where
     /// nothing positioned is in it.
     fn isLaidOutAs(old: *const LayoutStyle, new: *const LayoutStyle) bool {
-        const effects = [_][]const u8{ "holds", "stacks", "transformed", "preserves_3d", "hides_back", "clip_path" };
+        const effects = [_][]const u8{ "holds", "stacks", "blends", "transformed", "preserves_3d", "hides_back", "clip_path" };
         const differ = inline for (effects) |field| {
             if (@field(old, field) != @field(new, field)) break true;
         } else false;
@@ -1914,6 +1914,7 @@ const Pass = struct {
         try self.restyleLevel(index, old, new, !moves_only);
         if (old.z_index != new.z_index or old.z_index_auto != new.z_index_auto or old.stacks != new.stacks or old.holds != new.holds or old.order != new.order or old.display.inner != new.display.inner) self.paint_order_stale = true;
         if (new.clip_path) tree.has_clip_paths = true;
+        if (new.blends) tree.any_blends = true;
         try tree.hearColumns(self.allocator, index, new);
         if (columns.asksFor(old)) tree.containers_moved = true;
         if (old.transformed or new.transformed) {

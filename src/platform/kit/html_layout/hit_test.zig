@@ -134,6 +134,11 @@ pub fn layerOf(tree: *const Tree, index: Index) ?i32 {
     return if (box.style.z_index_auto or (box.style.position == .static and !item)) 0 else box.style.z_index;
 }
 
+/// Whether box `index` makes a stacking context.
+pub fn isStackingContext(tree: *const Tree, index: Index) bool {
+    return layerOf(tree, index) != null and isContext(tree.get(index));
+}
+
 /// What is in the flow of a stacking context, in the order that it is painted in
 /// (CSS 2 Appendix E.2): the boxes of the blocks (step 4), the floats (5) and what
 /// stands on the lines (7). So a float is above the block whose lines it is beside,

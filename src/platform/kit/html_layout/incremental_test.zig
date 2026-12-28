@@ -6540,6 +6540,9 @@ fn chooseTurned(f: *Fixture, fuzz: *Fuzz, seed: u64, version: u8, modes: [2]Layo
                 .top, .bottom, .text_top, .text_bottom, .baseline => {},
                 .length, .middle, .sub, .super => node.style.vertical_align = .{},
             }
+            // An item with nothing on a line has the edge for its baseline that is under the lines, which is at the left on both pages.
+            withoutBaseline(&node.style.align_items);
+            withoutBaseline(&node.style.align_self);
             // (In a cell it says how far down in that all is, and is as it was.)
             if (node.style.display.box == .internal) node.style.vertical_align = .{};
         }

@@ -407,6 +407,8 @@ fn layoutFace(arena: Allocator, face: *const font_loading.Face, font: *const Loa
         .hanging = if (metrics.hanging_baseline.ratio(metrics.units_per_em)) |its| line.scale * its else null,
         .ideographic = if (metrics.ideographic_baseline.ratio(metrics.units_per_em)) |its| line.scale * its else null,
         .ideographic_over = if (metrics.ideographic_over_baseline.ratio(metrics.units_per_em)) |its| line.scale * its else null,
+        .ideographic_ink_over = if (metrics.ideographic_ink_over.ratio(metrics.units_per_em)) |its| line.scale * its else null,
+        .ideographic_ink_under = if (metrics.ideographic_ink_under.ratio(metrics.units_per_em)) |its| line.scale * its else null,
         .mathematical = if (metrics.mathematical_baseline.ratio(metrics.units_per_em)) |its| line.scale * its else null,
         .alphabetic = if (metrics.alphabetic_baseline.ratio(metrics.units_per_em)) |its| line.scale * its else 0,
         .ranges = own,

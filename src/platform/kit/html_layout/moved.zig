@@ -157,6 +157,13 @@ pub const Matrices = struct {
         return determinantOf3(&seenOf(&matrix)) * determinantOf4(&matrix) < 0;
     }
 
+    /// Whether the matrix of box `index` itself has no inverse, as that of `scale(0)`.
+    pub fn isFlattened(self: Matrices, index: Index) bool {
+        if (!self.tree.get(index).style.transformed) return false;
+        const matrix = self.around(index, .own) orelse return false;
+        return @abs(determinantOf4(&matrix)) < 1e-20;
+    }
+
     /// `rect`, in the plane of `index`'s box, where it is seen: the smallest
     /// rectangle around its four corners.
     pub fn seen(self: Matrices, index: Index, rect: Rect) Rect {

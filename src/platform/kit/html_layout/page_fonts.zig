@@ -45,6 +45,10 @@ pub const PageFonts = struct {
     list: []const Font,
     /// The pages of Unicode's planes, each when one of its characters was met. (A letter in Chinese is mostly of another page than the one before it.)
     planes: [17]?*[256]?*Page = @splat(null),
+    /// Which of the list has the space, whose lines are those of a text.
+    primary: u8 = 0,
+    /// Those of the list as faces, once their lines are asked for (`faceOfOwner`).
+    alone: []?*const Face = &.{},
     /// Whether a font of the list has a glyph for a whole word (`unitsOfWord`).
     has_words: bool = false,
     /// The face with its letters shown in another way, once that was asked for.
@@ -104,27 +108,11 @@ pub const PageFonts = struct {
         for (fonts.faces) |*face| if (face.advances.ligatures.words.len != 0 and (face.ligatures or face.advances.ligatures.are_required)) {
             self.has_words = true;
         };
-        const primary = for (list.items) |font| {
-            if (font == .installed or font.page.isFor(' ')) break font;
+        const primary = for (list.items, 0..) |font, i| {
+            if (font == .installed or font.page.isFor(' ')) break i;
         } else invariant.fail(@src(), "the list ends with an installed font");
-        self.face = switch (primary) {
-            .installed => |installed| installed.*,
-            .page => |face| .{
-                .ascent = inUnits(face.ascent),
-                .descent = inUnits(face.descent),
-                .line_gap = inUnits(face.line_gap),
-                .x_height = face.x_height * units_per_em,
-                .cap_height = face.cap_height * units_per_em,
-                .hanging = if (face.hanging) |its| its * units_per_em else null,
-                .ideographic = if (face.ideographic) |its| its * units_per_em else null,
-                .ideographic_over = if (face.ideographic_over) |its| its * units_per_em else null,
-                .mathematical = if (face.mathematical) |its| its * units_per_em else null,
-                .alphabetic = face.alphabetic * units_per_em,
-                .average = face.advances.average * face.scale,
-                .widest = if (face.advances.widest) |widest| widest * face.scale else null,
-                .advances = undefined,
-            },
-        };
+        self.primary = @intCast(primary);
+        self.face = faceWithLines(list.items[primary]);
         self.face.page = self;
         self.face.square = false;
         const first = try self.pageOf(0);
@@ -136,6 +124,67 @@ pub const PageFonts = struct {
         try self.pairAscii(arena, first);
         self.face.kerning = &self.kerning;
         return self;
+    }
+
+    /// The face of one font of a list, with what its lines are made of, and no letters where it is one of the page's own.
+    fn faceWithLines(font: Font) Face {
+        return switch (font) {
+            .installed => |installed| installed.*,
+            .page => |face| .{
+                .ascent = inUnits(face.ascent),
+                .descent = inUnits(face.descent),
+                .line_gap = inUnits(face.line_gap),
+                .x_height = face.x_height * units_per_em,
+                .cap_height = face.cap_height * units_per_em,
+                .hanging = if (face.hanging) |its| its * units_per_em else null,
+                .ideographic = if (face.ideographic) |its| its * units_per_em else null,
+                .ideographic_over = if (face.ideographic_over) |its| its * units_per_em else null,
+                .ideographic_ink_over = if (face.ideographic_ink_over) |its| its * units_per_em else null,
+                .ideographic_ink_under = if (face.ideographic_ink_under) |its| its * units_per_em else null,
+                .mathematical = if (face.mathematical) |its| its * units_per_em else null,
+                .alphabetic = face.alphabetic * units_per_em,
+                .average = face.advances.average * face.scale,
+                .widest = if (face.advances.widest) |widest| widest * face.scale else null,
+                .advances = undefined,
+            },
+        };
+    }
+
+    /// The fonts beside the first one that `text` has letters of, each once, into `out`: a line with it is as high as theirs too where nothing says how high (`line-height: normal`).
+    pub noinline fn othersIn(self: *PageFonts, text: []const u8, out: *[4]*const Face) []const *const Face {
+        var count: usize = 0;
+        var seen: [4]u8 = undefined;
+        const first = self.pageOf(0) catch return &.{};
+        var at: usize = 0;
+        while (at < text.len) {
+            const character = text_metrics.decoded(text, &at);
+            const owner = if (character < 0x80) first.owners[character] else owner: {
+                if (text_metrics.isZeroWidth(character)) continue;
+                const page = self.pageOf(@intCast(character >> 8)) catch continue;
+                break :owner page.owners[character & 0xFF];
+            };
+            if (owner == self.primary or owner == nobody or character <= ' ' or std.mem.indexOfScalar(u8, seen[0..count], owner) != null) continue;
+            const face = self.faceOfOwner(owner) catch continue;
+            if (face.ascent <= self.face.ascent and face.descent <= self.face.descent and face.line_gap <= self.face.line_gap) continue;
+            seen[count] = owner;
+            out[count] = face;
+            count += 1;
+            if (count == out.len) break;
+        }
+        return out[0..count];
+    }
+
+    fn faceOfOwner(self: *PageFonts, owner: u8) Allocator.Error!*const Face {
+        const arena = self.arena.allocator();
+        if (self.alone.len == 0) {
+            self.alone = try arena.alloc(?*const Face, self.list.len);
+            @memset(self.alone, null);
+        }
+        if (self.alone[owner]) |known| return known;
+        const made = try arena.create(Face);
+        made.* = faceWithLines(self.list[owner]);
+        self.alone[owner] = made;
+        return made;
     }
 
     /// The pairs of two characters of ASCII, into the tables that a word is read by.
@@ -307,7 +356,8 @@ pub const PageFonts = struct {
         for (&page.units, first..) |*units, character| if (text_metrics.isZeroWidth(@intCast(character))) {
             units.* = 0;
         };
-        if (number == 0) {
+        // (But one that is of a font before that of the space, whose range names it, is that font's.)
+        if (number == 0 and page.owners[0xA0] >= page.owners[' ']) {
             page.units[0xA0] = page.units[' '];
             page.owners[0xA0] = page.owners[' '];
         }

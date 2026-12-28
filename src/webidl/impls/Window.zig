@@ -5324,7 +5324,7 @@ fn pseudoElementName(allocator: std.mem.Allocator, text: []const u8, buffer: []u
     const named = view_transition or std.mem.eql(u8, found, "highlight");
     if (!named) return lower;
     // `*` (a null name_argument) gives no pseudo-element.
-    if (view_transition and pseudo.?.name_argument == null) return null;
+    if (pseudo.?.name_argument == null) return null;
     const argument = pseudo.?.name_argument orelse "";
     const total = found.len + argument.len + 2;
     if (total > buffer.len) return null;

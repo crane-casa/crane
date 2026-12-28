@@ -67,9 +67,9 @@ fn isRoot(style: *const css.computed_style.ComputedStyle) bool {
     return false;
 }
 
-/// Before the group is closed: what its clip path and its mask leave of it.
-pub fn close(asked: *const Asked) Error!void {
-    if (!isCut(asked)) return;
+/// Before the group is closed: what its clip path and its mask leave of it. The answer is how many sheets are open, of a box whose pieces have a mask each.
+pub fn close(asked: *const Asked, in_pieces: bool) Error!u32 {
+    if (!isCut(asked)) return 0;
     // (What `open` opened is closed by who asked for it: something is to be there in the place of the filters' sheet.)
     if (isSplit(asked)) {
         try asked.to.pop();
@@ -81,10 +81,12 @@ pub fn close(asked: *const Asked) Error!void {
         try cut.draw(cut.context, asked.to);
         try asked.to.pop();
     }
-    if (!backgrounds.hasMask(asked)) return;
+    if (!backgrounds.hasMask(asked)) return 0;
     try asked.to.add(.layer, inside);
+    if (in_pieces) return 1;
     try backgrounds.mask(asked);
     try asked.to.pop();
+    return 0;
 }
 
 pub fn modeOf(keyword: Keyword) dl.Mode {

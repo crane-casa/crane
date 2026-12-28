@@ -157,22 +157,24 @@ fn numbered(begin: *const [2]u8, number: u32, value: u32) Feature {
     return .{ .tag = std.mem.readInt(u32, &tag, .big), .value = value };
 }
 
-/// What the last `@font-feature-values` rule for `family` says of `name` in its block. (Into `arena`: a rule is a script's to change.)
+/// What the last `@font-feature-values` rule for `family`, of the strongest cascade layer (Cascade 5 6.4), says of `name` in its block. (Into `arena`: a rule is a script's to change.)
 fn numbersOf(document: *runtime.Instance, family: []const u8, block: Block, name: []const u8, arena: Allocator) Allocator.Error!?[]const u32 {
     const Find = struct {
         family: []const u8,
         block: Block,
         name: []const u8,
         found: ?[]const u32 = null,
+        layer: u16 = 0,
 
-        fn visit(context: *anyopaque, rule: *Rule) void {
+        fn visit(context: *anyopaque, rule: *Rule, layer: u16) void {
             const self: *@This() = @ptrCast(@alignCast(context));
             const its = &rule.data.font_feature_values.descriptors;
             const is_for = for (its.font_families.items) |one| {
                 if (one == .named and std.ascii.eqlIgnoreCase(one.named.name, self.family)) break true;
             } else false;
-            if (is_for) if (its.map(self.block).get(self.name)) |numbers| {
+            if (is_for and layer >= self.layer) if (its.map(self.block).get(self.name)) |numbers| {
                 self.found = numbers;
+                self.layer = layer;
             };
         }
     };

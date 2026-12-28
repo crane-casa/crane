@@ -199,16 +199,56 @@ fn placed(asked: *const Asked, gradient: *const Gradient, length: ?f64) Error![]
         if (long <= 0) continue;
         const middle: f64 = if (is_hinted) (items[i + 1].at.? - from) / long else 0.5;
         if (space == .srgb and middle == 0.5) continue;
-        const steps: usize = if (space == .srgb) 16 else if (space.hue() != null and hue != .shorter) 48 else 24;
-        for (1..steps) |k| {
-            const t = @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(steps));
-            // 3.5.2: "Let C be the color weighting: P^(log(.5)/log(H))"; a hint at an end is a hard edge there.
-            const weight = if (middle <= 0) 1 else if (middle >= 1) 0 else std.math.pow(f64, t, @log(0.5) / @log(middle));
-            try out.append(asked.scratch, .{ .at = from + long * t, .color = spaces.interpolate(color, other, space, hue, weight).convert(.srgb) });
+        // A hint at an end is a hard edge there.
+        if (middle <= 0 or middle >= 1) {
+            try out.append(asked.scratch, if (middle <= 0) .{ .at = from, .color = other } else .{ .at = from + long, .color = color });
+            continue;
+        }
+        const way: Way = .{ .color = color, .other = other, .space = space, .hue = hue, .middle = middle, .from = from, .long = long };
+        // A hue that goes the long way round comes back to where it was: so none is asked for the middle alone.
+        const parts: usize = if (space.hue() != null) 8 else 2;
+        var before = way.at(0);
+        for (1..parts + 1) |k| {
+            const t = @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(parts));
+            const behind = way.at(t);
+            try way.fill(asked.scratch, &out, before, t - 1 / @as(f64, @floatFromInt(parts)), behind, t, 0);
+            if (k != parts) try out.append(asked.scratch, behind);
+            before = behind;
         }
     }
     return out.items;
 }
+
+/// The colours from one stop to the next one.
+const Way = struct {
+    color: spaces.Components,
+    other: spaces.Components,
+    space: spaces.Space,
+    hue: spaces.HueMethod,
+    /// Where the colour in the middle is, between the two ends.
+    middle: f64,
+    from: f64,
+    long: f64,
+
+    fn at(self: *const Way, t: f64) Stop {
+        // 3.5.2: "Let C be the color weighting: P^(log(.5)/log(H))".
+        const weight = std.math.pow(f64, t, @log(0.5) / @log(self.middle));
+        return .{ .at = self.from + self.long * t, .color = spaces.interpolate(self.color, self.other, self.space, self.hue, weight).convert(.srgb) };
+    }
+
+    /// Puts stops between `a` and `b` where the colour is not the one that sRGB has there, by half a step of 255 or more: one that is mixed in light goes up steeply from black.
+    fn fill(self: *const Way, scratch: Allocator, out: *std.ArrayList(Stop), a: Stop, from: f64, b: Stop, until: f64, depth: u8) Error!void {
+        if (depth == 7) return;
+        const t = (from + until) / 2;
+        const half = self.at(t);
+        var off: f64 = 0;
+        for (0..4) |i| off = @max(off, @abs(half.color.channel(i) - (a.color.channel(i) + b.color.channel(i)) / 2));
+        if (off * 510 < 1) return;
+        try self.fill(scratch, out, a, from, half, t, depth + 1);
+        try out.append(scratch, half);
+        try self.fill(scratch, out, half, t, b, until, depth + 1);
+    }
+};
 
 const Line = struct {
     /// Where the list's line begins and ends, as `Stop.at` has it.

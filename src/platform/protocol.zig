@@ -2279,6 +2279,10 @@ pub const LayoutStyle = extern struct {
     /// A rule is for its ::first-line (`LayoutSource.onFirstLine`).
     has_first_line: bool = false,
     text_indent: LayoutLength = LayoutLength.fixed(0),
+    /// `hanging`: the lines have it that have none without the word, and the others none.
+    indent_hangs: bool = false,
+    /// `each-line`: a line behind a forced break has it as the first one.
+    indents_each: bool = false,
     text_align: TextAlign = .start,
     /// Of the last line of a block, and of one that a line break ends.
     text_align_last: TextAlignLast = .auto,
@@ -2385,6 +2389,8 @@ pub const LayoutStyle = extern struct {
     /// controls do not have: one with it looks as its other properties say, and
     /// stands on a line as any replaced box does.
     appearance_none: bool = true,
+    /// A box to tick with a ::before or an ::after, which the page draws itself then (`appearance: none`): it is no replaced box, and these are what is in it.
+    holds_generated: bool = false,
     /// Which of an inline-level box's baselines it is aligned by (CSS Inline 3
     /// 4.2.1): `auto` is the last one's of an inline-block, and the first one's of
     /// a flex or grid container and of a table.
@@ -2429,6 +2435,8 @@ pub const LayoutStyle = extern struct {
     justify_self: LayoutAlign = .{ .position = .auto },
     flex_grow: f32 = 0,
     flex_shrink: f32 = 1,
+    /// `-webkit-box-flex`: how much it grows and shrinks in a `-webkit-box`, where it does neither if nothing is said.
+    box_flex: f32 = 0,
     order: i32 = 0,
     flex_basis: LayoutLength = .{},
     /// A multi-column container (CSS Multi-column Layout 1 3): how many columns it has at the most, and how wide each is at the least, in px. 0 and not a
@@ -2439,6 +2447,8 @@ pub const LayoutStyle = extern struct {
     /// another make a new line of columns below the first (`column-wrap`, 4.4), as far away as `row_gap`, which is 1em for `normal` too.
     column_height: f64 = std.math.nan(f64),
     columns_wrap: bool = false,
+    /// `image-orientation: none`: its picture is as the file has it (`NaturalSize.is_sideways`).
+    pictures_as_stored: bool = false,
     /// `display: -webkit-box`, whose items have no `align-self`: what they are aligned by is the container's alone.
     is_webkit_box: bool = false,
     /// `column-fill: auto`: one column is filled after the other. Else they are about as high as each other.
@@ -2498,6 +2508,8 @@ pub const LayoutStyle = extern struct {
     /// above what is in the flow (CSS 2 Appendix E, step 8). An inline box too. One
     /// that holds what is positioned in it (`holds`, containment) is another.
     stacks: bool = false,
+    /// It is mixed with what is under it in its stacking context, which is a picture of its own by that (Compositing 1 3.1).
+    blends: bool = false,
     /// The box, or what is in it, is somewhere else than the layout has it:
     /// `LayoutSource.transform` says where. A layout does not read more of it: the
     /// matrix is asked for by who asks where the box is.
@@ -2781,6 +2793,8 @@ pub const NaturalSize = extern struct {
     /// `LayoutSource.text` answers for it, and its `style` is that of an
     /// ordinary element too (GitHub #1505).
     nested_content: bool = false,
+    /// Its width is the file's height, and the other way round, by the file's own word (`ImageMetadata.is_sideways`): not in a box that shows it as it is in the file.
+    is_sideways: bool = false,
     /// The size is that of a sign where a picture did not come (HTML 15.4.2):
     /// its ratio counts only where the style gives none. So the box is as high
     /// for its width as the picture's would have been (GitHub #1505).
@@ -2869,6 +2883,8 @@ pub const LayoutFace = struct {
     hanging: ?f32 = null,
     ideographic: ?f32 = null,
     ideographic_over: ?f32 = null,
+    ideographic_ink_over: ?f32 = null,
+    ideographic_ink_under: ?f32 = null,
     mathematical: ?f32 = null,
     alphabetic: f32 = 0,
     /// unicode-range.
@@ -2909,7 +2925,7 @@ pub const LayoutFace = struct {
     /// Whether a text is as wide in the two, and its lines as high.
     pub fn eql(a: *const LayoutFace, b: *const LayoutFace) bool {
         if (a.advances != b.advances or a.behind != b.behind or a.ligatures != b.ligatures or a.wants_bold != b.wants_bold or a.wants_lean != b.wants_lean or a.has_small_capitals != b.has_small_capitals or a.ranges.len != b.ranges.len) return false;
-        inline for (.{ "scale", "ascent", "descent", "line_gap", "x_height", "cap_height", "hanging", "ideographic", "ideographic_over", "mathematical", "alphabetic" }) |length| if (@field(a, length) != @field(b, length)) return false;
+        inline for (.{ "scale", "ascent", "descent", "line_gap", "x_height", "cap_height", "hanging", "ideographic", "ideographic_over", "ideographic_ink_over", "ideographic_ink_under", "mathematical", "alphabetic" }) |length| if (@field(a, length) != @field(b, length)) return false;
         for (a.ranges, b.ranges) |range, other| if (range.first != other.first or range.last != other.last) return false;
         return true;
     }
@@ -3225,6 +3241,8 @@ pub const BoxToPaint = extern struct {
     side: u8 = 0,
     /// The borders of the box are drawn apart, as its `edge`s and those of its neighbours.
     has_edges: bool = false,
+    /// Of a `group_end`: the box is in several pieces, on lines or in columns, and each of them has a mask of its own (`mask`).
+    in_pieces: bool = false,
 
     pub const Part = enum(u8) {
         /// The background of the whole page (CSS Backgrounds 3 2.11.1), of the root's box: `box` is all of the canvas, `whole` the root's own box.
@@ -3236,7 +3254,7 @@ pub const BoxToPaint = extern struct {
         outline = 3,
         /// What is in the box's stacking context is seen through: opened here.
         group = 4,
-        /// The same, before it is closed: a mask.
+        /// The same, before it is closed: a mask. Of a box in pieces the answer is how many sheets are open for theirs.
         group_end = 5,
         /// What stands beside a list item, asked of its ::marker, which has no box there: a symbol or a picture. `box` is 0 wide, stands where the item's lines begin and is
         /// as high as the letters on its first one. What is written there is the renderer's (LayoutSource.text).
@@ -3251,8 +3269,10 @@ pub const BoxToPaint = extern struct {
         /// (`empty-cells`). From bit `ranks` on four bits for each side: how strong the style of its border is where two that are as wide meet, 0 for none, 1 for `inset` and 8 for `double` (CSS Tables 3
         /// 3.7.1.2).
         look = 10,
+        /// The mask of one piece of a box that is in several, on the sheet that its `group_end` has left open (CSS Masking 1 7.7: a mask is placed as a background is, `box-decoration-break` and all).
+        mask = 11,
         /// Of an element's box on paper (`printList`), with that of each block and picture on the lines of an inline box: where it leads to, and what its place is called. Nothing is seen of that.
-        link = 11,
+        link = 12,
 
         pub const background: i32 = 1;
         pub const hides: i32 = 2;
@@ -4380,6 +4400,10 @@ pub const ImageLimits = extern struct {
     /// Which colours the caller can take: a picture says which its numbers are
     /// (an ICC profile, a PNG's cICP), and they are converted (GitHub #2011).
     colors: Colors = .srgb,
+    /// How long an animated picture has been played, in ms: it is as it is then. 0, its first frame, is the "default image" that HTML has a canvas and everybody else read.
+    time: u64 = 0,
+    /// Whether the picture stands as its Exif data say that it is to be turned (CSS Images 3 5.1 `from-image`), and not as its rows are in the file.
+    is_turned: bool = true,
 
     pub const Colors = enum(u8) {
         /// The nearest that sRGB has.
@@ -4507,6 +4531,15 @@ pub const ImageMetadata = extern struct {
     ratio: f64 = 0,
     /// The one of the two that an SVG says nothing of, where it says the other and has no ratio: that is the default one, and as large as the place of the picture asks for.
     lacks: Lacks = .nothing,
+    /// The file may have several frames, one after the other: `ImageLimits.time` says which. (Its header says so, and no more is read.)
+    moves: bool = false,
+    /// It is turned by a quarter for its Exif data, so that its width and its height are those of the file the other way round; and whether it is turned at all, or seen as in a mirror.
+    is_sideways: bool = false,
+    is_turned: bool = false,
+    /// How large it is meant to be seen, in CSS pixels, where its Exif data says so by a resolution (HTML 4.8.4.3.12, "preferred density-corrected dimensions"): of the picture as it is given here,
+    /// turned or not. 0 and 0 where it does not, which is as large as its pixels.
+    seen_width: u32 = 0,
+    seen_height: u32 = 0,
 
     pub const Lacks = enum(u8) { nothing, width, height };
 };
@@ -4717,6 +4750,9 @@ pub const FontMetrics = extern struct {
     ideographic_baseline: FontUnits = .{},
     /// The ideographic-over one, which is an em over that where the font has the one alone, and that of mathematics.
     ideographic_over_baseline: FontUnits = .{},
+    /// How far the ink of its ideographs goes, over the alphabetic baseline both.
+    ideographic_ink_over: FontUnits = .{},
+    ideographic_ink_under: FontUnits = .{},
     mathematical_baseline: FontUnits = .{},
     /// The alphabetic one itself, over where the letters stand that they are all counted from. Absent: there.
     alphabetic_baseline: FontUnits = .{},

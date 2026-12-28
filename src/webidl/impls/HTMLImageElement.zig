@@ -722,7 +722,7 @@ pub fn installHooks() void {
     @import("dom").attribute_change_steps.install("img", InternalState.node_steps.attribute_changed.?);
     @import("dom").document_fetches.install(.{ .discard = discardRealm, .prepare_abort = prepareDocumentAbort, .abort = abortDocument });
     // HTML 4.12.5.1.9: an img is an image source for a 2D context.
-    dom.image_sources.installImageElement(imageUsability, shownSize, insteadOfImage, updateTheImageData, dimensionSource, drawingFile);
+    dom.image_sources.installImageElement(imageUsability, shownSize, insteadOfImage, updateTheImageData, dimensionSource, shownFile);
     dom.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
 
@@ -777,12 +777,12 @@ fn imageUsability(instance: *runtime.Instance, space: dom.canvas_colors.Space, w
     return dom.image_sources.usabilityOf(image, runtime.BrowserScope.ofInstance(instance), space, when);
 }
 
-/// The file of the image that the element shows, where it is a drawing (dom.image_sources `imageDrawing`).
-fn drawingFile(instance: *runtime.Instance) ?dom.image_sources.File {
+/// The file of the image that the element shows (dom.image_sources `imageFile`).
+fn shownFile(instance: *runtime.Instance) ?dom.image_sources.File {
     const internal = getInternal(instance) orelse return null;
     if (internal.current.state != .completely_available) return null;
     const image = internal.current.image orelse return null;
-    return if (image.vector) .{ .encoded = image.encoded orelse return null, .url = internal.current.url } else null;
+    return .{ .encoded = image.encoded orelse return null, .url = internal.current.url, .is_drawing = image.vector, .size = .{ image.width, image.height } };
 }
 
 /// How large the image is that the element shows, for a layout: nothing is decoded. One that its source names no more stays until the next

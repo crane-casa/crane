@@ -85,7 +85,7 @@ pub const Hooks = struct {
     sheet_about_to_change: ?*const fn (record: *sheet.SheetRecord) void = null,
     /// Document: its @font-feature-values rules (engine.zig `visitFeatureValues`),
     /// which a page's fonts ask for. A hook for the same reason.
-    visit_feature_values: ?*const fn (document: *runtime.Instance, context: *anyopaque, visit: *const fn (context: *anyopaque, rule: *sheet.Rule) void) anyerror!void = null,
+    visit_feature_values: ?*const fn (document: *runtime.Instance, context: *anyopaque, visit: *const fn (context: *anyopaque, rule: *sheet.Rule, layer: u16) void) anyerror!void = null,
     /// CSSStyleValue owns its immutable native reification and property identity.
     style_value_of: ?*const fn (object: *runtime.Instance) ?*@import("typed_om.zig").NativeValue = null,
     /// StylePropertyMapReadOnly owns the live source shared with its subclass.
@@ -267,7 +267,7 @@ pub fn sheetRecordOf(object: *runtime.Instance) ?*sheet.SheetRecord {
 }
 
 /// `visit(context, rule)` for each @font-feature-values rule of `document` that holds.
-pub fn visitFeatureValues(document: *runtime.Instance, context: *anyopaque, visit: *const fn (context: *anyopaque, rule: *sheet.Rule) void) anyerror!void {
+pub fn visitFeatureValues(document: *runtime.Instance, context: *anyopaque, visit: *const fn (context: *anyopaque, rule: *sheet.Rule, layer: u16) void) anyerror!void {
     if (hooks.read().visit_feature_values) |f| return f(document, context, visit);
 }
 
