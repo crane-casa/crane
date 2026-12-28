@@ -149,6 +149,16 @@ pub fn onPixels(rect: dl.Rect, zoom: f32) dl.Rect {
     return .{ .x = x / zoom, .y = y / zoom, .width = (@floor((rect.x + rect.width) * zoom + 0.5) - x) / zoom, .height = (@floor((rect.y + rect.height) * zoom + 0.5) - y) / zoom };
 }
 
+/// What moves `rect` to where `onPixels` has it; null where it is there. A drawing is stretched so, and not made for another size, for which it might have another shape.
+pub fn toPixels(rect: dl.Rect, zoom: f32) ?dl.Matrix {
+    if (!(rect.width > 0 and rect.height > 0)) return null;
+    const whole = onPixels(rect, zoom);
+    if (!(whole.width > 0 and whole.height > 0) or std.meta.eql(whole, rect)) return null;
+    const across = whole.width / rect.width;
+    const down = whole.height / rect.height;
+    return .{ .a = across, .b = 0, .c = 0, .d = down, .e = whole.x - rect.x * across, .f = whole.y - rect.y * down };
+}
+
 /// `rect` without so much on each side.
 pub fn inset(rect: dl.Rect, by: Sides) dl.Rect {
     const x = @as(f64, rect.x) + by[left];

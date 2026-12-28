@@ -185,7 +185,10 @@ pub const Asked = struct {
         const is_cut = own.content.isRound() or (!is_free or self.style.keyword(.overflow_x) != .visible) and (place.x < area.x or place.y < area.y or place.x + place.width > area.x + area.width + 0.01 or place.y + place.height > area.y + area.height + 0.01);
         if (is_cut) try own.content.clip(self.to);
         // (A drawing is on whole pixels, as a picture of pixels is: an icon on a line of text is sharp then.)
-        try image.draw(self, if (image == .picture and image.picture.what == .drawing) shapes.onPixels(place, self.zoom) else place);
+        const snap = if (image == .picture and image.picture.what == .drawing) shapes.toPixels(place, self.zoom) else null;
+        if (snap) |matrix| try self.to.add(.transform, matrix);
+        try image.draw(self, place);
+        if (snap != null) try self.to.pop();
         if (is_cut) try self.to.pop();
     }
 

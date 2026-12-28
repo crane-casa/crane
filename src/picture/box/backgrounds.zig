@@ -350,7 +350,10 @@ pub const Placed = struct {
         }
         const is_in = t.x >= s.x and t.y >= s.y and t.x + t.width <= s.x + s.width and t.y + t.height <= s.y + s.height and !shape.isRound();
         if (!is_in) try shape.clip(to);
-        try image.draw(asked, t.*);
+        const snap = if (is_one_drawing) shapes.toPixels(self.tile, asked.zoom) else null;
+        if (snap) |matrix| try to.add(.transform, matrix);
+        try image.draw(asked, if (is_one_drawing) self.tile else t.*);
+        if (snap != null) try to.pop();
         if (!is_in) try to.pop();
     }
 };
