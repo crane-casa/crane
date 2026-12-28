@@ -19,12 +19,13 @@
 //! with a pinned 1 MiB native stack under std.testing.allocator. A Debug
 //! build's recursion took more than 1 KiB a level, so the recursive steps
 //! overflowed that stack long before these depths; the walks that replaced
-//! them use the same stack at any depth. Extract and clone run at 3,000
-//! levels, deleteContents and the stringifier at 10,000: extract and clone
-//! re-insert each subrange's fragment into its clone, O(depth^2) moved
-//! nodes (as in Blink), and a test build checks the reference counts around
-//! every mutation, so 10,000 levels took minutes on a loaded host. Building
-//! a chain costs O(nodes x depth) in a test build (the same checks).
+//! them use the same stack at any depth. deleteContents and the stringifier
+//! run at 10,000 levels. Extract and clone re-insert each subrange's
+//! fragment into its clone, O(depth^2) moved nodes (as in Blink), so they
+//! ask it of 1,000 levels on half of that stack, where a recursion of half a
+//! kilobyte a level would overflow (3,000 levels on all of it were nine
+//! times the work, GitHub #2043). Building a chain costs O(nodes x depth) in
+//! a test build (it checks the reference counts around every mutation).
 
 const std = @import("std");
 const testing = std.testing;
@@ -34,7 +35,10 @@ const dom = @import("dom");
 
 const depth = 10_000;
 /// Extract and clone the contents: O(depth^2) moved nodes (header).
-const contents_depth = 3_000;
+const contents_depth = 1_000;
+/// The native stack of the tests of `depth`, and of those of `contents_depth`.
+const whole_stack = 1024 * 1024;
+const half_stack = whole_stack / 2;
 
 fn str(text: []const u8) runtime.DOMString {
     return runtime.DOMString.initInterned(text);
@@ -167,8 +171,8 @@ fn expectCollapsedAt(r: *runtime.Instance, node: *runtime.Instance, offset: u32)
     try testing.expectEqual(offset, try interfaces.AbstractRange.get_startOffset(r));
 }
 
-test "extractContents: a start 3,000 levels below the common ancestor comes out as one clone chain" {
-    try onStack(1024 * 1024, struct {
+test "extractContents: a start 1,000 levels below the common ancestor comes out as one clone chain" {
+    try onStack(half_stack, struct {
         fn body(page: *Page) !void {
             const start = try page.chain(page.body, contents_depth, "abcd");
             const mid = try page.shallow("MID");
@@ -198,8 +202,8 @@ test "extractContents: a start 3,000 levels below the common ancestor comes out 
     }.body);
 }
 
-test "extractContents: an end 3,000 levels below the common ancestor comes out as one clone chain" {
-    try onStack(1024 * 1024, struct {
+test "extractContents: an end 1,000 levels below the common ancestor comes out as one clone chain" {
+    try onStack(half_stack, struct {
         fn body(page: *Page) !void {
             const start = try page.shallow("abcd");
             const mid = try page.shallow("MID");
@@ -226,8 +230,8 @@ test "extractContents: an end 3,000 levels below the common ancestor comes out a
     }.body);
 }
 
-test "cloneContents: a start and an end 3,000 levels deep clone as two chains, the tree untouched" {
-    try onStack(1024 * 1024, struct {
+test "cloneContents: a start and an end 1,000 levels deep clone as two chains, the tree untouched" {
+    try onStack(half_stack, struct {
         fn body(page: *Page) !void {
             const start = try page.chain(page.body, contents_depth, "abcd");
             _ = try page.shallow("MID");
@@ -257,7 +261,7 @@ test "cloneContents: a start and an end 3,000 levels deep clone as two chains, t
 }
 
 test "deleteContents: a range from 10,000 levels deep to 10,000 levels deep" {
-    try onStack(1024 * 1024, struct {
+    try onStack(whole_stack, struct {
         fn body(page: *Page) !void {
             const start = try page.chain(page.body, depth, "abcd");
             _ = try page.shallow("MID");
@@ -279,7 +283,7 @@ test "deleteContents: a range from 10,000 levels deep to 10,000 levels deep" {
 }
 
 test "toString: a range from 10,000 levels deep to 10,000 levels deep" {
-    try onStack(1024 * 1024, struct {
+    try onStack(whole_stack, struct {
         fn body(page: *Page) !void {
             const start = try page.chain(page.body, depth, "abcd");
             const mid = try page.shallow("MID");
