@@ -1141,6 +1141,12 @@ pub const Filling = struct {
         return around.heightAt(.{ .row = self.here.row, .column = self.here.column + at }) - self.frames[1] - if (at == 0) self.here.y else self.frames[0];
     }
 
+    /// Whether the second sheet of paper begins where a break is asked for: `count` breaks were there before the sheets were filled.
+    fn noteFirst(self: *const Filling, count: usize) void {
+        const own = self.list.flows.items[0].breaks.items;
+        self.tree.sheets.?.is_first_apart = own.len > count and own[count].to.column == 1 and self.list.units.items[own[count].unit].forced;
+    }
+
     /// Row `row`, which has units `first` to `last` in it, from `from` to `ends` in the one column: how high its columns are. It begins at `at.y`, below
     /// others that are `at.above` high together.
     fn rowOf(self: *Filling, row: u32, first: u32, last: u32, from: f64, at: struct { y: f64, above: f64 }, ends: f64, contents: *const Contents) Allocator.Error!Row {
@@ -1152,6 +1158,7 @@ pub const Filling = struct {
             const folds = try self.list.scratch.dupe(f64, &.{ sheets.first, sheets.height });
             runner.folds, runner.per_fold = .{ folds, 1 };
             _ = try self.fillRow(row, first, last, sheets.first, from, count);
+            self.noteFirst(count);
             return .{ .height = sheets.first, .used = self.used, .folds = folds, .most = sheets.height };
         }
         // What it comes to in columns without an end: one, and one more for each break that is
@@ -1174,6 +1181,7 @@ pub const Filling = struct {
         if (fills) _ = try self.fillRow(row, first, last, height, from, count);
         const per = self.shape.count;
         const alone: Row = .{ .height = height, .used = self.used, .most = if (fills and around != inf) room else height };
+        if (self.list.is_paper) self.noteFirst(count);
         if (around == inf) return alone;
         // What has no room here, or is parted where it should not be, may be better off in the next column of the other container.
         const goes_on = self.used > per;

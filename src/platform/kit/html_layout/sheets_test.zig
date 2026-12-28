@@ -67,6 +67,7 @@ const Printed = struct {
         try walk.all();
         try out.print("{d}", .{made.count});
         if (made.times != 1) try out.print(" x{d}", .{made.times});
+        if (made.is_first_apart) try out.writeAll(" apart");
     }
 
     const Walk = struct {
@@ -146,7 +147,7 @@ test "what has no room on a sheet goes on on the next one" {
 }
 
 test "a break of pages is asked for on paper, and one of columns is not" {
-    try expect("<div t=a style=\"height:10px\"></div><div t=b style=\"height:10px;break-before:page\"></div><div t=c style=\"height:10px;break-before:column\"></div><div t=d style=\"height:10px;break-before:always\"></div>", "a=0:0,0,200,10 b=1:0,0,200,10 c=1:0,10,200,10 d=2:0,0,200,10 3");
+    try expect("<div t=a style=\"height:10px\"></div><div t=b style=\"height:10px;break-before:page\"></div><div t=c style=\"height:10px;break-before:column\"></div><div t=d style=\"height:10px;break-before:always\"></div>", "a=0:0,0,200,10 b=1:0,0,200,10 c=1:0,10,200,10 d=2:0,0,200,10 3 apart");
     try expect("<div t=a style=\"height:60px\"></div><div t=b style=\"height:60px;break-inside:avoid-page\"></div><div t=c style=\"height:60px;break-inside:avoid-column\"></div>", "a=0:0,0,200,60 b=1:0,0,200,60 c=1:0,60,200,40 c=2:0,0,200,20 3");
 }
 

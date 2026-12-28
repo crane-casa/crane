@@ -35,10 +35,10 @@ pub const Templates = struct {
     footer: ?[]const u8 = null,
 };
 
-/// The paper, in px: how large it is, and what is around what the page has of it, from the top one round.
+/// The paper, in px: how large it is, and what is around what the page has of it, from the top one round: on the first sheet, on those with an even number and on the others.
 pub const Paper = struct {
     size: [2]f64,
-    margins: [4]f64,
+    margins: [3][4]f64,
     /// How many sheets there are.
     count: u32,
 };
@@ -128,12 +128,12 @@ pub const Boxes = struct {
         var self: Boxes = .{ .arena = .init(allocator) };
         errdefer self.arena.deinit();
         const keep = self.arena.allocator();
-        self.contexts = try page_rules.contextsOf(document, keep);
-        if (self.contexts.len == 0) return self;
         const root = (interfaces.Document.get_documentElement(document) catch null) orelse return self;
         const held = try dom.style.computedStyle(root, null) orelse return self;
         defer held.release();
         self.begins_right = held.style.keyword(.direction) != .rtl;
+        self.contexts = try page_rules.contextsOf(document, keep);
+        if (self.contexts.len == 0) return self;
         var text: std.ArrayList(u8) = .empty;
         for ([_]css.properties.Longhand{ .color, .direction, .font_family, .font_size, .font_style, .font_weight, .font_width, .letter_spacing, .line_height, .quotes, .word_spacing }) |longhand| {
             try text.print(keep, "{s}:", .{longhand.name()});
@@ -167,7 +167,7 @@ pub const Boxes = struct {
             }
         };
         const size = paper.size;
-        const top, const right, const bottom, const left = paper.margins;
+        const top, const right, const bottom, const left = paper.margins[@import("page_print.zig").kindOf(number - 1)];
         const width = size[0] - left - right;
         const height = size[1] - top - bottom;
         try out.print(arena, "inset:0!important;width:{d}px!important;height:{d}px!important;margin:0!important;border:0!important;padding:0!important;background:none!important;display:block!important;" ++
@@ -286,7 +286,7 @@ const Making = struct {
         const page = self.page;
         const allocator = page.ctx.allocator;
         const paper = &self.margins.paper;
-        const markup = try std.fmt.allocPrint(allocator, skeleton ++ "<style>#header{{height:{d}px}}#footer{{height:{d}px}}</style>" ++ body, .{ @max(0, paper.margins[0]), @max(0, paper.margins[2]) });
+        const markup = try std.fmt.allocPrint(allocator, skeleton ++ "<style>#header{{height:{d}px}}#footer{{height:{d}px}}</style>" ++ body, .{ @max(0, paper.margins[2][0]), @max(0, paper.margins[2][2]) });
         defer allocator.free(markup);
         const document = try dom_parser.parseHTML(allocator, page.ctx, markup, .{ .origin = try dom.document_origin.shareable(page) });
         const root = dom.instance_bridge.getNodeBase(document) orelse return error.OutOfMemory;
@@ -304,7 +304,7 @@ const Making = struct {
             const templates = self.templates orelse continue;
             const is_header = std.mem.eql(u8, id, "header");
             if (!is_header and !std.mem.eql(u8, id, "footer")) continue;
-            const high = paper.margins[if (is_header) 0 else 2];
+            const high = paper.margins[2][if (is_header) 0 else 2];
             const own = (if (is_header) templates.header else templates.footer) orelse "";
             const template = if (own.len != 0) own else if (high < least_margin) continue else if (is_header) default_header else default_footer;
             try replace(node, template);

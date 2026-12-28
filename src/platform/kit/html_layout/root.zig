@@ -1255,7 +1255,7 @@ pub const Layout = struct {
         }
         seen.in_pass = false;
         try self.paintInto(document, doc, .{ .width = its.width, .height = its.height }, to);
-        out.count = its.count;
+        out.count, out.is_first_apart = .{ its.count, its.is_first_apart };
         return out;
     }
 

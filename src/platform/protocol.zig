@@ -3262,8 +3262,9 @@ pub const PrintSheet = extern struct {
     }
 };
 
-/// How many sheets there are, 0 where nothing is written, and how much larger they are than was asked (`PrintSheet.most`).
-pub const PrintedSheets = extern struct { count: u32 = 0, times: f64 = 1 };
+/// How many sheets there are, 0 where nothing is written, and how much larger they are than was asked (`PrintSheet.most`). `is_first_apart`: the second begins where a break is asked for, so that what is on
+/// the first one is the same whatever the others have.
+pub const PrintedSheets = extern struct { count: u32 = 0, times: f64 = 1, is_first_apart: bool = false };
 
 /// A box, or one piece of it, that is to be seen (LayoutSource.paint). Everything in it is where the display list has it: in the viewport's coordinates, without what a transform does.
 pub const BoxToPaint = extern struct {

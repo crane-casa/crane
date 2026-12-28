@@ -2,9 +2,8 @@
 //!
 //! Asked while the document's media are those of paper (html.page_print), so that a rule in `@media print` holds.
 //!
-//! APPROXIMATIONS: of the size and the margins the rules without a page selector alone are read (4.2: `:first`, `:left`, `:right`, `:blank` and named pages, which Chrome 160 knows, and Firefox 161
-//! all but `:blank`; Safari 27.3 reads the margins of a rule and no size), and for the page-margin boxes (5: Chrome 160 alone has them) no names and no `:blank`. A length that is a `calc()` or a
-//! `var()` is as if it were not there.
+//! APPROXIMATIONS: named pages and `:blank` (4.2) are of none here: Chrome 160 knows both, Firefox 161 names alone, Safari 27.3 neither. All sheets have one size, that of the third (Safari 27.3
+//! reads the margins of a rule and no size). A length that is a `calc()` or a `var()` is as if it were not there. The page-margin boxes (5) Chrome 160 alone has.
 
 const std = @import("std");
 const css = @import("css");
@@ -167,21 +166,35 @@ pub fn contextsOf(document: *runtime.Instance, keep: std.mem.Allocator) engine_m
     return reading.out.items;
 }
 
-pub fn paperOf(document: *runtime.Instance) engine_mod.Error!Paper {
-    const Reading = struct {
-        out: Paper = .{},
-        important: bool,
+/// Of the first sheet, of the second and all behind it with an even number, and of the third and those: the three that can differ. `begins_right`: the first is a right one.
+pub fn papersOf(document: *runtime.Instance, begins_right: bool, scratch: std.mem.Allocator) engine_mod.Error![3]Paper {
+    const One = struct {
+        selector: Selector,
+        rule: *style_rules.Rule,
 
-        fn visit(self: *@This(), rule: *style_rules.Rule) engine_mod.Error!void {
-            if (rule.prelude.len == 0) try read(rule, self.important, &self.out);
+        fn isBefore(_: void, a: @This(), b: @This()) bool {
+            return a.selector.specificity() < b.selector.specificity();
         }
     };
+    const Reading = struct {
+        scratch: std.mem.Allocator,
+        all: std.ArrayList(One) = .empty,
+
+        fn visit(self: *@This(), rule: *style_rules.Rule) engine_mod.Error!void {
+            var selectors = std.mem.splitSequence(u8, rule.prelude, ", ");
+            while (selectors.next()) |selector| try self.all.append(self.scratch, .{ .selector = .of(selector), .rule = rule });
+        }
+    };
+    var reading: Reading = .{ .scratch = scratch };
+    defer reading.all.deinit(scratch);
+    try engine_mod.visitPageRules(document, &reading, Reading.visit);
+    @import("sorting").stable(One, reading.all.items, {}, One.isBefore);
+    var out: [3]Paper = @splat(.{});
     // (What is important is said last, in the same order.)
-    var reading: Reading = .{ .important = false };
-    try engine_mod.visitPageRules(document, &reading, Reading.visit);
-    reading.important = true;
-    try engine_mod.visitPageRules(document, &reading, Reading.visit);
-    return reading.out;
+    for (&out, 1..) |*paper, number| for ([_]bool{ false, true }) |important| for (reading.all.items) |*one| {
+        if (one.selector.has(@intCast(number), (number % 2 == 1) == begins_right)) try read(one.rule, important, paper);
+    };
+    return out;
 }
 
 fn read(rule: *style_rules.Rule, important: bool, out: *Paper) error{OutOfMemory}!void {

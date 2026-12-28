@@ -39,6 +39,8 @@ pub const Sheets = struct {
     page: Index = box_tree.none,
     /// How many there are.
     count: u32 = 1,
+    /// The second one begins where a break is asked for.
+    is_first_apart: bool = false,
     tall: std.AutoArrayHashMapUnmanaged(Index, Tall) = .empty,
     /// The headers and the footers of tables that are said again, and how much further down or up each time.
     headers: std.AutoArrayHashMapUnmanaged(Index, std.ArrayList(f64)) = .empty,
@@ -56,6 +58,7 @@ pub const Sheets = struct {
     pub fn begin(self: *Sheets) void {
         self.container, self.page = .{ box_tree.none, box_tree.none };
         self.count = 1;
+        self.is_first_apart = false;
         self.tall.clearRetainingCapacity();
         for (self.headers.values()) |*all| all.clearRetainingCapacity();
     }
