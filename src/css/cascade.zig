@@ -3406,8 +3406,10 @@ const Builder = struct {
         const own_lh = self.lineHeightOf(if (of_parent) self.ctx.parent else self.style);
         const root_self = self.ctx.is_root and !font_affecting;
         const root_em = if (root_self) self.fontSize() else self.ctx.root_font_size;
-        const mode = if (font_affecting) self.parentValue(.writing_mode).keyword else self.writing_mode;
-        const orientation = if (font_affecting) self.parentValue(.text_orientation).keyword else self.style.keyword(.text_orientation);
+        // The lines of what is highlighted are its element's: `svi` of a highlight is measured along those (CSS Pseudo-Elements 4 3.5).
+        const highlighted: ?*const ComputedStyle = if (self.ctx.highlight) self.ctx.parent else null;
+        const mode = if (highlighted) |h| h.keyword(.writing_mode) else if (font_affecting) self.parentValue(.writing_mode).keyword else self.writing_mode;
+        const orientation = if (highlighted) |h| h.keyword(.text_orientation) else if (font_affecting) self.parentValue(.text_orientation).keyword else self.style.keyword(.text_orientation);
         return .{
             .random_base = self.ctx.random_base,
             .container = self.ctx.container,
@@ -3420,7 +3422,7 @@ const Builder = struct {
             .upright = orientation == .upright,
             .root_vertical = if (root_self) self.writing_mode == .vertical_rl or self.writing_mode == .vertical_lr else self.ctx.root_vertical,
             .root_upright = if (root_self) self.style.keyword(.text_orientation) == .upright else self.ctx.root_upright,
-            .viewport_vertical = self.writing_mode != .horizontal_tb,
+            .viewport_vertical = (if (highlighted == null) self.writing_mode else mode) != .horizontal_tb,
             .viewport_width = self.ctx.viewport_width,
             .viewport_height = self.ctx.viewport_height,
             .percentage_basis = if (l == .font_size) parent_em else if (l == .line_height) self.fontSize() else null,
