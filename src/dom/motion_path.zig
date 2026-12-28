@@ -64,7 +64,7 @@ pub fn offsetOf(allocator: Allocator, node: *NodeBase, style: *const ComputedSty
             },
             // DEPARTURE (docs/deviations.md): a path() that names no box begins in the corner of the element's own, wherever that stands. By 2.1 its 0, 0 is the corner of what the element is in, but for
             // `offset-position: auto`; Chrome 160, Firefox 162 and Safari 27.3 have it here (WPT css/motion/offset-path-string-*, offset-distance-*).
-            .shape => |shape| _ = try clip_shapes.outlineFrom(allocator, shape, if (shape.data == .path and own.box == .border_box) .{ .width = size.width, .height = size.height } else about, start, &path),
+            .shape => |shape| _ = try clip_shapes.outlineFrom(allocator, shape, if (shape.data == .path and own.box == .border_box) .{ .x = 0, .y = 0, .width = size.width, .height = size.height } else about, start, &path),
             .url => |url| try elementsPath(allocator, node, url, size, &path),
             .ray => {},
         }

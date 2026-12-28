@@ -144,6 +144,21 @@ test "what overflows a box that clips is under its clip, and what the box does n
     try testing.expectEqualStrings("", try p.around(free, &buffer));
 }
 
+test "what an inline box has behind a block in it is over what is in the block" {
+    var p: Painted = try .init();
+    defer p.deinit();
+    const tree = &p.tree;
+    _, const body = try test_tree.page(tree);
+    const span = try tree.element(body, "span", test_tree.inlineBox());
+    _ = try tree.text(span, "A");
+    const block = try tree.element(span, "div", test_tree.block());
+    const inner = try tree.element(block, "span", test_tree.inlineBox());
+    _ = try tree.text(inner, "B");
+    const later = try tree.element(span, "span", test_tree.inlineBox());
+    _ = try tree.text(later, "C");
+    try p.expectOrder(&.{ block, span, inner, span, later });
+}
+
 test "a box among vertical lines clips what is in it where it is" {
     // (From the right side of a box of 200 on 100 whose lines go down; `edges` had its left side twice.)
     for ([_]LayoutStyle.WritingMode{ .vertical_rl, .vertical_lr, .sideways_lr }, [_][]const u8{ "150 0 50 40", "0 0 50 40", "0 60 50 40" }) |mode, wanted| {
