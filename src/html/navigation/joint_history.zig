@@ -192,6 +192,10 @@ pub const Entry = struct {
     /// document's markup, which a traversal loads again rather than the
     /// srcdoc attribute's current value. Owned.
     resource: ?[]u8 = null,
+    /// It had such markup, and the history was told without it: a tab's next
+    /// page, where one ended, has that of the pages that were nearest
+    /// (devtools/held_tab.zig). The attribute's current value stands in for it.
+    markup_left_out: bool = false,
     /// The document state's about base URL (HTML "document state"): the
     /// initiator's document base URL snapshotted when the navigation to
     /// about:srcdoc or about:blank started, restored on back/forward traversal
@@ -617,6 +621,7 @@ pub const Described = struct {
     api_id: [36]u8,
     origin: []const u8,
     resource: ?[]const u8,
+    markup_left_out: bool,
     about_base_url: ?[]const u8,
     initiator_origin: ?[]const u8,
     request_referrer: ?[]const u8,
@@ -688,6 +693,7 @@ pub const Described = struct {
             .api_id = entry.api_id,
             .origin = entry.origin,
             .resource = entry.resource,
+            .markup_left_out = entry.markup_left_out,
             .about_base_url = entry.about_base_url,
             .initiator_origin = entry.initiator_origin,
             .request_referrer = entry.request_referrer,

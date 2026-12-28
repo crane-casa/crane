@@ -383,6 +383,9 @@ fn expectHeldBut(teller: *Teller, held: *Held, history: *JointHistory, kept: ?[]
             entry.state = .null;
             entry.api_state = .undefined;
             entry.persisted_user_state = null;
+            if (entry.resource == null) continue;
+            entry.resource = null;
+            entry.markup_left_out = true;
         };
         now.entries = entries;
     }
@@ -492,10 +495,56 @@ test "what pages keep in their entries is told of those nearest to the one shown
     // One that there is no room for keeps nobody else out.
     try history.commitSameDocument(1, "http://a.test/", try stateOf(5000), .push, null);
     _ = try expectHeldBut(&teller, &held, &history, &.{ 4, 9 });
+    // The markup of a frame's srcdoc document is the same: the frame has it as its attribute.
+    try history.commitDocument(2, "about:srcdoc", null, "http://a.test", .push);
+    const markup: [600]u8 = @splat('m');
+    try history.setCurrentResource(2, &markup);
+    _ = try expectHeldBut(&teller, &held, &history, &.{11});
+    for (0..2) |_| try history.commitDocument(1, "http://a.test/next", null, "http://a.test", .push);
+    _ = try expectHeldBut(&teller, &held, &history, &.{11});
+    try history.commitSameDocument(1, "http://a.test/next", try stateOf(300), .push, null);
+    _ = try expectHeldBut(&teller, &held, &history, &.{ 9, 14 });
     // With room for all of them all are told.
     teller.most_kept = 20_000;
     try history.commitSameDocument(1, "http://a.test/", try stateOf(1), .push, null);
     _ = try expectHeld(&teller, &held, &history);
+}
+
+test "a mail client that has shown ninety messages of 3 MB, each in a frame of a page of its own, is none that the browser ends" {
+    var history: JointHistory = .init(testing.allocator);
+    defer history.deinit();
+    const message = try testing.allocator.alloc(u8, 3 * 1024 * 1024);
+    defer testing.allocator.free(message);
+    @memset(message, 'm');
+    for (0..90) |i| {
+        if (i == 0) try history.addInitialEntry(1, "http://a.test/", null, "http://a.test") else try history.commitDocument(1, "http://a.test/message", null, "http://a.test", .push);
+        const frame: u64 = 2 + i;
+        try history.addChildInitialEntry(frame, 1, "about:srcdoc", null, "http://a.test", .{ .place = .{ .frame = 0 } });
+        try history.setCurrentResource(frame, message);
+        _ = history.leaveWithDocument(&.{frame});
+    }
+    var held: Held = .{};
+    defer held.deinit(testing.allocator);
+    {
+        var teller: Teller = .{};
+        defer teller.deinit(testing.allocator);
+        var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena_state.deinit();
+        const change = (try teller.changeOf(testing.allocator, arena_state.allocator(), &history)).?;
+        try held.take(testing.allocator, &change);
+    }
+    // The last 21 have theirs: 63 MB.
+    var saved = held.history(testing.allocator).?;
+    defer saved.deinit(testing.allocator);
+    var kept: usize = 0;
+    var left_out: usize = 0;
+    for (saved.entries) |*entry| if (entry.navigable != 1) {
+        kept += @intFromBool(entry.resource != null);
+        left_out += @intFromBool(entry.markup_left_out);
+        try testing.expectEqual(entry.step >= 69, entry.resource != null);
+    };
+    try testing.expectEqual(21, kept);
+    try testing.expectEqual(69, left_out);
 }
 
 test "what is no change of a history that is held is refused, and what was held stays" {
