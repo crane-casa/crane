@@ -1180,6 +1180,36 @@ test "a server that cannot start leaves no page's process behind" {
     try testing.expect(std.meta.isError(devtools.Server.start(testing.allocator, .{ .port = fixture.server.port, .page_processes = .{}, .default_profile = fixture.profile })));
 }
 
+test "a page that hangs in its first script is the entry that its tab is at, for the browser that is asked meanwhile, and the one that is loaded again" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const fixture = try Fixture.start(testing.allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    const tab = try Tab.open(client, testing.allocator);
+    defer tab.deinit();
+    try tab.navigate(client, "data:text/html,<title>before</title>");
+    try tab.expect(client, loaded ++ "document.title)", "before");
+    (try send(client, "Runtime.enable", "{}", tab.session)).deinit();
+    var buffer: [320]u8 = undefined;
+    try client.sendText(try tab.commandText(&buffer, 9001, "Page.navigate", "{\"url\":\"data:text/html,<title>hangs</title><script>console.log('hangs'); while (performance.navigation.type !== 1);</script>\"}"));
+    (try client.waitEventOn("Runtime.consoleAPICalled", tab.session)).deinit();
+    for ([_][]const u8{ "as it hangs", "as its process has gone", "loaded again" }) |when| {
+        errdefer std.debug.print("\n{s}\n", .{when});
+        const listed = try send(client, "Page.getNavigationHistory", "{}", tab.session);
+        defer listed.deinit();
+        const entries = cdp.at(listed.value, "result.entries").?.array.items;
+        try testing.expectEqual(@as(i64, @intCast(entries.len - 1)), cdp.at(listed.value, "result.currentIndex").?.integer);
+        try testing.expect(std.mem.indexOf(u8, cdp.stringAt(entries[entries.len - 1], "url").?, "hangs") != null);
+        if (std.mem.eql(u8, when, "as it hangs")) {
+            platform.killPageProcess(try processOf(fixture.server, tab.target));
+            (try client.waitEventOn("Inspector.targetCrashed", tab.session)).deinit();
+        } else if (std.mem.eql(u8, when, "as its process has gone")) {
+            (try send(client, "Page.reload", "{}", tab.session)).deinit();
+            try tab.expect(client, loaded ++ "document.title)", "hangs");
+        }
+    }
+}
+
 test "a page's process is killed: its client hears it, and the other page, its client and the browser go on" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const fixture = try Fixture.start(testing.allocator);
