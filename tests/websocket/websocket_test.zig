@@ -491,6 +491,55 @@ test "the peer starting the closing handshake moves OPEN to CLOSING and queues t
     try testing.expectEqual(@as(u64, 4), conn.bufferedAmount());
 }
 
+test "a closing handshake that goes nowhere ends, not cleanly, and is no failure" {
+    const s = std.time.ns_per_s;
+    var conn = try websocket.WebSocketConnection.init(testing.allocator, "ws://example.com/echo");
+    defer conn.deinit();
+    conn.state = .OPEN;
+    try conn.send(.text, "some of it");
+    // Nobody waits before the closing handshake.
+    conn.endLongClosing(1000 * s);
+    conn.endLongClosing(2000 * s);
+    try testing.expect(!conn.closed);
+
+    try conn.close(3000, "bye");
+    conn.endLongClosing(3000 * s);
+    conn.endLongClosing(3019 * s);
+    try testing.expect(!conn.closed);
+    // The socket takes a part of what was sent before: the wait begins again.
+    try testing.expectEqual(null, conn.outgoing.advance(testing.allocator, 4));
+    conn.endLongClosing(3021 * s);
+    conn.endLongClosing(3040 * s);
+    try testing.expect(!conn.closed);
+    // The rest, and then the Close frame.
+    try testing.expectEqual(.text, conn.outgoing.advance(testing.allocator, 6));
+    conn.endLongClosing(3041 * s);
+    try testing.expectEqual(.close, conn.outgoing.advance(testing.allocator, 5));
+    conn.close_sent = true;
+    conn.endLongClosing(3060 * s);
+    conn.endLongClosing(3079 * s);
+    try testing.expect(!conn.closed);
+    conn.endLongClosing(3080 * s);
+    try testing.expect(conn.closed);
+    try testing.expect(!conn.failed);
+    try testing.expect(!conn.wasClean());
+    try testing.expectEqual(1006, conn.close_code);
+}
+
+test "a server that closes, and takes none of our answer, is not waited for: its code stands" {
+    var conn = try websocket.WebSocketConnection.init(testing.allocator, "ws://example.com/echo");
+    defer conn.deinit();
+    conn.state = .OPEN;
+    conn.handleCloseFrame(&.{ 0x0B, 0xB8, 'b', 'y', 'e' });
+    conn.endLongClosing(0);
+    conn.endLongClosing(20 * std.time.ns_per_s);
+    try testing.expect(conn.closed);
+    try testing.expect(!conn.failed);
+    try testing.expect(!conn.wasClean());
+    try testing.expectEqual(3000, conn.close_code);
+    try testing.expectEqualStrings("bye", conn.close_reason.?);
+}
+
 test "a transport lost before the peer's Close fails the connection" {
     // RFC 6455 § 7.2.1: "If at any point the underlying transport layer
     // connection is unexpectedly lost, the client MUST _Fail the WebSocket
