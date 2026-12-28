@@ -44,12 +44,14 @@ pub const LoopbackListener = struct {
         /// SO_REUSEADDR and SO_REUSEPORT, as `std.Io.net.IpAddress.listen`
         /// sets them.
         reuse_address: bool = true,
+        /// Another address of this machine's own (`::1`), and a port that the
+        /// test chooses: 0 is one that the kernel picks.
+        address: std.Io.net.IpAddress = .{ .ip4 = std.Io.net.Ip4Address.loopback(0) },
     };
 
-    /// Listen on 127.0.0.1, on a port the kernel picks.
+    /// Listen on 127.0.0.1, on a port the kernel picks, or where `options` say.
     pub fn open(options: Options) !LoopbackListener {
-        const address: std.Io.net.IpAddress = .{ .ip4 = std.Io.net.Ip4Address.loopback(0) };
-        return .{ .server = try address.listen(std.testing.io, .{ .reuse_address = options.reuse_address }) };
+        return .{ .server = try options.address.listen(std.testing.io, .{ .reuse_address = options.reuse_address }) };
     }
 
     pub fn port(self: *const LoopbackListener) u16 {
@@ -82,7 +84,7 @@ pub const LoopbackListener = struct {
     /// Then join every thread that calls `accept`, and `close`.
     pub fn stop(self: *LoopbackListener) void {
         self.stopping.store(true, .release);
-        const address: std.Io.net.IpAddress = .{ .ip4 = std.Io.net.Ip4Address.loopback(self.port()) };
+        const address = self.server.socket.address;
         // The listener is open (`close` comes after this), so the connection
         // is taken while its backlog has room. A host out of ephemeral ports
         // (EADDRNOTAVAIL) frees them as their TIME_WAITs end - 30 s on macOS

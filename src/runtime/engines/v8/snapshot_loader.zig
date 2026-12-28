@@ -124,10 +124,10 @@ const snapshot_only_flags = "--hash-seed=0 --predictable";
 /// that ruling had the cache back on for the day when it would. Pinned by
 /// tests/v8/page_realm_operations_test.zig, "what two scripts make of one text".
 /// Two scripts of one text meet in the cache only where import() would go the same
-/// way from both: their host-defined options are the address of their record, and
-/// scripts share a record when they are of one document and agree on the base URL
-/// and on every fetch option that import() reads (html/script_execution.zig,
-/// classicScriptRecord). `-Dv8-extra-flags=--no-compilation-cache` measures V8
+/// way from both: their host-defined options are the base URL and every fetch option
+/// that import() reads (engine.ScriptHostDefined; html/module_script.zig,
+/// ReferencingScript), so scripts of two documents that agree on them meet there too
+/// (GitHub #1973). `-Dv8-extra-flags=--no-compilation-cache` measures V8
 /// without it.
 ///
 /// `--no-handle-weak-ref-weakly-in-minor-gc`: a FinalizationRegistry callback
@@ -907,7 +907,7 @@ fn initFromSnapshotData(stamped_data: []const u8, log_performance: bool) !?Snaps
     // This gives us:
     // - Fast isolate startup (~2ms vs ~40ms) from snapshot's pre-compiled builtins
     // - Context from the snapshot (currently V8 builtins, will contain WebIDL interfaces later)
-    const context = ffi.v8_Context_NewFromSnapshot(isolate, null) orelse {
+    const context = ffi.v8_Context_NewFromSnapshot(isolate, 0, null) orelse {
         if (log_performance) {
             std.log.warn("Failed to create context from snapshot (Context::FromSnapshot failed)", .{});
             std.log.warn("  This usually means no indexed context was added during snapshot creation", .{});

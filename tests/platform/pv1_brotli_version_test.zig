@@ -1,14 +1,13 @@
-//! The linked Brotli decoder must carry the CVE-2026-111497 fix, and must
-//! treat damaged compressed input as data, never as a crash.
+//! Damaged compressed input is data to the Brotli decoder, never a crash.
 //!
-//! CVE-2026-111497 (GHSA-9v8h-qqgm-4m35) is an out-of-bounds write in the
-//! Brotli decoder, present in 1.0.3 through 1.2.0 and fixed in 1.2.1. A page
-//! reaches this decoder along every path that accepts an outside compressed
+//! A page reaches it along every path that accepts an outside compressed
 //! stream: a `Content-Encoding: br` response body, a WOFF2 font, the
 //! brotli-compressed certificate chain a TLS server may send, and
-//! `DecompressionStream("brotli")`. None of those is privileged, so the
-//! library Crane links must be at or past the fix, and the adapter must keep
-//! turning malformed streams into a clean rejection.
+//! `DecompressionStream("brotli")`. None of those is privileged. The decoder is
+//! Crane's own (kit/brotli/decode.zig); Google's, which kit/brotli's test
+//! compares it with, had an out-of-bounds write until 1.2.1 (CVE-2026-111497,
+//! GHSA-9v8h-qqgm-4m35): the library that Crane has its encoder from must be at
+//! or past the fix.
 const std = @import("std");
 const platform = @import("platform");
 const testing = std.testing;
@@ -16,22 +15,20 @@ const testing = std.testing;
 /// A valid Brotli stream whose contents are "foo" (RFC 7932 literal block).
 const foo = [_]u8{ 0x21, 0x08, 0x00, 0x04, 0x66, 0x6f, 0x6f, 0x03 };
 
-/// `BrotliDecoderVersion()` from the linked Brotli C library (c/dec/decode.c).
-/// Read the version the code that actually runs reports, not a string in a
-/// doc or in the pin file. The platform's brotli kit links this symbol
-/// wherever this suite compiles, because its codec calls are gated on
-/// `platform.capabilities.brotli` and so is the reference below.
-extern fn BrotliDecoderVersion() callconv(.c) u32;
+/// `BrotliEncoderVersion()` from the linked Brotli C library (c/enc/encode.c):
+/// the version that its code reports, not a string in a doc or in the pin
+/// file.
+extern fn BrotliEncoderVersion() callconv(.c) u32;
 
-test "the linked Brotli decoder is at or past 1.2.1 (CVE-2026-111497 fixed)" {
+test "the linked Brotli library is at or past 1.2.1 (CVE-2026-111497 fixed)" {
     if (comptime platform.capabilities.brotli == .unsupported) return;
     // Brotli encodes its version as (MAJOR << 24) | (MINOR << 12) | PATCH,
     // so 1.2.0 is 0x1002000 and the fixed 1.2.1 is 0x1002001.
     const fixed: u32 = (1 << 24) | (2 << 12) | 1;
-    const linked = BrotliDecoderVersion();
+    const linked = BrotliEncoderVersion();
     testing.expect(linked >= fixed) catch |err| {
         std.debug.print(
-            "linked Brotli decoder is 0x{x}, needs >= 0x{x} (1.2.1) for CVE-2026-111497\n",
+            "linked Brotli library is 0x{x}, needs >= 0x{x} (1.2.1) for CVE-2026-111497\n",
             .{ linked, fixed },
         );
         return err;

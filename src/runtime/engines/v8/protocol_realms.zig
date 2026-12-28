@@ -25,7 +25,6 @@ const page_realm = @import("page_realm.zig");
 const protocol_agents = @import("protocol_agents.zig");
 const support = @import("protocol_support.zig");
 const conversions = @import("conversions.zig");
-const namespaces = @import("namespaces");
 
 const Context = engine.Context;
 const JSValue = engine.JSValue;
@@ -368,12 +367,15 @@ pub fn createWindowRealm(options: *const engine.WindowRealmOptions) Error!Contex
     // The context: restored from the snapshot, whose global already has the
     // WebIDL interfaces (~2 ms), or made afresh with them defined below
     // (~40 ms) - always on an engine without snapshots.
+    var restored = false;
     const context: *ffi.Context = blk: {
         if (options.from_snapshot and @import("protocol.zig").capabilities.restores_snapshots != .unsupported) {
+            const index = @backingInt(WindowContext.of(options.secure_context));
             const made = if (reused_proxy) |proxy|
-                ffi.v8_Context_NewFromSnapshotWithGlobal(isolate, proxy, microtask_queue)
+                ffi.v8_Context_NewFromSnapshotWithGlobal(isolate, index, proxy, microtask_queue)
             else
-                ffi.v8_Context_NewFromSnapshot(isolate, microtask_queue);
+                ffi.v8_Context_NewFromSnapshot(isolate, index, microtask_queue);
+            restored = made != null;
             if (made) |c| break :blk c;
             log.debug("the snapshot's context could not be made; building the realm afresh", .{});
         }
@@ -475,10 +477,11 @@ pub fn createWindowRealm(options: *const engine.WindowRealmOptions) Error!Contex
     // the template's.
     // The constructs only some Window realms expose: the [SecureContext]
     // ones, in a realm that is a secure context (recorded above) - decided
-    // here, as the realm is made; never installed and then hidden.
-    interface_bindings.installConditionalConstructs(.Window, context);
-    // The namespaces (console, WebAssembly, CSS...) are not in the snapshot.
-    interface_bindings.registerNamespacesGeneric(namespaces, isolate, context);
+    // here, as the realm is made; never installed and then hidden. A context
+    // from the snapshot is the one of such a realm, or of one that is not.
+    if (!restored) interface_bindings.installConditionalConstructs(.Window, context);
+    // The Console Standard's console over V8's own, and the testing APIs.
+    interface_bindings.installNamespaces(isolate, context);
     // Step 5: no SharedArrayBuffer global where the agent cluster is not
     // cross-origin isolated - decided as the realm is made, before any of
     // its script runs.
@@ -666,11 +669,27 @@ pub fn windowTemplate(isolate: *ffi.Isolate) *ffi.FunctionTemplate {
         context_manager.windowIndexedPropertyDefiner,
         null,
     );
-    // Every Window realm's exposed constructs, once per isolate, as the
-    // snapshot generator puts them on the snapshot's Window template.
+    // Every Window realm's exposed constructs and members, once per isolate, as
+    // the snapshot generator puts them on the snapshot's Window template, and in
+    // its order. It shows in `Object.getOwnPropertyNames(window)` alone: no
+    // standard says one, and no two browsers have the same (GitHub #1979).
     interface_bindings.installExposedConstructs(.Window, instance_template);
+    interface_bindings.Window.installOwnMembersOnTemplate(.Window, instance_template);
     return template;
 }
+
+/// The Window contexts of the snapshot, by their index (snapshot_maker.zig):
+/// what a page's global has depends on whether the page is a secure context
+/// (HTML 8.1.3.5; WebIDL 3.3.13), so there is one for each answer. Nothing else
+/// that decides it is known before the page is.
+pub const WindowContext = enum(usize) {
+    insecure = 0,
+    secure = 1,
+
+    pub fn of(secure_context: bool) WindowContext {
+        return if (secure_context) .secure else .insecure;
+    }
+};
 
 /// What the access checks ask for `realm`'s WindowProxy and Locations: the
 /// host's IsPlatformObjectSameOrigin and its host. Null for a realm made
@@ -834,13 +853,14 @@ pub fn bindWindowToGlobal(
     // WebIDL 3.7.6/3.7.7, [Global]: Window's regular attributes and
     // operations - its mixins' included - are own properties of the global
     // object, and Window.prototype has none (members_on_global_object in
-    // interface.zig). EventTarget's are NOT the global's: Window only
+    // interface.zig): the global has them from its template (windowTemplate).
+    // Until GitHub #1868 each was defined here, by a call each and with a
+    // function of the realm's for it, asked for or not: 320 functions for a page
+    // that calls three. EventTarget's are NOT the global's: Window only
     // inherits them, from EventTarget.prototype up the chain (global ->
     // Window.prototype -> WindowProperties -> EventTarget.prototype), so
     // `self.addEventListener === EventTarget.prototype.addEventListener`.
-    interface_bindings.Window.registerPropertiesAsOwnOnObject(context, global);
-    interface_bindings.Window.registerMethodsAsOwnOnObject(context, global);
-    // Its [SecureContext] ones, in a realm that is not a secure context
+    // Its [SecureContext] ones go again in a realm that is not a secure context
     // (WebIDL 3.3.13): cookieStore, caches, showOpenFilePicker...
     interface_bindings.Window.hideSecureContextMembers(isolate, context, global);
     // What a page has while its tab emulates a phone or touch.
@@ -1668,6 +1688,12 @@ fn endRealm(realm: Context, how: engine.WindowRealmEnd) void {
     // entered. Then release the handle - a detached realm's weak arm with it.
     if (detached == null and isLive(context)) notifyContextDisposed(isolate, context, state);
     ffi.v8_Context_Dispose(context);
+    // A page that its tab has left and nothing brings back any more - the
+    // back/forward cache let it go, or never had it - is what a navigation left
+    // behind: the agent's next engine-task step collects it if it left much
+    // (navigation_collection.zig). A detached realm's was owed at its detach,
+    // and who closes a page or ends its Browser asks for the memory itself.
+    if (state) |s| if (s.top_level and s.detached == null and how == .global_detached) protocol_agents.oweNavigationCollection(isolate);
     // 5. The Window's storage goes back to its Browser's slab: its teardown
     // ran (step 1, which marks it), every engine object that named it was
     // severed (above) and its realm's sweep is over - now, or, when this

@@ -167,6 +167,8 @@ pub const Effect = struct {
 
     /// 5.3 "set the target element", or let it go (the effect's teardown).
     pub fn setTarget(self: *Effect, element: ?*runtime.Instance) void {
+        // The index has it at the target that it had (effect_stack.TargetIndex.give).
+        if (self.animation != null) if (registry.of(self.instance.ctx)) |own| own.targets.moved();
         self.target_hold.set(self.instance, element, target_slot);
     }
 
@@ -427,6 +429,8 @@ pub const Animation = struct {
         };
         // The old effect no longer has an associated animation.
         if (self.effectModel()) |effect| {
+            // (The index has it, and is not told of it by what is given to the new one.)
+            if (registry.of(self.instance.ctx)) |own| own.targets.moved();
             registry.targetMoves(effect);
             effect.animation = null;
         }
@@ -899,7 +903,7 @@ pub const Animation = struct {
     pub fn settle(self: *Animation) void {
         // Every change to an animation ends here: the effect values may
         // have moved (effect_stack.component).
-        if (self.effectModel()) |effect| registry.effectChanged(effect) else registry.valuesChanged(self.instance.ctx);
+        if (self.effectModel()) |effect| registry.effectChanged(effect) else registry.noEffectChanged(self.instance.ctx);
         self.attend();
     }
 

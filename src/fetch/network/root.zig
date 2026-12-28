@@ -73,6 +73,8 @@ pub const ConnectionTimingInfo = backend.ConnectionTimingInfo;
 pub const LibcurlBackend = curl_backend.LibcurlBackend;
 pub const globalInit = curl_backend.globalInit;
 pub const globalCleanup = curl_backend.globalCleanup;
+/// The platform's trust store read before a handshake needs it.
+pub const trust_ahead = @import("trust_ahead.zig");
 pub const Transfer = curl_backend.Transfer;
 
 // Re-export the event loop's network scheduler

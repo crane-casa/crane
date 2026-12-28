@@ -54,6 +54,12 @@ pub const Counts = struct {
     /// told of it.
     font_walks: u64 = 0,
     font_tells: u64 = 0,
+    /// Cascades of an element for the computed values of one keyframe (animations/effect_stack.zig).
+    keyframe_cascades: u64 = 0,
+    /// Effects that were put in the index of who animates what, for the first time or again (animations/effect_stack.zig `current`).
+    effects_indexed: u64 = 0,
+    /// AnimationEvents and TransitionEvents that were made (animations/registry.zig).
+    style_events_made: u64 = 0,
     /// Elements whose attributes were looked through for the language that an element has (selector_matching.zig).
     languages_read: u64 = 0,
 };

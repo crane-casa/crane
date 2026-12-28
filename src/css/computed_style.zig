@@ -196,9 +196,10 @@ pub const Group = struct {
     /// In one word with `refs`, so that the header stays three of them.
     about: packed struct(u32) {
         len: u8,
-        /// A number that no other group had, for what remembers one longer than it
-        /// holds it, as its address is given out again (dom/style/
-        /// matched_properties_cache.zig `traceOf`). 0 until it was asked for.
+        /// A number for what remembers a group longer than it holds it, as its
+        /// address is given out again: of what the group was made of, or one that no
+        /// other had (dom/style/matched_properties_cache.zig `numberOwn`, `traceOf`).
+        /// 0 until it has one.
         number: u24 = 0,
     },
     allocator: Allocator,

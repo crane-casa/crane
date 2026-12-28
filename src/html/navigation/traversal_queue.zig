@@ -211,6 +211,15 @@ pub const TraversalQueue = struct {
     /// Takes `item`; out of memory, it is destroyed unrun and false is
     /// returned, as a task that could not be queued.
     pub fn append(self: *TraversalQueue, item: *Item) bool {
+        return self.insert(self.items.items.len, item);
+    }
+
+    /// `append` for steps that go on with what has had its turn already: they are the next to run, ahead of all that was asked for since.
+    pub fn appendNext(self: *TraversalQueue, item: *Item) bool {
+        return self.insert(0, item);
+    }
+
+    fn insert(self: *TraversalQueue, at: usize, item: *Item) bool {
         item.token = self.next_token;
         self.next_token += 1;
         item.orphaned = false;
@@ -220,7 +229,7 @@ pub const TraversalQueue = struct {
         item.uses_waits = false;
         item.proceed_pending = false;
         item.started = false;
-        self.items.append(self.allocator, item) catch {
+        self.items.insert(self.allocator, at, item) catch {
             item.destroy(item);
             return false;
         };

@@ -236,6 +236,14 @@ pub const ComplexSelector = struct {
     /// For relative selectors, the initial combinator
     initial_combinator: ?Combinator = null,
 
+    /// Of a relative selector: a number by its text, which is the same in
+    /// each rule that has the argument in a :has(). What a change in a page
+    /// may reach by a :has() is kept for each argument apart
+    /// (dom.style.invalidation `Argument`), and a page's rules ask for the
+    /// same few again and again (GitHub #1929). Two texts of one number are
+    /// one argument there. In the struct's padding as well.
+    argument: u16 = 0,
+
     /// Precomputed backtracking analysis for optimized failure recovery.
     backtracking: BacktrackingInfo = BacktrackingInfo{},
 
@@ -1388,6 +1396,7 @@ pub const Parser = struct {
         // is invalid."
         if (stream.atEnd()) return error.InvalidSelector;
 
+        var end: usize = undefined;
         while (true) {
             var compound = try self.parseCompound(&stream, ctx);
             const has_pseudo_element = compound.hasPseudoElement();
@@ -1396,7 +1405,7 @@ pub const Parser = struct {
                 return err;
             };
 
-            const left_end = stream.tokens[stream.pos - 1].end;
+            end = stream.tokens[stream.pos - 1].end;
             const had_whitespace = stream.skipWhitespace();
             if (stream.atEnd()) break;
             // 3.6.5: a combinator after a pseudo-element is invalid (none of
@@ -1415,7 +1424,7 @@ pub const Parser = struct {
             if (stream.atEnd()) return error.InvalidSelector;
             // CSSOM 5.2 step 3: a single space, the combinator and another
             // space - one space for the descendant combinator.
-            try self.serializeAs(left_end, stream.peek().start, combinatorText(combinator));
+            try self.serializeAs(end, stream.peek().start, combinatorText(combinator));
             try ltr_combinators.append(self.scratch, combinator);
         }
 
@@ -1436,6 +1445,7 @@ pub const Parser = struct {
             .combinators = pairs,
             .is_relative = relative,
             .initial_combinator = initial_combinator,
+            .argument = if (relative and nesting == null) @truncate(std.hash.Wyhash.hash(0, self.tokenizer.input[first_token.start..end])) else 0,
         };
         errdefer result.deinit(self.allocator);
         if (nesting) |context_kind| {
