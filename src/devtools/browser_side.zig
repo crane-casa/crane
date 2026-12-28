@@ -106,8 +106,8 @@ pub const TargetEvent = union(enum) {
     /// Target.targetCrashed). Nothing more of this Browser follows: the
     /// record stopped listening (`endWithCrashedBrowser`). It carries what
     /// the browser keeps of a crashed renderer (`CrashKeep`; GH #420), OWNED
-    /// by the event until the devtools thread takes it; null when there was
-    /// no memory for it.
+    /// by the event: the devtools thread takes out of it what it wants. Null
+    /// when there was no memory for it.
     crashed: ?*CrashKeep,
 
     /// What it carries goes with it: the devtools thread has heard it, or hears nothing any more.
@@ -121,7 +121,8 @@ pub const TargetEvent = union(enum) {
             .log => |l| allocator.free(l.text),
             .download => |change| change.destroy(),
             .process_gone => |remote| remote.release(),
-            .crashed, .tab_created, .tab_destroyed, .tab_made, .run_if_waiting, .dialog_opening, .dialog_closed => {},
+            .crashed => |keep| if (keep) |k| k.destroy(),
+            .tab_created, .tab_destroyed, .tab_made, .run_if_waiting, .dialog_opening, .dialog_closed => {},
         }
     }
 };
