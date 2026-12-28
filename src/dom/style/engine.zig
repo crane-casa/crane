@@ -13138,7 +13138,7 @@ pub fn hasFontRules(document: *runtime.Instance) bool {
     const Found = struct {
         any: bool = false,
 
-        pub fn visit(self: *@This(), _: *@import("font_loading.zig").Rule, _: *runtime.Instance) !void {
+        pub fn visit(self: *@This(), _: *@import("rules.zig").Rule, _: *runtime.Instance) !void {
             self.any = true;
         }
     };

@@ -42,19 +42,20 @@ pub const Paper = struct {
 /// (Chrome's text has 1 px where a template says nothing of it, which nobody can read: a client that has not heard of it takes the header for missing. Here it is 8 points, that of the default.)
 const skeleton =
     \\<!doctype html><style>
-    \\html,body{margin:0;width:100%;height:100%;overflow:hidden}
-    \\body{display:flex;flex-direction:column;font-size:8pt}
-    \\#header,#footer{display:flex;flex:none;box-sizing:border-box;width:100%}
-    \\#header{align-items:flex-start;padding-top:15pt}
-    \\#footer{align-items:flex-end;padding-bottom:15pt}
-    \\#content{flex:1 1 0;min-height:0}
-    \\.default{display:flex;box-sizing:border-box;width:100%;padding:0 24pt;font-family:sans-serif;white-space:nowrap}
-    \\.default>*{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis}
-    \\.default>.title{flex-grow:2;text-align:center}
-    \\.default>.url{flex-grow:4}
-    \\.default>.number{text-align:right}
-    \\</style><body><div id=header></div><div id=content></div><div id=footer></div>
+    \\html,body{{margin:0;width:100%;height:100%;overflow:hidden}}
+    \\body{{display:flex;flex-direction:column;font-size:8pt}}
+    \\#header,#footer{{display:flex;flex:none;box-sizing:border-box;width:100%}}
+    \\#header{{align-items:flex-start;padding-top:15pt}}
+    \\#footer{{align-items:flex-end;padding-bottom:15pt}}
+    \\#content{{flex:1 1 0;min-height:0}}
+    \\.default{{display:flex;box-sizing:border-box;width:100%;padding:0 24pt;font-family:sans-serif;white-space:nowrap}}
+    \\.default>*{{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis}}
+    \\.default>.title{{flex-grow:2;text-align:center}}
+    \\.default>.url{{flex-grow:4}}
+    \\.default>.number{{text-align:right}}
+    \\</style>
 ;
+const body = "<body><div id=header></div><div id=content></div><div id=footer></div>";
 const default_header = "<div class=default><span class=date></span><span class=title></span><span></span></div>";
 const default_footer = "<div class=default><span class=url></span><span class=number><span class=pageNumber></span>/<span class=totalPages></span></span></div>";
 /// A margin that has no room for the default has none: its line and what is outside of it.
@@ -136,11 +137,13 @@ const Making = struct {
     fn steps(self: *Making) !void {
         const page = self.page;
         const allocator = page.ctx.allocator;
-        const document = try dom_parser.parseHTML(allocator, page.ctx, skeleton, .{ .origin = try dom.document_origin.shareable(page) });
+        const paper = &self.margins.paper;
+        const markup = try std.fmt.allocPrint(allocator, skeleton ++ "<style>#header{{height:{d}px}}#footer{{height:{d}px}}</style>" ++ body, .{ @max(0, paper.top), @max(0, paper.bottom) });
+        defer allocator.free(markup);
+        const document = try dom_parser.parseHTML(allocator, page.ctx, markup, .{ .origin = try dom.document_origin.shareable(page) });
         const root = dom.instance_bridge.getNodeBase(document) orelse return error.OutOfMemory;
         self.margins.document.set(document);
         dom.refcount.takeOverCreatorReference(root);
-        const paper = &self.margins.paper;
         try dom.style.setPaper(document, .{ .width = paper.size[0], .height = paper.size[1] });
 
         var at = dom.descendant_elements.elementAfter(root, root);
@@ -150,12 +153,9 @@ const Making = struct {
             const is_header = std.mem.eql(u8, id, "header");
             if (!is_header and !std.mem.eql(u8, id, "footer")) continue;
             const high = if (is_header) paper.top else paper.bottom;
-            var buffer: [64]u8 = undefined;
-            const style = std.fmt.bufPrint(&buffer, "height:{d}px", .{@max(0, high)}) catch return error.OutOfMemory;
-            try setAttribute(element, "style", style);
             const own = (if (is_header) self.templates.header else self.templates.footer) orelse "";
-            const markup = if (own.len != 0) own else if (high < least_margin) continue else if (is_header) default_header else default_footer;
-            const fragment = try html_insertion.legacyParse(element, markup, null);
+            const template = if (own.len != 0) own else if (high < least_margin) continue else if (is_header) default_header else default_footer;
+            const fragment = try html_insertion.legacyParse(element, template, null);
             const generation = runtime.SlabAllocator.generationOf(fragment);
             defer dom.node_creation.destroyUnlessInserted(fragment, generation);
             try dom.mutation.replaceAll(dom.instance_bridge.getNodeBase(fragment), node);
@@ -208,16 +208,7 @@ const Making = struct {
 
 fn fill(node: *NodeBase, text: []const u8) Allocator.Error!void {
     const element = node.registeredInstance() orelse return;
-    var own = try runtime.DOMString.initFromSlice(element.ctx.allocator, text);
-    defer own.deinit(element.ctx.allocator);
-    interfaces.Node.set_textContent(element, own) catch return error.OutOfMemory;
-}
-
-fn setAttribute(element: *Instance, name: []const u8, value: []const u8) !void {
-    const allocator = element.ctx.allocator;
-    var own = try runtime.DOMString.initFromSlice(allocator, value);
-    defer own.deinit(allocator);
-    try interfaces.Element.call_setAttribute(element, runtime.DOMString.initInterned(name), own);
+    interfaces.Node.set_textContent(element, runtime.DOMString.initInterned(text)) catch return error.OutOfMemory;
 }
 
 /// The address of `page` as Chrome prints it: without a user's name and password. OWNED.
