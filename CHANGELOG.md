@@ -281,13 +281,16 @@ It runs on V8 16.0.141.32.
   (#1288).
 - `THIRD_PARTY_NOTICES.md` names two components that 0.1.0's notices missed: LLVM
   libc's math functions and the port of CPython's list sort (#493).
-- And 571 more: [the closed issues of
+- And 585 more: [the closed issues of
   0.2](https://github.com/crane-casa/crane/issues?q=is%3Aissue+milestone%3A0.2+is%3Aclosed).
 
 ### Results at release
 
-- The Web Platform Tests are run whole at the release commit. The results, file by
-  file, are on [the results site](https://crane-casa.github.io/crane/).
+- Measured at the release commit: Web Platform Tests generation 264, 2,010,476 of
+  2,026,110 WPT subtests passing (99.23%) across 20,638 files. 269 files
+  block: they time out, end with an error or pass none of their subtests. None
+  crashes. 0.1 had no file that blocks; the list has 5,480 files more now, most of
+  them about layout ([results](https://crane-casa.github.io/crane/)).
 
 ### Known limitations
 

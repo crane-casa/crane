@@ -88,16 +88,16 @@ Every switch, the Markdown rules and the link records: [`docs/cli.md`](docs/cli.
 
 ## Results
 
-Measured continuously and published at [crane-casa.github.io/crane](https://crane-casa.github.io/crane/). Crane 0.2.0 was released on these, measured at the release commit ({{GEN_DATE}}):
+Measured continuously and published at [crane-casa.github.io/crane](https://crane-casa.github.io/crane/). Crane 0.2.0 was released on these, measured at the release commit (2026-12-28):
 
 | | |
 |---|---|
-| **[Web Platform Tests](https://crane-casa.github.io/crane/)** | **{{GEN_PASSED}} of {{GEN_ALL}} WPT subtests pass ({{GEN_RATE}})** across {{GEN_FILES}} WPT files ({{GEN_RATE_NO_ENCODING}} outside `encoding/`; {{GEN_RATE_MEAN}} mean per file). **{{GEN_BLOCKING}} files block the gate**; none crashes. |
+| **[Web Platform Tests](https://crane-casa.github.io/crane/)** | **2,010,476 of 2,026,110 WPT subtests pass (99.23%)** across 20,638 WPT files (98.2% outside `encoding/`; 95.6% mean per file). **269 files block the gate**; none crashes. |
 | **[Performance and memory](https://crane-casa.github.io/crane/performance/)** | Time, memory, instructions and cycles, test by test and round by round: Crane beside Chrome, Firefox, Ladybird and Lightpanda on Linux and beside Safari on a Mac, with where Crane is slower. |
-| **[MCP parity](https://crane-casa.github.io/crane/mcp/)** | Against `chrome-devtools-mcp` {{MCP_VERSION}}: {{MCP_EQUAL}} of {{MCP_CASES}} cases equal, {{MCP_EXPECTED}} differing only where expected; 64 of its 66 tools (WebMCP's two are planned for 0.5). |
+| **[MCP parity](https://crane-casa.github.io/crane/mcp/)** | Against `chrome-devtools-mcp` 1.13.0: 106 of 122 cases equal, 16 differing only where expected; 64 of its 66 tools (WebMCP's two are planned for 0.5). |
 | **[JavaScript frameworks](https://crane-casa.github.io/crane/frameworks/)** | Each framework's own test suite, run in Crane and in Chrome. Firefox and Safari have not been run. |
 
-**The gate:** a file in the worklist ([`tests/wpt_0_1_worklist.txt`](tests/wpt_0_1_worklist.txt), with its crashtests) blocks when it times out, errors, crashes, or passes none of its subtests, run by the production WPT runner (Crane exactly as `crane-release` builds it). 0.1 was released with none that blocks. 0.2's list has {{GEN_FILES_MORE}} files more, most of them about layout: {{GEN_BLOCKING}} block, none of them by a crash. {{GEN_EXEMPT}} files are exempt, each under one of six kinds - all three browsers intentionally differ from the spec, a test bug filed upstream, `needs-renderer`, `needs-decoder`, `follows-majority`, `single-shipper` - with its evidence in [`tools/wpt_gate_exemptions.txt`](tools/wpt_gate_exemptions.txt). Crane's own tests ({{GEN_OWN_FILES}} files) are in the gate too, reported apart and never counted as WPT subtests, with {{GEN_OWN_BLOCKING}} blocking.
+**The gate:** a file in the worklist ([`tests/wpt_0_1_worklist.txt`](tests/wpt_0_1_worklist.txt), with its crashtests) blocks when it times out, errors, crashes, or passes none of its subtests, run by the production WPT runner (Crane exactly as `crane-release` builds it). 0.1 was released with none that blocks. 0.2's list has 5,480 files more, most of them about layout: 269 block, none of them by a crash. 249 files are exempt, each under one of six kinds - all three browsers intentionally differ from the spec, a test bug filed upstream, `needs-renderer`, `needs-decoder`, `follows-majority`, `single-shipper` - with its evidence in [`tools/wpt_gate_exemptions.txt`](tools/wpt_gate_exemptions.txt). Crane's own tests (2,839 files) are in the gate too, reported apart and never counted as WPT subtests, with 0 blocking.
 
 ---
 
