@@ -63,6 +63,19 @@ pub const Libraries = struct {
     guards: *std.Build.Module,
 };
 
+/// The files that stand in no unit with others (kit_build.zig `inUnits`): each has a
+/// name of its own that another file of its library gives to something else.
+const crypto_alone = [_][]const u8{
+    "crypto/fipsmodule/bcm.cc", // A unit already: it includes the whole FIPS module.
+    "crypto/dsa/dsa.cc",
+    "crypto/dsa/dsa_asn1.cc",
+    "crypto/ecdsa/ecdsa_asn1.cc",
+    "crypto/evp/p_mlkem.cc",
+    "crypto/pkcs8/pkcs8_x509.cc",
+    "crypto/trust_token/voprf.cc",
+};
+const ssl_alone = [_][]const u8{ "ssl/handshake_server.cc", "ssl/ssl_session.cc", "ssl/tls13_server.cc" };
+
 /// The artifact names, which checkLinkedC and the library's installed
 /// archive use: libboringssl_crypto.a and the others, never a bare
 /// libcrypto.a or libssl.a beside a system's.
@@ -133,6 +146,10 @@ pub fn build(
     verifier.root_module.addCSourceFile(.{ .file = b.path(verifier_source), .flags = verifier_flags });
     verifier.root_module.linkLibrary(pki);
     verifier.root_module.linkLibrary(crypto);
+
+    kit_build.inUnits(crypto, &crypto_alone);
+    kit_build.inUnits(ssl, &ssl_alone);
+    kit_build.inUnits(pki, &.{});
 
     for ([_]*std.Build.Step.Compile{ crypto, ssl }) |lib| lib.installHeadersDirectory(upstream.path("include/openssl"), "openssl", .{});
     if (cxx == null) {

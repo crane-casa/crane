@@ -308,6 +308,7 @@ pub fn buildStaticLibcurl(
     // top-level module at the SDK left them failing on <stdio.h> and
     // <string.h> - 15 errors and 107 respectively, which read like broken
     // dependencies rather than an unresolved SDK.
+    kit_build.inUnits(libcurl, &.{});
     if (prepare) |p| p.graph(&libcurl.step);
 
     if (prepare) |p| p.graph(&mbedtls.step);
@@ -599,6 +600,7 @@ fn buildMbedtls(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     });
     lib.root_module.addIncludePath(upstream.path("include"));
     lib.root_module.addCSourceFiles(.{ .root = upstream.path("library"), .files = &mbedtls_sources });
+    kit_build.inUnits(lib, &mbedtls_alone);
     lib.root_module.addCMacro("MBEDTLS_THREADING_C", "");
     lib.root_module.addCMacro("MBEDTLS_THREADING_PTHREAD", "");
     // explicit_bzero is declared only with __BSD_VISIBLE there (the package's).
@@ -607,6 +609,24 @@ fn buildMbedtls(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     lib.installHeadersDirectory(upstream.path("include/psa"), "psa", .{});
     return lib;
 }
+
+/// The files of it that stand in no unit with others (kit_build.zig `inUnits`): each
+/// gives a static name or a macro another meaning than a file before it.
+const mbedtls_alone = [_][]const u8{
+    "camellia.c",
+    "chachapoly.c",
+    "ecp.c",
+    "lms.c",
+    "psa_crypto.c",
+    "sha1.c",
+    "sha256.c",
+    "sha512.c",
+    "ssl_tls12_server.c",
+    "ssl_tls13_generic.c",
+    "ssl_tls13_keys.c",
+    "ssl_tls13_server.c",
+    "x509_crt.c",
+};
 
 /// Upstream's library/*.c at the pinned tag.
 const mbedtls_sources = [_][]const u8{

@@ -492,6 +492,9 @@ pub const one_by_one = [_][]const u8{
     // libjpeg-turbo compiles one text three times, for samples of 8, 12 and 16
     // bits: each of its files gives the same macros and functions another meaning.
     "jpeg",
+    // The assembler of the x86-64 picture decoder, made once for the machine that
+    // builds: not tried yet.
+    "nasm",
 };
 
 /// Has the C and C++ files of `library` compiled in units. A unit is a file that
@@ -513,7 +516,8 @@ pub fn inUnits(library: *std.Build.Step.Compile, alone: []const []const u8) void
     var number: usize = 0;
     for (module.link_objects.items) |*object| {
         const files = switch (object.*) {
-            .c_source_files => |files| files,
+            // Not what this function has written.
+            .c_source_files => |files| if (files.root == .generated) continue else files,
             else => continue,
         };
         const parted = unitsOf(b.allocator, files.files, alone, unit_size) catch @panic("OOM");
