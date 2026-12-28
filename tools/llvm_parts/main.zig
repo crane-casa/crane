@@ -27,7 +27,7 @@
 //!
 //! Exit status: 1 when the program does not compile, with the compiler's own words.
 //!
-//!   llvm_parts --stay=<directory> --program=<file> --sum=<file> [--data=<name>]... [--shared=...] [--own=...] -- <zig> <build-exe|test> <argument>...
+//!   llvm_parts --stay=<directory> --program=<file> --sum=<file> [--data=<name>:<bytes>]... [--shared=...] [--own=...] -- <zig> <build-exe|test> <argument>...
 //!   llvm_parts keep --stay=<directory> --data=<name>=<file>
 //!
 //! The same for a target whose machine code the compiler makes itself: the one that stays links the

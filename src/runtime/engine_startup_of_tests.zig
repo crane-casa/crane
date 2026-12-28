@@ -10,13 +10,17 @@
 //! its own code was compiled only after the generator had run, and machine code
 //! was made again that no change had touched (GitHub #1936). So the link says
 //! it: the build makes an object with this name and the path, and nothing else.
+//!
+//! What a program does have in its code is how long the path is. So that is the
+//! same for every file: a shorter one has as many "/" more in front, which are
+//! one to every system that has them. To the browser it is a constant, as the
+//! path itself was, and nothing that ships has a word of this in it.
 
-const std = @import("std");
+/// How long the path is. The build says so when a file's is longer.
+pub const path_bytes = 512;
 
 /// The file that this build's generator wrote, by its absolute path: never one
 /// found from the working directory (GitHub #105).
-pub fn path() []const u8 {
-    return std.mem.span(crane_startup_data_of_tests);
-}
+pub const path: []const u8 = &crane_startup_data_of_tests;
 
-extern const crane_startup_data_of_tests: [*:0]const u8;
+extern const crane_startup_data_of_tests: [path_bytes]u8;

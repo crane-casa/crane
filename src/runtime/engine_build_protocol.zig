@@ -598,10 +598,18 @@ pub const Engine = struct {
     pub fn startupOfTests(b: *std.Build, options: *std.Build.Step.Options, target: std.Build.ResolvedTarget) StartupOfTests {
         const files = b.addWriteFiles();
         const said = b.createModule(.{
-            .root_source_file = files.add("startup_data_path.zig", "export const " ++ StartupOfTests.name ++
-                \\: [*:0]const u8 = @import("startup").path ++ "";
+            .root_source_file = files.add("startup_data_path.zig", b.fmt(
+                \\const bytes = {d};
+                \\const path = @import("startup").path;
                 \\
-            ),
+                \\export const {s}: [bytes]u8 = said: {{
+                \\    if (path.len > bytes) @compileError("the path of the engine's startup data is too long (src/runtime/engine_startup_of_tests.zig, path_bytes): " ++ path);
+                \\    var text: [bytes]u8 = @splat('/');
+                \\    @memcpy(text[bytes - path.len ..], path);
+                \\    break :said text;
+                \\}};
+                \\
+            , .{ StartupOfTests.path_bytes, StartupOfTests.name })),
             .target = target,
             .strip = true,
         });
@@ -621,6 +629,8 @@ pub const Engine = struct {
 
         /// As src/runtime/engine_startup_of_tests.zig declares it.
         pub const name = "crane_startup_data_of_tests";
+        /// And how long it is there: a shorter path has "/" in front.
+        pub const path_bytes = @import("engine_startup_of_tests.zig").path_bytes;
     };
 
     /// The startup data built into every product (`ProductStartup`), made

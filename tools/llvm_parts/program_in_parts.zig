@@ -174,9 +174,9 @@ pub const Programs = struct {
         sum: LazyPath,
     };
 
-    /// A text that says where a file is that the program reads, and the object that has it in a
-    /// program that is not patched.
-    pub const Data = struct { name: []const u8, object: *Compile };
+    /// A text that says where a file is that the program reads, how long it is whatever file that
+    /// is, and the object that has it in a program that is not patched.
+    pub const Data = struct { name: []const u8, bytes: usize, object: *Compile };
 
     /// The step that puts `file` where the text `name` of the patched programs says: whoever runs
     /// one that has the text waits for it.
@@ -208,7 +208,7 @@ pub const Programs = struct {
         run.addArg(b.fmt("--of={s}", .{self.patched.give(b.allocator, nameOf(program)) catch @panic("OOM")}));
         const out = run.addOutputFileArg2(program.name, .{ .prefix = "--program=" });
         const sum = run.addOutputFileArg2(b.fmt("{s}.sum", .{program.name}), .{ .prefix = "--sum=" });
-        if (data) |d| run.addArg(b.fmt("--data={s}", .{d.name}));
+        if (data) |d| run.addArg(b.fmt("--data={s}:{d}", .{ d.name, d.bytes }));
         self.say(run, program);
         run.addArg("--");
         self.arguments(run, program);

@@ -1382,7 +1382,7 @@ fn patchPrograms(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build
         if ((root.optimize orelse .debug) != .debug or root.strip == true or program.expect_errors != null or program.use_llvm != null) continue;
         if (program_in_parts.byLlvm(program) or !sameTarget(b, root.resolved_target orelse continue, b.graph.host)) continue;
         const reads_startup = startup.object != null and std.mem.indexOfScalar(*std.Build.Module, graph.of(root), startup.module) != null;
-        const by = made.patch(program, if (beside) |object| &.{object} else &.{}, if (reads_startup) .{ .name = Text.name, .object = startup.object.? } else null);
+        const by = made.patch(program, if (beside) |object| &.{object} else &.{}, if (reads_startup) .{ .name = Text.name, .bytes = Text.path_bytes, .object = startup.object.? } else null);
         patched.put(b.allocator, program, .{ by, reads_startup }) catch @panic("OOM");
     }
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;

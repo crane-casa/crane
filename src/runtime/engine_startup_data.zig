@@ -5,7 +5,7 @@
 //! engine adapter's build file either embeds the file its generator made for
 //! the build's target - an anonymous import - or says why there is none.
 //! A test build's graph imports another module under that name, whose
-//! `path` names its generator's file (engine_startup_of_tests.zig).
+//! `path` names its generator's file.
 //!
 //! The bytes are static data in the program's read-only segment: nobody owns
 //! or frees them, and the engine borrows them from the process's start to

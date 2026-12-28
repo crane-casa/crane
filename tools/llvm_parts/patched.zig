@@ -51,7 +51,7 @@ pub fn make(arena: Allocator, io: Io, by_build: Asked) !void {
     asked.given = (try settle(arena, io, asked.directory, try libraries.withoutTwins(arena, io, asked.directory, by_build.given))).given;
     const given = asked.given;
     var more: std.ArrayList([]const u8) = .empty;
-    for (asked.data) |name| try more.append(arena, try textAt(arena, io, given, asked.directory, name));
+    for (asked.data) |one| try more.append(arena, try textAt(arena, io, given, asked.directory, one));
     // The names that this program lacks, of the build before.
     const first = try placeFor(arena, io, asked, &.{});
     const listed = try std.mem.concat(arena, u8, &.{ first.base, ".unused" });
@@ -137,10 +137,15 @@ fn fromOneThatStays(arena: Allocator, io: Io, place: stay.Place, given: []const 
     return null;
 }
 
-/// The object in which the text `name` is the path of what `keep` has for it.
-fn textAt(arena: Allocator, io: Io, given: []const []const u8, stay_in: []const u8, name: []const u8) ![]const u8 {
+/// The object in which the text of `one`, "<name>:<bytes>", is the path of what `keep` has for that name.
+fn textAt(arena: Allocator, io: Io, given: []const []const u8, stay_in: []const u8, one: []const u8) ![]const u8 {
+    const name, const length = std.mem.cutScalar(u8, one, ':') orelse main.fail("--data={s}: how long the text is stands behind its name", .{one});
+    const bytes = std.fmt.parseInt(usize, length, 10) catch main.fail("--data={s}: how long is the text?", .{one});
     const path = try std.fs.path.join(arena, &.{ try Io.Dir.cwd().realPathFileAlloc(io, stay_in, arena), std.fs.path.basename(try placeOf(arena, stay_in, name)) });
-    return objectOf(arena, io, given, try std.fs.path.join(arena, &.{ stay_in, name }), try sourceOf(arena, name, path));
+    if (path.len > bytes) main.fail("the programs have {d} bytes for the path of what they read, and it is longer: {s}", .{ bytes, path });
+    // (An earlier build's object of that name may have it in another form.)
+    const base = try std.fs.path.join(arena, &.{ stay_in, try std.fmt.allocPrint(arena, "{s}-{d}", .{ name, bytes }) });
+    return objectOf(arena, io, given, base, try sourceOf(arena, name, path, bytes));
 }
 
 /// `<base>.o`, of that Zig source, which is always the same for one base.
@@ -161,8 +166,12 @@ fn objectOf(arena: Allocator, io: Io, given: []const []const u8, base: []const u
     return object;
 }
 
-fn sourceOf(arena: Allocator, name: []const u8, path: []const u8) ![]const u8 {
-    return std.fmt.allocPrint(arena, "export const {f}: [*:0]const u8 = \"{f}\";\n", .{ std.zig.fmtId(name), std.zig.fmtString(path) });
+/// The text `name`, `bytes` long: a shorter path has "/" in front, which are one to the system.
+fn sourceOf(arena: Allocator, name: []const u8, path: []const u8, bytes: usize) ![]const u8 {
+    const text = try arena.alloc(u8, bytes);
+    @memset(text, '/');
+    @memcpy(text[bytes - path.len ..], path);
+    return std.fmt.allocPrint(arena, "export const {f}: [{d}]u8 = \"{f}\".*;\n", .{ std.zig.fmtId(name), bytes, std.zig.fmtString(text) });
 }
 
 /// Of the files' names, sizes and times: another one whenever the program may be another one.
@@ -183,7 +192,7 @@ const testing = std.testing;
 test "a text with a path is a constant of its name" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    try testing.expectEqualStrings("export const where_it_is: [*:0]const u8 = \"/a \\\"b\\\"/c.bin\";\n", try sourceOf(arena.allocator(), "where_it_is", "/a \"b\"/c.bin"));
+    try testing.expectEqualStrings("export const where_it_is: [15]u8 = \"////a \\\"b\\\"/c.bin\".*;\n", try sourceOf(arena.allocator(), "where_it_is", "/a \"b\"/c.bin", 15));
 }
 
 test "what is kept for a program is where its text says, and is written anew only when it is another" {
