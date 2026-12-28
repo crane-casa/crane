@@ -792,6 +792,9 @@ pub const NthPattern = struct {
 /// written.
 pub const old_placeholder = "-webkit-input-placeholder";
 
+/// The name that the button of a file's control had before CSS Pseudo-Elements 4 gave it one, in Chrome and Safari, and in style sheets of today beside the new one. (Firefox 162 matches nothing with it.)
+pub const old_file_button = "-webkit-file-upload-button";
+
 /// A pseudo-element is no element of the tree, so a compound holding one
 /// matches no element - except for the style engine, which matches
 /// ::slotted() against the elements assigned to a slot and ::part() against
@@ -2168,7 +2171,7 @@ pub const Parser = struct {
                     // escape stays an escape.
                     try self.serializeAs(token.start, token.end, try self.lowercase(self.tokenizer.input[token.start..token.end]));
                     const name = try self.lowercase(token.value);
-                    break :blk if (std.mem.eql(u8, name, old_placeholder)) "placeholder" else name;
+                    break :blk if (std.mem.eql(u8, name, old_placeholder)) "placeholder" else if (std.mem.eql(u8, name, old_file_button)) "file-selector-button" else name;
                 }
                 return error.InvalidSelector;
             },

@@ -1684,15 +1684,34 @@ pub const Painter = struct {
         const space = self.linesOfControl(index);
         const seen = seenFrom(space, inside);
         const padding = space.sidesIn(f64, self.paddingsOf(index));
-        const baseline = replaced.baseline(box, seen.height - padding[0] - padding[2]) orelse return;
+        const baseline = replaced.baselineInLines(box, seen.height - padding[0] - padding[2]) orelse return;
         const is_turned = box.style.direction == .rtl;
         const by: f64 = if (box.replaced == .select and !box.style.appearance_none) replaced.drop_down_start else 0;
-        const x = if (is_turned) seen.x + seen.width - padding[1] - by - font.width(text) else seen.x + padding[3] + by;
-        const style = box.style;
-        var line: page_text.Drawn = try .writtenBothWays(text, style, x, seenFrom(space, place).y + baseline, is_turned, self.scratch());
+        const y = seenFrom(space, place).y + baseline;
         try self.to.add(.clip_rect, .{ .shape = .{ .rect = rectOf(inside) } });
+        const beside = if (label.button) |*button| try self.fileButton(index, button, space, if (is_turned) seen.x + seen.width - padding[1] else seen.x + padding[3], y) else 0;
+        const x = if (is_turned) seen.x + seen.width - padding[1] - by - beside - font.width(text) else seen.x + padding[3] + by + beside;
+        const style = box.style;
+        var line: page_text.Drawn = try .writtenBothWays(text, style, x, y, is_turned, self.scratch());
         try self.writeAlong(space, &line, &font, style, &label.look);
         try self.to.pop();
+    }
+
+    /// The button of the file's control `index`, whose letters stand at `y`, and which begins at `x`, or ends there where the line runs from right to left: how much of the line it takes.
+    fn fileButton(self: *Painter, index: Index, button: *platform.ControlLabel.Button, space: Turn, x: f64, y: f64) Error!f64 {
+        const font: text_metrics.Font = .of(&button.style);
+        const text = try self.scratch().dupe(u8, button.text.slice());
+        const margin, const border, const padding = .{ space.sidesIn(f64, button.margin), space.sidesIn(f64, button.border), space.sidesIn(f64, button.padding) };
+        const height = font.normalLineHeight();
+        const over = style_mod.leadingAbove(height - font.ascent() - font.descent()) + font.ascent();
+        const wide = font.width(text) + border[1] + border[3] + padding[1] + padding[3];
+        const is_turned = self.tree.get(index).style.direction == .rtl;
+        const box: Rect = .{ .x = if (is_turned) x - margin[1] - wide else x + margin[3], .y = y - over - padding[0] - border[0], .width = wide, .height = height + border[0] + border[2] + padding[0] + padding[2] };
+        const place = space.rect(box);
+        _ = try self.askOf(self.tree.get(index).node, .{ .part = .file_button, .box = place, .whole = place, .border = button.border, .padding = button.padding, .margin = button.margin, .viewport = self.window(index) });
+        var letters_: page_text.Drawn = try .writtenBothWays(text, &button.style, box.x + border[3] + padding[3], y, is_turned, self.scratch());
+        try self.writeAlong(space, &letters_, &font, &button.style, &button.look);
+        return wide + margin[1] + margin[3];
     }
 
     /// The lines of field `index`, whose padding box is `inside`.

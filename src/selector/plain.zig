@@ -825,7 +825,7 @@ const Writer = struct {
             const own = &self.room.elements[self.elements];
             self.elements += 1;
             const placed_name = self.placed(start, length);
-            own.* = .{ .name = if (std.mem.eql(u8, word, parser.old_placeholder)) "placeholder" else placed_name };
+            own.* = .{ .name = if (std.mem.eql(u8, word, parser.old_placeholder)) "placeholder" else if (std.mem.eql(u8, word, parser.old_file_button)) "file-selector-button" else placed_name };
             break :prefixed own;
         };
         if (start == colon + 1) {

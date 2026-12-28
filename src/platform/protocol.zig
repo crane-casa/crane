@@ -2567,6 +2567,8 @@ pub const LayoutStyle = extern struct {
     float_shape: u32 = 0,
     /// Another number for another `object-view-box` (CSS Images 5 3.1), which LayoutSource.naturalSize goes by; 0 for none.
     object_view: u32 = 0,
+    /// Of the control of a file: how far the box of its button goes above its letters and below them, with its margins, and how large these are; 0: as large as those of the control.
+    file_button: [3]f32 = .{ 3, 3, 0 },
     /// How many lines of its block formatting context a line-clamp container shows
     /// (CSS Overflow 4 5.2, 5.3.1): what comes after them is cut off. `maxInt` for
     /// one that names no number, 0 for a box that is none.
@@ -3355,6 +3357,8 @@ pub const BoxToPaint = extern struct {
         link = 12,
         /// The outer shadows of a part of a table, which are around all of it, where the rest of it is seen behind its cells alone (`shadow_apart`).
         shadow = 13,
+        /// The button of a file's control (`ControlLabel.button`): all of its box but the letters.
+        file_button = 14,
 
         pub const background: i32 = 1;
         pub const hides: i32 = 2;
@@ -3544,6 +3548,11 @@ pub const ControlLabel = struct {
     look: TextLook = .{},
     /// It is the hint of an empty field (`::placeholder`), laid out as the field's text would be, in this style of its own, which stands until the source is asked again.
     hint: ?LayoutStyle = null,
+    /// The button that is before it, of a file's control (`::file-selector-button`): what is on it, in letters of its own, and how thick its margins, its borders and its paddings are, by the page's sides. The box
+    /// is painted as `file_button` of the control.
+    button: ?Button = null,
+
+    pub const Button = struct { text: Str = .empty, look: TextLook = .{}, style: LayoutStyle = .{}, margin: [4]f64 = @splat(0), border: [4]f64 = @splat(0), padding: [4]f64 = @splat(0) };
 };
 
 pub const TextShadow = extern struct { x: f64, y: f64, blur: f64, color: display_list.Color };

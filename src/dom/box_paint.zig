@@ -546,6 +546,14 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
             if (asked.prints(style) and try it.throughLetters()) return 2;
         },
         .shadow => try it.shadow(),
+        .file_button => {
+            const held = (try asked.source.readStyleOf(asked.node, "file-selector-button")) orelse return 0;
+            defer held.release();
+            var button = asked.styled(held.style);
+            button.is_native = held.style.keyword(.appearance) != .none and !held.style.flags.has_own_look;
+            button.is_disabled = control_paint.isDisabled(asked.node);
+            try button.decorations(asked.prints(held.style));
+        },
         .outline => try it.outline(),
         .has_outline => return @intFromBool(style.keyword(.outline_style) != .none),
         .look => {
@@ -1212,6 +1220,11 @@ fn isCutOut(source: *Source, element: *Instance) Error!bool {
         if (box_picture.cutsBackground(held.style)) return true;
     }
     return false;
+}
+
+/// The colour of the letters of `style`.
+pub fn lettersColor(style: *const ComputedStyle) dl.Color {
+    return box_picture.color.used(style, ._webkit_text_fill_color);
 }
 
 /// How the letters of a text look that is in `element`, or its pseudo-element; false where nobody sees them.

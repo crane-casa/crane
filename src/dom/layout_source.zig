@@ -1655,6 +1655,10 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     if (out.emphasis != .none) if (resolved.nodeBase()) |node| {
         if (emphasisIsUnder(held.style, node)) out.emphasis = .under;
     };
+    if (resolved.pseudo == .none and isFileControl(resolved)) fileButton(source, resolved, zoom_of_it, out) catch {
+        noteOutOfMemory(source);
+        return false;
+    };
     turnLogical(context, id, held.style, out) catch {
         noteOutOfMemory(source);
         return false;
@@ -2115,8 +2119,54 @@ fn controlLabel(context: ?*anyopaque, id: LayoutNode, out: *platform.ControlLabe
         out.hint = .{};
         fill(held.style, .{ .steps = &source.steps, .allocator = source.allocator, .grids = source.grids.allocator(), .zoom = zoom }, &out.hint.?) catch return false;
         if (resolved.nodeBase()) |node| layout_fonts.fill(node, held.style, &out.hint.?);
+    } else if (control == .file) {
+        const held = (source.readStyleOf(resolved.node, "file-selector-button") catch null) orelse return true;
+        defer held.release();
+        if (held.style.display().box == .none) return true;
+        source.steps.clearRetainingCapacity();
+        if (source.grids.queryCapacity() != 0) _ = source.grids.reset(.retain_capacity);
+        out.button = .{ .text = .from(@import("control_labels.zig").choose_file) };
+        const button = &out.button.?;
+        fill(held.style, .{ .steps = &source.steps, .allocator = source.allocator, .grids = source.grids.allocator(), .zoom = zoom }, &button.style) catch return false;
+        if (resolved.nodeBase()) |node| layout_fonts.fill(node, held.style, &button.style);
+        button.look.color = box_paint.lettersColor(held.style);
+        button.look.language = out.look.language;
+        button.border = button.style.border;
+        // (A percentage of either is of nothing: APPROXIMATION.)
+        for (&button.margin, button.style.margin) |*side, length| side.* = if (length.kind == .length) length.px else 0;
+        for (&button.padding, button.style.padding) |*side, length| side.* = if (length.kind == .length) length.px else 0;
     };
     return true;
+}
+
+fn isFileControl(resolved: Resolved) bool {
+    const data = element_data.ofNode(resolved.nodeBase() orelse return false) orelse return false;
+    if (!data.name.is(.html, "input")) return false;
+    const its_type = data.findAttribute(null, "type") orelse return false;
+    return std.ascii.eqlIgnoreCase(its_type.value, "file");
+}
+
+/// What the button of a file's control has around its letters, for how high the control's line is (LayoutStyle.file_button).
+fn fileButton(source: *Source, resolved: Resolved, zoom: f64, out: *LayoutStyle) style_engine.Error!void {
+    const held = (try source.readStyleOf(resolved.node, "file-selector-button")) orelse return;
+    defer held.release();
+    const read: Read = .{ .style = held.style };
+    if (held.style.display().box == .none) {
+        out.file_button = .{ 0, 0, 0 };
+        return;
+    }
+    var edges: [4]f64 = @splat(0);
+    inline for (.{ .{ .margin_top, .border_top_width, .padding_top }, .{ .margin_right, .border_right_width, .padding_right }, .{ .margin_bottom, .border_bottom_width, .padding_bottom }, .{ .margin_left, .border_left_width, .padding_left } }, 0..) |side, i| {
+        inline for (side) |part| edges[i] += px(read.get(part));
+    }
+    // (By the sides of its lines: what is above them is at the right of lines that run down.)
+    const above: usize, const below: usize = switch (out.writing_mode) {
+        .horizontal_tb, .horizontal_bt, .mirrored_tb, .mirrored_bt => .{ 0, 2 },
+        .sideways_lr => .{ 3, 1 },
+        else => .{ 1, 3 },
+    };
+    const size = px(read.get(.font_size)) * zoom;
+    out.file_button = .{ @floatCast(edges[above] * zoom), @floatCast(edges[below] * zoom), if (size == out.font_size) 0 else @floatCast(size) };
 }
 
 /// The file of a page's font (LayoutSource.fontFile): layout_fonts.zig has the font's address in its faces.

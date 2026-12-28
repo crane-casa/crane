@@ -231,6 +231,11 @@ fn withinLimits(w: f64, h: f64, ratio: f64, least: [2]f64, most: [2]f64) struct 
 /// One whose lines do not run as those around it has none here.
 pub fn baseline(box: *const Box, content_height: f64) ?f64 {
     if (box.style.writing_mode != .horizontal_tb) return null;
+    return baselineInLines(box, content_height);
+}
+
+/// The same whichever way its lines run, as they have it.
+pub fn baselineInLines(box: *const Box, content_height: f64) ?f64 {
     const border = box.border();
     const start = border[style_mod.top] + box.padding[style_mod.top];
     const font = text_metrics.Font.of(box.style);
@@ -279,11 +284,13 @@ pub fn textLine(style: *const platform.LayoutStyle, said: *const platform.Layout
 /// How far the line of a file's control goes above its baseline and below it: its
 /// button's box and its letters are on it.
 fn fileLine(style: *const platform.LayoutStyle, font: text_metrics.Font) [2]f64 {
-    const letters = font.ascent() + font.descent();
+    const above, const below, const size = style.file_button;
+    var button = font;
+    if (size > 0) button.size = size;
     var line: [2]f64 = .{ 0, 0 };
-    for ([_]f64{ font.normalLineHeight(), style_mod.lineHeight(style, font) }, [_]f64{ file_button_edge, 0 }) |height, edge| {
-        const over = style_mod.leadingAbove(height - letters) + font.ascent();
-        line = .{ @max(line[0], over + edge), @max(line[1], height - over + edge) };
+    for ([_]text_metrics.Font{ button, font }, [_]f64{ button.normalLineHeight(), style_mod.lineHeight(style, font) }, [_][2]f64{ .{ above, below }, .{ 0, 0 } }) |its, height, edges| {
+        const over = style_mod.leadingAbove(height - its.ascent() - its.descent()) + its.ascent();
+        line = .{ @max(line[0], over + edges[0]), @max(line[1], height - over + edges[1]) };
     }
     return line;
 }
@@ -406,8 +413,6 @@ pub const date_fields = struct {
 };
 
 const scrollbar = 15;
-/// The padding and the border of a file field's button, above its line.
-const file_button_edge = 3;
 /// What a drop-down box has before its label, and after it with the arrow.
 pub const drop_down_start = 4;
 const drop_down_end = 16;

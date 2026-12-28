@@ -154,7 +154,6 @@ pub fn label(element: *Instance, allocator: Allocator, out: *std.ArrayList(u8)) 
             };
         },
         .file => {
-            try out.appendSlice(allocator, control_labels.choose_file ++ "  ");
             const files = (interfaces.HTMLInputElement.get_files(element) catch null) orelse return true;
             const count = interfaces.FileList.get_length(files) catch 0;
             if (count == 0) {
