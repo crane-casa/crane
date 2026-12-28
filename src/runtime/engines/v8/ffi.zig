@@ -2571,6 +2571,9 @@ pub extern fn v8_Object_DefineOperation(object: *Object, context: *Context, memb
 /// whose functions are `context`'s for `getter` and `setter` (null:
 /// undefined), visible to Object.getOwnPropertyDescriptor, with `attributes`.
 pub extern fn v8_Object_DefineAccessor(object: *Object, context: *Context, getter: *const MemberFunction, setter: ?*const MemberFunction, attributes: c_int) bool;
+/// The same two for every object that is made from `object_template` (BORROWED).
+pub extern fn v8_ObjectTemplate_DefineOperation(object_template: *ObjectTemplate, member: *const MemberFunction, attributes: c_int) void;
+pub extern fn v8_ObjectTemplate_DefineAccessor(object_template: *ObjectTemplate, getter: *const MemberFunction, setter: ?*const MemberFunction, attributes: c_int) void;
 /// sizeof and offsets of the C++ side's MemberFunction, for the test that
 /// pins this file's against them.
 pub extern fn v8_MemberFunction_Layout(out: *[8]usize) void;
@@ -3523,6 +3526,10 @@ pub extern fn v8_Debug_PreparedObjects(isolate: ?*Isolate) u64;
 /// `isolate` (v8_FunctionCallbackInfo_SetReturnUtf8), in the builds that
 /// test alone.
 pub extern fn v8_Debug_ArraysOnHeap(isolate: ?*Isolate) u64;
+
+/// The members and constructs that were put on the isolate's objects by a call
+/// each (v8_wrapper.cpp IsolateData.members_defined); 0 for null.
+pub extern fn v8_Debug_MembersDefined(isolate: ?*Isolate) u64;
 
 pub extern fn v8_FunctionTemplate_Inherit(tpl: *FunctionTemplate, parent: *FunctionTemplate) void;
 pub extern fn v8_FunctionTemplate_SetLength(tpl: *FunctionTemplate, length: c_int) void;
@@ -5005,22 +5012,17 @@ pub fn v8_Isolate_NewFromSnapshot(
     return isolate_entries.v8_Isolate_NewFromSnapshot(snapshot_data, snapshot_size, external_references);
 }
 
-/// Create a context from the snapshot's default context
-///
-/// This creates a new context based on the default context that was
-/// set in the snapshot. The context starts with all the state
-/// (including registered interfaces) from snapshot creation time.
-///
-/// @param isolate - Isolate created from v8_Isolate_NewFromSnapshot
-/// @return New context with snapshot state
-pub extern fn v8_Context_NewFromSnapshot(isolate: *Isolate, microtask_queue: ?*MicrotaskQueue) ?*Context;
+/// Create a context from the snapshot's context `index`, one of
+/// snapshot_maker.zig's `WindowContext`: with everything that its global had
+/// when the snapshot was made. OWNED; null for an isolate without a snapshot.
+pub extern fn v8_Context_NewFromSnapshot(isolate: *Isolate, index: usize, microtask_queue: ?*MicrotaskQueue) ?*Context;
 
-/// Create a context from the snapshot's context 0 around an existing,
+/// Create a context from the snapshot's context `index` around an existing,
 /// detached global proxy (v8_Context_DetachGlobal), which keeps its identity:
 /// a navigable's WindowProxy across the Windows its navigations create
 /// (Blink's LocalWindowProxy::CreateContext). The returned context is the
 /// caller's; `global_proxy` is not consumed.
-pub extern fn v8_Context_NewFromSnapshotWithGlobal(isolate: *Isolate, global_proxy: *Object, microtask_queue: ?*MicrotaskQueue) ?*Context;
+pub extern fn v8_Context_NewFromSnapshotWithGlobal(isolate: *Isolate, index: usize, global_proxy: *Object, microtask_queue: ?*MicrotaskQueue) ?*Context;
 
 /// Create a NEW context for an isolate that was created from a snapshot
 ///

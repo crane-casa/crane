@@ -151,7 +151,7 @@ src/dom/storage_events.zig fire_steps 1 G H decl:b2ed87ec23cc472f
 src/dom/streams_transform.zig generic_transform_getters 1 G H decl:b9fe4837d42aceb8
 src/dom/string_lists.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/style/hooks.zig hooks 1 G P-res decl:25197d739fa0326e
-src/dom/style/ua_sheet.zig built 1 G P-res decl:263246c0f5b6d40a
+src/dom/style/ua_sheet.zig built 1 G P-res decl:8732e637dd74bd85
 src/dom/style_sheet_owners.zig load_delay 1 G H decl:fb27e847db40b1e6
 src/dom/style_sheet_owners.zig parser_steps 1 G H decl:7ac3a673700cfcf5
 src/dom/style_sheet_owners.zig sheet_record_getters 1 G H decl:b27515c97ebd808e

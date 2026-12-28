@@ -42,6 +42,8 @@ pub const Server = struct {
     routes: []const Route,
     counts: [max_routes]std.atomic.Value(u32) = @splat(.init(0)),
     not_modified: [max_routes]std.atomic.Value(u32) = @splat(.init(0)),
+    /// Connections that were made, whether anything was asked on them or not.
+    connections: std.atomic.Value(u32) = .init(0),
     /// Set by `release` (and `stop`): held routes answer from then on.
     released: std.atomic.Value(bool) = .init(false),
 
@@ -103,6 +105,7 @@ pub const Server = struct {
 
     fn serve(self: *Server) void {
         while (self.listener.accept()) |stream| {
+            _ = self.connections.fetchAdd(1, .acq_rel);
             _ = self.active.fetchAdd(1, .acq_rel);
             const thread = std.Thread.spawn(.{}, answerAndClose, .{ self, stream }) catch {
                 _ = self.active.fetchSub(1, .acq_rel);

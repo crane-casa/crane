@@ -147,6 +147,20 @@ pub fn compiledForLink(target: std.Target) ?std.zig.LtoMode {
     return linkTimeOptimization(target);
 }
 
+/// Whose C library a program for `target` is linked with, as tools/release/host_runtime.zig is told it: what that library has is not taken from Zig.
+pub fn cLibraryOf(target: std.Target) []const u8 {
+    return @tagName(target.os.tag);
+}
+
+/// Has `compiled` make a program's code for `optimizeAtLink`, and nothing that its last link brings.
+///
+/// Zig puts its compiler_rt into a program's code where that is all it is asked for: with `memcpy`, `memset`, `memcmp` and more of what the
+/// system's C library has, compiled for the target's oldest processor (GitHub #1220). The last link has it without those (build.zig `systemRuntime`).
+pub fn compileForLink(compiled: *std.Build.Step.Compile) void {
+    compiled.lto = compiledForLink(compiled.root_module.resolved_target.?.result);
+    compiled.bundle_compiler_rt = false;
+}
+
 /// Whether the optimizer that makes a program for `target` one at its link
 /// vectorizes its loops as well, as it does where a compile step's `lto` asks
 /// for it: the compile leaves them to it then.
@@ -448,7 +462,38 @@ pub fn libraries(b: *std.Build, target: std.Build.ResolvedTarget, mode: std.buil
     const boringssl_libraries: ?boringssl.Libraries = if (request.options.system_library) null else boringssl.build(b, target, mode, sanitize_c, request.cxx, prepare);
     const static_libcurl: ?curl.StaticLibcurl = if (boringssl_libraries) |tls| curl.buildStaticLibcurl(b, target, mode, request.options.http2, sanitize_c, request.as_shipped, tls, prepare) else null;
     const sqlite_library = sqlite.buildSqlite(b, target, mode, sanitize_c, prepare);
-    return .{ .brotli = brotli_libraries, .image_codecs = codecs, .static_libcurl = static_libcurl, .sqlite = sqlite_library, .boringssl = boringssl_libraries };
+    const made: Libraries = .{ .brotli = brotli_libraries, .image_codecs = codecs, .static_libcurl = static_libcurl, .sqlite = sqlite_library, .boringssl = boringssl_libraries };
+    if (inPieces(target.result, mode)) {
+        for ([_]?*std.Build.Step.Compile{ codecs, sqlite_library, made.mbedtlsLibrary() }) |library| takeApart(library orelse continue);
+        if (brotli_libraries) |both| takeApart(both.encoder); // and the dictionary, which it links
+        if (static_libcurl) |static| takeApart(static.libcurl);
+        if (boringssl_libraries) |tls| for ([_]*std.Build.Step.Compile{ tls.ssl, tls.crypto, tls.pki, tls.verifier }) |library| takeApart(library);
+    }
+    return made;
+}
+
+/// Whether each function and each constant of a C library for `target` in `mode`
+/// has a section of its own. To the linker a section is one piece: a program has
+/// all of it or nothing, and it stands in one place. A file of C code is one
+/// piece unless its compile is asked for more, so a program had the whole of
+/// SQLite, and none of it could stand with what the program runs at the same
+/// time (tools/release/by_use.zig; GitHub #1868).
+///
+/// - Debug: no. Nothing is left out of such a program, and its link goes through
+///   every section.
+/// - macOS: no word is needed. In Mach-O each function is a piece of its own.
+pub fn inPieces(target: std.Target, mode: std.builtin.OptimizeMode) bool {
+    return target.ofmt == .elf and mode != .debug;
+}
+
+/// Has `library`, and each that it links, built in pieces (`inPieces`).
+pub fn takeApart(library: *std.Build.Step.Compile) void {
+    library.link_function_sections = true;
+    library.link_data_sections = true;
+    for (library.root_module.link_objects.items) |object| switch (object) {
+        .other_step => |other| if (!other.isDynamicLibrary()) takeApart(other),
+        else => {},
+    };
 }
 
 /// The kit's own `-D` options.
@@ -908,6 +953,20 @@ test "the targets whose unoptimized programs get a section for each function: EL
     }) |expected| {
         const target = try std.zig.system.resolveTargetQuery(testing.io, try std.Target.Query.parse(.{ .arch_os_abi = expected.target }));
         try testing.expectEqual(expected.sections, sectionPerFunction(target));
+    }
+}
+
+test "the C libraries whose functions are pieces of their own to a link: an optimized build's for ELF" {
+    const Expected = struct { target: []const u8, mode: std.builtin.OptimizeMode = .ReleaseSafe, pieces: bool };
+    for ([_]Expected{
+        .{ .target = "x86_64-linux-gnu.2.31", .pieces = true },
+        .{ .target = "aarch64-linux-gnu.2.31", .pieces = true },
+        .{ .target = "x86_64-linux-gnu.2.31", .mode = .Debug, .pieces = false },
+        .{ .target = "aarch64-macos.13.0", .pieces = false },
+        .{ .target = "aarch64-ios.17.0", .pieces = false },
+    }) |expected| {
+        const target = try std.zig.system.resolveTargetQuery(testing.io, try std.Target.Query.parse(.{ .arch_os_abi = expected.target }));
+        try testing.expectEqual(expected.pieces, inPieces(target, expected.mode));
     }
 }
 

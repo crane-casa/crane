@@ -1767,6 +1767,44 @@ fn checkStartupPrograms(b: *std.Build, inputs: []const std.Build.LazyPath, check
     }
 }
 
+/// Has `exe` link compiler_rt without what the system's C library has (`hostRuntime`), in the place of Zig's own. Zig puts that behind the C library on the
+/// link line, but it is one object: a program that needs any function of it has them all, and they go before a shared library's (GitHub #1220).
+fn systemRuntime(b: *std.Build, exe: *std.Build.Step.Compile) void {
+    exe.bundle_compiler_rt = false;
+    exe.root_module.addObjectFile(hostRuntime(b, exe.root_module.resolved_target.?));
+}
+
+/// Zig's compiler_rt without what a C library has: `memcpy`, `memset`, `memcmp`, the math library's
+/// (tools/release/host_runtime.zig). With the settings that Zig compiles its own with. An object; one for each target, whoever asks.
+fn hostRuntime(b: *std.Build, target: std.Build.ResolvedTarget) std.Build.LazyPath {
+    const arena = b.graph.arena;
+    const kept = b.fmt("host_runtime {s} {s}", .{ target.query.zigTriple(arena) catch @panic("OOM"), target.query.serializeCpuAlloc(arena) catch @panic("OOM") });
+    if (b.named_lazy_paths.get(kept)) |object| return object;
+    const write = b.addRunArtifact(b.addExecutable(.{ .name = "host_runtime", .root_module = b.createModule(.{ .root_source_file = b.path("tools/release/host_runtime.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) }));
+    write.addFileArg(std.Build.LazyPath.zig_lib.path(b, "compiler_rt.zig"));
+    const root = write.addOutputFileArg("compiler_rt.zig");
+    write.addArg(kit_build.cLibraryOf(target.result));
+    const files = b.addWriteFiles();
+    _ = files.addCopyDirectory(std.Build.LazyPath.zig_lib.path(b, "compiler_rt"), "compiler_rt", .{ .include_extensions = &.{".zig"} });
+    const object = b.addObject(.{ .name = "compiler_rt", .root_module = b.createModule(.{
+        .root_source_file = files.addCopyFile(root, "compiler_rt.zig"),
+        .target = target,
+        .optimize = .ReleaseFast,
+        .strip = true,
+        .pic = true,
+        .no_builtin = true,
+        .stack_check = false,
+        .stack_protector = false,
+        .sanitize_c = .off,
+    }) });
+    // Each function in a section of its own: a linker takes those that the program calls.
+    object.link_function_sections = true;
+    object.link_data_sections = true;
+    object.bundle_compiler_rt = false;
+    b.addNamedLazyPath(kept, object.getEmittedBin());
+    return object.getEmittedBin();
+}
+
 /// Fail `check` naming every Compile step reachable from the steps `roots`
 /// - through its dependencies and through the artifacts it links - that
 /// links a Compile artifact built for another CPU architecture or OS (lane
@@ -4125,7 +4163,11 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tools/fw_matrix/server.zig"),
             .target = b.graph.host,
             .optimize = .ReleaseSafe,
-        }) }, .{ .name = "counted_bar", .module = counted_bar_module } },
+        }) }, .{ .name = "counted_bar", .module = counted_bar_module }, .{ .name = "cdp_ws", .module = b.createModule(.{
+            .root_source_file = b.path("tools/perf_bench/cdp.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+        }) } },
     });
     const counted_profile_tool = b.addExecutable(.{ .name = "counted_profile", .root_module = counted_profile_module });
     const release_counts, const why_uncounted = releaseCounts(b, target.result, production_build.modes, b.option(
@@ -4643,6 +4685,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "release_steps", .module = releaseSteps(b, target, optimize) },
             .{ .name = "release_checks", .module = b.createModule(.{ .root_source_file = b.path("tools/release/release_checks.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_bundle_archive", .module = b.createModule(.{ .root_source_file = b.path("tools/release/bundle_archive.zig"), .target = target, .optimize = optimize }) },
+            .{ .name = "release_host_runtime", .module = b.createModule(.{ .root_source_file = b.path("tools/release/host_runtime.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_sentry", .module = b.createModule(.{ .root_source_file = b.path("tools/release/sentry.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_notes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/notes.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_changes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/changes.zig"), .target = target, .optimize = optimize }) },
@@ -4673,6 +4716,7 @@ pub fn build(b: *std.Build) void {
                     options.addOptionPath("nightly_unit", b.path("tools/release/systemd/crane-nightly.service"));
                     options.addOptionPath("entitlements", b.path("tools/release/crane.entitlements"));
                     options.addOptionPath("engine_licenses", b.path("tools/release/engine_licenses.txt"));
+                    options.addOptionPath("host_runtime", hostRuntime(b, target));
                     // A small program through the whole way of a counted profile.
                     const counted = countedFixture(b, counted_profile_tool, target);
                     inline for (@typeInfo(CountedFixture).@"struct".field_names) |name| {
@@ -6021,9 +6065,10 @@ pub fn build(b: *std.Build) void {
     engine.link(b, crane_lib_release.root_module, engineRequest(crane_lib_release_modes));
     platform_build.linkArtifact(crane_lib_release.root_module, target);
     // A C program linking it with any toolchain needs the runtimes Zig's own
-    // linker would add (compiler-rt; the UBSan runtime when the C code is
-    // checked fully, as the release CLI bundles it).
-    crane_lib_release.bundle_compiler_rt = true;
+    // linker would add (compiler-rt, but for what the program's C library has;
+    // the UBSan runtime when the C code is checked fully, as the release CLI
+    // bundles it).
+    crane_lib_release.root_module.addObjectFile(hostRuntime(b, target));
     if (production_c.compilesFull()) crane_lib_release.bundle_ubsan_rt = true;
 
     // GitHub #116: the release library ships as ONE archive - Crane's
@@ -6974,7 +7019,11 @@ pub fn build(b: *std.Build) void {
         // ID where the platform gives one, which a crash log entry's
         // `Images:` line names and crash_handler_test.zig reads back from the
         // file. The install step is never run: nothing installs a fixture.
-        for (crash_fixtures) |fixture| platform_build.installDebugInfo(b, fixture, b.addInstallArtifact(fixture, .{}));
+        for (crash_fixtures) |fixture| {
+            platform_build.installDebugInfo(b, fixture, b.addInstallArtifact(fixture, .{}));
+            // And the C library as a shipped program has it.
+            systemRuntime(b, fixture);
+        }
         // The report fixture (lane cli3): the crash handler, the crash log
         // and the opt-in reporter wired as the front ends wire them, on the
         // testing platform, whose host requests reach loopback servers only.
@@ -7536,6 +7585,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "static_server", .module = counted_profile_module.import_table.get("static_server").? },
                 .{ .name = "counted_bar", .module = counted_profile_module.import_table.get("counted_bar").? },
+                .{ .name = "cdp_ws", .module = counted_profile_module.import_table.get("cdp_ws").? },
             },
         }),
     }), b.fmt("tools-{s}", .{name}), null).step);
@@ -10336,6 +10386,8 @@ fn checkLinkedC(b: *std.Build, engine: *const engine_build.Engine, builds: []con
                 .sanitize_c = library.root_module.sanitize_c,
                 .want_optimize = checked.c.optimize,
                 .want_sanitize_c = kit_build.expectedSanitizer(library.name, checked.c.as_shipped) orelse checked.c.sanitize_c,
+                .in_pieces = library.link_function_sections and library.link_data_sections,
+                .want_in_pieces = kit_build.inPieces(library.rootModuleTarget(), checked.c.optimize),
             }) catch @panic("OOM");
         }
     }
@@ -10685,12 +10737,13 @@ fn addProgram(b: *std.Build, engine: *const engine_build.Engine, request: Progra
     const lto = request.modes.linkTimeOptimization(kit_build.linkTimeOptimization(program.resolved_target.?.result)) orelse {
         const exe = b.addExecutable(.{ .name = request.name, .root_module = program });
         engine.link(b, program, request.link);
+        systemRuntime(b, exe);
         platform_build.layOut(exe);
         return .{ .exe = exe, .program = program, .lto = null };
     };
 
     const compiled = b.addExecutable(.{ .name = request.name, .root_module = program });
-    compiled.lto = kit_build.compiledForLink(program.resolved_target.?.result);
+    kit_build.compileForLink(compiled);
 
     const exe, const optimized = linkWhole(b, engine, request, compiled, request.name, request.counts);
     var made: Program = .{ .exe = exe, .program = program, .lto = lto, .counted = optimized.report };
@@ -10744,7 +10797,7 @@ fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Buil
                 .link_libc = true,
                 .imports = &.{.{ .name = "options", .module = options.createModule() }},
             }) });
-            compiled.lto = kit_build.compiledForLink(for_target.result);
+            kit_build.compileForLink(compiled);
             return compiled;
         }
         fn program(owner: *std.Build, optimizer: *std.Build.Step.Compile, compiled: *std.Build.Step.Compile, name: []const u8, counts: kit_build.Counts) Made {
@@ -10752,11 +10805,13 @@ fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Buil
             // C code that calls a function of the program by its name.
             const library = owner.addLibrary(.{ .name = "counted_library", .linkage = .static, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .link_libc = true }) });
             library.root_module.addCSourceFile(.{ .file = owner.path("tests/release/counted_library.c") });
+            if (kit_build.inPieces(module.resolved_target.?.result, module.optimize.?)) kit_build.takeApart(library);
             const optimized = kit_build.optimizeAtLink(owner, .{ .name = name, .target = module.resolved_target.?.result, .tool = optimizer, .code = &.{compiled.getEmittedLlvmBc()}, .archives = &.{library.getEmittedBin()}, .counts = counts, .least_counted_percent = counted_bar.least_percent });
             const exe = owner.addExecutable(.{ .name = name, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .link_libc = true }) });
             exe.root_module.linkLibrary(library);
             linkArranged(exe, optimized);
             for (optimized.objects) |object| exe.root_module.addObjectFile(object);
+            systemRuntime(owner, exe);
             return .{ .exe = exe, .optimized = optimized };
         }
     };
@@ -10776,17 +10831,21 @@ fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Buil
     const profile = merge.addPrefixedOutputFileArg("--out=", "counted.profile");
     // What runs until it rests, and what with a page: it sums, and its library
     // does.
-    if (kit_build.arrangesByUse(target.result)) for ([_][]const u8{ "--at-rest=", "--run=" }, [_][]const []const u8{ &.{}, &.{"library"} }) |of, with| {
-        const calls = b.addRunArtifact(tool);
-        calls.addArg("calls");
-        calls.addPrefixedArtifactArg("--program=", recording.exe);
-        merge.addPrefixedFileArg(of, calls.addPrefixedOutputFileArg("--out=", "calls"));
-        // As long as an agent may take in a session (training.zig).
-        calls.addArgs(&.{ "--quiet-ms=60000", "--" });
-        calls.addArgs(with);
-        // What the program prints.
-        _ = calls.captureStdOut(.{});
-    };
+    if (kit_build.arrangesByUse(target.result)) {
+        const lists = b.addWriteFiles();
+        for ([_][]const u8{ "at-rest", "library" }, [_][]const []const u8{ &.{}, &.{"library"} }) |of, with| {
+            const calls = b.addRunArtifact(tool);
+            calls.addArg("calls");
+            calls.addPrefixedArtifactArg("--program=", recording.exe);
+            _ = lists.addCopyFile(calls.addPrefixedOutputFileArg("--out=", "calls"), of);
+            // As long as an agent may take in a session (training.zig).
+            calls.addArgs(&.{ "--quiet-ms=60000", "--" });
+            calls.addArgs(with);
+            // What the program prints.
+            _ = calls.captureStdOut(.{});
+        }
+        merge.addPrefixedDirectoryArg("--lists=", lists.getDirectory());
+    }
     merge.addDirectoryArg(counters);
     // What it says of its work.
     _ = merge.captureStdErr(.{});
@@ -10838,6 +10897,7 @@ fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: Program
     });
     linkArranged(exe, optimized);
     for (optimized.objects) |object| exe.root_module.addObjectFile(object);
+    systemRuntime(b, exe);
     platform_build.layOut(exe);
     return .{ exe, optimized };
 }

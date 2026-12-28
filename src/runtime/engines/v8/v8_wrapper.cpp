@@ -6836,6 +6836,9 @@ struct IsolateData {
     /// and v8_FunctionTemplate_New (v8_Debug_FunctionTemplatesMade, for
     /// tests: a second realm asks for none).
     uint64_t function_templates_made = 0;
+    /// The members and constructs put on an object by a call each, not by the
+    /// template that the object was made from (v8_Debug_MembersDefined).
+    uint64_t members_defined = 0;
     void (*platform_wrappers_weak)(void* data) = nullptr;
     /// What the record's object held leaves the figure with the answer: that
     /// many bytes, a multiple of 8, and one more when the record's finalizer
@@ -22484,6 +22487,12 @@ Global<Function>* v8_Context_MemberFunction(Global<Context>* context, const Memb
     return trackHandle(new Global<Function>(isolate, function));
 }
 
+/// One member more that was put on an object by itself
+/// (v8_Debug_MembersDefined).
+static void countMember(Isolate* isolate) {
+    if (IsolateData* record = isolateData(isolate)) record->members_defined++;
+}
+
 /// Define operation `member` on `object`: a data property of its name holding
 /// `context`'s function for it - defined, never assigned (a [[Set]] would run
 /// whatever the prototype chain has under the name).
@@ -22496,6 +22505,7 @@ bool v8_Object_DefineOperation(Global<Object>* object, Global<Context>* context,
     Local<String> name;
     Local<Function> function;
     if (!memberFunction(isolate, ctx, member, &name).ToLocal(&function)) return false;
+    countMember(isolate);
     return object->Get(isolate)->DefineOwnProperty(ctx, name, function, static_cast<PropertyAttribute>(attributes)).FromMaybe(false);
 }
 
@@ -22528,7 +22538,30 @@ bool v8_Object_DefineAccessor(Global<Object>* object, Global<Context>* context, 
     PropertyDescriptor desc(Local<Value>(getter_function), setter_value);
     desc.set_enumerable((attributes & DontEnum) == 0);
     desc.set_configurable((attributes & DontDelete) == 0);
+    countMember(isolate);
     return object->Get(isolate)->DefineProperty(ctx, name, desc).FromMaybe(false);
+}
+
+/// The same two for every object made from `object_template` (BORROWED), a global
+/// among them, and of every realm: each realm's object has a function of its own,
+/// an accessor's from the moment that something reads the accessor itself. They
+/// come with the startup data where the template does.
+void v8_ObjectTemplate_DefineOperation(Global<ObjectTemplate>* object_template, const MemberFunction* member, int attributes) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<String> name;
+    Local<FunctionTemplate> function;
+    if (memberTemplate(isolate, member, &function, &name)) object_template->Get(isolate)->Set(name, function, static_cast<PropertyAttribute>(attributes));
+}
+
+void v8_ObjectTemplate_DefineAccessor(Global<ObjectTemplate>* object_template, const MemberFunction* getter, const MemberFunction* setter, int attributes) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<String> name, setter_name;
+    Local<FunctionTemplate> getter_function, setter_function;
+    if (!memberTemplate(isolate, getter, &getter_function, &name)) return;
+    if (setter && !memberTemplate(isolate, setter, &setter_function, &setter_name)) return;
+    object_template->Get(isolate)->SetAccessorProperty(name, getter_function, setter_function, static_cast<PropertyAttribute>(attributes));
 }
 
 /// sizeof and offsets of MemberFunction, which ffi.zig mirrors, for its test.
@@ -22548,6 +22581,13 @@ void v8_MemberFunction_Layout(size_t* out) {
 uint64_t v8_Debug_FunctionTemplatesMade(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     return record ? record->function_templates_made : 0;
+}
+
+/// The members that the binding has put on this isolate's objects one by one
+/// (IsolateData.members_defined).
+uint64_t v8_Debug_MembersDefined(Isolate* isolate) {
+    IsolateData* record = isolate ? isolateData(isolate) : nullptr;
+    return record ? record->members_defined : 0;
 }
 
 // Create a property descriptor object for Object.getOwnPropertyDescriptor callbacks
@@ -22824,6 +22864,7 @@ bool v8_Object_SetLazyDataPropertyIndexed(
     HandleScope handle_scope(isolate);
     Local<String> key;
     if (!String::NewFromUtf8(isolate, name, NewStringType::kInternalized, name_len).ToLocal(&key)) return false;
+    countMember(isolate);
     return object->Get(isolate)
         ->SetLazyDataProperty(context->Get(isolate), key, getter, Integer::New(isolate, index),
                               static_cast<PropertyAttribute>(v8::DontEnum), SideEffectType::kHasNoSideEffect)
@@ -25275,10 +25316,10 @@ Isolate* v8_Isolate_NewFromSnapshotWithOptions(
     return isolate;
 }
 
-/// A context restored from the snapshot's context 0 - the Window context the
-/// generator added (AddContext), with its global proxy and every WebIDL
-/// interface - or null when it cannot be: an isolate made without the
-/// snapshot (it has no context 0), a null isolate, or a failed
+/// A context restored from the snapshot's context `index` - one of the Window
+/// contexts the generator added (AddContext; snapshot_maker.zig), with its global
+/// proxy and all of its WebIDL members - or null when it cannot be: an isolate
+/// made without the snapshot (it has no such context), a null isolate, or a failed
 /// deserialization. Says nothing: the caller decides whether that matters and
 /// logs it (protocol_realms builds the realm afresh, at debug). It printed
 /// seven unguarded stderr lines per failure - every iframe and popup realm of
@@ -25288,7 +25329,7 @@ Isolate* v8_Isolate_NewFromSnapshotWithOptions(
 ///
 /// @param isolate - Isolate created from v8_Isolate_NewFromSnapshot
 /// @return New context with snapshot state, or null
-Global<Context>* v8_Context_NewFromSnapshot(Isolate* isolate, MicrotaskQueue* microtask_queue) {
+Global<Context>* v8_Context_NewFromSnapshot(Isolate* isolate, size_t index, MicrotaskQueue* microtask_queue) {
     if (!isolate) return nullptr;
     // An isolate made afresh has no context 0 to restore.
     IsolateData* record = isolateData(isolate);
@@ -25300,14 +25341,14 @@ Global<Context>* v8_Context_NewFromSnapshot(Isolate* isolate, MicrotaskQueue* mi
     // A failed deserialization's exception stays here.
     TryCatch try_catch(isolate);
 
-    // Use Context::FromSnapshot(isolate, 0) to retrieve the context that was
+    // Context::FromSnapshot gives back the context that was
     // added via AddContext() during snapshot creation. This preserves the
     // global proxy (unlike the default context from SetDefaultContext).
     // The DeserializeInternalFieldsCallback handles any internal field restoration.
     // `microtask_queue`: its window agent's [window_agent_microtask_queues],
     // or null for the isolate's default.
     MaybeLocal<Context> maybe_context = Context::FromSnapshot(
-        isolate, 0,
+        isolate, index,
         DeserializeInternalFieldsCallback(DeserializeInternalFields, nullptr),
         nullptr, MaybeLocal<Value>(), microtask_queue);
 
@@ -25319,7 +25360,7 @@ Global<Context>* v8_Context_NewFromSnapshot(Isolate* isolate, MicrotaskQueue* mi
     return trackHandle(new Global<Context>(isolate, context));
 }
 
-/// Create a context from the snapshot's context 0 around an EXISTING global
+/// Create a context from the snapshot's context `index` around an EXISTING global
 /// proxy - one whose previous context was detached with
 /// v8_Context_DetachGlobal. The proxy keeps its identity: every reference to
 /// it (iframe.contentWindow, window.open()'s return value, a parent's
@@ -25338,7 +25379,7 @@ Global<Context>* v8_Context_NewFromSnapshot(Isolate* isolate, MicrotaskQueue* mi
 /// @param global_proxy - The detached global proxy to reuse (not consumed)
 /// @return A new context, owned by the caller (dispose with
 ///         v8_Context_Dispose), or null on failure
-Global<Context>* v8_Context_NewFromSnapshotWithGlobal(Isolate* isolate, Global<Object>* global_proxy, MicrotaskQueue* microtask_queue) {
+Global<Context>* v8_Context_NewFromSnapshotWithGlobal(Isolate* isolate, size_t index, Global<Object>* global_proxy, MicrotaskQueue* microtask_queue) {
     if (!isolate || !global_proxy) return nullptr;
 
     Isolate::Scope isolate_scope(isolate);
@@ -25348,7 +25389,7 @@ Global<Context>* v8_Context_NewFromSnapshotWithGlobal(Isolate* isolate, Global<O
     Local<Object> proxy = global_proxy->Get(isolate);
     forgetLastCall(isolate);
     MaybeLocal<Context> maybe_context = Context::FromSnapshot(
-        isolate, 0,
+        isolate, index,
         DeserializeInternalFieldsCallback(DeserializeInternalFields, nullptr),
         nullptr,
         MaybeLocal<Value>(proxy),

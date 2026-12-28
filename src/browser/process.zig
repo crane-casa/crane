@@ -159,7 +159,7 @@ pub const Process = struct {
         installHooks();
         // The UA style sheet's rule sets, which every Browser reads (dom.style;
         // ruling Q2 of the style design).
-        @import("dom").style.ua_sheet.build();
+        @import("dom").style.ua_sheet.expect();
         process_start.finish(start.taken);
         return .{ .snapshot = start.owned };
     }

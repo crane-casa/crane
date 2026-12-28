@@ -1423,10 +1423,11 @@ pub const WebSocketNetworkOptions = extern struct {
     /// parsed once for the Browser. BORROWED until releaseWebSocket. Null:
     /// the CA bundle above, or the system's, as curl's CA file.
     trust_store: ?*anyopaque = null,
-    /// Whether the handshake may go out on a connection to `address`, at
-    /// `port`: asked once there is one, before a byte of it (Local Network
-    /// Access 3.3). Not asked of a connection to a proxy, whose address is no
-    /// server's. Null: every one may. The context is BORROWED until
+    /// Whether the handshake may go to `address`, at `port` (Local Network
+    /// Access 3.3): asked of each address of the server's before there is a
+    /// connection to it, and of the one that there is before a byte goes out.
+    /// Where it may not, the next address is tried. Not asked of a
+    /// proxy's address, which is no server's. Null: every one may. The context is BORROWED until
     /// releaseWebSocket; the answer comes on the caller's thread.
     may_reach: ?*const fn (context: ?*anyopaque, address: Bytes, port: u16) callconv(.c) bool = null,
     may_reach_context: ?*anyopaque = null,
@@ -1641,8 +1642,10 @@ pub inline fn systemTrustAnchors(allocator: std.mem.Allocator, browser: ?*Browse
 
 /// Read ahead what takes long to read of the trust store, on a thread of its
 /// own: `systemTrustAnchors` then finds it, or waits for what is left of it.
-/// For a program that knows it will speak TLS, or most likely will: a client
-/// has come. The thread, OWNED until `joinThread`, for the one who asks first;
+/// For a program that knows it will speak TLS: it was started for an https
+/// page, or a transfer to an https server begins (fetch/network/
+/// trust_ahead.zig). The thread, OWNED until `joinThread`, for the one who
+/// asks first;
 /// null for every other, and on a platform whose store is read in no time.
 /// Any thread.
 pub inline fn readTrustAnchorsAhead() ?Thread {

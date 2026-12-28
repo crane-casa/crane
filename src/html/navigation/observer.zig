@@ -240,8 +240,9 @@ pub const Event = union(enum) {
     /// `stopped_loading`. `traverses`: a traversal's, intercepted or not.
     same_document: struct { url: []const u8, kind: SameDocumentKind, initiator: Initiator = .document, traverses: bool = false },
     /// A started navigation ended without committing (CDP loadingFailed) -
-    /// or, `blocked` only, one refused before it started, never reported
-    /// `started` (AbortReason.blocked).
+    /// or, never reported `started`, one refused before it started
+    /// (AbortReason.blocked), and one that a host asked for and was told the ID
+    /// of (navigate_steps.Outcome) that ended before it started.
     aborted: struct { reason: AbortReason },
     /// A document's DOMContentLoaded fired (HTML "the end" step 6).
     dom_content_loaded: struct { document: DocumentRef },

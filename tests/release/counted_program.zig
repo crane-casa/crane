@@ -29,11 +29,15 @@ pub fn main(init: std.process.Init) !u8 {
     // A length that the optimizer cannot know.
     var len: usize = numbers.len;
     std.mem.doNotOptimizeAway(&len);
+    // A division that the compiler brings a function for (compiler_rt's __udivti3).
+    var wide: u128 = numbers.len;
+    std.mem.doNotOptimizeAway(&wide);
+    if (wide / len != 1) return 2;
     if (args.len == 2 and std.mem.eql(u8, args[1], "library")) {
         try std.Io.File.stdout().writeStreamingAll(init.io, try std.fmt.bufPrint(&line, "{d} {d}\n", .{ counted_library(&numbers, @intCast(len)), step(len, &numbers[len - 1], 1) }));
         return 0;
     }
-    if (args.len == 2 and std.mem.eql(u8, args[1], "never")) return unasked(len);
+    if (args.len == 2 and std.mem.eql(u8, args[1], "never")) return unasked(len) + counted_library_unasked(@intCast(len));
     if (args.len > 1) len += 1;
     var sum: u64 = 0;
     for (0..2000) |round| sum +%= sumOf(&numbers, len, round);
@@ -42,6 +46,7 @@ pub fn main(init: std.process.Init) !u8 {
 }
 
 extern fn counted_library(numbers: [*]const u32, len: u32) u64;
+extern fn counted_library_unasked(len: u32) u8;
 
 comptime {
     @export(&step, .{ .name = "counted_step", .visibility = .hidden });

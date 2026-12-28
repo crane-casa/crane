@@ -3,8 +3,8 @@
 //! answered it.
 //!
 //! The pages come through a proxy, so that nobody knows their server's address: they are the public web's. The names below localhost are
-//! trustworthy with http (Secure Contexts 3.1). This machine's server is not behind the proxy, and it counts what it hears: a request that is
-//! held back never goes out on the connection.
+//! trustworthy with http (Secure Contexts 3.1). This machine's server is not behind the proxy, and it counts what it hears: of a request that is
+//! held back not even a connection (GitHub #2057).
 const std = @import("std");
 const testing = std.testing;
 const helpers = @import("edges_node_holders_helpers.zig");
@@ -80,14 +80,18 @@ const Web = struct {
     proxy_url: [64]u8 = undefined,
     base: []const u8 = "",
     base_buffer: [64]u8 = undefined,
+    /// The web's: those of every test, and one that sends whoever comes to this machine's server.
+    routes: [web.len + 1]http.Route = undefined,
+    moved_buffer: [96]u8 = undefined,
 
     /// A Browser with the page `url` of the web, where null is the page of this machine's own server.
     fn open(self: *Web, url: ?[]const u8) !void {
-        self.proxy = try http.Server.start(testing.allocator, &web);
-        errdefer self.proxy.stop();
         self.machine = try http.Server.start(testing.allocator, &here);
         errdefer self.machine.stop();
         self.base = try self.machine.proxyUrl(&self.base_buffer);
+        self.routes = web ++ .{http.Route{ .path = "/moved", .status = "302 Found", .cache_control = "no-store", .headers = try std.fmt.bufPrint(&self.moved_buffer, cors ++ "Location: {s}/data\r\n", .{self.base}) }};
+        self.proxy = try http.Server.start(testing.allocator, &self.routes);
+        errdefer self.proxy.stop();
         const proxy = try self.proxy.proxyUrl(&self.proxy_url);
         self.browser = try Browser.init(testing.allocator, .{ .snapshot_path = "", .proxy = .{ .manual = .{ .http = proxy, .https = proxy, .no_proxy = "127.0.0.1" } } });
         errdefer self.browser.deinit();
@@ -148,6 +152,12 @@ const Web = struct {
         }
         try testing.expectEqualStrings(want, text.items);
     }
+
+    /// Nothing has come to this machine's server since it is there, not even a connection.
+    fn expectUntouched(self: *Web) !void {
+        try self.expectHeard("");
+        try testing.expectEqual(@as(u32, 0), self.machine.connections.load(.acquire));
+    }
 };
 
 const every_kind = "/data 4, /image 1, /script 1, /frame 1, /socket 1";
@@ -157,7 +167,10 @@ fn withoutPermission() !void {
     try it.open("http://shop.localhost/page");
     defer it.close();
     try it.expect("return all(base);", refused);
-    try it.expectHeard("");
+    // An address that sends the request on to this machine, and a connection that is asked for before there is a request.
+    try it.expect("return went(fetch('/moved'));", "TypeError");
+    try it.expect("const l = document.createElement('link'); l.rel = 'preconnect'; l.href = base; document.head.append(l); return went(fetch(base + '/data'));", "TypeError");
+    try it.expectUntouched();
     try it.expect("return (await navigator.permissions.query({name: 'loopback-network'})).state + ' ' + (await navigator.permissions.query({name: 'local-network'})).state;", "prompt prompt");
 }
 
@@ -172,10 +185,11 @@ fn withPermission() !void {
     // The other one of the two is of the network around this machine.
     try it.say("local-network", .granted);
     try it.expect("return all(base);", refused);
-    try it.expectHeard("");
+    try it.expectUntouched();
     try it.say("loopback-network", .granted);
     try it.expect("return all(base);", answered);
-    try it.expectHeard(every_kind);
+    try it.expect("return went(fetch('/moved'));", "yes");
+    try it.expectHeard("/data 5, /image 1, /script 1, /frame 1, /socket 1");
     // What the page says of the address has to be so (2.5).
     try it.expect("return [await went(fetch(base + '/data', {targetAddressSpace: 'loopback'})), await went(fetch(base + '/data', {targetAddressSpace: 'local'})), new Request(base, {targetAddressSpace: 'local'}).targetAddressSpace].join(', ');", "yes, TypeError, local");
     try it.expectHeard("/data 1");
@@ -216,7 +230,7 @@ fn ofItsWorkers() !void {
     defer it.close();
     const both = "return await ofShared(base) + ', ' + await ofService(base);";
     try it.expect(both, "no prompt, no prompt");
-    try it.expectHeard("");
+    try it.expectUntouched();
     try it.say("loopback-network", .granted);
     try it.expect(both, "yes granted, yes granted");
     try it.expectHeard("/data 2");
@@ -254,7 +268,7 @@ fn whatThePageMakes() !void {
     try it.expect("const made = window.open('about:blank'); const said = await went(made.fetch(base + '/data')); made.close(); return said;", "TypeError");
     try it.expect("const f = document.createElement('iframe'); document.body.append(f); return went(f.contentWindow.fetch(base + '/data'));", "TypeError");
     try it.expect("const f = document.createElement('iframe'); f.srcdoc = '<p>'; await new Promise(yes => { f.onload = yes; document.body.append(f); }); return went(f.contentWindow.fetch(base + '/data'));", "TypeError");
-    try it.expectHeard("");
+    try it.expectUntouched();
     // Where a tab goes is where it is sent, as in every browser.
     const source = try std.fmt.allocPrint(testing.allocator, "location.href = '{s}/page';", .{it.base});
     defer testing.allocator.free(source);

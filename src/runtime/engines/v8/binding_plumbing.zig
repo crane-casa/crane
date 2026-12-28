@@ -2003,18 +2003,48 @@ noinline fn returnOtherPropertyText(isolate: *v8.Isolate, info: *const v8.Proper
     string_caches.keepPropertyResult(isolate, info, bytes);
 }
 
-/// Whether every byte of `bytes` is ASCII (below 0x80): sixteen at a time.
+/// Whether every byte of `bytes` is ASCII (below 0x80). A tag name, an id or a value of a style has fewer than sixteen:
+/// the first and the last of them are read in one word each, over the same bytes where there are not so many. A longer
+/// text is looked at sixty-four at a time, and its last sixteen by themselves.
 pub fn allAscii(bytes: []const u8) bool {
+    const n = bytes.len;
+    if (n < 16) {
+        const readInt = std.mem.readInt;
+        if (n >= 8) return (readInt(u64, bytes[0..8], .little) | readInt(u64, bytes[n - 8 ..][0..8], .little)) & 0x8080_8080_8080_8080 == 0;
+        if (n >= 4) return (readInt(u32, bytes[0..4], .little) | readInt(u32, bytes[n - 4 ..][0..4], .little)) & 0x8080_8080 == 0;
+        return n == 0 or (bytes[0] | bytes[n / 2] | bytes[n - 1]) & 0x80 == 0;
+    }
     const Lanes = @Vector(16, u8);
-    var i: usize = 0;
-    while (i + 16 <= bytes.len) : (i += 16) {
-        const lanes: Lanes = bytes[i..][0..16].*;
-        if (@reduce(.Or, lanes) & 0x80 != 0) return false;
+    // A machine tells in one step whether a lane is not below this one, and in several what all of them are together.
+    const high: Lanes = @splat(0x80);
+    var rest = bytes;
+    while (rest.len > 64) : (rest = rest[64..]) {
+        const one: Lanes = rest[0..16].*;
+        const two: Lanes = rest[16..32].*;
+        const three: Lanes = rest[32..48].*;
+        const four: Lanes = rest[48..64].*;
+        if (@reduce(.Or, (one | two | three | four) >= high)) return false;
     }
-    while (i < bytes.len) : (i += 1) {
-        if (bytes[i] & 0x80 != 0) return false;
+    while (rest.len > 16) : (rest = rest[16..]) if (@reduce(.Or, @as(Lanes, rest[0..16].*) >= high)) return false;
+    return !@reduce(.Or, @as(Lanes, bytes[n - 16 ..][0..16].*) >= high);
+}
+
+test allAscii {
+    var bytes: [160]u8 = @splat(0x7f);
+    for (0..bytes.len + 1) |n| {
+        try std.testing.expect(allAscii(bytes[0..n]));
+        // What stands behind it has no say.
+        if (n < bytes.len) {
+            bytes[n] = 0x80;
+            try std.testing.expect(allAscii(bytes[0..n]));
+            bytes[n] = 0x7f;
+        }
+        for (0..n) |i| {
+            bytes[i] = 0x80;
+            try std.testing.expect(!allAscii(bytes[0..n]));
+            bytes[i] = 0x7f;
+        }
     }
-    return true;
 }
 
 /// Tie the wrapper of a [SameObject] child to its owner's wrapper - the
