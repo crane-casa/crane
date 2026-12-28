@@ -23,7 +23,7 @@ pub const most_features = 64;
 const most_lookups = 256;
 
 /// What a text has without asking (CSS Fonts 4 7.1), unless a style says no.
-const by_themselves = [_]Feature{ .{ .tag = tag("ccmp"), .value = 1 }, .{ .tag = tag("rlig"), .value = 1 }, .{ .tag = tag("liga"), .value = 1 }, .{ .tag = tag("clig"), .value = 1 }, .{ .tag = tag("calt"), .value = 1 } };
+const by_themselves = [_]Feature{ .{ .tag = tag("ccmp"), .value = 1 }, .{ .tag = tag("rlig"), .value = 1 }, .{ .tag = tag("liga"), .value = 1 }, .{ .tag = tag("clig"), .value = 1 }, .{ .tag = tag("calt"), .value = 1 }, .{ .tag = tag("kern"), .value = 1 } };
 
 /// By glyph the one that is in its place; null where that is each itself. `asked`: the last one of a name counts.
 pub fn read(arena: Allocator, gpa: Allocator, face: sfnt.Face, num_glyphs: u16, asked: []const Feature) error{OutOfMemory}!?[]const u16 {
