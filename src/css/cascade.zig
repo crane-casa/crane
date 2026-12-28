@@ -971,7 +971,7 @@ const over_rules: LonghandSet = blk: {
 
 /// What the adjustments read (`Builder.adjust`): one of these computed anew
 /// has them made anew.
-const adjusting: LonghandSet = .initMany(&.{ .display, .position, .float, .overflow_x, .overflow_y, .@"continue", ._webkit_box_orient, .contain, .container_type, .content_visibility, .contain_intrinsic_width, .contain_intrinsic_height });
+const adjusting: LonghandSet = .initMany(&.{ .display, .position, .float, .overflow_x, .overflow_y, .@"continue", ._webkit_box_orient, .column_width, .column_count, .contain, .container_type, .content_visibility, .contain_intrinsic_width, .contain_intrinsic_height });
 
 /// Whether `own`, a style attribute, may be computed over the style that the
 /// rules alone make of its element (`declareOver`), as far as it says itself.
@@ -3672,7 +3672,8 @@ const Builder = struct {
         // a line-clamp container"; `-webkit-legacy` is the same for those above
         // alone (5.1.1).
         display.clamps_lines = switch (continues) {
-            .collapse => display.isBlockContainer(),
+            // (A container of columns is none, whose lines are in those: Chrome 160, Firefox 162 and Safari 27.3 show them all.)
+            .collapse => display.isBlockContainer() and s.get(.column_width) == .keyword and s.get(.column_count) == .keyword,
             ._webkit_legacy => is_legacy,
             else => false,
         };

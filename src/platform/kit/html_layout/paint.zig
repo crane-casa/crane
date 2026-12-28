@@ -1197,6 +1197,10 @@ pub const Painter = struct {
                 const lines = try asked.linesOf(at);
                 if (lines.len != 0) return lines[0].top + lines[0].baseline;
             } else if (is_in_flow and box.kind == .atomic_inline) {
+                // (It is on the line somewhere, not always on the baseline: that is what the block has whose line it is.)
+                var holder = box.parent;
+                while (holder != index and tree.get(holder).kind == .inline_box) holder = tree.get(holder).parent;
+                if (tree.get(holder).baselineOrNull()) |down| return (try self.seenPlaceOf(holder)).y + down;
                 const place = try self.seenPlaceOf(at);
                 return place.y + (box.baselineOrNull() orelse place.height);
             } else if (is_in_flow and box.first_child != box_tree.none and (at == tree.turnedIn(index) or tree.turnedIn(at) == box_tree.none)) {

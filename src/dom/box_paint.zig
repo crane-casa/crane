@@ -1141,12 +1141,10 @@ pub fn textParts(source: *Source, picturing: *Picturing, scratch: Allocator, ele
                 part.look.color = systemColor(style, .highlighttext);
             }
             part.background = over(background, part.background);
-            if (!is_plain and !style.flags.highlight_current_color) part.look.color = box_picture.color.used(style, ._webkit_text_fill_color);
-            // (The letters have the outline that the highlight says, which is none if it says nothing: Chrome 160, Firefox 162 and Safari 27.3.)
-            if (!layer.is_selection or style.flags.has_own_look) {
-                part.look.stroke = try box_picture.lengths.of(scratch, style.get(._webkit_text_stroke_width), 0) orelse 0;
-                if (part.look.stroke > 0) part.look.stroke_color = box_picture.color.used(style, ._webkit_text_stroke_color);
-            }
+            // 3.2: "Vendor-prefixed properties such as -webkit-text-fill-color are not applicable to the highlight pseudo-elements." (The letters have no outline then either, whatever they have beside
+            // it: Chrome 160, Firefox 162 and Safari 27.3.)
+            if (!is_plain and !style.flags.highlight_current_color) part.look.color = box_picture.color.used(style, .color);
+            if (!layer.is_selection or style.flags.has_own_look) part.look.stroke = 0;
             try addLines(picturing, scratch, style);
             try shadowsOf(picturing, scratch, style);
             try shadows.appendSlice(scratch, picturing.shadows.items);
