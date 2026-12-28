@@ -64,9 +64,19 @@ pub const Libraries = struct {
 };
 
 /// The files that stand in no unit with others (kit_build.zig `inUnits`): each has a
-/// name of its own that another file of its library gives to something else.
+/// name of its own that another file of its library gives to something else, or says to
+/// the headers what it wants of them.
 const crypto_alone = [_][]const u8{
     "crypto/fipsmodule/bcm.cc", // A unit already: it includes the whole FIPS module.
+    "crypto/bio/fd.cc", // _POSIX_C_SOURCE
+    "crypto/bio/file.cc", // _FILE_OFFSET_BITS
+    "crypto/bio/socket_helper.cc", // _POSIX_C_SOURCE
+    "crypto/err/err.cc", // _BORINGSSL_PROHIBIT_OPENSSL_MALLOC
+    "crypto/rand/fork_detect.cc", // _GNU_SOURCE
+    "crypto/rand/getentropy.cc", // _GNU_SOURCE
+    "crypto/rand/urandom.cc", // _GNU_SOURCE
+    "crypto/thread_pthread.cc", // _BORINGSSL_PROHIBIT_OPENSSL_MALLOC
+    "crypto/thread_win.cc", // _BORINGSSL_PROHIBIT_OPENSSL_MALLOC
     "crypto/dsa/dsa.cc",
     "crypto/dsa/dsa_asn1.cc",
     "crypto/ecdsa/ecdsa_asn1.cc",
@@ -101,6 +111,7 @@ pub fn build(
     optimize: std.builtin.OptimizeMode,
     sanitize_c: ?std.zig.SanitizeC,
     cxx: ?kit_build.CxxLibrary,
+    units: *std.Build.Step.Compile,
     prepare: ?kit_build.PrepareC,
 ) ?Libraries {
     const upstream = b.lazyDependency("boringssl", .{}) orelse return null;
@@ -147,9 +158,9 @@ pub fn build(
     verifier.root_module.linkLibrary(pki);
     verifier.root_module.linkLibrary(crypto);
 
-    kit_build.inUnits(crypto, &crypto_alone);
-    kit_build.inUnits(ssl, &ssl_alone);
-    kit_build.inUnits(pki, &.{});
+    kit_build.inUnits(crypto, units, &crypto_alone);
+    kit_build.inUnits(ssl, units, &ssl_alone);
+    kit_build.inUnits(pki, units, &.{});
 
     for ([_]*std.Build.Step.Compile{ crypto, ssl }) |lib| lib.installHeadersDirectory(upstream.path("include/openssl"), "openssl", .{});
     if (cxx == null) {

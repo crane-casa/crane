@@ -428,6 +428,8 @@ pub const LibrariesRequest = struct {
     /// compiles against; null when the build's engine names none (BoringSSL
     /// then fails to build, saying so).
     cxx: ?CxxLibrary = null,
+    /// tools/c_units.zig, which writes the units of the libraries with many files (`inUnits`).
+    units: *std.Build.Step.Compile,
     /// The libraries are built as they ship (build_mode.RunnerModes.
     /// kit_as_shipped: the release builds).
     as_shipped: bool = false,
@@ -445,8 +447,8 @@ pub fn libraries(b: *std.Build, target: std.Build.ResolvedTarget, mode: std.buil
         const image_codecs_step = b.step("platform-image-codecs", "Build the testing JPEG, WebP, AV1 and SVG libraries (also for cross targets)");
         if (codecs) |library| image_codecs_step.dependOn(&b.addInstallArtifact(library, .{}).step);
     }
-    const boringssl_libraries: ?boringssl.Libraries = if (request.options.system_library) null else boringssl.build(b, target, mode, sanitize_c, request.cxx, prepare);
-    const static_libcurl: ?curl.StaticLibcurl = if (boringssl_libraries) |tls| curl.buildStaticLibcurl(b, target, mode, request.options.http2, sanitize_c, request.as_shipped, tls, prepare) else null;
+    const boringssl_libraries: ?boringssl.Libraries = if (request.options.system_library) null else boringssl.build(b, target, mode, sanitize_c, request.cxx, request.units, prepare);
+    const static_libcurl: ?curl.StaticLibcurl = if (boringssl_libraries) |tls| curl.buildStaticLibcurl(b, target, mode, request.options.http2, sanitize_c, request.as_shipped, tls, request.units, prepare) else null;
     const sqlite_library = sqlite.buildSqlite(b, target, mode, sanitize_c, prepare);
     const made: Libraries = .{ .brotli = brotli_libraries, .image_codecs = codecs, .static_libcurl = static_libcurl, .sqlite = sqlite_library, .boringssl = boringssl_libraries };
     if (inPieces(target.result, mode)) {
@@ -505,11 +507,16 @@ pub const one_by_one = [_][]const u8{
 /// files, the one of arm64's vector instructions for mbedTLS's 108. A unit reads
 /// them once (GitHub #1453).
 ///
-/// `alone` are the files that stand in no unit, because they give a name of their
-/// own (a static function, a macro) to another thing than a file of the library
-/// that comes before them. A new version of the library may bring one more: its
-/// compile says the name and the file, and the file goes in here.
-pub fn inUnits(library: *std.Build.Step.Compile, alone: []const []const u8) void {
+/// `alone` are the files that stand in no unit. A new version of the library may
+/// bring one more of either kind, and the build says which:
+///
+/// - It gives a name of its own (a static function, a macro) to another thing than a
+///   file of the library that comes before it: its compile fails.
+/// - It says to the headers what it wants of them, by a macro before the first one. In a
+///   unit they have been read by then: `tool` refuses it.
+///
+/// `tool`: tools/c_units.zig, which writes the units.
+pub fn inUnits(library: *std.Build.Step.Compile, tool: *std.Build.Step.Compile, alone: []const []const u8) void {
     const module = library.root_module;
     const b = module.owner;
     var others: std.ArrayList(std.Build.Module.AddCSourceFilesOptions) = .empty;
@@ -522,11 +529,17 @@ pub fn inUnits(library: *std.Build.Step.Compile, alone: []const []const u8) void
         };
         const parted = unitsOf(b.allocator, files.files, alone, unit_size) catch @panic("OOM");
         if (parted.units.len == 0) continue;
-        const written = b.addWriteFiles();
+        const write = b.addRunArtifact(tool);
+        write.setName(b.fmt("write the units of {s}", .{library.name}));
+        write.addPrefixedDirectoryArg("--root=", files.root);
         const names = b.allocator.alloc([]const u8, parted.units.len) catch @panic("OOM");
+        var written: ?std.Build.LazyPath = null;
         for (names, parted.units) |*name, unit| {
             name.* = b.fmt("{s}-unit-{d}{s}", .{ library.name, number, unit.extension });
-            _ = written.add(name.*, unit.text);
+            const path = write.addPrefixedOutputFileArg("--unit=", name.*);
+            if (written == null) written = path.dirname();
+            write.addArgs(unit.files);
+            for (unit.files) |file| write.addFileInput(files.root.path(b, file));
             number += 1;
         }
         // Another list, never a change of this one: a library that a dependency's
@@ -534,7 +547,7 @@ pub fn inUnits(library: *std.Build.Step.Compile, alone: []const []const u8) void
         // copyCLibrary).
         const own = b.allocator.create(std.Build.Module.CSourceFiles) catch @panic("OOM");
         own.* = files.*;
-        own.root = written.getDirectory();
+        own.root = written.?;
         own.files = names;
         object.* = .{ .c_source_files = own };
         module.addIncludePath(files.root);
@@ -548,15 +561,14 @@ pub fn inUnits(library: *std.Build.Step.Compile, alone: []const []const u8) void
 /// in them whose names collide.
 const unit_size = 16;
 
-const Unit = struct { text: []const u8, extension: []const u8 };
+const Unit = struct { files: []const []const u8, extension: []const u8 };
 
 /// `files` in units of up to `most`, in their order, and what stands in none:
 /// `alone`, and what is neither C nor C++ (assembly).
 fn unitsOf(gpa: std.mem.Allocator, files: []const []const u8, alone: []const []const u8, most: usize) std.mem.Allocator.Error!struct { units: []const Unit, rest: []const []const u8 } {
     var units: std.ArrayList(Unit) = .empty;
     var rest: std.ArrayList([]const u8) = .empty;
-    var text: std.ArrayList(u8) = .empty;
-    var in_unit: usize = 0;
+    var in_unit: std.ArrayList([]const u8) = .empty;
     for (files) |file| {
         const extension = std.fs.path.extension(file);
         const is_c = std.mem.eql(u8, extension, ".c") or std.mem.eql(u8, extension, ".cc") or std.mem.eql(u8, extension, ".cpp");
@@ -568,15 +580,12 @@ fn unitsOf(gpa: std.mem.Allocator, files: []const []const u8, alone: []const []c
             continue;
         }
         // One unit is in one language.
-        if (in_unit == most or (in_unit > 0 and !std.mem.eql(u8, extension, units.items[units.items.len - 1].extension))) {
-            units.items[units.items.len - 1].text = try text.toOwnedSlice(gpa);
-            in_unit = 0;
-        }
-        if (in_unit == 0) try units.append(gpa, .{ .text = "", .extension = extension });
-        try text.print(gpa, "#include \"{s}\"\n", .{file});
-        in_unit += 1;
+        if (in_unit.items.len == most or (in_unit.items.len > 0 and !std.mem.eql(u8, extension, units.items[units.items.len - 1].extension)))
+            units.items[units.items.len - 1].files = try in_unit.toOwnedSlice(gpa);
+        if (in_unit.items.len == 0) try units.append(gpa, .{ .files = &.{}, .extension = extension });
+        try in_unit.append(gpa, file);
     }
-    if (in_unit > 0) units.items[units.items.len - 1].text = try text.toOwnedSlice(gpa);
+    if (in_unit.items.len > 0) units.items[units.items.len - 1].files = try in_unit.toOwnedSlice(gpa);
     return .{ .units = try units.toOwnedSlice(gpa), .rest = try rest.toOwnedSlice(gpa) };
 }
 
@@ -1054,19 +1063,23 @@ test "the C libraries whose functions are pieces of their own to a link: an opti
     }
 }
 
+fn expectFiles(expected: []const []const u8, files: []const []const u8) !void {
+    try testing.expectEqual(expected.len, files.len);
+    for (expected, files) |want, file| try testing.expectEqualStrings(want, file);
+}
+
 test "a library's C files are compiled in units, in their order, and those that cannot stand with others by themselves" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const parted = try unitsOf(arena.allocator(), &.{ "a.c", "b.c", "asm/x.S", "c.c", "d.cc", "e.cc", "f.cc", "g.cc" }, &.{ "b.c", "e.cc" }, 2);
     try testing.expectEqual(3, parted.units.len);
-    try testing.expectEqualStrings("#include \"a.c\"\n#include \"c.c\"\n", parted.units[0].text);
+    try expectFiles(&.{ "a.c", "c.c" }, parted.units[0].files);
     try testing.expectEqualStrings(".c", parted.units[0].extension);
     // A unit is in one language.
-    try testing.expectEqualStrings("#include \"d.cc\"\n#include \"f.cc\"\n", parted.units[1].text);
+    try expectFiles(&.{ "d.cc", "f.cc" }, parted.units[1].files);
     try testing.expectEqualStrings(".cc", parted.units[1].extension);
-    try testing.expectEqualStrings("#include \"g.cc\"\n", parted.units[2].text);
-    try testing.expectEqual(3, parted.rest.len);
-    for ([_][]const u8{ "b.c", "asm/x.S", "e.cc" }, parted.rest) |expected, file| try testing.expectEqualStrings(expected, file);
+    try expectFiles(&.{"g.cc"}, parted.units[2].files);
+    try expectFiles(&.{ "b.c", "asm/x.S", "e.cc" }, parted.rest);
 
     const none = try unitsOf(arena.allocator(), &.{"asm/x.S"}, &.{}, 2);
     try testing.expectEqual(0, none.units.len);

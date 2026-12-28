@@ -79,6 +79,7 @@ pub fn buildStaticLibcurl(
     sanitize_c: ?std.zig.SanitizeC,
     as_shipped: bool,
     tls: boringssl_build.Libraries,
+    units: *std.Build.Step.Compile,
     prepare: ?kit_build.PrepareC,
 ) ?StaticLibcurl {
     // Get the curl dependency with appropriate options
@@ -227,7 +228,7 @@ pub fn buildStaticLibcurl(
     if (b.graph.needed_lazy_dependencies.count() != 0 and !linksArtifact(libcurl, "openssl")) return null;
     // WebCrypto's, kit/posix's TLS server's and the tests' TLS servers' (not
     // libcurl's since queue 276).
-    const mbedtls = buildMbedtls(b, target, optimize, sanitize_c) orelse return null;
+    const mbedtls = buildMbedtls(b, target, optimize, sanitize_c, units) orelse return null;
     const zlib = copyCLibrary(b, zlib_dep.artifact("z"), optimize, if (as_shipped) shipped_zlib_sanitize_c else sanitize_c);
     replaceLinkedLibrary(libcurl, "openssl", tls.ssl);
     libcurl.root_module.linkLibrary(tls.crypto);
@@ -308,7 +309,7 @@ pub fn buildStaticLibcurl(
     // top-level module at the SDK left them failing on <stdio.h> and
     // <string.h> - 15 errors and 107 respectively, which read like broken
     // dependencies rather than an unresolved SDK.
-    kit_build.inUnits(libcurl, &.{});
+    kit_build.inUnits(libcurl, units, &.{});
     if (prepare) |p| p.graph(&libcurl.step);
 
     if (prepare) |p| p.graph(&mbedtls.step);
@@ -591,7 +592,7 @@ const nghttp2_sources = [_][]const u8{
 /// (trust.zig), and nothing verifies a server's chain with mbedTLS:
 /// WebCrypto, kit/posix's TLS server and the tests' TLS servers only parse
 /// their own certificates. Upstream's file is compiled again.
-fn buildMbedtls(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, sanitize_c: ?std.zig.SanitizeC) ?*std.Build.Step.Compile {
+fn buildMbedtls(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, sanitize_c: ?std.zig.SanitizeC, units: *std.Build.Step.Compile) ?*std.Build.Step.Compile {
     const upstream = b.lazyDependency("mbedtls", .{}) orelse return null;
     const lib = b.addLibrary(.{
         .name = "mbedtls",
@@ -600,7 +601,7 @@ fn buildMbedtls(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     });
     lib.root_module.addIncludePath(upstream.path("include"));
     lib.root_module.addCSourceFiles(.{ .root = upstream.path("library"), .files = &mbedtls_sources });
-    kit_build.inUnits(lib, &mbedtls_alone);
+    kit_build.inUnits(lib, units, &mbedtls_alone);
     lib.root_module.addCMacro("MBEDTLS_THREADING_C", "");
     lib.root_module.addCMacro("MBEDTLS_THREADING_PTHREAD", "");
     // explicit_bzero is declared only with __BSD_VISIBLE there (the package's).
@@ -611,11 +612,18 @@ fn buildMbedtls(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
 }
 
 /// The files of it that stand in no unit with others (kit_build.zig `inUnits`): each
-/// gives a static name or a macro another meaning than a file before it.
+/// gives a static name or a macro another meaning than a file before it, or says to
+/// the headers what it wants of them.
 const mbedtls_alone = [_][]const u8{
+    "aesce.c", // __ARM_FEATURE_CRYPTO
+    "entropy_poll.c", // _GNU_SOURCE
+    "net_sockets.c", // _POSIX_C_SOURCE, _XOPEN_SOURCE
+    "platform_util.c", // _POSIX_C_SOURCE
+    "threading.c", // _POSIX_C_SOURCE
     "camellia.c",
     "chachapoly.c",
     "ecp.c",
+    "hmac_drbg.c",
     "lms.c",
     "psa_crypto.c",
     "sha1.c",

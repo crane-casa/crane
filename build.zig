@@ -4009,12 +4009,17 @@ pub fn build(b: *std.Build) void {
     const chosen_platform = platform_build.choose(b, target);
     // -Dcdp=false compiles the remote end's transport out of the platform too.
     const platform_without = if (enable_cdp) chosen_platform.without else withCapability(b, chosen_platform.without, "devtools_transport");
+    // Writes the units in which the C libraries with many files are compiled
+    // (kit_build.zig `inUnits`).
+    const c_units_module = b.createModule(.{ .root_source_file = b.path("tools/c_units.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    const c_units = b.addExecutable(.{ .name = "c_units", .root_module = c_units_module });
     // The shared graph's C libraries (kit_build.libraries), with the step
     // that installs the kit's image codecs for any target.
     const libraries = kit_build.libraries(b, target, optimize, null, platform_build.prepareC(target), .{
         .options = kit_options,
         .image_codecs_step = true,
         .cxx = kitCxxLibrary(b, &engine),
+        .units = c_units,
     });
     // What the kit asks of a system network library at make time
     // (kit_build.systemLibraryCheck); the end of build() adds it to every
@@ -4172,6 +4177,7 @@ pub fn build(b: *std.Build) void {
     // crane links this same graph (crane_release_exe below).
     const production_graph = runnerGraph(b, target, production_build, .{
         .module_config = module_config,
+        .c_units = c_units,
         .target_platform = target_platform,
         .shared = crane_graph,
         .tests = testing_graph,
@@ -4181,6 +4187,7 @@ pub fn build(b: *std.Build) void {
     // private one with its own C libraries in its root's mode.
     const bug_finding_graph = runnerGraph(b, target, bug_finding_build, .{
         .module_config = module_config,
+        .c_units = c_units,
         .target_platform = target_platform,
         .shared = crane_graph,
         .tests = testing_graph,
@@ -7545,6 +7552,7 @@ pub fn build(b: *std.Build) void {
     b.step("crash-symbols", "Name the frames of a crash entry (-- <program> [--checks=<list>] [<entry>]; docs/building.md, \"A crash of a release\")").dependOn(&run_crash_lines.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = crash_lines_module }), "tools-crash_lines", null).step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = counted_profile_module }), "tools-counted_profile", null).step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = c_units_module }), "tools-c_units", null).step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("tools/release/taken_symbols.zig"),
         .target = b.graph.host,
@@ -10927,6 +10935,8 @@ fn addLinkOf(b: *std.Build, compiled: *std.Build.Step.Compile, into: *std.Build.
 /// configuration and the graphs it already has.
 const RunnerGraphContext = struct {
     module_config: ModuleConfig,
+    /// kit_build.zig `LibrariesRequest.units`.
+    c_units: *std.Build.Step.Compile,
     target_platform: Platform,
     /// The target platform's public graph, in -Doptimize's mode.
     shared: CraneModules,
@@ -10967,6 +10977,7 @@ fn runnerGraph(b: *std.Build, target: std.Build.ResolvedTarget, runner: runner_b
     config.libraries = kit_build.libraries(b, target, runner.modes.c_libraries, runner.modes.sanitize_c, platform_build.prepareC(target), .{
         .options = config.kit_options,
         .cxx = kitCxxLibrary(b, config.engine),
+        .units = ctx.c_units,
         .as_shipped = runner.modes.kit_as_shipped,
     });
     // A private graph (`public` false).
