@@ -612,6 +612,9 @@ pub const Engine = struct {
             , .{ StartupOfTests.path_bytes, StartupOfTests.name })),
             .target = target,
             .strip = true,
+            // Zig's own back end puts constants with addresses beside it that nobody reads, and a thread-checked program on Linux, which is loaded anywhere, is linked with none that
+            // is made for one place.
+            .pic = true,
         });
         said.addImport("startup", options.createModule());
         // Rooted at a copy, as the products' is (`ProductStartup.create`).
