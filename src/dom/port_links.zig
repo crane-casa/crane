@@ -559,8 +559,9 @@ pub const Parcel = struct {
             self.ends.appendAssumeCapacity(end);
             return .{ .goes = 0 };
         }
-        if (link.channel.side == .page) if (end.peerNameOf(link)) |name| {
-            const place = link.places.getPtr(name) orelse invariant.fail(@src(), "a name has a place while an end has it");
+        // (Its name may be forgotten: its other end closed, and the thread that heard so is about to let go of the
+        // stand-in. It goes as one of this process does, and hears then that it is alone.)
+        if (link.channel.side == .page) if (end.peerNameOf(link)) |name| if (link.places.getPtr(name)) |place| {
             const messages = end.takeWaiting();
             self.waiting.appendAssumeCapacity(.{ .name = name, .allocator = end.channel.allocator, .messages = messages });
             self.ends.appendAssumeCapacity(place.end.?);

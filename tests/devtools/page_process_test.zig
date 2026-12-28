@@ -53,6 +53,19 @@ const Fixture = struct {
         return client;
     }
 
+    /// Every page answers: what the processes had to say of their start has been heard, that of the tab
+    /// which the server starts with as well.
+    fn pagesAnswer(self: *Fixture) !void {
+        const listed = try send(self.client, "Target.getTargets", "{}", "");
+        defer listed.deinit();
+        for (cdp.at(listed.value, "result.targetInfos").?.array.items) |info| {
+            if (!std.mem.eql(u8, cdp.stringAt(info, "type").?, "page")) continue;
+            const session = try attach(self.client, self.allocator, cdp.stringAt(info, "targetId").?);
+            defer self.allocator.free(session);
+            (try send(self.client, "Runtime.evaluate", "{\"expression\":\"1\"}", session)).deinit();
+        }
+    }
+
     fn stop(self: *Fixture) void {
         self.client.close();
         self.server.stop();
@@ -125,12 +138,43 @@ fn attach(client: *cdp.Client, allocator: std.mem.Allocator, target: []const u8)
     return allocator.dupe(u8, cdp.stringAt(attached.value, "result.sessionId") orelse return error.NotAttached);
 }
 
-/// The system's number of the process that a tab's page runs in, as the page's process says it itself.
-fn processOf(server: *devtools.Server, target: []const u8) !i64 {
-    for (server.target_list.items) |t| {
-        if (t.type == .page and t.id.eql(target)) return t.context.side.remote.?.process;
+/// What the devtools thread finds in the server's lists, which are its own to read: the system's number of a process.
+const Look = struct {
+    /// A tab's page, by its target; the shared workers of the only site that has some; the one that waits for the next tab.
+    of: Of,
+    found: ?i64 = null,
+    is_over: std.Io.Event = .unset,
+
+    const Of = union(enum) { page: []const u8, workers, ready };
+
+    const Task = struct {
+        look: *Look,
+
+        pub fn run(self: *const Task, server: *devtools.Server) void {
+            const look = self.look;
+            look.found = switch (look.of) {
+                .page => |target| for (server.target_list.items) |t| {
+                    if (t.type == .page and t.id.eql(target)) break t.context.side.remote.?.process;
+                } else null,
+                .workers => for (server.contexts.items) |c| {
+                    if (c.workers != 0 and !c.disposed) break c.side.remote.?.process;
+                } else null,
+                .ready => if (server.ready) |ready| ready.process else null,
+            };
+            look.is_over.set(testing.io);
+        }
+    };
+
+    fn at(server: *devtools.Server, of: Of) !?i64 {
+        var look: Look = .{ .of = of };
+        if (!server.postTask(Task, .{ .look = &look })) return error.OutOfMemory;
+        look.is_over.waitUncancelable(testing.io);
+        return look.found;
     }
-    return error.NoTarget;
+};
+
+fn processOf(server: *devtools.Server, target: []const u8) !i64 {
+    return (try Look.at(server, .{ .page = target })) orelse error.NoTarget;
 }
 
 test "a page in a process of its own: it navigates, its script runs, and it lies in another process than the next page" {
@@ -369,14 +413,6 @@ test "a blob URL that a page made is read and revoked by a page of its site in a
     try two.expect(fixture.client, "(async () => { while (true) { const said = await " ++ read ++ "; if (said !== 'image/x more') return said; } })()", "TypeError");
 }
 
-/// The process of the shared workers of the only site that has some: its system's number, or null.
-fn workersProcess(client: *cdp.Client, server: *devtools.Server) !?i64 {
-    // (The devtools thread has nothing to do once this is answered, and writes no list.)
-    (try send(client, "Browser.getVersion", "{}", "")).deinit();
-    for (server.contexts.items) |c| if (c.workers != 0 and !c.disposed) return c.side.remote.?.process;
-    return null;
-}
-
 test "a shared worker is one for the pages of a site in all their processes, in a process of its own that ends with the last of them" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const allocator = testing.allocator;
@@ -400,7 +436,7 @@ test "a shared worker is one for the pages of a site in all their processes, in 
     try one.expect(client, loaded ++ "(() => { " ++ connect ++ "})()).then(() => " ++ hears ++ ")", "page 1");
     try other.expect(client, loaded ++ "(() => { " ++ connect ++ "})()).then(() => " ++ hears ++ ")", "page 2");
     try one.expect(client, "worker.port.postMessage('hello'), " ++ hears, "hello 2");
-    const home = (try workersProcess(client, fixture.server)).?;
+    const home = (try Look.at(fixture.server, .workers)).?;
     for ([_]Tab{ one, other }) |tab| try testing.expect(home != try processOf(fixture.server, tab.target));
 
     // It goes on without the page that started it.
@@ -410,26 +446,26 @@ test "a shared worker is one for the pages of a site in all their processes, in 
 
     // A script that is none; and a worker whose process went has no message for its pages, whose next one is in a new process.
     try other.expect(client, "globalThis.none = new SharedWorker('/none.js'), new Promise((r) => none.onerror = (e) => r(e.type))", "error");
-    try testing.expectEqual(home, (try workersProcess(client, fixture.server)).?);
+    try testing.expectEqual(home, (try Look.at(fixture.server, .workers)).?);
     platform.killPageProcess(home);
     const waiting: give_up.Deadline = .default();
-    while (try workersProcess(client, fixture.server) != null) if (!waiting.on("the end of the workers' process")) return error.StillThere;
+    while (try Look.at(fixture.server, .workers) != null) if (!waiting.on("the end of the workers' process")) return error.StillThere;
     try other.expect(client, "(() => { " ++ connect ++ "})(), " ++ hears, "page 1");
-    try testing.expect((try workersProcess(client, fixture.server)).? != home);
+    try testing.expect((try Look.at(fixture.server, .workers)).? != home);
 
     // The last page goes, its worker with it, and that one's process: at a reload, and with its tab.
     try other.expect(client, "globalThis.old = true, 'marked'", "marked");
     (try send(client, "Page.reload", "{}", other.session)).deinit();
-    try expectNoWorkersProcess(client, fixture.server);
+    try expectNoWorkersProcess(fixture.server);
     try other.expect(client, "new Promise((r) => { const look = () => globalThis.old ? setTimeout(look, 1) : r(); look(); }).then(() => " ++ loaded ++ "(() => { " ++ connect ++ "})()).then(() => " ++ hears ++ "))", "page 1");
     var buffer: [80]u8 = undefined;
     (try send(client, "Target.closeTarget", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{other.target}), "")).deinit();
-    try expectNoWorkersProcess(client, fixture.server);
+    try expectNoWorkersProcess(fixture.server);
 }
 
-fn expectNoWorkersProcess(client: *cdp.Client, server: *devtools.Server) !void {
+fn expectNoWorkersProcess(server: *devtools.Server) !void {
     const ending: give_up.Deadline = .default();
-    while (try workersProcess(client, server) != null) if (!ending.on("the end of the workers' process with its last page")) return error.StillThere;
+    while (try Look.at(server, .workers) != null) if (!ending.on("the end of the workers' process with its last page")) return error.StillThere;
 }
 
 test "a client's word for a permission is every page's, in whichever process, and a page's own answer too" {
@@ -850,7 +886,7 @@ test "a process waits ready for the next tab, and one that was killed as it wait
         try tab.expect(fixture.client, "String(6 * 7)", "42");
         // The devtools thread has heard by now that the tab was made, and has nothing to do.
         (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
-        const ready = fixture.server.ready.?.process;
+        const ready = (try Look.at(fixture.server, .ready)).?;
         if (killed) {
             platform.killPageProcess(ready);
             // It goes a little later: its end of the channel is closed then. (One that is killed as it is taken is a page that crashed.)
@@ -870,25 +906,24 @@ test "the system's memory runs short: the browser tells its pages, and lets the 
     defer fixture.stop();
     const tab = try Tab.open(fixture.client, testing.allocator);
     defer tab.deinit();
+    // (A page that stands only behind the word of the shortage has a process wait behind it again.)
+    try fixture.pagesAnswer();
     // Nothing else holds it: a page that is told collects it.
     try tab.expect(fixture.client, "globalThis.weak = new WeakRef({}), 'held'", "held");
-    (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
-    try testing.expect(fixture.server.ready != null);
+    try testing.expect(try Look.at(fixture.server, .ready) != null);
     (try send(fixture.client, "Memory.simulatePressureNotification", "{\"level\":\"critical\"}", "")).deinit();
     try tab.expect(fixture.client, "new Promise((r) => { const look = () => weak.deref() ? setTimeout(look, 1) : r('gone'); look(); })", "gone");
     // (The browser may hear of it after its page has.)
     const ending: give_up.Deadline = .default();
     while (true) {
-        (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
-        if (fixture.server.ready == null) break;
+        if (try Look.at(fixture.server, .ready) == null) break;
         if (!ending.on("the end of the process that waits ready")) return error.StillThere;
     }
     // The next tab starts its own, and one waits behind it again.
     const next = try Tab.open(fixture.client, testing.allocator);
     defer next.deinit();
     try next.expect(fixture.client, "String(6 * 7)", "42");
-    (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
-    try testing.expect(fixture.server.ready != null);
+    try testing.expect(try Look.at(fixture.server, .ready) != null);
 }
 
 test "a server that cannot start leaves no page's process behind" {

@@ -16,6 +16,11 @@ const commit = "a200f851bbbdb9b23233dedc494d0f7da7bbcf1d";
 const measured = "b1000000000000000000000000000000000000aa";
 /// Code came between this one and `commit`.
 const older = "c2000000000000000000000000000000000000bb";
+/// The version's line of build.zig.zon came between this one and `commit`, and a
+/// document.
+const unnamed = "d3000000000000000000000000000000000000cc";
+/// Main has it, and `commit` before it: the work on the next version.
+const later = "a9000000000000000000000000000000000000dd";
 
 const forks = [_]steps.Fork{
     .{ .name = "curl", .commit = "1111111111111111111111111111111111111111" },
@@ -37,14 +42,24 @@ fn told(step: Step) steps.Go {
     return if (step.publishes()) .{ .sure = commit } else .yes;
 }
 
+fn zonOf(comptime version: []const u8, comptime curl: []const u8) []const u8 {
+    return ".{\n    .name = .crane,\n    .version = \"" ++ version ++ "\",\n    .minimum_zig_version = \"0.17.0\",\n    .dependencies = .{\n        .curl = .{ .hash = \"" ++ curl ++ "\" },\n    },\n}";
+}
+
 const Model = struct {
     a: Allocator,
     main: []const u8 = commit,
+    /// The released commit and those before it.
+    line: []const u8 = commit ++ "\n" ++ measured ++ "\n" ++ unnamed ++ "\n" ++ older,
+    /// build.zig.zon at `unnamed`; at `commit` it is `zon`.
+    zon_unnamed: []const u8 = zonOf("9.8.7-dev", "crane-1"),
     runs: []const u8 = commit ++ " in_progress \n" ++ measured ++ " completed success",
     milestones: []const u8 = "9.7\t6\tclosed\t0\n9.8\t7\topen\t0",
     issues: []const u8 = "",
     pages: []const u8 = "performance: round 40L (2026-12-31)\nresults: generation 300, Crane b100000000",
     performance: []const u8 = "<tr><th>Crane</th><td><code>b1000000000</code></td></tr>",
+    /// The performance page as it was the day before.
+    performance_before: []const u8 = "",
     protected: bool = false,
     /// "<repo> <ref>" and where it stands.
     refs: std.StringArrayHashMapUnmanaged([]const u8) = .empty,
@@ -79,7 +94,7 @@ const Model = struct {
         const m = of(ctx);
         const line = try std.mem.join(m.a, " ", argv);
         if (std.mem.indexOf(u8, line, m.silent) != null) return error.CommandFailed;
-        if (m.behind and (starts(line, "gh release list ") or starts(line, "git ls-remote https://github.com/crane-casa/"))) return if (std.mem.indexOf(u8, line, "refs/heads/main") != null) m.main else "";
+        if (m.behind and (starts(line, "gh release list ") or starts(line, "git ls-remote https://github.com/crane-casa/"))) return if (std.mem.indexOf(u8, line, "refs/heads/main") != null) std.fmt.allocPrint(m.a, "{s}\trefs/heads/main", .{m.main}) else "";
         if (starts(line, "git ls-remote ")) {
             const repo = argv[2]["https://github.com/".len .. argv[2].len - ".git".len];
             var out: std.ArrayList(u8) = .empty;
@@ -92,14 +107,18 @@ const Model = struct {
         if (starts(line, "gh run list ")) return m.runs;
         if (starts(line, "gh api repos/crane-casa/crane/milestones?")) return m.milestones;
         if (starts(line, "gh issue list ")) return m.issues;
+        if (starts(line, "gh api repos/crane-casa/crane/commits?sha=gh-pages&path=performance/index.html")) return "5a0e\n5a0d";
         if (starts(line, "gh api repos/crane-casa/crane/commits?sha=gh-pages")) return m.pages;
+        if (starts(line, "gh api repos/crane-casa/crane/commits?sha=" ++ commit)) return m.line;
+        if (std.mem.indexOf(u8, line, "repos/crane-casa/crane/contents/build.zig.zon?ref=")) |i| return if (std.mem.endsWith(u8, line[i..], unnamed)) m.zon_unnamed else zonOf("9.8.7", "crane-1");
         if (starts(line, "gh api repos/crane-casa/crane/branches/9.8 ")) {
             if (m.refs.get("crane-casa/crane refs/heads/9.8") == null) return error.CommandFailed;
             return if (m.protected) "true" else "false";
         }
-        if (starts(line, "curl ")) return m.performance;
+        if (starts(line, "curl ")) return if (std.mem.indexOf(u8, line, "/5a0d/") != null) m.performance_before else m.performance;
         if (starts(line, "gh api repos/crane-casa/crane/compare/")) {
             const both = argv[2]["repos/crane-casa/crane/compare/".len..];
+            if (starts(both, commit ++ "...")) return if (std.mem.endsWith(u8, both, later)) "ahead" else "behind";
             try testing.expect(std.mem.endsWith(u8, both, "..." ++ commit));
             if (starts(both, "b1000000")) return "ahead\n2\nREADME.md\ndocs/a.md";
             if (starts(both, "c2000000")) return "ahead\n3\nREADME.md\nbuild.zig.zon\nsrc/a.zig";
@@ -307,7 +326,12 @@ test "a proof of an earlier commit counts when nothing but documents differs, an
 
     m.proofs.set(.green, "commit " ++ older ++ "\n");
     try testing.expectEqual(@as(u8, 1), try m.run(.forks, .yes));
-    try m.expectSaid("forks: refused: the proof of `green` is of other code: of c20000000, and build.zig.zon differs");
+    try m.expectSaid("forks: refused: the proof of `green` is of other code: of c20000000, and src/a.zig differs");
+
+    // The commit that gives build.zig.zon the release's version changes no code.
+    m.proofs.set(.forks, null);
+    m.proofs.set(.green, "commit " ++ unnamed ++ "\n");
+    try testing.expectEqual(@as(u8, 0), try m.run(.forks, .yes));
 
     m.before(.tag);
     m.proofs.set(.numbers, "commit " ++ measured ++ "\n");
@@ -382,24 +406,41 @@ fn expectRefusals(step: Step, cases: []const Case) !void {
 
 test "no release begins while main is not green, while an issue of the version is open, or with a profile of other code" {
     try expectRefusals(.green, &.{
-        .{ .name = "main went on", .says = "refused: main is at c20000000, not at a200f851b", .change = struct {
+        .{ .name = "a commit that is not main's", .says = "refused: a200f851b is no commit of main, which is at c20000000, and GitHub has no branch 9.8", .change = struct {
             fn f(m: *Model, _: *Release) void {
                 m.main = older;
             }
         }.f },
-        .{ .name = "a failed run", .says = "refused: main's tests ended with \"failure\" at a200f851b", .change = struct {
+        .{ .name = "the version's branch is elsewhere", .says = "refused: the branch 9.8 is at b10000000, not at a200f851b", .change = struct {
+            fn f(m: *Model, _: *Release) void {
+                m.refs.put(m.a, "crane-casa/crane refs/heads/9.8", measured) catch @panic("OOM");
+            }
+        }.f },
+        .{ .name = "a failed run", .says = "refused: the tests ended with \"failure\" at a200f851b", .change = struct {
             fn f(m: *Model, _: *Release) void {
                 m.runs = commit ++ " completed failure\n" ++ measured ++ " completed success";
             }
         }.f },
-        .{ .name = "a failed run of the same code", .says = "refused: main's tests ended with \"failure\" at b10000000", .change = struct {
+        .{ .name = "a failed run of the same code", .says = "refused: the tests ended with \"failure\" at b10000000", .change = struct {
             fn f(m: *Model, _: *Release) void {
                 m.runs = commit ++ " queued \n" ++ commit ++ " completed cancelled\n" ++ measured ++ " completed failure";
             }
         }.f },
-        .{ .name = "a run of other code", .says = "refused: no run of main's tests has ended that is of the code of a200f851b", .change = struct {
+        .{ .name = "a run of other code", .says = "refused: no run of the tests has ended that is of the code of a200f851b: the one before is of c20000000, and src/a.zig differs", .change = struct {
             fn f(m: *Model, _: *Release) void {
-                m.runs = commit ++ " in_progress \n" ++ older ++ " completed success\n" ++ measured ++ " completed success";
+                m.runs = commit ++ " in_progress \n" ++ older ++ " completed success";
+            }
+        }.f },
+        .{ .name = "a run of what main has got since", .says = "refused: no run of the tests has ended that is of the code of a200f851b", .change = struct {
+            fn f(m: *Model, _: *Release) void {
+                m.main = later;
+                m.runs = later ++ " completed success\n" ++ commit ++ " in_progress ";
+            }
+        }.f },
+        .{ .name = "another package beside the version", .says = "refused: no run of the tests has ended that is of the code of a200f851b: the one before is of d30000000, and build.zig.zon differs in more than the version", .change = struct {
+            fn f(m: *Model, _: *Release) void {
+                m.runs = unnamed ++ " completed success";
+                m.zon_unnamed = zonOf("9.8.7-dev", "crane-0");
             }
         }.f },
         .{ .name = "open issues", .says = "refused: open issues of 9.8: 2. Each is closed, or has another milestone, before a release\ngreen: refused: #12 [crash] A page ends the browser\ngreen: refused: #7 [docs] A page is out of date\n", .change = struct {
@@ -455,22 +496,34 @@ test "the pages wait for the numbers of this very code, and for the last thing t
                 r.placeholders = &.{"README.md:30: {{GEN_PASSED}}"};
             }
         }.f },
-        .{ .name = "web tests of other code", .says = "refused: the newest web test generation is of c20000000, and build.zig.zon differs", .change = struct {
+        .{ .name = "web tests of other code", .says = "refused: the newest web test generation of this release is of c20000000, and build.zig.zon differs", .change = struct {
             fn f(m: *Model, _: *Release) void {
                 m.pages = "results: generation 301, Crane c200000000\nresults: generation 300, Crane b100000000";
             }
         }.f },
-        .{ .name = "no round of it", .says = "refused: the performance page has no round of b10000000, which the web tests were run at", .change = struct {
+        // What stands beside a version was measured of it: there the version's line is no exception (the user, 2026-12-15).
+        .{ .name = "web tests of the same code under another version", .says = "refused: the newest web test generation of this release is of d30000000, and build.zig.zon differs", .change = struct {
+            fn f(m: *Model, _: *Release) void {
+                m.pages = "results: generation 301, Crane d30000000";
+                m.performance = "<code>d3000000000</code>";
+            }
+        }.f },
+        .{ .name = "no round of it", .says = "refused: the performance page has had no round of b10000000, which the web tests were run at", .change = struct {
             fn f(m: *Model, _: *Release) void {
                 m.performance = "<code>c2000000000</code> <code>0b1000000000</code>";
             }
         }.f },
-        .{ .name = "no generation", .says = "refused: no web test generation is published", .change = struct {
+        .{ .name = "no generation", .says = "refused: no web test generation is published of a200f851b or a commit before it", .change = struct {
             fn f(m: *Model, _: *Release) void {
                 m.pages = "performance: round 40L (2026-12-31)";
             }
         }.f },
-        .{ .name = "main went on", .says = "refused: main is at c20000000", .change = struct {
+        .{ .name = "a generation of what main has got since", .says = "refused: no web test generation is published of a200f851b or a commit before it", .change = struct {
+            fn f(m: *Model, _: *Release) void {
+                m.pages = "results: generation 302, Crane a90000000";
+            }
+        }.f },
+        .{ .name = "a commit that is not main's", .says = "refused: a200f851b is no commit of main, which is at c20000000", .change = struct {
             fn f(m: *Model, _: *Release) void {
                 m.main = older;
             }
@@ -478,7 +531,64 @@ test "the pages wait for the numbers of this very code, and for the last thing t
     });
 }
 
-test "the version is not made public when an issue was opened or main broke since the first step" {
+test "main goes on with the next version, and a release of the commit that it left behind is made to its end" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    // Main's own runs, generation and round are newer, and of other code.
+    var m: Model = .{
+        .a = arena.allocator(),
+        .main = later,
+        .runs = later ++ " completed failure\n" ++ commit ++ " in_progress \n" ++ measured ++ " completed success",
+        .pages = "performance: round 41L (2027-01-01)\nresults: generation 301, Crane a90000000\nresults: generation 300, Crane b100000000",
+        .performance = "<code>a9000000000</code>",
+        .performance_before = "<code>b1000000000</code>",
+    };
+    errdefer std.debug.print("{s}", .{m.said.items});
+    for (std.enums.values(Step)) |step| try testing.expectEqual(@as(u8, 0), try m.run(step, told(step)));
+    try m.expectWrote(&all_writes);
+}
+
+test "a version that has its branch is released from the branch's head, whatever main is" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    // The version's commit was made on the branch: main has never had it.
+    var m: Model = .{ .a = arena.allocator(), .main = older };
+    m.refs.put(m.a, "crane-casa/crane refs/heads/9.8", commit) catch @panic("OOM");
+    errdefer std.debug.print("{s}", .{m.said.items});
+    for (std.enums.values(Step)) |step| try testing.expectEqual(@as(u8, 0), try m.run(step, told(step)));
+    for (m.wrote.items) |line| try testing.expect(std.mem.indexOf(u8, line, "refs/heads/") == null);
+}
+
+test "a run of the tests counts for the commit that gives the same code its version" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var m: Model = .{ .a = arena.allocator(), .runs = commit ++ " queued \n" ++ unnamed ++ " completed success" };
+    errdefer std.debug.print("{s}", .{m.said.items});
+    try testing.expectEqual(@as(u8, 0), try m.run(.green, .no));
+}
+
+test "two texts of build.zig.zon are the same but for the version, or they are not" {
+    const text = zonOf("9.8.7", "crane-1");
+    try testing.expect(steps.sameButVersion(text, text));
+    try testing.expect(steps.sameButVersion(text, zonOf("9.8.7-dev", "crane-1")));
+    // A package, the least Zig, a version that is no value of its own field.
+    try testing.expect(!steps.sameButVersion(text, zonOf("9.8.7", "crane-2")));
+    try testing.expect(!steps.sameButVersion(text, zonOf("9.8.7-dev", "crane-2")));
+    for ([_][2][]const u8{
+        .{ "\"0.17.0\"", "\"0.17.1\"" },
+        .{ "\n    .version = ", "\n    .version  = " },
+        .{ "\"9.8.7\"", "\"9.8.7" },
+        .{ "    .version = \"9.8.7\",\n", "" },
+        .{ "    .version = ", "        .version = " },
+    }) |change| {
+        const other = try std.mem.replaceOwned(u8, testing.allocator, text, change[0], change[1]);
+        defer testing.allocator.free(other);
+        try testing.expect(!std.mem.eql(u8, text, other));
+        try testing.expect(!steps.sameButVersion(text, other));
+    }
+}
+
+test "the version is not made public when an issue was opened or the tests broke since the first step" {
     try expectRefusals(.tag, &.{
         .{ .name = "an issue", .says = "refused: #12 [crash] A page ends the browser", .change = struct {
             fn f(m: *Model, _: *Release) void {
@@ -486,7 +596,7 @@ test "the version is not made public when an issue was opened or main broke sinc
                 m.issues = "#12 [crash] A page ends the browser";
             }
         }.f },
-        .{ .name = "a failed run", .says = "refused: main's tests ended with \"failure\"", .change = struct {
+        .{ .name = "a failed run", .says = "refused: the tests ended with \"failure\"", .change = struct {
             fn f(m: *Model, _: *Release) void {
                 m.runs = commit ++ " completed failure";
             }
@@ -506,7 +616,7 @@ test "a name that stands at another commit stops the step: nothing is moved" {
         }
     }.f }});
     try expectRefusals(.tag, &.{
-        .{ .name = "the branch", .says = "refused: refs/heads/9.8 of crane-casa/crane stands at c20000000, not at a200f851b", .change = struct {
+        .{ .name = "the branch", .says = "refused: the branch 9.8 is at c20000000, not at a200f851b", .change = struct {
             fn f(m: *Model, _: *Release) void {
                 m.refs.put(m.a, "crane-casa/crane refs/heads/9.8", older) catch @panic("OOM");
             }
@@ -526,6 +636,7 @@ test "what GitHub does not answer is not known: no step is done by it, and none 
         .{ .step = .green, .silent = "gh run list" },
         .{ .step = .green, .silent = "/milestones?" },
         .{ .step = .green, .silent = "/compare/" },
+        .{ .step = .green, .silent = "commits?sha=" ++ commit },
         .{ .step = .forks, .silent = "crane-casa/zlib.git" },
         .{ .step = .mirror, .silent = "gh release list" },
         .{ .step = .numbers, .silent = "sha=gh-pages" },
