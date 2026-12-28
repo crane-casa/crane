@@ -1952,7 +1952,11 @@ pub const Context = struct {
         // The realm of the initial about:blank document (HTML "create a new
         // browsing context and document" step 10): its creation URL is
         // about:blank, whatever URL the page will navigate to.
-        const realm = engine.createWindowRealm(&self.windowRealmOptions(.new_window_proxy, null, "about:blank")) catch |err| {
+        // Most of these documents are gone before anything of theirs is asked for:
+        // a tab is opened to go somewhere.
+        var options = self.windowRealmOptions(.new_window_proxy, null, "about:blank");
+        options.waits = true;
+        const realm = engine.createWindowRealm(&options) catch |err| {
             log.debug("the page's realm was not made: {}", .{err});
             return error.ContextCreateFailed;
         };
