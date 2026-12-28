@@ -11,6 +11,7 @@ const dom = @import("dom");
 const html = @import("html");
 const platform = @import("platform");
 const helpers = @import("edges_node_holders_helpers.zig");
+const styles_oracle = @import("styles_oracle.zig");
 
 const a = std.testing.allocator;
 
@@ -68,8 +69,7 @@ test "a sheet for all that is in an element has no other element styled again" {
     try helpers.onFreshThread(countStyles);
 }
 
-/// `step()` puts a sheet into the document or a shadow tree, takes one out, writes to one, or moves the elements and their names. `holds()` compares every style
-/// with what it is once all are made anew.
+/// `step()` puts a sheet into the document or a shadow tree, takes one out, writes to one, or moves the elements and their names.
 const random_page =
     \\{ let seed = @SEED@; const next = (n) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % n; }, one = (list) => list[next(list.length)];
     \\const tags = ['div', 'p', 'b', 'i'], classes = ['a', 'b', 'c'], ids = ['x', 'y', 'z'], sheets = [], roots = [];
@@ -82,9 +82,8 @@ const random_page =
     \\const all = () => [...document.body.querySelectorAll('*'), ...roots.flatMap((r) => [...r.querySelectorAll('*')])].filter((e) => e.localName !== 'style');
     \\globalThis.step = () => { const e = one(all()); switch (next(9)) { case 0: case 1: case 2: case 3: { const into = roots.length && !next(3) ? one(roots) : document.head, s = document.createElement('style'); s.textContent = text(into !== document.head); into.append(s); sheets.push(s); break; }
     \\  case 4: if (sheets.length) sheets.splice(next(sheets.length), 1)[0].remove(); break; case 5: if (sheets.length) { const s = one(sheets); s.textContent = text(s.getRootNode() !== document); } break; case 6: e.className = next(2) ? one(classes) : ''; break; case 7: if (e.localName !== 'slot') e.append(tree(1)); break; default: if (e.parentNode !== document.body && e.localName !== 'slot') e.remove(); } };
-    \\const read = () => all().map((e) => { const s = getComputedStyle(e); return s.color + s.marginLeft + s.getPropertyValue('--v') + getComputedStyle(e, '::before').content + getComputedStyle(e, '::after').content; }); let n = 0;
-    \\// A registered property reaches every style: each is made anew.
-    \\globalThis.holds = () => { const kept = read(); const s = document.createElement('style'); s.textContent = `@property --n${n++} { syntax: '*'; inherits: false }`; document.head.append(s); const anew = read(); s.remove(); read(); const at = kept.findIndex((k, i) => k !== anew[i]); return at < 0 ? 'ok' : `${at}: ${kept[at]} FOR ${anew[at]} with ${sheets.map((x) => (x.getRootNode() === document ? '' : 'in a tree ') + x.textContent).join(' | ')}`; }; read(); }
+    \\const read = () => all().map((e) => { const s = getComputedStyle(e); return s.color + s.marginLeft + s.getPropertyValue('--v') + getComputedStyle(e, '::before').content + getComputedStyle(e, '::after').content; });
+    \\globalThis.rules = () => [...document.head.querySelectorAll('style'), ...sheets].map((x) => (x.getRootNode() === document ? '' : 'in a tree ') + x.textContent).join(' | ') + '\n' + document.body.innerHTML; read(); }
 ;
 
 fn asMadeAnew() !void {
@@ -99,11 +98,13 @@ fn asMadeAnew() !void {
         defer a.free(script);
         try page.run(script);
         for (0..25) |round| {
-            errdefer std.debug.print("round {d}\n", .{round});
             try page.run("for (let i = 0; i < 2; i++) step();");
-            const said = try page.evaluate("holds()");
+            var what: [64]u8 = undefined;
+            if (try styles_oracle.staleStyles(page.browser.current_context.?.document_instance.?, &.{ null, "before", "after" }, &.{}, try std.fmt.bufPrint(&what, "a random page of seed {d}, round {d}", .{ seed, round })) == 0) continue;
+            const said = try page.evaluate("rules()");
             defer a.free(said);
-            try std.testing.expectEqualStrings("ok", said);
+            std.debug.print("its rules and its page: {s}\n", .{said});
+            return error.StaleStyle;
         }
     }
 }

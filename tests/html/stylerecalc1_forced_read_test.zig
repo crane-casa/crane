@@ -28,6 +28,7 @@ const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const dom = @import("dom");
 const helpers = @import("edges_node_holders_helpers.zig");
+const styles_oracle = @import("styles_oracle.zig");
 
 fn documentOf(page: helpers.Page) *runtime.Instance {
     return page.browser.current_context.?.document_instance.?;
@@ -1418,23 +1419,6 @@ const attribute_oracle_setup =
     \\  const [name, ns, , v1, v2] = oracleCases[c];
     \\  return (ns ? '{' + ns + '}' : '') + name + ' on <' + target.localName + '> ' + ['set to "' + v1 + '"', 'changed to "' + v2 + '"', 'removed'][step];
     \\};
-    \\const props = ['color', 'backgroundColor', 'outlineColor', 'borderTopColor', 'borderBottomColor', 'display', 'opacity', 'visibility', 'paddingTop',
-    \\  'borderTopWidth', 'textAlign', 'verticalAlign', 'direction', 'fontFamily', 'fontSize', 'fontWeight', 'whiteSpace', 'width', 'height', 'fill', 'stroke',
-    \\  'strokeWidth', 'cursor', 'pointerEvents', 'userSelect', 'marginTop', 'listStyleType', 'textDecorationLine', 'order', 'zIndex', 'orphans', 'widows',
-    \\  'textIndent', 'marginLeft', 'marginRight', 'marginBottom'];
-    \\globalThis.oracleSnapshot = () => {
-    \\  const out = [];
-    \\  let n = 0;
-    \\  const visit = (scope) => {
-    \\    for (const e of scope.querySelectorAll('*')) {
-    \\      const s = getComputedStyle(e);
-    \\      out.push((n++) + ' ' + e.localName + ': ' + props.map((p) => s[p]).join('|') + (oracleFull || e.localName === 'q' ? '|' + getComputedStyle(e, '::before').content : ''));
-    \\      if (e.shadowRoot) visit(e.shadowRoot);
-    \\    }
-    \\  };
-    \\  visit(document);
-    \\  return out.join('\n');
-    \\};
 ;
 
 const oracle_groups = 8;
@@ -1446,9 +1430,9 @@ fn attributeOracle(group: usize, variant: u8, full: bool) !void {
     try page.run(try std.fmt.bufPrint(&set_variant, "globalThis.oracleVariant = {d}; globalThis.oracleSeed = {d}; globalThis.oracleFull = {};", .{ variant, @as(u32, @truncate(std.testing.random_seed)), full }));
     try page.run(attribute_oracle_setup);
     const document = documentOf(page);
-    const engine = dom.style.hooks.engineOf(document) orelse return error.NoStyleEngine;
-    const warm = try page.evaluate("String(oracleSnapshot().length)");
-    std.testing.allocator.free(warm);
+    // Every style is made once, as a read makes it.
+    var warm = try styles_oracle.Styles.read(document, &.{ null, "before" });
+    warm.deinit();
     const total_text = try page.evaluate("String(oracleCount())");
     defer std.testing.allocator.free(total_text);
     const total = try std.fmt.parseInt(usize, total_text, 10);
@@ -1456,29 +1440,19 @@ fn attributeOracle(group: usize, variant: u8, full: bool) !void {
     // after each step leaves every style current, so one missing reader
     // hides no other.
     var stale: usize = 0;
+    var named: usize = 0;
     var index: usize = group;
     while (index < total) : (index += oracle_groups) {
         var step: usize = 0;
         while (step < 3) : (step += 1) {
             var source: [96]u8 = undefined;
             try page.run(try std.fmt.bufPrint(&source, "oracleApply({d}, {d}); document.body.clientHeight;", .{ index, step }));
-            const cached = try page.evaluate("oracleSnapshot()");
-            defer std.testing.allocator.free(cached);
-            engine.environmentChanged();
-            const scratch = try page.evaluate("oracleSnapshot()");
-            defer std.testing.allocator.free(scratch);
-            if (!std.mem.eql(u8, cached, scratch)) {
+            stale += try styles_oracle.staleStyles(document, &.{ null, "before" }, &.{}, "attribute oracle");
+            if (stale != named) {
+                named = stale;
                 const what = try page.evaluate(try std.fmt.bufPrint(&source, "oracleDescribe({d}, {d})", .{ index, step }));
                 defer std.testing.allocator.free(what);
-                var cached_lines = std.mem.splitScalar(u8, cached, '\n');
-                var scratch_lines = std.mem.splitScalar(u8, scratch, '\n');
-                while (cached_lines.next()) |a| {
-                    const b = scratch_lines.next() orelse "";
-                    if (std.mem.eql(u8, a, b)) continue;
-                    std.debug.print("attribute oracle: {s}: a cached style differs from a full recompute\n  cached:  {s}\n  scratch: {s}\n", .{ what, a, b });
-                    break;
-                }
-                stale += 1;
+                std.debug.print("attribute oracle: that was after {s}\n", .{what});
             }
         }
     }
@@ -1801,8 +1775,6 @@ const chain_oracle_setup =
     \\globalThis.chainClasses = ['flex', 'grid', 'none', 'contents', 'bd', 'bg', 'c', 'y', 'k', 'ol', 'cq', 'cn', 'ji', 'op', 'fo', 'td', 'cs', 'li', 'zm', 'kk'];
     \\globalThis.chainParents = [...document.querySelectorAll('.p')];
     \\globalThis.chainApply = (r) => { const p = chainParents[r % chainParents.length]; p.classList.toggle(chainClasses[(r >>> 8) % chainClasses.length]); };
-    \\const chainProps = ['display', 'color', 'backgroundColor', 'outlineColor', 'borderTopColor', 'borderBottomColor', 'borderTopStyle', 'justifyItems', 'opacity', 'floodOpacity', 'textDecorationLine', 'paddingLeft', 'width', 'zoom'];
-    \\globalThis.chainSnapshot = () => [...document.querySelectorAll('*')].map((e, n) => n + ' ' + e.localName + ': ' + chainProps.map((p) => getComputedStyle(e)[p]).join('|') + '|' + getComputedStyle(e).getPropertyValue('--y')).join('\n');
 ;
 
 fn chainOracle(seed: u64) !void {
@@ -1810,9 +1782,9 @@ fn chainOracle(seed: u64) !void {
     defer page.close();
     try page.run(chain_oracle_setup);
     const document = documentOf(page);
-    const engine = dom.style.hooks.engineOf(document) orelse return error.NoStyleEngine;
-    const warm = try page.evaluate("String(chainSnapshot().length)");
-    std.testing.allocator.free(warm);
+    // Every style is made once, as a read makes it.
+    var warm = try styles_oracle.Styles.read(document, &.{null});
+    warm.deinit();
     var prng = std.Random.DefaultPrng.init(seed);
     const random = prng.random();
     var stale: usize = 0;
@@ -1821,24 +1793,8 @@ fn chainOracle(seed: u64) !void {
         var source: [96]u8 = undefined;
         const r = random.int(u32);
         try page.run(try std.fmt.bufPrint(&source, "chainApply({d}); document.body.clientHeight;", .{r}));
-        const cached = try page.evaluate("chainSnapshot()");
-        defer std.testing.allocator.free(cached);
-        engine.environmentChanged();
-        const scratch = try page.evaluate("chainSnapshot()");
-        defer std.testing.allocator.free(scratch);
-        if (!std.mem.eql(u8, cached, scratch)) {
-            const what = try page.evaluate(try std.fmt.bufPrint(&source, "'step {d}: ' + chainParents[{d} % chainParents.length].className", .{ step, r }));
-            defer std.testing.allocator.free(what);
-            var cached_lines = std.mem.splitScalar(u8, cached, '\n');
-            var scratch_lines = std.mem.splitScalar(u8, scratch, '\n');
-            while (cached_lines.next()) |a| {
-                const b = scratch_lines.next() orelse "";
-                if (std.mem.eql(u8, a, b)) continue;
-                std.debug.print("chain oracle (seed {d}) {s}: a cached style differs from a full recompute\n  cached:  {s}\n  scratch: {s}\n", .{ seed, what, a, b });
-                break;
-            }
-            stale += 1;
-        }
+        var what: [96]u8 = undefined;
+        stale += try styles_oracle.staleStyles(document, &.{null}, &.{}, try std.fmt.bufPrint(&what, "chain oracle (seed {d}) step {d}, parent {d}", .{ seed, step, r }));
     }
     if (stale != 0) return error.StaleStyle;
 }
@@ -1932,8 +1888,6 @@ const state_oracle_setup =
     \\    case 13: $('tx').reportValidity(); break;
     \\  }
     \\};
-    \\const stateProps = ['color', 'backgroundColor', 'outlineColor', 'borderTopColor', 'borderBottomColor'];
-    \\globalThis.stateSnapshot = () => [...document.querySelectorAll('*')].map((e, n) => n + ' ' + e.localName + ': ' + stateProps.map((p) => getComputedStyle(e)[p]).join('|')).join('\n');
 ;
 
 fn stateOracle(seed: u64) !void {
@@ -1941,9 +1895,9 @@ fn stateOracle(seed: u64) !void {
     defer page.close();
     try page.run(state_oracle_setup);
     const document = documentOf(page);
-    const engine = dom.style.hooks.engineOf(document) orelse return error.NoStyleEngine;
-    const warm = try page.evaluate("String(stateSnapshot().length)");
-    std.testing.allocator.free(warm);
+    // Every style is made once, as a read makes it.
+    var warm = try styles_oracle.Styles.read(document, &.{null});
+    warm.deinit();
     var prng = std.Random.DefaultPrng.init(seed);
     const random = prng.random();
     var stale: usize = 0;
@@ -1952,22 +1906,8 @@ fn stateOracle(seed: u64) !void {
         var source: [96]u8 = undefined;
         const r = random.int(u32);
         try page.run(try std.fmt.bufPrint(&source, "stateApply({d}); document.body.clientHeight;", .{r}));
-        const cached = try page.evaluate("stateSnapshot()");
-        defer std.testing.allocator.free(cached);
-        engine.environmentChanged();
-        const scratch = try page.evaluate("stateSnapshot()");
-        defer std.testing.allocator.free(scratch);
-        if (!std.mem.eql(u8, cached, scratch)) {
-            var cached_lines = std.mem.splitScalar(u8, cached, '\n');
-            var scratch_lines = std.mem.splitScalar(u8, scratch, '\n');
-            while (cached_lines.next()) |a| {
-                const b = scratch_lines.next() orelse "";
-                if (std.mem.eql(u8, a, b)) continue;
-                std.debug.print("state oracle (seed {d}) step {d}, change {d}: a cached style differs from a full recompute\n  cached:  {s}\n  scratch: {s}\n", .{ seed, step, r % 14, a, b });
-                break;
-            }
-            stale += 1;
-        }
+        var what: [96]u8 = undefined;
+        stale += try styles_oracle.staleStyles(document, &.{null}, &.{}, try std.fmt.bufPrint(&what, "state oracle (seed {d}) step {d}, change {d}", .{ seed, step, r }));
     }
     if (stale != 0) return error.StaleStyle;
 }
@@ -2187,46 +2127,6 @@ fn styleAttributeReparsesItsText() !void {
 test "the style attribute set to its own text, or a CSSOM change that serializes to it, is parsed again against the base URL in force" {
     try helpers.onFreshThread(styleAttributeReparsesItsText);
 }
-
-/// Every element's values - its own, and its ::before's and ::after's
-/// content and color - labelled by its data-n, the document's and each
-/// shadow tree's in tree order, as one string.
-const snapshot_script =
-    \\(() => {
-    \\  const out = [];
-    \\  const visit = (root) => {
-    \\    for (const e of root.querySelectorAll('*')) {
-    \\      const s = getComputedStyle(e);
-    \\      const b = getComputedStyle(e, '::before'), a = getComputedStyle(e, '::after');
-    \\      out.push((e.dataset.n || e.localName) + ':' + s.color + '|' + s.backgroundColor + '|' + s.display + '|' +
-    \\        s.borderTopColor + '|' + s.opacity + '|' + s.maxWidth + '|' + b.content + ';' + b.color + '|' + a.content + ';' + a.color);
-    \\      if (e.shadowRoot) visit(e.shadowRoot);
-    \\    }
-    \\  };
-    \\  visit(document);
-    \\  return out.join('\n');
-    \\})()
-;
-
-/// The labels of the elements below one that is not displayed, in the flat
-/// tree: no browser resolves their styles before script reads them, and no
-/// update here does (GitHub #1101).
-const hidden_script =
-    \\(() => {
-    \\  const out = [];
-    \\  const above = (e) => { const p = e.parentNode; return p instanceof ShadowRoot ? p.host : p.shadowRoot ? e.assignedSlot : p; };
-    \\  const visit = (root) => {
-    \\    for (const e of root.querySelectorAll('*')) {
-    \\      let p = above(e);
-    \\      while (p instanceof Element && getComputedStyle(p).display !== 'none') p = above(p);
-    \\      if (p !== document && e.dataset.n) out.push(e.dataset.n);
-    \\      if (e.shadowRoot) visit(e.shadowRoot);
-    \\    }
-    \\  };
-    \\  visit(document);
-    \\  return out.join('\n');
-    \\})()
-;
 
 /// The exactness proof's document: rules of every relation the
 /// invalidation tells apart - the element itself, its ancestors (descendant
@@ -2572,37 +2472,25 @@ const exactness_fixture =
     \\};
 ;
 
-/// One element's values in a snapshot (`snapshot_script`): its own, its
-/// ::before's and its ::after's. Slices of the snapshot's text.
-const Values = struct { element: []const u8, before: []const u8, after: []const u8 };
+/// What the proof reads of each element.
+const element_and_pseudos = [_]?[]const u8{ null, "before", "after" };
 
-/// A snapshot's lines by their data-n label (elements without one - html,
-/// head, body, style - are left out).
-fn parseSnapshot(text: []const u8) !std.StringHashMap(Values) {
-    var map = std.StringHashMap(Values).init(std.testing.allocator);
-    errdefer map.deinit();
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |line| {
-        const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
-        const label = line[0..colon];
-        if (label.len == 0 or !std.ascii.isDigit(label[0])) continue;
-        const fields = line[colon + 1 ..];
-        // color|background|display|border|opacity|max-width|::before content;color|::after content;color
-        var bars: [7]usize = undefined;
-        var found: usize = 0;
-        for (fields, 0..) |c, i| if (c == '|' and found < bars.len) {
-            bars[found] = i;
-            found += 1;
-        };
-        if (found != bars.len) return error.BadSnapshot;
-        try map.put(label, .{ .element = fields[0..bars[5]], .before = fields[bars[5] + 1 .. bars[6]], .after = fields[bars[6] + 1 ..] });
-    }
-    return map;
-}
+/// The fixture's one transition: its values move with the clock.
+const moving = [_]styles_oracle.Longhand{.outline_color};
 
 /// The serials of each labelled element's cached style and of its ::before
-/// and ::after (0: none cached), the document's and every shadow tree's.
-const Serials = struct { element: u32, before: u32, after: u32 };
+/// and ::after (0: none cached), the document's and every shadow tree's, by
+/// its data-n label (elements without one - html, head, body, style - are
+/// left out), and which element of the walk it is.
+const Serials = struct {
+    at: usize,
+    of: [element_and_pseudos.len]u32,
+
+    /// Its styles in `styles`, a read of the tree that this walk went through.
+    fn stylesIn(self: Serials, styles: *const styles_oracle.Styles) []const styles_oracle.One {
+        return styles.list.items[self.at * element_and_pseudos.len ..][0..element_and_pseudos.len];
+    }
+};
 
 /// What tells one resolution of a cached style from the next: its serial
 /// (every resolution but one that keeps it for its children - batch 7, the
@@ -2616,17 +2504,19 @@ fn serialsOf(document: *runtime.Instance) !std.StringHashMap(Serials) {
     var map = std.StringHashMap(Serials).init(std.testing.allocator);
     errdefer freeSerials(&map);
     var walk = dom.tree_helpers.ShadowIncludingWalk.init(dom.instance_bridge.getNodeBase(document) orelse return error.NoDocument);
+    var elements: usize = 0;
     while (walk.next()) |node| {
         if (node.node_type != dom.NodeBase.ELEMENT_NODE) continue;
-        const e = node.registeredInstance() orelse continue;
+        defer elements += 1;
+        const e = node.instance();
         const data = dom.element_data.of(e) orelse continue;
         const n = data.findAttribute(null, "data-n") orelse continue;
         const state = dom.style.element_style.existingOf(e);
-        const serials: Serials = if (state) |st| .{
-            .element = if (st.cached) |c| resolution(c) else 0,
-            .before = if (st.pseudoCached("before")) |p| resolution(p.cached) else 0,
-            .after = if (st.pseudoCached("after")) |p| resolution(p.cached) else 0,
-        } else .{ .element = 0, .before = 0, .after = 0 };
+        const serials: Serials = .{ .at = elements, .of = if (state) |st| .{
+            if (st.cached) |c| resolution(c) else 0,
+            if (st.pseudoCached("before")) |p| resolution(p.cached) else 0,
+            if (st.pseudoCached("after")) |p| resolution(p.cached) else 0,
+        } else @splat(0) };
         const key = try std.testing.allocator.dupe(u8, n.value);
         errdefer std.testing.allocator.free(key);
         try map.put(key, serials);
@@ -2646,68 +2536,50 @@ fn freeSerials(map: *std.StringHashMap(Serials)) void {
 /// its serial moved between `serials_before` and `serials_after`, at a read
 /// during the changes or at the forced read itself: each resolution whose
 /// inputs moved is its style change event, so none is left for later. But
-/// those that nothing displays, `hidden` (`hidden_script`).
-fn checkPushed(seed: u32, step: usize, before: []const u8, scratch: []const u8, hidden: []const u8, serials_before: *const std.StringHashMap(Serials), serials_after: *const std.StringHashMap(Serials)) !void {
-    var old = try parseSnapshot(before);
-    defer old.deinit();
-    var new = try parseSnapshot(scratch);
-    defer new.deinit();
+/// those that nothing displays (`nothingDisplays`).
+fn checkPushed(seed: u32, step: usize, before: *const styles_oracle.Styles, scratch: *const styles_oracle.Styles, serials_before: *const std.StringHashMap(Serials), serials_after: *const std.StringHashMap(Serials)) !void {
     var failures: usize = 0;
-    var it = new.iterator();
+    var it = serials_after.iterator();
     while (it.next()) |entry| {
         const label = entry.key_ptr.*;
-        var labels = std.mem.splitScalar(u8, hidden, '\n');
-        const is_hidden = while (labels.next()) |each| {
-            if (std.mem.eql(u8, each, label)) break true;
-        } else false;
-        if (is_hidden) continue;
-        const was = old.get(label) orelse continue;
-        const now = entry.value_ptr.*;
+        const s1 = entry.value_ptr.*;
         const s0 = serials_before.get(label) orelse continue;
-        const s1 = serials_after.get(label) orelse continue;
-        const parts = [_]struct { name: []const u8, was: []const u8, now: []const u8, s0: u32, s1: u32 }{
-            .{ .name = "element", .was = was.element, .now = now.element, .s0 = s0.element, .s1 = s1.element },
-            .{ .name = "::before", .was = was.before, .now = now.before, .s0 = s0.before, .s1 = s1.before },
-            .{ .name = "::after", .was = was.after, .now = now.after, .s0 = s0.after, .s1 = s1.after },
-        };
-        for (parts, 0..) |part, index| {
-            if (std.mem.eql(u8, part.was, part.now)) continue;
+        if (try nothingDisplays(s1.stylesIn(scratch)[0].element)) continue;
+        for (s0.stylesIn(before), s1.stylesIn(scratch), s0.of, s1.of, 0..) |was, now, serial_was, serial_now, index| {
+            // Nothing was cached before (not in the flat tree then): no
+            // before-change style to keep.
+            if (serial_was == 0 or serial_now != serial_was) continue;
             // A pseudo-element with no box before or after the change (its
             // content normal or none: no rule gives it one) has no animation
             // to start or end, and a browser resolves no style for it
             // (Blink's Element::CanGeneratePseudoElement); one that had a box
             // was resolved before, so the update resolves it again.
-            if (index != 0 and !generatesBox(part.was) and !generatesBox(part.now)) continue;
-            // Nothing was cached before (not in the flat tree then): no
-            // before-change style to keep.
-            if (part.s0 == 0) continue;
-            if (part.s1 != part.s0) continue;
-            std.debug.print("seed {d} step {d}: data-n={s} {s} changed ({s} -> {s}) but was not resolved by the forced read\n", .{ seed, step, label, part.name, part.was, part.now });
+            if (index != 0 and !generatesBox(was) and !generatesBox(now)) continue;
+            // (Asked of the element that is here now: the one of `before` can be another that the page has dropped since.)
+            const difference = (try now.differenceFrom(was, &moving)) orelse continue;
+            defer difference.deinit();
+            std.debug.print("seed {d} step {d}: data-n={s}{s}{s} changed in {s} ({s} -> {s}) but was not resolved by the forced read\n", .{
+                seed, step, label, if (index != 0) "::" else "", now.pseudo orelse "", difference.name, difference.now, difference.was,
+            });
             failures += 1;
         }
     }
     if (failures != 0) return error.NotResolvedAtTheRead;
 }
 
-/// Whether a pseudo-element's snapshot (`content;color`) is one that
-/// generates a box: content neither normal nor none.
-fn generatesBox(values: []const u8) bool {
-    return !(std.mem.startsWith(u8, values, "normal;") or std.mem.startsWith(u8, values, "none;"));
+/// Whether `e` is below an element that is not displayed, or in no flat
+/// tree: no browser resolves its style before script reads it, and no
+/// update here does (GitHub #1101).
+fn nothingDisplays(e: *runtime.Instance) !bool {
+    const parent = dom.style.engine.flatTreeParentElement(e) orelse return true;
+    return (try dom.style.engine.hiddenInFlatTree(parent)) orelse true;
 }
 
-/// A frame's document's values, as `snapshot_script` gives the top's.
-const frame_snapshot_script =
-    \\(() => {
-    \\  const out = [];
-    \\  for (const e of fd.querySelectorAll('*')) {
-    \\    const s = fw.getComputedStyle(e);
-    \\    const b = fw.getComputedStyle(e, '::before'), a = fw.getComputedStyle(e, '::after');
-    \\    out.push((e.dataset.n || e.localName) + ':' + s.color + '|' + s.backgroundColor + '|' + s.display + '|' +
-    \\      s.borderTopColor + '|' + s.opacity + '|' + s.maxWidth + '|' + b.content + ';' + b.color + '|' + a.content + ';' + a.color);
-    \\  }
-    \\  return out.join('\n');
-    \\})()
-;
+/// Whether a pseudo-element generates a box: content neither normal nor
+/// none.
+fn generatesBox(pseudo: styles_oracle.One) bool {
+    return (pseudo.style orelse return false).get(.content) == .content;
+}
 
 fn frameDocumentChangedBeforeItsFirstRead() !void {
     const page = try helpers.Page.open();
@@ -2753,15 +2625,8 @@ fn frameDocumentChangedBeforeItsFirstRead() !void {
     try std.testing.expect(!engine.hasActiveSheets());
     var round: usize = 0;
     while (round < 12) : (round += 1) {
-        const cached = try page.evaluate(frame_snapshot_script);
-        defer std.testing.allocator.free(cached);
-        engine.environmentChanged();
-        const scratch = try page.evaluate(frame_snapshot_script);
-        defer std.testing.allocator.free(scratch);
-        if (!std.mem.eql(u8, cached, scratch)) {
-            std.debug.print("round {d}: a cached style of the frame differs from a resolution from scratch\n", .{round});
-            return error.StaleStyle;
-        }
+        var what: [64]u8 = undefined;
+        if (try styles_oracle.staleStyles(frame_document, &element_and_pseudos, &moving, try std.fmt.bufPrint(&what, "frame, round {d}", .{round})) != 0) return error.StaleStyle;
         // Read now: the next changes are handled one by one.
         try page.run("for (let i = 0; i < 1 + rand(4); i++) { frameChange(); if (rand(2)) frameTargets[rand(frameTargets.length)].clientHeight; }");
     }
@@ -2849,7 +2714,6 @@ fn exactness(first: u32, last: u32) !void {
     });
     try page.run(exactness_fixture);
     const document = documentOf(page);
-    const engine = dom.style.hooks.engineOf(document) orelse return error.NoStyleEngine;
     var seed = first;
     while (seed <= last) : (seed += 1) {
         var setup: [64]u8 = undefined;
@@ -2862,34 +2726,21 @@ fn exactness(first: u32, last: u32) !void {
                 continue;
             }
             // Every style current, and the serials it was resolved with.
-            const before = try page.evaluate(snapshot_script);
-            defer std.testing.allocator.free(before);
+            var before = try styles_oracle.Styles.read(document, &element_and_pseudos);
+            defer before.deinit();
             var serials_before = try serialsOf(document);
             defer freeSerials(&serials_before);
             try page.run(changes);
             try page.run("document.body.clientHeight;");
             var serials_after = try serialsOf(document);
             defer freeSerials(&serials_after);
-            const cached = try page.evaluate(snapshot_script);
-            defer std.testing.allocator.free(cached);
-            // Every cached style stale: the generation each key carries
-            // moves, as an environment change moves it.
-            engine.environmentChanged();
-            const scratch = try page.evaluate(snapshot_script);
-            defer std.testing.allocator.free(scratch);
-            if (!std.mem.eql(u8, cached, scratch)) {
-                std.debug.print("seed {d} step {d}: a cached style differs from a resolution from scratch\n", .{ seed, step });
-                var a = std.mem.splitScalar(u8, cached, '\n');
-                var b = std.mem.splitScalar(u8, scratch, '\n');
-                while (a.next()) |line_a| {
-                    const line_b = b.next() orelse break;
-                    if (!std.mem.eql(u8, line_a, line_b)) std.debug.print("  cached  {s}\n  scratch {s}\n", .{ line_a, line_b });
-                }
-                return error.StaleStyle;
-            }
-            const hidden = try page.evaluate(hidden_script);
-            defer std.testing.allocator.free(hidden);
-            try checkPushed(seed, step, before, scratch, hidden, &serials_before, &serials_after);
+            var cached = try styles_oracle.Styles.read(document, &element_and_pseudos);
+            defer cached.deinit();
+            var what: [64]u8 = undefined;
+            var scratch: styles_oracle.Styles = .{};
+            defer scratch.deinit();
+            if (try cached.staleAgainstNew(document, &element_and_pseudos, &moving, try std.fmt.bufPrint(&what, "seed {d} step {d}", .{ seed, step }), &scratch) != 0) return error.StaleStyle;
+            try checkPushed(seed, step, &before, &scratch, &serials_before, &serials_after);
         }
     }
 }
