@@ -555,6 +555,8 @@ pub const Style = struct {
             out.break_after = try columnBreak(value);
         } else if (eql(u8, name, "break-inside")) {
             out.avoids_break = try columnBreak(value) == .avoid;
+        } else if (eql(u8, name, "box-decoration-break")) {
+            out.frames_each_piece = eql(u8, value, "clone");
         } else if (eql(u8, name, "orphans")) {
             out.orphans = try std.fmt.parseInt(u16, value, 10);
         } else if (eql(u8, name, "widows")) {

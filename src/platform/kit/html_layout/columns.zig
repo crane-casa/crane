@@ -458,6 +458,7 @@ pub const Filling = struct {
     /// Of a container in a column of another: who fills those, and where this one begins (`fold`); in how many of them it goes on, and `Folded`.
     around: ?*const breaks.Runner = null,
     here: Place = .{},
+    frames: [2]f64 = .{ 0, 0 },
     at_fold: u32 = 0,
     lack: f64 = inf,
     is_empty: bool = false,
@@ -949,8 +950,10 @@ pub const Filling = struct {
     }
 
     /// The columns are filled in those that `around` fills, the ones of the container around this one, from `here` on.
-    pub fn fold(self: *Filling, around: *const breaks.Runner, here: Place) Allocator.Error!Folded {
+    /// `frames`: what of each of them is not this one's (`breaks.Runner.framesAround`).
+    pub fn fold(self: *Filling, around: *const breaks.Runner, here: Place, frames: [2]f64) Allocator.Error!Folded {
         self.around = around;
+        self.frames = frames;
         self.here = here;
         self.rows.clearRetainingCapacity();
         self.list.flows.items[0].breaks.clearRetainingCapacity();
@@ -1050,7 +1053,7 @@ pub const Filling = struct {
                 // (Nothing is between it and the one above.)
                 main.breaks.items[main.breaks.items.len - 1].unit = first;
                 main.breaks.items[main.breaks.items.len - 1].from = from;
-            } else try main.breaks.append(self.list.scratch, .{ .unit = first, .bottom = ends, .stops = ends, .to = .{ .row = @intCast(self.rows.items.len) }, .from = from });
+            } else try main.breaks.append(self.list.scratch, .{ .unit = first, .bottom = ends + self.list.frames(units[last].parent)[1], .stops = ends, .to = .{ .row = @intCast(self.rows.items.len) }, .from = from });
         }
     }
 
@@ -1114,7 +1117,7 @@ pub const Filling = struct {
     /// How much room there is in the column of the container around this one that is `at` behind the one that it begins in.
     fn roomIn(self: *const Filling, at: u32) f64 {
         const around = self.around orelse return inf;
-        return around.heightAt(.{ .row = self.here.row, .column = self.here.column + at }) - if (at == 0) self.here.y else 0;
+        return around.heightAt(.{ .row = self.here.row, .column = self.here.column + at }) - self.frames[1] - if (at == 0) self.here.y else self.frames[0];
     }
 
     /// Row `row`, which has units `first` to `last` in it, from `from` to `ends` in the one column: how high its columns are. It begins at `at.y`, below
@@ -1498,17 +1501,20 @@ const Moving = struct {
         var rects: std.ArrayList(Rect) = .empty;
         var places: std.ArrayList(Place) = .empty;
         var here = runner.places[i];
+        // (Those around it that have their borders in each column have them around its piece there.)
+        const frames = self.filling.list.frames(unit.parent);
         // One that says how high it is, and has a box in it that stands across, is no higher for the columns above and below that.
         const rest = &units[unit.link - 1];
         var remains = if (rest.kind == .rest and rest.fills) box.height else inf;
         for (all) |*one| {
             if (one.unit <= i) continue;
             if (one.unit > unit.link) break;
-            const piece = @min(remains, (if (self.endsAbove(i, one.unit)) one.stops else one.bottom) - here.y);
+            const piece = @min(remains, (if (self.endsAbove(i, one.unit)) one.stops else one.bottom - frames[1]) - here.y);
             remains -= @max(0, piece);
+            if (box.style.frames_each_piece) remains += unit.size() + units[unit.link].size();
             try rects.append(self.scratch, self.pieceAt(here, unit.x, box.width, piece));
             try places.append(self.scratch, here);
-            here = one.to;
+            here = one.to.down(frames[0]);
         }
         try rects.append(self.scratch, self.pieceAt(here, unit.x, box.width, @min(remains, runner.ends[unit.link].y - here.y)));
         try places.append(self.scratch, here);
@@ -2134,7 +2140,7 @@ fn cornersOf(tree: *const Tree, scratch: Allocator, index: Index) Allocator.Erro
     const box = tree.get(index);
     const above = box.border()[top] + box.padding[top];
     const out = try scratch.alloc(Point, pieces.len);
-    for (out, pieces, 0..) |*corner, *piece, n| corner.* = .{ .x = piece.x, .y = piece.y - if (n == 0) 0 else above };
+    for (out, pieces, 0..) |*corner, *piece, n| corner.* = .{ .x = piece.x, .y = piece.y - if (n == 0 or box.style.frames_each_piece) 0 else above };
     return out;
 }
 

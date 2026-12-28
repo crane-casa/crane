@@ -758,12 +758,13 @@ pub const Painter = struct {
         const canvas = seenFrom(space, self.canvas);
         for (places) |*place| place.* = seenFrom(space, place.*);
         try self.to.beginPath();
-        // (How far down the box each begins.)
+        // (How far down the box each begins; or each is one of its own.)
+        const is_framed = self.tree.get(index).style.frames_each_piece;
         var before: f64 = 0;
         for (places[0..count]) |place| {
             // A side that it was cut at is no edge of the box.
-            const above = @max(0, shows.edges.top - before);
-            const below = @max(0, before + place.height - shows.edges.bottom);
+            const above = @max(0, if (is_framed) shows.edges.top else shows.edges.top - before);
+            const below = @max(0, if (is_framed) size.height - shows.edges.bottom else before + place.height - shows.edges.bottom);
             const clips_down = shows.edges.top != -std.math.inf(f64) or shows.edges.bottom != std.math.inf(f64);
             const left = @max(place.x + shows.edges.left, canvas.x - 1);
             const right = @min(place.x + place.width - @min(size.width - shows.edges.right, place.width), canvas.x + canvas.width + 1);

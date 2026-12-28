@@ -271,6 +271,8 @@ pub const List = struct {
     inner_units: std.ArrayList(u32) = .empty,
     /// The units that say where a positioned box was met.
     mets: std.ArrayList(u32) = .empty,
+    /// A box with a border or a padding above or below has that in each of its columns (LayoutStyle.frames_each_piece; `frames`).
+    has_frames: bool = false,
 
     /// What is in `container`. The first flow is that of its contents.
     pub fn of(tree: *Tree, scratch: Allocator, container: Index, is_inner: bool) Allocator.Error!List {
@@ -319,6 +321,22 @@ pub const List = struct {
             self.flows.items[i].first = first;
             self.flows.items[i].last = @intCast(self.units.items.len);
         }
+    }
+
+    /// How much of a column those of the boxes take that have their borders and paddings in each, at its top and at its end: the box that unit `begin` begins, and those around it.
+    pub fn frames(self: *const List, begin: u32) [2]f64 {
+        return if (self.has_frames) self.addFrames(begin) else .{ 0, 0 };
+    }
+
+    noinline fn addFrames(self: *const List, begin: u32) [2]f64 {
+        const units = self.units.items;
+        var out: [2]f64 = @splat(0);
+        var at = begin;
+        while (at != no_unit) : (at = units[at].parent) if (units[at].kind == .begin and self.tree.get(units[at].box).style.frames_each_piece) {
+            out[0] += units[at].size();
+            out[1] += units[units[at].link].size();
+        };
+        return out;
     }
 
     /// The flow that unit `i` is in. (Their units are one after the other as they are.)
@@ -403,6 +421,7 @@ pub const List = struct {
         // break (CSS Fragmentation 3 4.1), but behind a height that may be parted.
         const end = try self.append(.{ .kind = .end, .fills = rests, .appeal = .last_resort, .avoid = in_it, .box = index, .parent = begin, .link = begin, .top = ends - below, .bottom = ends });
         self.units.items[begin].link = end;
+        if (box.style.frames_each_piece and (above != 0 or below != 0)) self.has_frames = true;
     }
 
     /// How far down the floats go that are in box `index`, whose corner is at `corner`, and that are of a formatting context around it: they may stick out of
