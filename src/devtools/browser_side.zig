@@ -581,6 +581,8 @@ pub const BrowserSide = struct {
                     }
                     self.sink.post(self.sink.context, self, .{ .dialog_opening = .{ .tab = payload.tab, .answer = payload.answer } });
                 } else if (comptime std.mem.eql(u8, @tagName(tag), "dialog_closed")) {
+                    // The page's user has it stay.
+                    if (payload.kind == .beforeunload and !payload.accepted) @import("domains/runtime.zig").arrived(self, payload.tab);
                     if (self.dialog_unheard) return;
                     self.sink.post(self.sink.context, self, .{ .dialog_closed = .{ .tab = payload.tab } });
                 }
