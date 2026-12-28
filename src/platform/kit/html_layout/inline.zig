@@ -1430,7 +1430,7 @@ const Breaker = struct {
         const tree = self.ctx.tree;
         const cut = self.cut orelse lines.len;
         const in_flow = holdsMore(pieces);
-        if (self.trims.end) self.trimEnd();
+        if (self.trims.end) self.trimEnd(pieces);
         // One that is on a line and was met on none stands at the corner of its container, over what is there.
         if (builtin.mode == .debug) for (pieces) |*p| if (self.isWaitingFloat(p)) std.debug.panic("html_layout: a float that was put nowhere", .{});
         if (collector.turns) {
@@ -1463,7 +1463,7 @@ const Breaker = struct {
     }
 
     /// The contents end at an edge of the letters of the last line that something is on, unless they go on below it for a float. (That of a block is trimmed in the block.)
-    noinline fn trimEnd(self: *Breaker) void {
+    noinline fn trimEnd(self: *Breaker, pieces: []const Piece) void {
         const style = self.ctx.tree.get(self.index).style;
         var i = self.lines.items.len;
         while (i > 0) {
@@ -1472,7 +1472,9 @@ const Breaker = struct {
             if (!line.visible) continue;
             if (line.block) return;
             const end = line.top + line.height;
-            const trimmed = end - text_trim.cutsOf(style, Font.of(style), line.baseline, line.height - line.baseline, overIsLast(self.ctx.tree, self.index))[1];
+            const edge = end - text_trim.cutsOf(style, Font.of(style), line.baseline, line.height - line.baseline, overIsLast(self.ctx.tree, self.index))[1];
+            // (Below the floats that a <br clear> at its end names it is all the same.)
+            const trimmed = if (line.end > line.start) @min(end, @max(edge, self.cleared(&pieces[line.end - 1]))) else edge;
             if (self.result.height <= end) self.result.height = trimmed;
             if (self.stack.cursor <= end) self.stack.cursor = trimmed;
             if (self.result.lines_end == end) self.result.lines_end = trimmed;
