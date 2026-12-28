@@ -65,6 +65,7 @@ pub const Document = struct {
     file: files.File,
     fonts: Fonts,
     pictures: Pictures,
+    // tombstones: it only grows, as long as one document is written.
     states: std.AutoHashMapUnmanaged(StateKey, Ref) = .empty,
     /// Objects that are the same each time that they are wanted, by the sum of what they say.
     known: std.AutoHashMapUnmanaged(u128, Ref) = .empty,

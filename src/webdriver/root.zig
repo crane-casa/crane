@@ -78,6 +78,7 @@ test {
     _ = @import("session.zig");
     _ = @import("protocol.zig");
     _ = @import("commands.zig");
+    _ = @import("printing.zig");
     _ = @import("node_references.zig");
     _ = @import("retrieval.zig");
     _ = @import("keys.zig");

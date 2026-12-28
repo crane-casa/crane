@@ -2,6 +2,7 @@
 //! not is drawn as pixels by who can (`Options.draw`), and its texts are there unseen, so that they are found and copied all the same.
 
 const std = @import("std");
+const invariant = @import("invariant");
 const dl = @import("display_list");
 const root = @import("root.zig");
 const files = @import("file.zig");
@@ -80,7 +81,7 @@ pub const Player = struct {
             if (command.op == .pop) depth -= 1;
             if (depth == 0) return i;
         }
-        unreachable;
+        invariant.fail(@src(), "what a list opens it closes");
     }
 
     pub fn play(self: *Player, range: dl.Range) Error!void {

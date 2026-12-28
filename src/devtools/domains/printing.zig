@@ -5,6 +5,7 @@
 //! headers and footers: a client that asks for these is told so.
 
 const std = @import("std");
+const invariant = @import("invariant");
 const runtime = @import("runtime");
 const page_print = @import("browser").page_print;
 const PageSession = @import("../page_session.zig").PageSession;
@@ -110,7 +111,7 @@ fn answer(session: *PageSession, request: page_print.Request, as_stream: bool, r
         const side = session.side orelse return session.fail("Printing failed");
         const handle = try side.streams.add(side.allocator, session.tab, try side.allocator.dupe(u8, file));
         var buffer: [20]u8 = undefined;
-        return reply.ok(.{ .data = "", .stream = std.fmt.bufPrint(&buffer, "{d}", .{handle}) catch unreachable });
+        return reply.ok(.{ .data = "", .stream = std.fmt.bufPrint(&buffer, "{d}", .{handle}) catch |err| invariant.unexpected(err, @src()) });
     }
     const encoder = std.base64.standard.Encoder;
     const text = try allocator.alloc(u8, encoder.calcSize(file.len));

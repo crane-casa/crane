@@ -4,6 +4,7 @@
 //! one character together.
 
 const std = @import("std");
+const invariant = @import("invariant");
 const dl = @import("display_list");
 const glyphs = @import("glyphs");
 const sorting = @import("sorting");
@@ -87,6 +88,7 @@ const Font = struct {
     /// 0: no page has a letter of it yet.
     ref: Ref = 0,
     /// How far the outline of each letter goes, in the document's units.
+    // tombstones: it only grows, as long as one document is written.
     extents: std.AutoHashMapUnmanaged(u16, ?dl.Rect) = .empty,
     /// For one outline at a time.
     room: glyphs.Outline = .{},
@@ -97,6 +99,7 @@ const Font = struct {
     space: ?u16 = null,
     /// The outlines, each once, and which one a letter of the source has.
     shapes: std.ArrayList(truetype.Letter) = .empty,
+    // tombstones: it only grows, as long as one document is written.
     places: std.AutoHashMapUnmanaged(u16, u16) = .empty,
 
     const Letter = struct {
@@ -299,7 +302,7 @@ const Font = struct {
             }
             if (count == 0) break;
             var head: [32]u8 = undefined;
-            try out.bytes.insertSlice(out.allocator, start, std.fmt.bufPrint(&head, "{d} beginbfchar\n", .{count}) catch unreachable);
+            try out.bytes.insertSlice(out.allocator, start, std.fmt.bufPrint(&head, "{d} beginbfchar\n", .{count}) catch |err| invariant.unexpected(err, @src()));
             try out.add("endbfchar\n");
         }
         try out.add("endcmap\nCMapName currentdict/CMap defineresource pop\nend\nend\n");

@@ -2,6 +2,7 @@
 //! first byte to its last: an object gets its number when somebody first names it (`reserve`) and is written once, whenever it is whole.
 
 const std = @import("std");
+const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const flate = std.compress.flate;
 
@@ -56,10 +57,10 @@ pub const File = struct {
     }
 
     fn begin(self: *File, ref: Ref) Error!void {
-        std.debug.assert(self.places.items[ref - 1] == 0);
+        invariant.assert(self.places.items[ref - 1] == 0, @src());
         self.places.items[ref - 1] = self.at;
         var buffer: [24]u8 = undefined;
-        try self.raw(std.fmt.bufPrint(&buffer, "{d} 0 obj\n", .{ref}) catch unreachable);
+        try self.raw(std.fmt.bufPrint(&buffer, "{d} 0 obj\n", .{ref}) catch |err| invariant.unexpected(err, @src()));
     }
 
     pub fn object(self: *File, ref: Ref, body: []const u8) Error!void {
@@ -100,7 +101,7 @@ pub const File = struct {
         var buffer: [80]u8 = undefined;
         try self.raw("<<");
         try self.raw(entries);
-        try self.raw(std.fmt.bufPrint(&buffer, "{s}/Length {d}>>\nstream\n", .{ if (is_packed) "/Filter/FlateDecode" else "", bytes.len }) catch unreachable);
+        try self.raw(std.fmt.bufPrint(&buffer, "{s}/Length {d}>>\nstream\n", .{ if (is_packed) "/Filter/FlateDecode" else "", bytes.len }) catch |err| invariant.unexpected(err, @src()));
         try self.raw(bytes);
         try self.raw("\nendstream\nendobj\n");
     }
@@ -131,15 +132,15 @@ pub const File = struct {
         const table = self.at;
         const id = [2]u64{ self.sum[0].final(), self.sum[1].final() };
         var buffer: [160]u8 = undefined;
-        try self.raw(std.fmt.bufPrint(&buffer, "xref\n0 {d}\n0000000000 65535 f \n", .{self.places.items.len + 1}) catch unreachable);
+        try self.raw(std.fmt.bufPrint(&buffer, "xref\n0 {d}\n0000000000 65535 f \n", .{self.places.items.len + 1}) catch |err| invariant.unexpected(err, @src()));
         for (self.places.items) |place| {
-            std.debug.assert(place != 0);
+            invariant.assert(place != 0, @src());
             // (Twenty bytes each, the end of the line with them: 7.5.4. A file of more than ten digits has no such table; nobody has one.)
-            try self.raw(std.fmt.bufPrint(&buffer, "{d:0>10} 00000 n \n", .{place}) catch unreachable);
+            try self.raw(std.fmt.bufPrint(&buffer, "{d:0>10} 00000 n \n", .{place}) catch |err| invariant.unexpected(err, @src()));
         }
-        try self.raw(std.fmt.bufPrint(&buffer, "trailer\n<</Size {d}/Root {d} 0 R", .{ self.places.items.len + 1, root }) catch unreachable);
-        if (info) |its| try self.raw(std.fmt.bufPrint(&buffer, "/Info {d} 0 R", .{its}) catch unreachable);
-        try self.raw(std.fmt.bufPrint(&buffer, "/ID[<{x:0>16}{x:0>16}><{x:0>16}{x:0>16}>]>>\nstartxref\n{d}\n%%EOF\n", .{ id[0], id[1], id[0], id[1], table }) catch unreachable);
+        try self.raw(std.fmt.bufPrint(&buffer, "trailer\n<</Size {d}/Root {d} 0 R", .{ self.places.items.len + 1, root }) catch |err| invariant.unexpected(err, @src()));
+        if (info) |its| try self.raw(std.fmt.bufPrint(&buffer, "/Info {d} 0 R", .{its}) catch |err| invariant.unexpected(err, @src()));
+        try self.raw(std.fmt.bufPrint(&buffer, "/ID[<{x:0>16}{x:0>16}><{x:0>16}{x:0>16}>]>>\nstartxref\n{d}\n%%EOF\n", .{ id[0], id[1], id[0], id[1], table }) catch |err| invariant.unexpected(err, @src()));
     }
 };
 
@@ -250,10 +251,14 @@ pub const Text = struct {
         try self.add(">");
     }
 
-    /// UTF-8 as the digits of UTF-16, the higher byte first.
+    /// UTF-8 as the digits of UTF-16, the higher byte first. A string of script's may hold half of a surrogate pair, which is no character: U+FFFD stands for that.
     pub fn utf16(self: *Text, utf8: []const u8) Allocator.Error!void {
-        var view: std.unicode.Utf8Iterator = .{ .bytes = utf8, .i = 0 };
-        while (view.nextCodepoint()) |character| {
+        var at: usize = 0;
+        while (at < utf8.len) {
+            const len: usize = std.unicode.utf8ByteSequenceLength(utf8[at]) catch 0;
+            const own = utf8[at..][0..@min(@max(1, len), utf8.len - at)];
+            at += own.len;
+            const character = if (own.len == len) std.unicode.utf8Decode(own) catch std.unicode.replacement_character else std.unicode.replacement_character;
             if (character < 0x10000) try self.print("{X:0>4}", .{character}) else {
                 const rest = character - 0x10000;
                 try self.print("{X:0>4}{X:0>4}", .{ 0xD800 + (rest >> 10), 0xDC00 + (rest & 0x3FF) });
@@ -281,6 +286,10 @@ test "texts" {
     try text.textString("a (b) \\");
     try text.textString("Sh\u{E4}\u{1F600}");
     try testing.expectEqualStrings("(a \\(b\\) \\\\)<FEFF0053006800E4D83DDE00>", text.bytes.items);
+    // Half of a pair, as a script may put it into a title, and what is no text at all.
+    text.clear();
+    try text.textString("a\xED\xA0\x80b\xFF\xE2\x82");
+    try testing.expectEqualStrings("<FEFF0061FFFD0062FFFDFFFD>", text.bytes.items);
 }
 
 test "a file says where each of its objects is" {
