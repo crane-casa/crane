@@ -56,6 +56,8 @@ pub const Programs = struct {
     /// (`std.Build.Step.max_rss`); 0 says nothing.
     analysis_memory: u64 = 0,
     llvm_memory: u64 = 0,
+    /// The same of a part of a release, for its machine code (`machineCode`).
+    machine_code_memory: u64 = 0,
     /// The modules below one that many programs import, described once.
     shared: std.AutoHashMapUnmanaged(*Module, *const Description) = .empty,
     libraries: std.AutoHashMapUnmanaged(*Module, Libraries) = .empty,
@@ -133,6 +135,37 @@ pub const Programs = struct {
         llvm.addArgs(&.{ "-Wno-override-module", "-flto=full", "-emit-llvm", "-c" });
         llvm.expectExitCode(0);
         return made;
+    }
+
+    /// The machine code of a release: `whole`, the code of the program `said` after the last
+    /// of LLVM's optimizations, divided among `parts` files (cut.zig), and an object of each.
+    /// `told`: what LLVM is told for this target, in clang's words. What the optimizations
+    /// were told of the code is in the code.
+    pub fn machineCode(self: *Programs, said: []const u8, target: std.Target, whole: LazyPath, parts: usize, told: []const []const u8) []const LazyPath {
+        const b = self.b;
+        const objects = b.allocator.alloc(LazyPath, parts) catch @panic("OOM");
+        if (parts == 1) objects[0] = whole else {
+            const divide = b.addRunArtifact(self.tool);
+            divide.setName(b.fmt("divide {s}", .{said}));
+            divide.step.max_rss = 1 << 30;
+            divide.addArg("cut");
+            divide.addPrefixedFileArg("--whole=", whole);
+            for (objects, 0..) |*part, i| part.* = divide.addPrefixedOutputFileArg("--part=", b.fmt("part{d}.bc", .{i}));
+        }
+        for (objects, 1..) |*object, number| {
+            const llvm = std.Build.Step.Run.create(b, b.fmt("LLVM {s}, machine code {d} of {d}", .{ said, number, parts }));
+            llvm.step.max_rss = self.machine_code_memory;
+            // By its path alone (`make`). Another compiler is another analysis, and another file.
+            llvm.addDirectoryArg2(.zig_exe, .{ .make_absolute = true });
+            llvm.addArgs(&.{ "clang", "--no-default-config", "-target", std.zig.llvm.Builder.tripleForTarget(b.allocator, &target) catch @panic("OOM") });
+            // All optimizations are done: from here on it is the machine's.
+            llvm.addArgs(&.{ "-O3", "-Xclang", "-disable-llvm-passes" });
+            llvm.addArgs(told);
+            llvm.addArgs(&.{ "-Wno-override-module", "-c", "-x", "ir" });
+            llvm.addFileArg(object.*);
+            object.* = llvm.addPrefixedOutputFileArg("-o", b.fmt("{s}-{d}.o", .{ said, number }));
+        }
+        return objects;
     }
 
     /// Makes `program` in parts. LLVM's object of each part. A release is one part, whose functions

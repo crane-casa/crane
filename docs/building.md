@@ -140,18 +140,21 @@ A change of the build itself begins the programs from nothing, and on x86_64 one
 - **It is right:** `zig build check-llvm-parts`, one of the lints, changes a small program sixteen times and compares what the compiler that stays makes of it with what one from nothing does, part for part, and on x86_64 by what the two programs say. The test launcher reads the files too: it runs no test that was taken out of its file, and nothing of a program that lacks a test which its files have.
 - **It is not for everything.** A program with the thread checker is made from nothing all the same: one that was patched keeps marks of functions that the checker would leave out. The check before a merge is made without it.
 
-### A release in four steps
+### A release in five steps
 
-LLVM works twice on a release, and each of the two has a process of its own, so that none holds more than one of them:
+LLVM works three times on a release, and on Linux each time in a process of its own, so that none holds more than one of them:
 
 1. **The analysis.** Zig's compiler works through Crane's code and writes a file of it for LLVM.
 2. **LLVM's first optimization** of that file (`tools/llvm_parts`, `optimized`). It copies the functions of `callconv(hot)` into each of their callers. The compiler can do that as well, and takes four times as long: it analyses each of 310,000 copies, and looks for the record of a new one among those of all others ([`tools/llvm_parts/copied.zig`](../tools/llvm_parts/copied.zig)).
-3. **The second one, of the program as a whole,** with the engine adapter's C++ and the counted profile ([releasing.md](releasing.md), "The counted profile").
-4. **The link,** which puts what runs together side by side.
+3. **The second one, of the program as a whole,** with the engine adapter's C++ and the counted profile ([releasing.md](releasing.md), "The counted profile"). It ends with the program in one file of LLVM's own code.
+4. **The machine code** of that file, in eight parts, each by a process of its own, as many beside each other as the memory has room for.
+5. **The link,** which puts what runs together side by side.
 
-The library (`crane-lib-release`) and a counting console have no third step: LLVM makes their machine code in the second.
+The linker can do the third and the fourth as one step, and did: it held the whole program beside what its eight threads needed. The parts are those that it would make ([`tools/llvm_parts/cut.zig`](../tools/llvm_parts/cut.zig)), and LLVM is told the same of each, so nothing about the program changes. A test makes a small program both ways and compares the two files (`tests/release/counted_profile_test.zig`): it fails when a new version of LLVM divides a program in another way or has a new word for something. On macOS the program is one part (`linkTimeParts` in [`src/platform/kit/kit_build.zig`](../src/platform/kit/kit_build.zig) says why), and the linker still makes it: a process of its own would hold as much.
 
-The first two together, on December 27, 2026, in billion instructions and GB:
+The library (`crane-lib-release`) and a counting console have no third and no fourth step: LLVM makes their machine code in the second.
+
+In billion instructions and GB, on December 27 and 28, 2026:
 
 | | Linux x86_64 | Linux arm64 | macOS arm64 |
 | :--- | :--- | :--- | :--- |
