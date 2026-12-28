@@ -2356,6 +2356,16 @@ pub const Server = struct {
             if (session.target) |t| self.watchAbort(t.context, t.tab);
             return dispatch.dispatch(RuntimeDevtoolsHandlers, session, arena, &command);
         }
+        // What nothing here takes is refused without the page, which may stand in a dialog.
+        if (session.kind == .page and !dispatch.handles(page_domains.Handlers, command.method)) return dispatch.sendNotFound(session.link, &command);
+        // Input for a tab whose own dialog is open.
+        if (session.kind == .page and held_commands.isInputOfADialog(command.method)) {
+            if (session.target) |t| if (t.dialog != null) {
+                if (!dispatch.paramsDecode(page_domains.Handlers, arena, &command)) return dispatch.sendError(session.link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", null);
+                const reply: dispatch.Reply(protocol.Inspector.disable) = .{ .link = session.link.retain(), .id = command.id };
+                return reply.okRaw("{}");
+            };
+        }
         // Page.navigate, a reload, a history step: a script of the tab's that
         // holds the Browser's thread past `navigate_hang_ms` is stopped, or
         // the navigation would wait behind it for good - every tab shares
@@ -2416,19 +2426,17 @@ pub const Server = struct {
             std.mem.eql(u8, method, protocol.Page.navigateToHistoryEntry.method);
     }
 
-    /// Whether the page's session answers `command` from what it keeps itself:
-    /// a page that stands in a dialog does not hold it up. The history, which
-    /// Chrome's browser process answers too (PageHandler::GetNavigationHistory),
-    /// and the scripts for the next documents, which a client brings before it
-    /// takes the page elsewhere and takes back when it is there. Chrome's page
-    /// answers the first of the two after the dialog.
+    /// Whether a page that stands in a dialog does not hold `command` up
+    /// (held_commands.goesBesideDialogs): the history among them, which a client asks for
+    /// before it goes back, and the scripts for the next documents, which it brings before it
+    /// takes the page elsewhere and takes back when it is there. Chrome's page answers the
+    /// first of these two after the dialog.
     fn goesBesideDialogs(command: *const json_rpc.Command) bool {
         if (std.mem.eql(u8, command.method, protocol.Page.addScriptToEvaluateOnNewDocument.method)) {
             // It may have to run in the document that is there: that one waits.
             return command.params != .object or command.params.object.get("runImmediately") == null;
         }
-        return std.mem.eql(u8, command.method, protocol.Page.getNavigationHistory.method) or
-            std.mem.eql(u8, command.method, protocol.Page.removeScriptToEvaluateOnNewDocument.method);
+        return held_commands.goesBesideDialogs(command.method);
     }
 
     fn answerDialog(self: *Server, session: *targets.Session, arena: Allocator, command: *const json_rpc.Command) void {

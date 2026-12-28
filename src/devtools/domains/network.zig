@@ -504,6 +504,8 @@ pub fn clearBrowserCache(session: *PageSession, _: N.clearBrowserCache.Params) !
 /// Network.setCookie and Network.setCookies, whose params are read here
 /// rather than as the generated types: Chrome takes a sameSite or priority
 /// string it does not know as the default (cookies.Param).
+pub const raw_methods = [_][]const u8{ N.setCookie.method, N.setCookies.method };
+
 pub fn dispatchRaw(session: *PageSession, arena: Allocator, command: *const json_rpc.Command) bool {
     const which: SetWhich = if (std.mem.eql(u8, command.method, N.setCookie.method))
         .set_cookie
