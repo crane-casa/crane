@@ -909,7 +909,8 @@ pub const Manager = struct {
     /// Where each page has a process of its own (GitHub #691) the registry is
     /// the browser's process's: in a page's process, or in one of a site's
     /// workers, a realm's steps here are said to that one (away.zig), and the
-    /// registry is empty. Set before there is a realm. BORROWED.
+    /// registry is empty. Set before there is a realm. BORROWED. (Each function
+    /// that is called there asks it: tests/service_worker/away_functions_test.zig.)
     away: ?*ServiceWorkerChannel = null,
     /// And in the browser's: whose workers run in processes, and whose
     /// environments are theirs. Under the lock. BORROWED (`useProcesses`).
