@@ -1215,19 +1215,20 @@ const SameNumber = struct {
     };
 };
 
-test "two pages that are open at once have no id in common, however many others came and went between them" {
+test "a request that a client holds at the browser's own session goes on in its page, however many pages came and went since an older one was opened" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{ .{ "/one", "one", "" }, .{ "/two", "two", "" } });
+    defer site.stop();
     const fixture = try Fixture.start(allocator);
     defer fixture.stop();
     const client = fixture.client;
+    (try send(client, "Fetch.enable", "{}", "")).deinit();
     var tabs: [2]Tab = undefined;
     var made: usize = 0;
     defer for (tabs[0..made]) |tab| tab.deinit();
-    var frames: [2][]u8 = undefined;
-    var known: usize = 0;
-    defer for (frames[0..known]) |id| allocator.free(id);
-    for (&tabs, &frames) |*tab, *frame| {
+    var buffer: [256]u8 = undefined;
+    for (&tabs, [_][]const u8{ "/one", "/two" }, 9001..) |*tab, path, id| {
         if (made == 1) {
             var same: SameNumber = .{ .target = tabs[0].target };
             if (!fixture.server.postTask(SameNumber.Task, .{ .same = &same })) return error.OutOfMemory;
@@ -1235,15 +1236,19 @@ test "two pages that are open at once have no id in common, however many others 
         }
         tab.* = try .open(client, allocator);
         made += 1;
-        try tab.expect(client, "document.body.appendChild(document.createElement('iframe')).tagName", "IFRAME");
-        const tree = try send(client, "Page.getFrameTree", "{}", tab.session);
-        defer tree.deinit();
-        frame.* = try allocator.dupe(u8, cdp.stringAt(cdp.at(tree.value, "result.frameTree.childFrames").?.array.items[0], "frame.id").?);
-        known += 1;
+        var params: [80]u8 = undefined;
+        try client.sendText(try tab.commandText(&buffer, @intCast(id), "Page.navigate", try std.fmt.bufPrint(&params, "{{\"url\":\"http://127.0.0.1:{d}{s}\"}}", .{ site.listener.port(), path })));
     }
-    if (std.mem.eql(u8, frames[0], frames[1])) {
-        std.debug.print("a frame in each of two tabs is {s}\n", .{frames[0]});
-        return error.SameId;
+    // (Each page asks for its site's icon as well.)
+    for ([_][]const u8{ "/one", "/two" }) |path| {
+        const held = try client.waitNetworkEventFor("Fetch.requestPaused", .{ .url_suffix = path });
+        defer held.deinit();
+        errdefer std.debug.print("the request of {s} is {s}\n", .{ path, cdp.stringAt(held.value, "params.requestId").? });
+        (try send(client, "Fetch.continueRequest", try std.fmt.bufPrint(&buffer, "{{\"requestId\":\"{s}\"}}", .{cdp.stringAt(held.value, "params.requestId").?}), "")).deinit();
+    }
+    for (tabs, [_][]const u8{ "one", "two" }, 9001..) |tab, text, id| {
+        (try client.answerTo(@intCast(id))).deinit();
+        try tab.expect(client, loaded ++ "document.body.textContent)", text);
     }
 }
 
