@@ -36,6 +36,7 @@ const retarget = @import("retarget.zig");
 const shadow_dom_algorithms = @import("shadow_dom_algorithms.zig");
 const mutation_observer = @import("mutation_observer_algorithms.zig");
 const document_internals = @import("document_internals.zig");
+const document_lifecycle = @import("document_lifecycle.zig");
 const instance_bridge = @import("instance_bridge.zig");
 const template_contents = @import("template_contents.zig");
 const refcount = @import("refcount.zig");
@@ -2127,8 +2128,11 @@ fn frameBelow(document: *NodeBase, parent: *const NodeBase) bool {
     // In a handler of a frame that is on its way out: another one that left with it has its navigable still, and the document that its tree is in by now says
     // nothing of that (GitHub #1604).
     if (navigables.leaving != 0) return containerBelow(navigables, parent);
-    const window = (interfaces.Document.get_defaultView(instance) catch return true) orelse return false;
-    const navigable = browser_state.browsingContextOf(window) orelse return false;
+    // A page that has gone has no window to ask, and one whose place in its navigable another page has says nothing of the frames below it: they have their
+    // navigables until they are removed themselves. (A document that never had a window has no such frame.)
+    const window = (interfaces.Document.get_defaultView(instance) catch return true) orelse
+        return document_lifecycle.isDestroyed(instance) and containerBelow(navigables, parent);
+    const navigable = browser_state.browsingContextOf(window) orelse return containerBelow(navigables, parent);
     for (navigable.children.items) |child| {
         var at: ?*NodeBase = instance_bridge.getNodeBase(@ptrCast(@alignCast(child.container orelse continue)));
         while (at) |node| : (at = refcount.hostIncludingParent(node)) if (node == parent) return true;

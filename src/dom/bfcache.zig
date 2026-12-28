@@ -606,6 +606,11 @@ pub fn prune(realm: runtime.Context, traversable: *anyopaque, context: *anyopaqu
     impl.prune(realm, traversable, context, has_state);
 }
 
+/// `prune` in the Browser of `window`, a Window.
+pub fn pruneIn(window: *runtime.Instance, traversable: *anyopaque, context: *anyopaque, has_state: *const fn (context: *anyopaque, document_state: u64) bool) void {
+    prune(window.ctx, traversable, context, has_state);
+}
+
 // ============================================================================
 // Building not restored reasons
 // ============================================================================

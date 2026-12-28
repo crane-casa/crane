@@ -305,7 +305,6 @@ pub const NetworkRelay = struct {
                 channel.answerWith(.network, message.call.?, bool, !is_needed);
             },
             .icon => |*its| {
-                if (its.site.len + its.url.len > messages.piece_len) return error.Malformed;
                 const icons = &self.context.missing_icons;
                 const is_so = switch (its.what) {
                     .missing => {

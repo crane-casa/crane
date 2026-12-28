@@ -36,6 +36,8 @@ const pages = [_]events.Page{
     .{ "/never.png", "no icon", events.status_line ++ "410 Gone\r\n" },
     .{ "/broken", "<!doctype html><title>broken</title><link rel=icon href=/broken.png>", "" },
     .{ "/broken.png", "no icon", events.status_line ++ "503 Service Unavailable\r\n" },
+    // One whose address is longer than anybody remembers it.
+    .{ "/long", "<!doctype html><title>long</title><link rel=icon href=/long.png?" ++ &@as([70_000]u8, @splat('x')) ++ ">", "" },
     // A page of another site, by the server's other name, with the same icon: by CORS, for an
     // answer of another origin that is a page is withheld from an image (Fetch's ORB).
     .{ "/across", "<!doctype html><title>across</title><script>document.write('<link rel=icon crossorigin href=http://127.0.0.1:' + location.port + '/gone.png>')</script>", "" },
@@ -211,5 +213,21 @@ test "another browser context asks for the icon itself, and the client is told o
         try knowsOf(other, "/favicon.ico", from);
         // Whoever reloads past the cache wants to hear of it.
         try asksFor(other, "/favicon.ico", try reload(other, true));
+    }
+}
+
+test "a page whose icon has an address that is longer than anybody remembers it goes on" {
+    for (events.forms) |in_own_process| {
+        errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
+        var fx: events.Fixture = .{};
+        fx.own_processes = in_own_process;
+        try fx.start(.{}, &pages);
+        defer fx.stop();
+        const tab = try listening(.first(&fx));
+        for (0..2) |_| {
+            try tab.go("/long");
+            try settled(tab);
+            try testing.expectEqualStrings("long", try tab.says("document.title"));
+        }
     }
 }

@@ -7381,6 +7381,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "platform", .module = testing_graph.platform },
             .{ .name = "cookiestore", .module = testing_graph.cookiestore },
             .{ .name = "permissions", .module = testing_graph.permissions },
+            .{ .name = "service_worker", .module = testing_graph.service_worker },
             .{ .name = "credentials", .module = testing_graph.credentials },
             // The runner's testdriver local end drives the shipped remote end.
             .{ .name = "webdriver", .module = testing_graph.webdriver },
@@ -11202,6 +11203,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     });
     cookiestore_mod.addImport("clock", clock_mod);
     cookiestore_mod.addImport("host", host_mod);
+    cookiestore_mod.addImport("infra", infra_mod);
 
     // Runtime module (WebIDL runtime infrastructure)
     const runtime_mod = graphModule(b, public, "runtime", .{

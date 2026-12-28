@@ -71,7 +71,7 @@
 //!
 //! One Browser's, on its window thread only (localStorage is a Window's):
 //! no lock of its own. LOCK ORDER of what it takes: the shared storage's
-//! maps `mutex`, then `hearers_mutex` (a checkpoint's tell) - never the
+//! maps `mutex`, then the hearers' (a checkpoint's tell) - never the
 //! other way (storage.UserAgentStorage).
 
 const std = @import("std");
@@ -624,7 +624,7 @@ pub const CachedAreas = struct {
     /// Apply `area`'s record to the shared area under its lock, telling the
     /// other Browsers what changed while the lock is still held - so every
     /// Browser's FIFO sink has the changes in the shared area's apply order
-    /// (LOCK ORDER: the maps' `mutex`, then `hearers_mutex`, which `tell`
+    /// (LOCK ORDER: the maps' `mutex`, then the hearers' own, which `tell`
     /// takes) - and give the reservation back. Firefox: LSSnapshot::
     /// Checkpoint. An op the shared area refuses (`applyOrdered`) is
     /// dropped, and the copy reloads after the lock is let go.
