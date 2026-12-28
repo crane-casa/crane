@@ -3346,7 +3346,7 @@ const CraneProgram = struct {
             }),
         });
         if (program.full_c) crane.bundle_ubsan_rt = true;
-        engine.link(b, crane.root_module, .{});
+        engine.link(b, crane.root_module, .ofProgram(program.optimize));
         platform_build.linkArtifact(crane.root_module, program.target);
         return crane;
     }
@@ -3375,7 +3375,9 @@ fn addCompileCheck(
             .imports = imports,
         }),
     });
-    engine.link(b, check.root_module, .{ .link = false });
+    var request: engine_build.LinkRequest = .ofProgram(optimize);
+    request.link = false;
+    engine.link(b, check.root_module, request);
     platform_build.addStandIns(b, check.root_module, target);
     return check;
 }
@@ -3749,7 +3751,9 @@ pub fn build(b: *std.Build) void {
     // configuration, whose engine sources are compiled once (GitHub #445).
     // Never the production artifacts' way (wpt_runner, the release crane,
     // gc_bench: checkLinkedC holds every C library they link to their modes).
-    const tests_engine_link: engine_build.Link = .{ .engine = &engine, .request = .{ .thread_sanitized = sanitize_thread_option, .one_of_many = true, .live_handle_counts = true } };
+    var of_tests: engine_build.LinkRequest = .of_debug_programs;
+    of_tests.thread_sanitized = sanitize_thread_option;
+    const tests_engine_link: engine_build.Link = .{ .engine = &engine, .request = of_tests };
 
     // ========================================================================
     // BUILD OPTIONS
@@ -6299,7 +6303,7 @@ pub fn build(b: *std.Build) void {
     for (crane_webdriver_imports) |import| crane_webdriver_exe.root_module.addImport(import.name, import.module);
 
     // The engine: its adapter's sources, its archives and their C++ runtime.
-    engine.link(b, crane_webdriver_exe.root_module, .{});
+    engine.link(b, crane_webdriver_exe.root_module, .ofProgram(optimize));
 
     platform_build.linkArtifact(crane_webdriver_exe.root_module, target);
 

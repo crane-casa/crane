@@ -88,12 +88,14 @@ pub const LinkRequest = struct {
     handle_accounting: bool = false,
     /// Compile in the engine's counts of live object and context handles: for
     /// the test executables, whose runner compares them before and after
-    /// every test, and the bug-finding WPT runner, whose handle gate does for
-    /// every file. Never a product, which reads none of them.
+    /// every test (and the other programs of a Debug build, which share their
+    /// compile: `of_debug_programs`), and the bug-finding WPT runner, whose
+    /// handle gate does for every file. Never a product, which reads none of
+    /// them.
     live_handle_counts: bool = false,
     /// The artifact is one of many that link the engine in this one
-    /// configuration (the test executables), so what the adapter compiles of
-    /// its own is the same for every one of them: compiled once and shared
+    /// configuration (the programs of a Debug build), so what the adapter compiles
+    /// of its own is the same for every one of them: compiled once and shared
     /// rather than into each (GitHub #445: Zig keeps a C source of an
     /// artifact's root module apart for that artifact, and a cold `zig build
     /// test` compiled V8's wrapper 26 times from byte-identical command lines).
@@ -124,6 +126,17 @@ pub const LinkRequest = struct {
     /// the module; the engine's archives and system libraries go on it as
     /// always.
     code: ?*std.ArrayList(std.Build.LazyPath) = null,
+
+    /// How every program of a Debug build asks: the tests, the one that writes the engine's
+    /// startup data, the browser itself and the checks that link nothing. What the adapter
+    /// compiles of its own is then compiled once for all of them: V8's wrapper, one file of C++,
+    /// is 60 billion instructions (GitHub #1453). `zig build check-c-files` holds them to it.
+    pub const of_debug_programs: LinkRequest = .{ .one_of_many = true, .live_handle_counts = true };
+
+    /// How a program of mode `optimize` asks that is neither a test nor what ships.
+    pub fn ofProgram(optimize: std.builtin.OptimizeMode) LinkRequest {
+        return if (optimize == .debug) .of_debug_programs else .{};
+    }
 };
 
 /// A build whose C sanitizer the adapter's own tests check
