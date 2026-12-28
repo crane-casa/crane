@@ -12,7 +12,8 @@ const webidl = @import("webidl");
 const tombstones = webidl.utils.tombstones;
 
 const pages = 40;
-const per_page = 4096;
+/// (Without a guard a probe walks most of the table, so four times the objects are sixteen times the steps and the same answer.)
+const per_page = 1024;
 const resident = 64;
 /// Keys are addresses: 16-byte steps, as a slab hands them out.
 const stride = 16;
