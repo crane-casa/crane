@@ -844,10 +844,21 @@ pub const Collector = struct {
         var width = piece.width;
         var at: usize = piece.from;
         const end = at + piece.len;
+        // Letters that are joined are so over a line's end too (CSS Text 3 5.6), and each is as wide as that has it.
+        var is_joined = false;
         while (at < end) {
             const len = word.letterAt(at, end);
             const letter = word.shown[at..][0..len];
-            const own = if (at + len == end) width else font.width(letter) + font.between(text_metrics.lastLetter(letter), text_metrics.ends(word.shown[at + len .. end])[0]);
+            var own = width;
+            if (at + len != end) {
+                const last = text_metrics.lastLetter(letter);
+                const next = text_metrics.ends(word.shown[at + len .. end])[0];
+                own = font.width(letter) + font.between(last, next);
+                if (joining.isJoining(next)) {
+                    own += @as(f64, @floatFromInt(font.face.joined(is_joined, last, next))) * font.size / text_metrics.units_per_em;
+                    is_joined = joining.joins(last, next);
+                }
+            }
             width -= own;
             try out.append(self.allocator, .{ .kind = .word, .box = piece.box, .width = own, .splits = true, .from = @intCast(at), .len = @intCast(len) });
             at += len;
