@@ -94,7 +94,7 @@ pub fn BrowserState(comptime Extra: type) type {
                 .preferences = options.preferences,
                 .extra = extra,
             };
-            if (@hasDecl(Extra, "start")) self.extra.start(events);
+            if (@hasDecl(Extra, "start")) self.extra.start(options, events);
             return @ptrCast(self);
         }
 

@@ -33,11 +33,9 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 }
 
 /// Read this Browser's "geolocation" permission override from `BrowserStore`
-/// (same top-level origin key as Permissions.zig). Thread-safe under mutex.
+/// (same top-level origin key as Permissions.zig).
 fn readGeolocationPermission(scope: *runtime.BrowserScope, key: []const u8) ?html.geolocation.PermissionState {
     const store = scope.existing(permissions.BrowserStore) orelse return null;
-    std.Io.Threaded.mutexLockUncancelable(&store.mutex);
-    defer std.Io.Threaded.mutexUnlock(&store.mutex);
     const state = store.get(key, permissions.PermissionDescriptor.simple(.geolocation)) orelse return null;
     return switch (state) {
         .granted => .granted,

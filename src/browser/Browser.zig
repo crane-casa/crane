@@ -140,6 +140,10 @@ pub const BrowserConfig = struct {
     /// wrong one is a panic (GitHub #1823). A test of a Browser that is of none
     /// says false.
     own_profile: bool = @import("builtin").is_test,
+    /// In a page's process (GitHub #691): where the Browser asks for what the pages of a
+    /// browser context share, and the browser's process has. With it there is no
+    /// Profile here. BORROWED for the Browser's life.
+    away: ?@import("shared_state.zig").Away = null,
     /// The Browser's profile directory (docs/instances.md): its stores
     /// persist under it, and it is the Browser's alone while it lives - a
     /// second live Browser given the same directory fails to start with
@@ -637,6 +641,8 @@ pub const Browser = struct {
             // A Profile's Browser opens no directory: its stores are the Profile's.
             .profile_dir = if (config.profile == null) if (config.profile_dir) |dir| platform.Str.from(dir) else null else null,
             .preferences = config.preferences,
+            // In a page's process the browser's says it (devtools/remote_renderer.zig).
+            .watches_memory = config.away == null,
         }, platform_events.eventSink()) catch |err| return switch (err) {
             // Another live Browser holds the profile directory.
             error.Busy => error.ProfileInUse,
@@ -758,7 +764,7 @@ pub const Browser = struct {
     /// The network options `config` asks for (NetworkContext.Options), its
     /// trust store reading `browser_platform` (null: the host's view, or a
     /// Profile's store platform, NetworkContext.shareIn).
-    fn networkOptions(config: BrowserConfig, browser_platform: ?*platform.BrowserPlatform) @import("fetch").network.NetworkContext.Options {
+    pub fn networkOptions(config: BrowserConfig, browser_platform: ?*platform.BrowserPlatform) @import("fetch").network.NetworkContext.Options {
         return .{
             .ca_bundle_path = config.ca_bundle_path,
             .platform = browser_platform,
@@ -848,20 +854,34 @@ pub const Browser = struct {
         // it. (The jar first: supplements end in reverse, so the listeners
         // go before the jar they hear.)
         const cookie_jar = try scope.of(cookiestore.CookieJar);
+        if (config.away) |away| away.cookies.serve(cookie_jar);
         (try scope.of(@import("dom").cookie_change_listeners.CookieChangeListeners)).hearJar(cookie_jar);
         // A Browser made with a Profile hears the other Browsers' changes to
         // its shared local storage, for the storage event (lane conc1 B3;
         // dom.storage_events): on its window thread, through its loop's
         // sink, from before any realm can change the storage until its end.
-        if (config.profile != null) {
+        // In a page's process it is the browser's process that tells of them.
+        if (config.profile != null or config.away != null) {
             const user_agent_storage = try scope.of(@import("storage").UserAgentStorage);
+            if (config.away) |away| away.local_storage.serve(user_agent_storage);
             if (user_agent_storage.shared) (try scope.of(@import("dom").storage_events.Relay)).hearIn(user_agent_storage, scope, event_loop.taskSink());
+        }
+        if (config.away) |away| {
+            away.permissions.serve(try scope.of(@import("permissions").BrowserStore));
+            try away.broadcast_channels.serve(try scope.of(@import("dom").broadcast_channels.Registry));
+            away.web_locks.serve(try scope.of(@import("html").web_locks.Registry));
+            away.blob_urls.serve(try scope.of(@import("dom").browser_state.BlobURLStore));
+            away.shared_workers.serve(try scope.of(@import("html").worker_host.SharedWorkerManager), scope, event_loop.taskSink(), event_loop.timerInterface());
         }
         // The Browser's network: its connections, its TLS options, its
         // WebSocket gate - every request of its realms carries it. A
         // Profile's when the Browser shares one, configured at the start
         // (`init`, lane conc1 B5b).
         const network = try scope.of(@import("fetch").network.NetworkContext);
+        if (config.away) |away| {
+            network.channel = away.network;
+            away.cache_storage.serve(try scope.of(@import("service_worker").cache.store.Storage));
+        }
         if (config.profile == null) try network.configure(networkOptions(config, if (scope.existing(@import("html").platform_state.PlatformState)) |state| state.browser else null));
         // What a response's Clear-Site-Data header clears: this Browser's
         // state, never another's (src/browser/clear_site_data.zig) - or,
@@ -886,6 +906,7 @@ pub const Browser = struct {
                 // store platform, which Profile.create attached (lane conc1
                 // B3).
                 if (config.profile == null) try @import("profile_stores.zig").attachPlatform(scope, browser_platform);
+                if (config.away) |away| away.indexed_db.serve(try scope.of(@import("storage").indexeddb.IDBServer));
                 if (config.profile == null) if (config.profile_dir) |profile_dir| try @import("profile_stores.zig").attach(scope, browser_platform, event_loop, profile_dir);
             }
         }
@@ -931,7 +952,9 @@ pub const Browser = struct {
         // And its download hook (html.navigation.download_events), with the
         // host's own folder for them.
         navigables.downloads = .{ .context = browser, .changed = downloadChanged };
-        if (config.downloads) |own| try (try scope.of(html_mod.downloads.Store)).setOwn(own, null);
+        const downloads = try scope.of(html_mod.downloads.Store);
+        if (config.away) |away| downloads.away = away.downloads;
+        if (config.downloads) |own| try downloads.setOwn(own, null);
         // And its file chooser hook (html.navigation.file_chooser).
         navigables.file_chooser = .{ .context = browser, .opening = fileChooserOpening };
         // And its first-touch hook for frames on their initial about:blank.
@@ -1724,6 +1747,13 @@ pub const Browser = struct {
         return count;
     }
 
+    /// `traversableIds`, each of them, OWNED.
+    pub fn everyTraversableId(self: *Browser, allocator: std.mem.Allocator) std.mem.Allocator.Error![]u64 {
+        const ids = try allocator.alloc(u64, self.traversableIds(&.{}));
+        invariant.assert(self.traversableIds(ids) == ids.len, @src());
+        return ids;
+    }
+
     /// Free what `traversables` returned.
     pub fn freeTraversables(allocator: std.mem.Allocator, list: []TraversableInfo) void {
         for (list) |info| {
@@ -1934,6 +1964,27 @@ pub const Browser = struct {
         @import("dom").history_traversal.reloadWithUserInvolvement(window, .browser_ui);
     }
 
+    /// HTML "stop loading" for traversable `id`, as a browser's Stop button does: an
+    /// address, a reload and a step of its history that it is on its way to end, whoever
+    /// has asked for them, and what its page and the frames in it load ends as by
+    /// window.stop(). The page stays, and can run script now.
+    pub fn stopTraversable(self: *Browser, id: u64) !void {
+        const bc = self.openTraversable(id) orelse return error.NoSuchTraversable;
+        html_mod.navigation.apply_history_step.stopTraversals(bc, self.allocator);
+        // Its document waits for a turn of its own, and nothing of it loads.
+        const window = self.traversableWindow(id) orelse return;
+        engine.runInRealm(window.ctx, stopLoading, window) catch return error.OutOfMemory;
+    }
+
+    fn stopLoading(data: ?*anyopaque) void {
+        const dom = @import("dom");
+        const window: *runtime.Instance = @ptrCast(@alignCast(data.?));
+        const generation = runtime.SlabAllocator.generationOf(window);
+        dom.content_navigables.stopLoading(interfaces.Window.get_document(window) catch return, .user);
+        // A listener may have ended the page.
+        if (runtime.SlabAllocator.generationOf(window) == generation) dom.navigation_api.informAboutAbortingNavigation(window);
+    }
+
     /// HTML "traverse the history by a delta" for traversable `id`, as a
     /// browser's back (-1) and forward (+1) buttons do: no sourceDocument
     /// (step 3's allowed-to-navigate check is the document's, and the user
@@ -2013,6 +2064,13 @@ pub const Browser = struct {
         const bc = self.openTraversable(id) orelse return error.NoSuchTraversable;
         const history = try bc.ensureHistoryEntries(&historyDocumentInfo);
         return history.save(allocator);
+    }
+
+    /// Traversable `id`'s session history as it is, BORROWED; null where there is no such tab, or no
+    /// memory. (One that has gone nowhere yet gets its own now: the page that it shows is an entry.)
+    pub fn sessionHistory(self: *Browser, id: u64) ?*html_mod.navigation.joint_history.JointHistory {
+        const bc = self.openTraversable(id) orelse return null;
+        return bc.ensureHistoryEntries(&historyDocumentInfo) catch null;
     }
 
     /// The browser prunes traversable `id`'s history to its current step
@@ -2660,9 +2718,9 @@ pub const Browser = struct {
             if (bc.is_closed or bc.active_window == null) return error.NoSuchTab;
             try list.append(allocator, try navigableInfoOf(allocator, bc, max_depth));
         } else {
-            var ids: [256]u64 = undefined;
-            const count = @min(self.traversableIds(&ids), ids.len);
-            for (ids[0..count]) |id| {
+            const ids = try self.everyTraversableId(allocator);
+            defer allocator.free(ids);
+            for (ids) |id| {
                 const bc = self.openTraversable(id) orelse continue;
                 try list.append(allocator, try navigableInfoOf(allocator, bc, max_depth));
             }

@@ -12,6 +12,9 @@ const site_mod = @import("md1_site.zig");
 const Site = site_mod.Site;
 const Route = site_mod.Route;
 const RefusingPort = @import("loopback_listener").RefusingPort;
+const dump_run = @import("dump_run.zig");
+const both_ways = dump_run.both_ways;
+const runDump = dump_run.runDump;
 
 test "batch 3 flags: several URLs, --json, --fail-on-http-error, --wait-until, --wait-selector and --timeout, each only with a dump" {
     var bad: []const u8 = "";
@@ -83,26 +86,6 @@ const page_gone =
     \\<!doctype html><title>Gone</title><h1>Not here</h1>
 ;
 
-const Run = struct {
-    code: u8,
-    out: std.Io.Writer.Allocating,
-    err: std.Io.Writer.Allocating,
-
-    fn deinit(self: *Run) void {
-        self.out.deinit();
-        self.err.deinit();
-    }
-};
-
-fn runDump(args: []const []const u8) !Run {
-    var bad: []const u8 = "";
-    const options = try cli.parse(args, &bad);
-    var run: Run = .{ .code = 0, .out = .init(testing.allocator), .err = .init(testing.allocator) };
-    errdefer run.deinit();
-    run.code = try cli.runDump(testing.allocator, "crane", options, &run.out.writer, &run.err.writer);
-    return run;
-}
-
 /// `text`'s lines, each parsed as JSON. OWNED: `freeLines`.
 fn jsonLines(text: []const u8) ![]std.json.Parsed(std.json.Value) {
     var list: std.ArrayList(std.json.Parsed(std.json.Value)) = .empty;
@@ -144,56 +127,56 @@ test "runDump --json: several URLs, each in its own tab, one object per URL in o
     const home = try site.url(testing.allocator, "/home");
     defer testing.allocator.free(home);
 
-    var run = try runDump(&.{ "--html-dump=markdown,links", "--json", a, b, gone, refused, "http://[bad/" });
-    defer run.deinit();
-    // Two of the five failed: the run says so in its status.
-    try testing.expectEqual(@as(u8, 1), run.code);
-    const lines = try jsonLines(run.out.written());
-    defer freeLines(lines);
-    try testing.expectEqual(@as(usize, 5), lines.len);
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=markdown,links", "--json", a, b, gone, refused, "http://[bad/" });
+        defer run.deinit();
+        // Two of the five failed: the run says so in its status.
+        try testing.expectEqual(@as(u8, 1), run.code);
+        const lines = try jsonLines(run.out.written());
+        defer freeLines(lines);
+        try testing.expectEqual(@as(usize, 5), lines.len);
 
-    const first = lines[0].value;
-    try testing.expectEqualStrings(a, field(first, "url").string);
-    try testing.expectEqualStrings(a, field(first, "requested_url").string);
-    try testing.expectEqual(@as(i64, 200), field(first, "status").integer);
-    try testing.expect(field(first, "error") == .null);
-    try testing.expect(!field(first, "timed_out").bool);
-    // Raw mode keeps the page's navigation (fit mode drops it).
-    const page_a_markdown = try std.fmt.allocPrint(testing.allocator, "[Home]({s})\n\n# Page A\n\nAlpha.\n", .{home});
-    defer testing.allocator.free(page_a_markdown);
-    try testing.expectEqualStrings(page_a_markdown, field(first, "markdown").string);
-    // The page signals at the top, the links as an array of records.
-    try testing.expectEqualStrings(a, field(first, "canonical").string);
-    try testing.expectEqualStrings("en", field(first, "lang").string);
-    const links = field(first, "links").array.items;
-    try testing.expectEqual(@as(usize, 2), links.len);
-    try testing.expectEqualStrings(a, field(links[0], "url").string);
-    try testing.expectEqualStrings("link", field(links[0], "tag").string);
-    try testing.expectEqualStrings(home, field(links[1], "url").string);
-    try testing.expectEqualStrings("nav", field(links[1], "region").string);
-    try testing.expect(links[1].object.get("kind") == null);
+        const first = lines[0].value;
+        try testing.expectEqualStrings(a, field(first, "url").string);
+        try testing.expectEqualStrings(a, field(first, "requested_url").string);
+        try testing.expectEqual(@as(i64, 200), field(first, "status").integer);
+        try testing.expect(field(first, "error") == .null);
+        try testing.expect(!field(first, "timed_out").bool);
+        // Raw mode keeps the page's navigation (fit mode drops it).
+        const page_a_markdown = try std.fmt.allocPrint(testing.allocator, "[Home]({s})\n\n# Page A\n\nAlpha.\n", .{home});
+        defer testing.allocator.free(page_a_markdown);
+        try testing.expectEqualStrings(page_a_markdown, field(first, "markdown").string);
+        // The page signals at the top, the links as an array of records.
+        try testing.expectEqualStrings(a, field(first, "canonical").string);
+        try testing.expectEqualStrings("en", field(first, "lang").string);
+        const links = field(first, "links").array.items;
+        try testing.expectEqual(@as(usize, 2), links.len);
+        try testing.expectEqualStrings(a, field(links[0], "url").string);
+        try testing.expectEqualStrings("link", field(links[0], "tag").string);
+        try testing.expectEqualStrings(home, field(links[1], "url").string);
+        try testing.expectEqualStrings("nav", field(links[1], "region").string);
+        try testing.expect(links[1].object.get("kind") == null);
 
-    // Its own tab: page A's window.name is not page B's.
-    try testing.expectEqualStrings(b, field(lines[1].value, "url").string);
-    try testing.expectEqualStrings("# Page B\n\nname: none\n", field(lines[1].value, "markdown").string);
+        // Its own tab: page A's window.name is not page B's.
+        try testing.expectEqualStrings(b, field(lines[1].value, "url").string);
+        try testing.expectEqualStrings("# Page B\n\nname: none\n", field(lines[1].value, "markdown").string);
 
-    // An HTTP error is a page, not a failure.
-    try testing.expectEqual(@as(i64, 404), field(lines[2].value, "status").integer);
-    try testing.expect(field(lines[2].value, "error") == .null);
-    try testing.expectEqualStrings("# Not here\n", field(lines[2].value, "markdown").string);
+        // An HTTP error is a page, not a failure.
+        try testing.expectEqual(@as(i64, 404), field(lines[2].value, "status").integer);
+        try testing.expect(field(lines[2].value, "error") == .null);
+        try testing.expectEqualStrings("# Not here\n", field(lines[2].value, "markdown").string);
 
-    // A network error and a string that is no URL: named, with no dump.
-    try testing.expectEqualStrings(refused, field(lines[3].value, "requested_url").string);
-    try testing.expectEqualStrings("net::ERR_CONNECTION_REFUSED", field(lines[3].value, "error").string);
-    try testing.expectEqual(@as(i64, 0), field(lines[3].value, "status").integer);
-    try testing.expect(lines[3].value.object.get("markdown") == null);
-    try testing.expectEqualStrings("http://[bad/", field(lines[4].value, "requested_url").string);
-    try testing.expectEqualStrings("net::ERR_INVALID_URL", field(lines[4].value, "error").string);
+        // A network error and a string that is no URL: named, with no dump.
+        try testing.expectEqualStrings(refused, field(lines[3].value, "requested_url").string);
+        try testing.expectEqualStrings("net::ERR_CONNECTION_REFUSED", field(lines[3].value, "error").string);
+        try testing.expectEqual(@as(i64, 0), field(lines[3].value, "status").integer);
+        try testing.expect(lines[3].value.object.get("markdown") == null);
+        try testing.expectEqualStrings("http://[bad/", field(lines[4].value, "requested_url").string);
+        try testing.expectEqualStrings("net::ERR_INVALID_URL", field(lines[4].value, "error").string);
+    }
 
-    // Each page was fetched once.
-    try testing.expectEqual(@as(u32, 1), site.count("/a"));
-    try testing.expectEqual(@as(u32, 1), site.count("/b"));
-    try testing.expectEqual(@as(u32, 1), site.count("/gone"));
+    // Each page was fetched once in each run.
+    for ([_][]const u8{ "/a", "/b", "/gone" }) |path| try testing.expectEqual(@as(u32, both_ways.len), site.count(path));
 }
 
 test "runDump: without --json each URL's dumps print under a line naming the format and the URL; --fail-on-http-error fails a 404 and still prints it" {
@@ -207,8 +190,8 @@ test "runDump: without --json each URL's dumps print under a line naming the for
     const gone = try site.url(testing.allocator, "/gone");
     defer testing.allocator.free(gone);
 
-    {
-        var run = try runDump(&.{ "--html-dump=markdown", a, gone });
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=markdown", a, gone });
         defer run.deinit();
         try testing.expectEqual(@as(u8, 0), run.code);
         const want = try std.fmt.allocPrint(testing.allocator, "<!-- crane html-dump: markdown {s} -->\n[Home]({s}/home)\n\n# Page A\n\nAlpha.\n<!-- crane html-dump: markdown {s} -->\n# Not here\n", .{ a, a[0 .. a.len - "/a".len], gone });
@@ -216,8 +199,8 @@ test "runDump: without --json each URL's dumps print under a line naming the for
         try testing.expectEqualStrings(want, run.out.written());
         try testing.expectEqualStrings("", run.err.written());
     }
-    {
-        var run = try runDump(&.{ "--html-dump=markdown", "--fail-on-http-error", gone });
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--fail-on-http-error", gone });
         defer run.deinit();
         try testing.expectEqual(@as(u8, 1), run.code);
         try testing.expectEqualStrings("# Not here\n", run.out.written());
@@ -225,6 +208,53 @@ test "runDump: without --json each URL's dumps print under a line naming the for
         defer testing.allocator.free(want);
         try testing.expectEqualStrings(want, run.err.written());
     }
+}
+
+test "runDump: a page that cannot be loaded, and a string that is no URL, are named and not printed; the one beside them is" {
+    const site = try Site.start(testing.allocator, &.{.{ .path = "/a", .body = page_a }});
+    defer site.stop();
+    const a = try site.url(testing.allocator, "/a");
+    defer testing.allocator.free(a);
+    const refusing = try RefusingPort.hold();
+    defer refusing.release();
+    const refused = try std.fmt.allocPrint(testing.allocator, "http://127.0.0.1:{d}/", .{refusing.port()});
+    defer testing.allocator.free(refused);
+    const failures = try std.fmt.allocPrint(testing.allocator, "crane: {s}: net::ERR_CONNECTION_REFUSED\ncrane: http://[bad/: net::ERR_INVALID_URL\n", .{refused});
+    defer testing.allocator.free(failures);
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--dump-dom", refused, a, "http://[bad/" });
+        defer run.deinit();
+        try testing.expectEqual(@as(u8, 1), run.code);
+        try testing.expect(std.mem.indexOf(u8, run.out.written(), "<h1>Page A</h1><p>Alpha.</p>") != null);
+        try testing.expectEqual(@as(usize, 1), std.mem.count(u8, run.out.written(), "<!-- crane html-dump:"));
+        try testing.expectEqualStrings(failures, run.err.written());
+    }
+}
+
+test "runDump: a page that goes for a document which never comes is dumped as it stands: the server had none (204), or its script stopped the load" {
+    const site = try Site.start(testing.allocator, &.{
+        .{ .path = "/nothing", .status = 204 },
+        .{ .path = "/slow", .hang = true },
+        .{ .path = "/asked", .count_of = "/slow" },
+        .{ .path = "/one", .body = "<!doctype html><h1>One</h1><script>onload = () => { location = '/nothing'; };</script>" },
+        // (It stops the load once the server has been asked.)
+        .{ .path = "/two", .body = "<!doctype html><h1>Two</h1><script>const before = new XMLHttpRequest();" ++
+            "onload = async () => { before.open('GET', '/asked', false); before.send(); location = '/slow'; while (await (await fetch('/asked')).text() === before.responseText) {} stop(); };</script>" },
+    });
+    defer site.stop();
+    const one = try site.url(testing.allocator, "/one");
+    defer testing.allocator.free(one);
+    const two = try site.url(testing.allocator, "/two");
+    defer testing.allocator.free(two);
+    for (both_ways) |processes| for ([_][]const u8{ "--html-dump=markdown", "--dump-dom" }) |format| {
+        // (The status is asked for in one of the two alone.)
+        var run = try runDump(processes, if (std.mem.eql(u8, format, "--dump-dom")) &.{ format, "--timeout=60000", one, two } else &.{ format, "--timeout=60000", "--fail-on-http-error", one, two });
+        defer run.deinit();
+        try testing.expectEqualStrings("", run.err.written());
+        try testing.expectEqual(@as(u8, 0), run.code);
+        for ([_][]const u8{ "One", "Two" }) |title| try testing.expect(std.mem.indexOf(u8, run.out.written(), title) != null);
+        try testing.expect(site.count("/nothing") != 0 and site.count("/slow") != 0);
+    };
 }
 
 const page_dcl =
@@ -242,8 +272,8 @@ test "runDump --wait-until=domcontentloaded dumps at DOMContentLoaded; at load, 
     defer site.stop();
     const page = try site.url(testing.allocator, "/dcl");
     defer testing.allocator.free(page);
-    {
-        var run = try runDump(&.{ "--html-dump=markdown", "--json", "--wait-until=domcontentloaded", "--html-markdown-images=none", page });
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--json", "--wait-until=domcontentloaded", "--html-markdown-images=none", page });
         defer run.deinit();
         try testing.expectEqual(@as(u8, 0), run.code);
         const lines = try jsonLines(run.out.written());
@@ -252,8 +282,8 @@ test "runDump --wait-until=domcontentloaded dumps at DOMContentLoaded; at load, 
         try testing.expectEqualStrings("# Waiting\n\ninteractive\n", field(lines[0].value, "markdown").string);
         try testing.expectEqualStrings("", run.err.written());
     }
-    {
-        var run = try runDump(&.{ "--html-dump=markdown", "--json", "--timeout=400", "--html-markdown-images=none", page });
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--json", "--timeout=400", "--html-markdown-images=none", page });
         defer run.deinit();
         // Giving up is not a failure: the page is dumped as it is.
         try testing.expectEqual(@as(u8, 0), run.code);
@@ -278,20 +308,20 @@ test "runDump --wait-selector waits past load until an element matches; one that
     defer site.stop();
     const page = try site.url(testing.allocator, "/late");
     defer testing.allocator.free(page);
-    {
-        var run = try runDump(&.{ "--html-dump=markdown", page });
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=markdown", page });
         defer run.deinit();
         try testing.expectEqualStrings("# Late\n", run.out.written());
     }
-    {
-        var run = try runDump(&.{ "--html-dump=markdown", "--wait-selector=main > #late", page });
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--wait-selector=main > #late", page });
         defer run.deinit();
         try testing.expectEqual(@as(u8, 0), run.code);
         try testing.expectEqualStrings("# Late\n\narrived\n", run.out.written());
         try testing.expectEqualStrings("", run.err.written());
     }
-    {
-        var run = try runDump(&.{ "--html-dump=markdown", "--wait-selector=#never", "--timeout=900", page });
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--wait-selector=#never", "--timeout=900", page });
         defer run.deinit();
         try testing.expectEqual(@as(u8, 0), run.code);
         try testing.expectEqualStrings("# Late\n\narrived\n", run.out.written());
@@ -299,8 +329,8 @@ test "runDump --wait-selector waits past load until an element matches; one that
         defer testing.allocator.free(want);
         try testing.expectEqualStrings(want, run.err.written());
     }
-    {
-        var run = try runDump(&.{ "--html-dump=markdown", "--wait-selector=main >", page });
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--wait-selector=main >", page });
         defer run.deinit();
         try testing.expectEqual(@as(u8, 1), run.code);
         try testing.expectEqualStrings("crane: --wait-selector=main >: not a valid CSS selector\n", run.err.written());
@@ -322,20 +352,22 @@ test "the page record carries the response's X-Robots-Tag, its values combined a
     const plain = try site.url(testing.allocator, "/plain");
     defer testing.allocator.free(plain);
 
-    var run = try runDump(&.{ "--html-dump=links", "--json", robots, plain });
-    defer run.deinit();
-    try testing.expectEqual(@as(u8, 0), run.code);
-    const lines = try jsonLines(run.out.written());
-    defer freeLines(lines);
-    const with = lines[0].value;
-    try testing.expectEqualStrings("noindex, nofollow, googlebot: noarchive", field(with, "x_robots_tag").string);
-    try testing.expectEqualStrings("noarchive", field(with, "robots").array.items[0].string);
-    // A response without the header: none.
-    try testing.expect(lines[1].value.object.get("x_robots_tag") == null);
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--html-dump=links", "--json", robots, plain });
+        defer run.deinit();
+        try testing.expectEqual(@as(u8, 0), run.code);
+        const lines = try jsonLines(run.out.written());
+        defer freeLines(lines);
+        const with = lines[0].value;
+        try testing.expectEqualStrings("noindex, nofollow, googlebot: noarchive", field(with, "x_robots_tag").string);
+        try testing.expectEqualStrings("noarchive", field(with, "robots").array.items[0].string);
+        // A response without the header: none.
+        try testing.expect(lines[1].value.object.get("x_robots_tag") == null);
 
-    // The links dump's own page record says the same.
-    var plain_run = try runDump(&.{ "--html-dump=links", robots });
-    defer plain_run.deinit();
-    const record = std.mem.sliceTo(plain_run.out.written(), '\n');
-    try testing.expect(std.mem.indexOf(u8, record, "\"x_robots_tag\":\"noindex, nofollow, googlebot: noarchive\"") != null);
+        // The links dump's own page record says the same.
+        var plain_run = try runDump(processes, &.{ "--html-dump=links", robots });
+        defer plain_run.deinit();
+        const record = std.mem.sliceTo(plain_run.out.written(), '\n');
+        try testing.expect(std.mem.indexOf(u8, record, "\"x_robots_tag\":\"noindex, nofollow, googlebot: noarchive\"") != null);
+    }
 }

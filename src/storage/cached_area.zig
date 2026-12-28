@@ -71,7 +71,7 @@
 //!
 //! One Browser's, on its window thread only (localStorage is a Window's):
 //! no lock of its own. LOCK ORDER of what it takes: the shared storage's
-//! maps `mutex`, then `hearers_mutex` (a checkpoint's tell) - never the
+//! maps `mutex`, then the hearers' (a checkpoint's tell) - never the
 //! other way (storage.UserAgentStorage).
 
 const std = @import("std");
@@ -83,6 +83,8 @@ const UserAgentStorage = standard.UserAgentStorage;
 const StorageKey = standard.StorageKey;
 const StorageProxyMap = standard.StorageProxyMap;
 const StorageBottle = standard.StorageBottle;
+const LocalStorageChannel = @import("away.zig").LocalStorageChannel;
+const RemoteOp = @import("away.zig").Op;
 
 /// Blink's total cache limit on a device that is not low-end
 /// (kStorageControllerTotalCacheLimitInBytes, 5 * 1024 * 1024; 1 MiB on a
@@ -128,6 +130,14 @@ const Op = struct {
         memory.free(self.key);
         memory.free(self.value);
         memory.free(self.url);
+    }
+
+    fn remote(self: *const Op) RemoteOp {
+        return .{
+            .name = if (self.kind == .clear) null else self.key,
+            .value = if (self.kind == .set) self.value else null,
+            .url = self.url,
+        };
     }
 };
 
@@ -176,6 +186,45 @@ const Record = struct {
     }
 };
 
+/// What a page's process has written to an area and not heard back of (away.zig): another
+/// page's change to the same name came before it, whatever order the two are heard in.
+const Unanswered = struct {
+    /// The bytes of the area's names and values, but for the record's (`growth`).
+    size: u64 = 0,
+    /// The number of the last write that had a clear in it.
+    cleared: u64 = 0,
+    /// For each name (OWNED) that of its last write.
+    names: std.StringArrayHashMapUnmanaged(u64) = .empty,
+
+    fn has(self: *const Unanswered, name: []const u8) bool {
+        return self.cleared != 0 or self.names.contains(name);
+    }
+
+    fn add(self: *Unanswered, memory: Allocator, name: []const u8, number: u64) void {
+        const place = self.names.getOrPut(memory, name) catch return;
+        if (!place.found_existing) place.key_ptr.* = memory.dupe(u8, name) catch return self.names.swapRemoveAt(place.index);
+        place.value_ptr.* = number;
+    }
+
+    /// Every write up to `number` has been applied.
+    fn settle(self: *Unanswered, memory: Allocator, number: u64) void {
+        if (self.cleared <= number) self.cleared = 0;
+        var i: usize = self.names.count();
+        while (i > 0) {
+            i -= 1;
+            if (self.names.values()[i] > number) continue;
+            const name = self.names.keys()[i];
+            self.names.swapRemoveAt(i);
+            memory.free(name);
+        }
+    }
+
+    fn deinit(self: *Unanswered, memory: Allocator) void {
+        for (self.names.keys()) |name| memory.free(name);
+        self.names.deinit(memory);
+    }
+};
+
 /// One storage key's cached area: a copy of the shared area's map in the
 /// Browser's memory, how many Storage objects use it, and the Browser's
 /// writes to it not yet in the shared area.
@@ -190,6 +239,8 @@ pub const CachedArea = struct {
     /// The bytes reserved for them in the shared bottle
     /// (StorageBottle.reserved).
     reserved: u64 = 0,
+    /// In a page's process: what the browser's has not said that it has applied.
+    unanswered: Unanswered = .{},
 
     /// The proxy a Storage object reads the copy through: the Browser's own
     /// map, `memory` its allocator - no shared area, no lock.
@@ -226,6 +277,7 @@ pub const CachedArea = struct {
 
     fn destroy(self: *CachedArea, memory: Allocator) void {
         self.record.deinit(memory);
+        self.unanswered.deinit(memory);
         self.clearEntries(memory);
         self.map.deinit();
         self.key.deinit();
@@ -308,6 +360,7 @@ pub const CachedAreas = struct {
             return null;
         }
         try self.areas.append(self.allocator, area);
+        if (shared.away != null) area.unanswered.size = area.bytes();
         area.refs = 1;
         return area;
     }
@@ -359,6 +412,44 @@ pub const CachedAreas = struct {
         _ = try standard.copyLocalArea(shared, key, &area.map, self.allocator);
     }
 
+    /// A hearer of `shared` was told of `change` (dom.storage_events): this Browser's copy of
+    /// the area, if it has one, is as that is now. In one process that is `refresh`; in a page's
+    /// process the change itself says how (away.zig).
+    pub fn hear(self: *CachedAreas, shared: *UserAgentStorage, change: *const UserAgentStorage.Change) !void {
+        if (shared.away == null) return self.refresh(shared, change.storage_key, change.key);
+        const area = self.find(change.storage_key) orelse return;
+        const theirs = &area.unanswered;
+        if (change.written != 0) return theirs.settle(self.allocator, change.written);
+        // What this task has written goes out first: it is later than the change too.
+        self.checkpoint(area);
+        if (change.reload) {
+            // (The writes that are out are in what comes: the browser's process has them first.)
+            area.clearEntries(self.allocator);
+            defer theirs.size = area.bytes();
+            _ = try standard.copyLocalArea(shared, change.storage_key, &area.map, self.allocator);
+            return;
+        }
+        const map = area.proxy(self.allocator);
+        const name = change.key orelse {
+            if (theirs.cleared != 0) return;
+            defer theirs.size = area.bytes();
+            if (theirs.names.count() == 0) return area.clearEntries(self.allocator);
+            var gone: std.ArrayListUnmanaged([]const u8) = .empty;
+            defer gone.deinit(self.allocator);
+            var names = area.map.keyIterator();
+            while (names.next()) |one| if (!theirs.names.contains(one.*)) try gone.append(self.allocator, one.*);
+            for (gone.items) |one| _ = map.delete(one);
+            return;
+        };
+        if (theirs.has(name)) return;
+        const old = if (area.map.get(name)) |value| itemBytes(name, value) else 0;
+        if (change.new_value) |value| {
+            try map.set(name, value);
+            theirs.size += itemBytes(name, value);
+        } else _ = map.delete(name);
+        theirs.size -= old;
+    }
+
     // ------------------------------------------------------------------
     // The record (#413-5b)
     // ------------------------------------------------------------------
@@ -367,6 +458,8 @@ pub const CachedAreas = struct {
     /// atomic load.
     fn othersHear(self: *const CachedAreas) bool {
         const shared = self.shared orelse return false;
+        // (The browser's process knows; its order is told to whoever does.)
+        if (shared.away != null) return true;
         return shared.othersHear(self.own);
     }
 
@@ -499,6 +592,9 @@ pub const CachedAreas = struct {
     fn reserve(self: *CachedAreas, area: *CachedArea, growth: i64, quota: u64, mode: Mode) WriteError!void {
         if (growth <= @as(i64, @intCast(area.reserved))) return;
         const shared = self.shared orelse return error.QuotaExceededError;
+        // The browser's process looks once more, for all pages, as it applies it: one that is
+        // dropped there comes back as a reload.
+        if (shared.away != null) return if (@as(i64, @intCast(area.unanswered.size)) + growth > quota) error.QuotaExceededError;
         const shortfall: u64 = @intCast(growth - @as(i64, @intCast(area.reserved)));
         shared.lockFor(self.memory);
         defer shared.unlock();
@@ -528,12 +624,13 @@ pub const CachedAreas = struct {
     /// Apply `area`'s record to the shared area under its lock, telling the
     /// other Browsers what changed while the lock is still held - so every
     /// Browser's FIFO sink has the changes in the shared area's apply order
-    /// (LOCK ORDER: the maps' `mutex`, then `hearers_mutex`, which `tell`
+    /// (LOCK ORDER: the maps' `mutex`, then the hearers' own, which `tell`
     /// takes) - and give the reservation back. Firefox: LSSnapshot::
     /// Checkpoint. An op the shared area refuses (`applyOrdered`) is
     /// dropped, and the copy reloads after the lock is let go.
     pub fn checkpoint(self: *CachedAreas, area: *CachedArea) void {
         if (!area.pending()) return;
+        if (self.shared) |shared| if (shared.away) |away| return self.send(area, away);
         var reload = false;
         if (self.shared) |shared| {
             {
@@ -554,6 +651,30 @@ pub const CachedAreas = struct {
         area.reserved = 0;
         area.growth = 0;
         area.record.reset(self.allocator);
+    }
+
+    /// `checkpoint` in a page's process: the browser's applies the record, in its order.
+    fn send(self: *CachedAreas, area: *CachedArea, away: *LocalStorageChannel) void {
+        defer area.record.reset(self.allocator);
+        const ops = area.record.ops.items;
+        if (ops.len == 0) return;
+        const said = self.allocator.alloc(RemoteOp, ops.len) catch {
+            // No memory to say it: the copy is what the area is again, once there is some.
+            std.log.scoped(.storage).warn("{d} writes to localStorage were lost for want of memory", .{ops.len});
+            area.unanswered.size = area.bytes();
+            area.growth = 0;
+            return;
+        };
+        defer self.allocator.free(said);
+        for (ops, said) |op, *to| to.* = op.remote();
+        const number = away.write(area.key, said);
+        const theirs = &area.unanswered;
+        for (ops) |op| switch (op.kind) {
+            .set, .remove => theirs.add(self.allocator, op.key, number),
+            .clear => theirs.cleared = number,
+        };
+        theirs.size = @intCast(@as(i64, @intCast(theirs.size)) + area.growth);
+        area.growth = 0;
     }
 
     /// The record applied to `bottle`, the lock held; false when an op was
@@ -618,57 +739,51 @@ pub const CachedAreas = struct {
         return applied;
     }
 
-    /// An ordered record: each op in turn, its old value the shared area's
-    /// now, told to the other Browsers as it is applied; an op that changes
-    /// nothing there is not told. A growing write over the quota is dropped
-    /// (Chrome's StorageAreaImpl::Put checks only an item that grows).
+    /// An ordered record: each op in turn (`applyOp`).
     fn applyOrdered(self: *CachedAreas, shared: *UserAgentStorage, map: StorageProxyMap, area: *CachedArea, usage: *u64) bool {
         var applied = true;
-        for (area.record.ops.items) |op| switch (op.kind) {
-            .set => {
-                const old = map.get(op.key);
-                if (old) |v| if (std.mem.eql(u8, v, op.value)) continue;
-                const old_bytes: u64 = if (old) |v| itemBytes(op.key, v) else 0;
-                const new_bytes = itemBytes(op.key, op.value);
-                if (new_bytes > old_bytes and usage.* + new_bytes - old_bytes > area.record.quota) {
-                    applied = false;
-                    continue;
-                }
-                // The old value outlives the write that frees it: the
-                // others' notices carry it.
-                const old_copy: ?[]u8 = if (old) |v| self.allocator.dupe(u8, v) catch {
-                    applied = false;
-                    continue;
-                } else null;
-                defer if (old_copy) |v| self.allocator.free(v);
-                map.set(op.key, op.value) catch {
-                    applied = false;
-                    continue;
-                };
-                usage.* = usage.* + new_bytes - old_bytes;
-                const change: UserAgentStorage.Change = .{ .key = op.key, .old_value = old_copy, .new_value = op.value, .url = op.url, .storage_key = area.key };
-                shared.tellOthers(self.own, &change);
-            },
-            .remove => {
-                const old = map.get(op.key) orelse continue;
-                // Told before the removal frees the old value; the lock
-                // keeps the order invisible.
-                const change: UserAgentStorage.Change = .{ .key = op.key, .old_value = old, .new_value = null, .url = op.url, .storage_key = area.key };
-                shared.tellOthers(self.own, &change);
-                usage.* -= itemBytes(op.key, old);
-                _ = map.delete(op.key);
-            },
-            .clear => {
-                if (map.count() == 0) continue;
-                map.clear();
-                usage.* = 0;
-                const change: UserAgentStorage.Change = .{ .key = null, .old_value = null, .new_value = null, .url = op.url, .storage_key = area.key };
-                shared.tellOthers(self.own, &change);
-            },
-        };
+        for (area.record.ops.items) |*op| {
+            if (!applyOp(shared, self.own, map, area.key, op.remote(), area.record.quota, usage, self.allocator)) applied = false;
+        }
         return applied;
     }
 };
+
+/// `op` applied to `map`, the area of `key` in `shared`, whose lock is held, and told to every
+/// hearer but `own`: its old value is the area's now, and one that changes nothing there is not
+/// told. A growing write over `quota` is dropped (Chrome's StorageAreaImpl::Put checks only
+/// an item that grows): false, as for one that there is no memory for. `usage` is the area's
+/// bytes; `memory` holds for the call.
+pub fn applyOp(shared: *UserAgentStorage, own: ?*const UserAgentStorage.Hearer, map: StorageProxyMap, key: StorageKey, op: RemoteOp, quota: u64, usage: *u64, memory: Allocator) bool {
+    const name = op.name orelse {
+        if (map.count() == 0) return true;
+        map.clear();
+        usage.* = 0;
+        shared.tellOthers(own, &.{ .key = null, .old_value = null, .new_value = null, .url = op.url, .storage_key = key });
+        return true;
+    };
+    const old = map.get(name);
+    const old_bytes: u64 = if (old) |v| itemBytes(name, v) else 0;
+    const value = op.value orelse {
+        // Told before the removal frees the old value; the lock keeps the
+        // order invisible.
+        shared.tellOthers(own, &.{ .key = name, .old_value = old orelse return true, .new_value = null, .url = op.url, .storage_key = key });
+        usage.* -= old_bytes;
+        _ = map.delete(name);
+        return true;
+    };
+    if (old) |v| if (std.mem.eql(u8, v, value)) return true;
+    const new_bytes = itemBytes(name, value);
+    if (new_bytes > old_bytes and usage.* + new_bytes - old_bytes > quota) return false;
+    // The old value outlives the write that frees it: the others' notices
+    // carry it.
+    const old_copy: ?[]u8 = if (old) |v| memory.dupe(u8, v) catch return false else null;
+    defer if (old_copy) |v| memory.free(v);
+    map.set(name, value) catch return false;
+    usage.* = usage.* + new_bytes - old_bytes;
+    shared.tellOthers(own, &.{ .key = name, .old_value = old_copy, .new_value = value, .url = op.url, .storage_key = key });
+    return true;
+}
 
 const key_a = StorageKey.initBorrowed("https://a.test", "https://a.test", false);
 const key_b = StorageKey.initBorrowed("https://b.test", "https://b.test", false);

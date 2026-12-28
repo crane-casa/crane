@@ -1,0 +1,75 @@
+//! The program that tests/platform/page_process_test.zig starts as a page's
+//! process (platform protocol 6.13): it takes the channel as a page's process does, and
+//! does with it what its first argument says.
+
+const std = @import("std");
+const platform = @import("platform");
+const c = std.c;
+
+extern "c" fn pause() c_int;
+
+fn say(channel: platform.PageChannel, bytes: []const u8) !void {
+    if (try platform.pageChannelWrite(channel, .from(bytes), .empty, true) != bytes.len) return error.CutShort;
+}
+
+pub fn main(init: std.process.Init) !u8 {
+    const channel = try platform.inheritedPageChannel();
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    const what: []const u8 = if (args.len > 1) args[1] else "";
+    if (std.mem.eql(u8, what, "echo")) {
+        // What comes goes back, until the other end closes.
+        var buffer: [64 * 1024]u8 = undefined;
+        while (true) {
+            const got = platform.pageChannelRead(channel, &buffer) catch return 8;
+            if (got == 0) return 7;
+            say(channel, buffer[0..got]) catch return 8;
+        }
+    }
+    if (std.mem.eql(u8, what, "abort")) c.abort();
+    if (std.mem.eql(u8, what, "open")) {
+        // Which descriptors are open, a byte for each.
+        var open: [64]u8 = undefined;
+        for (&open, 0..) |*byte, fd| byte.* = if (c.fcntl(@intCast(fd), c.F.GETFD, @as(c_int, 0)) >= 0) '1' else '0';
+        try say(channel, &open);
+        return 0;
+    }
+    if (std.mem.eql(u8, what, "score")) {
+        // What it says to Linux's memory killer.
+        const fd = c.open("/proc/self/oom_score_adj", .{ .ACCMODE = .RDONLY });
+        var buffer: [16]u8 = undefined;
+        const got = c.read(fd, &buffer, buffer.len);
+        if (got > 0) try say(channel, buffer[0..@intCast(got)]);
+        return 0;
+    }
+    if (std.mem.eql(u8, what, "name")) {
+        // Linux: what a list of processes has of it.
+        const fd = c.open("/proc/self/comm", .{ .ACCMODE = .RDONLY });
+        var buffer: [16]u8 = undefined;
+        const got = c.read(fd, &buffer, buffer.len);
+        if (got > 0) try say(channel, buffer[0..@intCast(got)]);
+        try say(channel, args[0]);
+        return 0;
+    }
+    if (std.mem.eql(u8, what, "again")) {
+        // Told to, it starts one of its own program, and says what that one answers.
+        try say(channel, "up");
+        var buffer: [4]u8 = undefined;
+        if (try platform.pageChannelRead(channel, &buffer) == 0) return 8;
+        const own = platform.startPageProcess(&.{ .arguments = .from(&.{platform.Str.from("echo")}) }) catch |err| {
+            try say(channel, @errorName(err));
+            return 9;
+        };
+        try say(own.channel, "same");
+        const got = try platform.pageChannelRead(own.channel, &buffer);
+        platform.pageChannelClose(own.channel);
+        _ = platform.waitPageProcess(own.id);
+        try say(channel, if (got == 0) "another" else buffer[0..got]);
+        return 0;
+    }
+    if (std.mem.eql(u8, what, "sleep")) {
+        try say(channel, "up");
+        // It reads nothing and ends by nothing of its own.
+        while (true) _ = pause();
+    }
+    return 3;
+}

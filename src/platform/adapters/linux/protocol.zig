@@ -111,8 +111,8 @@ const Extra = struct {
     }
 
     /// kit/browser_state calls this once the state is at its final address.
-    pub fn start(self: *Extra, events: platform.EventSink) void {
-        self.memory_pressure.start(events);
+    pub fn start(self: *Extra, options: *const platform.BrowserOptions, events: platform.EventSink) void {
+        if (options.watches_memory) self.memory_pressure.start(events);
     }
 
     pub fn deinit(self: *Extra) void {
@@ -208,6 +208,8 @@ pub const protocol = struct {
         // The remote debugging transport (6.12): kit/posix's loopback
         // listener and inherited pipes.
         if (devtools_transport_built_in) c.devtools_transport = .native;
+        // A process for each page (6.13): kit/posix.
+        c.page_processes = .native;
         // kit/memory_clipboard per Browser (D2, the user 2026-11-09), as
         // headless Chrome's. Deviation: nothing leaves the Browser and nothing
         // another application copies arrives.
@@ -341,6 +343,7 @@ pub const protocol = struct {
     pub const pollWebSocketHandshake = curl.pollWebSocketHandshake;
     pub const webSocketHandshakeText = curl.webSocketHandshakeText;
     pub const receiveWebSocketFrame = curl.receiveWebSocketFrame;
+    pub const webSocketWaits = curl.webSocketWaits;
     pub const sendWebSocketFrame = curl.sendWebSocketFrame;
     pub const closeWebSocket = curl.closeWebSocket;
     pub const releaseWebSocket = curl.releaseWebSocket;
@@ -545,4 +548,13 @@ pub const protocol = struct {
     pub const devtoolsTlsRead = devtools_transport.devtoolsTlsRead;
     pub const devtoolsTlsWrite = devtools_transport.devtoolsTlsWrite;
     pub const devtoolsTlsClose = devtools_transport.devtoolsTlsClose;
+    pub const startPageProcess = posix.startPageProcess;
+    pub const inheritedPageChannel = posix.inheritedPageChannel;
+    pub const waitPageProcess = posix.waitPageProcess;
+    pub const killPageProcess = posix.killPageProcess;
+    pub const newPageChannelPair = posix.newPageChannelPair;
+    pub const pageChannelRead = posix.pageChannelRead;
+    pub const pageChannelWrite = posix.pageChannelWrite;
+    pub const pageChannelShutdown = posix.pageChannelShutdown;
+    pub const pageChannelClose = posix.pageChannelClose;
 };

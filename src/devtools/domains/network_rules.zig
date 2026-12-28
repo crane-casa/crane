@@ -85,7 +85,8 @@ pub const BlockedUrls = struct {
     patterns: []Pattern = &.{},
     texts: [][]const u8 = &.{},
 
-    pub const Pattern = struct { matcher: fetch_request.UrlMatcher, block: bool };
+    /// `text` is what the client gave, which `matcher` was made of.
+    pub const Pattern = struct { text: []const u8, matcher: fetch_request.UrlMatcher, block: bool };
 
     /// The list a command asks for, or its first pattern that is no
     /// URLPattern (Chrome's InvalidParams, `badPattern`).
@@ -94,20 +95,20 @@ pub const BlockedUrls = struct {
     pub fn read(allocator: Allocator, params: N.setBlockedURLs.Params) Allocator.Error!Read {
         var patterns: std.ArrayList(Pattern) = .empty;
         defer patterns.deinit(allocator);
-        errdefer for (patterns.items) |p| p.matcher.destroy(allocator);
+        errdefer for (patterns.items) |p| freePattern(allocator, p);
         for (params.urlPatterns orelse &.{}) |given| {
             const matcher = PatternMatcher.create(allocator, given.urlPattern) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.ParseFailed => {
-                    for (patterns.items) |p| p.matcher.destroy(allocator);
+                    for (patterns.items) |p| freePattern(allocator, p);
                     patterns.clearRetainingCapacity();
                     return .{ .bad_pattern = given.urlPattern };
                 },
             };
-            patterns.append(allocator, .{ .matcher = matcher, .block = given.block }) catch |err| {
-                matcher.destroy(allocator);
-                return err;
-            };
+            errdefer matcher.destroy(allocator);
+            const text = try allocator.dupe(u8, given.urlPattern);
+            errdefer allocator.free(text);
+            try patterns.append(allocator, .{ .text = text, .matcher = matcher, .block = given.block });
         }
         var texts: std.ArrayList([]const u8) = .empty;
         defer texts.deinit(allocator);
@@ -137,8 +138,20 @@ pub const BlockedUrls = struct {
         return false;
     }
 
+    /// The command that makes this list: BORROWED from it, its own list in `arena`.
+    pub fn asGiven(self: *const BlockedUrls, arena: Allocator) Allocator.Error!N.setBlockedURLs.Params {
+        const patterns = try arena.alloc(N.BlockPattern, self.patterns.len);
+        for (self.patterns, patterns) |p, *out| out.* = .{ .urlPattern = p.text, .block = p.block };
+        return .{ .urlPatterns = patterns, .urls = self.texts };
+    }
+
+    fn freePattern(allocator: Allocator, pattern: Pattern) void {
+        pattern.matcher.destroy(allocator);
+        allocator.free(pattern.text);
+    }
+
     pub fn deinit(self: *BlockedUrls, allocator: Allocator) void {
-        for (self.patterns) |p| p.matcher.destroy(allocator);
+        for (self.patterns) |p| freePattern(allocator, p);
         allocator.free(self.patterns);
         for (self.texts) |t| allocator.free(t);
         allocator.free(self.texts);

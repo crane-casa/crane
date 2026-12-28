@@ -11,6 +11,7 @@
 //! Spec: https://httpwg.org/http-extensions/draft-ietf-httpbis-layered-cookies.html
 
 const std = @import("std");
+const invariant = @import("invariant");
 const Cookie = @import("cookie.zig").Cookie;
 const jar_mod = @import("jar.zig");
 const CookieJar = jar_mod.CookieJar;
@@ -311,6 +312,8 @@ pub const StoreResult = enum {
     /// The cookie is in the store - replacing one of the same identity, if
     /// there was one - or, if it had already expired, removed that one.
     stored,
+    /// In a page's process (CookieJar.away): the browser's decides, and nobody waits for what.
+    said,
 };
 
 /// Layered cookies "Store a Cookie": `parsed`'s cookie into `jar`, as
@@ -450,6 +453,10 @@ fn startsWithLower(bytes: []const u8, prefix: []const u8) bool {
 /// path is `request_path`. Then "Garbage Collect Cookies" for its host
 /// (the jar does, as it stores).
 pub fn parseAndStoreCookie(allocator: std.mem.Allocator, jar: *CookieJar, input: []const u8, request_path: []const u8, options: StoreOptions) !StoreResult {
+    if (jar.away) |away| {
+        try away.storeLine(input, request_path, options);
+        return .said;
+    }
     // 1-2. Parse it; failure stores nothing.
     var parsed = (try parseCookie(allocator, input, request_path)) orelse return .ignored;
     defer parsed.deinit();
@@ -480,6 +487,8 @@ pub fn serializeCookies(allocator: std.mem.Allocator, cookies: []const Cookie) !
 /// and SameSite still belong to retrieval; a false result proves no stored
 /// cookie's host could match, so a site/PSL comparison cannot affect output.
 pub fn hasCookiesForHost(jar: *CookieJar, host: []const u8) bool {
+    // The answer with the cookies costs no more than this one.
+    if (jar.away != null) return true;
     jar.lock();
     defer jar.unlock();
     for (jar.cookies.items) |cookie| {
@@ -494,6 +503,7 @@ pub fn hasCookiesForHost(jar: *CookieJar, host: []const u8) bool {
 /// Whether one of the cookies for `host` is partitioned: whether the partition
 /// of a request, a comparison of sites, makes a difference to what is sent.
 pub fn hasPartitionedCookiesForHost(jar: *CookieJar, host: []const u8) bool {
+    if (jar.away != null) return true;
     jar.lock();
     defer jar.unlock();
     for (jar.cookies.items) |cookie| {
@@ -512,6 +522,7 @@ pub fn generateCookieHeader(
     jar: *CookieJar,
     options: RetrieveOptions,
 ) ![]u8 {
+    if (jar.away) |away| return away.header(allocator, options);
     // The cookies come back as copies: owned once the jar is released.
     var cookies = blk: {
         jar.lock();
@@ -550,6 +561,8 @@ pub fn webdriverAssociatedCookies(jar: *CookieJar, url: []const u8, name: ?[]con
 /// Of the domains that match, a public suffix below `registered` is somebody else's site: amazonaws.com does not clear the cookies of what is on
 /// compute.amazonaws.com (Chromium's CookieDeletionInfo compares each cookie's own registered domain).
 pub fn clearSiteCookies(allocator: std.mem.Allocator, jar: *CookieJar, url: []const u8, partition: ?PartitionKey) std.mem.Allocator.Error!usize {
+    // A response's header is read where the cookies are.
+    invariant.assert(jar.away == null, @src());
     const parts = RequestUrl.of(url) orelse return 0;
     const domain = try domain_matching.siteDomain(allocator, parts.host);
     defer allocator.free(domain);
