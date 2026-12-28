@@ -21,7 +21,7 @@ pub const Request = struct {
     width: f64 = 8.5,
     height: f64 = 11,
     /// What is left free on it, in inches, from the top one round: a centimetre.
-    margins: [4]f64 = @splat(1 / 2.54),
+    margins: [4]f64 = @splat(1.0 / 2.54),
     /// How large a px of the page is on it, to a 96th of an inch.
     scale: f64 = 1,
     /// Whether backgrounds are printed that the page does not insist on.

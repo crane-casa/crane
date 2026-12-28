@@ -2865,7 +2865,7 @@ fn relatedList(tree: *Tree, dom: *Instance, comptime name: []const u8, allow_ign
 /// character boundary.
 fn objectUrl(tree: *Tree, dom: *Instance, role: Role) !?[]const u8 {
     const url = if (role == .Link)
-        try linkUrl(tree, dom)
+        try linkUrl(tree.arena, dom)
     else if (role == .Image and dom.stateAs(interfaces.HTMLImageElement.State) != null)
         try imageUrl(tree, dom)
     else if (isImageButton(dom))
