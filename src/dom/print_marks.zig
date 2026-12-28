@@ -7,7 +7,6 @@ const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const accessibility = @import("accessibility.zig");
 const accessibility_tree = @import("accessibility_tree.zig");
-const document_scripts = @import("document_scripts.zig");
 const element_data = @import("element_data.zig");
 const fragment_scroll = @import("fragment_scroll.zig");
 
@@ -50,7 +49,10 @@ pub const Marks = struct {
         if (depth != 0) return null;
         const hash = std.mem.indexOfScalar(u8, url, '#') orelse return null;
         const own = self.address orelse own: {
-            const all = document_scripts.urlOf((interfaces.Node.get_ownerDocument(element) catch null) orelse return null);
+            const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return null;
+            var url_of = interfaces.Document.get_URL(document) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else null;
+            defer url_of.deinit(element.ctx.allocator);
+            const all = url_of.asSlice();
             self.address = try self.keep.dupe(u8, all[0 .. std.mem.indexOfScalar(u8, all, '#') orelse all.len]);
             break :own self.address.?;
         };

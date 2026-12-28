@@ -144,9 +144,7 @@ pub const Player = struct {
                 },
                 .fill_ring => |ring| {
                     self.path.clear();
-                    const is = try shapes.shape(&self.path, self.doc.grid(), before.matrix, &ring.outer, .snapped);
-                    _ = try shapes.shape(&self.path, self.doc.grid(), before.matrix, &ring.inner, .snapped);
-                    try self.fillPath(is, .evenodd, &ring.paint);
+                    try self.fillPath(try shapes.ring(&self.path, self.doc.grid(), before.matrix, &ring.outer, &ring.inner), .evenodd, &ring.paint);
                 },
                 .fill_path => |fill| try self.fillPath(try self.pathOf(fill.path), ruleOf(fill.rule), &fill.paint),
                 .stroke_path => |stroke| try self.strokePath(stroke),

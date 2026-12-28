@@ -193,6 +193,28 @@ pub fn shape(out: *Text, grid: Grid, m: Matrix, of: *const dl.RoundRect, edges: 
     return is;
 }
 
+/// What is between two of them, to be filled by the even-odd rule: borders of one colour. Where the box has none on one of its sides, two lines would run there one on the other, for which some readers
+/// show a hair: the others are a rectangle each then.
+pub fn ring(out: *Text, grid: Grid, m: Matrix, outer: *const dl.RoundRect, inner: *const dl.RoundRect) Allocator.Error!Box {
+    if (m.keepsRectangles() and !outer.isRound() and !inner.isRound()) {
+        const all = grid.box(m, outer.rect);
+        const hole = grid.box(m, inner.rect);
+        if (!hole.isEmpty() and all.has(hole) and (hole.left == all.left or hole.top == all.top or hole.right == all.right or hole.bottom == all.bottom)) {
+            const sides = [4]Box{
+                .{ .left = all.left, .top = all.top, .right = all.right, .bottom = hole.top },
+                .{ .left = hole.right, .top = hole.top, .right = all.right, .bottom = hole.bottom },
+                .{ .left = all.left, .top = hole.bottom, .right = all.right, .bottom = all.bottom },
+                .{ .left = all.left, .top = hole.top, .right = hole.left, .bottom = hole.bottom },
+            };
+            for (&sides) |*side| if (!side.isEmpty()) try side.write(out);
+            return all;
+        }
+    }
+    const is = try shape(out, grid, m, outer, .snapped);
+    _ = try shape(out, grid, m, inner, .snapped);
+    return is;
+}
+
 /// How far from its ends the points are that a quarter of a circle bends to, as a cubic curve.
 const bend = 0.5522847498;
 
@@ -287,6 +309,20 @@ test "boxes are on whole pixels, and those that touch still do" {
     out.clear();
     _ = try shape(&out, .{ .per = 4 }, .identity, &.{ .rect = .of(110.375, 20, 10.125, 10) }, .snapped);
     try testing.expectEqualStrings("110.5 20 10 10 re\n", out.bytes.items);
+}
+
+test "borders are a ring, and a rectangle each where the box has none on one side" {
+    var out: Text = .init(testing.allocator);
+    defer out.deinit();
+    const grid: Grid = .{ .per = 1 };
+    _ = try ring(&out, grid, .identity, &.{ .rect = .of(10, 20, 100, 50) }, &.{ .rect = .of(11, 21, 98, 48) });
+    try testing.expectEqualStrings("10 20 100 50 re\n11 21 98 48 re\n", out.bytes.items);
+    out.clear();
+    _ = try ring(&out, grid, .identity, &.{ .rect = .of(10, 20, 100, 50) }, &.{ .rect = .of(15, 20, 95, 50) });
+    try testing.expectEqualStrings("10 20 5 50 re\n", out.bytes.items);
+    out.clear();
+    _ = try ring(&out, grid, .identity, &.{ .rect = .of(10, 20, 100, 50) }, &.{ .rect = .of(15, 22, 95, 47) });
+    try testing.expectEqualStrings("10 20 100 2 re\n10 69 100 1 re\n10 22 5 47 re\n", out.bytes.items);
 }
 
 test "a matrix and its inverse" {
