@@ -1689,6 +1689,10 @@ pub const Tree = struct {
         // own box goes or its next static position replaces it.
         self.fragment_garbage += box.fragment_count;
         if (self.root == index) self.root = none;
+        // (It is measured before each read of its scroll sizes, and so is nobody's answer. But no place of a box that is gone is kept: `strayPlace`.)
+        if (self.control) |control| if (control.index == index) {
+            self.control = null;
+        };
         box.* = .{ .node = .none, .node_kind = .none, .kind = .text, .style = undefined, .flags = .{ .free = true } };
         // `add` made room for every slot.
         self.free.appendAssumeCapacity(index);
