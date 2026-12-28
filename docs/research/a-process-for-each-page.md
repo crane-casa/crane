@@ -51,11 +51,18 @@ In the middle of a script:
 
 **Its crash report** it writes itself, as today, and the report says that it was a page's. Under a sandbox it will leave it in shared memory and the browser will send it, as Firefox does; Chrome has a process for that, Safari leaves it to the system.
 
-**It is not trusted.** Every number, tag and length is checked as it is read, and what is none ends the process. What only the browser may know does not cross: cookies that script may not see, passwords, other sites' data. A sandbox comes later; nothing here gives a page's process a file, a socket or a name that a sandbox would take away.
+**It is not trusted**, though it takes more than this to hold back a page that has taken over its process ("On by default"). Every number, tag and length is checked as it is read, and what is none ends the process. What only the browser may know does not cross: cookies that script may not see, passwords, other sites' data. A sandbox comes later; nothing here gives a page's process a file, a socket or a name that a sandbox would take away.
 
 ## On by default: January 11
 
-In `crane` on Linux and macOS, once the service workers of two pages are one's (piece 8), WebDriver's windows have processes (9) and 100 pages cost less than they do anywhere else (12). Until then Chrome's switch `--process-per-tab` turns it on; afterwards Chrome's `--single-process` turns it off. Programs that build Crane in, and iOS, keep the one process: `page_processes` is a capability of the platform, and a host that names a program gets processes too.
+In `crane` on Linux and macOS, once
+
+- the service workers of two pages are one's (piece 8), and WebDriver's windows have processes (9);
+- 100 pages cost less than they do anywhere else (12);
+- the browser reads each message of a page's process to a client whole, and lets on only what is one message of that page's own session. A changed byte in one ended the client's connection, and with it every other page's, in the first run of a page's process that lies (December 27);
+- that page, which changes, cuts, repeats, drops and misdirects what a real page's process says, by chance, has run for an hour without a finding.
+
+Until the last two hold, a page that takes over its process can reach the other pages through what it says, and the switch's help says so. Until all four do, Chrome's switch `--process-per-tab` turns it on; afterwards Chrome's `--single-process` turns it off. Programs that build Crane in, and iOS, keep the one process: `page_processes` is a capability of the platform, and a host that names a program gets processes too.
 
 ## What it costs
 
