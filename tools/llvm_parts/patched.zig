@@ -1,0 +1,140 @@
+//! A whole program from a compiler that stays, for a target whose machine code Zig makes itself
+//! (GitHub #1453).
+//!
+//! There the compiler does more than its analysis once and then for each change: it puts the
+//! functions that changed into the program that it linked before (`-fincremental`, and the linker
+//! that can do that, src/link/Elf2.zig in Zig 0.17.1). One line in a program of 190,000 functions is
+//! 4 to 8 billion instructions so, from the file that was saved to the program that runs, where
+//! 1,049 are needed from nothing.
+//!
+//! The build gets a second name of that program, no copy: with its debug information it has some
+//! hundred megabytes. The next change is made in the same file, so what the build knows of it from an
+//! earlier time is not true any more: it asks each time, and knows the program by a sum of the files
+//! that it was made of, with their sizes and times (`Asked.sum`).
+//!
+//! Two things of the build have another place each time that their bytes are others, and a compiler
+//! that stays knows only one place. The engine's startup data is such a file, which a program finds
+//! by a text with its path. `Asked.data` names the text, and the program gets one with the path of a
+//! copy that stays where it is.
+//!
+//! What such a program is not: one that a debugger or a trace can say the lines of. It has the names
+//! of its functions, and the lines of a change are not in it (Zig 0.17.1).
+
+const std = @import("std");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+const main = @import("main.zig");
+const stay = @import("stay.zig");
+
+pub const Asked = struct {
+    /// The compiler, its command, and its arguments with the program's modules and all that is linked.
+    given: []const []const u8,
+    /// Where the compilers that stay are found.
+    directory: []const u8,
+    /// `<name of a text>=<file>`: the program reads the file at the path that the text says.
+    data: []const []const u8,
+    out: []const u8,
+    sum: []const u8,
+};
+
+const asks = [_][]const u8{ "-fno-llvm", "-fno-lld", "-fnew-linker", "-fincremental", "--listen=-" };
+
+/// Makes the program, and gives the files that it was made of.
+pub fn make(arena: Allocator, io: Io, asked: Asked) ![]const []const u8 {
+    const given = asked.given;
+    const here = try std.process.currentPathAlloc(io, arena);
+    const place: stay.Place = try .of(arena, asked.directory, try main.nameOf(arena, io, here, try std.mem.concat(arena, []const u8, &.{ given, try namesOfData(arena, asked.data) })));
+    try Io.Dir.cwd().createDirPath(io, asked.directory);
+    var more: std.ArrayList([]const u8) = .empty;
+    for (asked.data, 0..) |one, number| {
+        const name, const file = std.mem.cutScalar(u8, one, '=') orelse main.fail("{s} is no name and file", .{one});
+        try more.append(arena, try dataAt(arena, io, given, try std.fmt.allocPrint(arena, "{s}-{d}", .{ place.socket[0 .. place.socket.len - ".socket".len], number }), name, file));
+    }
+    const text = try main.argumentsFor(arena, given, &asks, more.items);
+    const said = try fromOneThatStays(arena, io, place, given, text) orelse try main.once(arena, io, given, try std.mem.concat(arena, u8, &.{ place.arguments, ".once" }), text);
+    const cache = main.directoryOf(given, "--cache-dir") orelse main.fail("the compiler was given no --cache-dir", .{});
+    const made = try std.fs.path.join(arena, &.{ cache, "o", said.made orelse main.fail("the compiler did not say where its program is", .{}), main.directoryOf(given, "--name") orelse main.fail("the program has no --name", .{}) });
+    Io.Dir.cwd().deleteFile(io, asked.out) catch |err| if (err != error.FileNotFound) return err;
+    try Io.Dir.cwd().hardLink(made, .cwd(), asked.out, io, .{});
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = asked.sum, .data = &try sumOfFiles(arena, io, said.inputs) });
+    return said.inputs;
+}
+
+fn namesOfData(arena: Allocator, data: []const []const u8) ![]const []const u8 {
+    const names = try arena.alloc([]const u8, data.len);
+    for (names, data) |*name, one| name.* = one[0 .. std.mem.indexOfScalar(u8, one, '=') orelse one.len];
+    return names;
+}
+
+/// Null when none stays and none can be had, or when it ended on the way.
+fn fromOneThatStays(arena: Allocator, io: Io, place: stay.Place, given: []const []const u8, text: []const u8) !?main.Said {
+    const stream = try stay.ask(io, place, try std.process.executablePathAlloc(io, arena), given, text) orelse return null;
+    // Until then nobody else has the program changed.
+    defer stream.close(io);
+    var buffer: [1 << 16]u8 = undefined;
+    var reader = stream.reader(io, &buffer);
+    const said = main.hear(arena, io, &reader.interface, given) catch |err| if (err == error.ReadFailed) return null else return err;
+    if (said.wrong) std.process.exit(1);
+    if (said.all and said.inputs.len > 0 and said.made != null) return said;
+    std.debug.print("llvm_parts: the compiler that stayed has ended; the program is made from nothing\n", .{});
+    return null;
+}
+
+/// Puts what is in `file` at a place that stays, and gives the object in which the text `name`
+/// is the path of that place.
+fn dataAt(arena: Allocator, io: Io, given: []const []const u8, base: []const u8, name: []const u8, file: []const u8) ![]const u8 {
+    const path = try std.mem.concat(arena, u8, &.{ base, ".data" });
+    const object = try std.mem.concat(arena, u8, &.{ base, ".o" });
+    const beside = try std.mem.concat(arena, u8, &.{ path, ".new" });
+    try Io.Dir.cwd().copyFile(file, .cwd(), beside, io, .{});
+    try Io.Dir.rename(.cwd(), beside, .cwd(), path, io);
+    if (Io.Dir.cwd().access(io, object, .{})) |_| return object else |err| if (err != error.FileNotFound) return err;
+    const source = try std.mem.concat(arena, u8, &.{ base, ".zig" });
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = source, .data = try sourceOf(arena, name, try Io.Dir.cwd().realPathFileAlloc(io, path, arena)) });
+    var command: std.ArrayList([]const u8) = .empty;
+    try command.appendSlice(arena, &.{ given[0], "build-obj", "-fstrip", "-Osmall", source, try std.fmt.allocPrint(arena, "-femit-bin={s}", .{object}) });
+    for ([_][]const u8{ "--cache-dir", "--global-cache-dir", "--zig-lib-dir" }) |flag| if (main.directoryOf(given, flag)) |directory| try command.appendSlice(arena, &.{ flag, directory });
+    var child = try std.process.spawn(io, .{ .argv = command.items });
+    const term = try child.wait(io);
+    if (term != .exited or term.exited != 0) main.fail("the compiler made nothing of {s}: {f}", .{ source, term });
+    return object;
+}
+
+fn sourceOf(arena: Allocator, name: []const u8, path: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(arena, "export const {f}: [*:0]const u8 = \"{f}\";\n", .{ std.zig.fmtId(name), std.zig.fmtString(path) });
+}
+
+/// Of the files' names, sizes and times: another one whenever the program may be another one.
+fn sumOfFiles(arena: Allocator, io: Io, files: []const []const u8) ![32]u8 {
+    var text: std.Io.Writer.Allocating = .init(arena);
+    for (files) |path| {
+        const stat = Io.Dir.cwd().statFile(io, path, .{}) catch |err| {
+            try text.writer.print("{s} {t}\n", .{ path, err });
+            continue;
+        };
+        try text.writer.print("{s} {d} {d}\n", .{ path, stat.size, stat.mtime.nanoseconds });
+    }
+    return main.sumOf(text.written());
+}
+
+const testing = std.testing;
+
+test "a text with a path is a constant of its name" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqualStrings("export const where_it_is: [*:0]const u8 = \"/a \\\"b\\\"/c.data\";\n", try sourceOf(arena.allocator(), "where_it_is", "/a \"b\"/c.data"));
+}
+
+test "a program is known by its files: another size or time of one is another program" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = "x" });
+    const files = [_][]const u8{ try std.fs.path.join(arena.allocator(), &.{ try tmp.dir.realPathFileAlloc(io, ".", arena.allocator()), "a.zig" }), "/no/such/file" };
+    const first = try sumOfFiles(arena.allocator(), io, &files);
+    try testing.expectEqualStrings(&first, &try sumOfFiles(arena.allocator(), io, &files));
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = "xy" });
+    try testing.expect(!std.mem.eql(u8, &first, &try sumOfFiles(arena.allocator(), io, &files)));
+}

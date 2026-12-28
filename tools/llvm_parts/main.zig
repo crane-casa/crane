@@ -27,6 +27,11 @@
 //!
 //! Exit status: 1 when the program does not compile, with the compiler's own words.
 //!
+//!   llvm_parts --stay=<directory> --program=<file> --sum=<file> --inputs=<file> [--data=<name>=<file>]... [--shared=...] [--own=...] -- <zig> <build-exe|test> <argument>...
+//!
+//! The same for a target whose machine code the compiler makes itself: the one that stays links the
+//! program too, and puts a change into the program that it made before (patched.zig).
+//!
 //!   llvm_parts object --kept=<directory> --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> build-obj <argument>...
 //!
 //! One part through LLVM. The object is kept in the directory under a name that is made
@@ -60,10 +65,11 @@ const linked = @import("linked.zig");
 const reports = @import("reports.zig");
 const program = @import("program.zig");
 const stay = @import("stay.zig");
+const patched = @import("patched.zig");
 const Server = std.zig.Server;
 const Client = std.zig.Client;
 
-fn fail(comptime text: []const u8, args: anytype) noreturn {
+pub fn fail(comptime text: []const u8, args: anytype) noreturn {
     std.debug.print("llvm_parts: " ++ text ++ "\n", args);
     std.process.exit(1);
 }
@@ -88,6 +94,7 @@ pub fn main(init: std.process.Init) !void {
     var stay_in: ?[]const u8 = null;
     var stay_at: ?[]const u8 = null;
     var programs: std.ArrayList([]const u8) = .empty;
+    var data: std.ArrayList([]const u8) = .empty;
     var least: usize = default_least;
     var kept: ?[]const u8 = null;
     var object_path: ?[]const u8 = null;
@@ -122,6 +129,8 @@ pub fn main(init: std.process.Init) !void {
             directory = a["--in=".len..];
         } else if (std.mem.startsWith(u8, a, "--inputs=")) {
             inputs_path = a["--inputs=".len..];
+        } else if (std.mem.startsWith(u8, a, "--data=")) {
+            try data.append(arena, a["--data=".len..]);
         } else if (!try shared.take(arena, a, "--shared") and !try own.take(arena, a, "--own")) fail("what is {s}?", .{a});
     }
     if (stay_at) |socket| {
@@ -134,6 +143,12 @@ pub fn main(init: std.process.Init) !void {
         if (try @import("stays_check.zig").run(arena, io, try std.process.executablePathAlloc(io, arena), directory.?, argv.items)) |fault| fail("{s}", .{fault});
         return;
     }
+    if (programs.items.len == 1 and parts.items.len == 0) {
+        if (stay_in == null or inputs_path == null or sums.items.len != 1 or argv.items.len < 2) fail("usage: llvm_parts --stay=<directory> --program=<file> --sum=<file> --inputs=<file> -- <zig> <build-exe|test> <argument>...", .{});
+        try addModules(arena, io, &argv, &shared, &own);
+        const inputs = try patched.make(arena, io, .{ .given = argv.items, .directory = stay_in.?, .data = data.items, .out = programs.items[0], .sum = sums.items[0] });
+        return Io.Dir.cwd().writeFile(io, .{ .sub_path = inputs_path.?, .data = try rule(arena, inputs) });
+    }
     if (parts.items.len == 0 or sums.items.len != parts.items.len or argv.items.len < 2) fail("usage: llvm_parts --inputs=<file> (--part=<file> --sum=<file>)... -- <zig> <build-exe|test> <argument>...", .{});
 
     if (object) {
@@ -141,12 +156,7 @@ pub fn main(init: std.process.Init) !void {
         const sum = try Io.Dir.cwd().readFileAlloc(io, sums.items[0], arena, .limited(1024));
         return compilePart(arena, io, sum, try std.fs.path.join(arena, &.{ directory.?, parts.items[0] }), object_path.?, kept.?, argv.items);
     }
-    if (own.path != null) {
-        const below = try shared.modules(arena, io, argv.items, &.{});
-        const modules = try own.modules(arena, io, argv.items, below);
-        if (modules.len == 0) fail("{s} has no module", .{own.path.?});
-        try argv.insertSlice(arena, 2, try program.arguments(arena, modules[0]));
-    }
+    try addModules(arena, io, &argv, &shared, &own);
     const out = std.fs.path.dirname(parts.items[0]) orelse ".";
     const whole = try std.fs.path.join(arena, &.{ out, "whole.bc" });
     const stayed = if (stay_in) |where| try analyseByOneThatStays(arena, io, argv.items, where) else null;
@@ -196,6 +206,15 @@ pub fn main(init: std.process.Init) !void {
     if (inputs_path) |path| try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = try rule(arena, inputs) });
 }
 
+/// The program's modules as the compiler's arguments, before those that it was given.
+fn addModules(arena: Allocator, io: Io, argv: *std.ArrayList([]const u8), shared: *const Described, own: *const Described) !void {
+    const path = own.path orelse return;
+    const below = try shared.modules(arena, io, argv.items, &.{});
+    const modules = try own.modules(arena, io, argv.items, below);
+    if (modules.len == 0) fail("{s} has no module", .{path});
+    try argv.insertSlice(arena, 2, try program.arguments(arena, modules[0]));
+}
+
 /// More than this many beside each other wait for the memory.
 const most_threads = 8;
 
@@ -239,7 +258,7 @@ fn writePart(io: Io, path: []const u8, sum_path: []const u8, text: []const u8) !
 }
 
 /// As the build system knows its files.
-fn sumOf(text: []const u8) [32]u8 {
+pub fn sumOf(text: []const u8) [32]u8 {
     var hasher = std.Build.Cache.hasher_init;
     hasher.update(text);
     return std.Build.Cache.binToHex(hasher.finalResult());
@@ -327,7 +346,7 @@ fn compare(arena: Allocator, io: Io, checked: bool, programs: []const []const u8
 
 /// The name of what `argv` makes of a part with that sum. The compiler is what its program
 /// file is.
-fn nameOf(arena: Allocator, io: Io, sum: []const u8, argv: []const []const u8) ![]const u8 {
+pub fn nameOf(arena: Allocator, io: Io, sum: []const u8, argv: []const []const u8) ![]const u8 {
     const compiler = try Io.Dir.cwd().statFile(io, argv[0], .{});
     const said = try std.fmt.allocPrint(arena, "{s} {d} {d} {d}\n", .{ sum, compiler.size, compiler.mtime.nanoseconds, argv.len });
     return arena.dupe(u8, &sumOf(try std.mem.concat(arena, u8, &.{ said, try std.mem.join(arena, "\x00", argv) })));
@@ -362,8 +381,13 @@ const Described = struct {
 
 /// Runs the compiler to its file at `whole`. The files that it read.
 fn analyse(arena: Allocator, io: Io, given: []const []const u8, whole: []const u8) ![]const []const u8 {
-    const listed = try std.fmt.allocPrint(arena, "{s}.arguments", .{whole});
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = listed, .data = try argumentsFor(arena, given, whole, &.{}) });
+    return (try once(arena, io, given, try std.fmt.allocPrint(arena, "{s}.arguments", .{whole}), try argumentsFor(arena, given, &forLlvm(try writesTo(arena, whole)), &.{}))).inputs;
+}
+
+/// Runs a compiler with the arguments `text`, which it reads at `listed`, for one update, and ends
+/// with its errors.
+pub fn once(arena: Allocator, io: Io, given: []const []const u8, listed: []const u8, text: []const u8) !Said {
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = listed, .data = text });
     defer Io.Dir.cwd().deleteFile(io, listed) catch {};
     var child = try std.process.spawn(io, .{ .argv = &.{ given[0], given[1], try std.fmt.allocPrint(arena, "@{s}", .{listed}) }, .stdin = .pipe, .stdout = .pipe });
     errdefer child.kill(io);
@@ -380,16 +404,14 @@ fn analyse(arena: Allocator, io: Io, given: []const []const u8, whole: []const u
     if (said.wrong) std.process.exit(1);
     if (term != .exited or term.exited != 0) fail("the compiler ended with {f}", .{term});
     if (said.inputs.len == 0) fail("the compiler did not say what it read", .{});
-    return said.inputs;
+    return said;
 }
 
 /// The compiler's arguments in a file, as the build system writes them: a program has 1,400
-/// modules, and who watches a build reads the program's name there. The compiler writes its file
-/// for LLVM at `whole`.
-fn argumentsFor(arena: Allocator, given: []const []const u8, whole: []const u8, more: []const []const u8) ![]const u8 {
-    const asked = [_][]const u8{ "-fllvm", "-fno-libllvm", "-fno-emit-bin", try std.fmt.allocPrint(arena, "--verbose-llvm-bc={s}", .{whole}), "--listen=-" };
+/// modules, and who watches a build reads the program's name there.
+pub fn argumentsFor(arena: Allocator, given: []const []const u8, asked: []const []const u8, more: []const []const u8) ![]const u8 {
     var text: std.Io.Writer.Allocating = .init(arena);
-    for ([_][]const []const u8{ given[2..], &asked, more }) |arguments| for (arguments) |a| {
+    for ([_][]const []const u8{ given[2..], asked, more }) |arguments| for (arguments) |a| {
         try text.writer.writeByte('"');
         for (a) |c| {
             if (c == '"' or c == '\\') try text.writer.writeByte('\\');
@@ -400,10 +422,20 @@ fn argumentsFor(arena: Allocator, given: []const []const u8, whole: []const u8, 
     return text.written();
 }
 
-/// The compiler's messages of one update, up to its end or that of the stream.
-const Said = struct { inputs: []const []const u8 = &.{}, wrong: bool = false, all: bool = false };
+/// The compiler ends before LLVM and writes its file for it where `writes` says.
+fn forLlvm(writes: []const u8) [5][]const u8 {
+    return .{ "-fllvm", "-fno-libllvm", "-fno-emit-bin", writes, "--listen=-" };
+}
 
-fn hear(arena: Allocator, io: Io, reader: *Io.Reader, given: []const []const u8) !Said {
+fn writesTo(arena: Allocator, whole: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(arena, "--verbose-llvm-bc={s}", .{whole});
+}
+
+/// The compiler's messages of one update, up to its end or that of the stream. `made`: the name of the
+/// directory that its program is in, below that of its cache.
+pub const Said = struct { inputs: []const []const u8 = &.{}, made: ?[]const u8 = null, wrong: bool = false, all: bool = false };
+
+pub fn hear(arena: Allocator, io: Io, reader: *Io.Reader, given: []const []const u8) !Said {
     var said: Said = .{};
     while (!said.all) {
         const header = reader.takeStruct(Server.Message.Header, .little) catch |err| switch (err) {
@@ -424,6 +456,11 @@ fn hear(arena: Allocator, io: Io, reader: *Io.Reader, given: []const []const u8)
                 said.wrong = true;
             },
             .file_system_inputs => said.inputs = try pathsOf(arena, body, given),
+            .emit_digest => {
+                const digest = body[@min(body.len, @sizeOf(Server.Message.EmitDigest))..];
+                if (digest.len != std.Build.Cache.bin_digest_len) fail("the compiler names its program by {d} bytes", .{digest.len});
+                said.made = try arena.dupe(u8, &std.Build.Cache.binToHex(digest[0..std.Build.Cache.bin_digest_len].*));
+            },
             else => {},
         }
     }
@@ -438,7 +475,7 @@ fn analyseByOneThatStays(arena: Allocator, io: Io, given: []const []const u8, di
     const here = try std.process.currentPathAlloc(io, arena);
     const place: stay.Place = try .of(arena, directory, try nameOf(arena, io, here, given));
     const tool = try std.process.executablePathAlloc(io, arena);
-    const stream = try stay.ask(io, place, tool, given, try argumentsFor(arena, given, place.whole, &.{"-fincremental"})) orelse return null;
+    const stream = try stay.ask(io, place, tool, given, try argumentsFor(arena, given, &forLlvm(try writesTo(arena, place.whole)), &.{"-fincremental"})) orelse return null;
     // Until then the file is this process's.
     defer stream.close(io);
     var buffer: [1 << 16]u8 = undefined;
@@ -491,7 +528,7 @@ fn pathsOf(arena: Allocator, body: []const u8, argv: []const []const u8) ![]cons
     return out.items;
 }
 
-fn directoryOf(argv: []const []const u8, flag: []const u8) ?[]const u8 {
+pub fn directoryOf(argv: []const []const u8, flag: []const u8) ?[]const u8 {
     for (argv[0 .. argv.len - 1], argv[1..]) |a, value| if (std.mem.eql(u8, a, flag)) return value;
     return null;
 }
@@ -519,6 +556,7 @@ test {
     _ = linked;
     _ = reports;
     _ = stay;
+    _ = patched;
 }
 
 const testing = std.testing;

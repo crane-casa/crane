@@ -1357,6 +1357,58 @@ fn giveFunctionsTheirSections(b: *std.Build) void {
     }
 }
 
+/// Has each Debug test program, and the program that writes the engine's startup data for them, come
+/// from a compiler that stays (-Dstay), where that makes the machine code itself: it puts a change into
+/// the program that it linked before (tools/llvm_parts/patched.zig). Whoever runs one of them runs that
+/// one. The programs' own steps stay what they are, for the checks that ask for them. `beside`: what
+/// such a program is linked with too. Called before `makeWithLlvm`, once every program exists.
+fn patchPrograms(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, launch: *const TestLaunch, startup: engine_build.Engine.StartupOfTests, startup_inputs: []const std.Build.LazyPath, beside: ?std.Build.LazyPath, tool: *std.Build.Step.Compile) void {
+    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = tool, .parts = 1, .analysis_memory = 8_000_000_000 };
+    var programs: std.ArrayList(*std.Build.Step.Compile) = .empty;
+    programs.appendSlice(b.allocator, launch.test_exes.items) catch @panic("OOM");
+    var makers = startupDataMakers(b, startup_inputs).keyIterator();
+    while (makers.next()) |step| if (step.*.cast(std.Build.Step.Compile)) |program| {
+        if (!engine.isLinkedInto(program.root_module)) continue;
+        // Without debug information it would be LLVM's (`makeWithLlvm`).
+        program.root_module.strip = false;
+        programs.append(b.allocator, program) catch @panic("OOM");
+    };
+    var patched: std.AutoHashMapUnmanaged(*std.Build.Step.Compile, program_in_parts.Programs.Patched) = .empty;
+    for (programs.items) |program| {
+        const root = program.root_module;
+        if ((root.optimize orelse .debug) != .debug or root.strip == true or program.expect_errors != null or program.use_llvm != null) continue;
+        if (program_in_parts.byLlvm(program) or !sameTarget(b, root.resolved_target orelse continue, b.graph.host)) continue;
+        const reads_startup = startup.object != null and std.mem.indexOfScalar(*std.Build.Module, graph.of(root), startup.module) != null;
+        patched.put(b.allocator, program, made.patch(
+            program,
+            if (beside) |object| &.{object} else &.{},
+            // The tests' copy is the first of them (engine_build_protocol.zig `StartupRequest.inputs`).
+            if (reads_startup) .{ .name = engine_build.Engine.StartupOfTests.name, .object = startup.object.?, .file = startup_inputs[0] } else null,
+        )) catch @panic("OOM");
+    }
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
+    while (stack.pop()) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        if (step.cast(std.Build.Step.Run)) |run| for (run.argv.items) |*argument| {
+            if (argument.* != .artifact) continue;
+            const program = argument.artifact.artifact;
+            const own = patched.get(program) orelse continue;
+            argument.* = .{ .decorated_directory = .{
+                .prefix = argument.artifact.prefix,
+                .lazy_path = own.directory,
+                .suffix = b.fmt("/{s}{s}", .{ own.name, argument.artifact.suffix }),
+                .make_absolute = argument.artifact.make_absolute,
+            } };
+            if (run.producer == program) run.producer = null;
+            if (std.mem.indexOfScalar(*std.Build.Step, step.dependencies.items, &program.step)) |at| _ = step.dependencies.orderedRemove(at);
+            run.addFileInput(own.sum);
+        };
+        stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
+    }
+}
+
 /// Has LLVM make every Debug program and library that has no debug information. The
 /// compiler has a back end of its own for x86-64 (`program_in_parts.byLlvm`), and its
 /// code can take the wrong branch after `a == b` of two floats when the answer is asked
@@ -3725,6 +3777,11 @@ pub fn build(b: *std.Build) void {
     );
     const strip_programs = strip_programs_option == true and !sanitize_thread_option;
     const debug_through_llvm = optimize == .debug and program_in_parts.llvmMakesDebugFor(target.result);
+    const programs_stay = b.option(bool, "stay", "Leave the compiler of each Debug test program behind, for the next build of the same program: a changed line is a second or two of its work in place of a minute or more. For one build after another of one test directory (-Dspec, -Dtest-file), with or without a filter; the check before a merge does not use it. Each holds about 3 GB, at most three stay, and one ends when nobody asked for 20 minutes (docs/building.md; not with -Dsanitize-thread)") orelse false;
+    // Where the compiler makes a Debug program's machine code itself, the one that stays patches the
+    // program too (`patchPrograms`). It has its debug information then: `makeWithLlvm` says why.
+    const programs_are_patched = programs_stay and optimize == .debug and !debug_through_llvm and !sanitize_thread_option and
+        target.result.ofmt == .elf and sameTarget(b, target, b.graph.host);
     // -Dchannel: the release channel the crane CLI is built for
     // (tools/crane_channel.zig). A nightly is `crane-nightly` - its binary,
     // its dSYM, its share/ directory and its profile directory named apart
@@ -3973,7 +4030,8 @@ pub fn build(b: *std.Build) void {
     const engine_startup_tests = engine.startupTestOptions(b);
     const engine_startup_test_module: ?*std.Build.Module = if (engine_startup_tests) |startup_tests| startup_tests.createModule() else null;
     const no_startup_data = b.addOptions().createModule();
-    const tests_startup_data = if (engine_startup_tests) |startup_tests| engine_build.Engine.startupOfTests(b, startup_tests, target) else no_startup_data;
+    const tests_startup: engine_build.Engine.StartupOfTests = if (engine_startup_tests) |startup_tests| engine_build.Engine.startupOfTests(b, startup_tests, target) else .{ .module = no_startup_data };
+    const tests_startup_data = tests_startup.module;
     // The startup data every product carries: one module for every products
     // graph, which the engine adapter fills where it makes the rest of its
     // startup data (`addStartupData`, below) - the file its generator wrote
@@ -4184,7 +4242,7 @@ pub fn build(b: *std.Build) void {
     // `test-launch` runs the test executables alone, without the lints and
     // checks `test` adds; -Dspec and -Dtest-file select them for both.
     const launch: *const TestLaunch = launch: {
-        const strip_tests = b.option(bool, "strip-tests", "Build every test executable without debug information: a third of the size and less memory to compile; a failure's trace has no line numbers: build its file alone with them, -Dtest-file=<file> -Dstrip-tests=false (not with -Dsanitize-thread; default: true for a Debug build of every target but x86-64 with ELF files, where the compiler has a back end of its own; else false)") orelse (debug_through_llvm and !sanitize_thread_option);
+        const strip_tests = b.option(bool, "strip-tests", "Build every test executable without debug information: a third of the size and less memory to compile; a failure's trace has no line numbers: build its file alone with them, -Dtest-file=<file> -Dstrip-tests=false (not with -Dsanitize-thread; default: true for a Debug build of every target but x86-64 with ELF files, where the compiler has a back end of its own; else false)") orelse (debug_through_llvm and !sanitize_thread_option) and !programs_are_patched;
         const many_browsers = b.option(bool, "many-browsers", "The many-Browsers variant: every test runs beside a second, busy Browser on another thread of its process (suites that link the engine)") orelse false;
         const held_loop = b.option(u32, "held-loop", "The held-loop variant: each call that turns a Browser's event loop loses its own time before its first turn, this many milliseconds at most, as on a machine that has none to spare (500 finds every test that reads an answer after a fixed time; suites with a Browser)");
         const test_log_level = b.option(std.log.Level, "test-log-level", "The test executables' log level: compiled and printed while a test runs (default: compiled at info, printed at warn; debug for a local diagnosis)");
@@ -7689,7 +7747,6 @@ pub fn build(b: *std.Build) void {
     // A Debug program through LLVM in parts
     // ========================================================================
     const llvm_parts = b.option(u32, "llvm-parts", "In how many parts LLVM gets a Debug program with the browser in it, each in a process of its own (default 64; 0: the compiler gives it the whole program, as it does everywhere else). Only where LLVM makes the code of a Debug build: everywhere but in an x86-64 ELF program with debug information and without -Dsanitize-thread") orelse 64;
-    const llvm_parts_stay = b.option(bool, "stay", "Leave the compiler of each Debug program that is made in parts behind, for the next build of the same program: after a changed line its analysis takes a second or two in place of a minute. Each holds about 3 GB, at most three stay, and one ends when nobody asked for 20 minutes (tools/llvm_parts/stay.zig; not with -Dsanitize-thread)") orelse false;
     const llvm_parts_module = b.createModule(.{
         .root_source_file = b.path("tools/llvm_parts/main.zig"),
         .target = b.graph.host,
@@ -10114,9 +10171,10 @@ pub fn build(b: *std.Build) void {
         };
     }
     giveFunctionsTheirSections(b);
+    if (programs_are_patched) patchPrograms(b, &module_graph, &engine, launch, tests_startup, engine_startup_inputs.items, platform_build.besidePatched(b, target), llvm_parts_exe);
     makeWithLlvm(b);
     if (llvm_parts > 0) {
-        compileInParts(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_exe, llvm_parts, llvm_parts_stay, llvm_parts_check);
+        compileInParts(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_exe, llvm_parts, programs_stay, llvm_parts_check);
         checkNoneIsWhole(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_check);
     }
     claimMemory(b, &module_graph, &engine, engine_startup_inputs.items);

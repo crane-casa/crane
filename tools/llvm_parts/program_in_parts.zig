@@ -53,6 +53,7 @@ pub const Programs = struct {
     /// The modules below one that many programs import, described once.
     shared: std.AutoHashMapUnmanaged(*Module, *const Description) = .empty,
     libraries: std.AutoHashMapUnmanaged(*Module, Libraries) = .empty,
+    objects_of_c: usize = 0,
 
     /// Whether a program links the C library and that of C++: any module may ask for it,
     /// one of a library that it links too.
@@ -82,14 +83,7 @@ pub const Programs = struct {
             file.* = analysis.addOutputFileArg2(b.fmt("part{d}.bc", .{i}), .{ .prefix = "--part=" });
             sum.* = analysis.addOutputFileArg2(b.fmt("part{d}.sum", .{i}), .{ .prefix = "--sum=" });
         }
-        const common = self.sharedBelow(root);
-        if (common) |shared| {
-            analysis.addFileArg2(shared.text, .{ .prefix = "--shared=" });
-            for (shared.made) |file| analysis.addFileArg2(file, .{ .prefix = "--shared-file=", .make_absolute = true });
-        }
-        const own = self.describe(self.graph.of(root), common, program.name);
-        analysis.addFileArg2(own.text, .{ .prefix = "--own=" });
-        for (own.made) |file| analysis.addFileArg2(file, .{ .prefix = "--own-file=", .make_absolute = true });
+        self.say(analysis, program);
         analysis.addArg("--");
         self.arguments(analysis, program);
         analysis.expectExitCode(0);
@@ -135,13 +129,7 @@ pub const Programs = struct {
             for (module.link_objects.items) |object| switch (object) {
                 .static_path, .other_step, .system_lib => link.link_objects.append(b.allocator, object) catch @panic("OOM"),
                 // C has its module's own flags: it is compiled for itself.
-                .assembly_file, .c_source_file, .c_source_files, .win32_resource_file => {
-                    const alone = self.withoutCode(module);
-                    alone.include_dirs.appendSlice(b.allocator, module.include_dirs.items) catch @panic("OOM");
-                    alone.c_macros.appendSlice(b.allocator, module.c_macros.items) catch @panic("OOM");
-                    alone.link_objects.append(b.allocator, object) catch @panic("OOM");
-                    link.addObject(b.addObject(.{ .name = b.fmt("{s}-c-{d}", .{ program.name, link.link_objects.items.len }), .root_module = alone }));
-                },
+                .assembly_file, .c_source_file, .c_source_files, .win32_resource_file => link.addObject(self.alone(program, module, object)),
             };
             for (module.frameworks.keys(), module.frameworks.values()) |name, options| link.frameworks.put(b.allocator, name, options) catch @panic("OOM");
             // Where those are is said among the directories of headers. A build for another target
@@ -159,6 +147,103 @@ pub const Programs = struct {
         program.test_runner = null;
         program.filters = &.{};
         return objects;
+    }
+
+    /// Tells the tool the modules of `program`.
+    fn say(self: *Programs, run: *Run, program: *Compile) void {
+        const root = program.root_module;
+        const common = self.sharedBelow(root);
+        if (common) |shared| {
+            run.addFileArg2(shared.text, .{ .prefix = "--shared=" });
+            for (shared.made) |file| run.addFileArg2(file, .{ .prefix = "--shared-file=", .make_absolute = true });
+        }
+        const own = self.describe(self.graph.of(root), common, program.name);
+        run.addFileArg2(own.text, .{ .prefix = "--own=" });
+        for (own.made) |file| run.addFileArg2(file, .{ .prefix = "--own-file=", .make_absolute = true });
+    }
+
+    /// A program that a compiler that stays has linked, and patches from then on.
+    pub const Patched = struct {
+        /// The directory that it is in, under `name`.
+        directory: LazyPath,
+        name: []const u8,
+        /// Another text whenever it is another program.
+        sum: LazyPath,
+    };
+
+    /// A file that the program reads where a text of the program's own says, which an object that is
+    /// linked into it has: the compiler that stays is given another object, for a place that stays.
+    pub const Data = struct { name: []const u8, object: *Compile, file: LazyPath };
+
+    /// `program`, a Debug one whose machine code Zig makes itself, whole and linked from a compiler
+    /// that stays (patched.zig). Its own step is left as it was. `beside`: what is linked with it
+    /// too, for that compiler's linker.
+    pub fn patch(self: *Programs, program: *Compile, beside: []const LazyPath, data: ?Data) Patched {
+        const b = self.b;
+        const run = b.addRunArtifact(self.tool);
+        run.setName(b.fmt("patch {s}", .{nameOf(program)}));
+        run.step.max_rss = self.analysis_memory;
+        // The program is changed where it is: what the build knows of it from before is true no more.
+        run.has_side_effects = true;
+        run.addDirectoryArg2(.{ .relative = .{ .base = .local_cache, .sub_path = "llvm-parts/stay" } }, .{ .prefix = "--stay=" });
+        const out = run.addOutputFileArg2(program.name, .{ .prefix = "--program=" });
+        const sum = run.addOutputFileArg2(b.fmt("{s}.sum", .{program.name}), .{ .prefix = "--sum=" });
+        if (data) |d| run.addFileArg2(d.file, .{ .prefix = b.fmt("--data={s}=", .{d.name}) });
+        self.say(run, program);
+        run.addArg("--");
+        self.arguments(run, program);
+        self.linkedWith(run, program, if (data) |d| d.object else null);
+        for (beside) |object| run.addFileArg2(object, .{ .make_absolute = true });
+        run.expectExitCode(0);
+        return .{ .directory = out.dirname(), .name = program.name, .sum = sum };
+    }
+
+    /// What `program` is linked with beside its own code, for the compiler: what its modules bring,
+    /// and each library that one of those links. `without`: not this object.
+    fn linkedWith(self: *Programs, run: *Run, program: *Compile, without: ?*Compile) void {
+        const b = self.b;
+        var programs: std.ArrayList(*Compile) = .empty;
+        var seen: std.AutoHashMapUnmanaged(*Compile, void) = .empty;
+        var libraries: std.array_hash_map.String(void) = .empty;
+        programs.append(b.allocator, program) catch @panic("OOM");
+        var next: usize = 0;
+        while (next < programs.items.len) : (next += 1) for (self.graph.of(programs.items[next].root_module)) |module| {
+            const own = next == 0;
+            for (module.link_objects.items) |object| switch (object) {
+                .static_path => |path| if (own) run.addFileArg2(path, .{ .make_absolute = true }),
+                .other_step => |other| {
+                    if (other == without or (seen.getOrPut(b.allocator, other) catch @panic("OOM")).found_existing) continue;
+                    if (!own and other.kind != .lib) continue;
+                    run.addFileArg2(other.getEmittedBin(), .{ .make_absolute = true });
+                    if (other.kind == .lib) programs.append(b.allocator, other) catch @panic("OOM");
+                },
+                .system_lib => |library| {
+                    const said = b.fmt("-{s}l{s}", .{ if (library.needed) "needed-" else if (library.weak) "weak-" else "", library.name });
+                    if (!(libraries.getOrPut(b.allocator, said) catch @panic("OOM")).found_existing) run.addArg(said);
+                },
+                .assembly_file, .c_source_file, .c_source_files, .win32_resource_file => if (own) run.addFileArg2(self.alone(program, module, object).getEmittedBin(), .{ .make_absolute = true }),
+            };
+            if (!own) continue;
+            for (module.lib_paths.items) |path| run.addDirectoryArg2(path, .{ .prefix = "-L", .make_absolute = true });
+            for (module.rpaths.items) |path| switch (path) {
+                .lazy_path => |directory| {
+                    run.addArg("-rpath");
+                    run.addDirectoryArg2(directory, .{ .make_absolute = true });
+                },
+                .special => |text| run.addArgs(&.{ "-rpath", text }),
+            };
+        };
+    }
+
+    /// What a module has compiled beside its Zig code, as an object of its own: it has the module's flags.
+    fn alone(self: *Programs, program: *Compile, module: *Module, object: Module.LinkObject) *Compile {
+        const b = self.b;
+        const own = self.withoutCode(module);
+        own.include_dirs.appendSlice(b.allocator, module.include_dirs.items) catch @panic("OOM");
+        own.c_macros.appendSlice(b.allocator, module.c_macros.items) catch @panic("OOM");
+        own.link_objects.append(b.allocator, object) catch @panic("OOM");
+        self.objects_of_c += 1;
+        return b.addObject(.{ .name = b.fmt("{s}-c-{d}", .{ program.name, self.objects_of_c }), .root_module = own });
     }
 
     /// What the steps are called by. A suite inside a source file has that file for its
