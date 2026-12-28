@@ -31,7 +31,7 @@ const soon_ms = 1000;
 /// Turns the event loop until nothing moves in traversable `id` that ends soon, or for half a second longer than that, whatever a page begins meanwhile. From outside of any task.
 ///
 /// For `crane --screenshot`, where nobody can wait as long as he likes. Chrome 160's own is taken 80 to 240 ms after the load event, so that a transition of 120 ms is over in
-/// it most often, and Firefox 162's at the load event, with every transition at its beginning (wpt-results/lanes/cmds1/evidence/hunt/shotwhen.txt); Safari has no such command.
+/// it most often, and Firefox 162's at the load event, with every transition at its beginning; Safari has no such command.
 pub fn settle(browser: *Browser, id: u64) !void {
     const Rest = struct {
         browser: *Browser,
