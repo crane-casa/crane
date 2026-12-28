@@ -15,7 +15,7 @@ pub const Reach = struct {
 
     const inf = std.math.inf(f32);
     pub const nowhere: Reach = .{ .left = inf, .top = inf, .right = -inf, .bottom = -inf };
-    /// Nobody knows, or something begins there or ends that others are in.
+    /// Nobody knows.
     pub const anywhere: Reach = .{ .left = -inf, .top = -inf, .right = inf, .bottom = inf };
 
     pub fn around(rect: dl.Rect, more: f32) Reach {
@@ -35,10 +35,10 @@ pub const Reach = struct {
     }
 };
 
-/// Those of all commands of a list.
+/// Those of all commands of a list. One that holds others until its `pop` goes as far as any of these is seen.
 pub const Reaches = struct {
     each: []const Reach,
-    /// Of each `row` of them together.
+    /// Of each `row` of them together: anywhere, where something begins in it or ends that others are in.
     rows: []const Reach,
 
     pub const row = 64;
@@ -50,7 +50,7 @@ pub const Reaches = struct {
         @memset(rows, .nowhere);
         for (commands, each, 0..) |command, *to, i| {
             to.* = try one(doc, list, command);
-            rows[i / row].take(to.*);
+            rows[i / row].take(if (command.op.holds() or command.op == .pop) .anywhere else to.*);
         }
         return .{ .each = each, .rows = rows };
     }
@@ -72,7 +72,9 @@ pub const Reaches = struct {
                 out.take(.around(shadow.box.rect, 0));
                 break :of out;
             },
-            .transform, .projection, .clip_rect, .clip_path, .layer, .pop => .anywhere,
+            .clip_rect => |clip| .around(clip.shape.rect, 0),
+            .clip_path => |clip| ofPath(list, clip.path, 0),
+            .transform, .projection, .layer, .pop => .anywhere,
         };
     }
 

@@ -98,7 +98,10 @@ pub const Player = struct {
                 i += row - 1;
                 continue;
             }
-            if (reaches.each[at].isBeside(self.now.matrix, self.now.clip, more)) continue;
+            if (reaches.each[at].isBeside(self.now.matrix, self.now.clip, more)) {
+                if (command.op.holds()) i = endOf(commands, i);
+                continue;
+            }
             if (command.op.holds()) {
                 // What nobody sees is not in the document.
                 if (self.now.clip.isEmpty()) {
