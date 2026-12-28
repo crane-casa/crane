@@ -3244,7 +3244,7 @@ pub const Builder = struct {
             kind = .atomic_inline;
         } else if (internal) {
             kind = switch (style.display.internal) {
-                .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container => .inline_box,
+                .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container => if (out_of_flow == .no) .inline_box else .block,
                 else => .block,
             };
         } else if (style.display.outer == .block or out_of_flow != .no) {
