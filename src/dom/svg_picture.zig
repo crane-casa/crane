@@ -148,7 +148,7 @@ pub const Painter = struct {
                 opened += try self.group(child, kind, held.style, own);
                 is_masked = held.style.get(.mask_image) != .keyword or self.sheetOfClip(child, held.style.get(.clip_path)) != null;
             }
-            if (kind.hasChildren() and (kind != .svg or drawing.showsAnything(child))) {
+            if (kind.hasChildren() and (kind != .svg and kind != .symbol or drawing.showsAnything(child))) {
                 // (A list has no more than so many in one another, and nobody sees what is deeper.)
                 if (levels.items.len < 512) {
                     try levels.append(self.scratch, .{ .level = .{ .node = child, .kind = kind, .matrix = .identity }, .opened = opened, .is_masked = is_masked, .moved = moved, .context = self.context });

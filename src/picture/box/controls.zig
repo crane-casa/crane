@@ -324,14 +324,16 @@ pub fn bullet(asked: *const Asked, which: enum { disc, circle, square, open, clo
     // (It stands for a letter: Chrome 160, Firefox 162 and Safari 27.3.)
     const color = colors.used(asked.style, ._webkit_text_fill_color);
     if (color.alpha == 0) return;
-    const ascent = @round(size * 0.9);
+    // (In px of the page, which are whole ones there.)
+    const zoom = asked.zoom;
+    const ascent = @round(size * zoom * 0.9);
     const two_thirds = @floor(ascent * 2 / 3);
     const to = asked.to;
     const paint: dl.Paint = .of(color);
     if (which == .open or which == .closed) {
         const wide = size * 0.66;
         const x: f32 = @floatCast(if (inside) box.x else if (is_rtl) box.x + size * 0.4 else box.x - size * 0.4 - wide);
-        const middle: f32 = @floatCast(box.y + ascent - size * 0.35);
+        const middle: f32 = @floatCast(box.y + ascent / zoom - size * 0.35);
         const s: f32 = @floatCast(size * 0.3);
         const left = x + s * 0.3;
         try to.beginPath();
@@ -349,14 +351,14 @@ pub fn bullet(asked: *const Asked, which: enum { disc, circle, square, open, clo
     }
     const side: f32 = @floatCast(@floor((two_thirds + 1) / 2));
     if (side <= 0) return;
-    const y: f32 = @floatCast(box.y + @floor(3 * (ascent - two_thirds) / 2));
-    const gap = 7 / asked.zoom;
-    const x: f32 = @floatCast(if (inside) (if (is_rtl) box.x + box.width - 1 - side else box.x + 1) else if (is_rtl) box.x + two_thirds + gap - side else box.x - two_thirds - gap);
-    const rect: dl.Rect = .of(@round(x), @round(y), side, side);
-    const shape: shapes.Edge = .{ .rect = rect, .radii = @splat(.{ .x = side / 2, .y = side / 2 }) };
+    const y: f32 = @floatCast(box.y * zoom + @floor(3 * (ascent - two_thirds) / 2));
+    const start = box.x * zoom;
+    const x: f32 = @floatCast(if (inside) (if (is_rtl) start + box.width * zoom - 1 - side else start + 1) else if (is_rtl) start + two_thirds + 7 - side else start - two_thirds - 7);
+    const rect: dl.Rect = .of(@round(x) / zoom, @round(y) / zoom, side / zoom, side / zoom);
+    const shape: shapes.Edge = .{ .rect = rect, .radii = @splat(.{ .x = rect.width / 2, .y = rect.width / 2 }) };
     return switch (which) {
         .square => to.add(.fill_rect, .{ .rect = rect, .paint = paint }),
-        .circle => ring(asked, shape, @max(1, side / 8), color),
+        .circle => ring(asked, shape, @max(1, side / 8) / zoom, color),
         else => shapes.fill(to, shape, paint),
     };
 }

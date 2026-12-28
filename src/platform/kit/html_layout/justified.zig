@@ -16,8 +16,9 @@ pub fn isPlace(how: How, a: u21, b: u21) bool {
         .inter_word => isSpace(a),
         .auto => isSpace(a) or isIdeograph(a) or isIdeograph(b),
         // (None between letters of a script that joins them, whether these two are joined or not, as for `letter-spacing`: "it must not apply spacing between any pair of that script's typographic letter
-        // units at all", CSS Text 3 7.2.1 and 6.4.4; Chrome 160, Firefox 162 and Safari 27.3. Nor is there any between two pictures, which are no characters: Chrome and Firefox.)
-        .inter_character => !(joining.isJoining(a) and joining.isJoining(b)) and !(a == object and b == object),
+        // units at all", CSS Text 3 7.2.1 and 6.4.4; Chrome 160, Firefox 162 and Safari 27.3. Nor is there any between two pictures, which are no characters: Chrome and Firefox.
+        // What is behind the last letter of such a script is that letter's.)
+        .inter_character => !joining.isJoining(a) and !(a == object and b == object),
     };
 }
 
@@ -41,5 +42,5 @@ test "a line has room behind its spaces, and beside its ideographs" {
     try testing.expect(isPlace(.auto, ' ', 'a') and !isPlace(.auto, 'a', 'b') and !isPlace(.auto, 'a', ' '));
     try testing.expect(isPlace(.auto, 0x6587, 0x5B57) and isPlace(.auto, 'a', 0x6587) and isPlace(.auto, 0x3002, 'a'));
     try testing.expect(!isPlace(.inter_word, 0x6587, 0x5B57) and !isPlace(.none, ' ', 'a'));
-    try testing.expect(isPlace(.inter_character, 'a', 'b') and !isPlace(.inter_character, 0x628, 0x628) and !isPlace(.inter_character, 0x627, 0x628) and isPlace(.inter_character, 0x628, 'a'));
+    try testing.expect(isPlace(.inter_character, 'a', 'b') and !isPlace(.inter_character, 0x628, 0x628) and !isPlace(.inter_character, 0x627, 0x628) and !isPlace(.inter_character, 0x628, 'a') and isPlace(.inter_character, 'a', 0x628));
 }

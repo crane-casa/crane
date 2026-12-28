@@ -706,7 +706,10 @@ pub const Collector = struct {
         }
         if (it.start != null) try self.wordEnds(&it, data, data.len, false, self.hyphenBehind(&it));
         self.settle(&it, data);
-        if (it.word.before != 0) self.letter = .{ .cp = it.word.before, .is_joined = it.word.is_joined, .is_spaced = it.word.autospace.any(), .piece = it.ended, .face = face, .size = font.size };
+        if (it.word.before != 0) self.letter = .{ .cp = it.word.before, .is_joined = it.word.is_joined, .is_spaced = it.word.autospace.any(), .piece = it.ended, .face = face, .size = font.size } else if (self.letter) |last| {
+            // (A non-joiner alone in its element parts the letters on both sides of that, as one between them does.)
+            if (joining.isJoining(last.cp) and std.mem.endsWith(u8, data, "\u{200C}")) self.letter = null;
+        }
         if (it.stands) {
             self.last = it.ended;
             self.around = box.parent;
