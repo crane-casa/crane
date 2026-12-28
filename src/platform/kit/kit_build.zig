@@ -428,6 +428,8 @@ pub const LibrariesRequest = struct {
     /// compiles against; null when the build's engine names none (BoringSSL
     /// then fails to build, saying so).
     cxx: ?CxxLibrary = null,
+    /// tools/c_units.zig, which looks at the files of the units (`inUnits`): each library adds its own.
+    units: *std.Build.Step.Run,
     /// The libraries are built as they ship (build_mode.RunnerModes.
     /// kit_as_shipped: the release builds).
     as_shipped: bool = false,
@@ -440,13 +442,13 @@ pub const LibrariesRequest = struct {
 /// its own.
 pub fn libraries(b: *std.Build, target: std.Build.ResolvedTarget, mode: std.builtin.OptimizeMode, sanitize_c: ?std.zig.SanitizeC, prepare: ?PrepareC, request: LibrariesRequest) Libraries {
     const brotli_libraries = brotli.buildBrotli(b, target, mode, sanitize_c, prepare);
-    const codecs = image_codecs.buildImageCodecs(b, target, mode, sanitize_c, prepare);
+    const codecs = image_codecs.buildImageCodecs(b, target, mode, sanitize_c, request.units, prepare);
     if (request.image_codecs_step) {
         const image_codecs_step = b.step("platform-image-codecs", "Build the testing JPEG, WebP, AV1 and SVG libraries (also for cross targets)");
         if (codecs) |library| image_codecs_step.dependOn(&b.addInstallArtifact(library, .{}).step);
     }
-    const boringssl_libraries: ?boringssl.Libraries = if (request.options.system_library) null else boringssl.build(b, target, mode, sanitize_c, request.cxx, prepare);
-    const static_libcurl: ?curl.StaticLibcurl = if (boringssl_libraries) |tls| curl.buildStaticLibcurl(b, target, mode, request.options.http2, sanitize_c, request.as_shipped, tls, prepare) else null;
+    const boringssl_libraries: ?boringssl.Libraries = if (request.options.system_library) null else boringssl.build(b, target, mode, sanitize_c, request.cxx, request.units, prepare);
+    const static_libcurl: ?curl.StaticLibcurl = if (boringssl_libraries) |tls| curl.buildStaticLibcurl(b, target, mode, request.options.http2, sanitize_c, request.as_shipped, tls, request.units, prepare) else null;
     const sqlite_library = sqlite.buildSqlite(b, target, mode, sanitize_c, prepare);
     const made: Libraries = .{ .brotli = brotli_libraries, .image_codecs = codecs, .static_libcurl = static_libcurl, .sqlite = sqlite_library, .boringssl = boringssl_libraries };
     if (inPieces(target.result, mode)) {
@@ -480,6 +482,126 @@ pub fn takeApart(library: *std.Build.Step.Compile) void {
         .other_step => |other| if (!other.isDynamicLibrary()) takeApart(other),
         else => {},
     };
+}
+
+/// How many C or C++ files one library may have compiled one by one. A library
+/// with more has them compiled in units (`inUnits`), or says why not (the root
+/// build's check-c-files).
+pub const most_one_by_one = 64;
+
+/// The libraries with more that stay as they are.
+pub const one_by_one = [_][]const u8{
+    // libjpeg-turbo compiles one text three times, for samples of 8, 12 and 16
+    // bits: each of its files gives the same macros and functions another meaning.
+    "jpeg",
+    // The assembler of the x86-64 picture decoder, a program for the machine that
+    // builds. A tenth of its files have structures of one name.
+    "nasm",
+};
+
+/// Whether a library that is compiled in this mode has its files in units (`inUnits`):
+/// a Debug build's. In an optimized one the functions of a unit are copied into each
+/// other, which makes another program of it, with 3.6 percent more code in the picture
+/// decoder. The program that ships is changed for its own sake or not at all.
+pub fn hasUnits(mode: std.builtin.OptimizeMode) bool {
+    return mode == .debug;
+}
+
+/// Has the C and C++ files of `library` compiled in units. A unit is a file that
+/// includes up to `unit_size` of them, in their order, and is compiled as one.
+///
+/// What the compile of a small file does is mostly to read headers, and they are
+/// the same for each file of a library: the C++ library's for BoringSSL's 318
+/// files, the one of arm64's vector instructions for mbedTLS's 108. A unit reads
+/// them once (GitHub #1453).
+///
+/// `alone` are the files that stand in no unit. A new version of the library may
+/// bring one more of either kind, and the build says which:
+///
+/// - It gives a name of its own (a static function, a structure) to another thing than a
+///   file of the library that comes before it: its compile fails.
+/// - It gives a macro another meaning, or a header does that it alone reads. The files
+///   after it would have the new one, so the compile of a unit fails there.
+/// - It says to the headers what it wants of them, by a macro before the first one. In a
+///   unit they have been read by then, and the file gets something else without a word:
+///   `check` fails.
+///
+/// `check`: tools/c_units.zig, which is given the files. The lints have it.
+pub fn inUnits(library: *std.Build.Step.Compile, check: *std.Build.Step.Run, alone: []const []const u8) void {
+    const module = library.root_module;
+    if (!hasUnits(module.optimize orelse .debug)) return;
+    const b = module.owner;
+    var others: std.ArrayList(std.Build.Module.AddCSourceFilesOptions) = .empty;
+    var number: usize = 0;
+    for (module.link_objects.items) |*object| {
+        const files = switch (object.*) {
+            // Not what this function has written.
+            .c_source_files => |files| if (files.root == .generated) continue else files,
+            else => continue,
+        };
+        const parted = unitsOf(b.allocator, files.files, alone, unit_size) catch @panic("OOM");
+        if (parted.units.len == 0) continue;
+        check.addPrefixedDirectoryArg("--root=", files.root);
+        const names = b.allocator.alloc([]const u8, parted.units.len) catch @panic("OOM");
+        const written = b.addWriteFiles();
+        for (names, parted.units) |*name, unit| {
+            name.* = b.fmt("{s}-unit-{d}{s}", .{ library.name, number, unit.extension });
+            var text: std.ArrayList(u8) = .empty;
+            for (unit.files) |file| text.print(b.allocator, "#include \"{s}\"\n", .{file}) catch @panic("OOM");
+            _ = written.add(name.*, text.items);
+            check.addArgs(unit.files);
+            for (unit.files) |file| check.addFileInput(files.root.path(b, file));
+            number += 1;
+        }
+        // Another list, never a change of this one: a library that a dependency's
+        // build made has its list in common with every copy (curl_build.zig
+        // copyCLibrary).
+        const own = b.allocator.create(std.Build.Module.CSourceFiles) catch @panic("OOM");
+        own.* = files.*;
+        own.root = written.getDirectory();
+        own.files = names;
+        own.flags = std.mem.concat(b.allocator, []const u8, &.{ files.flags, &.{"-Werror=macro-redefined"} }) catch @panic("OOM");
+        object.* = .{ .c_source_files = own };
+        module.addIncludePath(files.root);
+        if (parted.rest.len > 0) others.append(b.allocator, .{ .root = files.root, .files = parted.rest, .flags = files.flags, .language = files.language }) catch @panic("OOM");
+    }
+    for (others.items) |files| module.addCSourceFiles(files);
+}
+
+/// At sixteen files the headers are a fifth of what a unit of BoringSSL takes. Larger
+/// units would save little more, are fewer compiles side by side, and have more files
+/// in them whose names collide.
+const unit_size = 16;
+
+const Unit = struct { files: []const []const u8, extension: []const u8 };
+
+/// `files` in units of up to `most`, in their order, and what stands in none:
+/// `alone`, and what is neither C nor C++ (assembly). Such a file leaves its place in
+/// its unit empty, so that all others stay with those that they compile with.
+fn unitsOf(gpa: std.mem.Allocator, files: []const []const u8, alone: []const []const u8, most: usize) std.mem.Allocator.Error!struct { units: []const Unit, rest: []const []const u8 } {
+    var units: std.ArrayList(Unit) = .empty;
+    var rest: std.ArrayList([]const u8) = .empty;
+    var in_unit: std.ArrayList([]const u8) = .empty;
+    var place: usize = 0;
+    for (files, 0..) |file, number| {
+        const extension = std.fs.path.extension(file);
+        const is_c = std.mem.eql(u8, extension, ".c") or std.mem.eql(u8, extension, ".cc") or std.mem.eql(u8, extension, ".cpp");
+        const stands_alone = for (alone) |one| {
+            if (std.mem.eql(u8, one, file)) break true;
+        } else false;
+        if (!is_c or stands_alone) {
+            try rest.append(gpa, file);
+            continue;
+        }
+        // One unit is in one language.
+        if (in_unit.items.len > 0 and (number / most != place or !std.mem.eql(u8, extension, units.items[units.items.len - 1].extension)))
+            units.items[units.items.len - 1].files = try in_unit.toOwnedSlice(gpa);
+        place = number / most;
+        if (in_unit.items.len == 0) try units.append(gpa, .{ .files = &.{}, .extension = extension });
+        try in_unit.append(gpa, file);
+    }
+    if (in_unit.items.len > 0) units.items[units.items.len - 1].files = try in_unit.toOwnedSlice(gpa);
+    return .{ .units = try units.toOwnedSlice(gpa), .rest = try rest.toOwnedSlice(gpa) };
 }
 
 /// The kit's own `-D` options.
@@ -960,6 +1082,38 @@ test "the C libraries whose functions are pieces of their own to a link: an opti
         const target = try std.zig.system.resolveTargetQuery(testing.io, try std.Target.Query.parse(.{ .arch_os_abi = expected.target }));
         try testing.expectEqual(expected.pieces, inPieces(target, expected.mode));
     }
+}
+
+fn expectFiles(expected: []const []const u8, files: []const []const u8) !void {
+    try testing.expectEqual(expected.len, files.len);
+    for (expected, files) |want, file| try testing.expectEqualStrings(want, file);
+}
+
+test "the C files of a Debug build are compiled in units, and those of an optimized one each by itself" {
+    try testing.expect(hasUnits(.debug));
+    for ([_]std.builtin.OptimizeMode{ .safe, .fast, .small }) |mode| try testing.expect(!hasUnits(mode));
+}
+
+test "a library's C files are compiled in units, in their order, and those that cannot stand with others by themselves" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const files = [_][]const u8{ "a.c", "b.c", "c.c", "d.cc", "e.cc", "asm/x.S", "f.cc", "g.cc", "h.cc", "i.c", "j.cc" };
+    const parted = try unitsOf(arena.allocator(), &files, &.{ "b.c", "f.cc" }, 3);
+    try testing.expectEqual(5, parted.units.len);
+    // The place of b.c stays empty, and d.cc stands with those that it stood with.
+    try expectFiles(&.{ "a.c", "c.c" }, parted.units[0].files);
+    try testing.expectEqualStrings(".c", parted.units[0].extension);
+    try expectFiles(&.{ "d.cc", "e.cc" }, parted.units[1].files);
+    try testing.expectEqualStrings(".cc", parted.units[1].extension);
+    try expectFiles(&.{ "g.cc", "h.cc" }, parted.units[2].files);
+    // A unit is in one language.
+    try expectFiles(&.{"i.c"}, parted.units[3].files);
+    try expectFiles(&.{"j.cc"}, parted.units[4].files);
+    try expectFiles(&.{ "b.c", "asm/x.S", "f.cc" }, parted.rest);
+
+    const none = try unitsOf(arena.allocator(), &.{"asm/x.S"}, &.{}, 2);
+    try testing.expectEqual(0, none.units.len);
+    try testing.expectEqual(1, none.rest.len);
 }
 
 test "the linked-versions test is its directory's suite, named as the launcher names every tests/ directory's" {

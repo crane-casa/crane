@@ -1417,9 +1417,10 @@ crane's library and executable link: darwin's system frameworks on macOS), `afte
 release crane's constants with their pointers in chains, which the system writes as it first reads a page:
 `tools/pointer_chains.zig`, GitHub #1219), `layOut` (linux's: the
 code of a shipped or measured program at addresses that agree with its place in the file modulo 2 MB,
-so that the kernel can map it in large pages; GitHub #790) and `needsStandIns` / `addStandIns` (linux's
+so that the kernel can map it in large pages; GitHub #790), `needsStandIns` / `addStandIns` (linux's
 stand-ins for the system libraries of a cross target with no sysroot here, in a compile that links
-nothing). `bind` is asked of the adapter a graph binds: what its implementation links of its own
+nothing) and `besidePatched` (linux's: an object for what the compiler's own linker cannot do yet, in a
+test program that a compiler which stays links and patches; docs/building.md). `bind` is asked of the adapter a graph binds: what its implementation links of its own
 (darwin's CoreText and CoreFoundation when font decoding is compiled in). `addOptionOwnershipChecks`,
 under `lint-build` and `test`, configures the root once under every other adapter's `example_target`
 with each of the OS side's options and requires the configure to refuse every one - the engine

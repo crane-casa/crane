@@ -138,7 +138,7 @@ A test that needs this build's V8 snapshot imports `test_snapshot` (tests/v8),
 never a path under `zig-out/`. A test build's Browser or Process started with no
 snapshot path restores its own build graph's snapshot and fails
 (`error.SnapshotRefused`) without it; nothing searches the working directory
-(src/browser/process.zig `build_startup_data`, GitHub #105).
+(src/browser/process.zig `own_snapshot`, GitHub #105).
 
 **Logs in a test executable.** The runner compiles `std.log` at .info and
 prints at .warn while a test runs (`testing.log_level`, which a test may lower

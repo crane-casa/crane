@@ -11,7 +11,7 @@
 const std = @import("std");
 const kit_build = @import("../kit_build.zig");
 
-pub fn build(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, sanitize_c: ?std.zig.SanitizeC, prepare: ?kit_build.PrepareC) ?*std.Build.Step.Compile {
+pub fn build(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, sanitize_c: ?std.zig.SanitizeC, units: *std.Build.Step.Run, prepare: ?kit_build.PrepareC) ?*std.Build.Step.Compile {
     const upstream = b.lazyDependency("dav1d", .{}) orelse return null;
     const arch = target.result.cpu.arch;
     const x86 = arch == .x86_64;
@@ -45,6 +45,9 @@ pub fn build(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
             .files = part[1],
             .flags = if (part[2]) |depth| std.mem.concat(b.allocator, []const u8, &.{ flags.items, &.{depth} }) catch @panic("OOM") else flags.items,
         });
+        // On macOS cpu.c reads a header of the system that has an ALIGN of its own. On
+        // x86-64 mc_tmpl.c and ipred_tmpl.c have a decl_fn each.
+        kit_build.inUnits(lib, units, &.{ "cpu.c", "mc_tmpl.c" });
         if (whole) |first| first.root_module.linkLibrary(lib) else {
             whole = lib;
             if (x86) module.addCSourceFiles(.{ .root = upstream.path("src"), .files = &.{"x86/cpu.c"}, .flags = flags.items });
@@ -93,6 +96,8 @@ fn buildNasm(b: *std.Build) ?*std.Build.Step.Compile {
         .name = "nasm",
         .root_module = b.createModule(.{
             .target = b.graph.host,
+            // Its macros take ten times as many instructions as its own compile: 525 billion for
+            // the 47 files (GitHub #1453).
             .optimize = .fast,
             .link_libc = true,
             // A tool's code, not a page's: an assembler reads our own files alone.
