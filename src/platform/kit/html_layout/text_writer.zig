@@ -710,8 +710,8 @@ pub const Writer = struct {
                 if (until <= from) continue;
                 const baseline = row.top + row.baseline + line.below;
                 const top = @round(if (line.is_across) (if (line.where == .under) baseline - ascent - thick - (if (std.math.isNan(line.offset)) 0 else line.offset) else baseline + descent) else switch (line.where) {
-                    // As far below the baseline as half of it is thick, and a pixel at least. (A line that goes by its middle has none that it could be near to.)
-                    .under => if (line.place_by_font and by_font != null) baseline + by_font.?[0] * line.font_size + if (std.math.isNan(line.offset)) 0 else line.offset else baseline + if (line.is_below or font.central) descent + if (std.math.isNan(line.offset)) 0 else line.offset else if (std.math.isNan(line.offset)) @max(1, @ceil(thick / 2)) else line.offset,
+                    // As far below the baseline as half of it is thick, with what whole pixels leave of it, and a pixel at least. (A line that goes by its middle has none that it could be near to.)
+                    .under => if (line.place_by_font and by_font != null) baseline + by_font.?[0] * line.font_size + if (std.math.isNan(line.offset)) 0 else line.offset else baseline + if (line.is_below or font.central) descent + if (std.math.isNan(line.offset)) 0 else line.offset else if (std.math.isNan(line.offset)) @max(1, @ceil((if (std.math.isNan(line.thickness) and !line.thickness_by_font) line.font_size / 10 else thick) / 2)) else line.offset,
                     // (One that is thicker than usual grows upwards.)
                     .over => baseline - ascent - @max(0, thick - usual) - if (line.style == .double) thick else 0,
                     .through => baseline - (if (font.central) 0 else ascent / 3) - thick / 2,
