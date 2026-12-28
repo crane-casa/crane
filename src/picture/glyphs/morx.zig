@@ -62,7 +62,9 @@ const end_of_text = 0;
 const out_of_bounds = 1;
 const deleted = 2;
 
-fn run(table: []const u8, letters: []u16, comptime kind: enum { contextual, ligature }, steps: *usize) Error!void {
+const Kind = enum { contextual, ligature };
+
+fn run(table: []const u8, letters: []u16, kind: Kind, steps: *usize) Error!void {
     const count = @as(usize, try u32At(table, 0));
     const classes = try bytes.from(table, try u32At(table, 4));
     const states = try bytes.from(table, try u32At(table, 8));
