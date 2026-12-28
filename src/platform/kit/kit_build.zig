@@ -337,6 +337,9 @@ pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode, leaves: std.meta.Tag(Le
     run.addArg("--unresolved-symbols=ignore-all");
     switch (leaves) {
         .code => {
+            // 13.0 GB for the release crane on x86-64 Linux in December 2026, with a profile that
+            // fits 56 %, and a fifth more.
+            run.step.max_rss = 15_600_000_000;
             run.addArg("--lto-emit-llvm");
             made.leaves = .{ .code = run.addPrefixedOutputFileArg("-o", b.fmt("{s}.optimized.bc", .{linked.name})) };
         },

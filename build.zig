@@ -1602,9 +1602,10 @@ fn isReleaseBeforeItsLink(graph: *ModuleGraph, program: *std.Build.Step.Compile)
 /// memory, or that of `--maxrss`, holds both, and prints an error with both figures when
 /// one took more than it says. The figures are the most that was seen of each kind on
 /// any system in December 2026 and a fifth more. The steps of a program in parts and
-/// those of a release say theirs where they are made (`compileInParts`, `addProgram`). The step that optimizes a release at
-/// its link says none: it takes 18 to 56 GB, as the machine's cores work beside each other
-/// and as the counted profile fits, and runs when the others are over.
+/// those of a release say theirs where they are made (`compileInParts`, `addProgram`). One says
+/// none: the second optimization of a release for macOS, which makes the machine code as well
+/// (kit_build.zig `optimizeAtLink`). It takes 18 to 33 GB, as the counted profile fits, and
+/// runs when the others are over.
 fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath) void {
     const makers = startupDataMakers(b, startup_inputs);
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;

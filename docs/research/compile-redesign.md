@@ -193,6 +193,9 @@ Each is an issue of its own under [#1453](https://github.com/crane-casa/crane/is
 - **What:** each part gets its first optimization and the counted profile by itself. LLVM's thin link then decides from summaries what goes where, and each part is finished in a process of its own.
 - **Ships only when** instructions and cycles of the whole performance suite are not worse on any of the four targets. If the thin link loses, the hot parts are joined into one that still fits. If that loses too, the release keeps today's way and its memory stays an open part of #1453.
 - **Also here:** what ships keeps only names, lines and inlined frames. LLVM cuts the rest first, if the machine code is the same byte for byte and a crash still names its inlined frames.
+- **Done of it** by December 28, 2026, with the same program as before each time or one that is as fast ([#2038](https://github.com/crane-casa/crane/issues/2038), [#2039](https://github.com/crane-casa/crane/issues/2039)):
+  - Zig's analysis and LLVM's first optimization are two processes, and LLVM copies the small hot functions, not the compiler.
+  - On Linux LLVM's second optimization ends with its own code of the program in a file, and the machine code is made of that in eight parts, by processes of their own. The parts are those that the linker made for its threads, so the program is the same file ([building.md](../building.md#a-release-in-five-steps)).
 - **Size:** 2,500 to 5,000.
 
 ### Later, one at a time
