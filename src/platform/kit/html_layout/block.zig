@@ -1621,7 +1621,7 @@ pub const Midway = struct {
         } else if (bfc and (level.specified_height == null or isHeldHigh(style) or alignsContents(style) or box.part() == .cell) and style.line_clamp == 0) if (own_floats.lowest()) |bottom_edge| {
             content_height = @max(content_height, bottom_edge);
         };
-        const contents_height = if (box.html_role == .list_box) list_box.heightOf(tree, index) else content_height;
+        const contents_height = if (box.html_role == .list_box and !crossesLines(style)) list_box.heightOf(tree, index) else content_height;
         const contained_height = contained(tree, index, contents_height);
         // 3.3: a box with layout containment has no baseline for anything outside
         // it; size containment alone leaves it one (WPT css/css-contain/
@@ -1784,7 +1784,7 @@ pub const Midway = struct {
         const box = tree.get(index);
         if (!style_mod.holdsHeight(box.style) or box.replaced != .no) return contents;
         const said = box.style.contain_intrinsic_height;
-        return if (said < 0 and box.html_role == .list_box) list_box.heightOfNone(tree, index) else @max(0, said);
+        return if (said < 0 and box.html_role == .list_box) (if (crossesLines(box.style)) list_box.besideLines(box) else list_box.heightOfNone(tree, index)) else @max(0, said);
     }
 };
 
@@ -3169,7 +3169,7 @@ noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allo
     // inline size is the empty box's - contain-intrinsic-width (CSS Sizing
     // 4 5.1), else 0.
     if (!style_mod.holdsWidth(style)) return false;
-    const width = if (style.contain_intrinsic_width < 0) list_box.beside(box) else style.contain_intrinsic_width;
+    const width = if (style.contain_intrinsic_width < 0) (if (box.html_role == .list_box and crossesLines(style)) list_box.heightOfNone(ctx.tree, index) else list_box.beside(box)) else style.contain_intrinsic_width;
     out.* = .{ .min = width, .max = width };
     // (The columns of an empty one are as many and as wide all the same.)
     if (style.contain_intrinsic_width < 0 and columns.asksFor(style)) columns.widen(ctx.tree, index, out);

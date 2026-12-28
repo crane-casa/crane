@@ -44,3 +44,12 @@ test "an item whose lines go down is as high as these want to be, at the least a
         .{ .what = "grid space-around", .page = "<div style=\"display:grid;width:115px;height:50px;font-size:25px;line-height:25px;align-content:space-around;justify-content:space-around\"><div t=t style=\"grid-row:1;grid-column:1;writing-mode:vertical-lr\">XX X</div><div t=u style=\"grid-row:1;grid-column:2\">X</div></div>", .browser = "t=10,0,50,50 | u=80,0,25,50" },
     });
 }
+
+test "a list box whose lines go down has its options beside one another, as many as it shows, and is as high as they are long (HTML 15.5.16; GitHub #1431)" {
+    try test_page.expectBrowser(&.{
+        // Letters of 10 px, a row of 12 with a px under it, 2 px beside each; the room of a scrollbar is 15, and the border 1.
+        .{ .what = "across", .page = "<select t=s size=2><option t=a>XX</option><option t=b>XXX</option><option t=c>X</option></select>", .browser = "s=0,0,51,28 | a=1,1,49,13 | b=1,14,49,13 | c=1,27,49,13" },
+        .{ .what = "down, from the right", .page = "<select t=s size=2 style=\"writing-mode:vertical-rl\"><option t=a>XX</option><option t=b>XXX</option><option t=c>X</option></select>", .browser = "s=0,0,28,51 | a=14,1,13,49 | b=1,1,13,49 | c=-12,1,13,49" },
+        .{ .what = "down, from the left", .page = "<select t=s size=2 style=\"writing-mode:vertical-lr\"><option t=a>XX</option><option t=b>XXX</option><option t=c>X</option></select>", .browser = "s=0,0,28,51 | a=1,1,13,49 | b=14,1,13,49 | c=27,1,13,49" },
+    });
+}

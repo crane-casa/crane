@@ -2863,13 +2863,14 @@ pub const Builder = struct {
     }
 
     /// Whether what is in a box has a space of its own there, whose style in the space that it is in is `style`. (A writing mode is no matter of the rows
-    /// and the columns of a table, CSS Writing Modes 4 3.2. TODO: a list box, a customizable select and what a drawing shows have their contents by the
+    /// and the columns of a table, CSS Writing Modes 4 3.2. TODO: a customizable select and what a drawing shows have their contents by the
     /// lines around them still.)
     pub fn turnsInside(style: *const LayoutStyle, role: HtmlRole, replaced: Replaced) bool {
         if (style.writing_mode == .horizontal_tb or replaced != .no) return false;
         switch (role) {
             .other, .root, .body, .table, .cell, .button, .input_button, .alternative, .fieldset, .legend => {},
-            .column, .drawing, .word_break, .frameset, .foreign_object, .list_box, .option, .drawn_option, .option_group, .group_label, .turned => return false,
+            .list_box => return true,
+            .column, .drawing, .word_break, .frameset, .foreign_object, .option, .drawn_option, .option_group, .group_label, .turned => return false,
         }
         if (style.base_select) return false;
         return style.display.box != .internal or style.display.internal == .table_cell or style.display.internal == .table_caption;
@@ -3552,7 +3553,8 @@ pub const Builder = struct {
         run.children = try self.reader.children(node);
         if (run.style.details) try self.detailsRuns(outer, run);
         const parent = self.tree.get(run.parent);
-        if (parent.html_role == .list_box and parent.node.id == node.id) run.children = try self.elementsAmong(run.children);
+        const is_list = if (parent.html_role == .turned) self.tree.get(parent.parent).html_role == .list_box and self.tree.get(parent.parent).node.id == node.id else parent.html_role == .list_box and parent.node.id == node.id;
+        if (is_list) run.children = try self.elementsAmong(run.children);
     }
 
     /// Those of a list box's children that have a box in it: no text that is right in the select is
