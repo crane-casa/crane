@@ -57,7 +57,7 @@
 //! src/platform/ calls it yet - step 1 moves the first callers.
 
 const std = @import("std");
-/// What is seen of a page, as a list of commands (src/picture/display_list): `displayList` writes one, and `textGlyphs` into one.
+/// What is seen of a page, as a list of commands (src/picture/display_list): `displayList` writes one.
 pub const display_list = @import("display_list");
 const calculation = @import("calculation");
 const impl = @import("platform_impl").protocol;

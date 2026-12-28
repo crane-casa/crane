@@ -29,8 +29,6 @@ const Encoder = struct {
     encode: *const fn (std.mem.Allocator, u32, u32, *const Rows, f64, platform.ImageSpace) png.Error![]u8,
 };
 
-const display_p3: png.ColorSpace = .{ .primaries = 12, .transfer = 13, .name = "Display P3", .profile = image_colors.display_p3_profile };
-
 // One table answers both the query and the encode, so they cannot drift.
 const encoders = [_]Encoder{
     .{ .essence = "image/png", .encode = lossless },
