@@ -66,11 +66,22 @@ pub const HistoryChange = struct {
 pub const Teller = struct {
     /// Of `JointHistory.entries.version`; null: nothing was said yet.
     version: ?u64 = null,
-    /// What was said of each entry, by its id: a hash of its bytes.
-    said: std.AutoArrayHashMapUnmanaged(u64, u64) = .empty,
+    /// The entries that the browser has, by their ids.
+    said: std.AutoArrayHashMapUnmanaged(u64, Said) = .empty,
+    /// How often it was told.
+    turn: u32 = 0,
     window: ?viewport.WindowBounds = null,
     /// `most_kept`, but in a test.
     most_kept: usize = most_kept,
+
+    const Said = struct {
+        /// The last turn that had it in the list.
+        turn: u32,
+        /// It was told otherwise than it is (`JointHistory.Line`).
+        altered: bool,
+        /// With what its page keeps in it (`nearest`).
+        whole: bool,
+    };
 
     pub fn deinit(self: *Teller, allocator: Allocator) void {
         self.said.deinit(allocator);
@@ -82,34 +93,43 @@ pub const Teller = struct {
     pub fn changeOf(self: *Teller, allocator: Allocator, arena: Allocator, history: *JointHistory) !?HistoryChange {
         const version = history.entries.version;
         if (self.version == version) return null;
-        const described = try history.describe(arena);
-        const whole = try nearest(arena, &described, self.most_kept);
-        const order = try arena.alloc(u64, described.entries.len);
+        const lines = try history.describeLines(arena);
+        const whole = try nearest(arena, &lines, self.most_kept);
+        const order = try arena.alloc(u64, lines.items.len);
         var entries: std.ArrayListUnmanaged(HistoryChange.Entry) = .empty;
-        var said: std.AutoArrayHashMapUnmanaged(u64, u64) = .empty;
-        errdefer said.deinit(allocator);
-        try said.ensureTotalCapacity(allocator, described.entries.len);
-        for (described.entries, order, 0..) |entry, *id, i| {
-            id.* = entry.id;
-            const bytes = try wire.encode(arena, joint_history.Described, if (whole == null or whole.?[i]) entry else bare(entry));
-            const hash = std.hash.Wyhash.hash(0, bytes);
-            if (self.said.get(entry.id) != hash) try entries.append(arena, .{ .id = entry.id, .bytes = bytes });
-            said.putAssumeCapacity(entry.id, hash);
+        // Nothing is said of any that is told now unless all of it is.
+        errdefer self.version = null;
+        try self.said.ensureUnusedCapacity(allocator, lines.items.len);
+        const everything = self.version == null;
+        self.turn +%= 1;
+        for (lines.items, order, 0..) |*line, *id, i| {
+            id.* = line.entry.id;
+            const now: Said = .{ .turn = self.turn, .altered = line.altered, .whole = whole == null or whole.?[i] };
+            const slot = self.said.getOrPutAssumeCapacity(line.entry.id);
+            const as_it_was = slot.found_existing and !everything and !now.altered and !slot.value_ptr.altered and now.whole == slot.value_ptr.whole and line.entry.version <= self.version.?;
+            slot.value_ptr.* = now;
+            if (as_it_was) continue;
+            const described = try line.described(arena);
+            try entries.append(arena, .{ .id = line.entry.id, .bytes = try wire.encode(arena, joint_history.Described, if (now.whole) described else bare(described)) });
         }
-        self.said.deinit(allocator);
-        self.said = said;
+        var at = self.said.count();
+        while (self.said.count() > lines.items.len) {
+            at -= 1;
+            if (self.said.values()[at].turn != self.turn) self.said.swapRemoveAt(at);
+        }
         self.version = version;
+        const described = &lines.description;
         return .{ .top = described.top, .current_step = described.current_step, .listed_step = described.listed_step, .next_id = described.next_id, .order = order, .entries = entries.items, .nested = described.nested };
     }
 };
 
-/// How many bytes of `entry` are what its page keeps in it.
-fn keptIn(entry: *const joint_history.Described) usize {
-    return lengthOf(entry.state) + lengthOf(entry.api_state) + if (entry.persisted_user_state) |bytes| bytes.len else 0;
+/// How many bytes that is told of `entry` are what its page keeps in it.
+fn keptIn(entry: *const joint_history.Entry) usize {
+    return lengthOf(&entry.state) + lengthOf(&entry.api_state) + if (entry.persisted_user_state) |bytes| bytes.len else 0;
 }
 
-fn lengthOf(state: joint_history.Described.State) usize {
-    return switch (state) {
+fn lengthOf(state: *const joint_history.SerializedState) usize {
+    return switch (state.*) {
         .string, .bytes => |bytes| bytes.len,
         else => 0,
     };
@@ -124,12 +144,13 @@ fn bare(entry: joint_history.Described) joint_history.Described {
     return made;
 }
 
-/// Which entries of `history` are told with what pages keep in them: the nearest to the step that it is at, as long as `most` bytes have room for theirs.
+/// Which entries of a history are told with what pages keep in them: the nearest to the step that it is at, as long as `most` bytes have room for theirs.
 /// Null: all are. Of two that are as near, the one behind comes first.
-fn nearest(arena: Allocator, history: *const Description, most: usize) Allocator.Error!?[]const bool {
+fn nearest(arena: Allocator, lines: *const JointHistory.Lines, most: usize) Allocator.Error!?[]const bool {
     var bytes: usize = 0;
-    for (history.entries) |*entry| bytes += keptIn(entry);
+    for (lines.items) |*line| bytes += keptIn(line.entry);
     if (bytes <= most) return null;
+    const current = lines.description.current_step;
 
     const Far = struct {
         /// How many steps away the page is that it is of, or a frame of which it is of; then how many it is itself.
@@ -141,26 +162,27 @@ fn nearest(arena: Allocator, history: *const Description, most: usize) Allocator
             return if (a.page != b.page) a.page < b.page else a.own < b.own;
         }
     };
-    const far = try arena.alloc(Far, history.entries.len);
+    const far = try arena.alloc(Far, lines.items.len);
     // By its document state: the navigable that a page is in, and how far its nearest entry is.
     var pages: std.AutoHashMapUnmanaged(u64, struct { navigable: u64, distance: u32 }) = .empty;
     // An entry is shown until its navigable has the next.
     var next: std.AutoHashMapUnmanaged(u64, u32) = .empty;
-    var i = history.entries.len;
+    var i = lines.items.len;
     while (i > 0) {
         i -= 1;
-        const entry = &history.entries[i];
-        const last = entry.until orelse if (next.get(entry.navigable)) |step| step -| 1 else std.math.maxInt(u32);
-        if (entry.until == null) try next.put(arena, entry.navigable, entry.step);
-        const own = if (entry.step > history.current_step) entry.step - history.current_step else history.current_step -| last;
+        const line = &lines.items[i];
+        const navigable = line.entry.navigable;
+        const last = line.until orelse if (next.get(navigable)) |step| step -| 1 else std.math.maxInt(u32);
+        if (line.until == null) try next.put(arena, navigable, line.step);
+        const own = if (line.step > current) line.step - current else current -| last;
         far[i] = .{ .page = own, .own = own, .index = i };
-        const page = try pages.getOrPut(arena, entry.document_state);
-        page.value_ptr.* = .{ .navigable = entry.navigable, .distance = if (page.found_existing) @min(page.value_ptr.distance, own) else own };
+        const page = try pages.getOrPut(arena, line.entry.document_state);
+        page.value_ptr.* = .{ .navigable = navigable, .distance = if (page.found_existing) @min(page.value_ptr.distance, own) else own };
     }
     var containers: std.AutoHashMapUnmanaged(u64, u64) = .empty;
-    for (history.nested) |frame| try containers.put(arena, frame.navigable, frame.document_state);
-    for (history.entries, far) |*entry, *of| {
-        var page = pages.get(entry.document_state).?;
+    for (lines.description.nested) |frame| try containers.put(arena, frame.navigable, frame.document_state);
+    for (lines.items, far) |*line, *of| {
+        var page = pages.get(line.entry.document_state).?;
         for (0..containers.count()) |_| page = pages.get(containers.get(page.navigable) orelse break) orelse break;
         of.page = page.distance;
     }
@@ -169,7 +191,7 @@ fn nearest(arena: Allocator, history: *const Description, most: usize) Allocator
     const whole = try arena.alloc(bool, far.len);
     var room = most;
     for (far) |of| {
-        const own = keptIn(&history.entries[of.index]);
+        const own = keptIn(lines.items[of.index].entry);
         whole[of.index] = own <= room;
         if (own <= room) room -= own;
     }
@@ -179,7 +201,9 @@ fn nearest(arena: Allocator, history: *const Description, most: usize) Allocator
 /// In the browser's process: what is held of one tab.
 pub const Held = struct {
     /// The entries, in no order. OWNED, as all below, by the allocator that the functions are given.
-    entries: std.AutoArrayHashMapUnmanaged(u64, []u8) = .empty,
+    entries: std.AutoArrayHashMapUnmanaged(u64, Entry) = .empty,
+    /// How often it was told.
+    turn: u32 = 0,
     bytes: usize = 0,
     order: []u64 = &.{},
     nested: []u8 = &.{},
@@ -189,13 +213,20 @@ pub const Held = struct {
     next_id: u64 = 0,
     window: ?viewport.WindowBounds = null,
 
+    const Entry = struct {
+        /// A `joint_history.Described`, as it was said. OWNED.
+        bytes: []u8,
+        /// The last turn whose list had it.
+        turn: u32,
+    };
+
     pub fn deinit(self: *Held, allocator: Allocator) void {
         self.dropHistory(allocator);
         self.* = .{};
     }
 
     fn dropHistory(self: *Held, allocator: Allocator) void {
-        for (self.entries.values()) |bytes| allocator.free(bytes);
+        for (self.entries.values()) |entry| allocator.free(entry.bytes);
         self.entries.deinit(allocator);
         allocator.free(self.order);
         allocator.free(self.nested);
@@ -209,46 +240,59 @@ pub const Held = struct {
         errdefer allocator.free(nested);
         const order = try allocator.dupe(u64, change.order);
         errdefer allocator.free(order);
-        var entries: std.AutoArrayHashMapUnmanaged(u64, []u8) = .empty;
-        // Those that were held and are, are moved when nothing fails any more.
-        var bytes: usize = 0;
-        errdefer {
-            for (entries.values()) |said| allocator.free(said);
-            entries.deinit(allocator);
-        }
-        try entries.ensureTotalCapacity(allocator, change.order.len);
+        // Those that are said: a few, as a rule. Nothing that is held is another before nothing fails any more.
+        const Fresh = struct { bytes: []u8, listed: bool = false };
+        var fresh: std.AutoArrayHashMapUnmanaged(u64, Fresh) = .empty;
+        defer fresh.deinit(allocator);
+        errdefer for (fresh.values()) |said| allocator.free(said.bytes);
+        try fresh.ensureTotalCapacity(allocator, change.entries.len);
         for (change.entries) |said| {
-            if (entries.contains(said.id)) return error.Malformed;
-            if (entries.count() == change.order.len) return error.Malformed;
-            entries.putAssumeCapacity(said.id, try allocator.dupe(u8, said.bytes));
+            if (fresh.contains(said.id)) return error.Malformed;
+            fresh.putAssumeCapacity(said.id, .{ .bytes = try allocator.dupe(u8, said.bytes) });
         }
-        var seen: std.AutoArrayHashMapUnmanaged(u64, void) = .empty;
-        defer seen.deinit(allocator);
-        try seen.ensureTotalCapacity(allocator, change.order.len);
+        try self.entries.ensureUnusedCapacity(allocator, change.entries.len);
+        self.turn +%= 1;
+        var bytes: usize = 0;
+        var found: usize = 0;
         for (change.order) |id| {
-            if (seen.getOrPutAssumeCapacity(id).found_existing) return error.Malformed;
-            const said: []const u8 = entries.get(id) orelse if (self.entries.get(id)) |before| before else return error.Malformed;
-            bytes += entry_cost + said.len;
+            const held = self.entries.getPtr(id);
+            if (fresh.getPtr(id)) |said| {
+                if (said.listed) return error.Malformed;
+                said.listed = true;
+                found += 1;
+                bytes += entry_cost + said.bytes.len;
+            } else {
+                const before = held orelse return error.Malformed;
+                if (before.turn == self.turn) return error.Malformed;
+                bytes += entry_cost + before.bytes.len;
+            }
+            if (held) |before| before.turn = self.turn;
         }
-        for (change.entries) |said| if (!seen.contains(said.id)) return error.Malformed;
+        if (found != fresh.count()) return error.Malformed;
         if (bytes > max_bytes) return error.Malformed;
 
-        for (change.order) |id| if (!entries.contains(id)) entries.putAssumeCapacity(id, self.entries.fetchSwapRemove(id).?.value);
-        for (self.entries.values()) |gone| allocator.free(gone);
-        self.entries.deinit(allocator);
+        for (fresh.keys(), fresh.values()) |id, said| {
+            const slot = self.entries.getOrPutAssumeCapacity(id);
+            if (slot.found_existing) allocator.free(slot.value_ptr.bytes);
+            slot.value_ptr.* = .{ .bytes = said.bytes, .turn = self.turn };
+        }
+        fresh.clearRetainingCapacity();
+        var at = self.entries.count();
+        while (self.entries.count() > order.len) {
+            at -= 1;
+            if (self.entries.values()[at].turn == self.turn) continue;
+            allocator.free(self.entries.values()[at].bytes);
+            self.entries.swapRemoveAt(at);
+        }
         allocator.free(self.order);
         allocator.free(self.nested);
-        self.* = .{
-            .entries = entries,
-            .bytes = bytes,
-            .order = order,
-            .nested = nested,
-            .top = change.top,
-            .current_step = change.current_step,
-            .listed_step = change.listed_step,
-            .next_id = change.next_id,
-            .window = self.window,
-        };
+        self.bytes = bytes;
+        self.order = order;
+        self.nested = nested;
+        self.top = change.top;
+        self.current_step = change.current_step;
+        self.listed_step = change.listed_step;
+        self.next_id = change.next_id;
     }
 
     /// The history, for the tab's next page; null where there is none that can be read.
@@ -262,7 +306,7 @@ pub const Held = struct {
     fn read(self: *const Held, allocator: Allocator, arena: Allocator) !joint_history.Saved {
         const entries = try arena.alloc(joint_history.Described, self.order.len);
         for (self.order, entries) |id, *entry| {
-            entry.* = try wire.decode(self.entries.get(id).?, arena, joint_history.Described);
+            entry.* = try wire.decode(self.entries.get(id).?.bytes, arena, joint_history.Described);
             if (entry.id != id) return error.Malformed;
         }
         const nested = try wire.decode(self.nested, arena, []const Description.DescribedNested);
