@@ -2222,6 +2222,8 @@ pub extern fn v8_Object_GetOwnPropertyDescriptor(object: *Object, context: *Cont
 pub extern fn v8_Prototype_AnswerFromObject(isolate: *Isolate, context: *Context, prototype: *Object, name: [*]const u8, name_length: c_int) ?*Function;
 /// `keeper`, which `v8_Prototype_AnswerFromObject` gave, puts `answer` on `object`. False where it did not.
 pub extern fn v8_Object_KeepAnswer(isolate: *Isolate, context: *Context, keeper: *Function, object: *Object, answer: *Value) bool;
+/// The id of the script that those functions are of, for `inspector_own_script.hide`; 0 where the agent has none of them.
+pub extern fn v8_KeptAnswers_ScriptId(isolate: *Isolate) c_int;
 pub extern fn v8_Object_GetOwnPropertyNames(context: *Context, obj: *Object) ?*Array;
 pub extern fn v8_Object_GetOwnPropertyNamesAsStrings(context: *Context, obj: *Object) ?*Array;
 pub extern fn v8_Object_GetOwnPropertySymbols(context: *Context, obj: *Object) ?*Array;

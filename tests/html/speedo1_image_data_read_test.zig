@@ -7,6 +7,7 @@ const std = @import("std");
 const testing = std.testing;
 const runtime = @import("runtime");
 const engine = @import("engine");
+const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
 
 fn leaves(page: helpers.Page) !i64 {
@@ -68,7 +69,8 @@ fn clonedFirst() !void {
         \\frame.onmessage = event => { heard = event.data; };
         \\const image = new ImageData(10, 10); image.data.fill(3); frame.postMessage({ of: [image] }, '*');
     );
-    for (0..100) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the message")) {
         const come = try page.evaluate("String(heard !== null)");
         defer testing.allocator.free(come);
         if (std.mem.eql(u8, come, "true")) break;

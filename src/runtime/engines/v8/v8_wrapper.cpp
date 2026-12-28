@@ -7011,6 +7011,8 @@ struct IsolateData {
     /// What makes a getter that answers from its object, for each name of such an attribute that a realm of the agent has had (keptAnswerMaker). Isolate's thread
     /// only.
     std::vector<std::pair<std::string, Global<UnboundScript>>> kept_answer_makers;
+    /// The id of the script that they are of, once there is one: no client hears of it (inspector_own_script.zig).
+    int kept_answers_script = UnboundScript::kNoScriptId;
     /// The same for a dictionary whose names are a constant of the host's
     /// (engine.DictionaryShape), one per constant, found by its address.
     /// Released with them.
@@ -17605,12 +17607,20 @@ static MaybeLocal<UnboundScript> keptAnswerMaker(Isolate* isolate, Local<String>
     Context::Scope context_scope(own);
     Local<Value> made;
     // (An isolate that makes a snapshot runs no extension.)
+    // realm-global: a context of this function's own, with no page in it
     if (!own->Global()->Get(own, key).ToLocal(&made) || !made->IsFunction()) return MaybeLocal<UnboundScript>();
     // A Script is a function that is bound to its context, and what it is of can be bound to another: `made` closes over nothing of its own.
     Local<Data> function = made;
     Local<UnboundScript> unbound = function.As<Script>()->GetUnboundScript();
     record->kept_answer_makers.emplace_back(std::string(name), Global<UnboundScript>(isolate, unbound));
+    record->kept_answers_script = unbound->GetId();
     return unbound;
+}
+
+// inspector_own_script.zig: the id of that script, or 0 where the agent has made none of its functions.
+int v8_KeptAnswers_ScriptId(Isolate* isolate) {
+    const IsolateData* record = isolateData(isolate);
+    return record ? record->kept_answers_script : UnboundScript::kNoScriptId;
 }
 
 // kept_answers.zig: the accessor `name` of `prototype` is made to answer from the object.
@@ -36067,8 +36077,10 @@ Global<Value>* v8_Function_InspectorLocation(
         fn = bound.As<Function>();
     }
 
-    Location loc = fn->GetScriptLocation();
-    if (script_id_out) *script_id_out = static_cast<int32_t>(fn->ScriptId());
+    // A function of the binding's own script stands nowhere, as a native one (inspector_own_script.zig).
+    const bool own = fn->ScriptId() == v8_KeptAnswers_ScriptId(isolate);
+    Location loc = own ? Location(Function::kLineOffsetNotFound, Function::kLineOffsetNotFound) : fn->GetScriptLocation();
+    if (script_id_out) *script_id_out = own ? UnboundScript::kNoScriptId : static_cast<int32_t>(fn->ScriptId());
     if (line_out) *line_out = static_cast<int32_t>(loc.GetLineNumber());
     if (column_out) *column_out = static_cast<int32_t>(loc.GetColumnNumber());
     return trackHandle(new Global<Value>(isolate, fn));
