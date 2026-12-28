@@ -1044,7 +1044,8 @@ pub const RemoteRenderer = struct {
         lock(&self.lines_lock);
         defer unlock(&self.lines_lock);
         const held = self.held.getPtr(tab) orelse return null;
-        const saved = held.history(arena) orelse return null;
+        var saved = held.history(arena) orelse return null;
+        saved.current_step = held.listed_step;
         return held_tab.listed(arena, &saved) catch null;
     }
 
