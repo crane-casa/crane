@@ -1248,6 +1248,8 @@ test "a page that hangs in its first script is the entry that its tab is at, for
             (try client.waitEventOn("Inspector.targetCrashed", tab.session)).deinit();
         } else if (std.mem.eql(u8, when, "as its process has gone")) {
             (try send(client, "Page.reload", "{}", tab.session)).deinit();
+            // (It says so again, and goes on.)
+            (try client.waitEventOn("Runtime.consoleAPICalled", tab.session)).deinit();
             try tab.expect(client, loaded ++ "document.title)", "hangs");
         }
     }
