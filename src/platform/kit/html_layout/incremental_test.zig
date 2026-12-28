@@ -6521,6 +6521,10 @@ test "a fuzz round that once stopped (version 53): what the lines of a vertical 
     try fuzzRoundWith(0x5d6cb7794f3238c5, 53, .{ .marks = false, .changes = 3 });
 }
 
+test "a fuzz round that once differed (version 34): the rows of a vertical table that says its width went by how wide it became, and not by what it says (GitHub #1431)" {
+    try fuzzRoundWith(0xc87029077806293d, 34, .{ .marks = true, .changes = 40 });
+}
+
 test "a fuzz round that once differed (version 53): how wide a vertical table is was kept with no word of the room that it was asked in, and was read in another (GitHub #1431)" {
     try fuzzRoundWith(0xc6306e9253113d21, 53, .{});
 }
