@@ -971,7 +971,7 @@ const over_rules: LonghandSet = blk: {
 
 /// What the adjustments read (`Builder.adjust`): one of these computed anew
 /// has them made anew.
-const adjusting: LonghandSet = .initMany(&.{ .display, .position, .float, .overflow_x, .overflow_y, .@"continue", ._webkit_box_orient, .contain, .content_visibility, .contain_intrinsic_width, .contain_intrinsic_height });
+const adjusting: LonghandSet = .initMany(&.{ .display, .position, .float, .overflow_x, .overflow_y, .@"continue", ._webkit_box_orient, .contain, .container_type, .content_visibility, .contain_intrinsic_width, .contain_intrinsic_height });
 
 /// Whether `own`, a style attribute, may be computed over the style that the
 /// rules alone make of its element (`declareOver`), as far as it says itself.

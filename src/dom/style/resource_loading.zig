@@ -470,7 +470,10 @@ pub const Entry = struct {
         for (self.waiting.keys()) |number| {
             const resolved = layout_source.resolve(document, .{ .id = number }) orelse continue;
             if (!isElementIn(instance_bridge.getNodeBase(resolved.node) orelse continue, document)) continue;
-            if (@import("element_style.zig").existingOf(resolved.node)) |state| state.layout.markPseudo(@tagName(resolved.pseudo));
+            if (@import("element_style.zig").existingOf(resolved.node)) |state| if (resolved.pseudo == .none) {
+                // (An element that shows the picture in the place of what is in it.)
+                state.layout.own = true;
+            } else state.layout.markPseudo(@tagName(resolved.pseudo));
             layout_source.changed(resolved.node, .style);
         }
         self.waiting.clearRetainingCapacity();
