@@ -6514,7 +6514,7 @@ pub fn build(b: *std.Build) void {
     const install_crane_exe = b.addInstallArtifact(crane_exe, .{});
     // Its debug information beside it, as its OS keeps it, so the crash
     // banner's trace names source lines on a machine that did not build it.
-    platform_build.installDebugInfo(b, crane_exe, install_crane_exe);
+    platform_build.installDebugInfo(b, crane_exe, &install_crane_exe.step);
     browser_step.dependOn(&install_crane_exe.step);
 
     const crane_step = b.step("crane", "Build Crane headless browser CLI (zig-out/bin/crane)");
@@ -6612,11 +6612,10 @@ pub fn build(b: *std.Build) void {
     } else recording_step.dependOn(&b.addFail("recording-crane: the release crane is not optimized as one program for this target, or is a counting console; there is no counted profile of it").step);
 
     const counting_dir: std.Build.InstallDir = .{ .custom = "counting" };
-    const install_crane_release = b.addInstallArtifact(crane_release_exe, .{
-        .dest_dir = if (counting_console) .{ .override = counting_dir } else .default,
-        .dest_sub_path = channel.binaryName(),
-    });
-    if (!counting_console) platform_build.installDebugInfo(b, crane_release_exe, install_crane_release);
+    // What ships is the linked program with what its linker cannot do.
+    const crane_release_program = platform_build.finished(b, crane_release_exe);
+    const install_crane_release = b.addInstallFileWithDir(crane_release_program, if (counting_console) counting_dir else .bin, channel.binaryName());
+    if (!counting_console) platform_build.installDebugInfo(b, crane_release_exe, &install_crane_release.step);
     // The release crane names its build beside itself, zig-out/bin/
     // <binary>.modes (build_mode.zig `writeModesFile`): its modes and the CPU
     // its code is for (-Dcpu, or the build host's when none is given), in a
@@ -6703,7 +6702,7 @@ pub fn build(b: *std.Build) void {
         }),
     });
     const check_release_linkage = b.addRunArtifact(release_linkage_exe);
-    check_release_linkage.addArtifactArg(crane_release_exe);
+    check_release_linkage.addFileArg(crane_release_program);
     if (target.query.glibc_version) |floor| check_release_linkage.addArg(b.fmt("--max-glibc={d}.{d}", .{ floor.major, floor.minor }));
     // A target that names its oldest OS version (the triple's
     // `<os>.<version>`): a binary that records the OS version it needs may
@@ -6767,7 +6766,7 @@ pub fn build(b: *std.Build) void {
             },
         }),
     }));
-    crane_smoke.addArtifactArg(crane_release_exe);
+    crane_smoke.addFileArg(crane_release_program);
     crane_smoke.has_side_effects = true;
     b.step("crane-smoke", "Run the release crane that this build makes, as its users do: a page, an evaluation with arguments over the DevTools port and over MCP, Ctrl-C; prints one line, crane-smoke: PASS or FAIL (tools/release/smoke.zig)").dependOn(&crane_smoke.step);
 
@@ -6907,6 +6906,14 @@ pub fn build(b: *std.Build) void {
     });
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = symbolizer_module }), "tools-symbolizer", null).step);
 
+    // The step behind a linker that writes no chains of pointers (`platform_build.finished`): it reads and writes the
+    // file alone, on any system.
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/pointer_chains.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    }) }), "tools-pointer_chains", null).step);
+
     // `crash-symbols` (below), which the CLI's tests give the crashes of a fixture.
     const crash_lines_module = b.createModule(.{
         .root_source_file = b.path("tools/crash_lines.zig"),
@@ -6975,7 +6982,7 @@ pub fn build(b: *std.Build) void {
         // ID where the platform gives one, which a crash log entry's
         // `Images:` line names and crash_handler_test.zig reads back from the
         // file. The install step is never run: nothing installs a fixture.
-        for (crash_fixtures) |fixture| platform_build.installDebugInfo(b, fixture, b.addInstallArtifact(fixture, .{}));
+        for (crash_fixtures) |fixture| platform_build.installDebugInfo(b, fixture, &b.addInstallArtifact(fixture, .{}).step);
         // The report fixture (lane cli3): the crash handler, the crash log
         // and the opt-in reporter wired as the front ends wire them, on the
         // testing platform, whose host requests reach loopback servers only.
@@ -7007,7 +7014,7 @@ pub fn build(b: *std.Build) void {
         // failed checks call the runtime); an optimized root links no UBSan
         // runtime by itself, so it bundles one, as crane does.
         if (shared_c.compilesFull()) report_fixture_exe.bundle_ubsan_rt = true;
-        platform_build.installDebugInfo(b, report_fixture_exe, b.addInstallArtifact(report_fixture_exe, .{}));
+        platform_build.installDebugInfo(b, report_fixture_exe, &b.addInstallArtifact(report_fixture_exe, .{}).step);
         // How a signal ends crane (GitHub #1844), without a browser.
         const end_fixture = b.addExecutable(.{
             .name = "cli_end_fixture",

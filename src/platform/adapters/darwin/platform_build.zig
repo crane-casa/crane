@@ -271,6 +271,20 @@ pub fn afterTestBuild(b: *std.Build, test_exe: *std.Build.Step.Compile, run: *st
     }
 }
 
+/// The program with its constants' pointers in chains, which the system writes when it first reads the page that they
+/// are in: Zig's linker leaves a list, which each start works through (tools/pointer_chains.zig, GitHub #1219).
+pub fn finished(b: *std.Build, exe: *std.Build.Step.Compile) std.Build.LazyPath {
+    const target = exe.rootModuleTarget();
+    if (target.os.tag != .macos or target.cpu.arch != .aarch64) return exe.getEmittedBin();
+    const chain = b.addRunArtifact(b.addExecutable(.{ .name = "pointer_chains", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/pointer_chains.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+    }) }));
+    chain.addArtifactArg(exe);
+    return chain.addOutputFileArg(exe.out_filename);
+}
+
 /// What a shipped program needs beside it on darwin for its stack traces
 /// on another machine: a dSYM bundle, `<program>.dSYM`, installed beside it.
 /// A Mach-O program keeps no DWARF of its own - the linker leaves a debug
@@ -281,7 +295,7 @@ pub fn afterTestBuild(b: *std.Build, test_exe: *std.Build.Step.Compile, run: *st
 /// the executable whose UUID matches (std/debug/MachOFile.zig,
 /// loadAdjacentDsym). Built where the program is: a darwin machine has
 /// dsymutil, as the ThreadSanitizer bundles above use it.
-pub fn installDebugInfo(b: *std.Build, exe: *std.Build.Step.Compile, install: *std.Build.Step.InstallArtifact) void {
+pub fn installDebugInfo(b: *std.Build, exe: *std.Build.Step.Compile, install: *std.Build.Step) void {
     if (!exe.rootModuleTarget().os.tag.isDarwin() or !b.graph.host.result.os.tag.isDarwin()) return;
     // A program without debug information (-Dstrip-programs) has none to keep.
     if (exe.root_module.strip == true) return;
@@ -299,7 +313,7 @@ pub fn installDebugInfo(b: *std.Build, exe: *std.Build.Step.Compile, install: *s
         .install_dir = .bin,
         .install_subdir = b.fmt("{s}.dSYM", .{exe.name}),
     });
-    install.step.dependOn(&install_bundle.step);
+    install.dependOn(&install_bundle.step);
 }
 
 /// Nothing: a program's code is mapped in the system's pages of 16 KB, to which

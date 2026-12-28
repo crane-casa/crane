@@ -46,6 +46,9 @@ pub const Linkage = struct {
     /// minos, or LC_VERSION_MIN_MACOSX's version) - dyld refuses to start it
     /// on an older one; null when it names none, or ELF.
     min_macos: ?std.SemanticVersion = null,
+    /// Mach-O: its pointers are a list that dyld works through at every start (LC_DYLD_INFO_ONLY), which makes
+    /// each page of constants with one the process's own, and not chains that a page is read with.
+    lists_pointers: bool = false,
     /// ELF: how far the address of its code and the code's place in the file
     /// stand apart, modulo `large_page`. Nought: the kernel can map it, and
     /// the processor keep its addresses, in pieces larger than a page.
@@ -193,6 +196,7 @@ fn readMachO(arena: Allocator, bytes: []const u8) ReadError!Linkage {
     const commands = try slice(bytes, 32, sizeofcmds);
     var libraries: std.ArrayList([]const u8) = .empty;
     var min_macos: ?std.SemanticVersion = null;
+    var lists_pointers = false;
     var at: u64 = 0;
     var i: u32 = 0;
     while (i < ncmds) : (i += 1) {
@@ -221,10 +225,13 @@ fn readMachO(arena: Allocator, bytes: []const u8) ReadError!Linkage {
         } else if (cmd == @backingInt(std.macho.LC.VERSION_MIN_MACOSX)) {
             // version_min_command: cmd, cmdsize, version, sdk.
             min_macos = nibbleVersion(try int(u32, commands, at + 8));
+        } else if (cmd == @backingInt(std.macho.LC.DYLD_INFO_ONLY) or cmd == @backingInt(std.macho.LC.DYLD_INFO)) {
+            // dyld_info_command: cmd, cmdsize, rebase_off, rebase_size.
+            lists_pointers = try int(u32, commands, at + 12) != 0;
         }
         at += size;
     }
-    return .{ .format = .macho, .libraries = try libraries.toOwnedSlice(arena), .min_macos = min_macos };
+    return .{ .format = .macho, .libraries = try libraries.toOwnedSlice(arena), .min_macos = min_macos, .lists_pointers = lists_pointers };
 }
 
 /// A Mach-O version, xxxx.yy.zz: 0x000c0000 is 12.0.0.
@@ -303,6 +310,10 @@ pub fn check(linkage: Linkage, floors: Floors, out: *std.Io.Writer) std.Io.Write
             try out.print("linkage: names no minimum macOS (no LC_BUILD_VERSION for macOS)\n", .{});
             problems += 1;
         }
+    }
+    if (linkage.lists_pointers) {
+        try out.print("linkage: dyld writes all pointers of its constants at every start (LC_DYLD_INFO_ONLY): make chains of them (platform_build.finished)\n", .{});
+        problems += 1;
     }
     if (linkage.code_apart != 0) {
         try out.print("linkage: its code lies 0x{x} bytes apart from its place in the file, modulo 2 MB: the kernel can map it in single pages only (platform_build.layOut)\n", .{linkage.code_apart});

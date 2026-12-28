@@ -357,6 +357,20 @@ test "a Mach-O binary's minimum macOS is held to the stated floor: a native buil
     try testing.expectEqual(@as(?std.SemanticVersion, null), ios.min_macos);
 }
 
+test "a Mach-O binary whose pointers dyld writes at every start fails the check" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const bytes = try machoWithMinos(arena.allocator(), 1, 0x000d0000);
+    for ([_]std.macho.LC{ .DYLD_INFO_ONLY, .DYLD_CHAINED_FIXUPS }) |kind| {
+        // In place of the version, a list of 8 bytes (dyld_info_command) or the chains (linkedit_data_command).
+        std.mem.writeInt(u32, bytes[32..36], @backingInt(kind), .little);
+        std.mem.writeInt(u32, bytes[44..48], 8, .little);
+        const l = try linkage.read(arena.allocator(), bytes);
+        var out: std.Io.Writer.Allocating = .init(arena.allocator());
+        try testing.expectEqual(@as(usize, @intFromBool(kind == .DYLD_INFO_ONLY)), try linkage.check(l, .{}, &out.writer));
+    }
+}
+
 test "Mach-O versions are nibble-encoded xxxx.yy.zz" {
     try testing.expectEqual(std.SemanticVersion{ .major = 12, .minor = 0, .patch = 0 }, linkage.nibbleVersion(0x000c0000));
     try testing.expectEqual(std.SemanticVersion{ .major = 10, .minor = 15, .patch = 7 }, linkage.nibbleVersion(0x000a0f07));
