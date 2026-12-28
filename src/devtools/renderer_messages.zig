@@ -16,7 +16,6 @@ const Allocator = std.mem.Allocator;
 const browser = @import("browser");
 const host_bridge = @import("host_bridge.zig");
 const fetch = @import("fetch");
-const hr_time = @import("hr_time");
 const NetworkContext = fetch.network.NetworkContext;
 
 pub const TabId = host_bridge.TabId;
@@ -87,8 +86,7 @@ pub const Settings = struct {
     back_forward_cache_ttl_seconds: u64,
     preferences: @import("platform").UserPreferences,
     js_memory_limit: ?usize = null,
-    /// The browser's, which its pages and workers in all processes measure their times from.
-    unix_epoch: i64,
+    unix_epoch: ?i64 = null,
     enable_test_utils: bool = false,
     enable_automation: bool = false,
 
@@ -103,7 +101,7 @@ pub const Settings = struct {
             .back_forward_cache_ttl_seconds = given.back_forward_cache_ttl_seconds,
             .preferences = given.preferences,
             .js_memory_limit = given.js_memory_limit,
-            .unix_epoch = given.unix_epoch orelse @intCast(hr_time.time_origin.estimatedMonotonicTimeOfUnixEpoch()),
+            .unix_epoch = given.unix_epoch,
             .enable_test_utils = given.enable_test_utils,
             .enable_automation = given.enable_automation,
         };

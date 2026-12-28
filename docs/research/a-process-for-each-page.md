@@ -49,7 +49,7 @@ In the middle of a script:
 
 ## A page's process, from start to end
 
-**What it is given:** `--type=page` and descriptor 3; all else is the first message: the program's build id, the browser context's settings, its heap's limits, its half of the frame ids. No path of the profile, no proxy or certificate, no other descriptor, no name of another page.
+**What it is given:** `--type=page` and descriptor 3; all else is the first message: the program's build id, the browser context's settings, its heap's limits, its half of the frame ids, and when the Unix epoch was on the clock that all processes read: `performance.timeOrigin` is measured from there in every page and worker, so that what one tells the other of time fits (HR-Time 4 has one such moment for all that can communicate; Chrome, Firefox and Safari estimate it for each page and worker anew). No path of the profile, no proxy or certificate, no other descriptor, no name of another page.
 
 **How it starts:** the program itself, by `posix_spawn`, on Linux and macOS: the page's process first and the browser beside it, so that the first page waits for one start and not for two. Then one more process waits, its engine started and its Browser made, for the next tab (Chrome's spare renderer, Firefox's preallocated processes, Safari's prewarmed one).
 

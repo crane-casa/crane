@@ -5231,6 +5231,8 @@ pub fn build(b: *std.Build) void {
                 // What a tab's network rules come to, which a page cannot say
                 // without a clock (GitHub #1780).
                 .{ .name = "fetch", .module = testing_graph.fetch },
+                // What the pages of a browser's processes measure their times from.
+                .{ .name = "hr_time", .module = testing_graph.hr_time },
                 // Crane's version (build.zig.zon), which Browser.getVersion's
                 // product names.
                 .{ .name = "build_options", .module = build_options_module },
