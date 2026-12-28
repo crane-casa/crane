@@ -4914,6 +4914,15 @@ const Painting = struct {
     }
 };
 
+test "pages of random rounds that were painted, and laid out in another way than a whole layout has them (GitHub #717)" {
+    for ([_]bool{ true, false }) |marks| {
+        try fuzzRoundWith(0x747315e8f2499f2b, 37, .{ .paints = true, .marks = marks, .changes = 3 });
+        try fuzzRoundWith(0xa32d205972eb70dd, 34, .{ .paints = true, .marks = marks, .changes = 3 });
+        try fuzzRoundWith(0xa175a30aedba5d15, 53, .{ .paints = true, .marks = marks, .changes = 3 });
+        try fuzzRoundWith(0x8111c0317a5b52ce, 31, .{ .paints = true, .marks = marks, .changes = 3 });
+    }
+}
+
 test "fuzz: random pages of each kind are painted, on a screen and on paper (GitHub #717)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x717);
     for ([_]u8{ 4, 9, 12, 13, 17, 18, 19, 23, 24, 25, 29, 31, 33, 34, 37, 44, 45, 47, 50, 51, 52, 53 }) |version| {
