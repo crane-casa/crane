@@ -59,6 +59,14 @@ const pages = [_]struct { []const u8, []const Pixel }{
     // The letters that a pseudo-element has are its own.
     .{ "<style>p { margin: 0; color: #ff0000; font: 40px/50px sans-serif } p::before { content: '\u{2588}'; color: #008000 } p::after { content: '\u{2588}' }</style><p></p>", &.{ .{ 12, 25, 0x008000 }, .{ 42, 25, 0xFF0000 } } },
     .{ "<ul style='margin: 0; padding-left: 40px; font: 40px/50px sans-serif'><li>&nbsp;</ul>", &.{ .{ 8, 25, 0xFFFFFF }, .{ 18, 27, 0x000000 }, .{ 35, 25, 0xFFFFFF } } },
+    // A picture that a mask names by one of its elements has that as its target.
+    .{ "<div style='width: 60px; height: 60px; background: #ff0000; mask-image: url(\"data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 6 6%22><style>rect { display: none } rect:target { display: inline }</style><rect id=%22a%22 width=%223%22 height=%226%22/></svg>#a\")'></div>", &.{ .{ 10, 30, 0xFF0000 }, .{ 45, 30, 0xFFFFFF } } },
+    // What a closed details shows all the same, as its ::details-content says so.
+    .{ "<style>summary { display: block; height: 20px } details::details-content { content-visibility: visible; background: #00ff00 }</style><details><summary></summary><div style='height: 30px'></div></details>", &.{ .{ 10, 10, 0xFFFFFF }, .{ 10, 35, 0x00FF00 }, .{ 10, 55, 0xFFFFFF } } },
+    // An animation that waits makes a layer of its element, which is over what is positioned before it.
+    .{ "<style>@keyframes k { from, to { transform: none } }</style><div style='position: absolute; width: 60px; height: 20px; background: #ff0000'></div><div style='width: 30px; height: 20px; background: #0000ff; animation: k 100s 100s'></div>", &.{ .{ 10, 10, 0x0000FF }, .{ 45, 10, 0xFF0000 } } },
+    // A header of a table is there again in the next column.
+    .{ "<div style='columns: 2; column-gap: 0; column-fill: auto; width: 100px; height: 60px'><table style='border-spacing: 0; width: 50px'><thead><tr><td style='padding: 0; height: 10px; background: #ff0000'></thead><tr><td style='padding: 0; height: 50px; background: #0000ff'><tr><td style='padding: 0; height: 40px; background: #00ff00'></table></div>", &.{ .{ 10, 5, 0xFF0000 }, .{ 10, 30, 0x0000FF }, .{ 60, 5, 0xFF0000 }, .{ 60, 30, 0x00FF00 } } },
 };
 
 fn everyPage() !void {
