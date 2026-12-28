@@ -100,7 +100,7 @@ test "an engine that gets no thread collects, and compiles what it must, on its 
     var is_over = false;
     defer if (!is_over) none.end();
     // (As a page's process starts it.)
-    try engine.initializeEngine(if (@hasField(engine.EngineOptions, "most_threads")) .{ .most_threads = 2 } else .{});
+    try engine.initializeEngine(.{ .most_threads = 2 });
     test_process.start();
     const page = try Page.start();
     defer page.end();

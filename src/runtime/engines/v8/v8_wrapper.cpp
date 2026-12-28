@@ -3220,10 +3220,10 @@ extern "C" bool crane_WorkerThreads_canBeMade();
 /// them is V8's start, or that of a copy (`makeWorkers`), and no work of V8's: a thread has its maker's rights on memory with a protection
 /// key, and V8 gives all of them what the maker of the first has (default-worker-threads-task-runner.cc, baseline_pku_register_).
 ///
-/// V8 goes on without a thread. Its jobs, the collector's among them, are done by the thread that waits for them; what it posts besides, by
-/// the isolate's own as a task of its loop; and the system is asked again, once a second. V8's platform ends the process where it does not get
-/// its first (the same file, CHECK(worker->started())), so it is made once there is one to be had: a page's process ended there, as it
-/// collected its garbage in a container that allows so many threads and no more (GitHub #691).
+/// V8's platform ends the process where it does not get its first (the same file, CHECK(worker->started())), as a page's did in a container
+/// that allows so many threads and no more (GitHub #691). So where there are many processes (`limitWorkers`) it is made once there is one
+/// to be had, and V8 goes on without until then: its jobs, the collector's among them, are done by the thread that waits for them; what it
+/// posts besides, by the isolate's own as a task of its loop; and the system is asked again, once a second.
 class CranePlatform final : public Platform {
  public:
     /// `made_before_threads`: made by v8_Platform_InitializeBeforeThreadCreation,
@@ -3241,14 +3241,17 @@ class CranePlatform final : public Platform {
         if (!held) makeWorkers();
     }
     /// engine.EngineOptions.most_threads. Before V8 starts, which asks for their number as it works.
-    void limitWorkers(int most) { most_workers_ = std::max(1, std::min(most, most_workers_)); }
+    void limitWorkers(int most) {
+        most_workers_ = std::max(1, std::min(most, most_workers_));
+        may_have_none_ = true;
+    }
     /// The time for them has come, unless they are held.
     void makeWorkers() {
         std::vector<Held> waiting;
         {
             std::lock_guard<std::mutex> guard(workers_mutex_);
             if (held_ || workers_.load(std::memory_order_relaxed)) return;
-            are_refused_ = !crane_WorkerThreads_canBeMade();
+            are_refused_ = may_have_none_ && !crane_WorkerThreads_canBeMade();
             if (are_refused_) return;
             workers_.store(platform::NewDefaultPlatform(most_workers_).release(), std::memory_order_release);
             waiting.swap(waiting_);
@@ -3375,6 +3378,8 @@ class CranePlatform final : public Platform {
     /// As many as V8's own platform takes by itself (libplatform's default-platform.cc
     /// GetActualThreadPoolSize), or `limitWorkers`.
     int most_workers_ = std::max(1, std::min(16, static_cast<int>(std::thread::hardware_concurrency()) - 1));
+    /// `limitWorkers` was said.
+    bool may_have_none_ = false;
     /// Another platform of V8's, whose threads they are. Never deleted, as this is not (`g_platform`).
     std::atomic<Platform*> workers_ = nullptr;
     std::mutex workers_mutex_;
