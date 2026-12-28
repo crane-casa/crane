@@ -329,3 +329,45 @@ test "back says that its time is over where the page does not say in it where it
     site.letGo();
     try expect(&h, "navigate_page", "{\"pageId\":1,\"type\":\"back\"}", "Successfully navigated back");
 }
+
+/// The site answers once a tool that waits lets others have their turn.
+const LetsGo = struct {
+    site: *page_events.Site,
+
+    fn give(context: *anyopaque, _: i64) void {
+        const self: *LetsGo = @ptrCast(@alignCast(context));
+        self.site.letGo();
+        testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
+    }
+};
+
+test "a question that a tool has for the debugger of a page ends when the page is closed before it is asked there" {
+    const site = try page_events.Site.start(testing.allocator, &.{ .{ "/a", "<!doctype html><title>a</title>", "" }, .{ "/slow", "", "" } });
+    defer site.stop();
+    var h: Harness = .{};
+    try h.start();
+    defer h.stop();
+    const arena = h.arena.allocator();
+    try expect(&h, "navigate_page", try std.fmt.allocPrint(arena, "{{\"pageId\":1,\"url\":\"http://127.0.0.1:{d}/a\"}}", .{site.listener.port()}), "Successfully navigated");
+    try expect(&h, "new_page", "{\"url\":\"about:blank\"}", "2: about:blank [selected]");
+    try expect(&h, "list_console_messages", "{\"pageId\":2}", "no console messages");
+    // The thread of both pages stands in a script of the first one's, and comes to neither the question nor the end of the page.
+    site.hold("/slow");
+    defer site.letGo();
+    try h.evaluateBetweenCalls("setTimeout(() => { const request = new XMLHttpRequest(); request.open('GET', '/slow', false); request.send() }), 1");
+    try testing.expect(site.awaitHeld());
+    const session = h.hold();
+    defer h.letGo();
+    const page = session.pageById(2).?;
+    const debugger = try arena.dupe(u8, page.debugger_session_id.?);
+    try session.client.post("Target.closeTarget", try std.fmt.allocPrint(arena, "{{\"targetId\":\"{s}\"}}", .{page.target_id}), "");
+    var goes: LetsGo = .{ .site = site };
+    session.client.own_turn_ms = 0;
+    session.client.turns = .{ .context = &goes, .give = LetsGo.give };
+    defer {
+        session.client.own_turn_ms = 10;
+        session.client.turns = null;
+    }
+    // The page is told of as closed with its own session, behind the debugger's. That one had no page then, and the tool waited its thirty seconds.
+    try testing.expectError(error.PageClosed, session.client.call("Debugger.setSkipAllPauses", "{\"skip\":true}", debugger, give_up.floor_ms));
+}
