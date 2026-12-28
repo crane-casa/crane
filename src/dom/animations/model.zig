@@ -292,6 +292,8 @@ pub const Animation = struct {
     /// The owner frees its instance: what the model owns goes. A collected
     /// owner's edges went with its wrapper (`owner_live` false).
     pub fn deinit(self: *Animation, owner_live: bool) void {
+        // The index may have its effect, which a script can hold for longer (as `Effect.setTarget`).
+        if (self.effect != null) if (registry.of(self.instance.ctx)) |own| own.targets.moved();
         self.ready.deinit(self.instance, owner_live);
         self.finished.deinit(self.instance, owner_live);
         if (self.id.len != 0) self.allocator.free(self.id);

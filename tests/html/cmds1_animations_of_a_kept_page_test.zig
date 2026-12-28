@@ -31,6 +31,11 @@ const routes = [_]http.Route{
         "globalThis.seen = 0; (function frame() { seen++; requestAnimationFrame(frame); })();</script>" },
     .{ .path = "/moves.html", .content_type = "text/html", .body = sheet ++
         "<div id=b style='animation: go 100000s linear'>b</div><script>globalThis.seen = 0; (function frame() { b.offsetWidth; seen++; requestAnimationFrame(frame); })();</script>" },
+    // Starts a transition before its first frame, and has no other animation: the index of who animates what is built again for that element alone
+    // (GitHub #1543).
+    .{ .path = "/starts.html", .content_type = "text/html", .body = "<!doctype html><style>p { opacity: 1; transition: opacity 100000s linear } p.on { opacity: 0 }</style><p id=p>p</p><script>" ++
+        "globalThis.start = () => { const was = getComputedStyle(p).opacity; p.classList.toggle('on'); return was + ' ' + getComputedStyle(p).opacity + ' ' + document.getAnimations().length; };" ++
+        "globalThis.first = start(); globalThis.seen = 0; (function frame() { seen++; requestAnimationFrame(frame); })();</script>" },
 };
 
 const Fixture = struct {
@@ -148,4 +153,18 @@ test "a page that the back/forward cache gives back has its running animations i
     // To the entry before the one that it was left from: it hears popstate before it is reactivated.
     try fixture.back(-2, "/holds.html");
     try fixture.expect("heard.join('; ')", "popstate " ++ there ++ "; pageshow " ++ there);
+}
+
+test "a page that is left takes its effects out of the index of who animates what, whether the next one is loaded or kept" {
+    const fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.goTo("/holds.html");
+    try fixture.frames("2");
+    try fixture.expect("now()", there);
+    // (A Debug build holds the index that is built for one element against a walk over every animation.)
+    try fixture.goTo("/starts.html");
+    try fixture.expect("first", "1 1 1");
+    try fixture.frames("2");
+    try fixture.back(-1, "/holds.html");
+    try fixture.expect("now()", there);
 }
