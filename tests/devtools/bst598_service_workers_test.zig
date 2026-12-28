@@ -431,7 +431,7 @@ const imports =
 test "what a client keeps one page away from no service worker of the browser context is fetched from, nor imports, until the client lets go" {
     if (!ends.supported) return error.SkipZigTest;
     var two: ends.Two = .{};
-    try two.startWith(&.{ .{ "/imports.js", imports, script }, .{ "/refused/more.js", "", script }, .{ "/refused/worker.js", worker, script } });
+    try two.startWith(&.{ .{ "/imports.js", imports, script }, .{ "/refused/more.js", "", script }, .{ "/refused/worker.js", "oninstall = () => skipWaiting();", script } });
     defer two.stop();
     const one, const other = .{ &two.mine, &two.other };
     // As Puppeteer's `blocklist` says it. The rules of a page's process are its own clients'; these requests are the browser's and a third process's.
