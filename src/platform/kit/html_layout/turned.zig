@@ -33,15 +33,13 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
     // (One that is as wide as its contents has no width that a part of it could be of; that of a ratio is one, as a height by a ratio is: CSS Sizing 4 5.1.)
     const shrinks = isWideByContents(ctx, index, level, available);
     const by_contents = shrinks and level.style.aspect_ratio <= 0;
-    // (The paddings that it has are the element's, and are of what those of this are. The layout cache does not know of it.)
+    // (The paddings that it has are the element's, and are of what those of this are.)
     const sides = ctx.sides;
     defer ctx.sides = sides;
     ctx.sides = .{ .box = own, .of = if (sides.box == index) sides.of else available.width };
-    if (style_mod.hasPercentSides(tree.get(own).style)) {
-        tree.get(own).flags.needs_layout = true;
-        // (For `widths`, which lays it out again as it was.)
-        (try tree.keepItem(ctx.allocator, own)).measured.available_width = ctx.sides.of;
-    }
+    const has_sides = style_mod.hasPercentSides(tree.get(own).style);
+    // (For `widths`, which lays it out again as it was.)
+    if (has_sides) (try tree.keepItem(ctx.allocator, own)).measured.available_width = ctx.sides.of;
     var high = (if (std.math.isNan(block.givenTo(tree, index).width)) saidOfTable(tree, index, level.style, available.width, ctx.sides.of) else null) orelse width;
     if (shrinks and !by_contents and turn.crosses and level.specified_height == null) {
         // (How long the lines are that its width comes from `Item.across` says, and that is of who asked last: its widths may have been kept from before.)
@@ -50,6 +48,8 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
         ctx.known = .{ .box = index, .around = .{ available.width, available.height }, .height = null, .quirk_height = available.quirk_height };
         _ = try widths(ctx, index, null);
     }
+    // (The layout cache does not know of its paddings. Asked how wide it is, it was laid out with none.)
+    if (has_sides) tree.get(own).flags.needs_layout = true;
     // (What is in one that is wider than its ratio says, for what is in it, was a part of that width and stays so.)
     if (shrinks and !by_contents and turn.crosses and !block.holdsTable(tree, index) and !standsInAll(tree, own)) {
         const line = if (level.specified_height != null) known else if (tree.itemOf(own)) |item| block.numberOrNull(item.across.height) else null;

@@ -6493,6 +6493,10 @@ test "a fuzz round that once differed (version 53): the line of a vertical item 
     try fuzzRoundWith(0xf31beadb409ada, 53, .{ .marks = false, .changes = 3 });
 }
 
+test "a fuzz round that once differed (version 53): the paddings in percent of a vertical fieldset that a ratio says the width of, asked how wide it is in between (GitHub #1431)" {
+    try fuzzRoundWith(0x4b615567b88ad3b9, 53, .{ .marks = false, .changes = 3 });
+}
+
 test "a fuzz round that once differed (version 52): a transform in a box whose lines turn, which was asked how wide it is and not laid out (GitHub #1431)" {
     try fuzzRoundWith(0x441f161ee871c231, 52, .{ .marks = true, .changes = 40 });
 }
