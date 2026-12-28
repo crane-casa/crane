@@ -57,14 +57,11 @@
 //! src/platform/ calls it yet - step 1 moves the first callers.
 
 const std = @import("std");
-/// What is seen of a page, as a list of commands (src/picture/display_list): `displayList` writes one.
+/// What is seen of a page, as a list of commands (src/picture/display_list): `displayList` writes one, and `textGlyphs` into one.
 pub const display_list = @import("display_list");
 const calculation = @import("calculation");
 const impl = @import("platform_impl").protocol;
 const platform_options = @import("platform_options");
-
-/// A picture as a list of commands (src/picture/display_list): `textGlyphs` writes into one.
-pub const display_list = @import("display_list");
 
 /// The bound implementation itself, for surfaces only one platform has (the
 /// testing platform's control surface, contract section 9). Code that uses it
