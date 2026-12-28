@@ -6,6 +6,7 @@ const std = @import("std");
 const platform = @import("platform");
 // image_codecs.h, translated by build.zig (addCImport).
 const c = @import("image_codecs_c");
+const jpeg_scan = @import("jpeg_scan.zig");
 
 comptime {
     // What jpeg_vectors.c calls.
@@ -27,6 +28,11 @@ fn room(allocator: std.mem.Allocator, width: u32, height: u32, limits: platform.
 }
 
 pub fn jpeg(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.ImageLimits) platform.ImageError!platform.DecodedImage {
+    return jpegBy(allocator, bytes, limits, .scan_first);
+}
+
+/// `jpeg`, or libjpeg-turbo alone, which jpeg_scan_test.zig holds it to.
+pub fn jpegBy(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.ImageLimits, by: enum { scan_first, library }) platform.ImageError!platform.DecodedImage {
     var width: u32 = 0;
     var height: u32 = 0;
     var result: c_int = 0;
@@ -38,8 +44,12 @@ pub fn jpeg(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.Im
     // jpeg_finish_decompress releases saved APP markers: read metadata first.
     const orientation = c.crane_jpeg_orientation(codec);
     var rows: u32 = 0;
-    result = c.crane_jpeg_decode(codec, output.ptr, &rows);
-    if (result == c.CRANE_OOM) return error.OutOfMemory;
+    if (by == .scan_first and try isScanned(allocator, codec, output)) {
+        rows = height;
+    } else {
+        result = c.crane_jpeg_decode(codec, output.ptr, &rows);
+        if (result == c.CRANE_OOM) return error.OutOfMemory;
+    }
     // What the data does not reach is transparent black.
     @memset(output[@as(usize, rows) * width * 4 ..], 0);
     if (orientation != 1) {
@@ -78,6 +88,13 @@ pub fn jpeg(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.Im
     };
 }
 
+/// Whether jpeg_scan.zig made all of the picture's pixels. Where it did not the library has nothing less to do.
+fn isScanned(allocator: std.mem.Allocator, codec: *c.struct_crane_jpeg, output: []u8) platform.ImageError!bool {
+    comptime std.debug.assert(@sizeOf(c.struct_crane_jpeg_plan) == @sizeOf(jpeg_scan.Plan));
+    var plan: jpeg_scan.Plan = undefined;
+    return c.crane_jpeg_plan(codec, @ptrCast(&plan)) != 0 and try jpeg_scan.decode(allocator, &plan, output);
+}
+
 /// decodeImageMetadata's JPEG ([ruling imgdecode1-1]): `jpeg`'s own steps up
 /// to its pixel memory - libjpeg-turbo's header read (crane_jpeg_open), the
 /// limits, and the EXIF orientation that swaps a rotated image's sides - so
@@ -103,6 +120,7 @@ pub const webp = @import("webp.zig");
 pub const avif = @import("avif.zig");
 
 test {
+    _ = @import("jpeg_scan_test.zig");
     _ = @import("codec_memory.zig");
     _ = avif;
     _ = @import("avif_file.zig");
