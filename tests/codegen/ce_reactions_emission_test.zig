@@ -183,15 +183,18 @@ fn bracketedFunctions(allocator: std.mem.Allocator, out: []const u8) !Names {
     var names: Names = .empty;
     errdefer names.deinit(allocator);
     var at: usize = 0;
+    // The next of each, looked for again only once it is passed: an interface's
+    // file has hardly a top-level one, so each function looked to the file's end.
+    var member: usize = 0;
+    var top_level: usize = 0;
     while (std.mem.indexOfPos(u8, out, at, "pub fn ")) |start| {
         const name_start = start + "pub fn ".len;
         const name_end = std.mem.indexOfScalarPos(u8, out, name_start, '(') orelse break;
         // The body ends where the next declaration starts: a member of an
         // interface's struct, or a mixin module's top-level one.
-        const end = @min(
-            std.mem.indexOfPos(u8, out, name_end, "\n    pub ") orelse out.len,
-            std.mem.indexOfPos(u8, out, name_end, "\npub ") orelse out.len,
-        );
+        if (member < name_end) member = std.mem.indexOfPos(u8, out, name_end, "\n    pub ") orelse out.len;
+        if (top_level < name_end) top_level = std.mem.indexOfPos(u8, out, name_end, "\npub ") orelse out.len;
+        const end = @min(member, top_level);
         if (contains(out[name_end..end], "CEReactions.begin(")) try names.append(allocator, out[name_start..name_end]);
         at = name_end;
     }
@@ -317,9 +320,27 @@ test "an inherited mixin member's alias is in its includer's table, and the mixi
     try expectSameNames("the mixin module's bracketed functions", includer_table.items, mixin_bracketed.items);
 }
 
+/// The bracketed functions of each committed mixin module, by the mixin's name:
+/// read once, however many members of however many interfaces are its.
+const Mixins = struct {
+    arena: std.mem.Allocator,
+    of: std.StringHashMapUnmanaged([]const []const u8) = .empty,
+
+    fn bracketed(self: *Mixins, mixin: []const u8) ![]const []const u8 {
+        const entry = try self.of.getOrPut(self.arena, mixin);
+        if (!entry.found_existing) {
+            errdefer _ = self.of.remove(mixin);
+            const path = try std.fmt.allocPrint(self.arena, "src/webidl/mixins/{s}.zig", .{mixin});
+            const out = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, self.arena, .limited(16 << 20));
+            entry.value_ptr.* = (try bracketedFunctions(self.arena, out)).items;
+        }
+        return entry.value_ptr.*;
+    }
+};
+
 /// The committed tree, file by file: its ce_reactions table is its bracketed
 /// functions plus its aliases of bracketed mixin functions.
-fn checkCommittedFile(arena: std.mem.Allocator, dir: []const u8, name: []const u8) !void {
+fn checkCommittedFile(arena: std.mem.Allocator, mixins: *Mixins, dir: []const u8, name: []const u8) !void {
     const io = testing.io;
     const path = try std.fmt.allocPrint(arena, "src/webidl/{s}/{s}", .{ dir, name });
     const out = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 << 20));
@@ -327,10 +348,7 @@ fn checkCommittedFile(arena: std.mem.Allocator, dir: []const u8, name: []const u
     var expected = try bracketedFunctions(arena, out);
     const aliases = try mixinAliases(arena, out);
     for (aliases.items) |alias| {
-        const mixin_path = try std.fmt.allocPrint(arena, "src/webidl/mixins/{s}.zig", .{alias.mixin});
-        const mixin_out = try std.Io.Dir.cwd().readFileAlloc(io, mixin_path, arena, .limited(16 << 20));
-        const mixin_bracketed = try bracketedFunctions(arena, mixin_out);
-        if (has(mixin_bracketed.items, alias.name)) try expected.append(arena, alias.name);
+        if (has(try mixins.bracketed(alias.mixin), alias.name)) try expected.append(arena, alias.name);
     }
     expectSameNames(path, expected.items, table.items) catch |err| return err;
 }
@@ -340,6 +358,7 @@ test "every committed interface and mixin module's table matches its brackets" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const io = testing.io;
+    var mixins: Mixins = .{ .arena = arena };
     var checked: usize = 0;
     for ([_][]const u8{ "interfaces", "mixins" }) |dir_name| {
         const dir_path = try std.fmt.allocPrint(arena, "src/webidl/{s}", .{dir_name});
@@ -349,7 +368,7 @@ test "every committed interface and mixin module's table matches its brackets" {
         while (try it.next(io)) |entry| {
             if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".zig")) continue;
             if (std.mem.eql(u8, entry.name, "root.zig")) continue;
-            try checkCommittedFile(arena, dir_name, try arena.dupe(u8, entry.name));
+            try checkCommittedFile(arena, &mixins, dir_name, try arena.dupe(u8, entry.name));
             checked += 1;
         }
     }

@@ -105,7 +105,10 @@ test "the kit's numbers for a connection and a lookup ahead are curl.h's" {
     try testing.expectEqual(@as(c_uint, @intCast(c.CURLOPT_CONNECT_ONLY)), kit.options.CURLOPT_CONNECT_ONLY);
     try testing.expectEqual(@as(c_long, c.CURL_CONNECT_ONLY_POOL), kit.options.CURL_CONNECT_ONLY_POOL);
     try testing.expectEqual(@as(c_uint, @intCast(c.CURLOPT_OPENSOCKETFUNCTION)), kit.options.CURLOPT_OPENSOCKETFUNCTION);
+    try testing.expectEqual(@as(c_uint, @intCast(c.CURLOPT_OPENSOCKETDATA)), kit.options.CURLOPT_OPENSOCKETDATA);
     try testing.expectEqual(@as(c_int, c.CURL_SOCKET_BAD), kit.options.CURL_SOCKET_BAD);
+    try testing.expectEqual(@as(c_uint, @intCast(c.CURLE_COULDNT_CONNECT)), kit.options.CURLE_COULDNT_CONNECT);
+    try testing.expectEqual(@as(c_uint, @intCast(c.CURLE_ABORTED_BY_CALLBACK)), kit.options.CURLE_ABORTED_BY_CALLBACK);
 }
 
 test "a connection made ahead carries the first request, and nothing is sent on it before" {
@@ -252,7 +255,7 @@ test "a connection ahead is for the requests with its key alone: its page's site
     try testing.expectEqual(@as(u32, 1), site.accepted.load(.acquire));
 }
 
-test "a connection ahead to an address that its page may not reach is not kept, whoever could use it" {
+test "no connection is made ahead to an address that its page may not reach" {
     if (!kit.trust.enabled) return error.SkipZigTest;
     const server = try KeepAliveServer.start(testing.allocator, 1);
     defer server.stop();
@@ -264,10 +267,9 @@ test "a connection ahead to an address that its page may not reach is not kept, 
     var early = agent.requestFor(url, .connection);
     early.reach = .public_alone;
     try agent.scheduler.startEarly(&early, &agent.route());
-    try untilIs("the connection", &server.accepted, 1);
-    try untilIs("the connection's end", &server.open, 0);
+    // The same pool, and the same thread, after it.
     try agent.get(url, 1);
-    try testing.expectEqual(@as(u32, 2), server.accepted.load(.acquire));
+    try testing.expectEqual(@as(u32, 1), server.accepted.load(.acquire));
 }
 
 test "a page has twenty connections made ahead at a time" {

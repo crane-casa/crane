@@ -74,6 +74,12 @@ pub const BrowserHost = struct {
     started: Signal = .{},
     /// Set as the Browser's thread's last act, its Browser ended (`waitEnded`).
     ended: Signal = .{},
+    /// Whose the Browser is once the host's loop is to end: its thread's, which came out of the loop, or
+    /// the thread's that waits for that (`leaveBehindIfStuck`).
+    out_of_loop: Signal = .{},
+    end_of: std.atomic.Value(EndOf) = .init(.undecided),
+    /// When its pages were first asked to end (`endPages`), in the monotonic clock's nanoseconds; 0, never.
+    pages_asked_ns: std.atomic.Value(u64) = .init(0),
     /// Set by the stop command, on the Browser's thread: the loop stops
     /// after the turn that ran it.
     stop_requested: bool = false,
@@ -371,6 +377,8 @@ pub const BrowserHost = struct {
     /// returns error.BrowserGone. Not from the Browser's own thread.
     pub fn stop(self: *BrowserHost) void {
         invariant.assert(!self.isBrowserThread(), @src());
+        // Its thread runs in the page's script for good, and the host with it: the process ends.
+        if (self.leaveBehindIfStuck()) return;
         // A CPU throttle's debt being paid ends now (EventLoop.throttleAfterWork).
         {
             self.lockEnd();
@@ -485,6 +493,7 @@ pub const BrowserHost = struct {
     /// aborted and the loop stops at its next task boundary.
     pub fn endPages(self: *BrowserHost) void {
         invariant.assert(!self.isBrowserThread(), @src());
+        _ = self.pages_asked_ns.cmpxchgStrong(0, @max(platform.monotonicNow().ns, 1), .release, .monotonic);
         if (!self.script_abort.kill()) return;
         // A pause the Browser's thread waits in - a dialog, the debugger, a
         // CPU throttle's debt - ends now: it reads the agent killed.
@@ -1418,6 +1427,10 @@ pub const BrowserHost = struct {
                 break;
             };
         }
+        // The Browser is this thread's to end, unless the program's end has gone on without it: then nothing of
+        // it is touched any more, for others may be at it.
+        if (self.end_of.cmpxchgStrong(.undecided, .its_thread, .acq_rel, .acquire) != null) return;
+        self.out_of_loop.set();
         // A crash (GH #418): the Browser's window agent was killed at its
         // memory limit, and every tab of it is gone with it - as a Chrome
         // renderer process's crash takes the tabs it ran. Its listeners hear
@@ -1453,6 +1466,43 @@ pub const BrowserHost = struct {
         // themselves off `evaluations`: the list outlives it.
         if (self.leaves.load(.acquire)) b.leave() else b.deinit();
         self.evaluations.deinit(self.allocator);
+    }
+
+    const EndOf = enum(u8) { undecided, its_thread, left_behind };
+
+    /// How long the Browser's thread has, from `endPages` on, for coming out of a script that was stopped:
+    /// nothing in a page takes time then. Far shorter than who asked the program to end waits, however many
+    /// such pages there are, for all of them are asked at once.
+    pub const stuck_after_ms: u64 = 2000;
+
+    /// After `endPages`, for a host whose process ends behind it (`endsWithProcess`): whether its
+    /// Browser's thread is one that nothing brings out of its script. V8 takes every check for a request
+    /// to stop out of some loops (GitHub #1613), and such a loop ends with the process alone. The end
+    /// goes on without that thread: whoever waits for what it was asked hears that the Browser is gone,
+    /// and what the pages have kept is written, from here, by the Profile's own threads. (What the loop's
+    /// own task wrote to localStorage before the loop is not among it: that is handed over when a task
+    /// ends or waits.) Chrome, Firefox and Safari end the page's process there. Any thread but the
+    /// Browser's; it waits, up to `stuck_after_ms`, and answers the same afterwards.
+    pub fn leaveBehindIfStuck(self: *BrowserHost) bool {
+        if (!self.leaves.load(.acquire) or self.start_error != null) return false;
+        self.endPages();
+        const until_ns = self.pages_asked_ns.load(.acquire) + stuck_after_ms * std.time.ns_per_ms;
+        if (!waitSignal(&self.out_of_loop, (until_ns -| platform.monotonicNow().ns) / std.time.ns_per_ms)) {
+            if (self.end_of.cmpxchgStrong(.undecided, .left_behind, .acq_rel, .acquire) == null) {
+                log.warn("a page's script cannot be stopped: the browser ends without it", .{});
+                // What is kept comes first: nothing below may be in its way.
+                if (self.config.profile) |profile| profile.writeBesideStuckPage();
+                const b = self.browser_ptr.?;
+                if (b.event_loop) |loop| loop.leave();
+                {
+                    self.lockEnd();
+                    defer self.unlockEnd();
+                    if (self.pause) |messages| messages.close();
+                }
+                self.ended.set();
+            }
+        }
+        return self.end_of.load(.acquire) == .left_behind;
     }
 
     /// The process ends right behind this host's: its thread leaves the
