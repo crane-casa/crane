@@ -8,6 +8,7 @@ const engine = @import("engine");
 const interfaces = @import("interfaces");
 const platform = @import("platform");
 const runtime = @import("runtime");
+const boundary_points = @import("boundary_points.zig");
 const bridge = @import("instance_bridge.zig");
 const character_data = @import("character_data.zig");
 const range_boundaries = @import("range_boundaries.zig");
@@ -66,7 +67,8 @@ pub const Highlights = struct {
             var range: u64 = 0;
             while (ranges.after(range)) |entry| {
                 range = entry.sequence;
-                try self.addRange(document, layer, range_boundaries.of(@ptrCast(@alignCast(entry.value))) orelse continue);
+                const bounds = range_boundaries.of(@ptrCast(@alignCast(entry.value))) orelse continue;
+                if (isValid(&bounds)) try self.addRange(document, layer, bounds);
             }
         }
     }
@@ -108,6 +110,24 @@ pub const Highlights = struct {
         }
     }
 };
+
+/// DOM 4.4, a StaticRange is valid: its boundaries are in one tree, each of its offsets is no more than its container is long, and it does not end before it begins. (Any other range is so always.)
+fn isValid(bounds: *const range_boundaries.Boundaries) bool {
+    const first = bridge.getNodeBase(bounds.start_container) orelse return false;
+    const last = bridge.getNodeBase(bounds.end_container) orelse return false;
+    if (bounds.start_offset > lengthOf(first) or bounds.end_offset > lengthOf(last)) return false;
+    return (boundary_points.positionInTree(boundary_points.Links, first, bounds.start_offset, last, bounds.end_offset) orelse return false) != .after;
+}
+
+/// DOM 4.2: a node's length.
+fn lengthOf(node: *NodeBase) u32 {
+    if (character_data.dataOf(node.instance()) != null) return character_data.Data.ofLeaf(node).getLength();
+    if (node.node_type == NodeBase.DOCUMENT_TYPE_NODE) return 0;
+    var out: u32 = 0;
+    var child = node.firstChild();
+    while (child) |one| : (child = one.next_sibling) out += 1;
+    return out;
+}
 
 /// The registry of `document`'s window, if a script has asked for it.
 fn registryOf(document: *Instance) ?*Instance {

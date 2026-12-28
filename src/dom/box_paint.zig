@@ -1072,6 +1072,8 @@ pub fn textParts(source: *Source, picturing: *Picturing, scratch: Allocator, ele
     @memset(styles, null);
     defer for (styles) |held| if (held) |own| own.release();
     for (marks) |*mark| if (styles[mark.layer] == null) {
+        // "none: the content ... must not be selected" (CSS UI 4 6.1): what a selection goes over all the same nobody sees selected.
+        if (all.layers.items[mark.layer].is_selection and !selects(source, element)) continue;
         styles[mark.layer] = try source.readStyleOf(element, all.layers.items[mark.layer].name);
     };
     var parts: std.ArrayList(platform.TextPart) = .empty;
@@ -1085,13 +1087,18 @@ pub fn textParts(source: *Source, picturing: *Picturing, scratch: Allocator, ele
             for (marks) |*mark| {
                 if (mark.layer == i and mark.from <= from and mark.to >= to) break;
             } else continue;
-            any = true;
             const style = (held orelse continue).style;
+            any = true;
             var background = box_picture.color.used(style, .background_color);
             // (What no rule says anything of is as light blue as on macOS in every browser, and its letters as they are: Linux has them white on a darker one.)
             if (layer.is_selection and !style.flags.has_own_look) background = .{ .red = 0.2, .green = 0.5, .blue = 1, .alpha = 0.35 };
             part.background = over(background, part.background);
             if (!style.flags.highlight_current_color) part.look.color = box_picture.color.used(style, ._webkit_text_fill_color);
+            // (The letters have the outline that the highlight says, which is none if it says nothing: Chrome 160, Firefox 162 and Safari 27.3.)
+            if (!layer.is_selection or style.flags.has_own_look) {
+                part.look.stroke = try box_picture.lengths.of(scratch, style.get(._webkit_text_stroke_width), 0) orelse 0;
+                if (part.look.stroke > 0) part.look.stroke_color = box_picture.color.used(style, ._webkit_text_stroke_color);
+            }
             try addLines(picturing, scratch, style);
             try shadowsOf(picturing, scratch, style);
             try shadows.appendSlice(scratch, picturing.shadows.items);
@@ -1107,6 +1114,22 @@ pub fn textParts(source: *Source, picturing: *Picturing, scratch: Allocator, ele
     }
     out.parts = parts.items.ptr;
     out.part_count = @intCast(parts.items.len);
+}
+
+/// Whether a selection shows the text of `element` selected: `user-select` is not inherited, but `auto` "computes to none if the computed value on the parent is none".
+fn selects(source: *Source, element: *Instance) bool {
+    var at: ?*NodeBase = bridge.getNodeBase(element);
+    while (at) |node| : (at = node.parent_node) {
+        if (node.node_type != NodeBase.ELEMENT_NODE) return true;
+        const held = (source.readStyleOf(node.instance(), null) catch return true) orelse return true;
+        defer held.release();
+        switch (held.style.keyword(.user_select)) {
+            .none => return false,
+            .auto => {},
+            else => return true,
+        }
+    }
+    return true;
 }
 
 /// `color` on `under`.

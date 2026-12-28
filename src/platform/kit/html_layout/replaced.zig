@@ -310,12 +310,17 @@ pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSi
 
 /// CSS Contain 2 3.1 and 3.2: a replaced element with size containment has a natural
 /// width (and with `contain: size` a height) of 0 and no natural ratio, or what
-/// `contain-intrinsic-size` says (CSS Sizing 4 5.1). A control of a form and the
-/// controls of a sound keep the size that they are drawn in: the browsers differ for
-/// each kind of those (Chrome 160 and Firefox 162).
+/// `contain-intrinsic-size` says (CSS Sizing 4 5.1). A control of a form keeps the size
+/// that it is drawn in, for the browsers differ for each kind of those (Chrome 160 and
+/// Firefox 162), but a drop-down box, which is as wide as one without an option.
 noinline fn containedSize(box: *const Box, natural: platform.NaturalSize) platform.NaturalSize {
-    if (isControl(box.replaced) or box.replaced == .audio) return natural;
     const style = box.style;
+    if (box.replaced == .select) {
+        var out = natural;
+        out.width = @max(0, style.contain_intrinsic_width) + @as(f64, if (style.appearance_none) 0 else drop_down_start + drop_down_end);
+        return out;
+    }
+    if (isControl(box.replaced)) return natural;
     const both = style.size_containment == .size;
     return .{
         .has_width = true,

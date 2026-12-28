@@ -3817,7 +3817,7 @@ pub fn pseudoTargetMatches(wanted: []const u8, pseudo: *const selector.PseudoEle
     if (wanted.len < i + 2 or wanted[wanted.len - 1] != ')') return false;
     const argument = wanted[i + 1 .. wanted.len - 1];
     // View Transitions 1 §5.2.1: `*` matches every name, a <custom-ident>
-    // that name only; a highlight's name is always one.
+    // that name only, and `::highlight(*)` every highlight.
     if (pseudo.name_argument) |name| if (!std.mem.eql(u8, name, argument)) return false;
     // View Transitions 2 §10.4: the captured element's class list contains
     // every class - a list that exists only during a view transition.
