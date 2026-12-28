@@ -210,18 +210,19 @@ pub const Picturing = struct {
         const its = (svg_geometry.Drawing.beginFile(allocator, root, .{ at.width, at.height }, file.file != null, self.drawing_host) catch return error.OutOfMemory) orelse return;
         defer its.end();
         try to.add(.clip_rect, .{ .shape = .{ .rect = at } });
-        // The svg element is a box, whose background is the picture's (SVG 2 2.1, "the outermost svg element").
+        // (Such a file loads nothing, SVG 2 2.6.4: its pictures are those that it brings, `broughtBy`.)
+        var painter: svg_picture.Painter = .{ .drawing = its, .to = to, .scratch = scratch, .writer = writer, .picturing = self };
+        // The svg element is a box, whose background is the picture's (SVG 2 2.1, "the outermost svg element"), and what that is seen through is all of it.
+        var opened: u32 = 2;
         if (its.styleOf(root) catch null) |held| {
             defer held.release();
+            opened += painter.groupOfFile(held.style, at) catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
             const it: box_picture.Asked = .{ .style = held.style, .box = .of(at), .to = to, .scratch = scratch };
             try it.ownBackground();
         }
         try to.add(.transform, .translation(at.x, at.y));
-        // (Such a file loads nothing, SVG 2 2.6.4: its pictures are those that it brings, `broughtBy`.)
-        var painter: svg_picture.Painter = .{ .drawing = its, .to = to, .scratch = scratch, .writer = writer, .picturing = self };
         painter.paint() catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
-        try to.pop();
-        try to.pop();
+        for (0..opened) |_| try to.pop();
     }
 
     /// The picture that `url` names in a style of `node`, added to `to`; null: it is not there, or is none.

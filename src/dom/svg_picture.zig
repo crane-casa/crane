@@ -178,6 +178,13 @@ pub const Painter = struct {
         return opened + try it.group();
     }
 
+    /// What a whole file is seen through, whose svg element is a box where `at` is (its `opacity`, its `filter`): how many commands were opened.
+    pub fn groupOfFile(self: *Painter, style: *const ComputedStyle, at: dl.Rect) Error!u32 {
+        const of: OfOne = .{ .painter = self, .node = self.drawing.svg };
+        const it: box_picture.Asked = .{ .style = style, .box = .of(at), .to = self.to, .scratch = self.scratch, .filters = .{ .context = &of, .find = OfOne.find } };
+        return it.group();
+    }
+
     /// The `filter` elements that one element's style names.
     const OfOne = struct {
         painter: *Painter,
