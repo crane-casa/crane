@@ -447,7 +447,7 @@ pub const CookieChannel = struct {
     pub fn storeLine(self: *CookieChannel, line: []const u8, parts: http_integration.Parts, request_path: []const u8, options: StoreOptions) error{BrowserGone}!void {
         const said: Line = .of(line, request_path, options);
         const shape = said.shapeOf(parts);
-        const number, const copy = noted: {
+        const noted: Noted = noted: {
             std.Io.Threaded.mutexLockUncancelable(&self.lock);
             defer std.Io.Threaded.mutexUnlock(&self.lock);
             self.writes += 1;
@@ -455,24 +455,26 @@ pub const CookieChannel = struct {
             self.dropKept(std.math.maxInt(u64));
             self.lines += 1;
             self.said[self.lines % most_lines] = .{ .number = self.lines, .shape = shape };
-            break :noted .{ self.lines, null };
+            break :noted .{ .number = self.lines, .copy = null };
         };
-        if (!self.channel.tell(.cookies, FromPage, .{ .line = .{ .said = said, .number = number, .copy = copy } })) return error.BrowserGone;
+        if (!self.channel.tell(.cookies, FromPage, .{ .line = .{ .said = said, .number = noted.number, .copy = noted.copy } })) return error.BrowserGone;
     }
 
-    /// Locked: a line of `shape` is said with `value`. Where one was said before and its cookie is in the last answer, the
-    /// answer has that value now, and is the only one that stays: the numbers of the line before and of the answer.
-    fn repeat(self: *CookieChannel, shape: u64, value: []const u8) ?struct { u64, u64 } {
+    /// `FromPage.line` has what the two are.
+    const Noted = struct { number: u64, copy: ?u64 };
+
+    /// Locked: a line of `shape` is said with `value`. Where one was said before and its cookie is in the last answer, that
+    /// has the value now, and is the only answer that stays. Null: it is a new line.
+    fn repeat(self: *CookieChannel, shape: u64, value: []const u8) ?Noted {
         var last: ?*Kept = null;
         for (&self.kept) |*slot| if (slot.*) |*kept| if (last == null or kept.number > last.?.number) {
             last = kept;
         };
         const kept = last orelse return null;
         if (!kept.isTrue()) return null;
-        // (No memory: it is a new line.)
         const line = (kept.put(self.allocator, shape, value) catch null) orelse return null;
         self.dropKept(kept.number - 1);
-        return .{ line, kept.number };
+        return .{ .number = line, .copy = kept.number };
     }
 
     /// algorithms.setCookie.
