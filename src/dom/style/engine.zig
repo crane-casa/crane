@@ -5208,7 +5208,12 @@ pub fn layoutSaid(document: *runtime.Instance, element: *runtime.Instance, id: u
     const engine = hooks.engineOf(document) orelse return;
     const rare = engine.rare orelse return;
     const containers = rare.containers orelse return;
+    const is_first = size != null and !containers.records.contains(id);
     const moved = try containers.told(engine.allocator, id, size);
+    if (containers.unkept and (moved or is_first)) {
+        containers.unkept = false;
+        containers.outdated = true;
+    }
     const node = instance_bridge.getNodeBase(element) orelse return;
     if (moved and node.is_connected) if (try invalidation.containerSized(engine.allocator, node, instance_bridge.getNodeBase(document) orelse return)) {
         // Styles that the reader found valid on its way are not.
@@ -6595,6 +6600,9 @@ pub fn styleUnder(element: *runtime.Instance, pseudo: ?[]const u8, parent: *cons
     defer res.deinit();
     if (interfaces.Document.get_documentElement(document) catch null) |root| if (element_style.existingOf(root)) |of_root| if (of_root.cached) |*cached| res.takeRootMetrics(cached.style);
     var reads: selector_matching.StateReads = .{};
+    defer if (res.sized) if (engine.rare) |rare| if (rare.containers) |containers| {
+        containers.unkept = true;
+    };
     try collectMatched(&res, element, node, state, pseudo, &reads);
     if (pseudo != null and res.matched.items.len == 0) return null;
     var providers: Providers = .of(&res, element, node, pseudo);

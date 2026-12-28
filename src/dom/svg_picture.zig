@@ -114,7 +114,7 @@ pub const Painter = struct {
 
     /// Whether `node` is a shape that is not rendered: "a computed value of zero for either dimension disables rendering of the element" (SVG 2 10), and so does a path or a row of points without any.
     fn isNothing(self: *Painter, node: *NodeBase, kind: svg_geometry.Kind) Error!bool {
-        if (kind.hasChildren() or kind.isText()) return false;
+        if (kind.hasChildren() or kind == .text or kind == .span) return false;
         const box = ((try self.drawing.bounds(node, .identity, .{})) orelse return true).rect();
         return switch (kind) {
             .rect, .circle, .ellipse, .image => box.width <= 0 or box.height <= 0,

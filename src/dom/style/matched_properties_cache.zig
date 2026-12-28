@@ -856,7 +856,8 @@ fn parentCorresponds(hit: *MatchedPropertiesCache.Correspondence, parent: *const
         cached.flags.forced_colors_active != parent.flags.forced_colors_active or
         cached.flags.in_forced_colors_mode != parent.flags.in_forced_colors_mode or
         cached.flags.forced_color != parent.flags.forced_color or
-        cached.flags.box_context != parent.flags.box_context) return false;
+        cached.flags.box_context != parent.flags.box_context or
+        cached.flags.holds_inline != parent.flags.holds_inline) return false;
     if (css.cascade.blockifiesChildren(cached) != css.cascade.blockifiesChildren(parent)) return false;
     // Align 3 7.1: every element's justify-items `legacy` reads its parent's
     // (Blink IsCacheCompatible: the parent's JustifyItems).
@@ -1320,6 +1321,7 @@ test "the parent inputs of the adjustments must match (Blink StyleAdjuster::IsCa
         .{ "display: block", "display: flex" }, // blockification
         .{ "justify-items: legacy center", "justify-items: legacy left" }, // justify-items legacy
         .{ "display: block", "display: none" }, // box context
+        .{ "display: inline", "display: ruby" }, // what is in a ruby is inline-level
     }) |pair| {
         const cache = try MatchedPropertiesCache.create(testing.allocator);
         defer cache.destroy();
