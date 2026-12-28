@@ -40,6 +40,7 @@ const server_mod = @import("server.zig");
 const Slots = @import("slots.zig").Slots;
 const verify_mod = @import("verify.zig");
 const filter_mod = @import("filter.zig");
+const written_mod = @import("written.zig");
 const spawn_mod = @import("spawn.zig");
 
 test {
@@ -52,6 +53,7 @@ test {
     _ = @import("spawn.zig");
     _ = verify_mod;
     _ = filter_mod;
+    _ = written_mod;
     _ = @import("filter_check.zig");
     _ = Args;
     // Analyse main, so `zig build test` catches what only the executable uses.
@@ -180,6 +182,9 @@ const Args = struct {
     /// the executable has, and is read for the digest seed in its place: such an
     /// executable has some hundred megabytes, and one follows each edit.
     patched: ?[]const u8 = null,
+    /// The executable's root file (`--written=FILE`, build.zig's -Dstay): its
+    /// tests are compared with those that its files have (written.zig).
+    written: ?[]const u8 = null,
 
     fn parse(arena: std.mem.Allocator, args: []const []const u8) !Args {
         var a: Args = .{};
@@ -256,6 +261,8 @@ const Args = struct {
                 a.stripped = true;
             } else if (value(arg, "--patched=")) |v| {
                 a.patched = v;
+            } else if (value(arg, "--written=")) |v| {
+                a.written = v;
             } else if (value(arg, "--verify=")) |v| {
                 try verify.append(arena, v);
             } else if (value(arg, "--verify-batched=")) |v| {
@@ -433,6 +440,9 @@ const usage =
     \\  --patched=FILE    a compiler that stays has put changes into it (build.zig's -Dstay): a failure says that
     \\                    the line numbers of its trace may be others. FILE is another one with each change:
     \\                    the digest seed is of it
+    \\  --written=FILE    FILE is its root, and a compiler that stays has made it (build.zig's -Dstay): a test
+    \\                    that no file has any more is not run, and nothing is when it lacks one that a
+    \\                    file has
     \\  --plain=PREFIX    with --many-browsers: the tests whose names start with PREFIX run without the
     \\                    busy Browser (a suite that links no V8 as an executable of its own; repeatable)
     \\
@@ -490,6 +500,14 @@ test "args: --stripped, an executable built without debug information; a run kno
     try std.testing.expect(!(try Args.parse(arena, &.{"x"})).stripped);
     // A Debug build has none by default where LLVM makes its code: the option is named.
     try std.testing.expect(std.mem.indexOf(u8, stripped_note, "-Dstrip-tests=false") != null);
+}
+
+test "args: --written, the root of an executable that a compiler that stays has made (GitHub #2036)" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try std.testing.expectEqualStrings("src/dom/root.zig", (try Args.parse(arena, &.{ "x", "--written=src/dom/root.zig" })).written.?);
+    try std.testing.expectEqual(null, (try Args.parse(arena, &.{"x"})).written);
 }
 
 test "args: --patched, an executable that a compiler that stays has changed (GitHub #2036)" {
@@ -810,7 +828,18 @@ pub fn main(init: std.process.Init) !void {
             tsan_skipped[i] = true;
         }
     }
+    const gone: ?[]const bool = if (args.written) |root| found: {
+        const found = written_mod.look(arena, io, root, md.names) catch |err|
+            launcherFailure(out, "could not compare the tests of {s} with those of its files: {f}", .{ name, root, child_mod.FmtError{ .err = err } });
+        if (found.lacking.len > 0) launcherFailure(out, "it lacks {d} tests that its files have, the first of them {s}: a file was saved after it was made, or it was made of older ones", .{ name, found.lacking.len, found.lacking[0] });
+        break :found found.left;
+    } else null;
+    if (gone) |left| {
+        const count = std.mem.countScalar(bool, left, true);
+        if (count > 0) try out.print("test_launcher: {s}: {d} tests are left in it that no file has any more, and are not run: {s}{s}\n", .{ name, count, md.names[std.mem.findScalar(bool, left, true).?], if (count > 1) ", ..." else "" });
+    }
     for (md.names, md.expects_panic, group_of, 0..) |n, panics, g, i| {
+        if (gone) |left| if (left[i]) continue;
         if (!filter.selects(n, if (g == 0) null else args.groups[g - 1].prefix)) continue;
         try listed.append(arena, @intCast(i));
         if (panics) continue;

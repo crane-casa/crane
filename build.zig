@@ -10182,7 +10182,12 @@ pub fn build(b: *std.Build) void {
     giveFunctionsTheirSections(b);
     // What stands after `--` is each launcher's then: another option is another configuration of the
     // build, a third of all that an edit takes, and the name of a test is another one each time.
-    if (programs_stay) for (launch.test_runs.items) |run| run.addPassthruArgs();
+    if (programs_stay) for (launch.test_exes.items, launch.test_runs.items) |program, run| {
+        run.addPassthruArgs();
+        // A test that was taken out of a file stays in a program that was changed, and one that lacks
+        // a test would say nothing of it: the launcher looks at the files.
+        if (program.root_module.root_source_file) |root| if (root == .src_path) run.addArg(b.fmt("--written={s}", .{root.src_path.sub_path}));
+    };
     if (programs_are_patched) patchPrograms(b, &module_graph, &engine, launch, tests_startup, engine_startup_inputs.items, platform_build.besidePatched(b, target), llvm_parts_exe);
     makeWithLlvm(b);
     if (llvm_parts > 0) {
