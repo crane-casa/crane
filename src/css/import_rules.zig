@@ -19,8 +19,8 @@
 //! (`@media;`), and a style rule with a selector that is none, which who asks says (`Drops`): the selectors are not this module's. What is wrong in the prelude of an at-rule
 //! that is known is not seen here, nor by dom/style/rules.zig, which has to count the same imports.
 //!
-//! The import's supports() condition and media query list are not evaluated: every import is fetched, as browsers
-//! fetch imports whose media does not match.
+//! The import's media query list is not evaluated: every import is fetched whose supports() condition holds (dom/style/rules.zig
+//! `blocksImport`), as browsers fetch imports whose media does not match.
 //!
 //! The input is the sheet's bytes as UTF-8: bytes at or above 0x80 are
 //! non-ASCII code points, which CSS treats as name code points, so a sheet in
@@ -44,6 +44,8 @@ const RequestModifiers = resources.RequestModifiers;
 pub const ImportRequest = struct {
     url: []u8,
     modifiers: RequestModifiers = .{},
+    /// What its rule says behind the URL. BORROWED: of the sheet's text.
+    conditions: []const u8 = "",
 
     pub fn deinit(self: *ImportRequest, allocator: Allocator) void {
         allocator.free(self.url);
@@ -239,8 +241,8 @@ fn importUrl(allocator: Allocator, sheet: []const u8, prelude: Span) Allocator.E
     tokens.pos = prelude.start;
     const first = nextNonWhitespace(&tokens);
     switch (first.token_type) {
-        .url => return .{ .url = try tokenizer.decode(allocator, first.value) },
-        .string => return .{ .url = try tokenizer.decode(allocator, first.stringContents()) },
+        .url => return .{ .url = try tokenizer.decode(allocator, first.value), .conditions = sheet[tokens.pos..prelude.end] },
+        .string => return .{ .url = try tokenizer.decode(allocator, first.stringContents()), .conditions = sheet[tokens.pos..prelude.end] },
         .function => {
             if (!tokenizer.nameEql(first.value, "url")) return null;
             if (tokens.next().token_type != .left_paren) return null;
@@ -248,7 +250,7 @@ fn importUrl(allocator: Allocator, sheet: []const u8, prelude: Span) Allocator.E
             if (argument.token_type != .string) return null;
             var modifiers = (try RequestModifiers.consume(allocator, resources.SkippingTokenizer{ .tok = &tokens })) orelse return null;
             errdefer modifiers.deinitOwned(allocator);
-            return .{ .url = try tokenizer.decode(allocator, argument.stringContents()), .modifiers = modifiers };
+            return .{ .url = try tokenizer.decode(allocator, argument.stringContents()), .modifiers = modifiers, .conditions = sheet[@min(tokens.pos, prelude.end)..prelude.end] };
         },
         else => return null,
     }
