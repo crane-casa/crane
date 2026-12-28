@@ -4043,10 +4043,11 @@ pub fn build(b: *std.Build) void {
     const chosen_platform = platform_build.choose(b, target);
     // -Dcdp=false compiles the remote end's transport out of the platform too.
     const platform_without = if (enable_cdp) chosen_platform.without else withCapability(b, chosen_platform.without, "devtools_transport");
-    // Writes the units in which the C libraries with many files are compiled
-    // (kit_build.zig `inUnits`).
-    const c_units_module = b.createModule(.{ .root_source_file = b.path("tools/c_units.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
-    const c_units = b.addExecutable(.{ .name = "c_units", .root_module = c_units_module });
+    // Looks at the files that the C libraries have compiled in units (kit_build.zig
+    // `inUnits`), for check-c-files.
+    const c_units_module = b.createModule(.{ .root_source_file = b.path("tools/c_units.zig"), .target = b.graph.host });
+    const c_units = b.addRunArtifact(b.addExecutable(.{ .name = "c_units", .root_module = c_units_module }));
+    c_units.setName("c_units: whether each C file in a unit can be in one");
     // The shared graph's C libraries (kit_build.libraries), with the step
     // that installs the kit's image codecs for any target.
     const libraries = kit_build.libraries(b, target, optimize, null, platform_build.prepareC(target), .{
@@ -10185,10 +10186,14 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(one_target_step);
         test_step.dependOn(&baseline_check.step);
     }
-    // No program compiles one C file twice (GitHub #899): part of the whole
-    // test run.
-    const c_files_step = b.step("check-c-files", "Check that no program compiles one C file twice, which can make a build wait for itself for ever (configures only; nothing is built)");
+    // No program compiles one C file twice (GitHub #899), nor do two programs of a
+    // Debug build in two ways, and what is compiled in units can be (GitHub #1453):
+    // part of the lints and of the whole test run.
+    const c_files_step = b.step("check-c-files", "Check that no program compiles one C file twice, which can make a build wait for itself for ever, that what several programs of a Debug build have is compiled once, and that each C file in a unit can be in one (one small program is built)");
     checkCFilesOncePerCompile(b, &module_graph, c_files_step);
+    // A build that takes the system's libraries has no unit.
+    if (c_units.argv.items.len > 1) c_files_step.dependOn(&c_units.step);
+    lints_step.dependOn(c_files_step);
     if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) test_step.dependOn(c_files_step);
 
     // What -Dtest-file or -Dspec asks `test-launch` for, and no more: known
@@ -10970,7 +10975,7 @@ fn addLinkOf(b: *std.Build, compiled: *std.Build.Step.Compile, into: *std.Build.
 const RunnerGraphContext = struct {
     module_config: ModuleConfig,
     /// kit_build.zig `LibrariesRequest.units`.
-    c_units: *std.Build.Step.Compile,
+    c_units: *std.Build.Step.Run,
     target_platform: Platform,
     /// The target platform's public graph, in -Doptimize's mode.
     shared: CraneModules,

@@ -428,8 +428,8 @@ pub const LibrariesRequest = struct {
     /// compiles against; null when the build's engine names none (BoringSSL
     /// then fails to build, saying so).
     cxx: ?CxxLibrary = null,
-    /// tools/c_units.zig, which writes the units of the libraries with many files (`inUnits`).
-    units: *std.Build.Step.Compile,
+    /// tools/c_units.zig, which looks at the files of the units (`inUnits`): each library adds its own.
+    units: *std.Build.Step.Run,
     /// The libraries are built as they ship (build_mode.RunnerModes.
     /// kit_as_shipped: the release builds).
     as_shipped: bool = false,
@@ -513,10 +513,11 @@ pub const one_by_one = [_][]const u8{
 /// - It gives a name of its own (a static function, a macro) to another thing than a
 ///   file of the library that comes before it: its compile fails.
 /// - It says to the headers what it wants of them, by a macro before the first one. In a
-///   unit they have been read by then: `tool` refuses it.
+///   unit they have been read by then, and the file gets something else without a word:
+///   `check` fails.
 ///
-/// `tool`: tools/c_units.zig, which writes the units.
-pub fn inUnits(library: *std.Build.Step.Compile, tool: *std.Build.Step.Compile, alone: []const []const u8) void {
+/// `check`: tools/c_units.zig, which is given the files. The lints have it.
+pub fn inUnits(library: *std.Build.Step.Compile, check: *std.Build.Step.Run, alone: []const []const u8) void {
     const module = library.root_module;
     const b = module.owner;
     var others: std.ArrayList(std.Build.Module.AddCSourceFilesOptions) = .empty;
@@ -529,17 +530,16 @@ pub fn inUnits(library: *std.Build.Step.Compile, tool: *std.Build.Step.Compile, 
         };
         const parted = unitsOf(b.allocator, files.files, alone, unit_size) catch @panic("OOM");
         if (parted.units.len == 0) continue;
-        const write = b.addRunArtifact(tool);
-        write.setName(b.fmt("write the units of {s}", .{library.name}));
-        write.addPrefixedDirectoryArg("--root=", files.root);
+        check.addPrefixedDirectoryArg("--root=", files.root);
         const names = b.allocator.alloc([]const u8, parted.units.len) catch @panic("OOM");
-        var written: ?std.Build.LazyPath = null;
+        const written = b.addWriteFiles();
         for (names, parted.units) |*name, unit| {
             name.* = b.fmt("{s}-unit-{d}{s}", .{ library.name, number, unit.extension });
-            const path = write.addPrefixedOutputFileArg("--unit=", name.*);
-            if (written == null) written = path.dirname();
-            write.addArgs(unit.files);
-            for (unit.files) |file| write.addFileInput(files.root.path(b, file));
+            var text: std.ArrayList(u8) = .empty;
+            for (unit.files) |file| text.print(b.allocator, "#include \"{s}\"\n", .{file}) catch @panic("OOM");
+            _ = written.add(name.*, text.items);
+            check.addArgs(unit.files);
+            for (unit.files) |file| check.addFileInput(files.root.path(b, file));
             number += 1;
         }
         // Another list, never a change of this one: a library that a dependency's
@@ -547,7 +547,7 @@ pub fn inUnits(library: *std.Build.Step.Compile, tool: *std.Build.Step.Compile, 
         // copyCLibrary).
         const own = b.allocator.create(std.Build.Module.CSourceFiles) catch @panic("OOM");
         own.* = files.*;
-        own.root = written.?;
+        own.root = written.getDirectory();
         own.files = names;
         object.* = .{ .c_source_files = own };
         module.addIncludePath(files.root);

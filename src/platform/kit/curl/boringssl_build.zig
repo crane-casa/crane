@@ -111,7 +111,7 @@ pub fn build(
     optimize: std.builtin.OptimizeMode,
     sanitize_c: ?std.zig.SanitizeC,
     cxx: ?kit_build.CxxLibrary,
-    units: *std.Build.Step.Compile,
+    units: *std.Build.Step.Run,
     prepare: ?kit_build.PrepareC,
 ) ?Libraries {
     const upstream = b.lazyDependency("boringssl", .{}) orelse return null;

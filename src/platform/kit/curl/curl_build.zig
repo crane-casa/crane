@@ -79,7 +79,7 @@ pub fn buildStaticLibcurl(
     sanitize_c: ?std.zig.SanitizeC,
     as_shipped: bool,
     tls: boringssl_build.Libraries,
-    units: *std.Build.Step.Compile,
+    units: *std.Build.Step.Run,
     prepare: ?kit_build.PrepareC,
 ) ?StaticLibcurl {
     // Get the curl dependency with appropriate options
@@ -592,7 +592,7 @@ const nghttp2_sources = [_][]const u8{
 /// (trust.zig), and nothing verifies a server's chain with mbedTLS:
 /// WebCrypto, kit/posix's TLS server and the tests' TLS servers only parse
 /// their own certificates. Upstream's file is compiled again.
-fn buildMbedtls(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, sanitize_c: ?std.zig.SanitizeC, units: *std.Build.Step.Compile) ?*std.Build.Step.Compile {
+fn buildMbedtls(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, sanitize_c: ?std.zig.SanitizeC, units: *std.Build.Step.Run) ?*std.Build.Step.Compile {
     const upstream = b.lazyDependency("mbedtls", .{}) orelse return null;
     const lib = b.addLibrary(.{
         .name = "mbedtls",

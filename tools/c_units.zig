@@ -1,9 +1,10 @@
-//! The units in which the C and C++ files of a library are compiled (kit_build.zig `inUnits`).
+//! Whether each C and C++ file that is compiled in a unit with others can be
+//! (kit_build.zig `inUnits`).
 //!
-//!   c_units --root=<directory> (--unit=<file to write> <file>...)...
+//!   c_units (--root=<directory> <file>...)...
 //!
-//! A unit is a file that includes the files after it, by their names below the root, and is
-//! compiled as one: the headers that they have in common are read once.
+//! A unit is a file that includes sixteen files of a library, and is compiled as one: the
+//! headers that they have in common are read once.
 //!
 //! A file that says to the headers what it wants of them, by a macro of theirs before its
 //! first one, is refused: in a unit they have been read by then, and the file would get
@@ -23,31 +24,27 @@ pub fn main(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
     const io = init.io;
     const args = try init.minimal.args.toSlice(arena);
-    var root: []const u8 = ".";
-    var unit: ?[]const u8 = null;
-    var text: std.ArrayList(u8) = .empty;
+    var root: ?[]const u8 = null;
     var refused: u8 = 0;
+    // Each graph of the build has the libraries, and names their files.
+    var looked_at: std.StringHashMapUnmanaged(void) = .empty;
     for (args[1..]) |a| {
         if (std.mem.cutPrefix(u8, a, "--root=")) |path| {
             root = path;
-        } else if (std.mem.cutPrefix(u8, a, "--unit=")) |path| {
-            if (unit) |last| try Io.Dir.cwd().writeFile(io, .{ .sub_path = last, .data = text.items });
-            text.clearRetainingCapacity();
-            unit = path;
-        } else {
-            if (unit == null) {
-                std.debug.print("usage: c_units --root=<directory> (--unit=<file to write> <file>...)...\n", .{});
-                return 2;
-            }
-            const source = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(arena, &.{ root, a }), arena, .limited(64 << 20));
-            if (asks(source)) |macro| {
-                std.debug.print("c_units: {s} sets {s} before its first header, which a file before it in the unit has read: it stands alone (the list that its library gives kit_build.zig inUnits)\n", .{ a, macro });
-                refused = 1;
-            }
-            try text.print(arena, "#include \"{s}\"\n", .{a});
+            continue;
+        }
+        const path = try std.fs.path.join(arena, &.{ root orelse break, a });
+        if ((try looked_at.getOrPut(arena, path)).found_existing) continue;
+        const source = try Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(64 << 20));
+        if (asks(source)) |macro| {
+            std.debug.print("c_units: {s} sets {s} before its first header, which a file before it in the unit has read: it stands alone (the list that its library gives kit_build.zig inUnits)\n", .{ a, macro });
+            refused = 1;
         }
     }
-    if (unit) |last| try Io.Dir.cwd().writeFile(io, .{ .sub_path = last, .data = text.items });
+    if (looked_at.count() == 0) {
+        std.debug.print("usage: c_units (--root=<directory> <file>...)...\n", .{});
+        return 2;
+    }
     return refused;
 }
 
