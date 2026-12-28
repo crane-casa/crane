@@ -10030,7 +10030,6 @@ fn attachRealm(
 
     // Store the realm in the integration for cleanup on removal
     integration.setRealmContext(
-        realm.engine_ctx,
         @ptrCast(realm),
         @ptrCast(realm),
         @ptrCast(realm),
@@ -11084,7 +11083,6 @@ fn restoreFromBfcache(integration: *IFrameIntegration, bc: *html_core.BrowsingCo
     // navigable's again - its own WindowProxy, never detached.
     // The host's page's realms stay the host's to end (hostRealmCleanup).
     integration.setRealmContext(
-        page.realm.engine_ctx,
         @ptrCast(page.realm),
         @ptrCast(page.realm),
         @ptrCast(page.realm),
@@ -11626,7 +11624,7 @@ fn createHostTraversable(allocator: std.mem.Allocator, window: *runtime.Instance
     // document" step 7, given a null creatorOrigin), as the record starts.
     integration.window_proxy = html_core.WindowProxy.init(allocator, browsing_context);
     const realm = window.ctx;
-    integration.setRealmContext(realm.engine_ctx, @ptrCast(realm), @ptrCast(realm), @ptrCast(realm), createDocumentForIframe, hostRealmCleanup, parseHtmlForIframe);
+    integration.setRealmContext(@ptrCast(realm), @ptrCast(realm), @ptrCast(realm), createDocumentForIframe, hostRealmCleanup, parseHtmlForIframe);
     integration.parse_xml_callback = &parseXmlForIframe;
     integration.update_location_callback = &updateIframeLocation;
     integration.navigate_callback = &navigateFromIntegration;
@@ -11730,7 +11728,7 @@ fn hostRealmCleanup(_: *IFrameIntegration) void {}
 /// next Window - documents and navigations go in it from here.
 fn attachHostRealm(record: *anyopaque, realm: runtime.Context) void {
     const integration: *IFrameIntegration = @ptrCast(@alignCast(record));
-    integration.setRealmContext(realm.engine_ctx, @ptrCast(realm), @ptrCast(realm), @ptrCast(realm), createDocumentForIframe, hostRealmCleanup, parseHtmlForIframe);
+    integration.setRealmContext(@ptrCast(realm), @ptrCast(realm), @ptrCast(realm), createDocumentForIframe, hostRealmCleanup, parseHtmlForIframe);
     integration.parse_xml_callback = &parseXmlForIframe;
     if (windowOfRealm(realm)) |window| giveLocationNavigateCallback(window, integration);
 }
