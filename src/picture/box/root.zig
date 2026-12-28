@@ -1,0 +1,209 @@
+//! What is to be seen of a box, from its style: its shadows, backgrounds, borders and outline, and what is in it as a group is seen through - written into a display list
+//! (GitHub #717). (CSS Backgrounds 3, Borders 4, Images 4, UI 4, Filter Effects 1, Compositing 1.)
+//!
+//! It knows computed styles (src/css) and where a box is, and no document: whose style it is, which element has the background of the page and what picture is behind an
+//! address is the caller's to know (src/dom/box_paint.zig; `Pictures`). So it compiles and is tested in seconds, as the other parts of a picture are.
+//!
+//! All of it is asked for when a picture is made, and nothing is kept.
+
+const std = @import("std");
+const css = @import("css");
+const dl = @import("display_list");
+const shapes = @import("shapes.zig");
+const borders = @import("borders.zig");
+const backgrounds = @import("backgrounds.zig");
+const gradients = @import("gradients.zig");
+pub const images = @import("images.zig");
+pub const effects = @import("effects.zig");
+const shadows = @import("shadows.zig");
+
+const Allocator = std.mem.Allocator;
+const ComputedStyle = css.computed_style.ComputedStyle;
+
+pub const Error = error{ OutOfMemory, TooLarge };
+pub const Box = shapes.Box;
+pub const Sides = shapes.Sides;
+pub const Pictures = images.Pictures;
+pub const Picture = images.Picture;
+pub const Image = images.Image;
+pub const Natural = images.Image.Natural;
+pub const isBorderArea = backgrounds.isBorderArea;
+pub const color = @import("colors.zig");
+pub const lengths = @import("lengths.zig");
+/// What a browser draws where the page leaves the look of a control to it, and before a list item.
+pub const controls = @import("controls.zig");
+pub const missing = @import("missing.zig");
+pub const gap_rules = @import("gap_rules.zig");
+/// The strokes of borders, outlines and lines under a text.
+pub const lines = @import("lines.zig");
+
+/// The `filter` elements that a style names (Filter Effects 1 5).
+pub const Filters = struct {
+    context: ?*const anyopaque = null,
+    /// What the element behind `reference` does; null: it names none.
+    find: *const fn (context: ?*const anyopaque, reference: *const css.style_values.Value, to: *dl.Builder) Error!?dl.Filter,
+
+    pub const none: Filters = .{ .find = noFilter };
+
+    fn noFilter(_: ?*const anyopaque, _: *const css.style_values.Value, _: *dl.Builder) Error!?dl.Filter {
+        return null;
+    }
+};
+
+/// The filters of `style`, for who has no box: a canvas's (HTML 4.12.5.1.20), with the `elements` that it names. They are in the list of `to`.
+pub fn filtersOf(style: *const ComputedStyle, to: *dl.Builder, scratch: Allocator, elements: Filters) Error!dl.Range {
+    const asked: Asked = .{ .style = style, .box = .of(.{}), .to = to, .scratch = scratch, .filters = elements };
+    return effects.filtersOf(&asked, style.get(.filter));
+}
+
+/// The `mask` elements that a style names (Masking 1 9), of which a layer of a mask can be made.
+pub const Masks = struct {
+    context: ?*const anyopaque = null,
+    /// The element behind an address; null: it is none, and the address may be a picture's.
+    find: *const fn (context: ?*const anyopaque, url: *const css.style_values.ResourceUrl) ?Mask,
+    /// Draws what is in it, for the box that is asked about.
+    draw: *const fn (context: ?*const anyopaque, element: *const anyopaque, to: *dl.Builder) Error!void,
+
+    pub const Mask = struct { element: *const anyopaque, by_alpha: bool };
+    pub const none: Masks = .{ .find = noMask, .draw = noContents };
+
+    fn noMask(_: ?*const anyopaque, _: *const css.style_values.ResourceUrl) ?Mask {
+        return null;
+    }
+    fn noContents(_: ?*const anyopaque, _: *const anyopaque, _: *dl.Builder) Error!void {}
+};
+
+/// A clip path of which no outline can be made, for a text is in it, say, or another clip path (Masking 1 6): what it draws is what stays.
+pub const Cut = struct {
+    context: *const anyopaque,
+    draw: *const fn (context: *const anyopaque, to: *dl.Builder) Error!void,
+};
+
+/// Who asks: for one box, or a piece of it.
+pub const Asked = struct {
+    style: *const ComputedStyle,
+    box: Box,
+    to: *dl.Builder,
+    /// What the answer needs, and nobody frees by itself.
+    scratch: Allocator,
+    pictures: Pictures = .none,
+    filters: Filters = .none,
+    masks: Masks = .none,
+    cut: ?Cut = null,
+    /// It is a control of a form whose look the page leaves to the browser (`appearance: auto`).
+    is_native: bool = false,
+    is_disabled: bool = false,
+    /// It is the root element's.
+    is_root: bool = false,
+    /// Its borders are drawn apart (`edge`).
+    has_edges: bool = false,
+    /// Where its borders are not seen: behind a legend.
+    gap: dl.Rect = .{},
+
+    /// Outer shadows, backgrounds, inner shadows, borders (CSS Backgrounds 3 7.1, CSS 2.2 E.2). With `background` where it is not painted elsewhere (`canvas`).
+    pub fn decorations(self: *const Asked, background: bool) Error!void {
+        const is_cut = try self.box.cut(self.to);
+        const own = try shapes.Shapes.of(self);
+        try shadows.outer(self, &own);
+        if (self.is_native and controls.hasOwnFrame(self)) {
+            try controls.frame(self, self.is_disabled);
+        } else {
+            if (background) try backgrounds.box(self, &own);
+            try shadows.inner(self, &own);
+            if (self.has_edges) {
+                if (is_cut) try self.to.pop();
+                return;
+            }
+            const has_gap = self.gap.width > 0;
+            if (has_gap) {
+                try self.to.beginPath();
+                for ([2]dl.Rect{ .of(-1e6, -1e6, 2e6, 2e6), self.gap }) |rect| try borders.addRound(self.to, &.{ .rect = rect });
+                try self.to.add(.clip_path, .{ .path = try self.to.endPath(), .rule = .evenodd });
+            }
+            try borders.box(self, &own);
+            if (has_gap) try self.to.pop();
+        }
+        if (is_cut) try self.to.pop();
+    }
+
+    /// The backgrounds that the letters of the box cut out (`background-clip: text`): two sheets are open then, and on the inner one the letters are to be drawn. No for a box without.
+    pub fn throughLetters(self: *const Asked) Error!bool {
+        if (!backgrounds.hasLetters(self)) return false;
+        try self.to.add(.layer, .{ .bounds = self.box.whole });
+        try backgrounds.throughLetters(self);
+        try self.to.add(.layer, .{ .bounds = self.box.whole, .mode = .destination_in });
+        return true;
+    }
+
+    /// One of its borders, in the strip that `box` is.
+    pub fn side(self: *const Asked, which: u8) Error!void {
+        return borders.strip(self, which);
+    }
+
+    /// The lines in the gaps between its items.
+    pub fn rules(self: *const Asked, kind: gap_rules.Kind, gaps: []const gap_rules.Gap) Error!void {
+        return gap_rules.draw(self, kind, gaps);
+    }
+
+    /// The background of the page, on all of `canvas`, placed by the root's box (CSS Backgrounds 3 2.11.1), which `box` is.
+    pub fn canvas(self: *const Asked, all: dl.Rect) Error!void {
+        return backgrounds.canvas(self, all);
+    }
+
+    pub fn outline(self: *const Asked) Error!void {
+        return borders.outline(self);
+    }
+
+    /// What stands in a replaced element: `image` in its content box, as `object-fit` and `object-position` have it (Images 3 5.5, 5.6), and what is outside of that is cut off.
+    pub fn object(self: *const Asked, image: Image) Error!void {
+        const own = try shapes.Shapes.of(self);
+        const area = own.content.rect;
+        if (area.width <= 0 or area.height <= 0) return;
+        const place = try self.placeOfObject(area, image.natural());
+        // (`overflow: clip` is the browser's own rule for such elements: CSS Overflow 4 3.1.)
+        const is_cut = own.content.isRound() or self.style.keyword(.overflow_x) != .visible and (place.x < area.x or place.y < area.y or place.x + place.width > area.x + area.width + 0.01 or place.y + place.height > area.y + area.height + 0.01);
+        if (is_cut) try own.content.clip(self.to);
+        try image.draw(self, place);
+        if (is_cut) try self.to.pop();
+    }
+
+    /// Where in `area` something of such a size is.
+    pub fn placeOfObject(self: *const Asked, area: dl.Rect, natural: Natural) Error!dl.Rect {
+        const all = [2]f64{ area.width, area.height };
+        const fit = self.style.keyword(.object_fit);
+        const as_is = images.sizeOf(natural, null, null, all);
+        const contained = if (images.ratioOf(natural)) |ratio| images.fitted(ratio, all, .contain) else all;
+        const size: [2]f64 = switch (fit) {
+            .contain => contained,
+            .cover => if (images.ratioOf(natural)) |ratio| images.fitted(ratio, all, .cover) else all,
+            .none => as_is,
+            .scale_down => if (as_is[0] <= contained[0]) as_is else contained,
+            else => all,
+        };
+        var at = [2]f64{ (all[0] - size[0]) / 2, (all[1] - size[1]) / 2 };
+        const position = self.style.get(.object_position);
+        if (position == .image_position and position.image_position.data == .computed) for (&at, &position.image_position.data.computed, 0..) |*to, *offset, axis| {
+            to.* = try gradients.offsetOf(self, offset, all[axis] - size[axis]);
+        };
+        return .{ .x = @floatCast(area.x + at[0]), .y = @floatCast(area.y + at[1]), .width = @floatCast(size[0]), .height = @floatCast(size[1]) };
+    }
+
+    /// The edge that is so far inside of the border box, with its round corners.
+    pub fn edge(self: *const Asked, by: *const Sides) Error!shapes.Edge {
+        return shapes.within((try shapes.Shapes.of(self)).border, by.*);
+    }
+
+    /// What all that is in the box's stacking context is seen through: how many commands it opened. A clip path is the caller's.
+    pub fn group(self: *const Asked) Error!u32 {
+        return effects.open(self);
+    }
+
+    /// Before those are closed: what a clip path and a mask leave.
+    pub fn endGroup(self: *const Asked) Error!void {
+        return effects.close(self);
+    }
+};
+
+test {
+    _ = @import("box_test.zig");
+}

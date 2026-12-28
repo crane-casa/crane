@@ -2479,13 +2479,14 @@ const element_and_pseudos = [_]?[]const u8{ null, "before", "after" };
 /// The fixture's one transition: its values move with the clock.
 const moving = [_]styles_oracle.Longhand{.outline_color};
 
-/// The serials of each labelled element's cached style and of its ::before
-/// and ::after (0: none cached), the document's and every shadow tree's, by
-/// its data-n label (elements without one - html, head, body, style - are
-/// left out), and which element of the walk it is.
+/// What tells one resolution of each labelled element's cached style, and of
+/// its ::before and ::after, from the next (0: none cached), the document's
+/// and every shadow tree's, by its data-n label (elements without one - html,
+/// head, body, style - are left out), and which element of the walk it is.
 const Serials = struct {
     at: usize,
-    of: [element_and_pseudos.len]u32,
+    of: [element_and_pseudos.len]u64 = @splat(0),
+    held: [element_and_pseudos.len]?*const Cached.Style = @splat(null),
 
     /// Its styles in `styles`, a read of the tree that this walk went through.
     fn stylesIn(self: Serials, styles: *const styles_oracle.Styles) []const styles_oracle.One {
@@ -2493,12 +2494,17 @@ const Serials = struct {
     }
 };
 
-/// What tells one resolution of a cached style from the next: its serial
-/// (every resolution but one that keeps it for its children - batch 7, the
-/// serial chain: a style whose new values no child reads) and its base
-/// serial (every style change event, those included).
-fn resolution(c: dom.style.element_style.Cached) u32 {
-    return c.serial +% c.base_serial *% 0x9e3779b1;
+const Cached = struct {
+    const Style = std.meta.Child(@FieldType(dom.style.element_style.Cached, "style"));
+};
+
+/// A resolution's serial, and the style that came of it: a style whose new
+/// values no child reads keeps the serial for the children (batch 7, the
+/// serial chain). It is held, so that no later one is made in its place.
+fn resolution(c: dom.style.element_style.Cached, held: *?*const Cached.Style) u64 {
+    c.style.retain();
+    held.* = c.style;
+    return @intFromPtr(c.style) +% @as(u64, c.serial) *% 0x9e3779b97f4a7c15;
 }
 
 fn serialsOf(document: *runtime.Instance) !std.StringHashMap(Serials) {
@@ -2513,11 +2519,12 @@ fn serialsOf(document: *runtime.Instance) !std.StringHashMap(Serials) {
         const data = dom.element_data.of(e) orelse continue;
         const n = data.findAttribute(null, "data-n") orelse continue;
         const state = dom.style.element_style.existingOf(e);
-        const serials: Serials = .{ .at = elements, .of = if (state) |st| .{
-            if (st.cached) |c| resolution(c) else 0,
-            if (st.pseudoCached("before")) |p| resolution(p.cached) else 0,
-            if (st.pseudoCached("after")) |p| resolution(p.cached) else 0,
-        } else @splat(0) };
+        var serials: Serials = .{ .at = elements };
+        if (state) |st| {
+            if (st.cached) |c| serials.of[0] = resolution(c, &serials.held[0]);
+            if (st.pseudoCached("before")) |p| serials.of[1] = resolution(p.cached, &serials.held[1]);
+            if (st.pseudoCached("after")) |p| serials.of[2] = resolution(p.cached, &serials.held[2]);
+        }
         const key = try std.testing.allocator.dupe(u8, n.value);
         errdefer std.testing.allocator.free(key);
         try map.put(key, serials);
@@ -2528,13 +2535,15 @@ fn serialsOf(document: *runtime.Instance) !std.StringHashMap(Serials) {
 fn freeSerials(map: *std.StringHashMap(Serials)) void {
     var it = map.keyIterator();
     while (it.next()) |key| std.testing.allocator.free(key.*);
+    var values = map.valueIterator();
+    while (values.next()) |serials| for (serials.held) |held| if (held) |style| @constCast(style).release();
     map.deinit();
 }
 
 /// The push path's proof (main's condition for this lane): every element,
 /// ::before and ::after whose values a resolution from scratch changed
 /// since `before` was resolved again by the time the forced read returned -
-/// its serial moved between `serials_before` and `serials_after`, at a read
+/// it has another number in `serials_after` than in `serials_before`, at a read
 /// during the changes or at the forced read itself: each resolution whose
 /// inputs moved is its style change event, so none is left for later. But
 /// those that nothing displays (`nothingDisplays`).

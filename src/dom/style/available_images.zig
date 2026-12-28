@@ -183,8 +183,10 @@ pub const Encoded = struct {
 
     /// Decode the pixels, with `allocator` (OWNED by the caller). Any
     /// thread: the platform's decodeImage is stateless.
-    pub fn decode(self: *const Encoded, allocator: Allocator) platform.ImageError!platform.DecodedImage {
-        return platform.decodeImage(allocator, platform.Str.from(self.mime), platform.Bytes.from(self.bytes), image_limits);
+    pub fn decode(self: *const Encoded, allocator: Allocator, colors: platform.ImageLimits.Colors) platform.ImageError!platform.DecodedImage {
+        var limits = image_limits;
+        limits.colors = colors;
+        return platform.decodeImage(allocator, platform.Str.from(self.mime), platform.Bytes.from(self.bytes), limits);
     }
 };
 
@@ -201,6 +203,9 @@ pub const Image = struct {
     refs: usize = 1,
     width: u32,
     height: u32,
+    /// What the numbers of its pixels are: sRGB's, unless somebody has asked for more (`widen`).
+    space: platform.ImageSpace = .srgb,
+    is_wide: bool = false,
     /// The file gives no size of its own, but the ratio of the default one that it has here (platform.ImageMetadata).
     sizeless: bool = false,
     ratio: f64 = 0,
@@ -212,6 +217,8 @@ pub const Image = struct {
     /// How the decode ended, once `decoded`.
     status: platform.ImageDecodeStatus = .complete,
     empty: bool = false,
+    /// Its numbers are not those of its file, which means other colours by them (platform.DecodedImage).
+    converted: bool = false,
     /// Whether it has been decoded - or a decode failed (`failed`): what is
     /// said of the decode stays known when the pixels go.
     decoded: bool,
@@ -348,8 +355,10 @@ pub const Image = struct {
         if (outcome) |image| {
             if (image.width == self.width and image.height == self.height) {
                 self.pixels = @constCast(image.pixels.slice());
+                self.space = image.space;
                 self.status = image.status;
                 self.empty = image.empty;
+                self.converted = image.converted;
             } else {
                 // decodeImageMetadata's contract is that the header's size
                 // is the decode's, and pixels of another size would be read
@@ -391,9 +400,16 @@ pub const Image = struct {
     pub fn pixelsNow(self: *Image, room: ?*Pixels) bool {
         if (self.needsPixels()) {
             if (room) |pixels| pixels.decodes += 1;
-            self.install(room, self.encoded.?.decode(self.allocator));
+            self.install(room, self.encoded.?.decode(self.allocator, if (self.is_wide) .srgb_or_p3 else .srgb));
         } else if (room) |pixels| pixels.took(self);
         return !self.failed;
+    }
+
+    /// A canvas that has more colours than sRGB draws it: its pixels have them too from now on, if its file says any (GitHub #2011).
+    pub fn widen(self: *Image) void {
+        if (self.is_wide) return;
+        self.is_wide = true;
+        if (self.encoded != null and !self.vector) self.dropPixels();
     }
 
     /// Whether img.decode() must decode this image before it resolves: it has

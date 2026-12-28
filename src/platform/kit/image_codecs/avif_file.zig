@@ -48,6 +48,8 @@ pub const Picture = struct {
     /// The matrix and the range of its colours, where the file has a word of its
     /// own for them; else the AV1 data's is taken.
     colors: ?Colors,
+    /// The ICC profile of its colours, in the file.
+    profile: ?[]const u8,
     color: Tiles,
     alpha: ?Tiles,
     /// The colours were multiplied with the opacity before they were coded.
@@ -71,6 +73,8 @@ pub const Coding = struct {
 pub const Colors = struct {
     /// ISO/IEC 23091-2's numbers.
     primaries: u16,
+    /// (2: nobody said.)
+    transfer: u16 = 2,
     matrix: u16,
     full_range: bool,
 };
@@ -332,7 +336,7 @@ const Properties = struct {
     colors: ?Colors = null,
     /// More than one `nclx`, or more than one profile: no reader could choose.
     colors_twice: bool = false,
-    profile: bool = false,
+    profile: ?[]const u8 = null,
     profile_twice: bool = false,
     /// What `pixi` says of the samples.
     samples: ?Samples = null,
@@ -358,9 +362,9 @@ const Properties = struct {
             } else {
                 self.colors_twice = true;
             },
-            .profile => {
-                self.profile_twice = self.profile;
-                self.profile = true;
+            .profile => |profile| {
+                self.profile_twice = self.profile != null;
+                self.profile = profile;
             },
             .samples => |samples| if (self.samples == null) {
                 self.samples = samples;
@@ -454,7 +458,7 @@ const Property = union(enum) {
     size: [2]u32,
     config: struct { bytes: []const u8, coding: Coding },
     colors: Colors,
-    profile,
+    profile: []const u8,
     samples: Samples,
     auxiliary: bool,
     clap: Clap,
@@ -495,14 +499,14 @@ const Property = union(enum) {
         }
         if (eql(kind, "colr")) {
             const type_ = try reader.name();
-            if (eql(type_, "rICC") or eql(type_, "prof")) return if (reader.left() == 0) error.Corrupt else .profile;
+            if (eql(type_, "rICC") or eql(type_, "prof")) return if (reader.left() == 0) error.Corrupt else .{ .profile = reader.bytes[reader.at..] };
             if (!eql(type_, "nclx")) return .harmless;
             const primaries = try reader.int(u16);
-            _ = try reader.int(u16);
+            const transfer = try reader.int(u16);
             const matrix = try reader.int(u16);
             const range = try reader.int(u8);
             if (range & 0x7f != 0) return error.Corrupt;
-            return .{ .colors = .{ .primaries = primaries, .matrix = matrix, .full_range = range != 0 } };
+            return .{ .colors = .{ .primaries = primaries, .transfer = transfer, .matrix = matrix, .full_range = range != 0 } };
         }
         if (eql(kind, "pixi")) return .{ .samples = try .read(&reader) };
         if (if (of_track) eql(kind, "auxi") else eql(kind, "auxC")) {
@@ -938,6 +942,7 @@ fn stillPicture(gpa: Allocator, items: *const Items, boxes: *const TopBoxes) Err
         .height = size[1],
         .coding = tiles.coding,
         .colors = colors,
+        .profile = color.properties.profile orelse if (tiles.of_first) |first| first.properties.profile else null,
         .color = tiles.of,
         .alpha = if (alpha) |found| found.tiles else null,
         .premultiplied = premultiplied: {
@@ -1384,6 +1389,7 @@ fn firstFrame(gpa: Allocator, file: []const u8, tracks: []const Track) Error!Pic
         .height = color.height,
         .coding = properties.coding,
         .colors = colors,
+        .profile = properties.profile,
         .color = tiles,
         .alpha = if (alpha) |track| try frameTiles(gpa, file, track) else null,
         .premultiplied = if (alpha) |track| color.premultiplied_by == track.id else false,

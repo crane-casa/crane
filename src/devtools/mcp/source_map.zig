@@ -15,6 +15,7 @@
 //!     `ParsedURL.isRelativeURL`, `normalizePath`
 
 const std = @import("std");
+const json_reader = @import("../json_reader.zig");
 const json_value = @import("json_value.zig");
 const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
@@ -261,7 +262,7 @@ pub fn parse(
     defer scratch.deinit();
     const tmp = scratch.allocator();
 
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, tmp, content, .{}) catch |err| switch (err) {
+    const parsed = json_reader.parse(tmp, content) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.InvalidSourceMap,
     };

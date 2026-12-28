@@ -48,8 +48,8 @@ pub fn deinit(instance: *runtime.Instance) void {
 fn drawFocusIfNeeded(instance: *runtime.Instance, element: *runtime.Instance, path: ?*runtime.Instance) !void {
     // The context's state, and the Path2D's (its path is the intended path
     // step 2 would draw along).
-    _ = dom.canvas_2d.stateOf(instance) orelse return error.InvalidStateError;
-    if (path) |given| _ = dom.image_sources.path2dPath(given) orelse return error.InvalidStateError;
+    const state = dom.canvas_2d.stateOf(instance) orelse return error.InvalidStateError;
+    const own = if (path) |given| dom.image_sources.path2dPath(given) orelse return error.InvalidStateError else null;
     // 1. If element is not focused or is not a descendant of context's
     //    canvas element, then return. "Focused": the currently focused area
     //    of its top-level traversable (a read: no focus update runs).
@@ -58,8 +58,8 @@ fn drawFocusIfNeeded(instance: *runtime.Instance, element: *runtime.Instance, pa
     const document = (try interfaces.Node.get_ownerDocument(element)) orelse return;
     if (html.focus.currentlyFocusedArea(document) != element) return;
     // 2. Draw a focus ring of the appropriate style along path, following
-    //    platform conventions - a renderer's, and Crane 0.1 has none (the
-    //    user's ruling on GitHub #221): nothing is painted.
+    //    platform conventions.
+    try dom.canvas_2d.focusRing(state, if (own) |its| &its.path else null);
     // 3. Inform the user that the focus is at the location given by the
     //    intended path - an accessibility API's: Crane's exposes no canvas
     //    geometry (TODO: an accessibility host that reads one).
