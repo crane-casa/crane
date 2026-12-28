@@ -65,7 +65,7 @@ pub const Finder = struct {
             try if (kept.lanes) |side| self.ofLanes(kept, side) else self.ofGrid(kept);
         } else if (self.tree.columns.getPtr(index)) |kept| {
             kind = .columns;
-            for (kept.rows) |*row| if (row.height < std.math.inf(f64)) try self.ofColumns(kept, row);
+            for (if (self.pieces.len > 1 and kept.folded.len != 0) kept.folded else kept.rows) |*row| if (row.height < std.math.inf(f64)) try self.ofColumns(kept, row);
         } else return null;
         if (self.lines.items.len == 0) return null;
         return .{ .kind = kind, .lines = self.lines.items.ptr, .count = @intCast(self.lines.items.len), .parts = self.parts.items.ptr };

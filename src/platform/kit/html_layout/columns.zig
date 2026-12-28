@@ -176,18 +176,43 @@ pub const Kept = struct {
     /// How many others it is in, by which one in its own columns is parted there or not (`column_units.List.isNear`).
     around: u32 = 0,
 
+    /// Of one in the columns of another: its rows as they go on there (`Filling.keepInner`), for who draws lines between its own columns (gaps.zig).
+    folded: []Row = &.{},
+
     pub fn deinit(self: *Kept, allocator: Allocator) void {
-        self.dropRows(allocator);
+        free(allocator, &self.rows);
+        free(allocator, &self.folded);
         self.dropMoves();
     }
 
-    fn dropRows(self: *Kept, allocator: Allocator) void {
-        for (self.rows) |*row| {
+    fn free(allocator: Allocator, rows: *[]Row) void {
+        for (rows.*) |*row| {
             allocator.free(row.folds);
             allocator.free(row.tops);
         }
-        allocator.free(self.rows);
-        self.rows = &.{};
+        allocator.free(rows.*);
+        rows.* = &.{};
+    }
+
+    /// `rows`, with their lists, `allocator`'s.
+    fn dupe(allocator: Allocator, rows: []const Row) Allocator.Error![]Row {
+        const out = try allocator.alloc(Row, rows.len);
+        var done: usize = 0;
+        errdefer {
+            for (out[0..done]) |*row| {
+                allocator.free(row.folds);
+                allocator.free(row.tops);
+            }
+            allocator.free(out);
+        }
+        for (out, rows) |*row, *own| {
+            row.* = own.*;
+            row.folds = try allocator.dupe(f64, own.folds);
+            errdefer allocator.free(row.folds);
+            row.tops = try allocator.dupe(Row.Top, own.tops);
+            done += 1;
+        }
+        return out;
     }
 
     fn dropMoves(self: *Kept) void {
@@ -1243,28 +1268,24 @@ pub const Filling = struct {
     /// The rows are what its container keeps.
     fn commit(self: *Filling, general: Allocator, contents: *const Contents) Allocator.Error!void {
         const kept = self.tree.columns.getPtr(self.index).?;
-        const rows = try general.alloc(Row, self.rows.items.len);
-        var done: usize = 0;
-        errdefer {
-            for (rows[0..done]) |*row| {
-                general.free(row.folds);
-                general.free(row.tops);
-            }
-            general.free(rows);
-        }
-        for (rows, self.rows.items) |*row, *own| {
-            row.* = own.*;
-            row.folds = try general.dupe(f64, own.folds);
-            errdefer general.free(row.folds);
-            row.tops = try general.dupe(Row.Top, own.tops);
-            done += 1;
-        }
-        kept.dropRows(general);
+        const rows = try Kept.dupe(general, self.rows.items);
+        Kept.free(general, &kept.rows);
         kept.rows = rows;
         kept.contents = contents.*;
         kept.holds_placed = null;
         kept.is_plain = self.inner.len == 0 and (rows.len == 0 or (rows.len == 1 and rows[0].used == 1 and rows[0].folds.len == 0 and !kept.shape.from_right and rows[0].height >= contents.height - column_units.tiny));
         kept.dropMoves();
+    }
+
+    /// The rows of the containers in its columns, as they are now.
+    fn keepInner(self: *const Filling, general: Allocator) Allocator.Error!void {
+        for (self.inner) |*own| {
+            try own.keepInner(general);
+            const kept = self.tree.columns.getPtr(own.index).?;
+            const rows = try Kept.dupe(general, own.rows.items);
+            Kept.free(general, &kept.folded);
+            kept.folded = rows;
+        }
     }
 };
 
@@ -2078,6 +2099,7 @@ fn shareIn(tree: *Tree, general: Allocator, arena: *Arena, index: Index) Allocat
     var filling: Filling = undefined;
     try filling.init(tree, scratch, index, .{}, null);
     _ = try filling.all(&kept.contents, kept.rows);
+    try filling.keepInner(general);
     try moveIn(tree, general, scratch, &filling, true);
 }
 
