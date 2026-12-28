@@ -292,7 +292,7 @@ fn buildWebp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
 
 /// Those in no unit (kit_build.zig `inUnits`): each of the first three has functions, or a structure, of the same name as a file before it, and what only an encoder has shares names with
 /// the decoder's files and with one another.
-const webp_alone = [_][]const u8{ "demux/demux.c", "dsp/filters_neon.c", "dsp/filters_sse2.c" } ++ webp_encoder;
+const webp_alone = [_][]const u8{ "demux/demux.c", "dsp/filters_neon.c", "dsp/filters_sse2.c", "dsp/enc_sse41.c", "dsp/lossless_enc_sse41.c", "dsp/lossless_enc_avx2.c" } ++ webp_encoder;
 
 /// libwebp's src/dec, src/demux, src/dsp (libwebpdspdecode) and src/utils
 /// Makefile.am, what a decoder is, and what an encoder has beside that; a file
