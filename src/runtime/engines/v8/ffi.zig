@@ -4600,6 +4600,8 @@ pub extern fn v8_test_Isolate_LeaveYoung(isolate: *Isolate, room: u32) bool;
 pub extern fn v8_Isolate_CollectAt(isolate: *Isolate, place: u32, full: bool) u32;
 /// The same, and V8 begins to mark for a full collection there, beside the page's script.
 pub extern fn v8_test_Isolate_MarkAt(isolate: *Isolate, place: u32) u32;
+/// Such a place: where the adapter makes an object on V8's heap without asking V8 (young_objects.takeCopy). Nothing in a build that has none.
+pub extern fn v8_Isolate_Place(isolate: *Isolate) void;
 /// tests/v8/wr8_anchor_free_test.zig: a full collection V8 does not force
 /// (critical memory pressure), after which the C++ heap sweeps lazily; whether
 /// the C++ heap is still collecting when it returns.
