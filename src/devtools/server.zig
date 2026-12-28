@@ -3004,7 +3004,6 @@ pub const Server = struct {
         }
     }
 
-    /// An event no context takes: what it carries goes.
     /// A line of a page's (Options.log), which names its tab where there are several.
     fn writeLog(self: *Server, context: *targets.Context, tab: host_bridge.TabId, text: []const u8) void {
         const log_ = self.options.log orelse return;
@@ -3018,6 +3017,7 @@ pub const Server = struct {
         log_.write(log_.context, if (count > 1 and place != 0) place else null, text);
     }
 
+    /// An event no context takes: what it carries for one goes.
     fn dropEvent(event: browser_side.TargetEvent) void {
         switch (event) {
             .crashed => |keep| if (keep) |k| k.destroy(),
@@ -4202,11 +4202,18 @@ const TargetEventTask = struct {
     event: browser_side.TargetEvent,
 
     fn run(self: *TargetEventTask, server: *Server) void {
-        defer self.drop(server.allocator);
+        defer self.heard(server.allocator);
         server.handleTargetEvent(self.side, self.event);
     }
 
+    /// The server has ended before it heard this: what a context takes goes too.
     pub fn drop(self: *TargetEventTask, allocator: Allocator) void {
+        Server.dropEvent(self.event);
+        self.heard(allocator);
+    }
+
+    /// What of the event nobody takes goes, whoever heard it.
+    fn heard(self: *TargetEventTask, allocator: Allocator) void {
         switch (self.event) {
             .navigated => |e| {
                 allocator.free(e.url);
