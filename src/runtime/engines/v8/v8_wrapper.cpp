@@ -37040,6 +37040,13 @@ extern "C" uint32_t v8_Isolate_CollectAt(Isolate* isolate, uint32_t place, bool 
 #endif
 }
 
+/// A place of young_objects.zig's, which makes the copy of an object itself where the young generation has room for it (collects.h).
+extern "C" void v8_Isolate_Place(Isolate* isolate) {
+#if CRANE_COLLECTS
+    collects(isolate);
+#endif
+}
+
 /// Tests alone: the same, and what comes at the place is no collection: V8 begins to mark for one there.
 extern "C" uint32_t v8_test_Isolate_MarkAt(Isolate* isolate, uint32_t place) {
 #if CRANE_COLLECTS

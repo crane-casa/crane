@@ -355,19 +355,33 @@ fn internalResponseOf(allocator: Allocator, entry: *const records.Entry) !*Inter
 }
 
 /// Wrap `object` at once: its wrapper owns it from here, so a step that fails
-/// before script holds it leaves nothing behind.
-fn wrapNow(realm: runtime.Context, object: *runtime.Instance) !*runtime.Instance {
-    const wrapper = engine.retainValue(realm, runtime.JSValue.fromInstance(object)) catch |err| {
+/// before script holds it leaves nothing behind. OWNED, until script or an
+/// array has it: whatever is made meanwhile may collect a wrapper that nothing
+/// holds, and then the object is half gone (GitHub #1663).
+fn wrapNow(realm: runtime.Context, object: *runtime.Instance) !engine.Owned {
+    return engine.retainValue(realm, runtime.JSValue.fromInstance(object)) catch |err| {
         object.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(object));
         return err;
     };
-    wrapper.release();
-    return object;
+}
+
+/// A new frozen array of what `make` makes of each of `entries`, in `realm`.
+fn frozenArrayOf(realm: runtime.Context, entries: []const records.Entry, comptime make: anytype) !engine.Owned {
+    const allocator = realm.allocator;
+    const values = try allocator.alloc(runtime.JSValue, entries.len);
+    defer allocator.free(values);
+    var made: usize = 0;
+    defer for (values[0..made]) |value| (engine.Owned{ .value = value }).release();
+    for (entries, values) |*entry, *value| {
+        value.* = (try make(realm, entry)).take();
+        made += 1;
+    }
+    return engine.createFrozenArray(realm, values);
 }
 
 /// "A new Response object associated with response and a new Headers object
 /// whose guard is immutable", in `realm`.
-fn responseObject(realm: runtime.Context, entry: *const records.Entry) !*runtime.Instance {
+fn responseObject(realm: runtime.Context, entry: *const records.Entry) !engine.Owned {
     const internal = try internalResponseOf(realm.allocator, entry);
     const object = interfaces.Response.init(realm.allocator, realm) catch |err| {
         internal.deinit();
@@ -383,8 +397,8 @@ fn responseObject(realm: runtime.Context, entry: *const records.Entry) !*runtime
 
 /// "A new Request object associated with request and a new associated
 /// Headers object whose guard is immutable", in `realm`.
-fn requestObject(realm: runtime.Context, stored: *const records.StoredRequest) !*runtime.Instance {
-    const internal = try internalRequestOf(realm.allocator, stored);
+fn requestObject(realm: runtime.Context, entry: *const records.Entry) !engine.Owned {
+    const internal = try internalRequestOf(realm.allocator, &entry.request);
     const object = interfaces.Request.init(realm.allocator, realm) catch |err| {
         internal.deinit();
         return err;
@@ -1323,7 +1337,8 @@ const PendingCall = struct {
             // open() step 2.4: a new Cache object representing the cache.
             .cache => {
                 const object = try wrapNow(realm, try interfaces.Cache.initWith(realm.allocator, realm, .{ .cache = CacheHandle{ .storage = self.storage, .cache = outcome.cache } }));
-                try self.resolve(runtime.JSValue.fromInstance(object));
+                defer object.release();
+                try self.resolve(object.borrow());
             },
             .names => {
                 const names = outcome.names;
@@ -1340,24 +1355,19 @@ const PendingCall = struct {
                 const entries = outcome.entries;
                 if (try corpBlocks(realm, entries)) return self.reject(error.TypeError);
                 if (entries.len == 0) return self.resolve(runtime.JSValue.jsUndefined);
-                try self.resolve(runtime.JSValue.fromInstance(try responseObject(realm, &entries[0])));
+                const response = try responseObject(realm, &entries[0]);
+                defer response.release();
+                try self.resolve(response.borrow());
             },
             .responses => {
                 const entries = outcome.entries;
                 if (try corpBlocks(realm, entries)) return self.reject(error.TypeError);
-                const values = try realm.allocator.alloc(runtime.JSValue, entries.len);
-                defer realm.allocator.free(values);
-                for (entries, values) |*entry, *value| value.* = runtime.JSValue.fromInstance(try responseObject(realm, entry));
-                const array = try engine.createFrozenArray(realm, values);
+                const array = try frozenArrayOf(realm, entries, responseObject);
                 defer array.release();
                 try self.resolve(array.borrow());
             },
             .requests => {
-                const entries = outcome.entries;
-                const values = try realm.allocator.alloc(runtime.JSValue, entries.len);
-                defer realm.allocator.free(values);
-                for (entries, values) |*entry, *value| value.* = runtime.JSValue.fromInstance(try requestObject(realm, &entry.request));
-                const array = try engine.createFrozenArray(realm, values);
+                const array = try frozenArrayOf(realm, outcome.entries, requestObject);
                 defer array.release();
                 try self.resolve(array.borrow());
             },
