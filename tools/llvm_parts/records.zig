@@ -136,25 +136,57 @@ pub fn ofList(values: []u64, visitor: anytype) !void {
     for (values[1..]) |*group| try visitor.one(.group, group);
 }
 
+/// That nothing counts what a function does. No part is counted, so to LLVM they mean nothing. The
+/// compiler gives them to more functions than ask for them: `std.debug.assert` does, and whoever has
+/// it worked out while compiling gets them, but only the first who asks for just that; one that stays
+/// between two changes of the source works each out again, and gave them to 13,000 functions where
+/// 17 had them (Zig 0.17.1, src/Sema.zig `zirDisableInstrumentation`).
+const marks = [_]u64{ @backingInt(Mark.nosanitize_coverage), @backingInt(Mark.skipprofile) };
+const Mark = std.zig.llvm.Builder.Attribute.Kind;
+
+/// Leaves those out of a set. One that has nothing else keeps them: none is empty.
+pub fn withoutMarks(values: *std.ArrayList(u64)) error{ Malformed, UnknownRecord }!void {
+    const all = values.items;
+    if (all.len < 3) return error.UnknownRecord;
+    var kept: usize = 3;
+    var i: usize = 3;
+    while (i < all.len) {
+        const next = try nextInGroup(all, i);
+        const is_mark = all[i] == 0 and std.mem.indexOfScalar(u64, &marks, all[i + 1]) != null;
+        if (!is_mark) {
+            std.mem.copyForwards(u64, all[kept..], all[i..next]);
+            kept += next - i;
+        }
+        i = next;
+    }
+    if (kept > 3) values.shrinkRetainingCapacity(kept);
+}
+
+/// Where the attribute after the one at `i` of a set begins.
+fn nextInGroup(values: []const u64, i: usize) error{ Malformed, UnknownRecord }!usize {
+    const next = switch (values[i]) {
+        0 => i + 2,
+        1, 6 => i + 3,
+        // Text, and text with a value: each ends with a 0.
+        3, 4 => |kind| after: {
+            var end = i + 1;
+            for (0..@intCast(kind - 2)) |_| end = 1 + (std.mem.indexOfScalarPos(u64, values, end, 0) orelse return error.Malformed);
+            break :after end;
+        },
+        else => return error.UnknownRecord,
+    };
+    return if (next > values.len) error.Malformed else next;
+}
+
 /// The same for such a set.
 pub fn ofGroup(values: []u64, visitor: anytype) !void {
     if (values.len < 3 or values[0] != 3) return error.UnknownRecord;
     var i: usize = 3;
-    while (i < values.len) switch (values[i]) {
-        0 => i += 2,
-        1 => i += 3,
-        // Text, and text with a value: each ends with a 0.
-        3, 4 => |kind| {
-            i += 1;
-            for (0..@intCast(kind - 2)) |_| i = 1 + (std.mem.indexOfScalarPos(u64, values, i, 0) orelse return error.Malformed);
-        },
-        6 => {
-            try visitor.one(.type, try at(values, i + 2));
-            i += 3;
-        },
-        else => return error.UnknownRecord,
-    };
-    if (i != values.len) return error.Malformed;
+    while (i < values.len) {
+        const next = try nextInGroup(values, i);
+        if (values[i] == 6) try visitor.one(.type, &values[i + 2]);
+        i = next;
+    }
 }
 
 pub const metadata_code = struct {
@@ -346,6 +378,24 @@ fn expectSeen(expected: []const u8, comptime of: enum { type, constant, group, l
         .body => try ofBody(record, metadata, &seen),
     }
     try testing.expectEqualStrings(expected, seen.text.items);
+}
+
+test "what is said of counting is in no set of attributes, unless it is all that the set has" {
+    var values: std.ArrayList(u64) = .empty;
+    defer values.deinit(testing.allocator);
+    const no_coverage = 76;
+    const no_profile = 85;
+    // `nounwind`, one with a value whose value is the number of a mark, and a text.
+    try values.appendSlice(testing.allocator, &.{ 3, 7, 0, 0, no_coverage, 0, 18, 1, 81, no_coverage, 0, no_profile, 3, 'a', 0 });
+    try withoutMarks(&values);
+    try testing.expectEqualSlices(u64, &.{ 3, 7, 0, 0, 18, 1, 81, no_coverage, 3, 'a', 0 }, values.items);
+    values.clearRetainingCapacity();
+    try values.appendSlice(testing.allocator, &.{ 3, 7, 0, 0, no_profile });
+    try withoutMarks(&values);
+    try testing.expectEqualSlices(u64, &.{ 3, 7, 0, 0, no_profile }, values.items);
+    values.clearRetainingCapacity();
+    try values.appendSlice(testing.allocator, &.{ 3, 7, 0, 1, 81 });
+    try testing.expectError(error.Malformed, withoutMarks(&values));
 }
 
 test "the numbers of other tables in each kind of record" {

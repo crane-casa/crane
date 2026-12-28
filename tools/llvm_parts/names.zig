@@ -498,8 +498,9 @@ const Namer = struct {
         self.types = try self.zeros(s.types.at.items.len);
         for (0..self.types.len) |i| _ = try self.sumOfType(i, 0);
         self.groups = try self.zeros(s.groups.at.items.len);
-        for (self.groups, s.groups.at.items) |*is, at| {
-            const fields = try s.again(&s.groups, at);
+        for (self.groups, 0..) |*is, id| {
+            try s.readGroup(id);
+            const fields = s.entry.items;
             fields[1] = 0;
             try records.ofGroup(fields, InTable{ .namer = self });
             is.* = sum(0, fields);
