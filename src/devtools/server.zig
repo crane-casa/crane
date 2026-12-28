@@ -571,7 +571,7 @@ pub const Server = struct {
     /// Any thread: each page whose script holds its thread now, and still does `navigate_hang_ms` later,
     /// has it stopped, as a navigation that finds one has (`watchNavigate`). A page that stands in the same
     /// script when this is called again, seconds later, is in one that nothing stops (GitHub #1613): the
-    /// program is asked to end, as by Browser.close. (One in a process of its own has ended with that by then.)
+    /// program is asked to end, as by Browser.close.
     pub fn stopHungScripts(self: *Server) void {
         _ = self.postTask(HungScriptsTask, .{});
     }
@@ -581,6 +581,11 @@ pub const Server = struct {
             if (server.letGoOfStopped()) return server.requestClose();
             for (server.target_list.items) |target| {
                 if (target.type != .page or target.pending != null or target.crashed or target.context.disposed) continue;
+                // A page's process is ended where its script is not.
+                if (target.context.side.remote != null) {
+                    server.watchNavigate(target);
+                    continue;
+                }
                 const marker = server.watchScript(target) orelse continue;
                 server.stopped.append(server.allocator, marker) catch marker.release();
             }
@@ -872,11 +877,7 @@ pub const Server = struct {
     }
 
     fn endWatch(watch: PageWatch) void {
-        if (watch.number != 0) {
-            if (watch.context.side.remote) |remote| remote.forgetMarker(watch.number);
-            // The page has come to it, or has gone with all that stood before it (`letGoOfStopped`).
-            if (watch.marker) |marker| marker.started.store(true, .release);
-        }
+        if (watch.number != 0) if (watch.context.side.remote) |remote| remote.forgetMarker(watch.number);
         watch.release();
     }
 
@@ -4824,7 +4825,7 @@ const PageWatch = struct {
 const NavigateMarker = struct {
     allocator: Allocator,
     refs: std.atomic.Value(u32) = .init(2),
-    /// It ran there, or went with its Browser or its process: no script stands before it.
+    /// It ran there, or went with its Browser: no script stands before it.
     started: std.atomic.Value(bool) = .init(false),
 
     fn create(allocator: Allocator) Allocator.Error!*NavigateMarker {
