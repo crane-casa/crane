@@ -1020,7 +1020,8 @@ const Flex = struct {
         item.base = if (self.definiteBase(style, item)) |base| base + captions else switch (basis.kind) {
             .min_content => contents.least,
             .fit_content => contents.named(.fit_content, room),
-            else => contents.most,
+            // (An item of a `-webkit-box` that says nothing begins no wider than there is room for it, and does not shrink where `-webkit-box-flex` does not say so: Chrome 160.)
+            else => if (across and tree.get(self.index).style.is_webkit_box) contents.named(.fit_content, room) else contents.most,
         };
         const max = if (across) style.max_width else style.max_height;
         const min = if (across) style.min_width else style.min_height;

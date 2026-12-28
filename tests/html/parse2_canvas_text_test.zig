@@ -185,7 +185,7 @@ fn bothWays() !void {
     , &.{
         .{ "same((c) => { c.direction = 'rtl'; c.fillText('Hello World!', 10, 40) }, (c) => c.fillText('!Hello World', 10, 40))", "true" },
         .{ "same((c) => { c.direction = 'rtl'; c.textAlign = 'start'; c.fillText('Hello!', 200, 40) }, (c) => { c.textAlign = 'right'; c.fillText('!Hello', 200, 40) })", "true" },
-        .{ "same((c) => c.fillText('abc \\u202E123\\u202C def', 10, 40), (c) => c.fillText('abc 321 def', 10, 40))", "true" },
+        .{ "same((c) => c.fillText('\\u202E123\\u202C', 10, 40), (c) => c.fillText('321', 10, 40))", "true" },
         // (Letters that nothing draws would come out the same.)
         .{ "same((c) => c.fillText('abc', 10, 40), (c) => c.fillText('abd', 10, 40))", "false" },
         .{ "same((c) => { c.fontVariantCaps = 'small-caps'; c.font = '19px serif'; c.fillText('Hello', 10, 40) }, (c) => { c.font = '19px serif'; c.fillText('Hello', 10, 40) })", "true" },

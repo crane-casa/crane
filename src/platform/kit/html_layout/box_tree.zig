@@ -853,10 +853,12 @@ pub const Item = struct {
         width: f64 = nan,
         /// Where that line is then, where its lines go down (`Tree.baselineOf`).
         baseline: f64 = nan,
+        /// `Tree.subgridNumber`.
+        tracks: u64 = 0,
 
         /// Whether it answers what `question` asks, which has no width in it.
         pub fn isOf(self: *const Across, question: *const Across) bool {
-            return self.height == question.height and self.definite == question.definite and self.asked == question.asked and (self.placed or !question.placed) and self.available_width == question.available_width and same(self.available_height, question.available_height);
+            return self.height == question.height and self.definite == question.definite and self.asked == question.asked and (self.placed or !question.placed) and self.available_width == question.available_width and same(self.available_height, question.available_height) and self.tracks == question.tracks;
         }
     };
 
@@ -1942,7 +1944,7 @@ pub const Tree = struct {
     /// What `index` was told as a subgrid, as a number; 0 for one that is none.
     pub fn subgridNumber(self: *const Tree, index: Index) callconv(hot) u64 {
         if (self.subgrids.count() == 0) return 0;
-        return if (self.subgrids.getPtr(index)) |kept| kept.number() else 0;
+        return if (self.subgrids.getPtr(subgrid_mod.Inside.of(self, index).box)) |kept| kept.number() else 0;
     }
 
     /// `flex_lines` of `index`, which the tree has from here on.
