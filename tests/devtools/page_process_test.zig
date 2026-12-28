@@ -164,12 +164,12 @@ fn attach(client: *cdp.Client, allocator: std.mem.Allocator, target: []const u8)
 /// What the devtools thread finds in the server's lists, which are its own to read: the system's number of a process.
 const Look = struct {
     /// A tab's page, by its target; the shared workers of the only site that has some; the one that waits for the next tab. Or how many
-    /// messages the browser has said to a tab's page.
+    /// messages the browser has said to a tab's page; or 1 as long as a tab is still to be made there.
     of: Of,
     found: ?i64 = null,
     is_over: std.Io.Event = .unset,
 
-    const Of = union(enum) { page: []const u8, workers, ready, said_to: []const u8 };
+    const Of = union(enum) { page: []const u8, workers, ready, said_to: []const u8, is_pending: []const u8 };
 
     const Task = struct {
         look: *Look,
@@ -186,6 +186,9 @@ const Look = struct {
                 .ready => if (server.ready) |ready| ready.process.runs else null,
                 .said_to => |target| for (server.target_list.items) |t| {
                     if (t.type == .page and t.id.eql(target)) break @intCast(t.context.side.remote.?.channel.sent.load(.monotonic));
+                } else null,
+                .is_pending => |target| for (server.target_list.items) |t| {
+                    if (t.type == .page and t.id.eql(target)) break @intFromBool(t.pending != null);
                 } else null,
             };
             look.is_over.set(testing.io);
@@ -1531,4 +1534,33 @@ test "a navigation that a page's process had not answered as it was killed is ca
     const script = try client.answerTo(9001);
     defer script.deinit();
     try testing.expectEqualStrings("Target crashed", cdp.stringAt(script.value, "error.message").?);
+}
+
+test "a navigation that was asked for before its tab was there is carried out by the next process too" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const fixture = try Fixture.start(testing.allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    var buffer: [256]u8 = undefined;
+    const looking: give_up.Deadline = .default();
+    const tab = while (true) {
+        const tab = try Tab.open(client, testing.allocator);
+        errdefer tab.deinit();
+        try client.sendText(try tab.commandText(&buffer, 9001, "Runtime.evaluate", "{\"expression\":\"while (true);\"}"));
+        try client.sendText(try tab.commandText(&buffer, 9002, "Page.navigate", "{\"url\":\"data:text/html,<title>again</title>\"}"));
+        // Its process has only just been started, as a rule, and what is asked of it waits in the browser.
+        if ((try Look.at(fixture.server, .{ .is_pending = tab.target })).? == 1) break tab;
+        if (!looking.on("a tab whose client asks before it is there")) return error.NeverPending;
+        tab.deinit();
+    };
+    defer tab.deinit();
+    // It is there now, and has been told all of it.
+    const waiting: give_up.Deadline = .default();
+    while ((try Look.at(fixture.server, .{ .is_pending = tab.target })).? == 1) if (!waiting.on("the tab")) return error.NotMade;
+    platform.killPageProcess(try processOf(fixture.server, tab.target));
+
+    const navigated = try client.answerTo(9002);
+    defer navigated.deinit();
+    try testing.expect(cdp.stringAt(navigated.value, "result.frameId") != null);
+    try tab.expect(client, loaded ++ "document.title)", "again");
 }
