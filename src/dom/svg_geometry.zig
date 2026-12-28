@@ -554,6 +554,8 @@ pub const Drawing = struct {
     svg: *NodeBase,
     /// Its content box on the page, in the coordinates of the page's viewport - or, with `seen`, from the corner of its border box.
     place: Rect,
+    /// The `viewBox` of a picture that has none (`beginFile`).
+    own_box: Rect = .{ .x = 0, .y = 0, .width = 0, .height = 0 },
     /// From there to the viewport, where transforms of it or of the boxes around it move the drawing (CSS Transforms 1): who begins a read says
     /// so (html.layout_reads `drawingOf`).
     seen: ?Matrix = null,
@@ -613,8 +615,24 @@ pub const Drawing = struct {
     }
 
     /// `begin` for a picture of `svg`, the root of a file of its own, as large as `size`.
-    pub fn beginFile(allocator: Allocator, svg: *NodeBase, size: [2]f64, host: *const Host) Error!?*Drawing {
-        return beginWith(allocator, of(allocator, svg, .{ .width = size[0], .height = size[1] }, host));
+    ///
+    /// `is_image`: it is a picture in a page, which is as large as its place says: one with a width and a height and no `viewBox` has one that is as large as these. (No text says so, and Chrome, Firefox and
+    /// Safari do it: SVGSVGElement::CurrentViewBoxRect, SVGSVGElement::GetViewBoxTransform with ShouldSynthesizeViewBox, RenderSVGViewportContainer; read for the rule. An `<object>` shows a document, which has
+    /// none.)
+    pub fn beginFile(allocator: Allocator, svg: *NodeBase, size: [2]f64, is_image: bool, host: *const Host) Error!?*Drawing {
+        const drawing = try beginWith(allocator, of(allocator, svg, .{ .width = size[0], .height = size[1] }, host)) orelse return null;
+        if (is_image) for ([2][]const u8{ "width", "height" }, [2]*f64{ &drawing.own_box.width, &drawing.own_box.height }) |name, side| {
+            const length = drawing.lengthOf(svg, name) orelse continue;
+            if (length.unit != .percentage) side.* = svg_lengths.toUserUnits64(length, .{ .element = svg.instance() });
+        };
+        return drawing;
+    }
+
+    /// The `viewBox` of svg element or symbol `node`; with no size where it has none.
+    fn boxOfView(self: *const Drawing, node: *NodeBase) Rect {
+        const box = svg_reflection.viewBox(node.instance(), .animated);
+        if (node == self.svg and !(box.width > 0 and box.height > 0)) return self.own_box;
+        return .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height };
     }
 
     fn beginWith(allocator: Allocator, made: ?Drawing) Error!?*Drawing {
@@ -1507,11 +1525,9 @@ pub const Drawing = struct {
     /// 8.2, "computing the equivalent transform of an SVG viewport", for a viewport of `width` and `height` that begins at 0, 0. The
     /// identity with no `viewBox`, or where one of the two has no size.
     pub fn viewBoxOf(self: *const Drawing, node: *NodeBase, width: f64, height: f64) Matrix {
-        _ = self;
-        const element = node.instance();
-        const box = svg_reflection.viewBox(element, .animated);
+        const box = self.boxOfView(node);
         if (!(box.width > 0 and box.height > 0 and width > 0 and height > 0)) return .identity;
-        return fitted(svg_reflection.preserveAspectRatio(element, .animated), .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height }, width, height);
+        return fitted(svg_reflection.preserveAspectRatio(node.instance(), .animated), box, width, height);
     }
 
     /// What puts `box` into a viewport of `width` and `height` as `ratio` says (8.6): none of the four sizes is 0.
@@ -1546,7 +1562,7 @@ pub const Drawing = struct {
             const kind = self.kindOf(holder);
             if (kind == .svg or kind == .symbol and useOf(holder) != null) break;
         }
-        const box = svg_reflection.viewBox(holder.instance(), .animated);
+        const box = self.boxOfView(holder);
         if (box.width > 0 and box.height > 0) return .{ box.width, box.height };
         return self.sizeOf(holder);
     }
@@ -1585,7 +1601,7 @@ pub const Drawing = struct {
                 at = self.svg;
                 continue;
             };
-            const box = svg_reflection.viewBox(holder.instance(), .animated);
+            const box = self.boxOfView(holder);
             if (box.width > 0 and box.height > 0) {
                 for (&size, [2]f64{ box.width, box.height }, known) |*side, whole, is_known| {
                     if (!is_known) side.* = whole;

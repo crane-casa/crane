@@ -182,7 +182,7 @@ pub const Picturing = struct {
         const root = file.root() orelse return;
         // 8.6: "A value of zero disables rendering of the element."
         if (svg_reflection.text(root.instance(), "viewBox", .animated)) |given| if (svg_values.parseViewBox(given)) |box| if (box.width == 0 or box.height == 0) return;
-        const its = (svg_geometry.Drawing.beginFile(allocator, root, .{ at.width, at.height }, self.drawing_host) catch return error.OutOfMemory) orelse return;
+        const its = (svg_geometry.Drawing.beginFile(allocator, root, .{ at.width, at.height }, file.file != null, self.drawing_host) catch return error.OutOfMemory) orelse return;
         defer its.end();
         try to.add(.clip_rect, .{ .shape = .{ .rect = at } });
         // The svg element is a box, whose background is the picture's (SVG 2 2.1, "the outermost svg element").
@@ -197,6 +197,31 @@ pub const Picturing = struct {
         painter.paint() catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
         try to.pop();
         try to.pop();
+    }
+
+    /// The picture that `url` names in a style of `node`, added to `to`; null: it is not there, or is none.
+    pub fn pictureAt(self: *Picturing, node: *Instance, url: *const css.style_values.ResourceUrl, to: *dl.Builder) box_picture.Error!?box_picture.Picture {
+        const document = documentOf(node) orelse return null;
+        const its = resource_loading.pictureOf(document, url.*) orelse {
+            if (self.only_pixels) return null;
+            const file = try self.namedFile(resource_loading.documentOf(document, url) orelse return null, document);
+            return drawn(file);
+        };
+        const size = &its.size.metadata;
+        if (its.size.vector and !self.only_pixels) {
+            return drawn(try self.drawingFile(its.encoded, document) orelse return null);
+        }
+        const number_of_it = try self.decoded(its.encoded, to) orelse return null;
+        const width: f64 = @floatFromInt(size.width);
+        const height: f64 = @floatFromInt(size.height);
+        return .{ .width = width, .height = height, .ratio = if (height > 0) width / height else null, .what = .{ .pixels = .{ .image = number_of_it, .width = size.width, .height = size.height } } };
+    }
+
+    /// A picture that is a drawing, as large as its root says (SVG 2 7.12), which the image that a script reads has rounded and filled up.
+    fn drawn(file: *const DrawingFile) ?box_picture.Picture {
+        const root = file.root() orelse return null;
+        const natural = layout_source.drawingsSize(root.registeredInstance() orelse return null);
+        return .{ .width = if (natural.has_width) natural.width else null, .height = if (natural.has_height) natural.height else null, .ratio = if (natural.ratio > 0) natural.ratio else null, .what = .{ .drawing = file } };
     }
 
     /// The image of a file, decoded.
@@ -259,27 +284,7 @@ pub const Asked = struct {
 
     fn findPicture(context: ?*anyopaque, url: *const css.style_values.ResourceUrl, to: *dl.Builder) box_picture.Error!?box_picture.Picture {
         const self: *const Asked = @ptrCast(@alignCast(context.?));
-        const document = documentOf(self.node) orelse return null;
-        const its = resource_loading.pictureOf(document, url.*) orelse {
-            if (self.picturing.only_pixels) return null;
-            const file = try self.picturing.namedFile(resource_loading.documentOf(document, url) orelse return null, document);
-            return drawn(file);
-        };
-        const size = &its.size.metadata;
-        if (its.size.vector and !self.picturing.only_pixels) {
-            return drawn(try self.picturing.drawingFile(its.encoded, document) orelse return null);
-        }
-        const image = try self.picturing.decoded(its.encoded, to) orelse return null;
-        const width: f64 = @floatFromInt(size.width);
-        const height: f64 = @floatFromInt(size.height);
-        return .{ .width = width, .height = height, .ratio = if (height > 0) width / height else null, .what = .{ .pixels = .{ .image = image, .width = size.width, .height = size.height } } };
-    }
-
-    /// A picture that is a drawing, as large as its root says (SVG 2 7.12), which the image that a script reads has rounded and filled up.
-    fn drawn(file: *const Picturing.DrawingFile) ?box_picture.Picture {
-        const root = file.root() orelse return null;
-        const natural = layout_source.drawingsSize(root.registeredInstance() orelse return null);
-        return .{ .width = if (natural.has_width) natural.width else null, .height = if (natural.has_height) natural.height else null, .ratio = if (natural.ratio > 0) natural.ratio else null, .what = .{ .drawing = file } };
+        return self.picturing.pictureAt(self.node, url, to);
     }
 
     /// What a `filter` element that the box's style names does to it: in coordinates that begin in the corner of its border box, as in Chrome, Firefox and Safari.
@@ -523,7 +528,7 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
     if (layout_source.pictureOf(style)) |item| {
         const it = asked.styled(style);
         const shown: ?box_picture.Image = if (item.image) |image| try box_picture.Image.of(&it, image) else found: {
-            for (item.resource_urls) |*url| if (try Asked.findPicture(@constCast(asked), url, asked.to)) |picture| break :found .{ .picture = picture };
+            for (item.resource_urls) |*url| if (try asked.picturing.pictureAt(asked.node, url, asked.to)) |picture| break :found .{ .picture = picture };
             break :found null;
         };
         if (shown) |image| return show(asked, &it, image);
@@ -629,7 +634,7 @@ fn generated(asked: *const Asked, style: *const ComputedStyle) Error!void {
             const image = try box_picture.Image.of(&it, own) orelse return;
             return image.draw(&it, it.box.border);
         }
-        for (item.resource_urls) |*url| if (try Asked.findPicture(@constCast(asked), url, asked.to)) |picture| {
+        for (item.resource_urls) |*url| if (try asked.picturing.pictureAt(asked.node, url, asked.to)) |picture| {
             const image: box_picture.Image = .{ .picture = picture };
             return image.draw(&it, it.box.border);
         };

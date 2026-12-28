@@ -200,7 +200,7 @@ pub const Painter = struct {
         const masked: Masked = .{ .painter = self, .node = node, .box = inner, .viewport = try drawing.viewportAround(node) };
         var box: box_picture.Box = .of(listed(outer));
         box.paddings = .{ inner.y - outer.y, outer.x + outer.width - inner.x - inner.width, outer.y + outer.height - inner.y - inner.height, inner.x - outer.x };
-        var it: box_picture.Asked = .{ .style = held.style, .box = box, .to = self.to, .scratch = self.scratch, .masks = .{ .context = &masked, .find = Masked.find, .draw = Masked.draw }, .is_drawn = true };
+        var it: box_picture.Asked = .{ .style = held.style, .box = box, .to = self.to, .scratch = self.scratch, .masks = .{ .context = &masked, .find = Masked.find, .draw = Masked.draw }, .pictures = .{ .context = @constCast(&masked), .find = Masked.findPicture, .draw = Masked.drawPicture }, .is_drawn = true };
         var cut: ClipSheet = undefined;
         if (self.sheetOfClip(node, held.style.get(.clip_path))) |clip| {
             cut = .{ .painter = self, .clip = clip, .clipped = .{ .node = node } };
@@ -222,6 +222,17 @@ pub const Painter = struct {
             // (A mask may name itself: as deep as patterns go.)
             if (self.painter.patterns >= dl.max_pattern_level) return null;
             return maskOf(self.node, url);
+        }
+
+        fn findPicture(context: ?*anyopaque, url: *const css.style_values.ResourceUrl, to: *dl.Builder) box_picture.Error!?box_picture.Picture {
+            const self: *const Masked = @ptrCast(@alignCast(context.?));
+            return (self.painter.picturing orelse return null).pictureAt(self.node.instance(), url, to);
+        }
+
+        fn drawPicture(context: ?*anyopaque, file: *const anyopaque, to: *dl.Builder, at: dl.Rect) box_picture.Error!void {
+            const self: *const Masked = @ptrCast(@alignCast(context.?));
+            const painter = self.painter;
+            return painter.picturing.?.drawFile(@ptrCast(@alignCast(file)), painter.drawing.allocator, painter.scratch, painter.writer, to, at);
         }
 
         pub fn draw(context: ?*const anyopaque, element: *const anyopaque, _: *dl.Builder) box_picture.Error!void {
