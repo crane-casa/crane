@@ -158,7 +158,8 @@ pub fn strips(tree: *Tree, allocator: Allocator, scratch: Allocator, index: Inde
     for (0..grid.rows.len) |row| for (0..across + 1) |column| {
         const wide = Edges.seen(edges.before(row, column).*);
         const owner = edges.owners.?[1][row * (across + 1) + column];
-        if (wide <= 0 or owner.box == box_tree.none or std.math.isNan(xs[column]) or std.math.isNan(ys[row]) or std.math.isNan(ys[row + 1])) continue;
+        // (A row that is moved may be above the one before it: nothing is between the two.)
+        if (wide <= 0 or owner.box == box_tree.none or std.math.isNan(xs[column]) or !(ys[row + 1] > ys[row])) continue;
         try out.append(scratch, .{ .box = owner.box, .side = owner.side, .rect = .{ .x = xs[column] - wide / 2, .y = ys[row], .width = wide, .height = ys[row + 1] - ys[row] } });
     };
     for (0..grid.rows.len + 1) |row| for (0..across) |column| {

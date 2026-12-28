@@ -12,6 +12,8 @@ const sheet: platform.PrintSheet = .{ .width = 200, .height = 100, .gap = 20 };
 /// A page whose source writes a rectangle for each box that has a name, in the colour of its place among them.
 const Printed = struct {
     page: test_page.Page,
+    asks_links: bool = false,
+    begun: usize = 0,
 
     fn init(html: []const u8, around: []const u8) !Printed {
         var out: Printed = .{ .page = try .init(html, around) };
@@ -25,11 +27,13 @@ const Printed = struct {
         self.page.deinit();
     }
 
-    var names: []const test_page.Page.Named = &.{};
-
-    fn paint(_: ?*anyopaque, node: platform.LayoutNode, what: *const platform.BoxToPaint, to: *platform.display_list.Builder) callconv(.c) i32 {
-        if (what.part != .box and what.part != .contents) return 0;
-        for (names, 0..) |*one, n| if (one.node == node.id) {
+    fn paint(context: ?*anyopaque, node: platform.LayoutNode, what: *const platform.BoxToPaint, to: *platform.display_list.Builder) callconv(.c) i32 {
+        const its_page: *test_page.Page = @alignCast(@fieldParentPtr("tree", @as(*TestTree, @ptrCast(@alignCast(context)))));
+        const self: *Printed = @alignCast(@fieldParentPtr("page", its_page));
+        // (Of a link its boxes are written in the same way, where a test asks for them, and nothing else is.)
+        if (if (self.asks_links) what.part != .link else what.part != .box and what.part != .contents) return 0;
+        if (self.asks_links and what.begins) self.begun += 1;
+        for (self.page.names.items, 0..) |*one, n| if (one.node == node.id) {
             to.add(.fill_rect, .{
                 .rect = .of(@floatCast(what.box.x), @floatCast(what.box.y), @floatCast(what.box.width), @floatCast(what.box.height)),
                 .paint = .of(.hex(@intCast(n))),
@@ -41,8 +45,6 @@ const Printed = struct {
     /// What is seen of each box with a name, in the order of painting: `name=sheet:x,y,width,height`, and how many sheets there are at the end.
     fn say(self: *Printed, out: *std.Io.Writer, on: platform.PrintSheet) !void {
         const page = &self.page;
-        names = page.names.items;
-        defer names = &.{};
         var source = page.tree.source();
         source.paint = paint;
         page.layout.setSource(source);
@@ -52,7 +54,7 @@ const Printed = struct {
         var list = try builder.finish(.{ .x = 200, .y = @floatFromInt(120 * made.count) });
         defer list.deinit();
         try platform.display_list.check(&list.list);
-        var walk: Walk = .{ .list = &list.list, .out = out };
+        var walk: Walk = .{ .list = &list.list, .out = out, .names = page.names.items };
         try walk.all();
         try out.print("{d}", .{made.count});
         if (made.times != 1) try out.print(" x{d}", .{made.times});
@@ -61,6 +63,7 @@ const Printed = struct {
     const Walk = struct {
         list: *const platform.display_list.List,
         out: *std.Io.Writer,
+        names: []const test_page.Page.Named,
 
         fn all(self: *Walk) !void {
             const dl = platform.display_list;
@@ -91,7 +94,7 @@ const Printed = struct {
                     if (seen.width <= 0 or seen.height <= 0) continue;
                     const n: usize = @intFromFloat(@round(own.paint.color.blue * 255));
                     const on = @floor(seen.y / 120);
-                    try self.out.print("{s}={d}:{d},{d},{d},{d} ", .{ names[n].name, on, seen.x, seen.y - 120 * on, seen.width, seen.height });
+                    try self.out.print("{s}={d}:{d},{d},{d},{d} ", .{ self.names[n].name, on, seen.x, seen.y - 120 * on, seen.width, seen.height });
                 },
                 else => {},
             };
@@ -164,6 +167,19 @@ test "the header of a table is on each sheet that the table goes on on" {
     try expect("<table style=\"border-spacing:0;width:100px\"><tfoot t=f><tr><td t=g style=\"padding:0;height:20px\"></td></tr></tfoot><tbody t=b><tr><td t=a style=\"padding:0;height:20px\"></td></tr></tbody></table>", "b=0:0,0,100,20 a=0:0,0,100,20 f=0:0,20,100,20 g=0:0,20,100,20 1");
     // One that takes more than a quarter of the sheet is there once.
     try expect("<table style=\"border-spacing:0;width:100px\"><thead t=h><tr><td style=\"padding:0;height:30px\"></td></tr></thead><tbody><tr><td t=a style=\"padding:0;height:50px\"></td></tr><tr style=\"break-inside:avoid\"><td t=b style=\"padding:0;height:50px\"></td></tr></tbody></table>", "h=0:0,0,100,30 a=0:0,30,100,50 b=1:0,0,100,50 2");
+}
+
+test "a link is all of its boxes, with what stands on its lines, and its place is the first of them" {
+    // The one is high beside its letters, and the other is parted.
+    var printed: Printed = try .init("<span t=a>X<div t=b style=\"display:inline-block;width:10px;height:30px\"></div></span><div t=c style=\"height:100px\"></div>", "");
+    defer printed.deinit();
+    printed.asks_links = true;
+    var buffer: [1024]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buffer);
+    try printed.say(&out, sheet);
+    try testing.expectEqualStrings("c=0:0,32,200,68 c=1:0,0,200,32 a=0:0,22,20,10 a=0:0,22,10,10 b=0:10,0,10,30 a=0:10,0,10,30 2", out.buffered());
+    // (The three, and the page's own three around them.)
+    try testing.expectEqual(6, printed.begun);
 }
 
 test "a page that is wider than the paper is on larger sheets, if it may be" {

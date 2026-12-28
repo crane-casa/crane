@@ -397,6 +397,7 @@ pub const Painter = struct {
         // (Nor of a pseudo-element with `display: contents`.)
         if (box.style.display.box == .contents) return;
         try self.decorate(index, .box);
+        if (self.tree.sheets != null and box.node_kind == .element) try self.leads(index);
         if (box.style.display.list_item) {
             // (It is in the item, whose clip leaves nothing of one that stands beside it.)
             if (scroll_mod.shows(self.tree, index, self.tree.sizeOf(index)) != null and box.parent != box_tree.none) {
@@ -415,6 +416,20 @@ pub const Painter = struct {
         }
         const nowhere: Rect = .{};
         if (try self.ask(index, .has_outline, nowhere, .{ .whole = nowhere }) != 0) try self.outlines.append(self.scratch(), .{ .box = index, .layer = self.layerAround(index) });
+    }
+
+    /// On paper: where box `index` leads to, and those around it whose lines it stands on, which are no higher than their letters. (What is on a sheet again is no other place.)
+    noinline fn leads(self: *Painter, index: Index) Error!void {
+        const tree = self.tree;
+        const is_first = self.copy == null or self.copy.?.n == 0;
+        for (try fragments.placesOf(tree, self.frame, index, self.scratch()), 0..) |piece, i| {
+            _ = try self.askOf(tree.get(index).node, .{ .part = .link, .box = piece, .whole = piece, .viewport = self.window(), .begins = is_first and i == 0 });
+            if (tree.get(index).kind == .inline_box) continue;
+            var at = tree.get(index).parent;
+            while (at != box_tree.none and tree.get(at).kind == .inline_box) : (at = tree.get(at).parent) {
+                if (tree.get(at).node_kind == .element) _ = try self.askOf(tree.get(at).node, .{ .part = .link, .box = piece, .whole = piece, .viewport = self.window(), .begins = false });
+            }
+        }
     }
 
     /// The lines in the gaps of a grid, a flex or a multi-column container: "just above the border of the container", and scrolled with what is in it (CSS Gap Decorations 1 3). `index` is the
