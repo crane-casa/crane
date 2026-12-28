@@ -11,6 +11,11 @@ const Emojis = platform.LayoutStyle.Emojis;
 /// How a text says of the character before it which of its looks that has (Unicode's variation selectors 15 and 16).
 pub const as_text = 0xFE0E;
 pub const as_picture = 0xFE0F;
+
+pub fn isSelector(cp: u21) bool {
+    return cp == as_text or cp == as_picture;
+}
+
 const joiner = 0x200D;
 const key_cap = 0x20E3;
 

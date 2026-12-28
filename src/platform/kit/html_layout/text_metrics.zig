@@ -1028,7 +1028,9 @@ fn unitsAsText(face: *const Face, cp: u21) u16 {
 noinline fn unitsOfEmoji(face: *const Face, all: []const u21) ?u16 {
     if (face.base) |base| {
         var room: [3]u21 = undefined;
-        return if (face.how == .upright) 2048 else unitsOfEmoji(base, emoji.said(face.how.emojis(), all, &room));
+        if (face.how == .upright) return 2048;
+        // (Its first character alone is not as wide here as there: what the style says of that, the text takes back.)
+        return unitsOfEmoji(base, emoji.said(face.how.emojis(), all, &room)) orelse if (face.how.emojis() != .normal and all.len == 2 and emoji.isSelector(all[1])) unitsOf(base, all[0]) else null;
     }
     if (face.page) |page| {
         // (APPROXIMATION: that a page's own font which has each of them has a letter for all, as wide as that for the first.)
