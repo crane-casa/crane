@@ -8,7 +8,7 @@
 //!
 //! - The matrix and the range of the file's colours are applied, for without
 //!   them the samples are no colours; its primaries, its transfer curve and a
-//!   colour profile are not, as png.zig skips one (decision 19).
+//!   colour profile are for kit/image_colors (`said`; GitHub #2011).
 //! - What the file says of how the picture is shown is done to the pixels: it is
 //!   cut, turned and mirrored here, and its size is the one after that. A cut
 //!   that does not begin at the left upper corner is not made, nor one that is
@@ -113,6 +113,14 @@ pub fn metadata(bytes: []const u8, limits: platform.ImageLimits) ImageError!plat
     const picture = try avif_file.read(arena.allocator(), bytes);
     const shown: Shown = try .of(&picture, limits);
     return .{ .width = shown.width, .height = shown.height };
+}
+
+/// What the file says of its colours: a profile, or H.273's numbers for the primaries and the curve. (Those of the AV1 data alone are not looked at.)
+pub fn said(arena: Allocator, file: []const u8) union(enum) { nothing, icc: []const u8, cicp: struct { primaries: u16, transfer: u16 } } {
+    const picture = avif_file.read(arena, file) catch return .nothing;
+    if (picture.profile) |profile| return .{ .icc = profile };
+    const colors = picture.colors orelse return .nothing;
+    return .{ .cicp = .{ .primaries = colors.primaries, .transfer = colors.transfer } };
 }
 
 /// The pixels are OWNED by `allocator`.

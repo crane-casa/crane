@@ -8,9 +8,8 @@
 //!   canvas of the file's size, and nothing after the frame's data is read, as
 //!   for a GIF (gif.zig). The background colour that a file may name is a hint
 //!   (RFC 9649 2.7.1.1) that no browser takes.
-//! - No colour management: a profile (the ICCP chunk) is skipped, as png.zig
-//!   skips one (decision 19). So are Exif and XMP data; no browser turns a
-//!   WebP by its Exif orientation.
+//! - A profile (the ICCP chunk) is for kit/image_colors (GitHub #2011). Exif and
+//!   XMP data are skipped; no browser turns a WebP by its Exif orientation.
 //! - The dimensions are known once the header of the first frame is - for an
 //!   animation, once the whole frame is - where the library's demuxer says so
 //!   to the browsers. Before it a file has no image (corrupt).

@@ -3,11 +3,11 @@
 //! type 6 (truecolour with alpha), or 2 (truecolour) where every pixel is
 //! opaque, bit depth 8, no interlace.
 //!
-//! Its chunks, in order: IHDR; sRGB, the bitmap's colour space (HTML 4.12.5.5:
-//! "the serialized image must include a color profile indicating the color
-//! space of the underlying bitmap" - a canvas's bitmap is sRGB, which PNG's
-//! sRGB chunk names, rendering intent perceptual, libpng's PNG_sRGB_INTENT_
-//! PERCEPTUAL default); pHYs, 96 dpi (HTML 4.12.5.5: "the resolution must be
+//! Its chunks, in order: IHDR; the bitmap's colour space (HTML 4.12.5.5: "the
+//! serialized image must include a color profile indicating the color space of
+//! the underlying bitmap"): sRGB, rendering intent perceptual, libpng's
+//! PNG_sRGB_INTENT_PERCEPTUAL default, or for another space cICP, and iCCP with
+//! a profile for readers that do not know that; pHYs, 96 dpi (HTML 4.12.5.5: "the resolution must be
 //! given as 96dpi" - 3780 pixels per metre, unit metre); IDAT, the zlib
 //! stream of the filtered scanlines (PNG 9, 10); IEND.
 //!
@@ -33,11 +33,14 @@ const signature = [8]u8{ 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
 /// 96 dpi in pixels per metre: 96 / 0.0254 = 3779.53, rounded.
 const pixels_per_metre_96dpi: u32 = 3780;
 
+/// A colour space other than sRGB, for a reader: H.273's codes, and an ICC profile with its name.
+pub const ColorSpace = struct { primaries: u8, transfer: u8, name: []const u8, profile: []const u8 };
+
 /// Encode `width` x `height` RGBA8 pixels (straight alpha, rows top down) as a
 /// PNG datastream, OWNED by `allocator`. A dimension of zero or above
 /// `max_dimension`, or a size whose bytes cannot be counted, is TooLarge, found
 /// before anything is allocated.
-pub fn encode(allocator: std.mem.Allocator, width: u32, height: u32, rows: *const Rows) Error![]u8 {
+pub fn encode(allocator: std.mem.Allocator, width: u32, height: u32, rows: *const Rows, space: ?*const ColorSpace) Error![]u8 {
     if (width == 0 or height == 0 or width > max_dimension or height > max_dimension) return error.TooLarge;
     const stride = std.math.mul(usize, width, 4) catch return error.TooLarge;
     const total = std.math.mul(usize, stride, height) catch return error.TooLarge;
@@ -61,8 +64,21 @@ pub fn encode(allocator: std.mem.Allocator, width: u32, height: u32, rows: *cons
     ihdr[12] = 0; // interlace method: none
     try writeChunk(allocator, &out, "IHDR", &ihdr);
 
-    // sRGB (PNG 11.3.2.5): rendering intent 0, perceptual.
-    try writeChunk(allocator, &out, "sRGB", &.{0});
+    if (space) |own| {
+        // cICP (11.3.2.6): no matrix, the full range.
+        try writeChunk(allocator, &out, "cICP", &.{ own.primaries, own.transfer, 0, 1 });
+        // iCCP (11.3.2.3): its name, deflate, and one stored block (RFC 1950, 1951).
+        const length: u16 = @intCast(own.profile.len);
+        const chunk = try beginChunk(allocator, &out, "iCCP");
+        try out.appendSlice(allocator, own.name);
+        try out.appendSlice(allocator, "\x00\x00" ++ "\x78\x01" ++ "\x01");
+        try out.appendSlice(allocator, &std.mem.toBytes(std.mem.nativeToLittle(u16, length)));
+        try out.appendSlice(allocator, &std.mem.toBytes(std.mem.nativeToLittle(u16, ~length)));
+        try out.appendSlice(allocator, own.profile);
+        try out.appendSlice(allocator, &std.mem.toBytes(std.mem.nativeToBig(u32, std.hash.Adler32.hash(own.profile))));
+        try endChunk(allocator, &out, chunk);
+        // sRGB (PNG 11.3.2.5): rendering intent 0, perceptual.
+    } else try writeChunk(allocator, &out, "sRGB", &.{0});
 
     // pHYs (PNG 11.3.4.3): 96 dpi, unit 1 (the metre).
     var phys: [9]u8 = undefined;
@@ -386,7 +402,7 @@ test "pictures of every kind and size come back, opaque ones without their alpha
         };
         // One pixel that is not is enough.
         if (round % 3 == 1) pixels[random.uintLessThan(usize, width * height) * 4 + 3] = 0xfe;
-        const file = try encode(allocator, width, height, &.{ .whole = pixels });
+        const file = try encode(allocator, width, height, &.{ .whole = pixels }, null);
         defer allocator.free(file);
         const back = try decoded(allocator, file, width, height);
         defer allocator.free(back.pixels);
