@@ -745,8 +745,7 @@ pub const List = struct {
                 continue;
             }
             if (self.isAcross(child)) {
-                const flow = if (self.is_inner) try self.addFlow(.{ .what = .box, .box = child, .corner = own, .appeal = .last_resort, .top = own.y }) else no_unit;
-                _ = try self.append(.{ .kind = .across, .box = child, .parent = parent, .link = flow, .x = own.x, .top = own.y, .bottom = own.y + c.height });
+                try self.putAcross(child, own, parent);
                 before = box_tree.none;
                 is_broken = false;
             } else {
@@ -767,6 +766,12 @@ pub const List = struct {
             out = own.y + c.height;
         }
         return out;
+    }
+
+    /// Box `index`, whose border box has its corner at `corner`, stands across the columns.
+    fn putAcross(self: *List, index: Index, corner: Point, parent: u32) Allocator.Error!void {
+        const flow = if (self.is_inner) try self.addFlow(.{ .what = .box, .box = index, .corner = corner, .appeal = .last_resort, .top = corner.y }) else no_unit;
+        _ = try self.append(.{ .kind = .across, .box = index, .parent = parent, .link = flow, .x = corner.x, .top = corner.y, .bottom = corner.y + self.tree.get(index).height });
     }
 
     /// A positioned box is met in the flow of a box whose content box has its corner at `corner`.
@@ -897,11 +902,15 @@ pub const List = struct {
 
     /// Whether a box in box `index` stands across the columns.
     fn holdsAcross(self: *const List, index: Index) bool {
+        if (self.insideOf(index) == .lines) {
+            for (self.tree.line_boxes.get(index) orelse &.{}) |*line| if (line.block != box_tree.none and self.isAcross(line.block)) return true;
+            return false;
+        }
         var it = self.tree.children(index);
         while (it.next()) |child| {
             const box = self.tree.get(child);
             if (box.kind != .block and box.kind != .anonymous_block) continue;
-            if (self.isAcross(child) or (!box.style.column_span and self.insideOf(child) == .blocks and self.holdsAcross(child))) return true;
+            if (self.isAcross(child) or (!box.style.column_span and (self.insideOf(child) == .blocks or self.insideOf(child) == .lines) and self.holdsAcross(child))) return true;
         }
         return false;
     }
@@ -1291,6 +1300,12 @@ pub const List = struct {
             units[n] = @intCast(self.units.items.len);
             if (line.block != box_tree.none) {
                 const c = tree.get(line.block);
+                if (self.isAcross(line.block)) {
+                    try self.putAcross(line.block, .{ .x = corner.x + c.x, .y = corner.y + c.y }, parent);
+                    is_first = true;
+                    above = box_tree.none;
+                    continue;
+                }
                 try self.putBox(line.block, .{ .x = corner.x + c.x, .y = corner.y + c.y }, parent, avoid, before);
                 if (c.height > 0) {
                     run[counted] = units[n];

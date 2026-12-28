@@ -1427,7 +1427,8 @@ pub fn spannedBy(tree: *const Tree, box: *const Box) Index {
     while (at != box_tree.none) : (at = tree.get(at).parent) {
         const around = tree.get(at);
         if (isContainer(around)) return if (tree.sheets != null and tree.sheets.?.container == at) box_tree.none else at;
-        if (around.kind != .block and around.kind != .anonymous_block) return box_tree.none;
+        // (One in an inline box does too: it is a block of the container's, CSS 2 9.2.1.1.)
+        if (around.kind != .block and around.kind != .anonymous_block and around.kind != .inline_box) return box_tree.none;
         // (One that stands across has a formatting context of its own; and where such a one does
         // not, there is no container around it, nor around this one.)
         if (around.style.column_span or around.holdsFixed() or block.establishesBfc(tree, around)) return box_tree.none;
